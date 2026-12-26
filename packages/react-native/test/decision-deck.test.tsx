@@ -1623,6 +1623,10 @@ describe("questions and approvals in the stack on a phone", () => {
         ...(connected ? {} : { accessNeeded: NEEDS_GMAIL }),
       });
     });
+    // Said before the press, since it opens the chat instead of sending.
+    expect(topCard().textContent).toContain(
+      "Google must allow Opengeni to write and send email from your Gmail first. “Send email” opens the chat, where you allow it.",
+    );
     await tap("Edit");
     await actRun(() => typed!(MINE));
     await tap(APPROVE);

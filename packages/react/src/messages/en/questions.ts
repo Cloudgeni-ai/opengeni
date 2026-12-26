@@ -12,6 +12,17 @@ export const questionsMessages = {
     "{consent} will ask you to allow {product} to {access} (one time).",
   "approvalSurface.consentAsksFirstMoreAccess":
     "{consent} will ask you to allow {product} more access to {provider} (one time).",
+  /** After either of the two lines above, where the action then runs without another press. */
+  "approvalSurface.emailSentOnceAllowed": "The email is sent as soon as you allow it.",
+  "approvalSurface.goesAheadOnceAllowed": "The action goes ahead as soon as you allow it.",
+  /**
+   * The same on a card outside the chat, whose button only opens the chat; {action} is that
+   * button's label, as "Send email".
+   */
+  "approvalSurface.consentFirstInChat":
+    "{consent} must allow {product} to {access} first. “{action}” opens the chat, where you allow it.",
+  "approvalSurface.consentFirstInChatMoreAccess":
+    "You need to allow {product} more access to {provider} first. “{action}” opens the chat, where you do that.",
   "approvalSurface.accessStillMissing":
     "{provider} hasn't given {product} access for this yet; you'll be asked to allow it.",
   /** The person closed or declined the provider's page; {consent} as "Google". */

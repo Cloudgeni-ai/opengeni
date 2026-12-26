@@ -6,6 +6,7 @@ import {
   type ApprovalAccessNeeded,
   type ApprovalReviewOutcome,
   accessAlreadyAllowed,
+  accessNeededNotice,
   accessNeededWording,
   approvalAnswerLabels,
   approvalArgumentsText,
@@ -128,6 +129,7 @@ function WaitingApprovals({
   onDecide,
   onApproveEdited,
   onAllowAccess,
+  accessAllowedIn,
   messages: overrides,
   loadReview,
   showArgumentsWhileLoading = true,
@@ -751,40 +753,37 @@ function WaitingApprovals({
       ) : null}
     </>
   );
-  const notes = (
-    <>
-      {access && canApprove && !failure ? (
-        // Said before the press: approving opens the provider's own page.
-        <Text style={{ ...small, color: c["fg-muted"] }}>
-          {onAllowAccess ? access.line : access.missingLine}
-        </Text>
+  const accessLine =
+    access && canApprove && !failure ? (
+      // Said before the press: approving opens the provider's own page.
+      <Text style={{ ...small, color: c["fg-muted"] }}>
+        {onAllowAccess
+          ? accessNeededNotice(t, { ...review, approveLabel }, access.needed, accessAllowedIn)
+          : access.missingLine}
+      </Text>
+    ) : null;
+  const failureLine = failure ? (
+    // Pinned above the buttons, so it is seen with them.
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 4 }}>
+      <Text accessibilityRole="alert" style={{ ...small, color: c["status-failed"] }}>
+        {failure.access
+          ? failure.message
+          : t(
+              failure.decision === "approve"
+                ? "approvalSurface.couldntSendApproval"
+                : "approvalSurface.couldntSendDecline",
+              { error: failure.message },
+            )}{" "}
+      </Text>
+      {failure.retry ? (
+        <DecisionLink
+          label={t("approvalSurface.tryAgain")}
+          disabled={busy}
+          onPress={failure.retry}
+        />
       ) : null}
-      {failure ? (
-        // Pinned above the buttons, so it is seen with them.
-        <View
-          style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 4 }}
-        >
-          <Text accessibilityRole="alert" style={{ ...small, color: c["status-failed"] }}>
-            {failure.access
-              ? failure.message
-              : t(
-                  failure.decision === "approve"
-                    ? "approvalSurface.couldntSendApproval"
-                    : "approvalSurface.couldntSendDecline",
-                  { error: failure.message },
-                )}{" "}
-          </Text>
-          {failure.retry ? (
-            <DecisionLink
-              label={t("approvalSurface.tryAgain")}
-              disabled={busy}
-              onPress={failure.retry}
-            />
-          ) : null}
-        </View>
-      ) : null}
-    </>
-  );
+    </View>
+  ) : null;
   const lead = (edit: ToolReviewEdit | null) =>
     loading ? (
       // The host's summary is on its way; Approve waits for it.
@@ -880,10 +879,25 @@ function WaitingApprovals({
   const card = (edit: ToolReviewEdit | null) => {
     if (framed) {
       const link = lead(edit);
+      const editing = edit?.editing === true;
       return (
-        <FramedDecision key={request} editing={edit?.editing === true} actions={actions(edit)}>
+        <FramedDecision
+          key={request}
+          editing={editing}
+          actions={
+            <>
+              {/* What the press does stays in sight, except where it would take room
+                  from the text being written. */}
+              {accessLine && !editing ? (
+                <View style={{ paddingHorizontal: 4, paddingBottom: 12 }}>{accessLine}</View>
+              ) : null}
+              {actions(edit)}
+            </>
+          }
+        >
           {content(edit)}
-          {notes}
+          {editing ? accessLine : null}
+          {failureLine}
           {link ? <View style={{ flexDirection: "row" }}>{link}</View> : null}
         </FramedDecision>
       );
@@ -896,7 +910,8 @@ function WaitingApprovals({
               between them so the buttons are never pushed off screen. At
               accessibility sizes the title scrolls too. */}
           <ReviewBody editing={edit?.editing === true}>{content(edit)}</ReviewBody>
-          {notes}
+          {accessLine}
+          {failureLine}
           {actions(edit)}
         </View>
       </DecisionCard>

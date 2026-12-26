@@ -842,6 +842,43 @@ export default function ChatApprovalsSection() {
             </StateCell>
           </StatesGrid>
         ) : null}
+        {showPart("access") ? (
+          <KitBlock
+            title="An account that may not send yet"
+            description="What the button does stands right above it, also when the email is long: the provider asks, and then the email goes."
+          >
+            <ChatFrame
+              events={[
+                ...lead(
+                  "Send the launch plan to Sam and Kim.",
+                  "Here's the email. It needs your OK before it goes out.",
+                ),
+                kitEvent("session.requiresAction", { approvals: [EDIT_LONG_EMAIL.approval] }),
+              ]}
+              height={720}
+            >
+              <ApprovalSurface
+                approvals={[EDIT_LONG_EMAIL.approval]}
+                loadReview={async (approval) => ({
+                  ...(await loadReview(approval)),
+                  toolName: "send_message",
+                  accessNeeded: {
+                    connectionId: "gmail",
+                    providerDomain: "gmailmcp.googleapis.com",
+                    scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+                  },
+                })}
+                loadDetails={loadDetails}
+                onViewDetails={() => undefined}
+                onAllowAccess={async () => wait(900).then(() => true)}
+                accessAllowedIn="here"
+                onApprove={async () => wait(900)}
+                onApproveEdited={async () => wait(900)}
+                onReject={async () => wait(900)}
+              />
+            </ChatFrame>
+          </KitBlock>
+        ) : null}
         {showPart("edit-email-chat") ? (
           <KitBlock
             title="Changing a long email in the chat"

@@ -56,6 +56,8 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "email-elsewhere",
   "email-edited-elsewhere",
   "email-changed",
+  // Its account may not send yet, so the provider must allow that first.
+  "email-access",
   // Two in a row, for a press that comes twice.
   "approvals",
   "access",
@@ -1112,6 +1114,15 @@ export function createDecisionCardsFixture(options: {
       samples: [],
       ...toolReviewFields(REPLY_ARGUMENTS, REPLY_CONTEXT, "send_message"),
       ...(asked(id) ? { editable: REPLY_EDITABLE } : {}),
+      ...(scenario === "email-access"
+        ? {
+            accessNeeded: {
+              connectionId: "connection-1",
+              providerDomain: "gmail.googleapis.com",
+              scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+            },
+          }
+        : {}),
       reason: "",
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
