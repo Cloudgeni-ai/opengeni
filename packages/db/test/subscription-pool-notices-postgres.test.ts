@@ -16,9 +16,11 @@ import {
 } from "@opengeni/testing/shared-pg";
 import {
   createDb,
+  createSession,
   ensureManagedAccessForUser,
   listInboxEntries,
   listInboxItems,
+  maintainActivityHours,
   readSubscriptionUsagePool,
   subscriptionPoolNoticesAvailable,
   sweepSubscriptionPoolNotices,
@@ -190,9 +192,10 @@ function connect(
 }
 
 const HOUR = 3_600_000;
-const CLAIM = "opengeni_private.claim_subscription_pool_notice_sweep_v1(integer)";
-const SYNC =
-  "opengeni_private.sync_subscription_pool_notice_v1(uuid,text,text,uuid,uuid[],text,timestamptz,timestamptz,text,text,text,jsonb)";
+const ROUTINES = [
+  "opengeni_private.claim_subscription_pool_notice_sweep_v1(integer)",
+  "opengeni_private.sync_subscription_pool_notice_v1(uuid,text,text,uuid,uuid[],text,timestamptz,timestamptz,text,text,text,jsonb)",
+] as const;
 
 /** Weekly readings: `points` in each of the last hours after four calm days. */
 async function weekly(org: Org, id: string, used: number, points: number[], resetsAt: Date) {
@@ -299,7 +302,7 @@ async function pushes(authSessionId: string) {
 const sameTime = (at: string | null | undefined) => new Date(at!).toISOString().slice(11, 14);
 
 describe.skipIf(!realDb)("a subscription pool that is running out", () => {
-  test("nobody checks until the runtime may, and row security binds every role", async () => {
+  test("the runtime may check, needs both routines, and row security binds every role", async () => {
     const roles = await shared.admin<{ rolsuper: boolean; rolbypassrls: boolean }[]>`
       select rolsuper, rolbypassrls from pg_roles
       where rolname in (${shared.ownerRole}, 'opengeni_app')`;
@@ -307,9 +310,55 @@ describe.skipIf(!realDb)("a subscription pool that is running out", () => {
       { rolsuper: false, rolbypassrls: false },
       { rolsuper: false, rolbypassrls: false },
     ]);
-    expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(false);
-    await shared.admin.unsafe(`grant execute on function ${CLAIM}, ${SYNC} to opengeni_app`);
     expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(true);
+    // An earlier release's provisioning may withhold them again.
+    for (const routine of ROUTINES) {
+      await shared.admin.unsafe(`revoke execute on function ${routine} from opengeni_app`);
+      expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(false);
+      await shared.admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
+    }
+    expect(await subscriptionPoolNoticesAvailable(client.db)).toBe(true);
+  });
+
+  test("a ChatGPT pool is found from the calls it served, and its first check tells only how it is now", async () => {
+    const org = await organization();
+    const id = await connect(org, null, `calls-${crypto.randomUUID()}@example.test`, "codex");
+    const chat = await createSession(client.db, {
+      accountId: org.accountId,
+      workspaceId: org.sharedWorkspaceId,
+      initialMessage: "Work",
+      resources: [],
+      metadata: {},
+      tools: [],
+      model: "model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      createdBy: { kind: "subject", subjectId: org.owner.subjectId },
+    });
+    await shared.admin`
+      insert into model_call_facts (
+        account_id, workspace_id, session_id, turn_id, source_key, provider, provider_api, model,
+        billing_path, input_tokens, output_tokens, cached_tokens, total_tokens,
+        priced_cost_micros, estimated_provider_cost_micros, pricing_source, occurred_at
+      ) values (
+        ${org.accountId}, ${org.sharedWorkspaceId}, ${chat.id}, ${crypto.randomUUID()}, ${crypto.randomUUID()},
+        'codex-subscription', 'responses', 'model', 'external', 90, 10, 0, 100,
+        0, 0, 'configured_list_price', ${new Date(Date.now() - 2 * HOUR)}
+      )`;
+    await maintainActivityHours(client.db, 30_000);
+
+    // It ran out in the week before: that is over, and nobody hears of it.
+    await weekly(org, id, 100, [9, 9, 9], new Date(Date.now() - HOUR));
+    expect(await sweep()).toMatchObject({ opened: 0 });
+    // It is empty now: one notice, once.
+    await weekly(org, id, 100, [9, 9, 9], new Date(Date.now() + 70 * HOUR));
+    expect(await sweep()).toMatchObject({ opened: 1 });
+    expect(await sweep()).toMatchObject({ opened: 0 });
+    expect(await items(org)).toMatchObject([
+      { recipient: org.owner.subjectId, status: "open", title: "ChatGPT has run out" },
+    ]);
+    expect(await pushes(org.owner.authSessionId)).toHaveLength(1);
   });
 
   test("is told once, follows the forecast, says when it is dry, and closes at the refill", async () => {
