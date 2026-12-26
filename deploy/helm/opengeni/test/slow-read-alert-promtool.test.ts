@@ -74,9 +74,26 @@ test("a route with three reads over 10 seconds in 30 minutes warns, however good
   const tests = [
     {
       // Three slow reads at minute 40 among 100 fast ones a minute.
-      name: "three slow reads among thousands of fast ones, until 30 minutes have passed",
-      input_series: reads(cards, "0+100x39 4003+100x60", "0+100x39 4000+100x60"),
-      alert_rule_test: [quiet(39), fires(40, [cards, 3]), fires(68, [cards, 3]), quiet(72)],
+      name: "three slow reads among thousands of fast ones",
+      input_series: reads(cards, "0+100x39 4003+100x180", "0+100x39 4000+100x180"),
+      alert_rule_test: [quiet(39), fires(43, [cards, 3]), fires(140, [cards, 3]), quiet(150)],
+    },
+    {
+      // Slow at minute 40 and again at 130, with an hour's quiet between them.
+      name: "a cause that pauses for an hour stays one alert",
+      input_series: reads(cards, "1+0x39 5+0x89 9+0x60", "1+0x190"),
+      alert_rule_test: [
+        fires(43, [cards, 4]),
+        fires(100, [cards, 4]),
+        fires(129, [cards, 4]),
+        fires(133, [cards, 4]),
+      ],
+    },
+    {
+      // The first two samples of a new pod: `increase()` stretches 2 to 4.
+      name: "two slow reads right after a pod starts do not warn",
+      input_series: reads(cards, "_x39 1 3+0x40", "_x39 1 1+0x40"),
+      alert_rule_test: [40, 41, 42, 43, 44, 60].map(quiet),
     },
     {
       name: "slow reads on different pods count together",
@@ -84,7 +101,7 @@ test("a route with three reads over 10 seconds in 30 minutes warns, however good
         ...reads(cards, "1+0x39 3+0x40", "1+0x80", { pod: "api-a" }),
         ...reads(cards, "1+0x39 2+0x40", "1+0x80", { pod: "api-b" }),
       ],
-      alert_rule_test: [quiet(39), fires(42, [cards, 3])],
+      alert_rule_test: [quiet(39), fires(43, [cards, 3])],
     },
     {
       name: "two slow reads, or three spread over an hour, are too few",
@@ -108,10 +125,10 @@ test("a route with three reads over 10 seconds in 30 minutes warns, however good
         ...reads(cards, "1+0x39 5+0x40", "1+0x80"),
         ...reads("/v1/workspaces/:workspaceId/browser-sessions", "1+0x39 4+0x40", "1+0x80"),
       ],
-      alert_rule_test: [fires(42, [cards, 4], ["/v1/workspaces/:workspaceId/browser-sessions", 3])],
+      alert_rule_test: [fires(43, [cards, 4], ["/v1/workspaces/:workspaceId/browser-sessions", 3])],
     },
     {
-      name: "what waits for a browser, a machine, a stream or a tool stays out, and so do writes",
+      name: "what waits on purpose stays out, and so do writes",
       input_series: [
         ...[
           "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/targets/:targetId/screenshot",
@@ -120,6 +137,8 @@ test("a route with three reads over 10 seconds in 30 minutes warns, however good
           "/v1/workspaces/:workspaceId/sessions/:id/stream-capabilities",
           "/v1/workspaces/:workspaceId/mcp",
           "/v1/workspaces/:workspaceId/mcp/docs",
+          "/v1/workspaces/:workspaceId/recordings/:recordingId/transcripts",
+          "/v1/workspaces/:workspaceId/codemode/catalog",
         ].flatMap((route) => reads(route, "1+0x39 60+0x40", "1+0x80")),
         ...reads(cards, "1+0x39 60+0x40", "1+0x80", { method: "POST" }),
         ...reads(cards, "1+0x39 60+0x40", "1+0x80", { component: "worker" }),
