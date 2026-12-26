@@ -40,3 +40,15 @@ test("hot per-session tables refresh statistics after a fixed number of row chan
     expect(row.options?.some((option) => option.startsWith("autovacuum_vacuum_"))).toBe(false);
   }
 });
+
+test("session events refresh statistics after 1% of the rows have changed", async () => {
+  const [row] = (await pool.db.execute(sql`
+    SELECT c.reloptions AS options
+    FROM pg_catalog.pg_class c
+    WHERE c.oid = 'public.session_events'::pg_catalog.regclass
+  `)) as unknown as Array<{ options: string[] | null }>;
+
+  expect(row?.options).toContain("autovacuum_analyze_scale_factor=0.01");
+  // Vacuum cadence keeps its defaults.
+  expect(row?.options?.some((option) => option.startsWith("autovacuum_vacuum_"))).toBe(false);
+});
