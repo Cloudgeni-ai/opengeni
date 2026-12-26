@@ -21302,6 +21302,7 @@
       "shape": {
         "$": "object",
         "$.at": "string!",
+        "$.because": "string?",
         "$.choiceId": "string! null",
         "$.early": "boolean!",
         "$.pick": "string!"

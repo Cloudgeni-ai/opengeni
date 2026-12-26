@@ -181,10 +181,14 @@ function Again({ card }: { card: DecisionCard }) {
   const t = useOpenGeniText();
   const { subjectId } = useDecisionDeckHost();
   if (card.state === "assumed" && card.assumed) {
+    const { pick, because } = card.assumed;
     return (
-      <p className="rounded-[12px] bg-og-surface-2 px-3.5 py-3 text-[15px] leading-[21px] break-words text-og-fg">
-        {t("decisionCards.assumedForYou", { pick: card.assumed.pick })}
-      </p>
+      <div className="flex flex-col gap-1 rounded-[12px] bg-og-surface-2 px-3.5 py-3 text-[15px] leading-[21px] break-words text-og-fg">
+        <p>{t("decisionCards.assumedForYou", { pick })}</p>
+        {because ? (
+          <p className="text-og-fg-muted">{t("decisionCards.assumedBecause", { because })}</p>
+        ) : null}
+      </div>
     );
   }
   const said = decisionCardEarlierWords(card, subjectId, t);

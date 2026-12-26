@@ -1786,6 +1786,31 @@ describe("a card that says what its agent goes on with", () => {
     expect((await answer(release, cardId, { answer: "choice", choiceId: "s" })).status).toBe(200);
   });
 
+  test("the agent goes on early and says why, which the closed card keeps", async () => {
+    const { agent, stack } = await team();
+    const release = await agent();
+    const { cardId } = await release.tool({ action: "post", key: "box", card: boxes() });
+    const chose = { pick: "The large box", choiceId: "l" };
+    const because = "The small one is sold out";
+    expect(await release.tool({ action: "withdraw", key: "box", chose, because })).toMatchObject({
+      withdrawn: true,
+      wentWith: "The large box",
+    });
+    expect((await stack())[0]).toMatchObject({
+      state: "assumed",
+      assumed: { ...chose, early: true, because },
+    });
+    const closed = (
+      await listSessionEvents(client.db, release.workspaceId, release.session.id, 0, 500)
+    )
+      .filter((event) => event.type === "session.card.withdrawn")
+      .map((event) => event.payload);
+    expect(closed).toEqual([{ cardId, title: "Which box?", chose: "The large box", because }]);
+    // Posted again, the card asks afresh, without the old reason.
+    await release.tool({ action: "post", key: "box", card: boxes() });
+    expect((await stack())[0]).toMatchObject({ state: "waiting", assumed: null });
+  });
+
   test("what they say in the chat afterwards can be recorded on the card", async () => {
     const { ada, bea, agent, stack } = await team();
     const release = await agent();
@@ -1936,7 +1961,10 @@ describe("a card that says what its agent goes on with", () => {
     await expect(withdraw("box", { chose: { pick: "XL", choiceId: "xl" } })).rejects.toThrow(
       "not one of the card's choices",
     );
-    await expect(withdraw("box", { chose, because: "Why not" })).rejects.toThrow("not both");
+    // Not with a reason either.
+    await expect(withdraw("mail", { chose, because: "It is late" })).rejects.toThrow(
+      "only on their yes",
+    );
     expect((await stack()).map((each) => each.state)).toEqual(["waiting", "waiting", "waiting"]);
   });
 });

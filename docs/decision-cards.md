@@ -80,8 +80,9 @@ At `at` the server closes the card as `assumed` and wakes the agent with an
 update that repeats what to go with. Both happen in one transaction under the
 card's row lock, so an answer in the same second either comes first, and nothing
 is assumed, or is a correction. An agent that goes on earlier closes the card
-itself: `withdraw` with `chose`. The card then keeps `assumed`: what it went
-with, when, and whether that was `early`.
+itself: `withdraw` with `chose`, and with `because` when there is a reason worth
+reading. The card then keeps `assumed`: what it went with, when, whether that was
+`early`, and that reason, which the closed card shows under "Why".
 
 The person can still answer an assumed card. Their answer reaches the chat as an
 ordinary message whose `modelContext` also says what the agent had gone on with.
