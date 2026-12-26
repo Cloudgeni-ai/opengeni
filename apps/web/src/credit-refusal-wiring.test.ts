@@ -34,7 +34,7 @@ describe("credit refusal wiring", () => {
     expect(session).toMatch(/useComposer\(props\.session\.id, \{\s*canBuyCredits,/);
     expect(session).toContain("const showPurchasePrompts = useShowPurchasePrompts();");
     expect(session).toMatch(
-      /const fallbackCopy = props\.failure\s*\?\s*failedSessionCopy\([\s\S]*?stopRefusal,\s*showPurchasePrompts,\s*\)\s*:\s*null;\s*const fallbackReason = fallbackCopy\s*\?\s*failureFallbackReason\(fallbackCopy, canBuyCredits, showPurchasePrompts\)/,
+      /const fallbackCopy = props\.failure\s*\?\s*failedSessionCopy\([\s\S]*?stopRefusal,\s*showPurchasePrompts,\s*refusalAdvice,\s*\)\s*:\s*null;\s*const fallbackReason = fallbackCopy\s*\?\s*failureFallbackReason\(fallbackCopy, canBuyCredits, showPurchasePrompts\)/,
     );
   });
 

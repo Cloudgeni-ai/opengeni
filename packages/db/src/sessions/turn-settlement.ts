@@ -16,6 +16,7 @@ import {
   stableJson,
   turnFailureRecoveryHint,
 } from "@opengeni/contracts";
+import type { ProviderRefusal } from "@opengeni/contracts/provider-refusal";
 import { and, asc, desc, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import {
@@ -124,6 +125,8 @@ export type ApplySessionTurnSettlementInput = {
     reason?: "allowance" | "session_usage_limit" | typeof CONTINUATION_FAILED_GOAL_PAUSED_REASON;
   };
   events: AppendEventInput[];
+  /** Why the provider refused this attempt; stored with it, never on its events. */
+  providerRefusal?: ProviderRefusal;
   /**
    * Apply this settlement only while a Steer is still waiting for the turn
    * (see `hasPendingSteerForTurn`), checked under the session lock. Otherwise
@@ -913,6 +916,7 @@ export async function applySessionTurnSettlement(
           executionGeneration: turn.executionGeneration,
           outcome: attemptOutcome,
           closedAt: now,
+          ...(input.providerRefusal ? { providerRefusal: input.providerRefusal } : {}),
         });
       }
       if (terminal) {

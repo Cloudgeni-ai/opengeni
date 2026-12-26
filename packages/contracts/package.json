@@ -22,6 +22,10 @@
       "types": "./src/organization-agents.ts",
       "default": "./src/organization-agents.ts"
     },
+    "./provider-refusal": {
+      "types": "./src/provider-refusal.ts",
+      "default": "./src/provider-refusal.ts"
+    },
     "./machine-access": {
       "types": "./src/machine-access.ts",
       "default": "./src/machine-access.ts"

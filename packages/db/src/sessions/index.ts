@@ -352,6 +352,7 @@ export {
   listSessions,
   getLatestSessionModelForSubject,
 } from "./list";
+export { getTurnProviderRefusal } from "./provider-refusal";
 export {
   SessionListCursorError,
   SessionListCursorExpiredError,

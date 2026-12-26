@@ -17,6 +17,7 @@ import { coveredModelChoice, freeCreditGap } from "../../lib/free-credit-gap";
 import { findPickerRow } from "../../lib/model-policy";
 import { usePublishNextTurnModel } from "../../lib/next-turn-model";
 import { useSessionComposerDelivery } from "../../lib/session-composer-readiness";
+import { useSessionUiFeature } from "../../lib/session-ui-features";
 import { bannerFailureEventIds } from "../../lib/timeline-failure-owner";
 import {
   sessionModelMissingFromCatalog,
@@ -112,6 +113,7 @@ export function usePaneModelChoice({
     Boolean(pendingRetryInput) ||
     sendState.noPermission === true;
   const canChooseRecoveryModel = !modelPickerDisabled;
+  const refusalAdvice = useSessionUiFeature("refusalAdvice");
   // An own-key or API stop names its one fix; no model choice or free credit fixes it.
   const stopRefusal = props.creditExhausted ? props.creditRefusal : null;
   // The failure events the banner presents, which the timeline then doesn't repeat.
@@ -149,6 +151,7 @@ export function usePaneModelChoice({
         creditGap,
         stopRefusal,
         showPurchasePrompts,
+        refusalAdvice,
       )
     : null;
   const fallbackReason = fallbackCopy
