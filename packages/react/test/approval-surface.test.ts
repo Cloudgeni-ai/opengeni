@@ -735,6 +735,29 @@ describe("ApprovalSurface: an action whose account lacks access", () => {
     expect(order).toEqual([`allow:conn-1:${modify}`, "approve:approval-1"]);
   });
 
+  test("where the host says what the press does, that stands above the buttons", async () => {
+    const line = "Google will ask you to allow Opengeni to organize your Gmail (one time).";
+    const notice = () => mounted!.container.querySelector("[data-og-review-notice]")!;
+    const surface = (accessAllowedIn?: "here") =>
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onAllowAccess: async () => true,
+        accessAllowedIn,
+        onApprove: noDecision,
+        onReject: noDecision,
+      });
+    mounted = await renderComponent(surface());
+    await settle();
+    expect(notice().textContent).toBe(line);
+    expect(notice().closest("footer")).toBeNull();
+    await mounted.unmount();
+    mounted = await renderComponent(surface("here"));
+    await settle();
+    expect(notice().textContent).toBe(`${line} The action goes ahead as soon as you allow it.`);
+    expect(notice().closest("footer")).not.toBeNull();
+  });
+
   test("trying a failed approval again does not ask for access that was just allowed", async () => {
     const order: string[] = [];
     mounted = await renderComponent(

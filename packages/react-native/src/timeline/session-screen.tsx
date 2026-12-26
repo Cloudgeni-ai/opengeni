@@ -167,6 +167,11 @@ export interface NativeSessionScreenProps extends Omit<
    * shows). See `ApprovalStrip`'s `allowApproveAll`.
    */
   allowApproveAll?: ApprovalStripProps["allowApproveAll"];
+  /**
+   * Set `"here"` so an action whose account lacks access also says that it goes
+   * ahead once the provider allows it. See `ApprovalStrip`'s `accessAllowedIn`.
+   */
+  accessAllowedIn?: ApprovalStripProps["accessAllowedIn"];
   /** Reads the commands panel (the full client; omit to hide command details). */
   client?: ChatClient<OpenGeniClient> | undefined;
   /**
@@ -226,6 +231,7 @@ export function NativeSessionScreen({
   loadReview,
   showArgumentsWhileLoading,
   allowApproveAll,
+  accessAllowedIn,
   client,
   inChatConnect,
   models,
@@ -270,6 +276,7 @@ export function NativeSessionScreen({
                 loadReview={loadReview}
                 showArgumentsWhileLoading={showArgumentsWhileLoading}
                 allowApproveAll={allowApproveAll}
+                accessAllowedIn={accessAllowedIn}
                 client={client}
                 inChatConnect={inChatConnect}
                 models={models}
@@ -342,6 +349,7 @@ function SessionScreenBody({
   loadReview,
   showArgumentsWhileLoading,
   allowApproveAll,
+  accessAllowedIn,
   client,
   inChatConnect,
   models,
@@ -806,6 +814,7 @@ function SessionScreenBody({
                   showArgumentsWhileLoading={showArgumentsWhileLoading}
                   allowApproveAll={allowApproveAll}
                   onAllowAccess={allowsAccess ? allowAccess : undefined}
+                  accessAllowedIn={accessAllowedIn}
                   onApproveEdited={async (id, edits) => {
                     const given = await control.approve(id, undefined, undefined, {
                       throwOnError: true,

@@ -1308,6 +1308,20 @@ describe("the stack of decision cards on a phone", () => {
       expect(label.parentElement!.getAttribute("data-direction")).toBe(stands);
     });
 
+  for (const [size, says] of [
+    [1, true],
+    [1.35, false],
+  ] as const)
+    test(`at text size ${size} the top line ${says ? "names" : "leaves out"} the workspace`, async () => {
+      fontScale = size;
+      await open("questions");
+      fontScale = 1;
+      const chat = buttons().find((each) => nameOf(each).startsWith("Open chat"))!;
+      expect(chat.textContent!.includes("\u00b7")).toBe(says);
+      // A screen reader has room for it all.
+      expect(nameOf(chat)).toContain("Ski club");
+    });
+
   for (const [scenario, title, controls] of [
     [
       "everything",
@@ -1328,6 +1342,25 @@ describe("the stack of decision cards on a phone", () => {
           .map((node) => Number(node.getAttribute("data-max-scale")));
       expect(scales(title)).toEqual([2]);
       for (const control of controls) expect(scales(control)).toContain(1.5);
+    });
+
+  for (const [size, pinned] of [
+    [1, true],
+    [1.64, false],
+    [3.12, false],
+  ] as const)
+    test(`at text size ${size} the line about access stands ${pinned ? "at the buttons" : "with the text"}`, async () => {
+      fontScale = size;
+      await open("email-access");
+      await flush(600);
+      fontScale = 1;
+      const line = [...topCard().querySelectorAll("span")].find((node) =>
+        node.textContent!.startsWith("Google must allow Opengeni to"),
+      )!;
+      // Outside the card's scroller it would keep its room, however large the text.
+      const inScroller = (node: Element) => topCard().contains(node.closest("[data-scroller]"));
+      expect(inScroller(line)).toBe(!pinned);
+      expect(inScroller(button("Send email")!)).toBe(false);
     });
 
   test("without room for both, the page scrolls to the card under the notice", async () => {
@@ -1725,6 +1758,10 @@ describe("questions and approvals in the stack on a phone", () => {
         ...(connected ? {} : { accessNeeded: NEEDS_GMAIL }),
       });
     });
+    // Said before the press, since it opens the chat instead of sending.
+    expect(topCard().textContent).toContain(
+      "Google must allow Opengeni to write and send email from your Gmail first. “Send email” opens the chat, where you allow it.",
+    );
     await tap("Edit");
     await actRun(() => typed!(MINE));
     await tap(APPROVE);
@@ -1886,6 +1923,33 @@ describe("questions and approvals in the stack on a phone", () => {
       expect(went).toBe(1);
       // The list doesn't stay open over the page it leads to.
       expect(mounted.container.querySelector("[data-sheet]")).toBeNull();
+    } finally {
+      also = null;
+    }
+  });
+
+  test("the way to what isn't a card is on the page itself when no card is there", async () => {
+    for (const scenario of ["empty", "error"] as const) {
+      await open(scenario);
+      expect(button("Also in your inbox")).toBeUndefined();
+      await close();
+    }
+    let went = 0;
+    also = { label: "Also in your inbox", onPress: () => void (went += 1) };
+    try {
+      await open("empty");
+      expect(text()).toContain("Nothing is waiting");
+      await tap("Also in your inbox");
+      expect(went).toBe(1);
+      await close();
+      await open("error");
+      await tap("Also in your inbox");
+      expect(went).toBe(2);
+      // It goes with the words it stands under.
+      await tap("Try again");
+      await flush(600);
+      expect(text()).toContain(MERGE);
+      expect(button("Also in your inbox")).toBeUndefined();
     } finally {
       also = null;
     }

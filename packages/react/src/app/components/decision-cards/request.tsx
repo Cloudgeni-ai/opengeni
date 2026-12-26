@@ -48,6 +48,8 @@ const frame = (wide: boolean): DecisionFrame => {
       "group-data-[more=true]/request:border-og-border group-data-[panel=true]/card:hidden",
       // In line with the card's own buttons below them.
       wide ? pad : "px-4",
+      // Words above the buttons begin where the text above them does.
+      !wide && "[&_[data-og-review-notice]]:px-1",
     ),
     button: cn(
       "h-auto min-w-0 rounded-[12px] px-4 py-2 text-[15px] leading-5 whitespace-normal active:scale-[0.985] @md/decision:w-full",
@@ -178,6 +180,7 @@ function Approval({ approval, card, onMove }: RequestBodyProps & { approval: Pen
         onReject={() =>
           onMove({ kind: "approval", decision: "reject", said: said(t("decisionCards.declined")) })
         }
+        accessAllowedIn="chat"
         // Asking the account's provider for more is the chat's to do, unless it
         // was allowed since this card was read, as in another tab.
         onAllowAccess={async () => {
