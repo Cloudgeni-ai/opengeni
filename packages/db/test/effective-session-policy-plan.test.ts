@@ -342,11 +342,13 @@ type SyntheticEvent = {
 };
 
 /** Synthetic history from the harness administrator, writer triggers off. The
- * turns differ in effort and latency too, from each other and from the chat. */
+ * turns differ in effort and latency too, from each other and from the chat.
+ * With `analyze: false` the planner's statistics stay as they were before. */
 async function insertHistory(
   grant: { accountId: string; workspaceId: string },
   turns: SyntheticTurn[],
   events: SyntheticEvent[],
+  options: { analyze?: boolean } = {},
 ) {
   await shared.admin.begin(async (tx) => {
     await tx`set local session_replication_role = replica`;
@@ -379,6 +381,7 @@ async function insertHistory(
         ${events.map((event) => event.type)}::text[]
       ) as event(session_id, turn_id, sequence, type)`;
   });
+  if (options.analyze === false) return;
   await shared.admin`analyze session_events`;
   await shared.admin`analyze session_turns`;
 }
@@ -846,6 +849,75 @@ test("the newest starts settle an ordinary chat in one small statement", async (
 }, 180_000);
 
 type PolicyColumns = { model: string; reasoningEffort: string; latencyMode: string };
+
+test("a workspace the statistics do not know yet is not scanned once per person turn", async () => {
+  // Established workspaces, so the statistics list who owns the events.
+  for (let workspace = 0; workspace < 3; workspace += 1) {
+    const settled = await policyWorkspace("Policy settled workspace");
+    const events: SyntheticEvent[] = [];
+    for (let chat = 0; chat < 100; chat += 1) {
+      const sessionId = crypto.randomUUID();
+      for (let index = 0; index < 50; index += 1) {
+        const turnId = crypto.randomUUID();
+        events.push(
+          { sessionId, turnId, sequence: index * 2, type: "turn.queued" },
+          { sessionId, turnId, sequence: index * 2 + 1, type: "turn.started" },
+        );
+      }
+    }
+    await insertHistory(settled, [], events);
+  }
+
+  // A workspace that became busy after that ANALYZE: many other chats, and one
+  // with person turns, a settings write and a long run of automated turns.
+  const grant = await policyWorkspace("Policy new workspace");
+  const session = await policySession(grant);
+  const turns: SyntheticTurn[] = [];
+  const events: SyntheticEvent[] = [];
+  let sequence = 1000;
+  const add = (source: string, model: string) => {
+    const id = crypto.randomUUID();
+    turns.push({ id, sessionId: session.id, source, model });
+    events.push(
+      { sessionId: session.id, turnId: id, sequence: sequence++, type: "turn.queued" },
+      { sessionId: session.id, turnId: id, sequence: sequence++, type: "turn.started" },
+    );
+  };
+  for (let index = 0; index < 100; index += 1) add("user", "older-model");
+  events.push({
+    sessionId: session.id,
+    turnId: null,
+    sequence: sequence++,
+    type: "session.model_settings.updated",
+  });
+  add("user", "person-model");
+  for (let index = 0; index < 300; index += 1) add("system", "automated-model");
+  for (let chat = 0; chat < 100; chat += 1) {
+    const sessionId = crypto.randomUUID();
+    for (let index = 0; index < 100; index += 1) {
+      const turnId = crypto.randomUUID();
+      events.push(
+        { sessionId, turnId, sequence: index * 2, type: "turn.queued" },
+        { sessionId, turnId, sequence: index * 2 + 1, type: "turn.started" },
+      );
+    }
+  }
+  await insertHistory(grant, turns, events, { analyze: false });
+
+  for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
+    const measured = await explainEffectivePolicy(grant, session.id, mode);
+    expect(measured.row?.model).toBe("person-model");
+    console.info(
+      "effective-policy-unknown-workspace",
+      JSON.stringify({ mode, blocks: measured.blocks }),
+    );
+    // A few probes per person turn, never the workspace's events for each.
+    expect(measured.blocks).toBeLessThan(3_000);
+    const { current, previous, read } = await currentAndPreviousPolicies(grant, [session.id], mode);
+    expect(current).toEqual(previous);
+    expect(read).toEqual(previous);
+  }
+}, 180_000);
 
 /** The effective policy of each session from the current statement and from
  * the statement it replaced (an unbounded walk of every start since the last
