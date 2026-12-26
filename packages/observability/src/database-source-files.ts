@@ -410,6 +410,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/sessions/input-wait-state.ts",
   "packages/db/src/sessions/input-waits.ts",
   "packages/db/src/sessions/lineage.ts",
+  "packages/db/src/sessions/latest-messages.ts",
   "packages/db/src/sessions/list-counts.ts",
   "packages/db/src/sessions/list-cursors.ts",
   "packages/db/src/sessions/list-filters.ts",
