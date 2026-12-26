@@ -34,7 +34,9 @@ async function openChat(first: SessionAdminAccess) {
   let read = first;
   const answers: Answer[] = [];
   const sent: unknown[] = [];
+  let held: Promise<void> | undefined;
   const answer = async () => {
+    await held;
     const next = answers.shift();
     if (!next) throw new Error("no answer prepared");
     if (next instanceof Error) throw next;
@@ -72,6 +74,20 @@ async function openChat(first: SessionAdminAccess) {
     // False shows "Couldn't turn off full access. Try again in a moment."
     turnOff: (next: Answer) => send(next, () => hook.result.current!.revoke()),
     dismiss: (next: Answer) => send(next, () => hook.result.current!.dismissEnded()),
+    // The read finishes while turning off is still on its way.
+    turnOffDuringRead: async (next: Answer, readFirst: SessionAdminAccess) => {
+      let done: boolean | undefined;
+      let release = () => {};
+      held = new Promise<void>((resolve) => (release = resolve));
+      answers.push(next);
+      await React.act(async () => {
+        void hook.result.current!.revoke().then((value) => (done = value));
+      });
+      read = readFirst;
+      await hook.rerender({ client: client() });
+      await React.act(async () => release());
+      return done;
+    },
     giveEverywhere: (next: Answer) =>
       send(next, () => hook.result.current!.grant("everywhere", "1")),
     readAgain: async (next: SessionAdminAccess) => {
@@ -94,6 +110,12 @@ test("an older server's answer doesn't count as off, and trying again on a new o
   expect(chat.sent).toEqual([{ endedOnly: false }, { endedOnly: false }]);
   await chat.readAgain(older());
   expect(chat.reach()).toBeNull();
+});
+
+test("access first seen while turning off is on its way still counts", async () => {
+  const chat = await openChat(older({ ...ON, canRevoke: true }));
+  expect(await chat.turnOffDuringRead(older(), HERE)).toBe(false);
+  expect(chat.reach()).toBe("workspace");
 });
 
 test("a new server's answer is taken as it is", async () => {

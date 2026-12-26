@@ -41,6 +41,9 @@ export function useSessionFullAccess(
   const [state, setState] = useState<SessionAdminAccess | null>(null);
   const [reloads, setReloads] = useState(0);
   const busy = useRef(false);
+  // What is known when an answer arrives: a read can finish while a change is on its way.
+  const latest = useRef(state);
+  latest.current = state;
   // The chat on screen: a late answer for another one is dropped.
   const shown = useRef("");
   shown.current = `${workspaceId}/${sessionId}`;
@@ -95,7 +98,7 @@ export function useSessionFullAccess(
       const input = { durationHours: adminAccessDurationHours(duration) };
       await change(async () =>
         withKnownWorkspaceAccess(
-          state,
+          latest.current ?? state,
           reach === "workspace"
             ? await client.grantSessionWorkspaceAccess(workspaceId, sessionId, input)
             : await client.grantSessionAdminAccess(workspaceId, sessionId, input),
@@ -109,7 +112,7 @@ export function useSessionFullAccess(
           const answer = await client.revokeSessionAdminAccess(workspaceId, sessionId, {
             endedOnly,
           });
-          const value = withKnownWorkspaceAccess(state, answer);
+          const value = withKnownWorkspaceAccess(latest.current ?? state, answer);
           stillOn = value !== answer;
           return value;
         }),

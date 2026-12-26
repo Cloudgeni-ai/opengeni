@@ -90,6 +90,9 @@ describe("session full access model", () => {
     expect(withKnownWorkspaceAccess(until("2026-12-26T10:00:00.000Z"), older, now)).toBe(older);
     expect(withKnownWorkspaceAccess(state(), older, now)).toBe(older);
     expect(withKnownWorkspaceAccess(null, older, now)).toBe(older);
+    // An organization that turned full access off has ended it already.
+    const notAllowed = { ...(older as object), allowed: false, canGrant: false } as never;
+    expect(withKnownWorkspaceAccess(on, notAllowed, now)).toBe(notAllowed);
     const answered = state();
     expect(withKnownWorkspaceAccess(on, answered, now)).toBe(answered);
   });
