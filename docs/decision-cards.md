@@ -437,6 +437,13 @@ that merely failed gives none; the card then says "Something the agent tried in
 this chat needs it", which holds whether the agent waits or has finished
 (`packages/db/src/decision-cards/requests.ts`).
 
+An action whose account lacks access says so before the press. In the stack the button
+opens the chat, because only the chat asks the provider: "Google must allow Opengeni to
+write and send email from your Gmail first. “Send email” opens the chat, where you allow
+it." In Opengeni's own chat the press asks the provider and the action then goes ahead,
+which the line says too ("The email is sent as soon as you allow it."). A product that
+embeds the chat keeps the shorter line unless it sets `accessAllowedIn`.
+
 The app reads the rest where the chat reads it: the question from
 `getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws
 the frame, the order and Undo; the middle and the buttons are the same component

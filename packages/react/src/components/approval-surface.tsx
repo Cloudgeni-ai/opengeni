@@ -17,7 +17,11 @@ import {
   type ToolReviewEdits,
 } from "@opengeni/sdk";
 import type { PendingApproval } from "../approvals";
-import { accessNeededWording } from "../auth-needed-presentation";
+import {
+  accessNeededNotice,
+  accessNeededWording,
+  type ApprovalAccessAllowedIn,
+} from "../auth-needed-presentation";
 import { cn } from "../lib/cn";
 import { useErrorMessage } from "../lib/error-message";
 import {
@@ -163,6 +167,13 @@ export type ApprovalSurfaceProps = {
         signal: AbortSignal,
       ) => Promise<boolean>)
     | undefined;
+  /**
+   * Where `onAllowAccess` lets the person allow it, so the card can say what
+   * the press does: `"here"` when it asks the provider and the action then goes
+   * ahead, `"chat"` when it only opens the chat. Without it the card says no more
+   * than that the provider will ask.
+   */
+  accessAllowedIn?: ApprovalAccessAllowedIn | undefined;
   onViewDetails?: ((review: ToolActionReview, path: string) => void) | undefined;
   selectedApprovalId?: string | null | undefined;
   onSelectedApprovalChange?: ((id: string) => void) | undefined;
@@ -264,6 +275,7 @@ function WaitingApprovals({
   showArgumentsWhileLoading = true,
   loadDetails,
   onAllowAccess,
+  accessAllowedIn,
   onViewDetails,
   selectedApprovalId,
   onSelectedApprovalChange,
@@ -933,6 +945,7 @@ function WaitingApprovals({
                       }
                       consentPending={pending?.id === approval.id ? pending.consent : undefined}
                       allowsAccess={Boolean(onAllowAccess)}
+                      accessAllowedIn={accessAllowedIn}
                       accessAllowed={accessAllowed}
                       disabled={
                         // Waiting on the provider's window leaves this card's own
@@ -1009,6 +1022,7 @@ function ApprovalRequest({
   onAnswer,
   consentPending,
   allowsAccess,
+  accessAllowedIn,
   accessAllowed,
   allowsEdits,
   statusLabel,
@@ -1029,6 +1043,7 @@ function ApprovalRequest({
   consentPending: string | undefined;
   /** Approving can ask the provider for access the account lacks. */
   allowsAccess: boolean;
+  accessAllowedIn: ApprovalAccessAllowedIn | undefined;
   /** Access already allowed here, which this card no longer asks for. */
   accessAllowed: (access: ToolReviewAccessNeeded) => boolean;
   disabled: boolean;
@@ -1354,7 +1369,14 @@ function ApprovalRequest({
         {...actions}
         onApprove={() => approve()}
         onApproveEdited={allowsEdits && loaded ? approve : undefined}
-        notice={access ? (allowsAccess ? access.line : access.missingLine) : undefined}
+        notice={
+          access
+            ? allowsAccess
+              ? accessNeededNotice(t, review, access.needed, accessAllowedIn)
+              : access.missingLine
+            : undefined
+        }
+        noticeByButtons={allowsAccess && accessAllowedIn !== undefined}
         interruptible={Boolean(consentPending)}
         approvingLabel={
           consentPending

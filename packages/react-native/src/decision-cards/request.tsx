@@ -187,6 +187,7 @@ function Open(props: {
             onMove(editedApprovalMove(id, edits, said(t("decisionCards.approved")), t))
           }
           loadReview={loadReview}
+          accessAllowedIn="chat"
           // Asking the account's provider for more is the chat's to do. The stack
           // stays behind that chat, so its card may still ask for what was allowed there.
           onAllowAccess={async () => {

@@ -13108,6 +13108,11 @@
       margin-block: calc(var(--spacing) * 2);
     }
   }
+:where(.og-root).\[\&_\[data-og-review-notice\]\]\:px-1,:where(.og-root) .\[\&_\[data-og-review-notice\]\]\:px-1 {
+    & [data-og-review-notice] {
+      padding-inline: calc(var(--spacing) * 1);
+    }
+  }
 :where(.og-root).\[\&_\[data-slot\=relative-time\]\]\:relative,:where(.og-root) .\[\&_\[data-slot\=relative-time\]\]\:relative {
     & [data-slot=relative-time] {
       position: relative;

@@ -1257,6 +1257,25 @@ describe("the stack of decision cards on a phone", () => {
       for (const control of controls) expect(scales(control)).toContain(1.5);
     });
 
+  for (const [size, pinned] of [
+    [1, true],
+    [1.64, false],
+    [3.12, false],
+  ] as const)
+    test(`at text size ${size} the line about access stands ${pinned ? "at the buttons" : "with the text"}`, async () => {
+      fontScale = size;
+      await open("email-access");
+      await flush(600);
+      fontScale = 1;
+      const line = [...topCard().querySelectorAll("span")].find((node) =>
+        node.textContent!.startsWith("Google must allow Opengeni to"),
+      )!;
+      // Outside the card's scroller it would keep its room, however large the text.
+      const inScroller = (node: Element) => topCard().contains(node.closest("[data-scroller]"));
+      expect(inScroller(line)).toBe(!pinned);
+      expect(inScroller(button("Send email")!)).toBe(false);
+    });
+
   test("without room for both, the page scrolls to the card under the notice", async () => {
     await open("answered-elsewhere");
     await tap("Merge");
@@ -1652,6 +1671,10 @@ describe("questions and approvals in the stack on a phone", () => {
         ...(connected ? {} : { accessNeeded: NEEDS_GMAIL }),
       });
     });
+    // Said before the press, since it opens the chat instead of sending.
+    expect(topCard().textContent).toContain(
+      "Google must allow Opengeni to write and send email from your Gmail first. “Send email” opens the chat, where you allow it.",
+    );
     await tap("Edit");
     await actRun(() => typed!(MINE));
     await tap(APPROVE);
