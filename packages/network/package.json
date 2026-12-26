@@ -58,13 +58,13 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
-    "@azure/msal-node": "7.1.2",
-    "undici": "^6.29.1",
-    "ws": "8.23.0"
+    "@azure/msal-node": "7.2.5",
+    "undici": "^8.14.1",
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@types/ws": "^8.18.1",
-    "tsup": "^8.5.0",
+    "tsup": "^9.0.0",
     "typescript": "7.1.2"
   },
   "engines": {
