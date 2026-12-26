@@ -436,6 +436,38 @@ async function withFailedJobs(ctx: Context, runs: Batch["runs"]): Promise<Batch[
 }
 
 /**
+ * Tells whether two of these PR heads share commits that main lacks. Only then
+ * does it matter to a merge whether the earlier one is in the history as a true
+ * merge or as its squash: with nothing shared, the merge base, and so the tree,
+ * is the same. Commits GitHub does not list in full, or not for this head,
+ * count as shared.
+ */
+async function sharing(gh: GitHub, heads: { number: number; head: string }[]) {
+  const commits = new Map<string, Set<string> | null>();
+  if (heads.length > 1) {
+    const listed = await gh.pullCommits(heads.map((h) => h.number));
+    for (const { number, head } of heads) {
+      const own = listed.get(number);
+      commits.set(head, own?.includes(head) ? new Set(own) : null);
+    }
+  }
+  return (one: string, other: string) => {
+    const [a, b] = [commits.get(one), commits.get(other)];
+    return !a || !b || [...a].some((sha) => b.has(sha));
+  };
+}
+
+/**
+ * The tested tree of these members straight on `base`, without their commits.
+ * A PR merges with it as it will with main once they landed: their squashes
+ * only add commits no PR has, so the merge base and both trees are the same.
+ */
+function squashed(gh: GitHub, id: string, base: string, members: Member[]) {
+  const { number, tree } = members.at(-1)!;
+  return gh.createCommit(tree, [base], `Batch ${id}: main as of #${number}`);
+}
+
+/**
  * Members that pushed a new head while their batch runs, whose new head merged
  * at the member's place in the candidate gives exactly the tree CI is testing
  * there. Merging the same main into a branch again or rebasing it does that, so
@@ -472,21 +504,40 @@ async function sameTree(
   });
   if (!moved.length || ctx.dryRun) return same;
   // The candidate each member was merged into: walk the tip's first parents
-  // back through the members' merge commits to the base.
+  // back through its own members' commits to where they start, which is the
+  // base or the candidate of the batch it was built on.
+  const carried = manifest.stackedOn?.count ?? 0;
   const before: string[] = [];
   let sha = tip.parents[0];
-  for (let index = manifest.members.length - 1; index >= 0; index--) {
+  for (let index = manifest.members.length - 1; index >= carried; index--) {
     if (sha === undefined) return same;
-    const merge = await gh.commit(sha);
-    if (merge.tree !== manifest.members[index]!.tree) return same;
-    sha = merge.parents[0];
+    const commit = await gh.commit(sha);
+    if (commit.tree !== manifest.members[index]!.tree) return same;
+    sha = commit.parents[0];
     before[index] = sha!;
   }
-  if (sha !== manifest.base) return same;
+  if (sha === undefined) return same;
+  if (carried) {
+    if ((await gh.commit(sha)).tree !== manifest.members[carried - 1]!.tree) return same;
+  } else if (sha !== manifest.base) return same;
+  let shares: Awaited<ReturnType<typeof sharing>>;
+  try {
+    shares = await sharing(gh, [
+      ...manifest.members,
+      ...moved.map(({ member, head }) => ({ number: member.number, head })),
+    ]);
+  } catch (error) {
+    ctx.log(`Could not recheck the new heads in batch ${manifest.id}: ${String(error)}`);
+    return same;
+  }
   for (const { member, index, head } of moved) {
     const scratch = `${BUILD_PREFIX}${manifest.id}-recheck-${member.number}`;
     try {
-      await gh.createBranch(scratch, before[index]!);
+      const earlier = manifest.members.slice(0, index);
+      const onto = earlier.some((m) => shares(m.head, head))
+        ? await squashed(gh, manifest.id, manifest.base, earlier)
+        : before[index]!;
+      await gh.createBranch(scratch, onto);
       const result = await gh.mergeInto(
         scratch,
         head,
@@ -1005,6 +1056,11 @@ async function versionOverlaps(
 /**
  * Merge the members onto main on a scratch branch with GitHub's own merge,
  * then publish the tip with its manifest as batch/<id>. That one push starts CI.
+ *
+ * Members land as squashes, so a PR stacked on an earlier one meets that PR's
+ * content on main without its commits. A true merge would hide a conflict, or
+ * give another tree, until the batch is half landed. So a member that a later
+ * one shares commits with goes into the candidate as its squash too.
  */
 async function build(
   ctx: Context,
@@ -1017,12 +1073,16 @@ async function build(
   const { gh } = ctx;
   const base = await gh.mainSha();
   const id = ctx.randomId();
-  const scratch = `${BUILD_PREFIX}${id}`;
+  let scratch = `${BUILD_PREFIX}${id}`;
   const built: Member[] = [];
-  // Built on another batch, it starts from that batch's last merge (its tip
+  // Built on another batch, it starts from that batch's last member (its tip
   // without the manifest commit), on the same base, and carries its members.
   let start = base;
   const carried: Member[] = [];
+  const shares = await sharing(gh, [
+    ...(stackedOn?.manifest.members ?? []),
+    ...members.map((pull) => ({ number: pull.number, head: pull.headSha })),
+  ]);
   if (stackedOn) {
     const parentManifest = stackedOn.manifest;
     const tip = await gh.commit(stackedOn.tip);
@@ -1037,13 +1097,23 @@ async function build(
       ctx.log(`Not building on batch ${parentManifest.id}: it is not the candidate it describes`);
       return;
     }
-    start = last;
     carried.push(...ownMembers(parentManifest));
+    // That candidate holds its members' own commits, except where a later one
+    // shares them, so a new PR that shares any starts from the same tree on
+    // main without them. So does every PR when the batch was itself built on
+    // one that has landed: its candidate lacks the commits main has since.
+    start =
+      parentManifest.stackedOn ||
+      members.some((p) => carried.some((m) => shares(m.head, p.headSha)))
+        ? await squashed(gh, id, base, carried)
+        : last;
   }
   let head = start;
+  // Where the scratch branch is; behind `head` once a squash replaced its last merge.
+  let at = start;
   await gh.createBranch(scratch, start);
   try {
-    for (const pull of members) {
+    for (const [index, pull] of members.entries()) {
       // Main moved since this pass observed it; the next pass holds for it.
       if (pull.version) {
         const overlaps = await versionOverlaps(gh, base, pull.headSha, pull.number);
@@ -1054,6 +1124,19 @@ async function build(
               : `Not building Version PR #${pull.number}: it cannot be compared with main`,
           );
           continue;
+        }
+      }
+      if (at !== head) {
+        // A squash does not descend from the merge it replaces, so it gets its own branch.
+        const old = scratch;
+        scratch = `${BUILD_PREFIX}${id}-${index}`;
+        await gh.createBranch(scratch, head);
+        at = head;
+        try {
+          await gh.deleteBranch(old);
+        } catch (error) {
+          // The next pass deletes it.
+          ctx.log(`Could not delete ${old}: ${String(error)}`);
         }
       }
       const result = await gh.mergeInto(
@@ -1074,11 +1157,16 @@ async function build(
           else await park(ctx, pull.number, pull.headSha, CONFLICTING);
         } else
           ctx.log(
-            `Deferring #${pull.number}: it conflicts with an earlier PR in this batch or the one it is built on`,
+            `Deferring #${pull.number}: it conflicts with an earlier PR in this batch or the one it is built on, as that PR will land. It keeps its label and place for a later batch`,
           );
         continue;
       }
-      head = result.sha;
+      at = result.sha;
+      const stacked = members.slice(index + 1).some((p) => shares(pull.headSha, p.headSha));
+      head =
+        stacked && !pull.version
+          ? await gh.createCommit(result.tree, [head], `Batch ${id}: squash #${pull.number}`)
+          : result.sha;
       built.push({
         number: pull.number,
         title: pull.title,

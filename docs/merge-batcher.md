@@ -164,7 +164,13 @@ above).
 2. **Build.** It merges the PRs one by one onto the current `main` with
    GitHub's merge API on a scratch branch, and pushes the result with a
    manifest commit as `batch/<id>`. A PR that conflicts with an earlier one in
-   the same batch waits for the next batch.
+   the same batch waits for a later batch, keeping its label and place. When
+   two PRs share commits (one is stacked on the other), the earlier one goes
+   into the candidate as the squash commit it will land as, because a true
+   merge would hide a conflict, or give another tree, until the batch was half
+   landed. If the later one conflicts with that squash it waits; once the lower
+   PR is on `main`, it is handled like any PR that conflicts with `main`. A
+   stacked pair that merges cleanly this way still shares a batch.
 3. **Test.** The push runs `CI` (and any other workflow that runs on
    `batch/**`, such as the previous-binary database check). CI runs on the
    batch tip exactly what it runs on a `main` push: the full suite
@@ -221,8 +227,9 @@ above).
 
 6. **A second batch built on the running one.** While a batch tests, the
    batcher builds the next batch on top of it instead of waiting for it to
-   land: it starts from the running batch's candidate (its last merge commit),
-   merges the next PRs in line onto it and pushes that as its own
+   land: it starts from the running batch's candidate (its last PR's commit, or
+   the same tree in one commit on `main` when their histories would differ from
+   what lands), merges the next PRs in line onto it and pushes that as its own
    `batch/<id>`, so both test at once. At most two batches run
    (`MERGE_BATCHER_CONCURRENT_BATCHES`, `1` turns it off). The second batch's
    manifest lists the running batch's PRs first, then its own, with the same

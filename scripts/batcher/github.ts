@@ -101,6 +101,11 @@ export interface GitHub {
    * the PR, other than whoever opened it, bots and merge commits left out.
    */
   coAuthors(number: number): Promise<string[]>;
+  /**
+   * The commits of each PR that its base lacked when it was last pushed, or null
+   * when GitHub has more than it lists at once. One request for up to 100 PRs.
+   */
+  pullCommits(numbers: number[]): Promise<Map<number, string[] | null>>;
   /** Paths of the files directly in a directory at a commit. */
   listDirectory(path: string, ref: string): Promise<string[]>;
   /** These files at a commit, keyed by path; a path that is not a file there is absent. */
@@ -413,6 +418,28 @@ export class RestGitHub implements GitHub {
       if (commits.length < 100) break;
     }
     return [...authors.values()];
+  }
+
+  async pullCommits(numbers: number[]) {
+    type Pull = { commits: { totalCount: number; nodes: { commit: { oid: string } }[] } };
+    const [owner, name] = this.repository.split("/");
+    const found = new Map<number, string[] | null>();
+    for (let from = 0; from < numbers.length; from += 100) {
+      const some = numbers.slice(from, from + 100);
+      const data = await this.graphql<{ repository: Record<string, Pull> }>(
+        `query($owner:String!,$name:String!${some.map((_, i) => `,$n${i}:Int!`).join("")}) {
+          repository(owner:$owner,name:$name) {
+            ${some.map((_, i) => `p${i}: pullRequest(number:$n${i}) { commits(first:100) { totalCount nodes { commit { oid } } } }`).join("\n")}
+          }
+        }`,
+        { owner, name, ...Object.fromEntries(some.map((number, i) => [`n${i}`, number])) },
+      );
+      for (const [i, number] of some.entries()) {
+        const { totalCount, nodes } = data.repository[`p${i}`]!.commits;
+        found.set(number, totalCount > nodes.length ? null : nodes.map((n) => n.commit.oid));
+      }
+    }
+    return found;
   }
 
   async listDirectory(path: string, ref: string) {
