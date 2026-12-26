@@ -2716,6 +2716,21 @@ describe("over a chat", () => {
     expect(fixture.answers).toHaveLength(3);
   });
 
+  test("it can be closed while Undo shows, and the answer goes out once", async () => {
+    await openChat();
+    await tap("Merge");
+    await flush(600);
+    // Side by side: neither is in the other's way.
+    expect(button("Undo")).toBeDefined();
+    await tap("Close");
+    expect(closed).toBe(1);
+    expect(fixture.answers).toHaveLength(0);
+    await actRun(() => store.leaveChat("chat-merge"));
+    await flush(6_000);
+    expect(fixture.answers).toHaveLength(1);
+    expect(store.getSnapshot().waiting.some((each) => each.id === "merge")).toBe(false);
+  });
+
   test("its close button leaves the cards waiting", async () => {
     await openChat();
     await tap("Close");

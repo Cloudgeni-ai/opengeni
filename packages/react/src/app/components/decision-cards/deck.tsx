@@ -794,59 +794,63 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 : "grid-rows-[auto_auto_minmax(0,1fr)_auto] px-3 pt-2.5 pb-[max(4px,env(safe-area-inset-bottom))]",
             )}
           >
-            <div className="relative mb-2 h-[54px]">
-              {wide ? null : (
+            <div className="mb-2 flex h-[54px] items-center gap-1">
+              <div className="relative h-full min-w-0 flex-1">
+                {wide ? null : (
+                  <div
+                    {...inertProps(busy)}
+                    className={cn(
+                      "flex h-full items-center gap-1 px-1 transition-opacity duration-[120ms]",
+                      chat && "pr-0",
+                      busy && "opacity-0",
+                    )}
+                  >
+                    {title}
+                    {filter}
+                    {props.actions}
+                    {stack.loaded ? (
+                      <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        aria-label={
+                          waiting.length === 0
+                            ? t("decisionCards.seeAllCards")
+                            : t("decisionCards.waitingCount", { count: waiting.length })
+                        }
+                        onClick={() => setListOpen(true)}
+                        className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-og-border bg-og-surface-1 px-3.5 text-[15px] leading-5 font-semibold text-og-fg tabular-nums transition-colors duration-[120ms] hover:bg-og-surface-2"
+                      >
+                        <LayersIcon aria-hidden="true" className="size-4 text-og-fg-muted" />
+                        {waiting.length}
+                      </button>
+                    ) : null}
+                  </div>
+                )}
                 <div
-                  {...inertProps(busy)}
-                  className={cn(
-                    "flex h-full items-center gap-1 px-1 transition-opacity duration-[120ms]",
-                    busy && "opacity-0",
-                  )}
+                  ref={bar}
+                  role="status"
+                  onFocus={() => {
+                    barFocused.current = true;
+                  }}
                 >
-                  {title}
-                  {filter}
-                  {props.actions}
-                  {stack.loaded ? (
-                    <button
-                      type="button"
-                      aria-haspopup="dialog"
-                      aria-label={
-                        waiting.length === 0
-                          ? t("decisionCards.seeAllCards")
-                          : t("decisionCards.waitingCount", { count: waiting.length })
-                      }
-                      onClick={() => setListOpen(true)}
-                      className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-og-border bg-og-surface-1 px-3.5 text-[15px] leading-5 font-semibold text-og-fg tabular-nums transition-colors duration-[120ms] hover:bg-og-surface-2"
-                    >
-                      <LayersIcon aria-hidden="true" className="size-4 text-og-fg-muted" />
-                      {waiting.length}
-                    </button>
-                  ) : null}
-                  {chat ? (
-                    <button
-                      type="button"
-                      aria-label={t("decisionCards.close")}
-                      onClick={chat.onClose}
-                      className="-mr-1.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-[10px] text-og-fg-muted transition-colors duration-[120ms] hover:bg-og-hover hover:text-og-fg"
-                    >
-                      <XIcon aria-hidden="true" className="size-[18px]" />
-                    </button>
+                  {undoable && undoCard ? (
+                    <UndoBar key={undoable.id} card={undoCard} unsent={undoable} onUndo={undo} />
+                  ) : wide ? (
+                    told
                   ) : null}
                 </div>
-              )}
-              <div
-                ref={bar}
-                role="status"
-                onFocus={() => {
-                  barFocused.current = true;
-                }}
-              >
-                {undoable && undoCard ? (
-                  <UndoBar key={undoable.id} card={undoCard} unsent={undoable} onUndo={undo} />
-                ) : wide ? (
-                  told
-                ) : null}
               </div>
+              {chat && !wide ? (
+                // Beside Undo too: they needn't wait for it to go.
+                <button
+                  type="button"
+                  aria-label={t("decisionCards.close")}
+                  onClick={chat.onClose}
+                  className="-mr-0.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-[10px] text-og-fg-muted transition-colors duration-[120ms] hover:bg-og-hover hover:text-og-fg"
+                >
+                  <XIcon aria-hidden="true" className="size-[18px]" />
+                </button>
+              ) : null}
             </div>
             {wide ? null : (
               <div>

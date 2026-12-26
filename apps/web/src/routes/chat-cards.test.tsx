@@ -200,6 +200,24 @@ test("after the last answer has gone out it closes by itself, and the chip is go
   expect(chip()).toBeNull();
 });
 
+test("it can be closed while Undo shows, and the answer goes out once", async () => {
+  const { answers, inbox } = await open();
+  await openCards();
+  await key("ArrowRight");
+  await until(() => button("Undo") !== undefined);
+  await actRun(() => button("Close")!.click());
+  await until(() => dialog() === null);
+  expect(answers).toHaveLength(0);
+  expect(count()).toBe("2");
+  // Its time runs on in the chat.
+  await pass(4_000);
+  await until(() => answers.length > 0);
+  await actRun(() => inbox.cards!.store!.flush());
+  await pass(50);
+  expect(answers).toHaveLength(1);
+  expect(count()).toBe("2");
+});
+
 test("a card's link to its chat closes the cards", async () => {
   const { router } = await open();
   await openCards();

@@ -4977,6 +4977,9 @@
 :where(.og-root).pt-px,:where(.og-root) .pt-px {
     padding-top: 1px;
   }
+:where(.og-root).pr-0,:where(.og-root) .pr-0 {
+    padding-right: calc(var(--spacing) * 0);
+  }
 :where(.og-root).pr-0\.5,:where(.og-root) .pr-0\.5 {
     padding-right: calc(var(--spacing) * 0.5);
   }

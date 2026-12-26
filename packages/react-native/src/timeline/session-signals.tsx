@@ -10,7 +10,7 @@ import {
   sessionGoalStateLabel,
 } from "@opengeni/react/session-agents-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Keyboard,
@@ -20,10 +20,12 @@ import {
   View,
   type TextStyle,
 } from "react-native";
+import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { SessionRow } from "./session-list";
 import { BottomSheet, BottomSheetScrollView } from "./sheet";
+import { useLiquidGlass } from "./scroll-edge";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { sessionArchived } from "@opengeni/react/timeline-model";
@@ -83,14 +85,7 @@ export function SessionSignals(props: {
   const close = () => setOpen(null);
   return (
     <>
-      <ScrollView
-        horizontal
-        // A chip works at the first tap while the person is writing too.
-        keyboardShouldPersistTaps="handled"
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: 6, alignItems: "center", padding: SIGNAL_SHADOW_ROOM_PX }}
-        style={{ flexGrow: 0, flexShrink: 1 }}
-      >
+      <ChipRow>
         {cards ? (
           <Chip
             icon="layers"
@@ -134,7 +129,7 @@ export function SessionSignals(props: {
             onPress={() => setOpen("commands")}
           />
         ) : null}
-      </ScrollView>
+      </ChipRow>
 
       <BottomSheet open={open === "goal"} onClose={close} accessibilityLabel={m.goal}>
         {goal && props.goal ? <GoalPanel goal={props.goal} readOnly={props.readOnly} /> : null}
@@ -161,6 +156,65 @@ export function SessionSignals(props: {
         {open === "commands" ? props.renderCommands(close) : null}
       </BottomSheet>
     </>
+  );
+}
+
+const EDGE_PX = 20;
+
+/** The chips in one row that scrolls sideways, fading out where more of it follows. */
+function ChipRow({ children }: { children: ReactNode }) {
+  const glass = useLiquidGlass();
+  const at = useRef({ x: 0, room: 0, width: 0 });
+  const [more, setMore] = useState({ before: false, after: false });
+  const measured = (now: Partial<typeof at.current>) => {
+    const { room, width, x } = Object.assign(at.current, now);
+    // The room around the chips has nothing to show.
+    const before = x > SIGNAL_SHADOW_ROOM_PX;
+    const after = room > 0 && x + room < width - SIGNAL_SHADOW_ROOM_PX;
+    setMore((was) => (was.before === before && was.after === after ? was : { before, after }));
+  };
+  return (
+    <View style={{ flexGrow: 0, flexShrink: 1 }}>
+      <ScrollView
+        horizontal
+        // A chip works at the first tap while the person is writing too.
+        keyboardShouldPersistTaps="handled"
+        showsHorizontalScrollIndicator={false}
+        scrollEventThrottle={32}
+        onLayout={(event) => measured({ room: event.nativeEvent.layout.width })}
+        onContentSizeChange={(width) => measured({ width })}
+        onScroll={(event) => measured({ x: event.nativeEvent.contentOffset.x })}
+        contentContainerStyle={{ gap: 6, alignItems: "center", padding: SIGNAL_SHADOW_ROOM_PX }}
+        style={{ flexGrow: 0, flexShrink: 1 }}
+      >
+        {children}
+      </ScrollView>
+      {/* Only over the screen's own fade: it would show as a patch over the conversation. */}
+      {glass && more.before ? <Edge side="left" /> : null}
+      {glass && more.after ? <Edge side="right" /> : null}
+    </View>
+  );
+}
+
+function Edge({ side }: { side: "left" | "right" }) {
+  const { bg } = useNativeTimelineTheme().colors;
+  const id = useId();
+  const [from, to] = side === "left" ? [1, 0] : [0, 1];
+  return (
+    <Svg
+      pointerEvents="none"
+      width={EDGE_PX}
+      height="100%"
+      style={{ position: "absolute", top: 0, bottom: 0, [side]: 0 }}
+    >
+      <Defs>
+        <LinearGradient id={id} x1="0" y1="0" x2="1" y2="0">
+          <Stop offset="0" stopColor={bg} stopOpacity={from} />
+          <Stop offset="1" stopColor={bg} stopOpacity={to} />
+        </LinearGradient>
+      </Defs>
+      <Rect x="0" y="0" width={EDGE_PX} height="100%" fill={`url(#${id})`} />
+    </Svg>
   );
 }
 

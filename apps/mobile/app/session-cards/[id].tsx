@@ -38,6 +38,14 @@ function SessionCards({ sessionId, store }: { sessionId: string; store: Decision
   const theme = useNativeTimelineTheme();
   const insets = useSafeAreaInsets();
   const { stack } = useAppDecisionCards();
+  // Once: their press and the last answer going out can come together, and a
+  // second step back would leave the chat too.
+  const left = useRef(false);
+  const leave = useCallback((go: () => void) => {
+    if (left.current) return;
+    left.current = true;
+    go();
+  }, []);
   useLayoutEffect(() => {
     store.enterChat(sessionId);
     return () => store.leaveChat(sessionId);
@@ -46,16 +54,19 @@ function SessionCards({ sessionId, store }: { sessionId: string; store: Decision
   const here = stack?.chat === sessionId;
   const was = useRef(here);
   useEffect(() => {
-    if (was.current && !here) close();
+    if (was.current && !here) leave(close);
     was.current = here;
-  }, [here]);
-  const chat = useMemo(() => ({ onClose: close }), []);
+  }, [here, leave]);
+  const chat = useMemo(() => ({ onClose: () => leave(close) }), [leave]);
   const onOpenChat = useCallback(
     (card: DecisionCard) =>
-      card.sessionId === sessionId
-        ? close()
-        : router.replace(appSessionPath(card.sessionId, card.workspaceId, card.eventSequence)),
-    [sessionId],
+      leave(
+        card.sessionId === sessionId
+          ? close
+          : () =>
+              router.replace(appSessionPath(card.sessionId, card.workspaceId, card.eventSequence)),
+      ),
+    [leave, sessionId],
   );
   return (
     <View
