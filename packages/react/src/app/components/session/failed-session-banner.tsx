@@ -1,4 +1,5 @@
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
+import { useSessionUiFeature } from "../../lib/session-ui-features";
 import { AlertTriangleIcon } from "lucide-react";
 import {
   isMachineTurnedOffMessage,
@@ -150,6 +151,7 @@ export function FailedSessionBanner({
     creditGap,
     stopRefusal,
     showPurchasePrompts,
+    useSessionUiFeature("refusalAdvice"),
   );
   const machineAllow = machineAccess && !structuralFailure ? allowMachine : undefined;
   // A Free organization without a verified card: Add a card is the one

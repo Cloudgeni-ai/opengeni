@@ -42,6 +42,9 @@ import { InferenceRegionRestrictedError } from "@opengeni/runtime/model-call";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { HTTPException } from "hono/http-exception";
 
+/** A public error message is cut after this many bytes; the SDK keeps as much. */
+export const API_PUBLIC_ERROR_MESSAGE_MAX_BYTES = 512;
+
 type ApiHttpErrorOptions = {
   code: ErrorCode;
   message: string;

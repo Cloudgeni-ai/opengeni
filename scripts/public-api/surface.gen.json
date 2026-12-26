@@ -15809,6 +15809,7 @@
         "$.card": "object! null",
         "$.card.brand": "string!",
         "$.card.last4": "string!",
+        "$.ownCardMissing": "boolean?",
         "$.required": "boolean!",
         "$.verified": "boolean!"
       }
@@ -48191,6 +48192,7 @@
       "decisionCardHeldBack": "value",
       "DecisionCardInstead": "type",
       "decisionCardLastWords": "value",
+      "decisionCardLeansNo": "value",
       "decisionCardListLine": "value",
       "DecisionCardLost": "type",
       "decisionCardLostWords": "value",

@@ -53,6 +53,9 @@ beforeAll(async () => {
   await owned.admin`alter table scheduled_task_runs add column if not exists steer_outcome text`;
   // It also stores history rows, whose image_note 2208 adds.
   await owned.admin`alter table session_history_items add column if not exists image_note text`;
+  // And its attempts, whose provider_refusal 2278 adds.
+  await owned.admin`alter table session_turn_attempts
+    add column if not exists provider_refusal jsonb`;
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";

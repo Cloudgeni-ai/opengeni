@@ -1,3 +1,4 @@
+import { CLAUDE_REFUSAL_MESSAGE } from "@opengeni/contracts/provider-refusal";
 import {
   MACHINE_ACCESS_REQUIRED_CODE,
   machineAccessNeededMessage,
@@ -241,6 +242,13 @@ export function classifyProviderFailure(
   return null;
 }
 
+/**
+ * Claude judges the whole conversation, so a refused request left in it is
+ * often refused again.
+ */
+const CLAUDE_REFUSED =
+  "Claude refused this request. Trying again in this chat is often refused too. Narrow the task, or start a new chat.";
+
 /** Summarize recorded evidence without guessing a provider, expiry or reset time. */
 export function failedSessionCopy(
   failure: SessionFailureSummary,
@@ -255,6 +263,8 @@ export function failedSessionCopy(
    */
   stopRefusal?: CreditRefusalKind | null,
   showPurchasePrompts = true,
+  /** Say what the person can do after Claude refused (`SessionUiFeatures.refusalAdvice`). */
+  refusalAdvice = false,
 ): {
   reason: string;
   unavailableModel: boolean;
@@ -426,6 +436,25 @@ export function failedSessionCopy(
       unavailableModel: false,
       compaction: true,
       ...(diagnostic ? { detail: diagnostic } : {}),
+    };
+  }
+  if (
+    refusalAdvice &&
+    failure.safetyRefusal &&
+    !creditExhausted &&
+    diagnostic?.includes(CLAUDE_REFUSAL_MESSAGE)
+  ) {
+    const refusal = failure.providerRefusal;
+    return {
+      reason: CLAUDE_REFUSED,
+      unavailableModel: false,
+      detail: [
+        refusal?.explanation ? `Claude's reason: ${refusal.explanation}` : null,
+        refusal?.category ? `Category: ${refusal.category}` : null,
+        diagnostic,
+      ]
+        .filter(Boolean)
+        .join("\n"),
     };
   }
   // An own-key or API stop names its one fix; free credit for another model
