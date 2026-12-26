@@ -178,6 +178,34 @@ describe("an answered approval", () => {
     expect(item.resolvedAt).toBe(new Date(Date.UTC(2026, 8, 30) + 4000).toISOString());
   });
 
+  test("says what the person wrote when they declined, only when it is known to be theirs", () => {
+    const said = (payload: Record<string, unknown>, asked = [sendEmail]) =>
+      noticeDisplayText(
+        englishText,
+        notice(
+          buildTimeline(englishText, [
+            ...asking(asked),
+            event(
+              4,
+              "user.approvalDecision",
+              {
+                approvalId: "call-1",
+                decision: "reject",
+                message: "Say Thursday instead.",
+                ...payload,
+              },
+              null as unknown as string,
+            ),
+          ]),
+        ),
+      );
+    expect(said({ messageBy: "person" })).toBe(
+      "You declined “Send email”. You said: “Say Thursday instead.”",
+    );
+    expect(said({})).toBe("You declined “Send email”.");
+    expect(said({ messageBy: "person", decision: "approve" })).toBe("You approved “Send email”.");
+  });
+
   test("waits for every action of the request before reading as answered", () => {
     const deploy = { id: "call-2", name: "deploy", rawItem: { callId: "call-2" } };
     const partial = buildTimeline(englishText, [

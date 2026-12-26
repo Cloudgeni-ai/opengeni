@@ -40,7 +40,10 @@ import {
 } from "@opengeni/runtime/sandbox";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { attachedBrowserViewer } from "../../attached-browser-viewer";
+import {
+  attachedBrowserViewer,
+  explainMachineAsAttachedBrowser,
+} from "../../attached-browser-viewer";
 import {
   deriveBrowserControllerAdminToken,
   deriveBrowserSessionControllerTokens,
@@ -530,7 +533,10 @@ export function registerBrowserCollectionRoutes(
           error: interactionFailure(error),
         }).catch(() => undefined);
       }
-      throw browserRouteError(error, "open");
+      throw browserRouteError(
+        await explainMachineAsAttachedBrowser(deps, grant, workspaceId, error),
+        "open",
+      );
     }
   });
 }

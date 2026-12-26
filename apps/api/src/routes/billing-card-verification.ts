@@ -230,6 +230,7 @@ async function cardVerificationStatus(
     // A wallet card doesn't answer a hold that asks for the card itself.
     verified: card !== null && !standing.cardRequired,
     canVerify: owner,
+    ownCardMissing: standing.cardInherited,
     card: card ? { brand: card.brand, last4: card.last4 } : null,
   });
 }

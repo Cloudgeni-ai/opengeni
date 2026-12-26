@@ -5,6 +5,7 @@ import {
   decisionCardAwayDay,
   decisionCardAwayOptions,
   decisionCardMonth,
+  decisionCardLeansNo,
   decisionCardNo,
   decisionCardTime,
   decisionCardHeldBack,
@@ -484,6 +485,7 @@ function Buttons(props: DecisionCardFooterProps) {
   const t = useOpenGeniText();
   const yes = decisionCardYes(card, choiceId, t, decisionCardHeldBack(card, fill));
   const no = decisionCardNo(card);
+  const leansNo = decisionCardLeansNo(card, choiceId);
   const drawing = Boolean(card.html) && fill === null;
   const slow = useSlow(drawing, 1_000);
   // Halves while both labels fit in one; a longer one takes the room it needs.
@@ -495,10 +497,17 @@ function Buttons(props: DecisionCardFooterProps) {
       {card.html && !card.wordsOnly ? <GoesWith button={yes.label} fill={fill} /> : null}
       {no || !card.wordsOnly ? (
         <View style={LINE}>
-          {no ? <CardButton label={no.label} onPress={() => onMove(no.move)} style={half} /> : null}
+          {no ? (
+            <CardButton
+              primary={leansNo}
+              label={no.label}
+              onPress={() => onMove(no.move)}
+              style={half}
+            />
+          ) : null}
           {card.wordsOnly ? null : (
             <CardButton
-              primary
+              primary={!leansNo}
               label={yes.label}
               // Not dimmed for the moment before the card's own HTML is here.
               disabled={yes.move === null && (!drawing || slow)}

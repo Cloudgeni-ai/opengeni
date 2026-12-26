@@ -494,6 +494,8 @@ export type NoticeItem = {
     facts?: Array<{ label: string; value: string }>;
     /** automatic_reject: Opengeni declined it, not the person. */
     decision?: "approve" | "reject" | "automatic_reject";
+    /** What the person wrote when they declined it, where the decision says it is theirs. */
+    declinedSaying?: string;
   }>;
   /**
    * A decision recorded for this wait's turn while it waited that names none

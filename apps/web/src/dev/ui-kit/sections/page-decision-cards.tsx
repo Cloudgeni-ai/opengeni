@@ -14,6 +14,7 @@ import {
 import { Button } from "@opengeni/react/ui/button";
 import usageA from "../../../../../mobile/assets/lab/usage-a.webp";
 import usageB from "../../../../../mobile/assets/lab/usage-b.webp";
+import { AlsoInInbox } from "../../../components/inbox-also";
 import { KitCanvas, KitSection } from "../kit";
 
 /*
@@ -113,7 +114,11 @@ function Deck(props: {
   return (
     <AppContext.Provider value={value}>
       <Stage fill={props.fill}>
-        <DecisionDeck store={store} subjectId={DECISION_CARDS_FIXTURE_SUBJECT} />
+        <DecisionDeck
+          store={store}
+          subjectId={DECISION_CARDS_FIXTURE_SUBJECT}
+          also={<AlsoInInbox workspaceId={DECISION_CARDS_FIXTURE_WORKSPACES[0]!.id} />}
+        />
       </Stage>
     </AppContext.Provider>
   );
