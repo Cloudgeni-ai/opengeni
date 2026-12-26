@@ -1145,6 +1145,29 @@ spec:
             user_impact: 'Opening workspaces and session lists feels slow in the app.'
             next_step: 'Check database CPU and slow queries before adding API pods.'
             description: Workspace or session reads have stayed slow (p95 over 2 seconds in every 5-minute window for 10 minutes) and degrade the interactive control plane. A few-second burst, such as one page load during a slow query or pod start, does not page. Inspect database CPU, active queries, event append latency, and request volume before scaling API pods.
+        # A read one person needs can take 45 seconds while p95 looks fine, or
+        # come too seldom for a p95 at all. So count the reads over 10 seconds,
+        # per route. Left out: reads that wait for a browser, a computer or a
+        # connected machine, event streams, and tool calls over MCP.
+        - alert: OpenGeniApiReadsOverTenSeconds
+          # Prometheus 3 stores the "10" bucket as le="10.0".
+          expr: |
+            (
+              sum by (route) (increase(opengeni_http_request_duration_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",method="GET",route!~".*/(browser|computer)-sessions/.*|.*/stream|.*/stream-capabilities|.*/mcp(/.*)?"}[30m]))
+              -
+              sum by (route) (increase(opengeni_http_request_duration_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",method="GET",route!~".*/(browser|computer)-sessions/.*|.*/stream|.*/stream-capabilities|.*/mcp(/.*)?",le=~"10(\\.0)?"}[30m]))
+            ) >= 3
+          labels:
+            severity: warning
+            notification_policy: investigate
+          annotations:
+            summary: '{{ "{{ printf `%.0f` $value }}" }} reads of {{ "{{ $labels.route }}" }} took more than 10 seconds in the last 30 minutes.'
+            headline: 'A page takes more than 10 seconds to load'
+            value: '{{ "{{ printf `%.0f` $value }}" }} slow reads in 30 minutes'
+            user_impact: 'Someone using this part of the product waits more than 10 seconds for it to load, or gives up.'
+            next_step: 'Find the slowest statement for this route in pg_stat_statements and read its plan with the same role and row security settings as the API. If many routes fire together, check the database and the API pods first.'
+            description: Fires on at least 3 GET requests to the same route that each took more than 10 seconds within 30 minutes, whatever the p95 is. Clears when 30 minutes have passed without a third one. Leaves out reads that wait for a browser, a computer or a connected machine, event streams, and MCP.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # Requests that hang on a blocked event loop are often cut off by a
         # liveness restart before they complete, so the latency histogram above
         # never records them. The event-loop delay gauge reports the worst
