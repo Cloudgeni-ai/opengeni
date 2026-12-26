@@ -58,7 +58,7 @@ export function latestStartedSessionTurnQuery(
  */
 function startedSessionTurnQuery(
   db: Database,
-  workspaceId: string,
+  workspaceId: string | SQL,
   sessionId: string | SQL,
   respectSettingsBoundary: boolean,
 ) {
@@ -210,13 +210,27 @@ const turnPolicyColumns = {
 /** The chosen turn, read by id. The id is one scalar subquery so the lookup
  * keeps a primary-key bound; the session is compared with IS NOT DISTINCT FROM
  * (see startedSessionTurnQuery). */
-function turnById(workspaceId: string, sessionId: string | SQL, turnId: SQL) {
+function turnById(workspaceId: string | SQL, sessionId: string | SQL, turnId: SQL) {
   return and(
-    eq(schema.sessionTurns.workspaceId, workspaceId),
+    sql`${schema.sessionTurns.workspaceId} = ${workspaceId}`,
     sql`${schema.sessionTurns.id} = ${turnId}`,
     sql`${schema.sessionTurns.sessionId} is not distinct from ${sessionId}`,
   );
 }
+
+/** The listed session's own keys, for every probe of its events and turns.
+ *
+ * The workspace is read from the row, not passed as the caller's parameter.
+ * Both are the same value, but a custom plan looks a parameter's value up in
+ * the table statistics. For a workspace that became active after the last
+ * ANALYZE it finds nothing there and expects one row from any index that starts
+ * with the workspace. It then may read one turn's events by scanning every
+ * event of the workspace, once per turn. The value of a column of the outer row
+ * is unknown while planning, so the plan rests on average sizes instead. */
+const listedSession = {
+  id: sql`${schema.sessions.id}`,
+  workspaceId: sql`${schema.sessions.workspaceId}`,
+};
 
 type PolicyRow = Pick<
   typeof schema.sessions.$inferSelect,
@@ -295,7 +309,7 @@ export function recentSessionPolicyQuery(
   workspaceId: string,
   sessionIds: readonly string[],
 ) {
-  const sessionId = sql`${schema.sessions.id}`;
+  const { id: sessionId, workspaceId: listedWorkspaceId } = listedSession;
   const boundary = db
     .select({
       sequence: sql<number>`coalesce(max(${schema.sessionEvents.sequence}), -1)`.as("sequence"),
@@ -303,7 +317,7 @@ export function recentSessionPolicyQuery(
     .from(schema.sessionEvents)
     .where(
       and(
-        eq(schema.sessionEvents.workspaceId, workspaceId),
+        eq(schema.sessionEvents.workspaceId, listedWorkspaceId),
         eq(schema.sessionEvents.sessionId, sessionId),
         eq(schema.sessionEvents.type, "session.model_settings.updated"),
       ),
@@ -312,7 +326,7 @@ export function recentSessionPolicyQuery(
   // Named by its table: a bare "sequence" would resolve to the started event's.
   const boundarySequence = sql`settings_boundary.sequence`;
   const startsAfterWrite = sql`from ${schema.sessionEvents} started
-    where started.workspace_id = ${workspaceId}
+    where started.workspace_id = ${listedWorkspaceId}
       and started.session_id = ${sessionId}
       and started.type = 'turn.started'
       and started.sequence > ${boundarySequence}`;
@@ -327,14 +341,14 @@ export function recentSessionPolicyQuery(
     cross join lateral (
       select turn.id, turn.source, turn.model, turn.reasoning_effort, turn.latency_mode
       from ${schema.sessionTurns} turn
-      where turn.workspace_id = ${workspaceId}
+      where turn.workspace_id = ${listedWorkspaceId}
         and turn.id = recent.turn_id
         and turn.session_id is not distinct from ${sessionId}
       offset 0
     ) candidate
     where coalesce(case when candidate.source in ('user', 'api') then (
       select min(accepted.sequence) from ${schema.sessionEvents} accepted
-      where accepted.workspace_id = ${workspaceId}
+      where accepted.workspace_id = ${listedWorkspaceId}
         and accepted.session_id = ${sessionId}
         and accepted.turn_id = candidate.id
         and accepted.type = 'turn.queued'
@@ -366,7 +380,7 @@ export function effectiveSessionPolicyQuery(
   workspaceId: string,
   sessionIds: readonly string[],
 ) {
-  const latest = startedSessionTurnQuery(db, workspaceId, sql`${schema.sessions.id}`, true).as(
+  const latest = startedSessionTurnQuery(db, listedSession.workspaceId, listedSession.id, true).as(
     "latest_started_policy",
   );
   return db
