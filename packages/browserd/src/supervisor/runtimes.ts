@@ -857,14 +857,15 @@ export abstract class SupervisorRuntimes extends SupervisorState {
    * first. One that ends later is still never sent the change again: whether
    * it opened the tab is unknown. */
   protected async openWithRecovery<T>(runtime: Runtime, operation: () => Promise<T>): Promise<T> {
-    return await this.mutateWithRecovery(runtime, async () => {
+    return await this.presented(runtime, async () => {
+      // A relaunch that fails ends the call: it is not tried a second time.
       if (
         this.relaunchable(runtime) &&
         !runtime.driver.requiresExplicitProfileRestore &&
         (await runtime.driver.connectionState?.()) === "lost"
       )
         await this.recoverRuntimeAfterLoss(runtime, "browser_lost");
-      return await operation();
+      return await this.mutateWithRecovery(runtime, operation);
     });
   }
 

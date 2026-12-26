@@ -504,6 +504,39 @@ describe("BrowserSupervisor", () => {
     );
   });
 
+  test("opening a tab tries a relaunch that fails only once", async () => {
+    let ended = false;
+    let factories = 0;
+    await withSupervisor(
+      async ({ supervisor }) => {
+        const session = reference(18);
+        await supervisor.createSession({
+          ...session,
+          headed: false,
+          transport: { kind: "managed", engine: "chromium" },
+        });
+        ended = true;
+        await expect(supervisor.openTarget(session)).rejects.toThrow("fixture cannot start");
+        expect(factories).toBe(2);
+        // The next call can try again.
+        expect((await supervisor.openTarget(session)).target.url).toBe("about:blank");
+        expect(factories).toBe(3);
+      },
+      {
+        onFactory: () => {
+          factories += 1;
+        },
+        driverHooks: {
+          available: (instance) => instance > 1 || !ended,
+          connectionState: () => undefined,
+          start: (instance) => {
+            if (instance === 2) throw new Error("fixture cannot start");
+          },
+        },
+      },
+    );
+  });
+
   test("a browser that ends while it opens a tab is relaunched but never asked again", async () => {
     let ended = false;
     let factories = 0;
