@@ -1040,6 +1040,20 @@ describe("the stack of decision cards on a phone", () => {
     expect(button("1 more choice below")).toBeUndefined();
   });
 
+  test("an end that shows only while the page takes its size hasn't been seen", async () => {
+    await open("questions");
+    // All of it fits while the sheet opens, and then not.
+    await fill(720, 700);
+    expect(button("More below")).toBeUndefined();
+    await fill(660, 700);
+    expect(button("More below")).toBeDefined();
+    // It stands there long enough to be read: the keyboard then takes room without a word of it.
+    await fill(720, 700);
+    await flush(600);
+    await fill(660, 700);
+    expect(button("More below")).toBeUndefined();
+  });
+
   test("the next question begins at its top, and says again that it goes on", async () => {
     await open("questions");
     await fill(400, 700);

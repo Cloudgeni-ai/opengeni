@@ -7,10 +7,10 @@ import {
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
 import * as Haptics from "expo-haptics";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, useNavigation } from "expo-router";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { GestureDetector } from "react-native-gesture-handler";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { useAnimatedReaction, useAnimatedStyle } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
@@ -33,6 +33,8 @@ import { useAppInbox, useInboxAttention } from "@/inbox-store";
 import { useKeyboardShown } from "@/keyboard-frame";
 import { isCapturing, useMeetingRecorder } from "@/meetings";
 import { dismissToHome } from "@/navigation";
+import { closePage } from "@/close-page";
+import { useOverSheet } from "@/over-sheet";
 import { drawerEdgeSwipe, openSessionsDrawer } from "@/sessions-drawer";
 import { useSidebarHiddenEntries } from "@/use-sidebar-layout";
 
@@ -68,7 +70,12 @@ export function TabScreen({ tab, children }: { tab: AppTab; children: ReactNode 
   // The pan may only start at the left edge and must move sideways first, so
   // taps and vertical scrolls everywhere else go to the screen as before. The
   // chats menu comes out under the finger and settles where it is let go.
-  const edgeSwipe = useMemo(() => drawerEdgeSwipe(EDGE_SWIPE_WIDTH), []);
+  // Over a sheet the menu would come out behind it.
+  const overSheet = useOverSheet();
+  const edgeSwipe = useMemo(
+    () => (overSheet ? Gesture.Pan().enabled(false) : drawerEdgeSwipe(EDGE_SWIPE_WIDTH)),
+    [overSheet],
+  );
   return (
     <GestureDetector gesture={edgeSwipe}>
       <View style={{ flex: 1 }} collapsable={false}>
@@ -274,27 +281,42 @@ export function AppTabBar({ current }: { current: AppTab }) {
   );
 }
 
-/** The chats-menu button a place above Home shows where Back would be. */
-export function ChatsMenuButton() {
+function CornerButton(props: { icon: "menu" | "x"; label: string; onPress: () => void }) {
   const theme = useNativeTimelineTheme();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="Open chats"
+      accessibilityLabel={props.label}
       hitSlop={8}
-      onPress={openChatsMenu}
+      onPress={props.onPress}
       style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
     >
-      <Icon name="menu" size={20} color={theme.colors.fg} />
+      <Icon name={props.icon} size={20} color={theme.colors.fg} />
     </Pressable>
   );
 }
 
+function ChatsMenuButton() {
+  return <CornerButton icon="menu" label="Open chats" onPress={openChatsMenu} />;
+}
+
+/**
+ * What a place above Home shows where Back would be, when it draws its own header:
+ * the chats menu. That opens behind a sheet, so over one it is Close.
+ */
+export function TabCornerButton() {
+  const navigation = useNavigation();
+  if (!useOverSheet()) return <ChatsMenuButton />;
+  return <CornerButton icon="x" label="Close" onPress={() => closePage(navigation)} />;
+}
+
 /**
  * Header options for a place above Home: no Back (the bar moves between
- * places) and the chats menu in its spot, as on Home.
+ * places) and the chats menu in its spot, as on Home. Over a sheet the menu
+ * would open behind it, so there the place has Close, like any page.
  */
-export function tabHeaderOptions(renderThemed: (node: ReactNode) => ReactNode) {
+export function useTabHeaderOptions(renderThemed: (node: ReactNode) => ReactNode) {
+  if (useOverSheet()) return {};
   return {
     headerBackVisible: false,
     gestureEnabled: false,

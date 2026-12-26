@@ -130,6 +130,8 @@ export function DeleteAccount({ lab }: { lab?: AccountDeletionApi }) {
         ...(options.done
           ? {
               headerBackVisible: false,
+              // Over a sheet the layout gives a page Close; Done is the only way on.
+              unstable_headerLeftItems: undefined,
               gestureEnabled: false,
               ...(Platform.OS === "ios"
                 ? {

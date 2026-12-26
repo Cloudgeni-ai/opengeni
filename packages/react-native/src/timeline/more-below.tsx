@@ -21,6 +21,12 @@ import { Icon } from "./icon";
 import { CARD_CONTROL_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "./theme";
 
 /**
+ * How long the end has to show to have been seen, where nobody scrolled to it. A
+ * page that opens as a sheet is laid out taller at first, and may show it then.
+ */
+const SEEN_MS = 500;
+
+/**
  * Whether a scroll view has more under its lower edge, or some gone above, and
  * the handlers that measure it. `onLayout` is for what holds both the scroll view
  * and the line under it: its height is the same with and without the line.
@@ -47,13 +53,19 @@ export function useMoreBelow(
   const [line, setLine] = useState(false);
   const page = useRef<DecisionCardPage>({ version, offset: 0, view: 0, content: 0 });
   const end = useRef<DecisionCardPage | null>(null);
+  const seen = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const next = useRef(0);
   const lineHeight = DECISION_CARD_MORE_LINE * textScale(fontScale, CARD_CONTROL_MAX_FONT_SCALE);
   const measure = useCallback(
     (change: Partial<DecisionCardPage>) => {
       page.current = { ...page.current, ...change };
       const now = decisionCardGoesOn(page.current, end.current, lineHeight);
-      end.current = now.end;
+      clearTimeout(seen.current);
+      if (now.end === end.current || page.current.offset > 1) end.current = now.end;
+      else
+        seen.current = setTimeout(() => {
+          end.current = now.end;
+        }, SEEN_MS);
       next.current = now.next;
       setMore(now.more);
       setLine(now.line);
@@ -61,6 +73,7 @@ export function useMoreBelow(
     },
     [lineHeight],
   );
+  useEffect(() => () => clearTimeout(seen.current), []);
   useEffect(() => {
     const another = page.current.version !== version;
     measure({ version, ...(fromTop && another ? { offset: 0 } : null) });

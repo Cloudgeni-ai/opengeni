@@ -21,6 +21,7 @@ import { AppKeyboardProvider } from "@/keyboard-frame";
 import { MeetingRecorderProvider } from "@/meetings";
 import { SessionsDrawerBackdrop, SessionsDrawerHost } from "@/sessions-drawer";
 import { NotificationRouting, notifyUnsentMessage } from "@/notifications";
+import { pageOptions } from "@/over-sheet";
 import { phoneLocale } from "@/phone-locale";
 import { settleNotedRequest, subscribeRequested, whileSigningIn } from "@/sign-in-return";
 import { canOpenLabRoutes } from "@/store-review";
@@ -128,7 +129,7 @@ function AppStack() {
   // sheet, iOS starts a page afresh when that changes, which takes back what the
   // page itself said, and so on without end.
   return (
-    <Stack screenOptions={{ headerShown: true }}>
+    <Stack screenOptions={pageOptions}>
       <Stack.Screen name="index" options={{ title: "Opengeni" }} />
       <Stack.Protected guard={canOpenLabRoutes(__DEV__)}>
         <Stack.Screen name="lab" />

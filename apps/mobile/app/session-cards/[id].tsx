@@ -7,6 +7,7 @@ import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { appSessionPath } from "@/app-links";
 import { AppDecisionDeck } from "@/decision-deck";
+import { closePage } from "@/close-page";
 import { useAppDecisionCards } from "@/inbox-store";
 import { AppThemeProvider } from "@/theme";
 
@@ -28,9 +29,7 @@ export default function SessionCardsScreen() {
 function useCloseThis(): () => void {
   const navigation = useNavigation();
   return useCallback(() => {
-    if (!navigation.canGoBack()) return;
-    // Without a target it is the screen in front that goes.
-    navigation.dispatch((state: { key: string }) => ({ type: "GO_BACK", target: state.key }));
+    if (navigation.canGoBack()) closePage(navigation);
   }, [navigation]);
 }
 
