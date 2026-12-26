@@ -34,6 +34,7 @@ import {
   type RequestMove,
 } from "./decision-card-requests";
 import {
+  chatStandsUnder,
   DECISION_CARDS_OFF_RECHECK_MS,
   DECISION_CARDS_UNSENT_PREFIX,
   rememberDecisionCards,
@@ -50,6 +51,7 @@ import { dismissUnsentToolReview } from "./tool-review-unsent-model";
 export { readDecisionCardControls, type DecisionCardFilled } from "./decision-card-controls";
 export {
   DECISION_CARDS_UNSENT_PREFIX,
+  decisionCardsInChat,
   decisionCardsNeedingYou,
   entriesBesideCards,
   type DecisionCardStorage,
@@ -167,6 +169,8 @@ export type DecisionCardLost = {
   asked: DecisionCardAsked;
   move: DecisionCardMove;
   instead: DecisionCardInstead;
+  /** The card's chat, where it was known. */
+  sessionId?: string | undefined;
 };
 
 /** Something about a card on screen that the person should hear about once. */
@@ -216,6 +220,10 @@ export type DecisionStackSnapshot = {
   everywhere: readonly DecisionCard[];
   /** The workspace the person looks at alone; null for all of them. */
   only: string | null;
+  /** The chat whose cards, and those of the chats below it, the person looks at alone. */
+  chat: string | null;
+  /** Which chat each chat here was started from, as far up as the person can open them. */
+  sessionParents: ReadonlyMap<string, string>;
   /** Every workspace where something waits, and how much; also the one looked at alone when nothing does. */
   workspaces: readonly { id: string; waiting: number }[];
   /** How much waits in the workspaces the filter leaves out. */
@@ -318,7 +326,38 @@ type Loaded = {
   cards: readonly DecisionCard[];
   /** Questions and approvals the person answered lately, wherever they did. */
   answered: readonly AnsweredDecisionCardRequest[];
+  /** Which chat each of their chats was started from, and those in turn. */
+  parents: ReadonlyMap<string, string>;
 };
+
+const NO_PARENTS: ReadonlyMap<string, string> = new Map();
+
+/**
+ * Whether what happened in a chat is told with the cards the person looks at.
+ * Always where that isn't known, and while they look at more than one chat's.
+ */
+export function toldWithDecisionCards(
+  stack: Pick<DecisionStackSnapshot, "chat" | "sessionParents">,
+  sessionId: string | undefined,
+): boolean {
+  if (stack.chat === null || sessionId === undefined) return true;
+  return chatStandsUnder(sessionId, stack.chat, stack.sessionParents);
+}
+
+/**
+ * Whether one chat's cards are dealt with, so that they can close by themselves:
+ * nothing waits, can be undone, is on its way or still has to be told.
+ */
+export function decisionCardsInChatDone(
+  stack: Pick<
+    DecisionStackSnapshot,
+    "away" | "chat" | "current" | "loaded" | "lost" | "notice" | "unsent" | "withAgents"
+  >,
+): boolean {
+  const { away, chat, current, loaded, lost, notice, unsent, withAgents } = stack;
+  if (chat === null || !loaded || current || notice || lost.length > 0) return false;
+  return ![...withAgents, ...away].some((card) => unsent.has(card.id));
+}
 
 /** As a row to look back on. Its words come from the answer itself, in the reader's language. */
 function answeredCard(
@@ -569,6 +608,11 @@ export class DecisionStackStore {
   private stopped = false;
   /** The workspace the person looks at alone. */
   private filter: string | null = null;
+  /** The chat they look at alone, and where they were in their stack before that. */
+  private chat: {
+    sessionId: string;
+    before: { currentId: string | null; passed: Set<string>; changingId: string | null };
+  } | null = null;
   /** Something pressing that came while another card was on screen. */
   private newsId: string | null = null;
   /** The requests in the stack, and those that left it lately, with when they were last read. */
@@ -645,6 +689,21 @@ export class DecisionStackStore {
     return cards;
   }
 
+  /** Whether the person sees this card with the chat or the workspace they look at alone. */
+  private among(card: Pick<DecisionCard, "sessionId" | "workspaceId">): boolean {
+    const { chat, filter, loaded } = this;
+    if (chat) return chatStandsUnder(card.sessionId, chat.sessionId, loaded?.parents ?? NO_PARENTS);
+    return !filter || card.workspaceId === filter;
+  }
+
+  /** A card that comes on screen ends a look at something it isn't among. */
+  private reveal(card: DecisionCard): void {
+    if (this.among(card)) return;
+    this.chat = null;
+    if (!this.among(card)) this.filter = null;
+    this.cached = null;
+  }
+
   private build(): DecisionStackSnapshot {
     const unsent = new Map(this.moves.map((move) => [move.cardId, move]));
     const waitingEverywhere: DecisionCard[] = [];
@@ -652,7 +711,9 @@ export class DecisionStackStore {
     const withAgents: DecisionCard[] = [];
     const away: DecisionCard[] = [];
     const settled: DecisionCard[] = [];
-    const inView = (card: DecisionCard) => !this.filter || card.workspaceId === this.filter;
+    const inView = (card: DecisionCard) => this.among(card);
+    const chat = this.chat?.sessionId ?? null;
+    const sessionParents = this.loaded?.parents ?? NO_PARENTS;
     let changing: DecisionCard | null = null;
     for (const card of this.cards()) {
       const open = card.state === "waiting" || card.state === "away" || card.state === "assumed";
@@ -715,15 +776,19 @@ export class DecisionStackStore {
           ? nextDecisionCard(waiting, reading.id, this.passed)
           : null,
       waiting,
-      only: this.filter,
+      only: chat ? null : this.filter,
+      chat,
+      sessionParents,
       everywhere: waitingEverywhere,
-      workspaces: [...counts].map(([id, count]) => ({ id, waiting: count })),
-      elsewhere: waitingEverywhere.length - waiting.length,
+      // One chat's cards are shown without the rest.
+      workspaces: chat ? [] : [...counts].map(([id, count]) => ({ id, waiting: count })),
+      elsewhere: chat ? 0 : waitingEverywhere.length - waiting.length,
       needsYou: waitingEverywhere.filter((card) => card.kind === "decision").length,
       requestIds: new Set(this.requestsSeen.keys()),
       news:
-        waitingEverywhere.find((card) => card.id === this.newsId && card.id !== current?.id) ??
-        null,
+        (chat ? waiting : waitingEverywhere).find(
+          (card) => card.id === this.newsId && card.id !== current?.id,
+        ) ?? null,
       changing: changing !== null,
       forYou,
       withAgents,
@@ -734,14 +799,19 @@ export class DecisionStackStore {
       unsent,
       picks: this.picks,
       filled: this.filled,
-      notice: this.notice,
-      lost: this.lost,
+      // What is about another chat's card is told where that card is.
+      notice: this.notice && (!chat || inView(this.notice.card)) ? this.notice : null,
+      lost: this.lost.filter(({ sessionId }) =>
+        toldWithDecisionCards({ chat, sessionParents }, sessionId),
+      ),
       given,
     };
   }
 
   private undoable(): UnsentDecisionCardMove | null {
     const latest = this.moves.find((move) => move.id === this.latestId);
+    const card = latest && this.moved.get(latest.id);
+    if (this.chat && !(card && this.among(card))) return null;
     return latest && latest.sendAt > Date.now() && !this.sending.has(latest.id) ? latest : null;
   }
 
@@ -861,10 +931,11 @@ export class DecisionStackStore {
     this.readAgain = false;
     const read = ++this.reads;
     try {
-      const { answered, cards, enabled } = await this.options.client.listDecisionCards({
-        requests: true,
-        skillChanges: decidesSkillChanges(this.options.client),
-      });
+      const { answered, cards, enabled, sessionParents } =
+        await this.options.client.listDecisionCards({
+          requests: true,
+          skillChanges: decidesSkillChanges(this.options.client),
+        });
       if (this.outdated(read)) return;
       const shown = this.getSnapshot().current;
       const before = this.loaded;
@@ -872,6 +943,7 @@ export class DecisionStackStore {
         enabled: enabled === true,
         cards: Array.isArray(cards) ? cards : [],
         answered: answered ?? [],
+        parents: new Map(Object.entries(sessionParents ?? {})),
       };
       this.remember(this.loaded.enabled);
       this.error = null;
@@ -884,7 +956,7 @@ export class DecisionStackStore {
       if (this.outdated(read)) return;
       // A server from before decision cards has none.
       if (error instanceof OpenGeniApiError && error.status === 404) {
-        this.loaded = { enabled: false, cards: [], answered: [] };
+        this.loaded = { enabled: false, cards: [], answered: [], parents: NO_PARENTS };
         this.remember(false);
         this.error = null;
       } else this.error = error;
@@ -928,17 +1000,17 @@ export class DecisionStackStore {
 
   /** Look at another waiting card. Those above it count as looked past. */
   show = (cardId: string): void => {
-    if (!this.waits(cardId)) return;
-    const { filter } = this;
-    if (filter && this.cards().find((card) => card.id === cardId)?.workspaceId !== filter) {
-      this.filter = null;
-      this.cached = null;
-    }
+    const card = this.waits(cardId) && this.cards().find((each) => each.id === cardId);
+    if (!card) return;
+    const { chat, filter } = this;
+    this.reveal(card);
     if (this.newsId === cardId) this.newsId = null;
     const { waiting, current } = this.getSnapshot();
-    if (cardId === current?.id) return this.filter === filter ? undefined : this.changed();
-    const index = waiting.findIndex((card) => card.id === cardId);
-    this.passed = new Set(waiting.slice(0, index).map((card) => card.id));
+    if (cardId === current?.id) {
+      return this.filter === filter && this.chat === chat ? undefined : this.changed();
+    }
+    const index = waiting.findIndex((each) => each.id === cardId);
+    this.passed = new Set(waiting.slice(0, index).map((each) => each.id));
     this.changingId = null;
     this.currentId = cardId;
     this.changed();
@@ -949,6 +1021,31 @@ export class DecisionStackStore {
     if (this.filter === workspaceId) return;
     this.filter = workspaceId;
     this.changingId = null;
+    this.changed();
+  };
+
+  /**
+   * Look at the cards of one chat and the chats below it alone, from the top,
+   * until {@link leaveChat}. What they looked at before is there again then.
+   */
+  enterChat = (sessionId: string): void => {
+    if (this.chat?.sessionId === sessionId) return;
+    const { changingId, currentId, passed } = this;
+    this.chat = { sessionId, before: this.chat?.before ?? { changingId, currentId, passed } };
+    this.changingId = null;
+    this.currentId = null;
+    this.passed = new Set();
+    this.changed();
+  };
+
+  /** Look at the whole stack again, where they were. Nothing when they look at something else already. */
+  leaveChat = (sessionId: string): void => {
+    if (this.chat?.sessionId !== sessionId) return;
+    const { before } = this.chat;
+    this.chat = null;
+    this.changingId = before.changingId;
+    this.currentId = before.currentId;
+    this.passed = before.passed;
     this.changed();
   };
 
@@ -1227,7 +1324,7 @@ export class DecisionStackStore {
     if (card?.state === "assumed") this.changingId = card.id;
     else this.currentId = undoable.cardId;
     // It was answered where the filter didn't hide it.
-    if (card && this.filter && card.workspaceId !== this.filter) this.filter = null;
+    if (card) this.reveal(card);
     if (card && card.revision !== undoable.revision) {
       this.notice = { key: ++this.noticeKey, card, kind: "changed" };
     }
@@ -1280,7 +1377,7 @@ export class DecisionStackStore {
     const instead = this.standsInstead(now, card, answer);
     if (instead) this.notice = { key: ++this.noticeKey, card: now, ...instead };
     if (now.state === "waiting") {
-      if (this.filter && now.workspaceId !== this.filter) this.filter = null;
+      this.reveal(now);
       this.changingId = null;
       this.currentId = now.id;
     } else if (now.state === "assumed") this.changingId = now.id;
@@ -1673,7 +1770,9 @@ export class DecisionStackStore {
     { id, cardId, asked, move }: Pick<UnsentDecisionCardMove, "id" | "cardId" | "asked" | "move">,
     instead: DecisionCardInstead,
   ): void {
-    const entry = { id, cardId, asked, move, instead };
+    const card = this.moved.get(id) ?? this.loaded?.cards.find((each) => each.id === cardId);
+    const at = card ? { sessionId: card.sessionId } : {};
+    const entry = { id, cardId, asked, move, instead, ...at };
     this.keepLost((lost) => [...lost.filter((each) => each.id !== id), entry].slice(-LOST_MAX));
     // It says more than the line about the same card.
     this.notice = null;

@@ -821,6 +821,51 @@ describe("who may see and answer", () => {
     ).rejects.toThrow("can't open this chat");
   });
 
+  test("the list says which chats a card's chat stands under, as far as they may see", async () => {
+    const { accountId, ada, agent, bea, http, main, second } = await team();
+    await setMemberNotificationsAllowed(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: bea,
+      allowed: true,
+    });
+    const [top, middle, low, own, apart] = [
+      await agent(),
+      await agent(),
+      await agent(),
+      await agent({ visibility: "user_private" }),
+      await agent({ workspaceId: second }),
+    ];
+    const under = async (child: typeof top, parent: typeof top) =>
+      await shared!.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update sessions set parent_session_id = ${parent.session.id},
+          root_session_id = ${top.session.id} where id = ${child.session.id}`;
+      });
+    await under(middle, top);
+    await under(low, middle);
+    const parents = async (subjectId = ada) =>
+      (await http(subjectId, "GET", "/v1/decision-cards?requests=true")).json.sessionParents;
+    expect(await parents()).toEqual({});
+    await low.tool({ action: "post", key: "a", card: card("Ship it?"), deciders: [ada, bea] });
+    await apart.tool({ action: "post", key: "b", card: card("Bill it?") });
+    const whole = {
+      [low.session.id]: middle.session.id,
+      [middle.session.id]: top.session.id,
+    };
+    expect(await parents()).toEqual(whole);
+    // A question too, and nothing twice.
+    await middle.pause({ question: "Which box?" });
+    expect(await parents()).toEqual(whole);
+    // The way up ends at a chat the person can't open.
+    await under(middle, own);
+    expect(await parents()).toEqual({
+      [low.session.id]: middle.session.id,
+      [middle.session.id]: own.session.id,
+    });
+    expect(await parents(bea)).toEqual({ [low.session.id]: middle.session.id });
+  });
+
   test("a teammate who isn't asked sees the chat but can't answer its card", async () => {
     const { bea, agent, stack, answer } = await team();
     const release = await agent();

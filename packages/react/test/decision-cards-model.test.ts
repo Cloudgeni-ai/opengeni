@@ -46,6 +46,8 @@ import {
   decisionCardWay,
   decisionCardWhen,
   decisionCardYes,
+  decisionCardsInChat,
+  decisionCardsInChatDone,
   decisionCardsNeedingYou,
   nextDecisionCard,
   entriesBesideCards,
@@ -109,6 +111,8 @@ function server(cards: DecisionCard[]) {
     enabled: true,
     /** What the person answered to questions and approvals before this app started. */
     answered: undefined as AnsweredDecisionCardRequest[] | undefined,
+    /** Which chat each chat was started from; an older server doesn't say. */
+    sessionParents: undefined as Record<string, string> | undefined,
     /** How often the stack was asked for. */
     reads: 0,
     /** Whether the last read asked for questions and approvals too. */
@@ -160,9 +164,9 @@ function server(cards: DecisionCard[]) {
       state.reads += 1;
       state.withRequests = options.requests === true;
       state.withSkillChanges = options.skillChanges === true;
-      const { answered, enabled, cards: now } = state;
+      const { answered, enabled, cards: now, sessionParents } = state;
       await state.slow.shift();
-      return { enabled, cards: now, answered };
+      return { enabled, cards: now, answered, sessionParents };
     },
     answerDecisionCard: async (target: { id: string }, request: AnswerDecisionCardRequest) => {
       state.answers.push(request);
@@ -2689,5 +2693,191 @@ describe("the order, one workspace, and news", () => {
     await store.refresh();
     store.show("flood");
     expect(store.getSnapshot()).toMatchObject({ news: null, current: { id: "flood" } });
+  });
+});
+
+describe("one chat's cards, over that chat", () => {
+  /** "top" started "sub", which started "deep"; "else" is a chat of its own. */
+  const family = (...cards: DecisionCard[]) => {
+    const api = server(cards);
+    api.sessionParents = { sub: "top", deep: "sub" };
+    return api;
+  };
+  const from = (id: string, sessionId: string, over: Partial<DecisionCard> = {}) =>
+    card(id, { sessionId, ...over });
+  /** What the chat says waits, which has to be what opens. */
+  const counted = (store: DecisionStackStore, chat = "top") =>
+    ids(decisionCardsInChat(store.getSnapshot(), chat));
+
+  test("its own and those of every chat below it, in the stack's order", async () => {
+    const store = await open(
+      family(from("a", "else"), from("b", "deep"), from("c", "top"), from("d", "sub")),
+    );
+    expect(counted(store)).toEqual(["b", "c", "d"]);
+    expect(counted(store, "sub")).toEqual(["b", "d"]);
+    expect(counted(store, "deep")).toEqual(["b"]);
+    expect(counted(store, "nothing here")).toEqual([]);
+    store.enterChat("top");
+    expect(store.getSnapshot()).toMatchObject({
+      chat: "top",
+      current: { id: "b" },
+      next: { id: "c" },
+      elsewhere: 0,
+      workspaces: [],
+    });
+    expect(ids(store.getSnapshot().waiting)).toEqual(counted(store));
+    // Every card still counts on the badge and keeps its alert.
+    expect(ids(store.getSnapshot().everywhere)).toEqual(["a", "b", "c", "d"]);
+    expect(decisionCardsNeedingYou(store.getSnapshot())).toBe(4);
+  });
+
+  test("an older server says only which chat a card is from", async () => {
+    const api = family(from("b", "deep"), from("c", "top"));
+    api.sessionParents = undefined;
+    expect(counted(await open(api))).toEqual(["c"]);
+  });
+
+  test("a chat that stands under itself ends", async () => {
+    const api = family(from("b", "deep"));
+    api.sessionParents = { deep: "sub", sub: "deep" };
+    const store = await open(api);
+    expect(counted(store)).toEqual([]);
+    expect(counted(store, "sub")).toEqual(["b"]);
+  });
+
+  test("the count and what opens stay the same through every answer", async () => {
+    const api = family(from("a", "else"), from("b", "deep"), from("c", "top"), from("d", "sub"));
+    const store = await open(api);
+    store.enterChat("top");
+    const same = (...expected: string[]) => {
+      expect(counted(store)).toEqual(expected);
+      expect(ids(store.getSnapshot().waiting)).toEqual(expected);
+    };
+    store.move(store.getSnapshot().current!, yes);
+    same("c", "d");
+    store.undo();
+    same("b", "c", "d");
+    expect(store.getSnapshot().current?.id).toBe("b");
+    // Put away until tomorrow.
+    store.move(store.getSnapshot().current!, { kind: "away", until: "2026-01-06T07:00:00.000Z" });
+    same("c", "d");
+    expect(ids(store.getSnapshot().away)).toEqual(["b"]);
+    await pass(DECISION_CARD_UNDO_MS);
+    same("c", "d");
+    // Its agent takes one back, and another is answered on the phone.
+    api.set("c", { state: "withdrawn", withdrawnBecause: "Found it." });
+    await store.refresh();
+    same("d");
+    api.set("d", { state: "done" });
+    await store.refresh();
+    same();
+    expect(store.getSnapshot().current).toBeNull();
+    expect(ids(store.getSnapshot().everywhere)).toEqual(["a"]);
+  });
+
+  test("closing it leaves the inbox where it was", async () => {
+    const api = family(from("a", "else"), from("b", "top"), from("c", "else"), from("d", "sub"));
+    api.cards = api.cards.map((each) => (each.id === "c" ? { ...each, workspaceId: "v" } : each));
+    const store = await open(api);
+    store.show("c");
+    store.only("v");
+    store.enterChat("top");
+    expect(store.getSnapshot()).toMatchObject({ only: null, current: { id: "b" } });
+    store.show("d");
+    expect(store.getSnapshot()).toMatchObject({ chat: "top", current: { id: "d" } });
+    store.leaveChat("another");
+    expect(store.getSnapshot().chat).toBe("top");
+    store.leaveChat("top");
+    expect(store.getSnapshot()).toMatchObject({ chat: null, only: "v", current: { id: "c" } });
+    // What they had looked past stays behind them.
+    store.only(null);
+    expect(store.getSnapshot().next?.id).toBe("d");
+  });
+
+  test("opened from one of its own chats, it shows that chat, and goes back to the inbox", async () => {
+    const store = await open(family(from("a", "else"), from("b", "deep"), from("c", "top")));
+    store.show("c");
+    store.enterChat("top");
+    store.enterChat("sub");
+    expect(ids(store.getSnapshot().waiting)).toEqual(["b"]);
+    store.leaveChat("top");
+    expect(store.getSnapshot().chat).toBe("sub");
+    store.leaveChat("sub");
+    expect(store.getSnapshot().current?.id).toBe("c");
+  });
+
+  test("a notification's card from another chat ends it, and stays on screen", async () => {
+    const store = await open(family(from("a", "else"), from("b", "top"), from("c", "else")));
+    store.enterChat("top");
+    store.open("c");
+    expect(store.getSnapshot()).toMatchObject({ chat: null, current: { id: "c" } });
+    store.leaveChat("top");
+    expect(store.getSnapshot().current?.id).toBe("c");
+  });
+
+  test("only what is about its own cards is told there", async () => {
+    const api = family(from("a", "else"), from("b", "sub", { revision: 2 }), from("c", "top"));
+    const store = await open(api);
+    // Answered in the inbox: it can be undone there, not here.
+    store.move(store.getSnapshot().current!, yes);
+    expect(store.getSnapshot().undoable?.cardId).toBe("a");
+    store.enterChat("top");
+    expect(store.getSnapshot().undoable).toBeNull();
+    // It turns out not to count.
+    api.failures = [new OpenGeniApiError(422, "{}")];
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(store.getSnapshot().lost).toEqual([]);
+    // One of its own does.
+    api.failures = [new OpenGeniApiError(422, "{}")];
+    store.move(store.getSnapshot().current!, yes);
+    expect(store.getSnapshot().undoable?.cardId).toBe("b");
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(store.getSnapshot().lost.map((each) => each.cardId)).toEqual(["b"]);
+    // Something pressing from another chat waits for the inbox, which tells it all.
+    api.cards = [...api.cards, from("fire", "else", { priority: 5 })];
+    await store.refresh();
+    expect(store.getSnapshot().news).toBeNull();
+    store.leaveChat("top");
+    expect(store.getSnapshot().lost.map((each) => each.cardId)).toEqual(["a", "b"]);
+    expect(store.getSnapshot().news?.id).toBe("fire");
+  });
+
+  test("it is done once the last answer is with its agent, and nothing has to be told", async () => {
+    const api = family(from("a", "else"), from("b", "top"));
+    const store = await open(api);
+    const done = () => decisionCardsInChatDone(store.getSnapshot());
+    expect(done()).toBe(false);
+    store.enterChat("top");
+    expect(done()).toBe(false);
+    api.failures = [new TypeError("offline")];
+    store.move(store.getSnapshot().current!, yes);
+    // It can still be undone, and then it still has to go out.
+    expect(done()).toBe(false);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(done()).toBe(false);
+    await pass(2_000);
+    expect(api.answers).toHaveLength(2);
+    expect(done()).toBe(true);
+    // The rest of the inbox is never done this way.
+    store.leaveChat("top");
+    expect(done()).toBe(false);
+  });
+
+  test("not done while an answer that didn't count has to be told", async () => {
+    const api = family(from("b", "top"));
+    const store = await open(api);
+    store.enterChat("top");
+    api.failures = [
+      new OpenGeniApiError(
+        409,
+        JSON.stringify({ card: api.set("b", { state: "withdrawn" }), reason: "withdrawn" }),
+      ),
+    ];
+    store.move(store.getSnapshot().current!, yes);
+    await pass(DECISION_CARD_UNDO_MS);
+    expect(store.getSnapshot().current).toBeNull();
+    expect(decisionCardsInChatDone(store.getSnapshot())).toBe(false);
+    store.dismissLost(store.getSnapshot().lost[0]!.id);
+    expect(decisionCardsInChatDone(store.getSnapshot())).toBe(true);
   });
 });

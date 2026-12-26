@@ -2678,6 +2678,12 @@
 :where(.og-root).min-w-16,:where(.og-root) .min-w-16 {
     min-width: calc(var(--spacing) * 16);
   }
+:where(.og-root).min-w-17,:where(.og-root) .min-w-17 {
+    min-width: calc(var(--spacing) * 17);
+  }
+:where(.og-root).min-w-21,:where(.og-root) .min-w-21 {
+    min-width: calc(var(--spacing) * 21);
+  }
 :where(.og-root).min-w-24,:where(.og-root) .min-w-24 {
     min-width: calc(var(--spacing) * 24);
   }
@@ -6065,6 +6071,9 @@
 :where(.og-root).grayscale,:where(.og-root) .grayscale {
     --tw-grayscale: grayscale(100%);
     filter: var(--tw-blur,) var(--tw-brightness,) var(--tw-contrast,) var(--tw-grayscale,) var(--tw-hue-rotate,) var(--tw-invert,) var(--tw-saturate,) var(--tw-sepia,) var(--tw-drop-shadow,);
+  }
+:where(.og-root).\!filter,:where(.og-root) .\!filter {
+    filter: var(--tw-blur,) var(--tw-brightness,) var(--tw-contrast,) var(--tw-grayscale,) var(--tw-hue-rotate,) var(--tw-invert,) var(--tw-saturate,) var(--tw-sepia,) var(--tw-drop-shadow,) !important;
   }
 :where(.og-root).backdrop-blur,:where(.og-root) .backdrop-blur {
     --tw-backdrop-blur: blur(8px);
@@ -10458,9 +10467,19 @@
       height: calc(var(--spacing) * 11);
     }
   }
+:where(.og-root).max-sm\:h-\[calc\(100dvh-max\(20px\,env\(safe-area-inset-top\)\)\)\],:where(.og-root) .max-sm\:h-\[calc\(100dvh-max\(20px\,env\(safe-area-inset-top\)\)\)\] {
+    @media (width < 40rem) {
+      height: calc(100dvh - max(20px, env(safe-area-inset-top)));
+    }
+  }
 :where(.og-root).max-sm\:h-auto,:where(.og-root) .max-sm\:h-auto {
     @media (width < 40rem) {
       height: auto;
+    }
+  }
+:where(.og-root).max-sm\:max-h-none,:where(.og-root) .max-sm\:max-h-none {
+    @media (width < 40rem) {
+      max-height: none;
     }
   }
 :where(.og-root).max-sm\:w-auto,:where(.og-root) .max-sm\:w-auto {
@@ -10753,6 +10772,11 @@
       height: calc(var(--spacing) * 72);
     }
   }
+:where(.og-root).sm\:h-\[min\(780px\,calc\(100dvh-48px\)\)\],:where(.og-root) .sm\:h-\[min\(780px\,calc\(100dvh-48px\)\)\] {
+    @media (width >= 40rem) {
+      height: min(780px, calc(100dvh - 48px));
+    }
+  }
 :where(.og-root).sm\:max-h-72,:where(.og-root) .sm\:max-h-72 {
     @media (width >= 40rem) {
       max-height: calc(var(--spacing) * 72);
@@ -10766,6 +10790,11 @@
 :where(.og-root).sm\:max-h-\[85vh\],:where(.og-root) .sm\:max-h-\[85vh\] {
     @media (width >= 40rem) {
       max-height: 85vh;
+    }
+  }
+:where(.og-root).sm\:max-h-none,:where(.og-root) .sm\:max-h-none {
+    @media (width >= 40rem) {
+      max-height: none;
     }
   }
 :where(.og-root).sm\:w-6,:where(.og-root) .sm\:w-6 {
@@ -11043,6 +11072,11 @@
 :where(.og-root).sm\:gap-x-2,:where(.og-root) .sm\:gap-x-2 {
     @media (width >= 40rem) {
       column-gap: calc(var(--spacing) * 2);
+    }
+  }
+:where(.og-root).sm\:rounded-\[20px\],:where(.og-root) .sm\:rounded-\[20px\] {
+    @media (width >= 40rem) {
+      border-radius: 20px;
     }
   }
 :where(.og-root).sm\:rounded-og-lg,:where(.og-root) .sm\:rounded-og-lg {

@@ -5,6 +5,7 @@ import {
   Clock3Icon,
   CornerDownRightIcon,
   InboxIcon,
+  LayersIcon,
   ListOrderedIcon,
   Loader2Icon,
   MessageCircleQuestionIcon,
@@ -91,6 +92,7 @@ function useLiveElapsed(
 
 export function SessionChromeView({
   sessionStatus,
+  waitingCards,
   needsYou,
   wait,
   queue,
@@ -247,6 +249,7 @@ export function SessionChromeView({
   };
 
   const hasCommandsPanel = commandsPanel != null;
+  const cardsCount = waitingCards?.count ?? 0;
   const needsKind = needsYou?.kind;
   const needsTitle = needsYou?.title;
   const needsCount = needsYou?.count;
@@ -271,6 +274,15 @@ export function SessionChromeView({
       tone: SessionChromeSignalTone;
       icon: ReactNode;
     }> = [];
+    if (cardsCount > 0) {
+      rows.push({
+        id: "cards",
+        label: t("decisionCards.chatCards", { count: cardsCount }),
+        title: t("decisionCards.chatCardsLabel", { count: cardsCount }),
+        tone: "waiting",
+        icon: <LayersIcon className="size-3" />,
+      });
+    }
     if (needsView) {
       rows.push({
         id: "needs",
@@ -397,6 +409,7 @@ export function SessionChromeView({
     }
     return rows;
   }, [
+    cardsCount,
     commandsCount,
     hasCommandsPanel,
     active,
@@ -678,25 +691,26 @@ export function SessionChromeView({
     ) : null;
 
   const hasActivity = signals.some((signal) => ACTIVITY_SIGNAL_IDS.includes(signal.id));
-  // On a phone the goal and Activity float over the conversation; the rest
-  // (and every panel) stays in the row.
+  // On a phone the cards, the goal and Activity float over the conversation;
+  // the rest (and every panel) stays in the row.
+  const floats = (signal: (typeof signals)[number]) =>
+    signal.id === "cards" || signal.id === "goal";
   const rowSignals = signals.filter(
-    (signal) =>
-      !ACTIVITY_SIGNAL_IDS.includes(signal.id) && !(floatingSignals && signal.id === "goal"),
+    (signal) => !ACTIVITY_SIGNAL_IDS.includes(signal.id) && !(floatingSignals && floats(signal)),
   );
-  const floatingGoal = floatingSignals ? signals.find((signal) => signal.id === "goal") : undefined;
-  const showFloatingLane = floatingSignals && (floatingGoal !== undefined || hasActivity);
+  const laneSignals = floatingSignals ? signals.filter(floats) : [];
+  const showFloatingLane = floatingSignals && (laneSignals.length > 0 || hasActivity);
   const rowHasChips = rowSignals.length > 0 || stopping || (hasActivity && !floatingSignals);
-  // In the row only for Goal and Activity: floating them would remove the rail
+  // In the row only for the cards, Goal and Activity: floating them would remove the rail
   // and the frame's border.
   const railReleasedByFloating =
     !floatingSignals &&
     !stopping &&
-    signals.every((signal) => signal.id === "goal" || ACTIVITY_SIGNAL_IDS.includes(signal.id));
+    signals.every((signal) => floats(signal) || ACTIVITY_SIGNAL_IDS.includes(signal.id));
 
   const renderSignal = (signal: (typeof signals)[number], floating = false) => {
-    // The needs-you chip has no panel: it shows the card itself.
-    const opensCard = signal.id === "needs";
+    // These have no panel: they show the cards, or the card itself.
+    const opensCard = signal.id === "cards" || signal.id === "needs";
     const selected = !opensCard && active === signal.id;
     return (
       <div
@@ -715,7 +729,16 @@ export function SessionChromeView({
           "group/signal relative z-[1] inline-flex min-w-0 max-w-full items-center",
           // The wait reason gives way first; short chips keep their size. A
           // floating goal truncates so Activity stays clear of the jump buttons.
-          signal.id === "goal" && !floating ? "shrink-0" : "shrink",
+          signal.id === "cards" || (signal.id === "goal" && !floating && cardsCount === 0)
+            ? "shrink-0"
+            : "shrink",
+          // Beside the cards chip the goal's state gives way too, but after the
+          // others, and how much is queued stays readable.
+          cardsCount > 0 && !floating && signal.id === "goal" && "min-w-17",
+          cardsCount > 0 &&
+            !floating &&
+            (signal.id === "queue" || signal.id === "wait") &&
+            "min-w-21 shrink-[9999]",
           floating ? FLOATING_PILL_CLASS : "rounded-og-md",
           selected && (floating ? "border-og-border-strong bg-og-surface-3" : "bg-og-surface-3"),
         )}
@@ -730,7 +753,7 @@ export function SessionChromeView({
           aria-controls={opensCard ? undefined : panelId}
           aria-label={
             opensCard
-              ? needsView?.accessibleLabel
+              ? signal.title
               : signal.id === "goal"
                 ? t("sessionChrome.goalValue", {
                     value: goalState === "pursuing" ? t("sessionChrome.running") : signal.label,
@@ -746,7 +769,7 @@ export function SessionChromeView({
           title={signal.title ?? signal.label}
           onClick={() => {
             if (opensCard) {
-              needsYou?.onOpen();
+              (signal.id === "cards" ? waitingCards : needsYou)?.onOpen();
               return;
             }
             setActivityOpen(false);
@@ -942,7 +965,7 @@ export function SessionChromeView({
             data-og-session-chrome-floating=""
             className="pointer-events-none absolute bottom-full left-0 z-20 mb-1.75 flex max-w-[calc(100%-3.5rem)] items-center gap-2"
           >
-            {floatingGoal ? renderSignal(floatingGoal, true) : null}
+            {laneSignals.map((signal) => renderSignal(signal, true))}
             {hasActivity ? renderActivity(true) : null}
           </div>
         ) : null}

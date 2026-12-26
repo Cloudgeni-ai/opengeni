@@ -174,6 +174,12 @@ function AppStack() {
           options={{ headerShown: false, presentation: "modal" }}
         />
         <Stack.Screen name="session/[id]" options={{ title: "" }} />
+        <Stack.Screen
+          name="session-cards/[id]"
+          // A page sheet over its chat, once however fast the chip is pressed.
+          dangerouslySingular
+          options={{ headerShown: false, presentation: "modal" }}
+        />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
         <Stack.Screen name="ai-providers" options={{ title: "AI providers" }} />
         <Stack.Screen

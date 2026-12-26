@@ -115,7 +115,7 @@ export { NativeMessageAttachments } from "./message-attachments";
 export { NativeImageViewer } from "./image-viewer";
 export type { NativeImageViewerLabels, NativeViewerImage } from "./image-viewer";
 export { QueueDock } from "./queue-dock";
-export { SessionCommandsList, SessionSignals } from "./session-signals";
+export { SessionCommandsList, SessionSignals, type SessionWaitingCards } from "./session-signals";
 export { FeedbackSheet, TurnFeedbackButtons, useTurnRatings } from "./feedback";
 export type { TurnFeedbackTarget } from "./feedback";
 export { useSessionCreators } from "./session-creators";

@@ -26263,7 +26263,9 @@
         "$.answered[]": "ref(AnsweredDecisionCardRequest)",
         "$.cards": "array!",
         "$.cards[]": "ref(DecisionCard)",
-        "$.enabled": "boolean!"
+        "$.enabled": "boolean!",
+        "$.sessionParents": "object?",
+        "$.sessionParents{}": "string"
       }
     },
     "ListDocumentAuthorityReclassificationsResponse": {
@@ -47176,6 +47178,7 @@
       "SessionChromeSignalId": "type",
       "SessionChromeSignalTone": "type",
       "SessionChromeWait": "type",
+      "SessionChromeWaitingCards": "type",
       "SessionClientLike": "type",
       "SessionCommands": "value",
       "SessionCommandsPanel": "value",
@@ -48303,6 +48306,8 @@
       "decisionCardPriorityWords": "value",
       "DecisionCardRow": "type",
       "DecisionCardsClient": "type",
+      "decisionCardsInChat": "value",
+      "decisionCardsInChatDone": "value",
       "decisionCardsNeedingYou": "value",
       "DecisionCardStorage": "type",
       "decisionCardSuggestion": "value",
@@ -48322,6 +48327,7 @@
       "entriesBesideCards": "value",
       "nextDecisionCard": "value",
       "readDecisionCardControls": "value",
+      "toldWithDecisionCards": "value",
       "UnsentDecisionCardMove": "type"
     },
     "@opengeni/react/desktop": {
@@ -49430,6 +49436,7 @@
       "SessionChromeSignalId": "type",
       "SessionChromeSignalTone": "type",
       "SessionChromeWait": "type",
+      "SessionChromeWaitingCards": "type",
       "SessionCommands": "value",
       "SessionCommandsPanel": "value",
       "SessionConversation": "value",

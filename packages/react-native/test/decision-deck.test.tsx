@@ -475,6 +475,8 @@ const opened: string[] = [];
 /** What else the inbox has, or null when there is nothing. */
 let also: { label: string; onPress: () => void } | null = null;
 const copied: string[] = [];
+/** Over a chat: how often it was closed, or null in the inbox. */
+let closed: number | null = null;
 
 function Deck() {
   const mine = useNativeDecisionStackStore({
@@ -500,6 +502,7 @@ function Deck() {
     ...(drawsHtml ? { renderHtml: renderDecisionCardHtml } : {}),
     ...(allowed === null ? {} : { permission: PERMISSION }),
     ...(also ? { also } : {}),
+    ...(closed === null ? {} : { chat: { onClose: () => void (closed! += 1) } }),
   } as never);
 }
 const PERMISSION = {
@@ -597,6 +600,7 @@ const drag = async (
 };
 
 beforeEach(() => {
+  closed = null;
   storage = new Map();
   platform = "ios";
   keyboard = undefined;
@@ -2670,5 +2674,52 @@ describe("an answer the person has to allow something for first, on a phone", ()
     await answerAsked(true);
     await flush(600);
     expect(topCard().textContent).toContain(MERGE);
+  });
+});
+
+describe("over a chat", () => {
+  const parents = { "chat-usage": "chat-merge", "chat-email": "chat-usage" };
+  const openChat = async () => {
+    closed = 0;
+    await open("stack", (client) => {
+      const list = client.listDecisionCards.bind(client);
+      client.listDecisionCards = async (...args) => ({
+        ...(await list(...args)),
+        sessionParents: parents,
+      });
+    });
+    await actRun(() => store.enterChat("chat-merge"));
+    await flush(300);
+  };
+
+  test("it has that chat's cards and those below it, and closes after the last answer", async () => {
+    await openChat();
+    expect(store.getSnapshot().waiting.map((each) => each.id)).toEqual(["merge", "usage", "email"]);
+    expect(text()).toContain("Cards in this chat");
+    expect(text()).not.toContain("All workspaces");
+    expect(await drag(200)).toBe(true);
+    await flush(600);
+    await tap("What's left");
+    await flush(600);
+    expect(store.getSnapshot().waiting.map((each) => each.id)).toEqual(["email"]);
+    await tap("Send it");
+    await flush(600);
+    // The last answer can still be undone, and brings its card back.
+    expect(text()).toContain("Nothing more is waiting in this chat");
+    expect(closed).toBe(0);
+    await tap("Undo");
+    await flush(600);
+    expect(store.getSnapshot().waiting).toHaveLength(1);
+    await tap("Send it");
+    await flush(6_000);
+    expect(closed).toBe(1);
+    expect(fixture.answers).toHaveLength(3);
+  });
+
+  test("its close button leaves the cards waiting", async () => {
+    await openChat();
+    await tap("Close");
+    expect(closed).toBe(1);
+    expect(store.getSnapshot().waiting).toHaveLength(3);
   });
 });

@@ -75,7 +75,7 @@ import {
   type AnnotationReveal,
   type NativeAnnotationLike,
 } from "./annotations";
-import { SessionCommandsList, SessionSignals } from "./session-signals";
+import { SessionCommandsList, SessionSignals, type SessionWaitingCards } from "./session-signals";
 import type {
   ClientModel,
   OpenGeniClient,
@@ -198,6 +198,12 @@ export interface NativeSessionScreenProps extends Omit<
    * questions always show.
    */
   agentSignals?: AgentSignals | undefined;
+  /**
+   * What waits for the person in this chat and the chats below it, for a host
+   * that has decision cards: a chip leads the row above the composer. Nothing
+   * shows without it, or while `count` is 0.
+   */
+  waitingCards?: SessionWaitingCards | null | undefined;
   /** Translations for the strings the native surfaces draw (merged over any provider above). */
   timelineMessages?: Partial<NativeTimelineMessages> | undefined;
   /**
@@ -239,6 +245,7 @@ export function NativeSessionScreen({
   inChatConnect,
   models,
   agentSignals,
+  waitingCards,
   timelineMessages,
   renderComposer,
   renderMessageActions: hostMessageActions,
@@ -285,6 +292,7 @@ export function NativeSessionScreen({
                 inChatConnect={inChatConnect}
                 models={models}
                 agentSignals={agentSignals}
+                waitingCards={waitingCards}
                 renderComposer={renderComposer}
                 renderMessageActions={hostMessageActions}
                 {...timelineProps}
@@ -359,6 +367,7 @@ function SessionScreenBody({
   inChatConnect,
   models,
   agentSignals,
+  waitingCards,
   renderComposer,
   renderMessageActions: hostMessageActions,
   ...timelineProps
@@ -529,8 +538,9 @@ function SessionScreenBody({
   // Goal, agents and commands float over the conversation's bottom edge,
   // beside its jump buttons, instead of taking a row above the composer.
   const sessionSignals =
-    signals.goal || signals.agents || signals.commands ? (
+    waitingCards || signals.goal || signals.agents || signals.commands ? (
       <SessionSignals
+        waitingCards={waitingCards}
         goal={signals.goal ? controller.goal : null}
         agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
         commandsCount={

@@ -44,7 +44,16 @@ export interface SessionCommandsSource {
   cancel: (commandId: string) => Promise<void>;
 }
 
+/** What waits for the person in a chat and the chats below it, for a host that has decision cards. */
+export type SessionWaitingCards = {
+  count: number;
+  /** Shows them. */
+  onOpen: () => void;
+};
+
 export function SessionSignals(props: {
+  /** Leads the row while something waits. */
+  waitingCards?: SessionWaitingCards | null | undefined;
   goal?: UseGoalResult | null | undefined;
   agents: readonly LineageNode[];
   commandsCount: number;
@@ -61,7 +70,8 @@ export function SessionSignals(props: {
   const [open, setOpen] = useState<"goal" | "agents" | "commands" | null>(null);
   const goal = props.goal?.goal ?? null;
   const agents = sessionAgentsSignal(t, props.agents);
-  if (!goal && !agents && props.commandsCount === 0) return null;
+  const cards = props.waitingCards?.count ? props.waitingCards : null;
+  if (!cards && !goal && !agents && props.commandsCount === 0) return null;
   const close = () => setOpen(null);
   return (
     <>
@@ -71,6 +81,17 @@ export function SessionSignals(props: {
         contentContainerStyle={{ gap: 6, alignItems: "center", padding: SIGNAL_SHADOW_ROOM_PX }}
         style={{ flexGrow: 0, flexShrink: 1 }}
       >
+        {cards ? (
+          <Chip
+            icon="layers"
+            label={t("decisionCards.chatCards", { count: cards.count })}
+            spoken={t("decisionCards.chatCardsLabel", { count: cards.count })}
+            count={cards.count}
+            tone="waiting"
+            compact={compact}
+            onPress={cards.onOpen}
+          />
+        ) : null}
         {goal ? (
           <Chip
             icon="target"
@@ -137,7 +158,10 @@ function Chip(props: {
   icon: NativeIconName;
   label: string;
   count?: number | undefined;
-  detail: string;
+  /** What a screen reader says after the label. */
+  detail?: string | undefined;
+  /** What it says instead of both. */
+  spoken?: string | undefined;
   tone: "running" | "waiting" | "neutral";
   compact?: boolean | undefined;
   onPress: () => void;
@@ -155,7 +179,7 @@ function Chip(props: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${props.label}, ${props.detail}`}
+      accessibilityLabel={props.spoken ?? `${props.label}, ${props.detail ?? ""}`}
       onPress={props.onPress}
       hitSlop={{ top: 7, bottom: 7, left: 3, right: 3 }}
       style={({ pressed }) => [

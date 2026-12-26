@@ -299,6 +299,17 @@ A chat says in its own timeline what its agent asked and what the person
 answered (`packages/react/src/timeline/projection/decision-cards.ts`), on web and
 phone. The line opens the card while it still waits for the person reading it.
 
+A chat also shows how much of the person's stack comes from it: a chip leads the
+row above the message box, such as "3 cards", while something waits from that chat
+or from any chat started from it, at any depth. A press shows the same stack with
+those cards alone, over the chat, which stays as it was underneath
+(`DecisionStackStore.enterChat`, `decisionCardsInChat`). It never opens by itself,
+and closes by itself once the last answer has gone out. The count comes from the
+stack the app holds already, so opening a chat asks for nothing more. Which chat
+stands under which is read with the stack (`sessionParents`), as the person: a chat
+they can't open ends the way up, so a card below somebody else's private chat isn't
+counted above it. Without cards there is no chip.
+
 One setting: a workspace admin turns cards on under the workspace's General
 settings.
 

@@ -44,6 +44,7 @@ import {
   type PlacedDecisionCardRow,
   readDecisionStack,
   readPlacedDecisionCards,
+  readSessionParents,
   requestsInStack,
   setDecisionCardKeeper,
   type StackRequestRow,
@@ -253,13 +254,16 @@ export function registerDecisionCardRoutes(app: Hono, deps: ApiRouteDeps): void 
     const labels = await decisionCardLabels(deps.db, shown);
     const now = Date.now();
     const presented = shown.map((card) => presentDecisionCard(card, labels, now));
+    const stack = withRequests
+      ? oneStack(presented, await openableCards(deps, readable, requests), now)
+      : presented;
+    const earlier = withRequests ? await openableCards(deps, readable, answered) : [];
     return c.json(
       ListDecisionCardsResponse.parse({
         enabled: true,
-        cards: withRequests
-          ? oneStack(presented, await openableCards(deps, readable, requests), now)
-          : presented,
-        ...(withRequests ? { answered: await openableCards(deps, readable, answered) } : {}),
+        cards: stack,
+        ...(withRequests ? { answered: earlier } : {}),
+        sessionParents: await readSessionParents(deps.db, subjectId, [...stack, ...earlier]),
       }),
     );
   });

@@ -280,6 +280,11 @@ export function ScenarioStack({
       queue={queue}
       composer={liveComposer}
       goal={goal}
+      waitingCards={
+        scenario.waitingCards
+          ? { count: scenario.waitingCards, onOpen: () => undefined }
+          : undefined
+      }
       readOnly={scenario.readOnly}
       commandsCount={
         commands.length || (commandState === "loading" || commandState === "error" ? 1 : 0)

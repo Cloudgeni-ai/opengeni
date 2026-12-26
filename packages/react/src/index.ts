@@ -243,6 +243,7 @@ export {
 export type {
   SessionChromeAgentsSignal,
   SessionChromeNeedsYou,
+  SessionChromeWaitingCards,
   SessionChromeProps,
   SessionChromeSignalId,
   SessionChromeSignalTone,

@@ -1,0 +1,79 @@
+import { useNativeTimelineTheme } from "@opengeni/react-native/timeline";
+import type { DecisionStackStore } from "@opengeni/react-native/decision-cards";
+import type { DecisionCard } from "@opengeni/sdk";
+import { router, useLocalSearchParams } from "expo-router";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { appSessionPath } from "@/app-links";
+import { AppDecisionDeck } from "@/decision-deck";
+import { useAppDecisionCards } from "@/inbox-store";
+import { AppThemeProvider } from "@/theme";
+
+/**
+ * The cards that wait in one chat and the chats below it, over that chat: the
+ * same stack as the Inbox. The chat stays as it was underneath.
+ */
+export default function SessionCardsScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const { store } = useAppDecisionCards();
+  return (
+    <AppThemeProvider>
+      {store && id ? <SessionCards key={id} store={store} sessionId={id} /> : <Closes />}
+    </AppThemeProvider>
+  );
+}
+
+const close = () => {
+  if (router.canGoBack()) router.back();
+};
+
+/** There is nothing to show, as after signing out. */
+function Closes() {
+  useEffect(close, []);
+  return null;
+}
+
+function SessionCards({ sessionId, store }: { sessionId: string; store: DecisionStackStore }) {
+  const theme = useNativeTimelineTheme();
+  const insets = useSafeAreaInsets();
+  const { stack } = useAppDecisionCards();
+  useLayoutEffect(() => {
+    store.enterChat(sessionId);
+    return () => store.leaveChat(sessionId);
+  }, [sessionId, store]);
+  // A notification's card from another chat came up: it is in the Inbox.
+  const here = stack?.chat === sessionId;
+  const was = useRef(here);
+  useEffect(() => {
+    if (was.current && !here) close();
+    was.current = here;
+  }, [here]);
+  const chat = useMemo(() => ({ onClose: close }), []);
+  const onOpenChat = useCallback(
+    (card: DecisionCard) =>
+      card.sessionId === sessionId
+        ? close()
+        : router.replace(appSessionPath(card.sessionId, card.workspaceId, card.eventSequence)),
+    [sessionId],
+  );
+  return (
+    <View
+      style={{
+        flex: 1,
+        paddingTop: 8,
+        paddingBottom: insets.bottom,
+        backgroundColor: theme.colors.bg,
+      }}
+    >
+      {here ? (
+        <AppDecisionDeck
+          store={store}
+          onOpenChat={onOpenChat}
+          chat={chat}
+          keyboardBottomOffset={insets.bottom}
+        />
+      ) : null}
+    </View>
+  );
+}

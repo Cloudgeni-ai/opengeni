@@ -24,6 +24,8 @@ import {
   decisionCardsUnsentWords,
   decisionCardWay,
   decisionCardYes,
+  decisionCardsInChatDone,
+  toldWithDecisionCards,
   type DecisionCardMove,
   type DecisionCardWay,
   type DecisionStackStore,
@@ -128,6 +130,12 @@ export type NativeDecisionDeckProps = DecisionCardHost & {
    * sight, and under the words that say there is no card.
    */
   also?: { label: string; onPress: () => void } | undefined;
+  /**
+   * Over a chat, with that chat's cards alone (`store.enterChat`): it has its own
+   * title and a button that closes it, and it closes by itself once the last
+   * answer has gone out.
+   */
+  chat?: { onClose: () => void } | undefined;
   /** How far the deck's bottom is from the window's, for the keyboard. */
   keyboardBottomOffset?: number | undefined;
   /** Whether this is the screen in front: only then Android's Back closes a panel. */
@@ -491,7 +499,8 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     [waiting],
   );
   const emails = useUnsentToolReviews({ waiting: asking });
-  const email = roomy && !lost ? emails[0] : undefined;
+  const email =
+    roomy && !lost ? emails.find((each) => toldWithDecisionCards(stack, each.scope)) : undefined;
   const above = lost?.id ?? email?.id;
   const lostHere = roomy
     ? undefined
@@ -661,6 +670,15 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
     titled.value = busy ? 0 : withTiming(1, { duration: 160, reduceMotion: ReduceMotion.Never });
   }, [busy, titled]);
   const titleShown = useAnimatedStyle(() => ({ opacity: titled.value }));
+  const { chat } = props;
+  // The last card is gone from the screen too, and nobody looks at the others in the list.
+  const over =
+    chat !== undefined && bare && !listOpen && !email && !couldnt && decisionCardsInChatDone(stack);
+  const close = useRef(chat?.onClose);
+  close.current = chat?.onClose;
+  useEffect(() => {
+    if (over) close.current?.();
+  }, [over]);
   const nameOf = (id: string) => workspaceName?.(id) ?? t("decisionCards.workspace");
   const filtered = stack.only === null ? t("decisionCards.allWorkspaces") : nameOf(stack.only);
 
@@ -683,7 +701,25 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
               titleShown,
             ]}
           >
-            {props.leading}
+            {chat ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("decisionCards.close")}
+                onPress={chat.onClose}
+                style={({ pressed }) => ({
+                  width: 44,
+                  height: 44,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: 10,
+                  backgroundColor: pressed ? c["surface-2"] : "transparent",
+                })}
+              >
+                <Icon name="x" size={20} color={c["fg-muted"]} />
+              </Pressable>
+            ) : (
+              props.leading
+            )}
             <Text
               accessibilityRole="header"
               numberOfLines={1}
@@ -691,13 +727,15 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
               style={{
                 ...fontStyle(theme, 600),
                 flexGrow: 1,
+                // Its own title is longer, and gives way to the count.
+                flexShrink: chat ? 1 : 0,
                 fontSize: 20,
                 lineHeight: 26,
                 letterSpacing: -0.24,
                 color: c.fg,
               }}
             >
-              {t("decisionCards.inbox")}
+              {t(chat ? "decisionCards.inThisChat" : "decisionCards.inbox")}
             </Text>
             {stack.workspaces.length > 1 || stack.only !== null ? (
               <Pressable
@@ -884,9 +922,11 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
               ) : (
                 <Empty
                   title={t(
-                    props.moreWaiting
-                      ? "decisionCards.noCardsWaiting"
-                      : "decisionCards.nothingIsWaiting",
+                    chat
+                      ? "decisionCards.nothingMoreInChat"
+                      : props.moreWaiting
+                        ? "decisionCards.noCardsWaiting"
+                        : "decisionCards.nothingIsWaiting",
                   )}
                   detail={[
                     stack.withAgents.length > 0 &&
@@ -897,6 +937,13 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     .filter(Boolean)
                     .join(". ")}
                 >
+                  {chat ? (
+                    <CardButton
+                      label={t("decisionCards.backToChat")}
+                      onPress={chat.onClose}
+                      style={{ paddingHorizontal: 24 }}
+                    />
+                  ) : null}
                   {stack.withAgents.length + stack.away.length + stack.settled.length > 0 ? (
                     <CardButton
                       label={t("decisionCards.seeAllCards")}
