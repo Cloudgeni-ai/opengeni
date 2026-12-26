@@ -26,7 +26,7 @@ import {
   ZoomControls,
   ZoomPanSurface,
 } from "../components/zoom-pan-image";
-import { clickDownloadLink, saveBlob } from "../app/lib/save-blob";
+import { saveBlob } from "../app/lib/save-blob";
 import { cn } from "../lib/cn";
 import { isTextEntryTarget } from "../lib/keyboard-targets";
 import { ModalLayer } from "../lib/modal-layer";
@@ -400,12 +400,18 @@ function LightboxRoot({ children }: { children: ReactNode }) {
 
   const onImageError = () => {
     if (!state) return;
+    const { id } = state;
     // A link that ran out is replaced once without a word; after that the person decides.
     if (state.link && !state.renewed) {
       reload();
       return;
     }
-    setState({ ...state, renewed: { attempt: 0, ...state.renewed, state: "failed" } });
+    // The image can still fail while the closed viewer fades out; that must not open it again.
+    setState((current) =>
+      current?.id === id
+        ? { ...current, renewed: { attempt: 0, ...current.renewed, state: "failed" } }
+        : current,
+    );
   };
 
   const galleryOpen = state !== null && gallery !== null;
@@ -642,14 +648,20 @@ function LightboxStepButton({
 
 /**
  * Saves a stored image as a file. Storage is another origin, where a browser
- * opens a linked image instead of saving it, so the bytes are read first;
- * storage that doesn't let this page read them gets the plain link.
+ * opens a linked image instead of saving it, so the bytes are read first. They
+ * never come from the browser's cache: the thumbnail's copy was read without
+ * permission for the page to use its bytes. Storage that doesn't give that
+ * permission shows the image in a new tab, so the app stays open.
  */
 async function downloadImage(link: LightboxImageLink, filename: string): Promise<void> {
   for (const refresh of [false, true]) {
     const url = await link({ refresh });
-    const response = await fetch(url).catch(() => null);
-    if (!response) return clickDownloadLink(url, filename);
+    const response = await fetch(url, { cache: "no-store" }).catch(() => null);
+    if (!response) {
+      if (!navigator.onLine) break;
+      window.open(url, "_blank", "noopener");
+      return;
+    }
     if (response.ok) return saveBlob(await response.blob(), filename);
   }
   throw new Error("The image could not be downloaded.");

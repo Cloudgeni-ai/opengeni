@@ -673,6 +673,14 @@ describe("links that run out", () => {
         <Probe />
       </LightboxProvider>,
     );
+    // Failing while the closed viewer fades out doesn't open it again.
+    await act(async () => controller?.open("https://site.test/plain.png"));
+    const closing = document.querySelector("figure img")!;
+    await act(async () => {
+      button("Close")!.click();
+      closing.dispatchEvent(new Event("error"));
+    });
+    expect(document.querySelector('[role="dialog"]')?.getAttribute("data-state")).not.toBe("open");
     await act(async () => controller?.open("https://site.test/plain.png"));
     await refuseImage();
     expect(shownSrc()).toBeUndefined();
@@ -683,6 +691,7 @@ describe("links that run out", () => {
 
   test("Download reads a working link, saves the file, and says when it can't", async () => {
     const realFetch = globalThis.fetch;
+    const realOpen = window.open;
     const fetched: string[] = [];
     const saved: string[] = [];
     let stored = true;
@@ -719,7 +728,29 @@ describe("links that run out", () => {
       expect(document.querySelector('[role="alert"]')?.textContent).toBe(
         "Couldn't download this image. Try again.",
       );
+      // Storage that doesn't let the page read the bytes: a new tab, never this one.
+      const opened: unknown[] = [];
+      window.open = ((...args: unknown[]) => opened.push(args)) as unknown as typeof window.open;
+      globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+        expect(init?.cache).toBe("no-store");
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof fetch;
+      await act(async () => {
+        button("Download first.png")!.click();
+        await Bun.sleep(5);
+      });
+      expect(opened).toEqual([["https://storage.test/first?false", "_blank", "noopener"]]);
+      // Without a network there is nothing to open.
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      await act(async () => {
+        button("Download first.png")!.click();
+        await Bun.sleep(5);
+      });
+      expect(opened).toHaveLength(1);
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain("Couldn't download");
     } finally {
+      Reflect.deleteProperty(navigator, "onLine");
+      window.open = realOpen;
       globalThis.fetch = realFetch;
       document.removeEventListener("click", onSave, true);
       await rendered.unmount();
