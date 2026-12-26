@@ -182,7 +182,10 @@ mock.module("react-native", () => {
     accessibilityRole?: string;
     accessibilityState?: { checked?: boolean };
     onLayout?: HostProps["onLayout"];
+    style?: unknown;
   }) {
+    const style = typeof props.style === "function" ? props.style({ pressed: false }) : props.style;
+    const fill = [style].flat(3).find((each) => each?.backgroundColor)?.backgroundColor;
     return createElement(
       "button",
       {
@@ -195,6 +198,7 @@ mock.module("react-native", () => {
         "aria-label": props.accessibilityLabel,
         "data-role": props.accessibilityRole,
         "data-checked": props.accessibilityState?.checked ? "" : undefined,
+        "data-fill": fill,
       },
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
     );
@@ -758,6 +762,28 @@ describe("the stack of decision cards on a phone", () => {
     await flush(2_000);
     expect(fixture.answers).toMatchObject([{ answer: "yes" }]);
     expect(button("Undo")).toBeUndefined();
+  });
+
+  test("the button the agent suggests stands out, and neither moves", async () => {
+    const fills = () => ({
+      yes: button("Merge")!.dataset.fill,
+      no: button("Don't merge")!.dataset.fill,
+    });
+    await open();
+    const { yes: filled, no: plain } = fills();
+    expect(filled).not.toBe(plain);
+    const { id } = store.getSnapshot().current!;
+    // Said in words alone, it changes nothing.
+    await change(id, { suggestion: { pick: "Don't merge." } });
+    expect(fills()).toEqual({ yes: filled, no: plain });
+    const order = () => buttons().map(nameOf);
+    const before = order();
+    await change(id, { suggestedChoiceId: "no" });
+    expect(fills()).toEqual({ yes: plain, no: filled });
+    expect(order()).toEqual(before);
+    await tap("Merge");
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([{ answer: "yes" }]);
   });
 
   test("undo brings the card back and sends nothing", async () => {

@@ -31,6 +31,7 @@ import {
   decisionCardListLine,
   decisionCardLostWords,
   decisionCardMonth,
+  decisionCardLeansNo,
   decisionCardMoveWords,
   decisionCardNoticeWords,
   decisionCardSwipeAnswer,
@@ -1281,6 +1282,29 @@ describe("in the person's own words and calendar", () => {
         american,
       ),
     ).toBe("Not yet");
+  });
+
+  test("the no button stands out only when the agent names it", () => {
+    const noLabel = "Not yet";
+    const leans = (over: Partial<DecisionCard>, choiceId = over.suggestedChoiceId ?? null) =>
+      decisionCardLeansNo(card("a", { noLabel, ...over }), choiceId);
+    expect(leans({ suggestedChoiceId: "no" })).toBe(true);
+    // The words of the suggestion are never read for it.
+    expect(leans({ suggestion: { pick: "No, not yet." } })).toBe(false);
+    expect(leans({ suggestedChoiceId: "yes" })).toBe(false);
+    expect(leans({ suggestedChoiceId: "no", noLabel: null })).toBe(false);
+    const choices = [
+      { id: "a", label: "Blue" },
+      { id: "b", label: "Green" },
+    ];
+    // Neither of the two, until the person picks one.
+    expect(leans({ choices, suggestedChoiceId: "no" })).toBe(true);
+    expect(leans({ choices, suggestedChoiceId: "no" }, "a")).toBe(false);
+    // A choice of that name is the choice.
+    const named = [...choices, { id: "no", label: "None" }];
+    expect(leans({ choices: named, suggestedChoiceId: "no" })).toBe(false);
+    const other = card("a", { noLabel, suggestedChoiceId: "no" });
+    expect(decisionCardYes(other, "no", american).move).toEqual(yes);
   });
 });
 

@@ -261,7 +261,8 @@ dates. Screens only draw it.
 
 The phone app's Inbox is the stack where cards are on
 (`packages/react-native/src/decision-cards/`, `apps/mobile/app/inbox.tsx`). A
-swipe right gives the card's suggested answer and left its refusal; the drag
+swipe right presses the yes button and left the no button, whichever of them the
+agent suggests (`suggestedChoiceId: "no"` only makes the no button stand out); the drag
 runs on the UI thread. `react-native-gesture-handler` is a peer dependency of
 that entry point alone. `opengeni://lab-cards` shows the stack over fixture
 data, without a server.

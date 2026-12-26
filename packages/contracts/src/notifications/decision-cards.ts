@@ -143,7 +143,11 @@ export const DecisionCardContent = /* @__PURE__ */ defineSchema(() =>
       .default(null),
     pictures: z.array(DecisionCardPicture).max(DECISION_CARD_PICTURES_MAX).default([]),
     choices: z.array(DecisionCardChoice).max(DECISION_CARD_CHOICES_MAX).default([]),
-    suggestedChoiceId: line(40).nullable().default(null).describe("Starts selected."),
+    /** A choice's id, or `no` for the no button. */
+    suggestedChoiceId: line(40)
+      .nullable()
+      .default(null)
+      .describe("Starts selected. Give no when you suggest noLabel: that button then stands out."),
     link: z
       .object({
         url: z
@@ -210,8 +214,19 @@ export const DecisionCardDraft = /* @__PURE__ */ defineSchema(() =>
       if (card.choices.length === 1) problem("choices", "Give at least two choices, or none");
       const ids = card.choices.map((choice) => choice.id);
       if (new Set(ids).size !== ids.length) problem("choices", "Choice ids must be different");
-      if (card.suggestedChoiceId && !ids.includes(card.suggestedChoiceId)) {
-        problem("suggestedChoiceId", "The suggested choice is not one of the choices");
+      // `yes` on a card without choices says what such a card shows anyway.
+      const suggestible = [
+        ...ids,
+        ...(card.noLabel ? ["no"] : []),
+        ...(ids.length === 0 && card.yesLabel !== null ? ["yes"] : []),
+      ];
+      if (card.suggestedChoiceId && !suggestible.includes(card.suggestedChoiceId)) {
+        problem(
+          "suggestedChoiceId",
+          card.suggestedChoiceId === "no"
+            ? "The card has no noLabel to suggest"
+            : "The suggested choice is not one of the choices",
+        );
       }
       if (card.assume?.choiceId && !ids.includes(card.assume.choiceId)) {
         problem("assume", "The assumed choice is not one of the choices");

@@ -114,6 +114,7 @@ export type DecisionCard = {
   draft: { to?: string | undefined; subject?: string | undefined; text: string } | null;
   pictures: DecisionCardPicture[];
   choices: DecisionCardChoice[];
+  /** The choice the agent suggests, or `no` when it suggests the no button. */
   suggestedChoiceId: string | null;
   link: { url: string; label: string } | null;
   yesLabel: string;

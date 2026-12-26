@@ -20,6 +20,7 @@ import {
   decisionCardAwayOptions,
   decisionCardHeldBack,
   decisionCardMonth,
+  decisionCardLeansNo,
   decisionCardNo,
   decisionCardTime,
   decisionCardYes,
@@ -344,6 +345,7 @@ function Buttons(props: DecisionCardFooterProps) {
   const act = useAct();
   const yes = decisionCardYes(card, choiceId, t, decisionCardHeldBack(card, fill));
   const no = decisionCardNo(card);
+  const leansNo = decisionCardLeansNo(card, choiceId);
   const begun = text.trim();
   const drawing = Boolean(card.html) && !fill;
   const slow = useDelayedFlag(drawing, 1_000);
@@ -358,7 +360,7 @@ function Buttons(props: DecisionCardFooterProps) {
           {no ? (
             <Button
               type="button"
-              variant="outline"
+              variant={leansNo ? "default" : "outline"}
               className={half}
               onClick={() => onMove(no.move)}
             >
@@ -368,6 +370,7 @@ function Buttons(props: DecisionCardFooterProps) {
           {card.wordsOnly ? null : (
             <Button
               type="button"
+              variant={leansNo ? "outline" : "default"}
               // Not dimmed for the moment before the card's own HTML is here.
               className={cn(half, drawing && !slow && "disabled:opacity-100")}
               disabled={yes.move === null}

@@ -48188,6 +48188,7 @@
       "decisionCardHeldBack": "value",
       "DecisionCardInstead": "type",
       "decisionCardLastWords": "value",
+      "decisionCardLeansNo": "value",
       "decisionCardListLine": "value",
       "DecisionCardLost": "type",
       "decisionCardLostWords": "value",
