@@ -528,7 +528,7 @@ and the same people give and end it.
     it, a session's own level included;
   - a call that creates, shows or carries a secret. Without full access that is
     refused; here it runs once allowed, and the card says when the secret will
-    be visible in the chat;
+    be visible in the chat. Removing secrets from stored history asks too;
   - running a connected app's tool this way (those keep their own approval
     settings), spending or limiting credits, answering something that waits for
     a person, and deleting the workspace;

@@ -62,7 +62,6 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "POST /v1/workspaces/:workspaceId/published-artifacts/:artifactId/server",
   "POST /v1/workspaces/:workspaceId/published-artifacts/uploads",
   "POST /v1/workspaces/:workspaceId/rigs/:rigId/versions",
-  "POST /v1/workspaces/:workspaceId/secret-redactions",
   "POST /v1/workspaces/:workspaceId/sessions/:sessionId/fs/read-workspace",
   "POST /v1/workspaces/:workspaceId/sessions/:sessionId/viewers/:viewerId/revoke",
   "POST /v1/workspaces/:workspaceId/tools/manifest",
@@ -496,9 +495,11 @@ export const WORKSPACE_ACCESS_ASKS: Readonly<
     "updateWorkspaceMember",
     "upgradeAppPackage",
   ]),
-  // Creates, shows or replaces a secret whatever it is given.
+  // Creates, shows or replaces a secret whatever it is given, or removes one
+  // from stored history for good, which the route allows only once confirmed.
   secret: new Set([
     "PATCH /v1/workspaces/:workspaceId/vaults/:vaultId/items/:itemId",
+    "POST /v1/workspaces/:workspaceId/secret-redactions",
     "POST /v1/workspaces/:workspaceId/vaults/:vaultId/items",
     "POST /v1/workspaces/:workspaceId/vaults/:vaultId/items/:itemId/fields/:fieldId/restore",
     "POST /v1/workspaces/:workspaceId/vaults/:vaultId/items/:itemId/fields/:fieldId/reveal",

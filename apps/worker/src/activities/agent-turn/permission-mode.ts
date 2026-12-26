@@ -2,9 +2,10 @@ import { lastStandingLine, sendStandingLine, type HistoryRow } from "./standing-
 
 /**
  * How changes made with app actions run in a chat: at once (`full_access`),
- * at once in its own workspace only (`workspace_access`), after the person confirms each one (`approvals`), or, where nobody can
- * confirm one (an embed that may not, an unattended or continued turn, an
- * organization that turned it off), not at all (`nobody_confirms`).
+ * at once in its own workspace only (`workspace_access`), after the person
+ * confirms each one (`approvals`), or, where nobody can confirm one (an embed
+ * that may not, an unattended or continued turn, an organization that turned
+ * it off), not at all (`nobody_confirms`).
  */
 export type PermissionMode = "full_access" | "workspace_access" | "approvals" | "nobody_confirms";
 

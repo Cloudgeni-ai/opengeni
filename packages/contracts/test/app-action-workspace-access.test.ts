@@ -76,6 +76,17 @@ describe("in the workspace", () => {
     expect(decide("deleteWorkspace")).toEqual(asks("delete_workspace"));
   });
 
+  test("what a route refuses an agent without full access asks, so it can run once allowed", () => {
+    // The actions inside a workspace whose routes use requireFullAccessIfAgent.
+    expect(
+      decide("POST /v1/workspaces/:workspaceId/secret-redactions", {
+        body: { sessionIds: [CHAT], match: { patterns: [{ kind: "github_token" }] } },
+      }),
+    ).toEqual(asks("secret"));
+    for (const id of ["changeMachineAudience", "updateMachineReach", "updateRigReach"])
+      expect(decide(id)).toEqual(asks("access"));
+  });
+
   test("a chat, agent or setting that gives more access asks because of its fields", () => {
     expect(decide("createSession", { body: { initialMessage: "Hi" } })).toEqual(RUNS);
     expect(
