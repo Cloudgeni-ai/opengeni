@@ -3,12 +3,12 @@ export const decisionCardsMessages = {
   "decisionCards.approved": "Approved",
   "decisionCards.assumedForYou":
     "You hadn't answered, so the agent went with “{pick}”. You can still change it.",
+  "decisionCards.declined": "Declined",
   "decisionCards.backToChat": "Back to the chat",
   "decisionCards.chatCardsLabel_one": "{count} card is waiting for you. Show it",
   "decisionCards.chatCardsLabel_other": "{count} cards are waiting for you. Show them",
   "decisionCards.chatCards_one": "{count} card",
   "decisionCards.chatCards_other": "{count} cards",
-  "decisionCards.declined": "Declined",
   "decisionCards.inThisChat": "Cards in this chat",
   "decisionCards.letTheAgentDecide": "Let the agent decide",
   "decisionCards.nothingMoreInChat": "Nothing more is waiting here",
