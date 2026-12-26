@@ -5,11 +5,13 @@ import {
   otherWorkspaceToolCall,
   otherWorkspaceToolTarget,
   otherWorkspaceToolTitle,
+  settledWorkspaceAccess,
   WORKSPACE_ACCESS_ASKS,
   WORKSPACE_ACCESS_RUNS,
   workspaceAccessCallDecision,
   workspaceAccessDecision,
   type WorkspaceAccessAskReason,
+  type WorkspaceAccessRecord,
 } from "../src/app-action-workspace-access";
 import {
   ACTION_CATALOG,
@@ -58,7 +60,9 @@ describe("in the workspace", () => {
     }
     const goals = changesInsideAWorkspace().filter((entry) => /goal/i.test(entry.id));
     expect(goals.length).toBeGreaterThan(0);
-    for (const entry of goals) expect(decide(entry.id)).toEqual(RUNS);
+    // Applying a revision the person asked to review is their answer.
+    for (const entry of goals)
+      expect(decide(entry.id)).toEqual(entry.id === "applyGoalRevision" ? asks("approval") : RUNS);
   });
 
   test("giving access, secrets and deleting the workspace ask", () => {
@@ -94,8 +98,90 @@ describe("in the workspace", () => {
         body: { initialMessage: "Hi", firstPartyMcpPermissions: ["workspace:admin"] },
       }),
     ).toEqual(asks("access"));
-    expect(decide("updateAgent", { body: { name: "New name" } })).toEqual(RUNS);
     expect(decide("updateAgent", { body: { visibility: "workspace" } })).toEqual(asks("access"));
+  });
+
+  test("a schedule, webhook, agent setup or copy that gives more access asks", () => {
+    for (const id of ["createScheduledTask", "updateScheduledTask"]) {
+      expect(decide(id, { body: { name: "Weekly", agentConfig: { prompt: "Hi" } } })).toEqual(RUNS);
+      for (const body of [
+        { agentConfig: { firstPartyMcpPermissions: ["workspace:admin"] } },
+        { agentConfig: { mcpServers: [{ id: "x" }] } },
+        { agentConfig: { agent: { vaultPolicy: { mode: "all" } } } },
+        { vaultPolicy: { mode: "all" } },
+        { agentLearning: { scope: "workspace" } },
+        { visibility: "workspace" },
+        { pinnedAccounts: [{ serverId: "x" }] },
+      ])
+        expect(decide(id, { body })).toEqual(asks("access"));
+    }
+    expect(decide("updateSessionAgent", { body: { agent: {} } })).toEqual(asks("access"));
+    expect(decide("forkSession", { body: {} })).toEqual(RUNS);
+    expect(decide("forkSession", { body: { visibility: "workspace" } })).toEqual(asks("access"));
+    expect(decide("updateWorkspaceWebhook", { body: { enabled: false } })).toEqual(RUNS);
+    expect(decide("updateWorkspaceWebhook", { body: { url: "https://example.com" } })).toEqual(
+      asks("access"),
+    );
+  });
+
+  test("what the organization or the person owns asks, by what the body says", () => {
+    const wider = asks("person_or_organization");
+    for (const [id, body] of [
+      ["createRig", { name: "x", scope: "organization" }],
+      ["createRig", { name: "x", scope: "user" }],
+      ["createAgent", { name: "x", visibility: "organization" }],
+      ["createAgentFromTemplate", { visibility: "organization" }],
+      ["createKnowledgeDrop", { authorityKind: "organization" }],
+      ["saveWorkspaceSkill", { expectedRevisionId: null, scope: "organization" }],
+      ["saveWorkspaceSkill", { expectedRevisionId: null, scope: "user" }],
+      ["saveKnowledgeEntry", { expectedVersion: 0, scope: "personal" }],
+      ["POST /v1/workspaces/:workspaceId/vaults", { ownerKind: "organization" }],
+      ["updateVideoGenerationPolicy", { fundingSource: "credits" }],
+      ["updateWorkspaceSettings", { allowCreditModels: true }],
+    ] as const)
+      expect([id, decide(id, { body })]).toEqual([id, wider]);
+    for (const [id, body] of [
+      ["createRig", { name: "x" }],
+      ["createAgent", { name: "x", visibility: "workspace" }],
+      ["saveWorkspaceSkill", { expectedRevisionId: null }],
+      ["saveKnowledgeEntry", { expectedVersion: 0, scope: "workspace" }],
+      ["updateSidebarLayout", { scope: "personal" }],
+    ] as const)
+      expect([id, decide(id, { body })]).toEqual([id, RUNS]);
+  });
+
+  test("a change to an existing record asks until the server finds it is the workspace's own", async () => {
+    const wider = asks("person_or_organization");
+    const record = (kind: WorkspaceAccessRecord["kind"], id = CHAT) => ({
+      ...wider,
+      record: { kind, id },
+    });
+    expect(decide("updateRig", { pathParameters: { rigId: CHAT } })).toEqual(record("rig"));
+    expect(decide("updateAgent", { pathParameters: { agentId: CHAT } })).toEqual(record("agent"));
+    expect(decide("removeWorkspaceSkill", { pathParameters: { skillId: CHAT } })).toEqual(
+      record("skill"),
+    );
+    for (const body of [
+      { entryId: CHAT, expectedVersion: 1, scope: "workspace" },
+      { entryId: CHAT, expectedVersion: 0 },
+    ])
+      expect(decide("saveKnowledgeEntry", { body })).toEqual(record("knowledge"));
+    // Every action whose path names such a record says so.
+    const named = /\/(rigs\/:rigId|agents\/:agentId|entries\/:entryId|vaults\/:vaultId)(\/|$)/;
+    for (const entry of changesInsideAWorkspace()) {
+      if (!named.test(entry.path) || !WORKSPACE_ACCESS_RUNS.has(entry.id)) continue;
+      if (/slack|download-url/.test(entry.path)) continue;
+      expect([entry.id, decide(entry.id)]).toMatchObject([entry.id, { record: {} }]);
+    }
+
+    const asked = decide("updateRig", { pathParameters: { rigId: CHAT } })!;
+    expect(await settledWorkspaceAccess(asked, async () => true)).toEqual(RUNS);
+    expect(await settledWorkspaceAccess(asked, async () => false)).toEqual(wider);
+    expect(await settledWorkspaceAccess(asked, () => Promise.reject(new Error("down")))).toEqual(
+      wider,
+    );
+    // Only a decision that depends on a record is ever settled this way.
+    expect(await settledWorkspaceAccess(asks("access"), async () => true)).toEqual(asks("access"));
   });
 
   test("a message runs, an answer that is a person's asks", () => {

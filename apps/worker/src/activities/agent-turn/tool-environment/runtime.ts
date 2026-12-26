@@ -64,6 +64,7 @@ import {
   retryDatabaseConnectionLoss,
   resolveInitiatingHuman,
   resolveSessionAppActionAuthority,
+  workspaceKeepsRecord,
   sessionRepositoryRemoved,
   settleSessionFirstRequestToolsRevision,
   subscriptionCoreCodexAppsRequestAuth,
@@ -776,6 +777,17 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         };
       },
       interactive: async () => await chatInteractive(),
+      // The API reads the same before it runs the call.
+      staysHere: async (record, reader) =>
+        await workspaceKeepsRecord(
+          db,
+          {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            subjectId: reader.subjectId,
+          },
+          record,
+        ),
       // Names what a confirmed change touches, read as the person it asks.
       targets: async (args, reader) =>
         await resolveAppActionTargets(

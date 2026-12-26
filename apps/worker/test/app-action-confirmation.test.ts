@@ -553,7 +553,12 @@ test("values a card already read from the server's records aren't replaced by an
 
 /** A chat with full access in workspace "ws-1" only. */
 function inWorkspace(
-  options: { canConfirm?: boolean; interactive?: () => Promise<boolean>; targets?: object } = {},
+  options: {
+    canConfirm?: boolean;
+    interactive?: () => Promise<boolean>;
+    targets?: object;
+    staysHere?: () => Promise<boolean>;
+  } = {},
 ) {
   const { seen, policy } = recording();
   const cards = new Map();
@@ -571,6 +576,7 @@ function inWorkspace(
     },
     interactive: options.interactive ?? (async () => true),
     targets: async () => (options.targets ?? {}) as never,
+    ...(options.staysHere ? { staysHere: options.staysHere } : {}),
     cards,
   });
   return { seen, hooks, cards, checks: () => checks };
@@ -600,6 +606,20 @@ test("full access in the workspace: what stays there runs without a card, the re
     await hooks.prepare(appCall("call-1", args));
     expect([args.id, seen[0]!.call.defaultDecision]).toEqual([args.id, asks ? "ask" : "allow"]);
     expect(seen[0]!.call.approvalMode).toBe(asks ? "session_mcp" : undefined);
+  }
+});
+
+test("full access in the workspace: a record asks unless it is the workspace's own", async () => {
+  const change = { id: "updateRig", pathParameters: { rigId: "rig-1" }, body: { name: "x" } };
+  for (const [decision, staysHere] of [
+    ["allow", async () => true],
+    ["ask", async () => false],
+    ["ask", () => Promise.reject(new Error("down"))],
+    ["ask", undefined],
+  ] as const) {
+    const { seen, hooks } = inWorkspace(staysHere ? { staysHere } : {});
+    await hooks.prepare(appCall("call-1", change));
+    expect(seen[0]!.call.defaultDecision).toBe(decision);
   }
 });
 

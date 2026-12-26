@@ -22,6 +22,7 @@ import {
   type ActionCatalogEntry,
 } from "@opengeni/contracts/app-actions";
 import {
+  settledWorkspaceAccess,
   workspaceAccessDecision,
   type WorkspaceAccessDecision,
 } from "@opengeni/contracts/app-action-workspace-access";
@@ -33,6 +34,7 @@ import {
   listConfirmedAppActionChanges,
   resolveSessionAdminAuthority,
   resolveSessionAppActionAuthority,
+  workspaceKeepsRecord,
   resolveSessionWorkspaceAuthority,
   withAccountRls,
   type Database,
@@ -445,8 +447,9 @@ export function createSessionAdminReach(input: {
     // A change the person confirms here may be about another workspace, and so
     // may what organization administration reads. A credential limited to
     // selected workspaces never passed that on (see turnAppActionGrant).
-    // Full access in this workspace needs it only to read the organization; a
-    // change it makes unasked never gets past this workspace.
+    // Full access in this workspace needs it only to read the organization: a
+    // change on the organization's own routes always asks. A workspace route
+    // that reaches the whole organization asks too (workspaceAccessDecision).
     ...(acting.kind === "confirm" ||
     (acting.kind === "workspace_access" && call.organizationRoute === true) ||
     (acting.kind === "read_only" && acting.permissions.includes("account:admin"))
@@ -604,7 +607,19 @@ export function registerSessionAdminAccessTools(input: {
       // whatever the worker showed.
       const decision: WorkspaceAccessDecision | null =
         authority.kind === "workspace_access" && entry && !entry.browserOnly
-          ? workspaceAccessDecision(entry, args, grant.workspaceId)
+          ? await settledWorkspaceAccess(
+              workspaceAccessDecision(entry, args, grant.workspaceId),
+              (record) =>
+                workspaceKeepsRecord(
+                  db,
+                  {
+                    accountId: grant.accountId,
+                    workspaceId: grant.workspaceId,
+                    subjectId: authority.subjectId,
+                  },
+                  record,
+                ),
+            )
           : null;
       const asked = decision !== null && !decision.runs;
       if (authority.kind === "workspace_access" && asked) {

@@ -395,6 +395,182 @@ test("full access in the workspace: what stays there runs, the rest waits for ex
   expect(statusOf(allowedKey), allowedKey.text).toBeLessThan(300);
   expect(await keys()).toBe(1);
 
+  // A record here may be the organization's: that asks, the workspace's own runs.
+  const json = async (response: Response) => {
+    expect(response.status, await response.clone().text()).toBeLessThan(300);
+    return (await response.json()) as Record<string, never>;
+  };
+  const inHome = (path: string) => `/v1/workspaces/${home}${path}`;
+  const runs = async (args: { id: string; pathParameters?: object; body?: unknown }) => {
+    const result = await action(args);
+    expect(result.isError, `${args.id}: ${result.text}`).toBe(false);
+    return (JSON.parse(result.text) as { body: Record<string, never> }).body;
+  };
+  const waits = async (args: { id: string; pathParameters?: object; body?: unknown }) =>
+    expect((await action(args)).text, args.id).toStartWith(NOT_CONFIRMED);
+
+  const rig = async (scope: string) =>
+    (await json(await browser("POST", inHome("/rigs"), { name: `${scope} rig`, scope })))[
+      "id"
+    ] as string;
+  const [ownRig, sharedRig] = [await rig("workspace"), await rig("organization")];
+  await waits({ id: "createRig", body: { name: "Everyone's", scope: "organization" } });
+  await runs({ id: "createRig", body: { name: "Ours" } });
+  await runs({ id: "updateRig", pathParameters: { rigId: ownRig }, body: { description: "x" } });
+  for (const id of [
+    "updateRig",
+    "deleteRig",
+    "proposeRigChange",
+    "verifyRig",
+    "POST /v1/workspaces/:workspaceId/rigs/:rigId/versions",
+  ])
+    await waits({ id, pathParameters: { rigId: sharedRig }, body: { description: "x" } });
+  const changeRig = {
+    id: "updateRig",
+    pathParameters: { rigId: sharedRig },
+    query: {},
+    body: { description: "For everyone" },
+  };
+  await allow("admin_action_call", changeRig);
+  await runs(changeRig);
+
+  const agentOf = async (name: string, visibility: string) =>
+    (await json(await browser("POST", inHome("/agents"), { name, visibility })))[
+      "agent"
+    ] as unknown as { id: string; version: number };
+  const ownAgent = await agentOf("Ours", "workspace");
+  const sharedAgent = await agentOf("Everyones", "organization");
+  await waits({ id: "createAgent", body: { name: "Wide", visibility: "organization" } });
+  const describeAgent = (agentRow: { id: string; version: number }) => ({
+    id: "updateAgent",
+    pathParameters: { agentId: agentRow.id },
+    body: { expectedVersion: agentRow.version, description: "Helps" },
+  });
+  await runs(describeAgent(ownAgent));
+  await waits(describeAgent(sharedAgent));
+  await waits({ id: "deleteAgent", pathParameters: { agentId: sharedAgent.id } });
+
+  const knowledge = (scope: string | undefined) => ({
+    id: "saveKnowledgeEntry",
+    body: {
+      operationId: crypto.randomUUID(),
+      entryId: crypto.randomUUID(),
+      expectedVersion: 0,
+      ...(scope ? { scope } : {}),
+      entry: { kind: "note", title: "Opening hours", content: "Nine to five." },
+    },
+  });
+  const ownNote = knowledge("workspace");
+  const sharedNote = knowledge("organization");
+  await runs(ownNote);
+  await waits(sharedNote);
+  await waits(knowledge("personal"));
+  await waits(knowledge(undefined));
+  await json(await browser("POST", inHome("/knowledge/entries"), sharedNote.body));
+  const edit = (note: typeof ownNote) => ({
+    id: note.id,
+    body: {
+      ...note.body,
+      scope: "workspace",
+      operationId: crypto.randomUUID(),
+      expectedVersion: 1,
+    },
+  });
+  await runs(edit(ownNote));
+  await waits(edit(sharedNote));
+  const archive = {
+    id: "archiveKnowledgeEntry",
+    pathParameters: { entryId: ownNote.body.entryId },
+    body: { operationId: crypto.randomUUID(), expectedVersion: 2 },
+  };
+  const archived = (await runs(archive)) as unknown as { revisionId: string; version: number };
+  await runs({
+    id: "restoreKnowledgeEntry",
+    pathParameters: archive.pathParameters,
+    body: {
+      ...archive.body,
+      operationId: crypto.randomUUID(),
+      revisionId: archived.revisionId,
+      expectedVersion: archived.version,
+    },
+  });
+  await waits({
+    id: "archiveKnowledgeEntry",
+    pathParameters: { entryId: sharedNote.body.entryId },
+  });
+
+  // A schedule that gives its runs more, and an organization vault.
+  await waits({
+    id: "createScheduledTask",
+    body: { agentConfig: { firstPartyMcpPermissions: ["workspace:admin"] } },
+  });
+  const saveSkill = (scope: string, stableKey: string) => ({
+    id: "saveWorkspaceSkill",
+    pathParameters: {},
+    query: {},
+    body: {
+      operationId: crypto.randomUUID(),
+      skillId: crypto.randomUUID(),
+      expectedRevisionId: null,
+      expectedScopeVersion: 1,
+      scope,
+      stableKey,
+      files: [
+        {
+          path: "SKILL.md",
+          content: `---\nname: ${stableKey}\ndescription: Use when closing.\n---\nLock up.\n`,
+        },
+      ],
+      reason: "Asked for",
+    },
+  });
+  const ownSkill = saveSkill("workspace", "close-the-shop");
+  const sharedSkill = saveSkill("organization", "close-every-shop");
+  await runs(ownSkill);
+  await waits(sharedSkill);
+  // Once allowed it is saved: the limit to this workspace is lifted for that call.
+  await allow("admin_action_call", sharedSkill);
+  await runs(sharedSkill);
+  const remove = (skillId: string) => ({
+    id: "removeWorkspaceSkill",
+    pathParameters: { skillId },
+    body: {},
+  });
+  await waits(remove(sharedSkill.body.skillId));
+  expect((await action(remove(ownSkill.body.skillId))).text).not.toStartWith(NOT_CONFIRMED);
+
+  const vault = async (ownerKind: string) =>
+    (
+      await json(
+        await browser("POST", inHome("/vaults"), { name: `${ownerKind} vault`, ownerKind }),
+      )
+    )["id"] as string;
+  const removeVault = (vaultId: string, confirmName: string) => ({
+    id: "DELETE /v1/workspaces/:workspaceId/vaults/:vaultId",
+    pathParameters: { vaultId },
+    body: { confirmName },
+  });
+  await runs(removeVault(await vault("workspace"), "workspace vault"));
+  await waits(removeVault(await vault("organization"), "organization vault"));
+  await waits({
+    id: "POST /v1/workspaces/:workspaceId/vaults",
+    body: { name: "Shared", ownerKind: "organization" },
+  });
+
+  // In a schedule's run nobody is there to ask, and the answer says so.
+  const scheduled = async (metadata: object) => {
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turns set metadata = ${tx.json(metadata as never)}
+        where id = ${identity.turnId}`;
+    });
+  };
+  const [turnRow] = await shared.admin<{ metadata: object }[]>`
+    select metadata from session_turns where id = ${identity.turnId}`;
+  await scheduled({ ...turnRow!.metadata, scheduledEffectiveMcpServerIds: [] });
+  expect((await action(there)).text).toContain("which they can't give here");
+  await scheduled(turnRow!.metadata);
+
   // With confirmations turned off nobody can say yes; the workspace still runs.
   await allowance({ chatActionsAllowed: false });
   expect((await action(there)).text).toContain("which they can't give here");

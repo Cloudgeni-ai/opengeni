@@ -523,7 +523,12 @@ and the same people give and end it.
   `workspaceAccessDecision` (`@opengeni/contracts/app-action-workspace-access`),
   which names every change inside a workspace once. These ask:
   - anything outside the workspace: the organization, the person's own account
-    and other workspaces, where reads ask too;
+    and other workspaces, where reads ask too. That includes what a workspace
+    route makes or changes for the whole organization, such as an organization
+    rig, Skill, vault or Knowledge entry or an agent anyone there can use, and
+    the person's own machines, subscriptions and connected accounts. Where the
+    call doesn't say whose record it changes, the server looks it up
+    (`workspaceKeepsRecord`), and asks unless it is the workspace's own;
   - giving a person, session, agent, key or outside system access, or more of
     it, a session's own level included;
   - a call that creates, shows or carries a secret. Without full access that is
@@ -538,8 +543,9 @@ and the same people give and end it.
 - The worker shows the card; the API decides again on every call, and runs what
   asks only while the attempt is executing exactly the call that person
   allowed. Where nobody can answer (the organization turned confirmations off,
-  or the message came through an embed that can't confirm) no card is shown,
-  and the call is refused.
+  the message came through an embed that can't confirm, a schedule's run, or a
+  session set to work without a person) no card is shown, and the call is
+  refused.
 - The new session a call creates doesn't inherit it.
 
 ### Arguments a tool does not have

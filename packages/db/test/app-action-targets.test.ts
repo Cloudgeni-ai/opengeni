@@ -16,6 +16,7 @@ import {
   savePersonalInstructions,
   undoPersonalInstructionChange,
   type DbClient,
+  workspaceKeepsRecord,
 } from "../src";
 import {
   resolveAppActionTargets,
@@ -967,6 +968,19 @@ test("documents follow the document routes' authority, wherever they were added"
   expect((await named(mine))?.name).toBe("My notes");
   expect((await named(theirs))?.name).toBeUndefined();
   expect((await named(elsewhere))?.name).toBeUndefined();
+
+  // Only the workspace's own document stays in it when changed.
+  const own = await document("Plan", { kind: "workspace", workspaceId: org.workspaceId });
+  const everyones = await document("Policy", { kind: "organization" });
+  const kept = async (id: string) =>
+    await workspaceKeepsRecord(
+      client!.db,
+      { accountId: org.accountId, workspaceId: org.workspaceId, subjectId: person },
+      { kind: "document", id },
+    );
+  expect(await kept(own)).toBe(true);
+  for (const id of [everyones, handbook, mine, theirs, elsewhere, "undefined"])
+    expect(await kept(id)).toBe(false);
 });
 
 test("a file is named only to someone who can see it", async () => {

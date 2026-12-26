@@ -30,9 +30,19 @@ export type WorkspaceAccessAskReason =
   | "delete_workspace"
   | "unclassified";
 
+/** A record an action changes, which may belong to the organization or a person instead. */
+export type WorkspaceAccessRecord = {
+  kind: "rig" | "agent" | "knowledge" | "document" | "skill" | "vault";
+  id: string;
+};
+
+/**
+ * With a `record` the call asks unless the server finds that the record is the
+ * workspace's own (`settledWorkspaceAccess`): the call alone doesn't say.
+ */
 export type WorkspaceAccessDecision =
   | { runs: true }
-  | { runs: false; reason: WorkspaceAccessAskReason };
+  | { runs: false; reason: WorkspaceAccessAskReason; record?: WorkspaceAccessRecord };
 
 /** Changes that stay inside the workspace and run at once. */
 export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
@@ -44,7 +54,6 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "DELETE /v1/workspaces/:workspaceId/published-artifacts/:artifactId/publication",
   "DELETE /v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs/:syncId/subscription",
   "DELETE /v1/workspaces/:workspaceId/published-artifacts/:siteId/session-access/:sessionId",
-  "DELETE /v1/workspaces/:workspaceId/vault-providers/connections/:connectionId",
   "DELETE /v1/workspaces/:workspaceId/vaults/:vaultId",
   "DELETE /v1/workspaces/:workspaceId/vaults/:vaultId/items/:itemId",
   "PATCH /v1/workspaces/:workspaceId/codex/source",
@@ -75,22 +84,14 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "acknowledgeStream",
   "actInBrowser",
   "actInComputer",
-  "actOnMemorySlackPublication",
-  "activateClaudeSubscriptionAccount",
-  "activateCodexAccount",
   "activateCodexRealtimeConnection",
-  "activateCompanyProfileRevision",
-  "activatePreferenceRegistryRevision",
   "activateRigVersion",
-  "activateSuperGrokAccount",
-  "activateWorkspaceInstructionPolicyRevision",
   "addDocument",
   "addSessionLink",
   "adoptBrowserSessionWorkingCopy",
   "advanceExternalBrowserAuthRun",
   "answerAgentCall",
   "appendArchivedSessionEvents",
-  "applyGoalRevision",
   "archiveEditableArtifact",
   "archiveKnowledgeEntry",
   "beginFileUpload",
@@ -152,7 +153,6 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "deleteAutomationTemplate",
   "deleteBotTemplate",
   "deleteChannel",
-  "deleteConnection",
   "deleteCustomApiOAuthApp",
   "deleteCustomMcpServer",
   "deleteDocument",
@@ -180,11 +180,7 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "denySlackUserLinkAccessRequest",
   "detachViewer",
   "disableCapability",
-  "disconnectAntigravityAccount",
-  "disconnectClaudeSubscriptionAccount",
-  "disconnectCodexAccount",
   "disconnectSocialConnection",
-  "disconnectSuperGrokAccount",
   "duplicateWorkspaceArtifact",
   "editQueueItem",
   "endBrowserSession",
@@ -227,7 +223,6 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "openBrowserTarget",
   "openBrowserTargetWithInventory",
   "openExternalBrowserAuthFlow",
-  "openMachinePrivacySettings",
   "pausePrivateScheduledTask",
   "pauseScheduledTask",
   "pinEditableArtifactVersion",
@@ -256,17 +251,12 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "rejectPreferenceRegistryProposal",
   "rejectWorkspaceSkill",
   "removeCapabilityInstallation",
-  "removeEnrollment",
   "removeIntegrationFacet",
   "removeSessionLink",
   "removeSessionResources",
   "removeWorkspaceCloudIdentity",
   "removeWorkspaceMember",
   "removeWorkspaceSkill",
-  "renameAntigravityAccount",
-  "renameClaudeSubscriptionAccount",
-  "renameCodexAccount",
-  "renameSuperGrokAccount",
   "reorderChannels",
   "replayEventDelivery",
   "reportBrowserAuthRun",
@@ -286,7 +276,6 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "rollbackWorkspaceArtifact",
   "rollbackWorkspaceInstructionPolicyRevision",
   "runAppSync",
-  "runDocumentDefaultCollectionBackfill",
   "runSiteSqlQuery",
   "saveBrowserDownload",
   "saveBrowserRecording",
@@ -298,18 +287,14 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "sendEvent",
   "sendTestEvent",
   "setAgentCallHostPhones",
-  "setAntigravityAccountAllocator",
   "setAtlassianLifecycle",
-  "setClaudeSubscriptionAccountAllocator",
   "setClaudeSubscriptionRotationSettings",
-  "setCodexAccountAllocator",
   "setCodexRotationSettings",
   "setDecisionCardSettings",
   "setMyDefaultExecutionTarget",
   "setOpenGeniSlackAgentUpdateSettings",
   "setSessionInboxMute",
   "setSessionModelAccount",
-  "setSuperGrokAccountAllocator",
   "setSuperGrokRotationSettings",
   "setWorkspaceArtifactStatus",
   "setWorkspaceCustomModelDefinition",
@@ -353,13 +338,11 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "updateCompanyProfile",
   "updateEventSource",
   "updateGoal",
-  "updateMachineAgent",
   "updateMemberNotifications",
   "updateNetworkRoute",
   "updateRig",
   "updateScheduledTask",
   "updateSession",
-  "updateSessionAgent",
   "updateSessionArchive",
   "updateSessionAttention",
   "updateSessionChannel",
@@ -484,6 +467,7 @@ export const WORKSPACE_ACCESS_ASKS: Readonly<
     "updateOpenGeniSlackAgent",
     "updateOpenGeniSlackChannelRoutes",
     "updateRigReach",
+    "updateSessionAgent",
     "updateSessionMcpApprovalPolicy",
     "updateSessionMcpToolPermissions",
     "updateSessionToolPolicy",
@@ -540,22 +524,49 @@ export const WORKSPACE_ACCESS_ASKS: Readonly<
     "POST /v1/workspaces/:workspaceId/tools/target-approvals",
     "callWorkspaceSiteTool",
   ]),
-  // Spends or limits credits, or changes the person's own account.
+  // Spends or limits credits, or changes what the organization shares or the
+  // person has as their own: machines, subscriptions and connected accounts.
   person_or_organization: new Set([
+    "DELETE /v1/workspaces/:workspaceId/vault-providers/connections/:connectionId",
     "PATCH /v1/workspaces/:workspaceId/codex/accounts/:accountId/extra-credits",
     "POST /v1/workspaces/:workspaceId/codex/accounts/:accountId/reset-credits/redeem",
     "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/dismiss",
     "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/undo",
     "PUT /v1/workspaces/:workspaceId/members/external/:memberSource/:memberExternalId/allowance",
+    "activateClaudeSubscriptionAccount",
+    "activateCodexAccount",
+    "activateSuperGrokAccount",
     "claimClaudeSubscriptionAccountLimitReset",
     "clearWorkspaceAllowance",
+    "deleteConnection",
+    "disconnectAntigravityAccount",
+    "disconnectClaudeSubscriptionAccount",
+    "disconnectCodexAccount",
+    "disconnectSuperGrokAccount",
     "grantWorkspaceCredits",
+    "openMachinePrivacySettings",
+    "removeEnrollment",
+    "renameAntigravityAccount",
+    "renameClaudeSubscriptionAccount",
+    "renameCodexAccount",
+    "renameSuperGrokAccount",
+    "runDocumentDefaultCollectionBackfill",
+    "setAntigravityAccountAllocator",
+    "setClaudeSubscriptionAccountAllocator",
+    "setCodexAccountAllocator",
     "setMemberAllowance",
+    "setSuperGrokAccountAllocator",
     "setWorkspaceAllowance",
+    "updateMachineAgent",
   ]),
   // Answers something that waits for a person.
   approval: new Set([
     "POST /v1/workspaces/:workspaceId/learning/revisions/:revisionId/activate",
+    "actOnMemorySlackPublication",
+    "activateCompanyProfileRevision",
+    "activatePreferenceRegistryRevision",
+    "activateWorkspaceInstructionPolicyRevision",
+    "applyGoalRevision",
     "continueAfterCapabilitySetup",
     "resolveInteractionIntervention",
     "reviewAgentInstruction",
@@ -565,6 +576,24 @@ export const WORKSPACE_ACCESS_ASKS: Readonly<
   // Removes the workspace itself.
   delete_workspace: new Set(["deleteWorkspace"]),
 };
+
+/** What a schedule's runs may use, beyond what any chat here has. */
+const SCHEDULE_ACCESS_FIELDS = [
+  ".agentLearning",
+  ".visibility",
+  ".connectionAuthorities",
+  ".pinnedAccounts",
+  ".adoptSessionSettings",
+  ".vaultPolicy",
+  ".agentConfig.agent.toolServers",
+  ".agentConfig.agent.vaultPolicy",
+  ".agentConfig.vaultPolicy",
+  ".agentConfig.firstPartyMcpPermissions",
+  ".agentConfig.incidentTelemetryPreflight",
+  ".agentConfig.mcpApprovalPolicies",
+  ".agentConfig.mcpServers",
+  ".agentConfig.toolPolicy",
+] as const;
 
 /**
  * Request fields that give access, by action: a call that fills one asks,
@@ -580,6 +609,12 @@ const ACCESS_FIELDS: Readonly<Record<string, readonly string[]>> = {
     ".agent.vaultPolicy",
     ".vaultPolicy",
   ],
+  createScheduledTask: SCHEDULE_ACCESS_FIELDS,
+  updateScheduledTask: SCHEDULE_ACCESS_FIELDS,
+  // A copy others can open shows them everything in the chat.
+  forkSession: [".visibility"],
+  updateAgentSetup: [".choice.approvals"],
+  updateWorkspaceWebhook: [".url", ".eventTypes"],
   createAgent: [".toolPermissions", ".cloudIdentities", ".repositories", ".editAccess"],
   updateAgent: [
     ".toolPermissions",
@@ -594,6 +629,84 @@ const ACCESS_FIELDS: Readonly<Record<string, readonly string[]>> = {
     ".slackReactionSummon",
   ],
 };
+
+/** Request fields that decide who pays: a call that fills one asks. */
+const CREDIT_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  updateVideoGenerationPolicy: [".fundingSource"],
+  updateWorkspaceSettings: [".allowCreditModels"],
+};
+
+/** Where a new record says whose it is; one of the person's own goes with them. */
+const OWNER_FIELDS: Readonly<Record<string, string>> = {
+  "POST /v1/workspaces/:workspaceId/vaults": "ownerKind",
+  addDocument: "authorityKind",
+  createKnowledgeDrop: "authorityKind",
+  createPreferenceRegistryProposal: "scope",
+  createRig: "scope",
+  createWorkspaceInstructionPolicyDraft: "scope",
+  createWorkspaceInstructionPolicyOnboardingProposal: "scope",
+  saveKnowledgeEntry: "scope",
+  saveWorkspaceSkill: "scope",
+};
+
+/** The record each action changes, by the path parameter that names it. */
+const CHANGED_RECORDS: Readonly<Record<string, readonly [WorkspaceAccessRecord["kind"], string]>> =
+  {
+    "DELETE /v1/workspaces/:workspaceId/vaults/:vaultId": ["vault", "vaultId"],
+    "DELETE /v1/workspaces/:workspaceId/vaults/:vaultId/items/:itemId": ["vault", "vaultId"],
+    "POST /v1/workspaces/:workspaceId/rigs/:rigId/versions": ["rig", "rigId"],
+    "POST /v1/workspaces/:workspaceId/vaults/:vaultId/items/:itemId/approval/grants/:grantId/revoke":
+      ["vault", "vaultId"],
+    "POST /v1/workspaces/:workspaceId/vaults/:vaultId/sync": ["vault", "vaultId"],
+    activateRigVersion: ["rig", "rigId"],
+    archiveKnowledgeEntry: ["knowledge", "entryId"],
+    correctPreferenceRegistry: ["skill", "preferenceId"],
+    deactivatePreferenceRegistry: ["skill", "preferenceId"],
+    deleteAgent: ["agent", "agentId"],
+    deleteDocument: ["document", "documentId"],
+    deleteRig: ["rig", "rigId"],
+    moveDocument: ["document", "documentId"],
+    promoteRigChange: ["rig", "rigId"],
+    proposeRigChange: ["rig", "rigId"],
+    reindexDocument: ["document", "documentId"],
+    rejectPreferenceRegistryProposal: ["skill", "preferenceId"],
+    rejectWorkspaceSkill: ["skill", "skillId"],
+    removeWorkspaceSkill: ["skill", "skillId"],
+    restoreKnowledgeEntry: ["knowledge", "entryId"],
+    restoreWorkspaceSkill: ["skill", "skillId"],
+    supersedePreferenceRegistry: ["skill", "preferenceId"],
+    updateAgent: ["agent", "agentId"],
+    updateRig: ["rig", "rigId"],
+    verifyRig: ["rig", "rigId"],
+    verifyRigChange: ["rig", "rigId"],
+  };
+
+/** The record this call changes, unless it makes a new one that says it is the workspace's. */
+function changedRecord(
+  id: string,
+  path: Readonly<Record<string, unknown>>,
+  body: Readonly<Record<string, unknown>>,
+): WorkspaceAccessRecord | null {
+  // A save creates or changes: the route refuses these as new when they exist.
+  if (id === "saveKnowledgeEntry")
+    return body["expectedVersion"] === 0 && body["scope"] === "workspace"
+      ? null
+      : { kind: "knowledge", id: String(body["entryId"]) };
+  if (id === "saveWorkspaceSkill")
+    return body["expectedRevisionId"] === null
+      ? null
+      : { kind: "skill", id: String(body["skillId"]) };
+  const changed = CHANGED_RECORDS[id];
+  return changed ? { kind: changed[0], id: String(path[changed[1]]) } : null;
+}
+
+/** Whether "organization" stands anywhere in a body, the one word every route uses for it. */
+function namesOrganization(value: unknown): boolean {
+  if (value === "organization") return true;
+  return (
+    value !== null && typeof value === "object" && Object.values(value).some(namesOrganization)
+  );
+}
 
 const IN_WORKSPACE = "/v1/workspaces/:workspaceId";
 
@@ -638,7 +751,28 @@ export function workspaceAccessDecision(
   if (entry.id === "sendEvent" && eventType(call.body) !== "user.message") return asks("approval");
   if ((ACCESS_FIELDS[entry.id] ?? []).some((field) => appActionBodyFills(call.body, field)))
     return asks("access");
-  return { runs: true };
+  if ((CREDIT_FIELDS[entry.id] ?? []).some((field) => appActionBodyFills(call.body, field)))
+    return asks("person_or_organization");
+  const body = parsedArguments(call.body) ?? {};
+  const owner = body[OWNER_FIELDS[entry.id] ?? ""];
+  if (namesOrganization(body) || owner === "user" || owner === "personal")
+    return asks("person_or_organization");
+  const record = changedRecord(entry.id, path, body);
+  return record ? { ...asks("person_or_organization"), record } : { runs: true };
+}
+
+/**
+ * The decision once the server has looked up the record it depends on.
+ * `staysHere` says whether that record is the workspace's own; a lookup that
+ * fails asks.
+ */
+export async function settledWorkspaceAccess(
+  decision: WorkspaceAccessDecision,
+  staysHere: (record: WorkspaceAccessRecord) => Promise<boolean>,
+): Promise<WorkspaceAccessDecision> {
+  if (decision.runs || !decision.record) return decision;
+  const here = await staysHere(decision.record).catch(() => false);
+  return here ? { runs: true } : { runs: false, reason: decision.reason };
 }
 
 function eventType(body: unknown): unknown {
