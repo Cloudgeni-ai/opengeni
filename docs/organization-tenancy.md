@@ -2410,13 +2410,33 @@ complete opaque delegation.
 The managed-human fork request accepts an optional `sourceEventId`. The stock
 message action row supplies the selected durable user message or completed
 assistant message. Omission keeps the whole-session fork contract. The event id
-is included in the idempotency hash and resolved under the existing exclusive
-workspace tenancy fence and workspace/source row locks to a unique canonical
-history boundary. Active source work is allowed: history append and compaction
-serialize against those locks through validation and copying. The source is not
-paused, interrupted, or changed. Only history through that
+is included in the idempotency hash and resolved to a unique canonical history
+boundary. Active source work is allowed. The source is not paused, interrupted,
+or changed. Only history through that
 boundary is copied; events are never converted into model input. Runtime setup
 replacement cannot be combined with a message boundary.
+
+Both fork forms copy the history before they take the workspace's locks
+(migration `2281_fork_copies_before_workspace_lock.sql`), so other work in the
+workspace carries on during a long fork. One transaction:
+
+1. runs every check under the exclusive workspace tenancy fence and the
+   workspace and source row locks, and releases them again. A replay ends here;
+2. without a lock, reads the boundary and the source rows in one snapshot and
+   writes the copy for a session id chosen in advance. The account, workspace
+   and session keys of `session_history_items` are deferred for this
+   (migration 2280); no other transaction sees the rows;
+3. takes the same locks, runs the same checks again, and compares each source
+   row's `id`, `ctid` and `xmin` with what was copied;
+4. creates the session and everything else, checks the deferred keys, and
+   commits.
+
+If a source row was changed, added or removed meanwhile, the copy is rolled back
+and made again, three times at most. Then the fork is refused as for a session
+with active work (`not_quiescent`). A fork at a message compares only the rows
+up to its message, so a source that keeps working doesn't disturb it. A
+whole-session fork needs a quiescent source both before and after the copy: a
+source that starts work during the copy is refused.
 
 The first boundary implementation rejects compacted histories, ambiguous or
 missing message/history matches, and boundaries splitting a tool exchange.
