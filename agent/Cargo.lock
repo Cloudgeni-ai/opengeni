@@ -222,6 +222,7 @@ dependencies = [
  "tracing",
  "tryhard",
  "url",
+ "webpki-roots 1.0.10",
 ]
 
 [[package]]

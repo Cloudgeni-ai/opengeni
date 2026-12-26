@@ -75,6 +75,18 @@ kept, so the next dial reads again. A caller-provided `ClientConfig` no longer
 triggers a platform read it then discards. Its tests are named
 `platform_certs_tests`.
 
+`tls.rs` also trusts the bundled Mozilla roots (`webpki-roots`) together with
+the platform's when the caller names no roots. Upstream trusts the platform's
+alone, and Windows adds many public roots to its store only when its own
+verifier first meets them, so on a new installation a public server could be
+refused with `UnknownIssuer` until something else fetched its root. A root that
+is only in the platform's store, such as a company's, still counts. If the
+store can't be read, the dial uses the bundled roots alone. When a dial is
+refused with `UnknownIssuer`, or with a signature error because a root was
+renewed under the same name, `connector.rs` has the store read again in the background,
+one read at a time, so a root added since is used by a later dial without a
+restart. Certificates are verified exactly as before.
+
 `Cargo.toml` (and `Cargo.toml.orig`) require `rustls-webpki` 0.103.13 instead
 of 0.102, as upstream did in 0.47.0 (nats-io/nats.rs#1550), so no build carries
 the unmaintained 0.102 line and its open advisories. The crate uses it only to
