@@ -747,6 +747,7 @@ function LiveSession(props: {
         standingApproval={standingApproval}
         bottomInset={insets.bottom}
         inChatConnect={inChatConnect}
+        accessAllowedIn="here"
         computeLabel={computeLabel}
         feedback={feedback}
         composer={{

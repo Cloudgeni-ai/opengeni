@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import {
+  cloneElement,
   act,
   createElement,
   useEffect,
@@ -1083,6 +1084,19 @@ describe("approving an action whose account lacks access", () => {
     expect(button("Waiting…")!.getAttribute("aria-label")).toBe("Waiting for Google…");
     await act(async () => h.answers[0]!.allow());
     expect(h.decided).toEqual(["a:approve"]);
+  });
+
+  test("the card says what one press does, where the host knows", async () => {
+    const line =
+      "Google will ask you to allow Opengeni to write and send email from your Gmail (one time).";
+    const h = asking();
+    mounted = await renderComponent(h.element());
+    await flush();
+    expect(text()).not.toContain("as soon as you allow it");
+    await mounted.unmount();
+    mounted = await renderComponent(cloneElement(h.element(), { accessAllowedIn: "here" }));
+    await flush();
+    expect(text()).toContain(`${line} The action goes ahead as soon as you allow it.`);
   });
 
   test("a refused consent says so, approves nothing, and can be tried again", async () => {

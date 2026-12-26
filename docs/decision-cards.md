@@ -255,7 +255,9 @@ dates. Screens only draw it.
   person is told and keeps their words.
 - What isn't a card (finished replies, billing, notifications) stays one tap away:
   above the cards while something is new or needs the person, and always at the
-  foot of the list. Nothing counts twice. An unread note an agent
+  foot of the list. Where the list isn't beside the cards, the way there also
+  stands on the page itself when there is no card, or when the cards couldn't
+  load. Nothing counts twice. An unread note an agent
   called `time_sensitive` shows its title there, since it can't wait to be found.
 - A choice's `preview` stands in full on a question's card, and the card scrolls.
   In a chat a long one scrolls in a box of its own, as before.
@@ -433,9 +435,23 @@ uploaded from outside Opengeni, which has no chat. Agents don't see any of them 
 `list`, and an agent never approves one.
 
 Access says why the agent asked, in the reason it gave on its connection card. A call
-that merely failed gives none; the card then says "Something the agent tried in
-this chat needs it", which holds whether the agent waits or has finished
-(`packages/db/src/decision-cards/requests.ts`).
+that merely failed gives none; the card then names what was tried, "The agent needs
+it for “Send message”, which it tried in this chat", which holds whether the agent
+waits or has finished (`packages/db/src/decision-cards/requests.ts`).
+
+An approval's line says whom it reaches and what it is about: "Send email to Kari
+Berg: Offer for the garage". The server puts it together from the saved review, for
+the person's stack and "Earlier" alone (`packages/db/src/decision-cards/approval-titles.ts`).
+Agents' `list`, phone alerts and the inbox without cards keep the action's name. In
+the lists the answer is "Approved" or "Declined" on every device; only the bar with
+Undo says the button that was pressed.
+
+An action whose account lacks access says so before the press. In the stack the button
+opens the chat, because only the chat asks the provider: "Google must allow Opengeni to
+write and send email from your Gmail first. “Send email” opens the chat, where you allow
+it." In Opengeni's own chat the press asks the provider and the action then goes ahead,
+which the line says too ("The email is sent as soon as you allow it."). A product that
+embeds the chat keeps the shorter line unless it sets `accessAllowedIn`.
 
 The app reads the rest where the chat reads it: the question from
 `getHumanInputRequest`, the approval from `getToolActionReview`. The stack draws

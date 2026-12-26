@@ -19,6 +19,7 @@ import {
   isOwnOutcome,
   isRequestCard,
   readDecisionCardRequestOutcome,
+  approvalAnswered,
   buttonAndWords,
   requestAnsweredWords,
   sendRequestMove,
@@ -1607,6 +1608,8 @@ export class DecisionStackStore {
     given?: DecisionCardRequestAnswered,
   ): void {
     this.forget(entry, !given);
+    // Said as on every other device: "Approved", whatever the button was called.
+    const answer = given ?? (move.kind === "approval" ? approvalAnswered(move) : undefined);
     this.reads += 1;
     // Their version is not offered again, also where the card is gone from the screen.
     if (move.kind === "approval" && entry.request) {
@@ -1632,7 +1635,7 @@ export class DecisionStackStore {
         },
       ],
     });
-    if (given) this.given = new Map(this.given).set(entry.id, given);
+    if (answer) this.given = new Map(this.given).set(entry.id, answer);
     for (const key of this.answered.keys()) {
       if (this.answered.size <= ANSWERED_MAX) break;
       this.answered.delete(key);
@@ -1818,6 +1821,10 @@ export function decisionCardPriorityWords(priority: DecisionCardPriority, t: Ope
   return t(PRIORITY_WORDS[priority]);
 }
 
+/** The button of a card that only tells something. */
+const seenLabel = (card: Pick<DecisionCardAsked, "yesLabel">, t: OpenGeniText): string =>
+  card.yesLabel === "Yes" ? t("decisionCards.gotIt") : card.yesLabel;
+
 /**
  * The way to say yes to a card: its button and what it sends. The move is null
  * while a choice is missing, and on a card that only words can answer
@@ -1832,7 +1839,7 @@ export function decisionCardYes(
 ): { label: string; move: DecisionCardMove | null } {
   if (card.kind === "fyi") {
     return {
-      label: card.yesLabel === "Yes" ? t("decisionCards.gotIt") : card.yesLabel,
+      label: seenLabel(card, t),
       move: { kind: "answer", answer: "seen" },
     };
   }
@@ -1904,9 +1911,15 @@ export function decisionCardMoveWords(
 }
 
 /** An answer the server has, as one sentence. It keeps the words a paragraph below the button. */
-function saidWords(given: Pick<DecisionCardAnswer, "answer" | "said">, t: OpenGeniText): string {
+function saidWords(
+  card: Pick<DecisionCardAsked, "yesLabel">,
+  given: Pick<DecisionCardAnswer, "answer" | "said">,
+  t: OpenGeniText,
+): string {
+  // The server keeps only what they added.
+  if (given.answer === "seen") return buttonAndWords(seenLabel(card, t), given.said, t);
   const end = given.said.indexOf("\n\n");
-  if (end < 0 || given.answer === "words" || given.answer === "seen") return given.said;
+  if (end < 0 || given.answer === "words") return given.said;
   const words = given.said.slice(end + 2).replaceAll("\n\n", ". ");
   return buttonAndWords(given.said.slice(0, end), words, t);
 }
@@ -1997,7 +2010,9 @@ export function decisionCardAdvice(
       : pick;
     rows.push({ label: t("decisionCards.otherwise"), value });
   }
-  if (card.ifYouWait) rows.push({ label: t("decisionCards.ifYouWait"), value: card.ifYouWait });
+  // Nothing waits for an answer to something they only read.
+  if (card.ifYouWait && card.kind !== "fyi")
+    rows.push({ label: t("decisionCards.ifYouWait"), value: card.ifYouWait });
   return rows;
 }
 
@@ -2006,8 +2021,10 @@ export function decisionCardAdvice(
  * the card's text as one plain line, without the marks of its headings and
  * quotes.
  */
-export function decisionCardListLine(card: Pick<DecisionCard, "body" | "ifYouWait">): string {
-  if (card.ifYouWait !== null) return card.ifYouWait;
+export function decisionCardListLine(
+  card: Pick<DecisionCard, "kind" | "body" | "ifYouWait">,
+): string {
+  if (card.ifYouWait !== null && card.kind !== "fyi") return card.ifYouWait;
   const unmarked = card.body.replace(/^[ \t]{0,3}(?:(?:>|#{1,6}(?=[ \t]))[ \t]*)+/gmu, "");
   return notificationPlainText(unmarked).replace(/\s+/gu, " ").trim();
 }
@@ -2020,7 +2037,7 @@ export function decisionCardEarlierWords(
 ): string | null {
   const earlier = decisionCardEarlierAnswer(card);
   if (!earlier) return null;
-  const said = saidWords(earlier, t);
+  const said = saidWords(card, earlier, t);
   if (earlier.by.subjectId !== subjectId) {
     return t("decisionCards.personSaid", { name: earlier.by.label, said });
   }
@@ -2041,14 +2058,20 @@ export function decisionCardLastWords(
     return card.withdrawnBecause || t("decisionCards.takenAway");
   }
   const move = stack.unsent.get(card.id)?.move;
-  if (move) return t("decisionCards.youWhat", { what: decisionCardMoveWords(card, move, t) });
+  if (move) {
+    const what =
+      move.kind === "approval"
+        ? requestAnsweredWords(approvalAnswered(move), t)
+        : decisionCardMoveWords(card, move, t);
+    return t("decisionCards.youWhat", { what });
+  }
   if (card.state === "assumed" && card.assumed) {
     return t("decisionCards.wentWith", { pick: card.assumed.pick });
   }
   const last = card.answers.at(-1);
   if (!last) return "";
   const given = stack.given.get(last.id);
-  const said = given ? requestAnsweredWords(given, t) : saidWords(last, t);
+  const said = given ? requestAnsweredWords(given, t) : saidWords(card, last, t);
   if (last.by.subjectId !== subjectId) {
     return t("decisionCards.personWhat", { name: last.by.label, what: said });
   }
@@ -2091,12 +2114,12 @@ export function decisionCardNoticeWords(notice: DecisionCardNotice, t: OpenGeniT
     case "answered":
       return t("decisionCards.noticeAnswered", {
         name: notice.by,
-        said: saidWords(notice, t),
+        said: saidWords(notice.card, notice, t),
       });
     case "answered_for_you":
-      return t("decisionCards.noticeAnsweredForYou", { said: saidWords(notice, t) });
+      return t("decisionCards.noticeAnsweredForYou", { said: saidWords(notice.card, notice, t) });
     case "answered_by_you":
-      return t("decisionCards.lostYouAnswered", { said: saidWords(notice, t) });
+      return t("decisionCards.lostYouAnswered", { said: saidWords(notice.card, notice, t) });
     case "changed":
       return t("decisionCards.noticeChanged");
     case "withdrawn":
@@ -2142,10 +2165,14 @@ export function decisionCardLostWords(
         ? { ...move, said: t("decisionCards.declined") }
         : move;
   const did = typed ? typed.picked : decisionCardMoveWords(asked, button, t);
-  return { did: did === words ? "" : did, instead: insteadWords(instead, t), words };
+  return { did: did === words ? "" : did, instead: insteadWords(asked, instead, t), words };
 }
 
-function insteadWords(instead: DecisionCardInstead, t: OpenGeniText): string {
+function insteadWords(
+  asked: DecisionCardAsked,
+  instead: DecisionCardInstead,
+  t: OpenGeniText,
+): string {
   switch (instead.kind) {
     case "answered": {
       const { agent, by, given, mine } = instead;
@@ -2153,7 +2180,7 @@ function insteadWords(instead: DecisionCardInstead, t: OpenGeniText): string {
         if (given.decision === "reject") return t("decisionCards.lostDeclined");
         return t(given.edited ? "decisionCards.lostApprovedEdited" : "decisionCards.lostApproved");
       }
-      const said = "said" in given ? saidWords(given, t) : requestAnsweredWords(given, t);
+      const said = "said" in given ? saidWords(asked, given, t) : requestAnsweredWords(given, t);
       if (mine) return t("decisionCards.lostYouAnswered", { said });
       if (agent) return t("decisionCards.lostAgentAnswered", { said });
       return by

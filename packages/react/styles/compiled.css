@@ -3130,9 +3130,6 @@
 :where(.og-root).grid-rows-\[auto_auto_minmax\(0\,1fr\)_auto\],:where(.og-root) .grid-rows-\[auto_auto_minmax\(0\,1fr\)_auto\] {
     grid-template-rows: auto auto minmax(0,1fr) auto;
   }
-:where(.og-root).grid-rows-\[auto_minmax\(0\,640px\)_auto\],:where(.og-root) .grid-rows-\[auto_minmax\(0\,640px\)_auto\] {
-    grid-template-rows: auto minmax(0,640px) auto;
-  }
 :where(.og-root).flex-col,:where(.og-root) .flex-col {
     flex-direction: column;
   }
@@ -13106,6 +13103,11 @@
 :where(.og-root).\[\&_\:is\(p\,ul\,ol\)\]\:my-2,:where(.og-root) .\[\&_\:is\(p\,ul\,ol\)\]\:my-2 {
     & :is(p,ul,ol) {
       margin-block: calc(var(--spacing) * 2);
+    }
+  }
+:where(.og-root).\[\&_\[data-og-review-notice\]\]\:px-1,:where(.og-root) .\[\&_\[data-og-review-notice\]\]\:px-1 {
+    & [data-og-review-notice] {
+      padding-inline: calc(var(--spacing) * 1);
     }
   }
 :where(.og-root).\[\&_\[data-slot\=relative-time\]\]\:relative,:where(.og-root) .\[\&_\[data-slot\=relative-time\]\]\:relative {

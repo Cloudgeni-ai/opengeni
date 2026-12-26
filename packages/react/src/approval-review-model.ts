@@ -19,7 +19,11 @@ import { builtInToolStep } from "./timeline/tool-steps";
 import { toolActionTitle, wordedToolActionReview } from "./tool-action-wording";
 
 export { accessAlreadyAllowed, type ApprovalAccessNeeded } from "./approval-access";
-export { accessNeededWording } from "./auth-needed-presentation";
+export {
+  accessNeededNotice,
+  accessNeededWording,
+  type ApprovalAccessAllowedIn,
+} from "./auth-needed-presentation";
 export { APP_ACTION_TOOL_NAME, splitRecipients } from "@opengeni/contracts/tool-review-reach";
 export { wordedToolActionReview } from "./tool-action-wording";
 export {

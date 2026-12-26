@@ -16,6 +16,7 @@ import {
   workspaceExternalPersonProofs,
 } from "../src/access/delegated-human";
 import { sessionAccessDefaultPerson } from "../src/session-access-default";
+import { withSiteSessionOrigin } from "../src/site-session-origin";
 
 const workspaceId = "11111111-1111-4111-8111-111111111111";
 const other = "22222222-2222-4222-8222-222222222222";
@@ -67,6 +68,18 @@ const signedIn = { canonicalManagedHumanSession: true };
 describe("whose choice for new sessions a request carries", () => {
   test("the person's own, signed in", () => {
     expect(request({ authorization: signedIn })).toBe(person);
+  });
+
+  test("never a page's code, inline or published, whoever looks at it", () => {
+    for (const origin of [
+      { siteId: null, title: "", frame: "inline" as const, frameId: "frame" },
+      { siteId: other, title: "Planner", versionId: "v1" },
+    ])
+      withSiteSessionOrigin(origin, () => {
+        expect(request({ authorization: signedIn })).toBeNull();
+        expect(request({ agent: {} })).toBeNull();
+        expect(request({ agent: {}, proofs: inChatPersonProofs })).toBeNull();
+      });
   });
 
   test("never a session's own token, a service, an API key or a mismatched grant", () => {

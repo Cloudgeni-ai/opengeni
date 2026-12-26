@@ -122,7 +122,10 @@ export type NativeDecisionDeckProps = DecisionCardHost & {
   above?: ReactNode;
   /** Something in `above` needs the person too, so an empty stack isn't all done. */
   moreWaiting?: boolean | undefined;
-  /** The way to what isn't a card, new or not: at the foot of the list, always in sight. */
+  /**
+   * The way to what isn't a card, new or not: at the foot of the list, always in
+   * sight, and under the words that say there is no card.
+   */
   also?: { label: string; onPress: () => void } | undefined;
   /** How far the deck's bottom is from the window's, for the keyboard. */
   keyboardBottomOffset?: number | undefined;
@@ -854,6 +857,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     onPress={() => void store.refresh()}
                     style={{ paddingHorizontal: 24 }}
                   />
+                  {also ? <AlsoLine {...also} /> : null}
                 </Empty>
               ) : (
                 <Empty
@@ -878,6 +882,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                       style={{ paddingHorizontal: 24 }}
                     />
                   ) : null}
+                  {also ? <AlsoLine {...also} /> : null}
                 </Empty>
               )}
               {shown.map(({ card, mode, way, from }) => {
@@ -1126,7 +1131,7 @@ function Empty(props: { title: string; detail?: string | undefined; children?: R
           {props.detail}.
         </Text>
       ) : null}
-      <View style={{ marginTop: 16 }}>{props.children}</View>
+      <View style={{ marginTop: 16, alignItems: "center", gap: 8 }}>{props.children}</View>
     </Animated.View>
   );
 }

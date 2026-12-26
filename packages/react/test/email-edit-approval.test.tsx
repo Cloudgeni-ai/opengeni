@@ -151,6 +151,27 @@ async function surface(
 }
 
 describe("editing an email before approving it", () => {
+  test("with a mouse, writing goes on where the text ends", async () => {
+    const saved = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(pointer: fine)",
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const { show } = await surface([email("a")]);
+      await show(["a"]);
+      await press("Edit");
+      const body = input("body") as HTMLTextAreaElement;
+      expect(document.activeElement).toBe(body);
+      expect(body.value.length).toBeGreaterThan(0);
+      expect([body.selectionStart, body.selectionEnd]).toEqual([
+        body.value.length,
+        body.value.length,
+      ]);
+    } finally {
+      window.matchMedia = saved;
+    }
+  });
+
   test("sends exactly the changed fields, tied to the review that was read", async () => {
     const { sent, show } = await surface([email("a")]);
     await show(["a"]);

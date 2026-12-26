@@ -248,6 +248,17 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     setReady(side !== null && Math.abs(dx) >= DECISION_CARD_SWIPE_ANSWERS);
   };
 
+  /** On its way out it keeps its size, whatever room the next one gets. */
+  const height = useRef(0);
+  useLayoutEffect(() => {
+    const node = root.current;
+    if (!node) return;
+    if (mode === "current") height.current = node.offsetHeight;
+    const keeps = mode === "leaving" && height.current > 0;
+    node.style.height = keeps ? `${height.current}px` : "";
+    node.style.bottom = keeps ? "auto" : "";
+  });
+
   const gone = useRef(props.onGone);
   gone.current = props.onGone;
   useLayoutEffect(() => {

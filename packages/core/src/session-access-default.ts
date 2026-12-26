@@ -14,6 +14,7 @@ import {
   inChatPersonProofs,
   workspaceExternalPersonProofs,
 } from "./access/delegated-human";
+import { currentSiteSessionOrigin } from "./site-session-origin";
 
 // Everything but what only the organization can give, which full access in a
 // workspace asks for too.
@@ -31,8 +32,8 @@ const EVERYTHING_HERE: readonly Permission[] = organizationAccessPresetPermissio
  *   chat with full access here has, or when they allowed this very change in
  *   their chat.
  *
- * An agent or personal key with less, an embed, a chat integration and a
- * child session start one that asks.
+ * An agent or personal key with less, an embed, a chat integration, a child
+ * session and a page's own code, whoever looks at it, start one that asks.
  */
 export function sessionAccessDefaultPerson(
   grant: AccessGrant,
@@ -40,6 +41,7 @@ export function sessionAccessDefaultPerson(
 ): string | null {
   const metadata = grant.metadata ?? {};
   if (
+    currentSiteSessionOrigin() ||
     grant.principalKind !== "human_session" ||
     grant.serviceInitiator ||
     grant.serviceInitiatorContext ||

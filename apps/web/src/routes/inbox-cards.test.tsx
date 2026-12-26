@@ -77,6 +77,8 @@ function fixture(
     enabled?: boolean;
     offline?: boolean;
     empty?: boolean;
+    /** The cards can't be read. */
+    broken?: boolean;
     choose?: boolean;
     scenario?: "words" | "suggests-no";
   } = {},
@@ -97,6 +99,7 @@ function fixture(
         reads += 1;
         if (options.enabled === false) return { enabled: false, cards: [] };
         if (options.empty) return { enabled: true, cards: [] };
+        if (options.broken) throw new Error("offline");
         return await cards.client.listDecisionCards();
       },
       answerDecisionCard: async (
@@ -246,7 +249,8 @@ async function open(
     </AppContext.Provider>,
   );
   const store = inboxStoreFor(cards.context);
-  if (options.empty) await until(() => document.querySelector("h2")?.textContent !== undefined);
+  if (options.empty || options.broken)
+    await until(() => document.querySelector("h2")?.textContent !== undefined);
   else if (options.enabled !== false && !search.view) await until(() => current() !== null);
   else await pass(400);
   return {
@@ -376,6 +380,28 @@ test("a note stays within reach after it was read, and nothing leads to an empty
   expect(await ways([read])).toEqual(["Also in your inbox"]);
   expect(await ways([read], true)).toEqual(["Also in your inbox"]);
   expect(await ways([])).toEqual([]);
+});
+
+test("a narrow window without a card to show has the way to the notes on the page", async () => {
+  const read: InboxItem = { ...question, kind: "notification", sourceKey: "renew", unread: false };
+  const ways = async (options: Parameters<typeof open>[0]) => {
+    const view = await open(options);
+    try {
+      return [...view.container.querySelectorAll('a[href*="view=more"]')].map(
+        (way) => way.textContent,
+      );
+    } finally {
+      await view.unmount();
+    }
+  };
+  for (const none of [{ empty: true }, { broken: true }]) {
+    pageWidth = 390;
+    expect(await ways({ ...none, items: [read] })).toEqual(["Also in your inbox"]);
+    expect(await ways({ ...none, items: [] })).toEqual([]);
+    // Beside the cards the list has it already: once is enough.
+    pageWidth = 1200;
+    expect(await ways({ ...none, items: [read] })).toEqual(["Also in your inbox"]);
+  }
 });
 
 test("an empty stack never says all is done while an approval waits", async () => {
@@ -581,7 +607,7 @@ test("a card says which choice is suggested, and one that suggests none waits fo
   try {
     await key("ArrowDown");
     expect(choices()).toEqual([
-      ["What's leftSuggested · One number", true],
+      ["What's leftRecommended · One number", true],
       ["Day by dayA chart", false],
     ]);
   } finally {
@@ -590,7 +616,7 @@ test("a card says which choice is suggested, and one that suggests none waits fo
   view = await open({ choose: true });
   try {
     expect(choices().length).toBeGreaterThan(1);
-    expect(choices().every(([label, on]) => !on && !String(label).includes("Suggested"))).toBe(
+    expect(choices().every(([label, on]) => !on && !String(label).includes("Recommended"))).toBe(
       true,
     );
     expect(button("Pick one first")?.disabled).toBe(true);
@@ -676,6 +702,43 @@ test("keys leave the cards alone under an open list", async () => {
     expect(view.store.cards!.store!.getSnapshot().undoable).toBeNull();
   } finally {
     await view.unmount();
+  }
+});
+
+test("a card that would be cut off gets the room it needs, and keeps it", async () => {
+  const sizes = { scrollHeight: 700, clientHeight: 500 };
+  const scrolls = (node: Element) => node.matches("[data-decision-card-scroller]");
+  const tall = { scrollHeight: 0, clientHeight: 640 };
+  const names = ["scrollHeight", "clientHeight"] as const;
+  const saved = names.map((name) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
+  for (const name of names) {
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: Element) {
+        return scrolls(this) ? sizes[name] : tall[name];
+      },
+    });
+  }
+  const view = await open();
+  const rows = () =>
+    document.querySelector<HTMLElement>("[data-decision-deck] .grid")!.style.gridTemplateRows;
+  try {
+    expect(rows()).toContain("840px");
+    // The window gives no more than 640, so it isn't asked again.
+    sizes.scrollHeight = 900;
+    await key("l");
+    expect(rows()).toContain("840px");
+    await key("Escape");
+    // One that fits gets the usual room.
+    sizes.scrollHeight = 500;
+    await key("j");
+    expect(rows()).toContain("640px");
+  } finally {
+    await view.unmount();
+    names.forEach((name, index) => {
+      if (saved[index]) Object.defineProperty(HTMLElement.prototype, name, saved[index]);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    });
   }
 });
 

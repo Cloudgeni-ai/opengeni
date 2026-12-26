@@ -106,10 +106,16 @@ test("full access in the workspace: what stays there runs, the rest waits for ex
     .getSetCookie()
     .find((value) => value.includes("better-auth.session_token="))!
     .split(";", 1)[0]!;
-  const browser = async (method: string, path: string, body?: unknown) =>
+  const browser = async (
+    method: string,
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ) =>
     await app.request(path, {
       method,
       headers: {
+        ...headers,
         cookie,
         origin,
         "sec-fetch-site": "same-origin",
@@ -350,6 +356,18 @@ test("full access in the workspace: what stays there runs, the rest waits for ex
   const startedByPerson = await startChat(home);
   expect(await levelOf(startedByPerson)).toEqual(level);
   expect(await levelOf(await agentStarts())).toEqual(level);
+  // Nor one a page's code starts in the person's name; it can't fork a chat at all.
+  const frame = { "x-opengeni-site-frame": "1", "x-opengeni-site-frame-id": crypto.randomUUID() };
+  const byPage = await browser(
+    "POST",
+    `/v1/workspaces/${home}/sessions`,
+    { startMode: "realtime" },
+    frame,
+  );
+  expect(byPage.status, await byPage.clone().text()).toBe(202);
+  expect(await levelOf(((await byPage.json()) as { id: string }).id)).toEqual([]);
+  const forkByPage = `/v1/workspaces/${home}/sessions/${startedByPerson}/forks`;
+  expect((await browser("POST", forkByPage, {}, frame)).status).toBe(404);
   // Not another workspace, nor a chat that was there already.
   expect(await levelOf(await startChat(other))).toEqual([]);
   expect(await levelOf(neighbour)).toEqual([]);

@@ -1587,6 +1587,7 @@ export async function applySessionTurnSettlement(
           workspaceId,
           session,
           turn,
+          input.events.find((event) => event.type === "turn.failed")?.payload,
         );
       }
       await tx

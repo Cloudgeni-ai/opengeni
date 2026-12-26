@@ -380,7 +380,9 @@ export function AlsoLine(props: { label: string; onPress: () => void }) {
       <Text
         style={{
           ...fontStyle(theme),
-          flex: 1,
+          // As wide as its row in the list, and as its words where it stands alone.
+          flexGrow: 1,
+          flexShrink: 1,
           fontSize: 14,
           lineHeight: 20,
           color: c["fg-muted"],

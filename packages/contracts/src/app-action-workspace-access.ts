@@ -1245,10 +1245,10 @@ export function appActionCallShowsSecret(args: unknown): boolean {
   return (entry?.secretFields ?? []).some((field) => !field.startsWith("request"));
 }
 
-/** The workspace a call starts a new top-level chat in, or null when it starts none. */
+/** The workspace a call starts a new top-level chat or a fork in, or null when it starts none. */
 export function appActionNewChatWorkspace(args: unknown, hereWorkspaceId: string): string | null {
   const call = parsedArguments(args);
-  if (call?.["id"] !== "createSession") return null;
+  if (call?.["id"] !== "createSession" && call?.["id"] !== "forkSession") return null;
   const path = call["pathParameters"];
   const named =
     path !== null && typeof path === "object"

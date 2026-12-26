@@ -53,6 +53,7 @@ import { DecisionCardView, loadRequestBody, type CardMode, type SwipeSide } from
 import { useChoicesSeen } from "./choices-seen";
 import { DecisionCardFooter, type DecisionCardPanel } from "./footer";
 import { DecisionDeckHostProvider } from "./host";
+import { CARD_ROOM, useGrownRoom } from "./grown-room";
 import { createInPlace } from "./in-place";
 import { DecisionCardList } from "./list";
 import {
@@ -78,7 +79,11 @@ export type DecisionDeckProps = {
   above?: ReactNode;
   /** Something in `above` needs the person too, so an empty stack isn't all done. */
   moreWaiting?: boolean | undefined;
-  /** The way to what isn't a card, new or not: at the foot of the list, always in sight. */
+  /**
+   * The way to what isn't a card, new or not: at the foot of the list, always in
+   * sight. Where the list isn't beside the cards, it also stands under the words
+   * that say there is no card.
+   */
   also?: ReactNode;
   /** Beside the title. */
   actions?: ReactNode;
@@ -595,6 +600,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
     // It moved, so it counts as having just come up.
     inPlace.begin();
   }, [inPlace, short]);
+  // A few words or a later time take their room from the card's text for a moment.
+  const roomFor = wide && current && panel === "none" ? `${current.id}:${current.revision}` : null;
+  const grown = useGrownRoom(room, roomFor, inPlace.begin);
   /** The page is at its end, so all of the card is on screen. */
   const [whole, setWhole] = useState(false);
   useEffect(() => setWhole(false), [paged]);
@@ -729,10 +737,15 @@ export function DecisionDeck(props: DecisionDeckProps) {
             </aside>
           ) : null}
           <div
+            style={
+              wide
+                ? { gridTemplateRows: `auto minmax(0, ${grown ?? CARD_ROOM}px) auto` }
+                : undefined
+            }
             className={cn(
               "mx-auto grid h-full min-h-0 w-full max-w-[688px] min-w-0",
               wide
-                ? "grid-rows-[auto_minmax(0,640px)_auto] content-start px-6 pt-5 pb-3"
+                ? "content-start px-6 pt-5 pb-3"
                 : "grid-rows-[auto_auto_minmax(0,1fr)_auto] px-3 pt-2.5 pb-[max(4px,env(safe-area-inset-bottom))]",
             )}
           >
@@ -845,9 +858,15 @@ export function DecisionDeck(props: DecisionDeckProps) {
                     </div>
                   ) : !stack.loaded ? (
                     <Empty title={t("decisionCards.couldnTLoad")}>
-                      <Button type="button" variant="outline" onClick={() => void store.refresh()}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
+                        onClick={() => void store.refresh()}
+                      >
                         {t("decisionCards.tryAgain")}
                       </Button>
+                      {wide ? null : props.also}
                     </Empty>
                   ) : (
                     <Empty
@@ -876,6 +895,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                           {t("decisionCards.seeAllCards")}
                         </Button>
                       ) : null}
+                      {wide ? null : props.also}
                     </Empty>
                   )}
                   {shown.map(({ card, mode, way, from }) => {
@@ -1064,7 +1084,7 @@ function Empty(props: { title: string; detail?: string | undefined; children?: R
       {props.detail ? (
         <p className="mt-2 text-[15px] leading-[22px] text-og-fg-muted">{props.detail}.</p>
       ) : null}
-      <div className="mt-5">{props.children}</div>
+      <div className="mt-5 flex flex-col items-center gap-2">{props.children}</div>
     </div>
   );
 }

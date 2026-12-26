@@ -458,8 +458,8 @@ export function SessionRoute({
               }
               // Same continuation as after a first setup from a card: the
               // server checks the account now has what its card asked for,
-              // wakes the agent at most once per card, and not at all once
-              // the person has written since. Never fails the finished setup.
+              // and wakes the agent at most once per card. Never fails the
+              // finished setup.
               const connectionId = reconnectCardConnections.current.get(reconnectRequest);
               if (connectionId)
                 void Promise.resolve()

@@ -801,15 +801,19 @@ export function ToolReviewBody({
         onViewDetails={onViewDetails}
         showStatusDetail={review.status !== "pending"}
       />
-      {actionable && notice ? (
-        <p
-          className="m-0 mt-2 text-og-xs leading-relaxed text-og-fg-subtle"
-          data-og-review-notice=""
-        >
-          {notice}
-        </p>
-      ) : null}
+      {actionable && notice ? <ReviewNotice className="mt-2">{notice}</ReviewNotice> : null}
     </>
+  );
+}
+
+function ReviewNotice({ className, children }: { className: string; children: ReactNode }) {
+  return (
+    <p
+      className={cn("m-0 text-og-xs leading-relaxed text-og-fg-subtle", className)}
+      data-og-review-notice=""
+    >
+      {children}
+    </p>
   );
 }
 
@@ -829,6 +833,7 @@ export function ToolActionReviewCard({
   rejectLabel,
   bare,
   notice,
+  noticeByButtons = false,
   approvingLabel,
   interruptible,
   standing,
@@ -853,6 +858,12 @@ export function ToolActionReviewCard({
   bare?: boolean | undefined;
   /** One short line about what approving involves, under the facts. */
   notice?: string | undefined;
+  /**
+   * Keep `notice` in sight right above the buttons, for a line that says what
+   * pressing them does. While the person edits it stays under the facts, so
+   * their text gets the room.
+   */
+  noticeByButtons?: boolean | undefined;
   /** The approve button's words while it works, instead of "Approving…". */
   approvingLabel?: string | undefined;
   /**
@@ -943,6 +954,7 @@ export function ToolActionReviewCard({
         ) : null}
       </>
     ) : null;
+  const noticePinned = Boolean(notice && noticeByButtons && canApprove && !edit?.editing);
   return (
     <ToolReviewFrame
       tone={tone}
@@ -959,6 +971,7 @@ export function ToolActionReviewCard({
       footer={
         actionable ? (
           <>
+            {noticePinned ? <ReviewNotice className="mb-3">{notice}</ReviewNotice> : null}
             <DecisionActions pair lead={frame ? undefined : lead}>
               {canReject ? (
                 <DeclineButton
@@ -1011,7 +1024,7 @@ export function ToolActionReviewCard({
         busy={busy}
         canApprove={canApprove}
         actionable={actionable}
-        notice={notice}
+        notice={noticePinned ? undefined : notice}
         onViewDetails={loading ? undefined : onViewDetails}
       />
       {!actionable && detailsLink ? <div className="mt-2">{detailsLink}</div> : null}

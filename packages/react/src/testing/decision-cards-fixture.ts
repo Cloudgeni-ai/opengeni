@@ -58,6 +58,8 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "email-elsewhere",
   "email-edited-elsewhere",
   "email-changed",
+  // Its account may not send yet, so the provider must allow that first.
+  "email-access",
   // Two in a row, for a press that comes twice.
   "approvals",
   "access",
@@ -580,7 +582,7 @@ const requests: Record<string, () => DecisionCard> = {
         id: "approval",
         sessionTitle: "Hosting offer",
         sessionAvatar: { kind: "icon", icon: "mail", hue: 45 },
-        title: "Send email to ida.berg@example.org",
+        title: "Send email to ida.berg@example.org: Re: Offer for next year",
         body: "Gmail",
       },
       "approval",
@@ -773,7 +775,7 @@ const answeredInChats = (): AnsweredDecisionCardRequest[] => [
     agentId: null,
     kind: "approval",
     sourceKey: "call-mail",
-    title: "Send email to jonas.lie@example.org",
+    title: "Send email to Jonas Lie: Offer for the garage",
     answer: { decision: "approve" },
     createdAt: new Date(Date.now() - 2 * HOUR).toISOString(),
     answeredAt: new Date(Date.now() - HOUR).toISOString(),
@@ -786,7 +788,7 @@ const answeredInChats = (): AnsweredDecisionCardRequest[] => [
     agentId: null,
     kind: "approval",
     sourceKey: "call-meeting",
-    title: "Send email to kari.moe@example.org",
+    title: "Send email to Kari Moe and 2 others: Meeting on Wednesday",
     answer: { decision: "reject", words: "Say Thursday instead." },
     createdAt: new Date(Date.now() - 4 * HOUR).toISOString(),
     answeredAt: new Date(Date.now() - 3 * HOUR).toISOString(),
@@ -854,7 +856,7 @@ const secondApproval = (): DecisionCard =>
       workspaceId: "fixture-home",
       sessionTitle: "Offer for the cabin",
       sessionAvatar: { kind: "icon", icon: "mail", hue: 150 },
-      title: "Send email to ida.berg@example.org",
+      title: "Send email to ida.berg@example.org: Re: Offer for next year",
       body: "Gmail",
     },
     "approval",
@@ -1151,6 +1153,15 @@ export function createDecisionCardsFixture(options: {
       samples: [],
       ...toolReviewFields(REPLY_ARGUMENTS, REPLY_CONTEXT, "send_message"),
       ...(asked(id) ? { editable: REPLY_EDITABLE } : {}),
+      ...(scenario === "email-access"
+        ? {
+            accessNeeded: {
+              connectionId: "connection-1",
+              providerDomain: "gmail.googleapis.com",
+              scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+            },
+          }
+        : {}),
       reason: "",
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),

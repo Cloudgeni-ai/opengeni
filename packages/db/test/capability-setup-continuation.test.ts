@@ -41,6 +41,12 @@ type Grant = { accountId: string; workspaceId: string; subjectId: string };
 
 const CAPABILITY = { id: "mcp:mail", name: "Mail" } as const;
 
+/** Turn decision cards on in the workspace: a card then wakes its agent after a message too. */
+const withCards = (grant: Grant) =>
+  shared.admin`
+    update workspaces set settings = settings || '{"decisionCardsEnabled": true}'::jsonb
+    where id = ${grant.workspaceId}`;
+
 async function workspace(): Promise<Grant> {
   const suffix = crypto.randomUUID();
   const access = await bootstrapWorkspace(client.db, {
@@ -178,6 +184,7 @@ function continueAfterSetup(
   sessionId: string,
   requesterSubjectId?: string,
   toolsVerified = true,
+  foundDoneCardId?: string,
 ) {
   return enqueueCapabilitySetupContinuation(client.db, {
     accountId: grant.accountId,
@@ -187,6 +194,7 @@ function continueAfterSetup(
     capabilityName: CAPABILITY.name,
     toolsVerified,
     requesterSubjectId: requesterSubjectId ?? grant.subjectId,
+    ...(foundDoneCardId ? { cardEventId: foundDoneCardId } : {}),
   });
 }
 
@@ -291,6 +299,39 @@ describe("capability setup continuation", () => {
     await appendSessionEvents(client.db, grant.workspaceId, session.id, [
       { type: "user.message", payload: { text: "ok i did it" } },
     ]);
+    expect(await continueAfterSetup(grant, session.id)).toEqual({
+      outcome: "not_needed",
+      reason: "later_message",
+    });
+  });
+
+  test("with decision cards, setup finished on the card wakes the agent also after a message", async () => {
+    const grant = await workspace();
+    await withCards(grant);
+    const { session, card } = await sessionWithCard(grant);
+    await appendSessionEvents(client.db, grant.workspaceId, session.id, [
+      { type: "user.message", payload: { text: "I'm on it, go on when it's connected" } },
+    ]);
+    // A card that only finds setup done can't tell which came first.
+    expect(await continueAfterSetup(grant, session.id, undefined, true, card.id)).toEqual({
+      outcome: "not_needed",
+      reason: "later_message",
+    });
+    const queued = await continueAfterSetup(grant, session.id);
+    if (queued.outcome !== "queued") throw new Error(`not queued: ${JSON.stringify(queued)}`);
+    expect(queued.shouldWake).toBe(true);
+    expect((await continueAfterSetup(grant, session.id)).outcome).toBe("already_queued");
+  });
+
+  test("with decision cards, a card older than a day still leaves it to the message", async () => {
+    const grant = await workspace();
+    await withCards(grant);
+    const { session, card } = await sessionWithCard(grant);
+    await appendSessionEvents(client.db, grant.workspaceId, session.id, [
+      { type: "user.message", payload: { text: "ok i did it" } },
+    ]);
+    await shared.admin`
+      update session_events set occurred_at = now() - interval '25 hours' where id = ${card.id}`;
     expect(await continueAfterSetup(grant, session.id)).toEqual({
       outcome: "not_needed",
       reason: "later_message",

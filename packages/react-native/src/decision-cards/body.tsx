@@ -45,6 +45,7 @@ import {
 } from "react-native";
 import type { ChoicesLaidOut } from "./choices-seen";
 import { useOpenNativeLink } from "../links";
+import { textScale } from "../text-scale";
 import { Icon } from "../timeline/icon";
 import { LabelText } from "../timeline/label-text";
 import type { NativeMarkdownRenderer } from "../timeline/message-timeline/types";
@@ -167,7 +168,7 @@ export function DecisionCardAvatar({
   );
 }
 
-/** Under this width a card's top line has no room for the workspace's name. */
+/** Under this width, at ordinary text size, a card's top line has no room for the workspace's name. */
 const NARROW = 360;
 
 /** The agent's line on top of the card; it opens the chat. */
@@ -180,7 +181,8 @@ export function DecisionCardWho(props: {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const { width } = useWindowDimensions();
+  const { fontScale, width } = useWindowDimensions();
+  const roomy = width / textScale(fontScale, CARD_CONTROL_MAX_FONT_SCALE) >= NARROW;
   const { mixed, onOpenChat, workspaceName } = useDecisionCardHost();
   const asker = useDecisionCardAsker(card);
   const workspace = mixed ? (workspaceName?.(card.workspaceId) ?? null) : null;
@@ -230,7 +232,7 @@ export function DecisionCardWho(props: {
           {asker.chat}
         </LabelText>
       ) : null}
-      {workspace && width >= NARROW ? (
+      {workspace && roomy ? (
         <LabelText
           maxFontSizeMultiplier={CARD_CONTROL_MAX_FONT_SCALE}
           style={{ ...text, flexShrink: 0, maxWidth: 96, marginLeft: -4, color: c["fg-muted"] }}
@@ -325,14 +327,17 @@ function Again({ card }: { card: DecisionCard }) {
   );
 }
 
-/** From this text size a label no longer fits its column in whole words. */
+/** Room for the longest word of a label in its own column, which grows with the text. */
+const LABEL_WIDTH = 82;
+/** From this text size the column would leave too little beside it. */
 const ROWS_STACK_FROM = 1.35;
 
 /** Labels in one column, what they say beside them, or below them in large text. */
 function Rows({ rows, border }: { rows: { label: string; value: string }[]; border?: boolean }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const stacked = useWindowDimensions().fontScale >= ROWS_STACK_FROM;
+  const { fontScale } = useWindowDimensions();
+  const stacked = fontScale >= ROWS_STACK_FROM;
   if (rows.length === 0) return null;
   return (
     <View
@@ -346,7 +351,7 @@ function Rows({ rows, border }: { rows: { label: string; value: string }[]; bord
           <Text
             style={{
               ...fontStyle(theme),
-              ...(stacked ? {} : { width: 82 }),
+              ...(stacked ? {} : { width: Math.ceil(LABEL_WIDTH * Math.max(1, fontScale)) }),
               fontSize: 13,
               lineHeight: 21,
               color: c["fg-muted"],

@@ -1,8 +1,11 @@
 import type { McpElicitationAnswer } from "@opengeni/contracts/mcp-elicitation-model";
 import { formatApprovalToolName } from "@opengeni/react/approval-review-model";
 import { type OpenGeniText, createOpenGeniText } from "@opengeni/react/messages";
-import type { ApprovalAccessNeeded } from "@opengeni/react/approval-review-model";
 import type { PendingApproval, StandingApproval } from "@opengeni/react/session";
+import type {
+  ApprovalAccessAllowedIn,
+  ApprovalAccessNeeded,
+} from "@opengeni/react/approval-review-model";
 import type { ToolReviewEdits } from "@opengeni/sdk";
 import {
   type HumanInputFormMessages,
@@ -165,6 +168,13 @@ export interface ApprovalStripProps {
         signal: AbortSignal,
       ) => Promise<boolean>)
     | undefined;
+  /**
+   * Where `onAllowAccess` lets the person allow it, so the card can say what
+   * the press does: `"here"` when it asks the provider and the action then goes
+   * ahead, `"chat"` when it only opens the chat. Without it the card says no more
+   * than that the provider will ask.
+   */
+  accessAllowedIn?: ApprovalAccessAllowedIn | undefined;
   messages?: Partial<ApprovalStripMessages> | undefined;
   /**
    * The review each card shows, as the web `ApprovalSurface`'s `loadReview`

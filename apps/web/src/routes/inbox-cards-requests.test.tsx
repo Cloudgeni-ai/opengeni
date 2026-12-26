@@ -386,6 +386,11 @@ test("access allowed since the card was read isn't asked for again, and the pers
     });
   });
   await until(() => offers("Edit"));
+  // Said before the press, since it opens the chat instead of sending, and beside the
+  // buttons, where a long email can't push it out of sight.
+  expect(card().querySelector("footer [data-og-review-notice]")!.textContent).toBe(
+    "Google must allow Opengeni to write and send email from your Gmail first. “Send email” opens the chat, where you allow it.",
+  );
   allowed = true;
   await sendChanged(MINE);
   await until(() => chatAnswers.length === 1);
@@ -489,7 +494,7 @@ test("what was answered before the app opened is under Earlier, in the words of 
   await until(() => document.body.textContent!.includes("Which room should I book"));
   const text = document.body.textContent!;
   expect(text.slice(text.lastIndexOf("Earlier"))).toMatch(
-    /Send email to jonas\.lie@example\.org.*You: Approved.*Which room should I book.*You: The garden room, 24 people, with a table for the cake/,
+    /Send email to Jonas Lie: Offer for the garage.*You: Approved.*Which room should I book.*You: The garden room, 24 people, with a table for the cake/,
   );
 });
 

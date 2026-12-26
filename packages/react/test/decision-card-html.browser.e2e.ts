@@ -432,5 +432,53 @@ for (const [engine, launch] of Object.entries(engines)) {
       await frame.getByRole("button", { name: "More" }).click();
       await page.getByText("Goes with your answer: People 3").waitFor();
     }, 180_000);
+
+    test("a card with tall pictures gets the room it needs in one step", async () => {
+      await page?.close();
+      page = await context.newPage();
+      const broken: string[] = [];
+      page.on("pageerror", (error) => broken.push(error.message));
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      const choice = (id: string) => ({
+        id,
+        label: `Drawing ${id}`,
+        picture: { fileId: "tall", shows: `The hall as drawing ${id} has it` },
+      });
+      const card = JSON.stringify({
+        title: "Which drawing?",
+        body: null,
+        facts: [],
+        suggestion: null,
+        suggestedChoiceId: "A",
+        link: { url: "https://example.test/drawings", label: "Both drawings" },
+        choices: [choice("A"), choice("B")],
+      });
+      const scroller = '[data-mode="current"] [data-decision-card-scroller]';
+      const at = async (space: number) => {
+        await page.goto(`${server.url}?${new URLSearchParams({ card, space: String(space) })}`);
+        await page.getByText("Both drawings").waitFor();
+        await page.waitForTimeout(300);
+        expect(broken).toEqual([]);
+        return {
+          picture: (await page.getByRole("button", { name: /drawing A has it/u }).boundingBox())!
+            .height,
+          cut: await page
+            .locator(scroller)
+            .evaluate((node) => node.scrollHeight - node.clientHeight),
+        };
+      };
+      // The usual room is enough. A picture that grew with the card would never fit
+      // when a pixel or two are missing, and the page would give up.
+      const { picture } = await at(-60);
+      for (const space of [-20, -18, -16, -15, -14, -13, -12, -11, -10, 40]) {
+        const found = await at(space);
+        expect(found.picture).toBeCloseTo(picture, 0);
+        expect(found.cut).toBeLessThanOrEqual(1);
+      }
+      // More than the window has room for: the rest is reached by scrolling.
+      const long = await at(600);
+      expect(long.picture).toBeCloseTo(picture, 0);
+      expect(long.cut).toBeGreaterThan(100);
+    }, 180_000);
   });
 }

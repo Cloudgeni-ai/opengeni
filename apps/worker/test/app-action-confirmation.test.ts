@@ -738,6 +738,8 @@ test("a card says that full access here would let the change run, and only then"
   // A chat that starts with the person's choice for new chats says so.
   const says = { label: "Access", value: "The new chat gets full access in its workspace." };
   expect((await card(newChat, { newChatsGetAccess: yes })).facts).toContainEqual(says);
+  const fork = { id: "forkSession", pathParameters: { sessionId: "chat-2" }, body: {} };
+  expect((await card(fork, { newChatsGetAccess: yes })).facts).toContainEqual(says);
   expect((await card(newChat, { newChatsGetAccess: async () => false })).facts).not.toContainEqual(
     says,
   );

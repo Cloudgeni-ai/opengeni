@@ -128,7 +128,7 @@ export function EmailEditor({
     if (typeof matchMedia === "undefined" || !matchMedia("(pointer: fine)").matches) return;
     const body = field("body");
     body?.focus({ preventScroll: true });
-    body?.setSelectionRange(0, 0);
+    body?.setSelectionRange(body.value.length, body.value.length);
   }, []);
   useEffect(() => {
     if (problemField) field(problemField)?.focus();
