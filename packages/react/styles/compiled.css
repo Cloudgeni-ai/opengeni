@@ -1561,12 +1561,6 @@
 :where(.og-root).box-border,:where(.og-root) .box-border {
     box-sizing: border-box;
   }
-:where(.og-root).line-clamp-\(--og-lines\),:where(.og-root) .line-clamp-\(--og-lines\) {
-    overflow: hidden;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: var(--og-lines);
-  }
 :where(.og-root).line-clamp-1,:where(.og-root) .line-clamp-1 {
     overflow: hidden;
     display: -webkit-box;
@@ -1596,6 +1590,12 @@
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 6;
+  }
+:where(.og-root).line-clamp-16,:where(.og-root) .line-clamp-16 {
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 16;
   }
 :where(.og-root).\!inline,:where(.og-root) .\!inline {
     display: inline !important;

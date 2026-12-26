@@ -14,7 +14,6 @@ import {
   ShieldCheckIcon,
 } from "lucide-react";
 import {
-  type CSSProperties,
   createContext,
   useContext,
   useEffect,
@@ -32,6 +31,7 @@ import type {
   ToolReviewEdits,
   ToolReviewStatus,
 } from "@opengeni/sdk";
+import { TOOL_REVIEW_FIRST_MESSAGE_PATH } from "@opengeni/contracts/tool-review-presentation";
 import { cn } from "../lib/cn";
 import { SecretRefText } from "./secret-ref-chip";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
@@ -619,8 +619,12 @@ function ReviewFacts({
                     className={cn(linkButton, "max-w-full")}
                   >
                     <span
-                      className="line-clamp-(--og-lines) min-w-0 break-words [overflow-wrap:anywhere]"
-                      style={{ "--og-lines": reviewFieldLines(field) } as CSSProperties}
+                      className={cn(
+                        "min-w-0 break-words [overflow-wrap:anywhere]",
+                        field.path === TOOL_REVIEW_FIRST_MESSAGE_PATH
+                          ? "line-clamp-16"
+                          : "line-clamp-6",
+                      )}
                     >
                       <SecretRefText text={field.preview} linkable={false} />
                     </span>

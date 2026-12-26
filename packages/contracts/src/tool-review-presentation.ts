@@ -1554,18 +1554,29 @@ export const TOOL_REVIEW_FIRST_MESSAGE_PATH = "/body/initialMessage";
 /** Slack offers no answer to a review with a line longer than 2,800 characters. */
 const FIRST_MESSAGE_PREVIEW = 2000;
 
-/** What the agent writes to a chat it asks to start: a row of its own, said to be the agent's. */
-function firstMessageField(argumentsValue: unknown): ToolActionReview["fields"] {
+/** What the agent writes to a chat it asks to start, without secrets; empty for any other action. */
+function firstMessage(argumentsValue: unknown): string {
   const args = decodeReviewArguments(argumentsValue);
   const sent = args?.id === "createSession" && plainObject(args.body) && args.body.initialMessage;
-  if (typeof sent !== "string") return [];
-  const text = withoutTextSecrets(sent)
-    // Invisible format characters could turn the text around; joiners stay.
-    .replace(/(?![\u200c\u200d])\p{Cf}/gu, "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/(?![\n\t])\p{Cc}/gu, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  if (typeof sent !== "string") return "";
+  return (
+    withoutTextSecrets(sent)
+      // Invisible format characters could turn the text around; joiners stay.
+      .replace(/(?![\u200c\u200d])\p{Cf}/gu, "")
+      .replace(/\r\n?/g, "\n")
+      .replace(/(?![\n\t])\p{Cc}/gu, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+  );
+}
+
+/** The start of that message on one line, as a list has room for it. */
+export const firstMessageLine = (argumentsValue: unknown, limit: number): string =>
+  boundWords(oneLine(firstMessage(argumentsValue)), limit);
+
+/** The same message as a row of its own, said to be the agent's. */
+function firstMessageField(argumentsValue: unknown): ToolActionReview["fields"] {
+  const text = firstMessage(argumentsValue);
   if (!text) return [];
   return [
     {
@@ -1589,11 +1600,11 @@ export function appActionReviewSummary(argumentsValue: unknown): string | undefi
   const args = decodeReviewArguments(argumentsValue);
   if (!args) return undefined;
   const parts: string[] = [];
-  const firstMessage = firstMessageField(args).length > 0;
+  const ownRow = firstMessage(args) !== "";
   const visit = (key: string, value: unknown, depth: number) => {
     if (parts.length >= 4 || APP_ACTION_UNREADABLE_KEY.test(key)) return;
     // It has a row of its own.
-    if (firstMessage && depth === 0 && key === "initialMessage") return;
+    if (ownRow && depth === 0 && key === "initialMessage") return;
     if (secretFieldName(key)) {
       parts.push(`${sentLabel(key)}: [Protected value]`);
       return;

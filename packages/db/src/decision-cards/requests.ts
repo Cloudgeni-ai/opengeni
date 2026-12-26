@@ -23,7 +23,7 @@ import {
 } from "../schema";
 import { readableApprovalToolName } from "../session-input-wait-reason";
 import { anyOf } from "../sql-arrays";
-import { approvalKey, approvalTitle, readApprovalsAboutTx } from "./approval-titles";
+import { approvalBody, approvalKey, approvalTitle, readApprovalsAboutTx } from "./approval-titles";
 import { DecisionCardNotFoundError } from "./errors";
 import { compareInStack, decisionRequestAlerts, type StackScope } from "./order";
 import { cardsTurnedOn, type DecisionStackEntry, readDecisionStack } from "./read";
@@ -70,6 +70,8 @@ export type StackRequestRow = StackRequestRef & {
   /** What the person reads instead, where the title alone says too little or not in their words. */
   personTitle?: string;
   body: string;
+  /** What the person reads instead: how the first message starts, where a chat is to be started. */
+  personBody?: string;
   /** When a question stops waiting; null when it doesn't. */
   decideBy: string | null;
   sessionTitle: string | null;
@@ -255,6 +257,7 @@ async function readRequests(
         each.requestKind === kind &&
         each.sourceKey === item.sourceKey,
     );
+    const about = approvals.get(approvalKey(item.sessionId, item.sourceKey));
     return [
       {
         id: item.id,
@@ -267,10 +270,8 @@ async function readRequests(
         title: item.title,
         ...(kind === "approval"
           ? {
-              personTitle: approvalTitle(
-                item.title,
-                approvals.get(approvalKey(item.sessionId, item.sourceKey)),
-              ),
+              personTitle: approvalTitle(item.title, about),
+              personBody: approvalBody(item.body, about),
             }
           : {}),
         ...(kind === "access" ? accessAbout(item) : { body: item.body }),
