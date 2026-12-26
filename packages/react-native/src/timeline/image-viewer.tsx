@@ -212,6 +212,11 @@ export function NativeZoomableImage(props: {
   // The image's own box, so a zoomed one never scrolls out into nothing.
   const shape = aspect ?? width / height;
   const box = { width: Math.min(width, height * shape), height: Math.min(height, width / shape) };
+  // `centerContent` centers when the zoom changes, not when the box does.
+  // Android ignores the inset, and centers the image in a page of full size.
+  const left = (width - box.width) / 2;
+  const top = (height - box.height) / 2;
+  const content = Platform.OS === "ios" ? box : { width, height };
   // A tall screenshot is a thin strip at first: it zooms until it fills the width.
   const fill = Math.max(width / box.width, height / box.height);
   const tapZoom = Math.max(3, Math.min(fill, 12));
@@ -230,6 +235,8 @@ export function NativeZoomableImage(props: {
       minimumZoomScale={1}
       centerContent
       bouncesZoom
+      contentInset={{ top, bottom: top, left, right: left }}
+      contentOffset={{ x: -left, y: -top }}
       contentInsetAdjustmentBehavior="never"
       showsHorizontalScrollIndicator={false}
       showsVerticalScrollIndicator={false}
@@ -242,7 +249,7 @@ export function NativeZoomableImage(props: {
           onZoomChange?.(next);
         }
       }}
-      contentContainerStyle={box}
+      contentContainerStyle={content}
     >
       <Pressable
         accessible
@@ -273,11 +280,11 @@ export function NativeZoomableImage(props: {
           }
           lastTap.current = now;
         }}
-        style={box}
+        style={content}
       >
         <View
           pointerEvents="none"
-          style={{ ...box, alignItems: "center", justifyContent: "center" }}
+          style={{ ...content, alignItems: "center", justifyContent: "center" }}
         >
           {uri ? (
             <Image
