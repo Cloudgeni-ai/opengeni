@@ -9,6 +9,7 @@ import type {
 } from "@opengeni/contracts";
 
 import {
+  freshRecordingImageUrl,
   isKeepingRecordingAudio,
   useRecording,
   useRecordingImages,
@@ -328,5 +329,52 @@ describe("useRecordingImages", () => {
     expect(lists).toBe(2);
     expect(hook.result.current.images[0]?.url).toBe("https://storage.example/image?read=2");
     await hook.unmount();
+  });
+
+  test("gives an open picture whose link ran out the meeting's new one", async () => {
+    let lists = 0;
+    const id = "44444444-4444-4444-8444-444444444445";
+    const recordings = {
+      listRecordingImages: async () => ({
+        images: [
+          {
+            id,
+            positionMilliseconds: 12_000,
+            capturedAt: "2026-12-08T10:00:00.000Z",
+            source: "screenshot",
+            mimeType: "image/png",
+            byteLength: 1_000,
+            width: 100,
+            height: 100,
+            context: null,
+            state: "uploaded",
+            createdBy: "subject",
+            createdAt: "2026-12-08T10:00:00.000Z",
+            url: `https://storage.example/image?read=${++lists}`,
+            // Past the margin for keeping a link, so the next read replaces it.
+            urlExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+          } satisfies RecordingImage,
+        ],
+      }),
+      createRecordingImage: async () => {
+        throw new Error("unused");
+      },
+      completeRecordingImage: async () => {
+        throw new Error("unused");
+      },
+      deleteRecordingImage: async () => undefined,
+    };
+    const hook = await renderHook(
+      () => useRecordingImages(RECORDING_ID, { recordings, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    await flush();
+    let url = "";
+    await actRun(async () => {
+      url = await freshRecordingImageUrl(id);
+    });
+    expect(url).toBe("https://storage.example/image?read=2");
+    await hook.unmount();
+    expect(freshRecordingImageUrl(id)).rejects.toThrow();
   });
 });

@@ -13,6 +13,7 @@ import {
   type RecordingImageSource,
 } from "@opengeni/contracts";
 import { prepareMeetingImage } from "./meeting-image-file";
+import { freshRecordingImageUrl } from "../hooks/use-recordings";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { Button } from "../ui/button";
 import { cn } from "../app/lib/utils";
@@ -204,6 +205,7 @@ function useOpenImage(image: RecordingImage, paged = true) {
   const caption = meetingImageCaption(image.context);
   const at = formatClock(image.positionMilliseconds);
   const ref = useRef<HTMLButtonElement>(null);
+  const link = () => freshRecordingImageUrl(image.id);
   useLightboxGalleryItem(
     ref,
     image.url && paged
@@ -212,6 +214,7 @@ function useOpenImage(image: RecordingImage, paged = true) {
             src: image.url!,
             caption: caption ? `${at} · ${caption}` : at,
             label,
+            link,
           }),
         }
       : null,
@@ -221,7 +224,16 @@ function useOpenImage(image: RecordingImage, paged = true) {
     label,
     open: () => {
       if (image.url) {
-        lightbox.open(image.url, caption ? `${at} · ${caption}` : at, ref.current, label);
+        lightbox.open(
+          image.url,
+          caption ? `${at} · ${caption}` : at,
+          ref.current,
+          label,
+          undefined,
+          undefined,
+          undefined,
+          link,
+        );
       }
     },
   };

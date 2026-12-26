@@ -554,3 +554,175 @@ describe("LightboxProvider gallery", () => {
     }
   });
 });
+
+/** The open viewer's image fails to load, as when storage refuses a link that ran out. */
+async function refuseImage() {
+  await act(async () => {
+    document.querySelector("figure img")!.dispatchEvent(new Event("error"));
+  });
+}
+
+const shownSrc = () => document.querySelector("figure img")?.getAttribute("src");
+const button = (name: string) =>
+  [...document.querySelectorAll<HTMLElement>("button, a")].find(
+    (element) => (element.getAttribute("aria-label") ?? element.textContent) === name,
+  );
+
+describe("links that run out", () => {
+  /** Two stored images; `sign` answers every request for a link. */
+  async function openStored(sign: (name: string, refresh: boolean) => Promise<string>) {
+    let controller: ReturnType<typeof useLightboxOptional> = null;
+    function Item({ name }: { name: string }) {
+      const host = useRef<HTMLDivElement>(null);
+      useLightboxGalleryItem(host, {
+        load: async () => ({
+          src: `https://storage.test/${name}?old`,
+          caption: name,
+          link: ({ refresh }) => sign(name, refresh),
+        }),
+      });
+      controller = useLightboxOptional();
+      return <div ref={host} data-open={name} />;
+    }
+    const rendered = await renderComponent(
+      <LightboxProvider>
+        <div data-og-timeline-scroller>
+          <Item name="first" />
+          <Item name="second" />
+        </div>
+      </LightboxProvider>,
+    );
+    await act(async () => {
+      controller?.open(
+        "https://storage.test/first?old",
+        "first",
+        document.querySelector<HTMLElement>('[data-open="first"]'),
+        "Image",
+        "first.png",
+        undefined,
+        undefined,
+        ({ refresh }) => sign("first", refresh),
+      );
+    });
+    return rendered;
+  }
+
+  test("an image whose link ran out gets a new one, also when paging to it", async () => {
+    const asked: string[] = [];
+    const rendered = await openStored(async (name, refresh) => {
+      asked.push(`${name}:${refresh}`);
+      return `https://storage.test/${name}?new`;
+    });
+    expect(shownSrc()).toBe("https://storage.test/first?old");
+    await refuseImage();
+    expect(shownSrc()).toBe("https://storage.test/first?new");
+    await act(async () => button("Next image")!.click());
+    expect(shownSrc()).toBe("https://storage.test/second?old");
+    await refuseImage();
+    expect(shownSrc()).toBe("https://storage.test/second?new");
+    expect(asked).toEqual(["first:true", "second:true"]);
+    expect(document.body.textContent).not.toContain("Couldn't load this image.");
+    await rendered.unmount();
+  });
+
+  test("an image that still won't load says so, tries again when asked, and closes", async () => {
+    let reachable = true;
+    let signed = 0;
+    const rendered = await openStored(async () => {
+      if (!reachable) throw new Error("offline");
+      return `https://storage.test/first?${++signed}`;
+    });
+    await refuseImage();
+    await refuseImage();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      "Couldn't load this image.",
+    );
+    expect(shownSrc()).toBeUndefined();
+    // No server either: it keeps saying so.
+    reachable = false;
+    await act(async () => button("Try again")!.click());
+    expect(button("Try again")).toBeDefined();
+    reachable = true;
+    await act(async () => button("Try again")!.click());
+    expect(shownSrc()).toBe("https://storage.test/first?2");
+    expect(button("Try again")).toBeUndefined();
+    await refuseImage();
+    await act(async () => button("Close")!.click());
+    expect(document.querySelector('[role="dialog"]')?.getAttribute("data-state")).not.toBe("open");
+    await rendered.unmount();
+  });
+
+  test("an answer that arrives after paging on never replaces the next image", async () => {
+    let answer: ((url: string) => void) | null = null;
+    const rendered = await openStored(() => new Promise((resolve) => (answer = resolve)));
+    await refuseImage();
+    await act(async () => button("Next image")!.click());
+    await act(async () => answer!("https://storage.test/first?late"));
+    expect(shownSrc()).toBe("https://storage.test/second?old");
+    await rendered.unmount();
+  });
+
+  test("an image without a link of its own can be tried again", async () => {
+    let controller: ReturnType<typeof useLightboxOptional> = null;
+    function Probe() {
+      controller = useLightboxOptional();
+      return null;
+    }
+    const rendered = await renderComponent(
+      <LightboxProvider>
+        <Probe />
+      </LightboxProvider>,
+    );
+    await act(async () => controller?.open("https://site.test/plain.png"));
+    await refuseImage();
+    expect(shownSrc()).toBeUndefined();
+    await act(async () => button("Try again")!.click());
+    expect(shownSrc()).toBe("https://site.test/plain.png");
+    await rendered.unmount();
+  });
+
+  test("Download reads a working link, saves the file, and says when it can't", async () => {
+    const realFetch = globalThis.fetch;
+    const fetched: string[] = [];
+    const saved: string[] = [];
+    let stored = true;
+    globalThis.fetch = (async (url: string) => {
+      fetched.push(url);
+      return new Response("bytes", { status: stored && url.endsWith("true") ? 200 : 403 });
+    }) as unknown as typeof fetch;
+    const onSave = (event: Event) => {
+      const anchor = event.target as HTMLAnchorElement;
+      if (!anchor.href.startsWith("blob:")) return;
+      event.preventDefault();
+      saved.push(anchor.download);
+    };
+    document.addEventListener("click", onSave, true);
+    const rendered = await openStored(
+      async (name, refresh) => `https://storage.test/${name}?${refresh}`,
+    );
+    try {
+      await act(async () => {
+        button("Download first.png")!.click();
+        await Bun.sleep(5);
+      });
+      expect(fetched).toEqual([
+        "https://storage.test/first?false",
+        "https://storage.test/first?true",
+      ]);
+      expect(saved).toEqual(["first.png"]);
+      stored = false;
+      await act(async () => {
+        button("Download first.png")!.click();
+        await Bun.sleep(5);
+      });
+      expect(saved).toHaveLength(1);
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+        "Couldn't download this image. Try again.",
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+      document.removeEventListener("click", onSave, true);
+      await rendered.unmount();
+    }
+  });
+});

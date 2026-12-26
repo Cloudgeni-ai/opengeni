@@ -1353,11 +1353,25 @@ const IMAGE_LINK_MARGIN_MS = 5 * 60_000;
  * Every open view of a meeting's images, by recording: an image added in one
  * place (the desktop screenshot shortcut) shows at once in the others.
  */
-const imageViews = new Map<string, Set<() => Promise<void>>>();
+const imageViews = new Map<
+  string,
+  Set<{ refresh: () => Promise<void>; url: (imageId: string) => string | undefined }>
+>();
 
 /** Refresh every open view of this meeting's images, after adding or removing one elsewhere. */
 export async function recordingImagesChanged(recordingId: string): Promise<void> {
-  await Promise.all([...(imageViews.get(recordingId) ?? [])].map((refresh) => refresh()));
+  await Promise.all([...(imageViews.get(recordingId) ?? [])].map((view) => view.refresh()));
+}
+
+/** Read the links of the open meeting showing this image again, and return the image's. */
+export async function freshRecordingImageUrl(imageId: string): Promise<string> {
+  const view = [...imageViews.values()]
+    .flatMap((views) => [...views])
+    .find((candidate) => candidate.url(imageId) !== undefined);
+  await view?.refresh();
+  const url = view?.url(imageId);
+  if (!url) throw new Error("This image is no longer in an open meeting.");
+  return url;
 }
 
 /** A meeting's images, pinned to moments of the recording. */
@@ -1410,7 +1424,10 @@ export function useRecordingImages(
   }, [images]);
   useEffect(() => {
     if (!recordingId) return;
-    const view = async () => await refreshRef.current().catch(() => undefined);
+    const view = {
+      refresh: async () => await refreshRef.current().catch(() => undefined),
+      url: (imageId: string) => links.current.get(imageId)?.url,
+    };
     const views = imageViews.get(recordingId) ?? new Set();
     views.add(view);
     imageViews.set(recordingId, views);

@@ -212,6 +212,14 @@ export function AttachmentChips({
         close: messages.closeAttachmentPreview,
       },
       releaseSource,
+      // A picture still on this device needs no link.
+      canLoadPreview && src !== local
+        ? async (options) => {
+            const url = await onLoadPreview!(attachmentId, undefined, options);
+            if (!url) throw new Error("This image has no preview.");
+            return url;
+          }
+        : undefined,
     );
   }
 
