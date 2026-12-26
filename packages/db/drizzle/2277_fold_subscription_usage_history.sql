@@ -65,6 +65,35 @@ REVOKE ALL ON opengeni_private.subscription_usage_hours,
   opengeni_private.subscription_usage_fold,
   opengeni_private.subscription_usage_late_hours FROM PUBLIC;
 
+-- Changed in place, because 1968 put a guard around its body.
+DO $capture$
+DECLARE
+  routine constant regprocedure := 'opengeni_subscription_internal.capture_usage_call()'::regprocedure;
+  definition text := pg_catalog.pg_get_functiondef(routine);
+  deleted constant text := $old$subscription_usage_calls WHERE fact_id = OLD.id;$old$;
+  note_deleted constant text := $new$
+        IF OLD.connection_id IS NOT NULL
+          AND OLD.occurred_at < clock_timestamp() - interval '15 minutes'
+          AND OLD.occurred_at > clock_timestamp() - interval '15 days' THEN
+          INSERT INTO opengeni_private.subscription_usage_late_hours (connection_id, hour)
+          VALUES (OLD.connection_id, date_bin('1 hour', OLD.occurred_at, timestamptz 'epoch'));
+        END IF;$new$;
+  stored constant text := $old$units = EXCLUDED.units;$old$;
+  note_stored constant text := $new$
+        IF NEW.occurred_at < clock_timestamp() - interval '15 minutes'
+          AND NEW.occurred_at > clock_timestamp() - interval '15 days' THEN
+          INSERT INTO opengeni_private.subscription_usage_late_hours (connection_id, hour)
+          VALUES (NEW.connection_id, date_bin('1 hour', NEW.occurred_at, timestamptz 'epoch'));
+        END IF;$new$;
+BEGIN
+  IF pg_catalog.cardinality(pg_catalog.string_to_array(definition, deleted)) IS DISTINCT FROM 2
+    OR pg_catalog.cardinality(pg_catalog.string_to_array(definition, stored)) IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION '% does not have the text that 2277 extends', routine;
+  END IF;
+  EXECUTE pg_catalog.replace(pg_catalog.replace(definition, deleted, deleted || note_deleted),
+    stored, stored || note_stored);
+END $capture$;
+
 DO $routines$
 DECLARE data_schema text := current_schema();
 BEGIN
@@ -75,7 +104,7 @@ BEGIN
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO pg_catalog, %1$I, pg_temp
     AS $body$
-    DECLARE item jsonb; observed timestamptz; used double precision;
+    DECLARE item jsonb; observed timestamptz; used double precision; stored boolean := false;
     BEGIN
       IF reading IS NULL OR jsonb_typeof(reading->'windows') IS DISTINCT FROM 'array' THEN RETURN; END IF;
       observed := to_timestamp((reading->>'observedAt')::double precision / 1000);
@@ -91,48 +120,15 @@ BEGIN
           CASE WHEN jsonb_typeof(item->'resetsAt') = 'number'
             THEN to_timestamp((item->>'resetsAt')::double precision / 1000) ELSE NULL END)
         ON CONFLICT DO NOTHING;
+        stored := stored OR FOUND;
       END LOOP;
-      -- Always appended, never skipped because the hour is noted already: that
-      -- note may be on its way out with an hour stored before this write.
-      IF observed < clock_timestamp() - interval '15 minutes'
+      -- Not skipped because the hour is noted already: that note may be on its
+      -- way out with an hour stored before this write.
+      IF stored AND observed < clock_timestamp() - interval '15 minutes'
         AND observed > clock_timestamp() - interval '15 days' THEN
         INSERT INTO opengeni_private.subscription_usage_late_hours (connection_id, hour)
         VALUES (p_connection, date_bin('1 hour', observed, timestamptz 'epoch'));
       END IF;
-    END $body$;
-  $create$, data_schema);
-
-  EXECUTE format($create$
-    CREATE OR REPLACE FUNCTION opengeni_subscription_internal.capture_usage_call()
-    RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO pg_catalog, %1$I, pg_temp
-    AS $body$
-    BEGIN
-      IF TG_OP <> 'INSERT' THEN
-        DELETE FROM opengeni_private.subscription_usage_calls WHERE fact_id = OLD.id;
-        IF OLD.connection_id IS NOT NULL
-          AND OLD.occurred_at < clock_timestamp() - interval '15 minutes'
-          AND OLD.occurred_at > clock_timestamp() - interval '15 days' THEN
-          INSERT INTO opengeni_private.subscription_usage_late_hours (connection_id, hour)
-          VALUES (OLD.connection_id, date_bin('1 hour', OLD.occurred_at, timestamptz 'epoch'));
-        END IF;
-      END IF;
-      IF TG_OP <> 'DELETE' AND NEW.connection_id IS NOT NULL
-        AND NEW.estimated_provider_cost_micros IS NOT NULL
-        AND NEW.occurred_at >= clock_timestamp() - interval '30 days' THEN
-        INSERT INTO opengeni_private.subscription_usage_calls
-          (fact_id, account_id, connection_id, occurred_at, units)
-        VALUES (NEW.id, NEW.account_id, NEW.connection_id, NEW.occurred_at, NEW.estimated_provider_cost_micros)
-        ON CONFLICT (fact_id) DO UPDATE SET connection_id = EXCLUDED.connection_id,
-          occurred_at = EXCLUDED.occurred_at, units = EXCLUDED.units;
-        IF NEW.occurred_at < clock_timestamp() - interval '15 minutes'
-          AND NEW.occurred_at > clock_timestamp() - interval '15 days' THEN
-          INSERT INTO opengeni_private.subscription_usage_late_hours (connection_id, hour)
-          VALUES (NEW.connection_id, date_bin('1 hour', NEW.occurred_at, timestamptz 'epoch'));
-        END IF;
-      END IF;
-      RETURN NULL;
     END $body$;
   $create$, data_schema);
 

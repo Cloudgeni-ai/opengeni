@@ -563,19 +563,28 @@ async function historyFixture(name: string, connections: number) {
       };
       return { every: ordered(answers!.every), stored: ordered(answers!.stored) };
     },
-    /** Pages one read touches. */
-    blocks: async (routine: "every" | "stored") =>
+    /** Rows of the raw tables one read fetches, whatever the plan. */
+    rawRowsRead: async (routine: "every" | "stored") =>
       await scoped(async (tx) => {
+        const fetched = async () => {
+          const [row] = await tx<Array<{ rows: number }>>`
+            select sum(seq_tup_read + idx_tup_fetch)::int as rows from pg_stat_xact_all_tables
+            where schemaname = 'opengeni_private'
+              and relname in ('subscription_usage_readings', 'subscription_usage_calls')`;
+          return row!.rows;
+        };
         const read =
           routine === "every"
             ? "public.read_every_usage_row"
             : "opengeni_private.read_subscription_usage_history";
-        const plan = (await tx.unsafe(
-          `explain (analyze, buffers, format json) select ${read}($1, $2, $3, 'codex', $4::uuid[])`,
-          [accountId, workspace.id, subjectId, ids],
-        )) as unknown as Array<{ "QUERY PLAN": Array<{ Plan: Record<string, number> }> }>;
-        const { Plan } = plan[0]!["QUERY PLAN"][0]!;
-        return Plan["Shared Hit Blocks"]! + Plan["Shared Read Blocks"]!;
+        const before = await fetched();
+        await tx.unsafe(`select ${read}($1, $2, $3, 'codex', $4::uuid[])`, [
+          accountId,
+          workspace.id,
+          subjectId,
+          ids,
+        ]);
+        return (await fetched()) - before;
       }),
   };
 }
@@ -676,6 +685,13 @@ test.skipIf(!real)(
     expect(await maintenanceDue()).toBe(true);
     await storeHours();
     expect(await same()).toEqual(changed);
+    // The same reading again changes nothing, so its hour stays stored.
+    await shared!
+      .admin`select opengeni_subscription_internal.append_usage_reading(account_id, connection_id,
+        jsonb_build_object('observedAt', extract(epoch from observed_at) * 1000,
+          'windows', jsonb_build_array(jsonb_build_object('id', window_id, 'usedPercent', used_percent))))
+      from opengeni_private.subscription_usage_readings where connection_id = ${late}`;
+    expect(await maintenanceDue()).toBe(false);
 
     // Deleted, moved and reassigned calls leave their stored hours.
     const pick = (n: number, id: string) => shared!.admin`
@@ -743,10 +759,13 @@ test.skipIf(!real)(
 );
 
 test.skipIf(!real)(
-  "a busy account's history costs a small part of reading every row",
+  "a busy account's history reads a few hours of raw rows, not two weeks",
   async () => {
     await forgetStoredHours();
-    const { accountId, workspaceId, ids, both, blocks } = await historyFixture("Busy history", 2);
+    const { accountId, workspaceId, ids, both, rawRowsRead } = await historyFixture(
+      "Busy history",
+      2,
+    );
     // Two weeks with a reading of both windows and a call every 20 seconds.
     await shared!.admin`
       insert into opengeni_private.subscription_usage_readings
@@ -766,9 +785,9 @@ test.skipIf(!real)(
     await shared!.admin`vacuum analyze opengeni_private.subscription_usage_calls`;
     const { every, stored } = await both();
     expect(stored).toEqual(every);
-    const everyRow = await blocks("every");
-    const storedHours = await blocks("stored");
-    expect(storedHours).toBeLessThan(everyRow / 4);
+    // Two windows and the calls of two accounts, against a few hours of them.
+    expect(await rawRowsRead("every")).toBeGreaterThan(350_000);
+    expect(await rawRowsRead("stored")).toBeLessThan(15_000);
   },
   180_000,
 );
