@@ -6,7 +6,7 @@ import {
   type SessionUnattendedSetting,
 } from "@opengeni/contracts";
 import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
-import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lte, or, sql } from "drizzle-orm";
 
 import { nestedPostgresSqlState } from "./persistence-errors";
 import { type Database, setSubjectRlsContext, withRlsContext } from "./database";
@@ -75,7 +75,7 @@ export class SessionAdminAccessNotOwnSessionError extends Error {
   }
 }
 
-async function readAllowance(scopedDb: Database, accountId: string, lock = false) {
+export async function readAllowance(scopedDb: Database, accountId: string, lock = false) {
   const query = scopedDb
     .select()
     .from(schema.organizationAgentAdminAccess)
@@ -105,7 +105,7 @@ async function assertOrganizationAdministrator(
  * (live), or they are an active owner or admin of the organization. Runs in
  * its own savepoint so a refused administrator check never aborts the caller.
  */
-async function canActInWorkspace(
+export async function canActInWorkspace(
   scopedDb: Database,
   input: { accountId: string; workspaceId: string; subjectId: string },
 ): Promise<boolean> {
@@ -373,10 +373,14 @@ export async function grantSessionAdminAccess(
   );
 }
 
-/** End a session's full access, everywhere and in its workspace. Returns whether it had any. */
+/**
+ * End a session's full access, everywhere and in its workspace. Returns whether
+ * it had any. `endedOnly` removes only access past its time limit, which is
+ * how the person dismisses that their chat says so.
+ */
 export async function revokeSessionAdminAccess(
   db: Database,
-  input: { accountId: string; workspaceId: string; sessionId: string },
+  input: { accountId: string; workspaceId: string; sessionId: string; endedOnly?: boolean },
 ): Promise<boolean> {
   return await withRlsContext(
     db,
@@ -388,7 +392,11 @@ export async function revokeSessionAdminAccess(
         const rows = await scopedDb
           .delete(table)
           .where(
-            and(eq(table.sessionId, input.sessionId), eq(table.workspaceId, input.workspaceId)),
+            and(
+              eq(table.sessionId, input.sessionId),
+              eq(table.workspaceId, input.workspaceId),
+              ...(input.endedOnly ? [lte(table.expiresAt, sql`now()`)] : []),
+            ),
           )
           .returning({ sessionId: table.sessionId });
         removed += rows.length;
@@ -495,6 +503,8 @@ export async function getSessionAdminAccessView(
   /** The same for full access in the session's own workspace. */
   workspaceGrant: SessionAdminAccessGrant | null;
   workspaceActive: boolean;
+  /** Access the viewer gave that reached its time limit lately; see readEnded. */
+  ended: { reach: SessionAccessReach; endedAt: string } | null;
   viewerStartedSession: boolean;
   viewerIsAdministrator: boolean;
 }> {
@@ -533,6 +543,7 @@ export async function getSessionAdminAccessView(
           allowed: allowance.sessionAdminAccessAllowed,
           grant,
           workspaceGrant,
+          ended: allowance.sessionAdminAccessAllowed ? await readEnded(scopedDb, input) : null,
           viewerStartedSession:
             session?.createdByKind === "subject" &&
             session.createdBySubjectId === input.viewerSubjectId,
@@ -541,11 +552,42 @@ export async function getSessionAdminAccessView(
       },
     ),
   ]);
-  return {
-    ...details,
-    active: authorities.everywhere !== null,
-    workspaceActive: authorities.workspace !== null,
-  };
+  const active = authorities.everywhere !== null;
+  const workspaceActive = authorities.workspace !== null;
+  // Nothing to say while the session still has at least what ended.
+  const replaced = active || (workspaceActive && details.ended?.reach === "workspace");
+  return { ...details, ended: replaced ? null : details.ended, active, workspaceActive };
+}
+
+/**
+ * The latest full access the viewer gave this session that reached its time
+ * limit in the last seven days, so their chat can say that it ended. The row
+ * stays until they dismiss it, give access again or the session is removed.
+ */
+async function readEnded(
+  scopedDb: Database,
+  input: { workspaceId: string; sessionId: string; viewerSubjectId: string },
+): Promise<{ reach: SessionAccessReach; endedAt: string } | null> {
+  let latest: { reach: SessionAccessReach; endedAt: string } | null = null;
+  for (const reach of ["everywhere", "workspace"] as const) {
+    const table = accessTable(reach);
+    const [row] = await scopedDb
+      .select({ expiresAt: table.expiresAt })
+      .from(table)
+      .where(
+        and(
+          eq(table.sessionId, input.sessionId),
+          eq(table.workspaceId, input.workspaceId),
+          eq(table.grantedBySubjectId, input.viewerSubjectId),
+          lte(table.expiresAt, sql`now()`),
+          gt(table.expiresAt, sql`now() - interval '7 days'`),
+        ),
+      )
+      .limit(1);
+    const endedAt = row?.expiresAt?.toISOString();
+    if (endedAt && (!latest || endedAt > latest.endedAt)) latest = { reach, endedAt };
+  }
+  return latest;
 }
 
 type TurnCause = {

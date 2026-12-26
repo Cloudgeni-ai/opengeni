@@ -48,6 +48,7 @@ import {
   releaseSiteRuntimeConversationStart,
   reserveSiteRuntimeConversationWork,
   settleSiteRuntimeConversationSpend,
+  setSessionAccessDefault,
   setSessionUsageLimitInTransaction,
   withWorkspaceSessionActivityRls,
   type Database,
@@ -349,6 +350,58 @@ test("guest agents are confined by native authority without a Site-agent write a
     if (method !== "GET") expect(text.toLowerCase()).toContain("permission");
   }
 }, 30_000);
+
+test("a chat a Site starts never gets the full access its viewer chose for new chats", async () => {
+  const f = await fixture();
+  const site = await f.live("Planner", { access: "public", agent: { enabled: true } });
+  const { accountId } = f;
+  const workspaceId = f.workspace.id;
+  const userId = crypto.randomUUID();
+  const subjectId = `user:${userId}`;
+  await shared.admin`
+    insert into auth_users (id, name, email, email_verified)
+    values (${userId}, 'Maja Berg', ${`${userId}@example.com`}, true)`;
+  const personal = await createWorkspace(db.db, { accountId, name: "Personal" });
+  await shared.admin`
+    insert into organization_memberships (account_id, subject_id, role, status, personal_workspace_id)
+    values (${accountId}, ${subjectId}, 'member', 'active', ${personal.id})`;
+  await shared.admin`
+    insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+    values (${accountId}, ${workspaceId}, ${subjectId}, 'admin',
+      ${shared.admin.json(["workspace:admin"])})`;
+  const whose = { accountId, workspaceId, subjectId };
+  await shared.admin`
+    insert into organization_agent_admin_access (account_id, session_admin_access_allowed)
+    values (${accountId}, true)
+    on conflict (account_id) do update set session_admin_access_allowed = true`;
+  expect(await setSessionAccessDefault(db.db, { ...whose, workspaceAccess: true })).toMatchObject({
+    workspaceAccess: true,
+  });
+  const session = randomBytes(32).toString("base64url");
+  await createSiteViewerSession(
+    db.db,
+    { accountId, workspaceId },
+    {
+      siteId: site.id,
+      tokenHash: createHash("sha256").update(session).digest("hex"),
+      subjectId,
+      kind: "member",
+      email: "maja@example.com",
+      displayName: "Maja Berg",
+      absoluteSeconds: 3_600,
+    },
+  );
+  const started = await f.gateway(site.host, "POST", "/sessions", {
+    session,
+    body: { initialMessage: "Written by the page", idempotencyKey: crypto.randomUUID() },
+  });
+  expect(started.status, JSON.stringify(started.json)).toBe(202);
+  const [chat] = await shared.admin`
+    select created_by_subject_id, (select count(*)::int from session_workspace_access a
+      where a.session_id = sessions.id) as access
+    from sessions where id = ${started.json.id}`;
+  expect({ ...chat }).toEqual({ created_by_subject_id: subjectId, access: 0 });
+});
 
 test("a Site viewer's time zone reaches each message they send", async () => {
   const f = await fixture();

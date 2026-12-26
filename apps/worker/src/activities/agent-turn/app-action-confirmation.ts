@@ -9,6 +9,7 @@ import {
 } from "@opengeni/contracts/app-actions";
 import {
   appActionCallShowsSecret,
+  appActionNewChatWorkspace,
   type OtherWorkspaceToolCall,
   otherWorkspaceToolCall,
   otherWorkspaceToolTarget,
@@ -62,6 +63,8 @@ export type AppActionApprovalCard = {
   before?: ToolReviewBefore | undefined;
   /** What the computed fields read as after it (see ToolReviewContext.after). */
   after?: ToolReviewAfter | undefined;
+  /** Full access in the chat's workspace would have let the change run. */
+  coveredByWorkspaceAccess?: true | undefined;
 };
 
 /**
@@ -124,6 +127,9 @@ export function withAppActionApprovalTitle(
     },
     // Beside the display, which older clients parse strictly.
     ...(saved && saved.targetFacts.length > 0 ? { targetFacts: saved.targetFacts } : {}),
+    // The chat can offer full access in the workspace instead of asking again.
+    // The API decides who may give it.
+    ...(saved?.coveredByWorkspaceAccess ? { coveredByWorkspaceAccess: true } : {}),
   };
 }
 
@@ -156,6 +162,8 @@ export function withAppActionConfirmation(
     authority: () => Promise<AppActionAuthority>;
     /** Whether a person can answer in this chat; read only with full access in the workspace. */
     interactive?: () => Promise<boolean>;
+    /** Whether chats this person starts in a workspace get full access in it. */
+    newChatsGetAccess?: (whose: { workspaceId: string; subjectId: string }) => Promise<boolean>;
     /** Whether what the call depends on is as full access here needs, read as that person. */
     holds?: (check: WorkspaceAccessCheck, reader: AppActionReader) => Promise<boolean>;
     /** What the call's ids name, read as the person the chat acts for. */
@@ -201,20 +209,21 @@ export function withAppActionConfirmation(
         if (!everyChange && !beyondWorkspace) return null;
         const authority = await chat.authority();
         const { subjectId } = authority;
-        // What it reaches may be there already; unknown asks.
-        if (
-          authority.kind === "workspace_access" &&
+        // What it reaches may be there already; unknown asks. Asked about every
+        // change, the card says whether access here would have let this one run.
+        const covered =
+          (authority.kind === "workspace_access" ||
+            (authority.kind === "confirm" && everyChange)) &&
           !elsewhere &&
-          inWorkspace &&
-          subjectId &&
+          inWorkspace !== null &&
+          subjectId !== undefined &&
           (
             await settledWorkspaceAccess(
               inWorkspace,
               async (check) => (await chat.holds?.(check, { subjectId })) ?? false,
             )
-          ).runs
-        )
-          return null;
+          ).runs;
+        if (authority.kind === "workspace_access" && covered) return null;
         const asks =
           authority.kind === "confirm"
             ? everyChange
@@ -224,11 +233,14 @@ export function withAppActionConfirmation(
               // Unknown reads as someone there: the card waits, it never runs.
               ((await chat.interactive?.().catch(() => true)) ?? true);
         if (!asks) return null;
-        const card =
+        const worded =
           (await chat.saved?.(call.approvalId).catch(() => undefined)) ??
           (elsewhere
             ? await elsewhereCard(elsewhere, authority)
             : await cardFor(call.approvalId, call.arguments, authority));
+        const card: AppActionApprovalCard = covered
+          ? { ...worded, coveredByWorkspaceAccess: true }
+          : worded;
         chat.cards?.set(call.approvalId, card);
         return card;
       })();
@@ -279,6 +291,15 @@ export function withAppActionConfirmation(
       ...(reviewContext ? { reviewContext: { kind: "generic", ...plain } } : {}),
       defaultDecision: "allow",
     };
+  };
+  /** A new chat that starts with full access in its workspace says so before it is allowed. */
+  const newChatFacts = async (args: unknown, subjectId: string | undefined) => {
+    const workspaceId = subjectId ? appActionNewChatWorkspace(args, chat.workspaceId) : null;
+    if (!workspaceId || !subjectId || !chat.newChatsGetAccess) return [];
+    const gets = await chat.newChatsGetAccess({ workspaceId, subjectId }).catch(() => false);
+    return gets
+      ? [{ label: "Access", value: "The new chat gets full access in its workspace." }]
+      : [];
   };
   const secretFacts = (args: unknown, asksForSecrets: boolean) =>
     asksForSecrets && appActionCallShowsSecret(args)
@@ -350,6 +371,7 @@ export function withAppActionConfirmation(
       title: confirmationTitle(args, chat, targets),
       targetFacts: [
         ...secretFacts(args, asksForSecrets),
+        ...(await newChatFacts(args, authority.subjectId)),
         ...appActionTargetFacts(args, chat, targets),
       ].slice(0, 12),
       ...(before ? { before } : {}),

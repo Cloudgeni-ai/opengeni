@@ -6,6 +6,8 @@ export {
   GrantSessionAdminAccessRequest,
   SessionWorkspaceAccess,
   GrantSessionWorkspaceAccessRequest,
+  SessionAccessDefault,
+  UpdateSessionAccessDefaultRequest,
 } from "./admin-access";
 export {
   ApiKey,

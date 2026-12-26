@@ -310,6 +310,8 @@ export type {
   SessionAdminAccess,
   GrantSessionAdminAccessRequest,
   GrantSessionWorkspaceAccessRequest,
+  SessionAccessDefault,
+  UpdateSessionAccessDefaultRequest,
   SessionWorkspaceAccess,
   WorkspaceRealtimeModelCatalogItem,
   WorkspaceRealtimeModelCatalogResponse,

@@ -106,10 +106,16 @@ test("full access in the workspace: what stays there runs, the rest waits for ex
     .getSetCookie()
     .find((value) => value.includes("better-auth.session_token="))!
     .split(";", 1)[0]!;
-  const browser = async (method: string, path: string, body?: unknown) =>
+  const browser = async (
+    method: string,
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ) =>
     await app.request(path, {
       method,
       headers: {
+        ...headers,
         cookie,
         origin,
         "sec-fetch-site": "same-origin",
@@ -318,6 +324,58 @@ test("full access in the workspace: what stays there runs, the rest waits for ex
   expect(
     await shared.admin`select 1 from session_workspace_access where session_id = ${newChat}`,
   ).toHaveLength(0);
+
+  // The person's own choice for chats they start here: theirs to make, so it asks.
+  const defaultPath = `/v1/workspaces/${home}/session-access-default`;
+  const chosen = await action({
+    id: "updateSessionAccessDefault",
+    body: { workspaceAccess: true },
+  });
+  expect(chosen.text).toStartWith(NOT_CONFIRMED);
+  expect(await (await browser("GET", defaultPath)).json()).toEqual({
+    allowed: true,
+    workspaceAccess: false,
+  });
+  expect((await browser("PUT", defaultPath, { workspaceAccess: true })).status).toBe(200);
+  const levelOf = async (sessionId: string) =>
+    (
+      await shared.admin<{ granted_by_subject_id: string; expires_at: Date | null }[]>`
+        select granted_by_subject_id, expires_at from session_workspace_access
+        where session_id = ${sessionId}`
+    ).map((stored) => ({ ...stored }));
+  const level = [{ granted_by_subject_id: subjectId, expires_at: null }];
+  const agentStarts = async () => {
+    const answer = await action({
+      id: "createSession",
+      body: { initialMessage: "Look into the backlog", model: "scripted-model" },
+    });
+    expect(answer.isError, answer.text).toBe(false);
+    return (JSON.parse(answer.text) as { body: { id: string } }).body.id;
+  };
+  // It covers chats the person starts, and top-level ones their agent starts for them.
+  const startedByPerson = await startChat(home);
+  expect(await levelOf(startedByPerson)).toEqual(level);
+  expect(await levelOf(await agentStarts())).toEqual(level);
+  // Nor one a page's code starts in the person's name; it can't fork a chat at all.
+  const frame = { "x-opengeni-site-frame": "1", "x-opengeni-site-frame-id": crypto.randomUUID() };
+  const byPage = await browser(
+    "POST",
+    `/v1/workspaces/${home}/sessions`,
+    { startMode: "realtime" },
+    frame,
+  );
+  expect(byPage.status, await byPage.clone().text()).toBe(202);
+  expect(await levelOf(((await byPage.json()) as { id: string }).id)).toEqual([]);
+  const forkByPage = `/v1/workspaces/${home}/sessions/${startedByPerson}/forks`;
+  expect((await browser("POST", forkByPage, {}, frame)).status).toBe(404);
+  // Not another workspace, nor a chat that was there already.
+  expect(await levelOf(await startChat(other))).toEqual([]);
+  expect(await levelOf(neighbour)).toEqual([]);
+  // Off again, new chats ask; the ones that got it keep it.
+  expect((await browser("PUT", defaultPath, { workspaceAccess: false })).status).toBe(200);
+  expect(await levelOf(await agentStarts())).toEqual([]);
+  expect(await levelOf(await startChat(home))).toEqual([]);
+  expect(await levelOf(startedByPerson)).toEqual(level);
 
   // The same change in another workspace waits for a yes to exactly it.
   const there = {

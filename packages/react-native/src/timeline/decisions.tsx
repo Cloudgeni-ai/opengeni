@@ -24,7 +24,7 @@ import {
   useToolReviewEdit,
 } from "@opengeni/react/approval-review-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import type { PendingApproval } from "@opengeni/react/session";
+import type { PendingApproval, StandingApproval } from "@opengeni/react/session";
 import { OpenGeniApiError, type ToolActionReview, type ToolReviewEdits } from "@opengeni/sdk";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Text, View } from "react-native";
@@ -136,6 +136,7 @@ function WaitingApprovals({
   collapsed: collapsedProp,
   onCollapsedChange,
   allowApproveAll = true,
+  standingApproval,
 }: Omit<ApprovalStripProps, "unsentEditsScope" | "onCopy"> & { scope: string }) {
   const t = useOpenGeniText();
   const messages = { ...defaultApprovalStripMessages(t), ...overrides };
@@ -237,6 +238,7 @@ function WaitingApprovals({
     key = id,
     access?: AccessFirst & { approval: PendingApproval },
     edits?: ToolReviewEdits,
+    standing?: { by: StandingApproval; approval: PendingApproval },
   ): Promise<boolean | null> => {
     // Declining while the provider's page is open ends that wait.
     if (decision === "reject" && consentRef.current?.key === key) {
@@ -290,11 +292,13 @@ function WaitingApprovals({
         };
         setAllowedCount((count) => count + 1);
       }
-      const given = await (edits
-        ? onApproveEdited!(id, edits)
-        : answer
-          ? onDecide(id, decision, answer)
-          : onDecide(id, decision));
+      const given = await (standing
+        ? standing.by.onApprove(standing.approval)
+        : edits
+          ? onApproveEdited!(id, edits)
+          : answer
+            ? onDecide(id, decision, answer)
+            : onDecide(id, decision));
       if (given === false) return null;
       settleToolReviewDraft(id);
       if (mounted.current) setSettled((current) => ({ ...current, [key]: decision }));
@@ -331,7 +335,15 @@ function WaitingApprovals({
                 // What the card shows now: the text may have been changed since.
                 const version = versionToSend(id, decision);
                 if (version.ok)
-                  void decide(id, decision, answer, key, access, version.edits ?? undefined);
+                  void decide(
+                    id,
+                    decision,
+                    answer,
+                    key,
+                    access,
+                    version.edits ?? undefined,
+                    standing,
+                  );
               },
         },
       }));
@@ -811,7 +823,35 @@ function WaitingApprovals({
         }
       />
     ) : null;
-  const actions = (edit: ToolReviewEdit | null) => (
+  // The quiet second yes under the buttons, and what it changes.
+  const standing =
+    standingApproval &&
+    canApprove &&
+    !answering &&
+    !review.changedSinceRequested &&
+    standingApproval.offered(approval)
+      ? standingApproval
+      : null;
+  const standingChoice = standing ? (
+    <View
+      testID="approval-standing"
+      style={{ gap: 2, borderTopWidth: 1, borderTopColor: c.border, paddingTop: 6, marginTop: 4 }}
+    >
+      <DecisionLink
+        label={standing.label}
+        standalone
+        disabled={busy || loading}
+        onPress={() =>
+          void decide(approval.id, "approve", undefined, key, undefined, undefined, {
+            by: standing,
+            approval,
+          })
+        }
+      />
+      <Text style={{ ...small, color: c["fg-muted"] }}>{standing.description}</Text>
+    </View>
+  ) : null;
+  const buttons = (edit: ToolReviewEdit | null) => (
     <DecisionActions
       pair
       style={{ marginTop: 4 }}
@@ -868,6 +908,15 @@ function WaitingApprovals({
       lead={framed ? null : lead(edit)}
     />
   );
+  const actions = (edit: ToolReviewEdit | null) =>
+    standingChoice ? (
+      <>
+        {buttons(edit)}
+        {standingChoice}
+      </>
+    ) : (
+      buttons(edit)
+    );
   // A press runs whatever its button does when the finger lifts. Drawing a new
   // card for a new request (another question or other arguments on the same
   // call) ends a press that began on the old one.

@@ -63,6 +63,7 @@ import {
   resolveAttemptConnectorToolDecision,
   retryDatabaseConnectionLoss,
   resolveInitiatingHuman,
+  getSessionAccessDefault,
   resolveSessionAppActionAuthority,
   workspaceAccessCheckHolds,
   sessionRepositoryRemoved,
@@ -777,6 +778,9 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         };
       },
       interactive: async () => await chatInteractive(),
+      newChatsGetAccess: async (whose) =>
+        (await getSessionAccessDefault(db, { accountId: input.accountId, ...whose }))
+          .workspaceAccess,
       // The API reads the same before it runs the call.
       holds: async (check, reader) =>
         await workspaceAccessCheckHolds(

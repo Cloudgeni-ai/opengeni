@@ -105,6 +105,29 @@ export const sessionWorkspaceAccess = pgTable(
   ],
 );
 
+// People whose new sessions in a workspace start with full access in it (2283).
+export const sessionWorkspaceAccessDefaults = pgTable(
+  "session_workspace_access_defaults",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    accountId: uuid("account_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: "session_workspace_access_defaults_pkey",
+      columns: [table.workspaceId, table.subjectId],
+    }),
+    index("session_workspace_access_defaults_account_idx").on(table.accountId),
+    foreignKey({
+      name: "session_workspace_access_defaults_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  ],
+);
+
 // One allocation serialization row per organization, workspace, or exact user pool.
 
 // Workspace-shared channels organize root sessions ("workstreams") by work

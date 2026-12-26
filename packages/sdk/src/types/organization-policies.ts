@@ -152,6 +152,11 @@ export type SessionAdminAccess = {
    * makes `active` above true. Null or absent from an API that doesn't have it.
    */
   workspaceAccess?: SessionWorkspaceAccess | null;
+  /**
+   * Full access the viewer gave this session that reached its time limit in the
+   * last seven days, until they dismiss it or give it again.
+   */
+  ended?: { reach: "everywhere" | "workspace"; endedAt: string } | null;
 };
 
 /** Full access in a session's own workspace, as the viewer sees it. */
@@ -177,4 +182,17 @@ export type GrantSessionAdminAccessRequest = {
  */
 export type GrantSessionWorkspaceAccessRequest = {
   durationHours?: number | null;
+};
+
+/**
+ * Your own choice for one workspace: whether sessions you start there get full
+ * access in it from the start. `allowed` is the organization's setting.
+ */
+export type SessionAccessDefault = {
+  allowed: boolean;
+  workspaceAccess: boolean;
+};
+
+export type UpdateSessionAccessDefaultRequest = {
+  workspaceAccess: boolean;
 };

@@ -132,8 +132,7 @@ export function SessionRouteHeader({
     : null;
   const lastProvider = subscriptionAccountProvider(displayModelId, selectedRow?.catalog);
   const repliesMute = useSessionRepliesMute(session);
-  const sessionAdminAccess = useSessionAdminAccess(session);
-  const adminAccess = useSessionUiFeature("adminAccess") ? sessionAdminAccess : null;
+  const adminAccess = useSessionAdminAccess(session);
   const dock = useSessionUiFeature("dock");
   const archiveInFlight = useRef(false);
   const onArchiveRef = useRef<((target: Session, archived: boolean) => Promise<void>) | null>(null);

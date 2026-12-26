@@ -362,6 +362,10 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
       label: "Agent learning in your private chats",
       keywords: ["only me", "private chats", "learning", "knowledge", "skills", "memory"],
     },
+    {
+      label: "Full access for chats you start",
+      keywords: ["new chats", "approvals", "stop asking", "without asking", "permission"],
+    },
   ],
   "organization:people": [
     { label: "Invite people", keywords: ["add members", "invitation"], search: { view: "invite" } },
@@ -434,7 +438,7 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
       label: "Actions in chat",
       keywords: ["agents", "confirm", "invite", "share", "settings in chat"],
     },
-    { label: "Full access for agent sessions", keywords: ["agents", "admin", "elevate"] },
+    { label: "Full access for chats", keywords: ["agents", "agent sessions", "admin", "elevate"] },
     {
       label: "Members connect their own machines",
       keywords: ["own machines", "connected machines", "computers", "servers", "connect a machine"],

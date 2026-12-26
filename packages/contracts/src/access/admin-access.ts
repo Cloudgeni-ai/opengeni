@@ -84,6 +84,15 @@ export const SessionAdminAccess = /* @__PURE__ */ defineSchema(() =>
      * same people may give and end it. Null from an API that doesn't have it.
      */
     workspaceAccess: SessionWorkspaceAccess.nullable().default(null),
+    /**
+     * Full access the viewer gave this session that reached its time limit in
+     * the last seven days, until they dismiss it or give it again; null
+     * otherwise. `reach` says which: everywhere, or in the session's workspace.
+     */
+    ended: z
+      .object({ reach: z.enum(["everywhere", "workspace"]), endedAt: primitives.string })
+      .nullable()
+      .default(null),
   }),
 );
 
@@ -137,3 +146,30 @@ export const GrantSessionWorkspaceAccessRequest = /* @__PURE__ */ defineSchema((
 );
 
 export type GrantSessionWorkspaceAccessRequest = z.input<typeof GrantSessionWorkspaceAccessRequest>;
+
+/**
+ * The viewer's own choice for one workspace: whether sessions they start there
+ * get full access in it from the start. It covers top-level sessions their own
+ * agents create for them too, never anyone else's.
+ */
+export const SessionAccessDefault = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The organization allows full access for sessions; without it the choice is off. */
+    allowed: primitives.boolean,
+    workspaceAccess: primitives.boolean,
+  }),
+);
+
+export type SessionAccessDefault = z.infer<typeof SessionAccessDefault>;
+
+export const UpdateSessionAccessDefaultRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      workspaceAccess: primitives.boolean.describe(
+        "Whether sessions you start in this workspace get full access in it from the start.",
+      ),
+    })
+    .strict(),
+);
+
+export type UpdateSessionAccessDefaultRequest = z.infer<typeof UpdateSessionAccessDefaultRequest>;

@@ -83,6 +83,7 @@ import {
   SubagentTree,
 } from "./lazy-parts";
 import type { PendingApproval } from "../../../approvals";
+import { SessionAccessEndedNotice } from "../../components/session/session-admin-access";
 import type { PaneApprovals } from "./pane-approvals";
 import type { PaneDelivery } from "./pane-delivery";
 import type { PaneLaunch } from "./pane-launch";
@@ -208,6 +209,8 @@ export function SessionChatPaneView({
     loadRecordedToolReview,
     viewToolReviewDetails,
     decideApproval,
+    adminAccess,
+    standingApproval,
     timelineRef,
     needsYou,
   } = approvals;
@@ -439,6 +442,7 @@ export function SessionChatPaneView({
                                       decideApproval(approval.id, "approve", undefined, edits)
                                     }
                                     onReject={(approval) => decideApproval(approval.id, "reject")}
+                                    standingApproval={standingApproval}
                                   />
                                   <LazyPart fallback={null}>
                                     <SessionSkillReviews
@@ -854,6 +858,7 @@ export function SessionChatPaneView({
                   usageLimitNotice ||
                   creditRefusalNotice ||
                   sendBlockerNotice ||
+                  adminAccess?.state.ended ||
                   showMachineAccess ? (
                     <>
                       {!sessionAdmissionNeedsDifferentMachine(
@@ -875,6 +880,7 @@ export function SessionChatPaneView({
                           }
                         />
                       ) : null}
+                      {adminAccess ? <SessionAccessEndedNotice control={adminAccess} /> : null}
                       {unavailableModelNotice}
                       {pinnedAccountWaitNotice}
                       {codexUsageNotice}

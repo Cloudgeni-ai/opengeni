@@ -167,6 +167,8 @@ export interface NativeSessionScreenProps extends Omit<
    * shows). See `ApprovalStrip`'s `allowApproveAll`.
    */
   allowApproveAll?: ApprovalStripProps["allowApproveAll"];
+  /** See `ApprovalStrip`'s `standingApproval`. */
+  standingApproval?: ApprovalStripProps["standingApproval"];
   /**
    * Set `"here"` so an action whose account lacks access also says that it goes
    * ahead once the provider allows it. See `ApprovalStrip`'s `accessAllowedIn`.
@@ -231,6 +233,7 @@ export function NativeSessionScreen({
   loadReview,
   showArgumentsWhileLoading,
   allowApproveAll,
+  standingApproval,
   accessAllowedIn,
   client,
   inChatConnect,
@@ -276,6 +279,7 @@ export function NativeSessionScreen({
                 loadReview={loadReview}
                 showArgumentsWhileLoading={showArgumentsWhileLoading}
                 allowApproveAll={allowApproveAll}
+                standingApproval={standingApproval}
                 accessAllowedIn={accessAllowedIn}
                 client={client}
                 inChatConnect={inChatConnect}
@@ -349,6 +353,7 @@ function SessionScreenBody({
   loadReview,
   showArgumentsWhileLoading,
   allowApproveAll,
+  standingApproval,
   accessAllowedIn,
   client,
   inChatConnect,
@@ -813,6 +818,7 @@ function SessionScreenBody({
                   loadReview={approvalReviews}
                   showArgumentsWhileLoading={showArgumentsWhileLoading}
                   allowApproveAll={allowApproveAll}
+                  standingApproval={standingApproval}
                   onAllowAccess={allowsAccess ? allowAccess : undefined}
                   accessAllowedIn={accessAllowedIn}
                   onApproveEdited={async (id, edits) => {

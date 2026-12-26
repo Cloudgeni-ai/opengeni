@@ -73,6 +73,7 @@ import {
   requirePermission,
 } from "../../access";
 import { resolveTurnAppActionGrant } from "../../app-action-turn-grant";
+import { sessionAccessDefaultPerson } from "../../session-access-default";
 import { externalContinuationCommitAuthorizer } from "../../application/external-continuation";
 import { prepareExternalLinkTurnAdmission } from "../../application/external-link-work-admission";
 import { requirePersonalWorkspaceOpenToNewWork } from "../../application/organization-privacy";
@@ -1438,6 +1439,7 @@ async function createSessionForRequestInFileScope(
     effectiveVisibility,
     sessionScope,
     deps,
+    accessDefaultPerson: parentSessionId ? null : sessionAccessDefaultPerson(grant, authorization),
   });
   let createOutcome: CreateSessionOutcome;
   try {

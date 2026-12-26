@@ -597,9 +597,10 @@ export function SessionHeaderTitle({
   sideInset?: number | undefined;
   /**
    * The session has full access (its agent acts as the person who gave it):
-   * a small shield and "Full access" on the status line, as on the web header.
+   * a small shield and "Full access" on the status line, as on the web header;
+   * `"workspace"` when it covers only its own workspace.
    */
-  fullAccess?: boolean | undefined;
+  fullAccess?: boolean | "workspace" | undefined;
   /**
    * The avatar beside the title: the agent's for a chat with one, otherwise
    * the chat's own. `useNativeSessionIdentity` gives both this and `agentName`.
@@ -621,9 +622,13 @@ export function SessionHeaderTitle({
     presentation?.tone === "running" ||
     presentation?.tone === "waiting" ||
     presentation?.tone === "failed";
-  const spoken = [title, agentName, label, fullAccess ? "Full access is on" : undefined]
-    .filter(Boolean)
-    .join(", ");
+  const fullAccessText =
+    fullAccess === "workspace"
+      ? "Full access in this workspace is on"
+      : fullAccess
+        ? "Full access is on"
+        : undefined;
+  const spoken = [title, agentName, label, fullAccessText].filter(Boolean).join(", ");
   return (
     <View
       accessible
@@ -720,7 +725,7 @@ export function SessionHeaderTitle({
                   color: c["fg-muted"],
                 }}
               >
-                Full access
+                {fullAccess === "workspace" ? "Full access here" : "Full access"}
               </Text>
             </View>
           ) : null}

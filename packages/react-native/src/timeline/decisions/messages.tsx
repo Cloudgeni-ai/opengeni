@@ -1,11 +1,11 @@
 import type { McpElicitationAnswer } from "@opengeni/contracts/mcp-elicitation-model";
 import { formatApprovalToolName } from "@opengeni/react/approval-review-model";
 import { type OpenGeniText, createOpenGeniText } from "@opengeni/react/messages";
+import type { PendingApproval, StandingApproval } from "@opengeni/react/session";
 import type {
   ApprovalAccessAllowedIn,
   ApprovalAccessNeeded,
 } from "@opengeni/react/approval-review-model";
-import type { PendingApproval } from "@opengeni/react/session";
 import type { ToolReviewEdits } from "@opengeni/sdk";
 import {
   type HumanInputFormMessages,
@@ -195,6 +195,8 @@ export interface ApprovalStripProps {
    * stays.
    */
   allowApproveAll?: boolean | undefined;
+  /** A second way to approve on the cards it is offered for, which also changes what asks. */
+  standingApproval?: StandingApproval | undefined;
   /**
    * The chat these actions wait in. When a person's own version of an email
    * wasn't sent because the action was decided first, the strip says so and

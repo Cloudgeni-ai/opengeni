@@ -86,6 +86,82 @@ describe("approvalsDecidable", () => {
   });
 });
 
+describe("a second way to approve", () => {
+  const label = "Allow, and stop asking";
+  const render = async (
+    review: ToolActionReview,
+    offered: boolean,
+    onStanding: () => Promise<void | false>,
+    calls: string[],
+  ) => {
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => review,
+        onApprove: async () => void calls.push("approve"),
+        onReject: noDecision,
+        standingApproval: {
+          label,
+          description: "Later changes here run without asking.",
+          offered: () => offered,
+          onApprove: onStanding,
+        },
+      }),
+    );
+    await act(async () => {});
+    return () =>
+      [...mounted!.container.querySelectorAll("button")].find(
+        (button) => button.textContent === label,
+      );
+  };
+
+  test("shows only for an action it is offered for that can be approved", async () => {
+    for (const [offered, availableActions, shown] of [
+      [true, ["approve", "reject"], true],
+      [false, ["approve", "reject"], false],
+      [true, ["reject"], false],
+    ] as const) {
+      const choice = await render(
+        { ...savedReview(), availableActions: [...availableActions] },
+        offered,
+        async () => {},
+        [],
+      );
+      expect(Boolean(choice())).toBe(shown);
+      await mounted!.unmount();
+      mounted = null;
+    }
+  });
+
+  test("a press approves through it, and never through the ordinary Approve too", async () => {
+    const calls: string[] = [];
+    const choice = await render(
+      savedReview(),
+      true,
+      async () => void calls.push("standing"),
+      calls,
+    );
+    await act(async () => choice()!.click());
+    expect(calls).toEqual(["standing"]);
+  });
+
+  test("a failure keeps the action waiting", async () => {
+    const calls: string[] = [];
+    const choice = await render(
+      savedReview(),
+      true,
+      async () => {
+        throw new Error("offline");
+      },
+      calls,
+    );
+    await act(async () => choice()!.click());
+    expect(calls).toEqual([]);
+    expect(choice()).toBeDefined();
+    expect(approveEnabled(mounted!.container)).toBe(true);
+  });
+});
+
 describe("ApprovalSurface", () => {
   test.each(["host", "missing", "404", "denied", "failed"] as const)(
     "an opt-in compact read hides arguments only while pending (%s)",

@@ -597,6 +597,10 @@ export function appActionConfirmationTitle(
       return `Stop sharing ${chat}? Its link will stop working.`;
     case "grantSessionWorkspaceAccess":
       return `Give ${chat} full access in ${workspace}?`;
+    case "updateSessionAccessDefault":
+      return body?.workspaceAccess === true
+        ? `Give chats you start in ${workspace} full access there from the start?`
+        : `Let chats you start in ${workspace} ask before each change?`;
     case "updateWorkspaceSettings":
       return `Change ${workspace}'s settings?`;
     case "updateOrganizationModelDefaults":

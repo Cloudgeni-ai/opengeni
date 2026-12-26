@@ -148,7 +148,7 @@ export {
   approvalsFromRequiresAction,
   projectPendingApprovals,
 } from "./approvals";
-export type { PendingApproval } from "./approvals";
+export type { PendingApproval, StandingApproval } from "./approvals";
 
 export { humanInputRequestFromEvent, projectPendingHumanInputRequests } from "./human-input";
 export type { PendingHumanInputRequest } from "./human-input";

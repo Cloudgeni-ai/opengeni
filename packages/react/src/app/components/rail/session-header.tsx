@@ -77,6 +77,7 @@ import {
   SessionAdminAccessMenuItems,
   type SessionAdminAccessControl,
 } from "../session/session-admin-access";
+import { activeSessionAccess } from "../../../session-admin-access-model";
 import {
   SessionAncestryBreadcrumb,
   SessionBackButton,
@@ -448,6 +449,7 @@ export function SessionHeader({
   // panel, a full-window artifact) is drawn over this header: under it, the
   // header takes no tap or focus, like the rest of the chat.
   const coveredByWindowLayer = useWindowLayerIsOpen();
+  const accessOn = adminAccess ? activeSessionAccess(adminAccess.state) !== null : false;
   const overflow = useSessionHeaderOverflow({
     present: SESSION_HEADER_PARTS.filter((part) => {
       if (calm && (CALM_HEADER_MENU_PARTS.has(part) || CALM_HEADER_PINNED_PARTS.has(part))) {
@@ -461,7 +463,7 @@ export function SessionHeader({
         case "access":
           return Boolean(accessSlot);
         case "fullAccess":
-          return Boolean(adminAccess?.state.active);
+          return accessOn;
         case "automations":
           return Boolean(onOpenAutomations);
         case "machine":
@@ -638,7 +640,7 @@ export function SessionHeader({
               {accessSlot}
             </span>
           ) : null}
-          {adminAccess?.state.active && !inMenu("fullAccess") ? (
+          {adminAccess && accessOn && !inMenu("fullAccess") ? (
             <span ref={part("fullAccess")} className="flex shrink-0 items-center">
               <SessionAdminAccessIndicator
                 control={adminAccess}
@@ -1141,7 +1143,7 @@ export function SessionHeader({
                 Usage limit
               </DropdownMenuItem>
             ) : null}
-            {adminAccess?.state.active && inMenu("fullAccess") ? (
+            {adminAccess && accessOn && inMenu("fullAccess") ? (
               <>
                 <DropdownMenuSeparator />
                 <SessionAdminAccessMenuItems
@@ -1152,12 +1154,12 @@ export function SessionHeader({
                   }}
                 />
               </>
-            ) : adminAccess?.state.active && adminAccess.state.canRevoke ? (
+            ) : adminAccess && accessOn && adminAccess.state.canRevoke ? (
               <DropdownMenuItem disabled={adminAccess.busy} onSelect={() => adminAccess.revoke()}>
                 <ShieldOffIcon />
                 Turn off full access
               </DropdownMenuItem>
-            ) : adminAccess && !adminAccess.state.active && adminAccess.state.canGrant ? (
+            ) : adminAccess && !accessOn && adminAccess.state.canGrant ? (
               <DropdownMenuItem
                 disabled={adminAccess.busy}
                 onSelect={() => {

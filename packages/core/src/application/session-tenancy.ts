@@ -11,6 +11,8 @@ import {
   type UpdateSessionVisibilityRequest,
 } from "@opengeni/contracts";
 import {
+  applySessionAccessDefault,
+  withWorkspaceRls,
   assertSessionIsNotImported,
   forkSessionContent,
   getSessionForSubject,
@@ -34,6 +36,7 @@ import {
   type ForkSessionContentResult,
   type TransitionSessionVisibilityResult,
 } from "@opengeni/db";
+import { sessionAccessDefaultPerson } from "../session-access-default";
 import {
   currentSandboxBackendFor,
   sandboxBackendServed,
@@ -691,6 +694,20 @@ export async function forkManagedHumanSession(
         ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
       }),
   );
+  // The person's choice for sessions they start. Nothing runs in a new fork
+  // until its next message.
+  const accessDefaultPerson = result.replay
+    ? null
+    : sessionAccessDefaultPerson(authorization.grant, authorization);
+  if (accessDefaultPerson)
+    await withWorkspaceRls(deps.db, workspaceId, (scopedDb) =>
+      applySessionAccessDefault(scopedDb, {
+        accountId: authorization.grant.accountId,
+        workspaceId,
+        sessionId: result.sessionId,
+        subjectId: accessDefaultPerson,
+      }),
+    );
   const response = await projectAndPublishSessionFork(deps, authorization.grant.subjectId, result);
   await publishRuntimeConfiguration(result);
   return response;

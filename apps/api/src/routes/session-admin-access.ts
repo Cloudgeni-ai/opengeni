@@ -2,8 +2,11 @@ import {
   GrantSessionAdminAccessRequest,
   GrantSessionWorkspaceAccessRequest,
   OrganizationAgentAdminAccess,
+  SessionAccessDefault,
   SessionAdminAccess,
+  UpdateSessionAccessDefaultRequest,
   UpdateOrganizationAgentAdminAccessRequest,
+  type AccessGrant,
   type SessionAuthorizationOperation,
 } from "@opengeni/contracts";
 import {
@@ -18,9 +21,11 @@ import {
   getManagedUserProfilesByIds,
   getOrganizationAgentAdminAccess,
   getSessionAdminAccessView,
+  getSessionAccessDefault,
   grantSessionAdminAccess,
   nestedPostgresSqlState,
   revokeSessionAdminAccess,
+  setSessionAccessDefault,
   type SessionAccessReach,
   type SessionAdminAccessGrant,
   SessionAdminAccessNotAllowedError,
@@ -197,6 +202,7 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
         grantedAt: state.workspaceActive ? (state.workspaceGrant?.grantedAt ?? null) : null,
         expiresAt: state.workspaceActive ? (state.workspaceGrant?.expiresAt ?? null) : null,
       },
+      ended: asThePerson ? state.ended : null,
     });
   };
 
@@ -285,21 +291,67 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
   app.delete(sessionPath, async (c) => {
     const target = await authorizeSession(c, deps, "session.tool_policy.write");
     const current = await view(c, target);
-    if (current.canRevoke) {
+    // Only clears access past its time limit, for the person who gave it.
+    const endedOnly = c.req.query("endedOnly") === "true";
+    if (endedOnly ? current.ended !== null : current.canRevoke) {
       const revoke = () =>
         revokeSessionAdminAccess(deps.db, {
           accountId: target.grant.accountId,
           workspaceId: target.workspaceId,
           sessionId: target.sessionId,
+          endedOnly,
         });
       if (target.authorization)
         await withResolvedSessionAuthorization(target.authorization, revoke);
       else await revoke();
-    } else if (current.active || current.workspaceAccess?.active) {
+    } else if (!endedOnly && (current.active || current.workspaceAccess?.active)) {
       throw new HTTPException(403, {
         message: "Only the person who gave this session access, or an owner or admin, can end it",
       });
     }
     return c.json(await view(c, target));
+  });
+
+  const defaultPath = "/v1/workspaces/:workspaceId/session-access-default";
+  const whose = (grant: AccessGrant) => ({
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    subjectId: grant.subjectId,
+  });
+
+  app.get(defaultPath, async (c) => {
+    c.header("cache-control", "private, no-store");
+    const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "sessions:read");
+    return c.json(SessionAccessDefault.parse(await getSessionAccessDefault(deps.db, whose(grant))));
+  });
+
+  app.put(defaultPath, async (c) => {
+    c.header("cache-control", "private, no-store");
+    // Every session the person starts afterwards acts as them, so an agent
+    // needs their full access or their yes to turn it on or off.
+    requireFullAccessIfAgent(c, "Choosing full access for new sessions");
+    if (!c.req.header("authorization")) requireSameOriginBrowserMutation(c, deps);
+    const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "sessions:control");
+    if (grant.principalKind !== undefined && grant.principalKind !== "human_session") {
+      throw new HTTPException(403, { message: "Choose this for new sessions as yourself" });
+    }
+    const request = parseRequestBody(
+      UpdateSessionAccessDefaultRequest,
+      await c.req.json().catch(() => null),
+      { status: 422, message: "invalid choice for new sessions" },
+    );
+    try {
+      return c.json(
+        SessionAccessDefault.parse(
+          await setSessionAccessDefault(deps.db, { ...whose(grant), ...request }),
+        ),
+      );
+    } catch (error) {
+      if (error instanceof SessionAdminAccessNotAllowedError)
+        throw new HTTPException(409, { message: error.message });
+      if (error instanceof SessionAdminAccessNotWorkspaceMemberError)
+        throw new HTTPException(403, { message: error.message });
+      throw error;
+    }
   });
 }

@@ -1,8 +1,9 @@
 import type { SessionAdminAccess } from "@opengeni/sdk";
-import { ShieldCheckIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ShieldCheckIcon, ShieldOffIcon, XIcon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "../../lib/toast";
 
+import { Button } from "../../../ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,13 +16,25 @@ import { FormDialog } from "../../../ui/form-dialog";
 import { SegmentedControl } from "../../../ui/segmented-control";
 import { useAppContext } from "../../app-context";
 import { hasInbox } from "../../lib/inbox";
+import { useSessionUiFeature } from "../../lib/session-ui-features";
+import { sharedQueryWriter, useSharedQuery } from "../../lib/shared-query";
 import {
+  accessEndedEffect,
+  accessEndedText,
+  accessOnText,
+  activeSessionAccess,
   ADMIN_ACCESS_DURATIONS,
   ADMIN_ACCESS_GRANT_DESCRIPTION,
   adminAccessDurationHours as durationHours,
   adminAccessGrantedByText as grantedByText,
+  defaultAccessDuration,
   endsText,
+  offersWorkspaceAccess,
+  SESSION_ACCESS_REACHES,
+  sessionAccessConcerns,
+  WORKSPACE_ACCESS_GRANT_DESCRIPTION,
   type AdminAccessDuration,
+  type SessionAccessReach,
 } from "../../../session-admin-access-model";
 import { userErrorText } from "../../../ui/api-error";
 
@@ -29,102 +42,171 @@ export { ADMIN_ACCESS_DURATIONS, endsText, type AdminAccessDuration };
 
 /* ----------------------------------------------------------------------------
    Full access for one session (named "admin access" in the API). Any member
-   gives a session they started their own access (when the organization
-   allows it, in Organization settings > Security & data) for an hour, a few
-   hours, a day or with no time limit; its agent can then do what they can in
-   the app, as them, and never more. The header shows a small shield while it is on,
-   with when it ends and a one-click way to turn it off.
+   gives a session they started their own access (when the organization allows
+   it, in Organization settings > Security & data): in this workspace, where its
+   agent then changes things without asking, or everywhere they can, as them and
+   never more. For an hour, a few hours, a day or with no time limit. The header
+   shows a small shield while it is on, with how far it reaches, when it ends and
+   a one-click way to turn it off. When a time limit runs out, the chat says so.
    -------------------------------------------------------------------------- */
 
 export type SessionAdminAccessControl = {
   state: SessionAdminAccess;
   busy: boolean;
-  grant: (duration: AdminAccessDuration) => Promise<void>;
+  grant: (
+    reach: SessionAccessReach,
+    duration: AdminAccessDuration,
+    /** Its agent waits on an approval now, so what comes after that already has the access. */
+    whileWaiting?: boolean,
+  ) => Promise<void>;
   revoke: () => void;
+  /** Stop saying that access ended. */
+  dismissEnded: () => void;
 };
 
+/** Shared by the header, the notice above the composer and the approval cards. */
 export function useSessionAdminAccess(session: {
   workspaceId: string;
   id: string;
 }): SessionAdminAccessControl | null {
   const context = useAppContext();
   const client = context.client;
-  const applies = hasInbox(context.accessContext);
-  const [state, setState] = useState<SessionAdminAccess | null>(null);
+  const applies = useSessionUiFeature("adminAccess") && hasInbox(context.accessContext);
   const [busy, setBusy] = useState(false);
-  const [reloads, setReloads] = useState(0);
-  useEffect(() => {
-    if (!applies) return;
-    let current = true;
-    client
-      .getSessionAdminAccess(session.workspaceId, session.id)
-      .then((value) => {
-        if (current) setState(value);
-      })
-      // Older servers, or no access to read it: nothing to show.
-      .catch(() => undefined);
-    return () => {
-      current = false;
-    };
-  }, [applies, client, reloads, session.id, session.workspaceId]);
-  useEffect(() => {
-    setState(null);
-  }, [session.id, session.workspaceId]);
+  const key = useMemo(
+    () => ["session-admin-access", session.workspaceId, session.id],
+    [session.id, session.workspaceId],
+  );
+  // Older servers, or no access to read it: nothing to show.
+  const { data: state, refresh } = useSharedQuery(
+    client,
+    key,
+    useCallback(
+      () => client.getSessionAdminAccess(session.workspaceId, session.id),
+      [client, session.id, session.workspaceId],
+    ),
+    { enabled: applies },
+  );
+  const access = state ? activeSessionAccess(state) : null;
 
-  // When the time limit is reached, read it again so the shield goes away.
-  const expiresAt = state?.active ? state.expiresAt : null;
+  // When a time limit is reached, read it again: the shield goes away and the chat says so.
+  const expiresAt = access?.expiresAt ?? null;
   useEffect(() => {
     if (!expiresAt) return;
     const delay = Date.parse(expiresAt) - Date.now();
     if (!Number.isFinite(delay)) return;
     const timer = setTimeout(
-      () => setReloads((count) => count + 1),
+      () => void refresh(),
       Math.min(Math.max(delay + 1_000, 0), 2_147_000_000),
     );
     return () => clearTimeout(timer);
-  }, [expiresAt]);
+  }, [expiresAt, refresh]);
 
+  const reachNow = access?.reach ?? null;
   const grant = useCallback(
-    async (duration: AdminAccessDuration) => {
+    async (reach: SessionAccessReach, duration: AdminAccessDuration, whileWaiting = false) => {
       setBusy(true);
-      const wasActive = state?.active === true;
+      const write = sharedQueryWriter(client);
+      const input = { durationHours: durationHours(duration) };
       try {
-        const value = await client.grantSessionAdminAccess(session.workspaceId, session.id, {
-          durationHours: durationHours(duration),
-        });
-        setState(value);
-        toast.success(wasActive ? "Full access updated" : "This session has full access", {
-          description: wasActive
-            ? endsText(value.expiresAt)
-            : `Its agent can use it from its next message. ${endsText(value.expiresAt)}.`,
-        });
+        const value = await (reach === "workspace"
+          ? client.grantSessionWorkspaceAccess(session.workspaceId, session.id, input)
+          : client.grantSessionAdminAccess(session.workspaceId, session.id, input));
+        write(key, value);
+        const ends = endsText(activeSessionAccess(value)?.expiresAt ?? null);
+        if (reachNow === reach) toast.success("Full access updated", { description: ends });
+        else
+          toast.success(
+            reach === "workspace"
+              ? "This chat has full access in this workspace"
+              : "This chat has full access",
+            {
+              description: whileWaiting
+                ? `${ends}.`
+                : `Its agent can use it from its next message. ${ends}.`,
+            },
+          );
       } finally {
         setBusy(false);
       }
     },
-    [client, session.id, session.workspaceId, state?.active],
+    [client, key, reachNow, session.id, session.workspaceId],
   );
 
-  const revoke = useCallback(() => {
-    if (busy) return;
-    setBusy(true);
-    client
-      .revokeSessionAdminAccess(session.workspaceId, session.id)
-      .then((value) => {
-        setState(value);
-        toast.success("Full access is off for this session");
-      })
-      .catch((error: unknown) => {
-        toast.error("Couldn't turn off full access", {
-          description: userErrorText(error),
-        });
-      })
-      .finally(() => setBusy(false));
-  }, [busy, client, session.id, session.workspaceId]);
+  const end = useCallback(
+    (endedOnly: boolean) => {
+      if (busy) return;
+      setBusy(true);
+      const write = sharedQueryWriter(client);
+      client
+        .revokeSessionAdminAccess(session.workspaceId, session.id, { endedOnly })
+        .then((value) => {
+          write(key, value);
+          if (!endedOnly) toast.success("Full access is off for this chat");
+        })
+        .catch((error: unknown) => {
+          toast.error(endedOnly ? "Couldn't dismiss this" : "Couldn't turn off full access", {
+            description: userErrorText(error),
+          });
+        })
+        .finally(() => setBusy(false));
+    },
+    [busy, client, key, session.id, session.workspaceId],
+  );
+  const revoke = useCallback(() => end(false), [end]);
+  const dismissEnded = useCallback(() => end(true), [end]);
 
-  if (!state) return null;
-  if (!state.active && !state.canGrant) return null;
-  return { state, busy, grant, revoke };
+  if (!state || !sessionAccessConcerns(state)) return null;
+  return { state, busy, grant, revoke, dismissEnded };
+}
+
+/** Says that the session's access reached its time limit, to the person who gave it. */
+export function SessionAccessEndedNotice({ control }: { control: SessionAdminAccessControl }) {
+  const [giving, setGiving] = useState(false);
+  const { ended, canGrant } = control.state;
+  if (!ended) return null;
+  return (
+    <div
+      role="status"
+      data-session-access-ended=""
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-3.5 pt-2.5 text-sm md:px-4"
+    >
+      <ShieldOffIcon aria-hidden className="size-3.5 shrink-0 text-og-status-waiting" />
+      <p className="min-w-0 flex-1 basis-48 text-og-fg-muted">
+        <span className="font-medium text-og-fg">{accessEndedText(ended)}</span>{" "}
+        {accessEndedEffect(control.state)}
+      </p>
+      <span className="flex shrink-0 items-center gap-1">
+        {canGrant ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={control.busy}
+            onClick={() => setGiving(true)}
+          >
+            Give it again…
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Dismiss"
+          disabled={control.busy}
+          onClick={control.dismissEnded}
+        >
+          <XIcon />
+        </Button>
+      </span>
+      <GrantSessionAdminAccessDialog
+        control={control}
+        open={giving}
+        onOpenChange={setGiving}
+        initialReach={ended.reach}
+      />
+    </div>
+  );
 }
 
 /** The small shield beside the title while the session has full access. */
@@ -136,15 +218,18 @@ export function SessionAdminAccessIndicator({
   /** Opens the time limit dialog; shown to the person who can give access. */
   onChangeTimeLimit?: (() => void) | undefined;
 }) {
-  if (!control.state.active) return null;
-  return <ActiveIndicator control={control} onChangeTimeLimit={onChangeTimeLimit} />;
+  const reach = activeSessionAccess(control.state)?.reach;
+  if (!reach) return null;
+  return <ActiveIndicator control={control} reach={reach} onChangeTimeLimit={onChangeTimeLimit} />;
 }
 
 function ActiveIndicator({
   control,
+  reach,
   onChangeTimeLimit,
 }: {
   control: SessionAdminAccessControl;
+  reach: SessionAccessReach;
   onChangeTimeLimit?: (() => void) | undefined;
 }) {
   // Opening the dialog waits for the menu to close, so the menu's focus
@@ -155,13 +240,15 @@ function ActiveIndicator({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          aria-label="Full access is on"
-          title="Full access is on"
-          data-session-admin-access=""
+          aria-label={accessOnText(reach)}
+          title={accessOnText(reach)}
+          data-session-admin-access={reach}
           className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 text-og-2xs text-og-fg-muted transition-colors hover:text-og-fg focus-visible:outline-2 focus-visible:outline-og-accent/55 pointer-coarse:min-h-11"
         >
           <ShieldCheckIcon aria-hidden="true" className="size-3 shrink-0 text-og-status-waiting" />
-          <span className="hidden sm:inline">Full access</span>
+          <span className="hidden sm:inline">
+            {reach === "workspace" ? "Full access here" : "Full access"}
+          </span>
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -201,24 +288,25 @@ export function SessionAdminAccessMenuItems({
   onChangeTimeLimit?: (() => void) | undefined;
   runAfterClose: (action: () => void) => void;
 }) {
-  if (!control.state.active) return null;
+  const access = activeSessionAccess(control.state);
+  if (!access) return null;
   const changeTimeLimit = control.state.canGrant ? onChangeTimeLimit : undefined;
   return (
     <>
       <div className="px-2 py-1.5 text-xs text-og-fg-muted">
         <p className="flex items-center gap-1.5 font-medium text-og-fg">
           <ShieldCheckIcon aria-hidden="true" className="size-3 shrink-0 text-og-status-waiting" />
-          Full access is on
+          {accessOnText(access.reach)}
         </p>
         <p className="mt-1">{grantedByText(control.state)}</p>
         <p className="mt-1" data-session-admin-access-ends="">
-          {endsText(control.state.expiresAt)}.
+          {endsText(access.expiresAt)}.
         </p>
       </div>
       {changeTimeLimit || control.state.canRevoke ? <DropdownMenuSeparator /> : null}
       {changeTimeLimit ? (
         <DropdownMenuItem disabled={control.busy} onSelect={() => runAfterClose(changeTimeLimit)}>
-          Change time limit…
+          {offersWorkspaceAccess(control.state) ? "Change full access…" : "Change time limit…"}
         </DropdownMenuItem>
       ) : null}
       {control.state.canRevoke ? (
@@ -230,41 +318,74 @@ export function SessionAdminAccessMenuItems({
   );
 }
 
-/** Gives this session full access, or changes how long it lasts while it is on. */
+/** Gives this session full access, or changes how far it reaches and how long it lasts. */
 export function GrantSessionAdminAccessDialog({
   control,
   open,
   onOpenChange,
+  initialReach,
 }: {
   control: SessionAdminAccessControl;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Chosen first; otherwise what is on now, or this workspace. */
+  initialReach?: SessionAccessReach | undefined;
 }) {
-  const changing = control.state.active;
-  const [duration, setDuration] = useState<AdminAccessDuration>("1");
+  const access = activeSessionAccess(control.state);
+  const choosesReach = offersWorkspaceAccess(control.state);
+  const firstReach = choosesReach ? (initialReach ?? access?.reach ?? "workspace") : "everywhere";
+  const [reach, setReach] = useState<SessionAccessReach>(firstReach);
+  const [duration, setDuration] = useState<AdminAccessDuration>(defaultAccessDuration(firstReach));
   useEffect(() => {
-    if (open) setDuration("1");
+    if (!open) return;
+    setReach(firstReach);
+    setDuration(defaultAccessDuration(firstReach));
+    // Only as it opens: a change meanwhile never undoes what the person chose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+  const chooseReach = (next: SessionAccessReach) => {
+    setReach(next);
+    setDuration(defaultAccessDuration(next));
+  };
+  const meaning =
+    reach === "workspace" ? WORKSPACE_ACCESS_GRANT_DESCRIPTION : ADMIN_ACCESS_GRANT_DESCRIPTION;
+  const turnOff = "You can turn it off at any time from the shield beside the title.";
   return (
     <FormDialog
       open={open}
       onOpenChange={onOpenChange}
       size="sm"
-      title={changing ? "Change the time limit" : "Give this session your full access?"}
-      description={
-        changing
-          ? "The new limit for full access starts now."
-          : `${ADMIN_ACCESS_GRANT_DESCRIPTION} You can turn it off at any time from the shield beside the title.`
+      title={
+        access
+          ? choosesReach
+            ? "Change full access"
+            : "Change the time limit"
+          : choosesReach
+            ? "Give this chat full access?"
+            : "Give this chat your full access?"
       }
-      submitLabel={changing ? "Save" : "Give full access"}
-      pendingLabel={changing ? "Saving…" : "Giving access…"}
+      description={
+        access ? "What you choose starts now." : choosesReach ? turnOff : `${meaning} ${turnOff}`
+      }
+      submitLabel={access ? "Save" : "Give full access"}
+      pendingLabel={access ? "Saving…" : "Giving access…"}
       initialFocus="cancel"
       onSubmit={async () => {
-        await control.grant(duration);
+        await control.grant(reach, duration);
       }}
       onSubmitted={() => onOpenChange(false)}
     >
       <FieldStack>
+        {choosesReach ? (
+          <Field label="Where" group hint={meaning}>
+            <SegmentedControl
+              fullWidth
+              options={SESSION_ACCESS_REACHES}
+              value={reach}
+              onValueChange={chooseReach}
+            />
+          </Field>
+        ) : null}
         <Field label="How long" group hint={durationHint(duration)}>
           <SegmentedControl
             fullWidth
