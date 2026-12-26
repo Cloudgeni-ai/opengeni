@@ -919,6 +919,64 @@ test("a workspace the statistics do not know yet is not scanned once per person 
   }
 }, 180_000);
 
+test("among many small workspaces, a chat's settings write is not searched for workspace-wide", async () => {
+  // Thousands of small workspaces make the average workspace tiny, which is the
+  // size a generic plan expects for a large one too.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`
+      insert into session_events (account_id, workspace_id, session_id, turn_id, sequence, type, payload)
+      select gen_random_uuid(), small.workspace_id, small.session_id, gen_random_uuid(),
+        step.sequence, case when step.sequence % 2 = 0 then 'turn.queued' else 'turn.started' end,
+        '{}'::jsonb
+      from (
+        select gen_random_uuid() as workspace_id, gen_random_uuid() as session_id
+        from generate_series(1, 20000)
+      ) small cross join generate_series(1, 4) step(sequence)`;
+  });
+  const grant = await policyWorkspace("Policy large workspace");
+  const session = await policySession(grant);
+  const person = crypto.randomUUID();
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`
+      insert into session_events (account_id, workspace_id, session_id, turn_id, sequence, type, payload)
+      select ${grant.accountId}::uuid, ${grant.workspaceId}::uuid, chat.session_id,
+        gen_random_uuid(), step.sequence,
+        case when step.sequence % 2 = 0 then 'turn.queued' else 'turn.started' end, '{}'::jsonb
+      from (select gen_random_uuid() as session_id from generate_series(1, 1000)) chat
+      cross join generate_series(1, 100) step(sequence)`;
+  });
+  await insertHistory(
+    grant,
+    [{ id: person, sessionId: session.id, source: "user", model: "person-model" }],
+    [
+      {
+        sessionId: session.id,
+        turnId: null,
+        sequence: 1000,
+        type: "session.model_settings.updated",
+      },
+      { sessionId: session.id, turnId: person, sequence: 1001, type: "turn.queued" },
+      { sessionId: session.id, turnId: person, sequence: 1002, type: "turn.started" },
+    ],
+  );
+  for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
+    const measured = await explainEffectivePolicy(
+      grant,
+      session.id,
+      mode,
+      recentSessionPolicyQuery,
+    );
+    expect(measured.row).toMatchObject({ undecided: false, model: "person-model" });
+    console.info(
+      "recent-policy-small-workspaces",
+      JSON.stringify({ mode, blocks: measured.blocks }),
+    );
+    expect(measured.blocks).toBeLessThan(150);
+  }
+}, 180_000);
+
 /** The effective policy of each session from the current statement and from
  * the statement it replaced (an unbounded walk of every start since the last
  * settings write), in one transaction with the given plan cache mode. */

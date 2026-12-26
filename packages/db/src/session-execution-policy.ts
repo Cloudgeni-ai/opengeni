@@ -319,7 +319,10 @@ export function recentSessionPolicyQuery(
       and(
         eq(schema.sessionEvents.workspaceId, listedWorkspaceId),
         eq(schema.sessionEvents.sessionId, sessionId),
-        eq(schema.sessionEvents.type, "session.model_settings.updated"),
+        // Written out, not a parameter: a generic plan doesn't know that a
+        // parameter names a rare type, and may read the workspace's whole range
+        // of another index to find the write.
+        sql`${schema.sessionEvents.type} = 'session.model_settings.updated'`,
       ),
     )
     .as("settings_boundary");
