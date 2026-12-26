@@ -17,7 +17,7 @@ import { SegmentedControl } from "../../../ui/segmented-control";
 import { useAppContext } from "../../app-context";
 import { hasInbox } from "../../lib/inbox";
 import { useSessionUiFeature } from "../../lib/session-ui-features";
-import { sharedQueryWriter, useSharedQuery } from "../../lib/shared-query";
+import { peekSharedQuery, sharedQueryWriter, useSharedQuery } from "../../lib/shared-query";
 import {
   accessEndedEffect,
   accessEndedText,
@@ -35,6 +35,7 @@ import {
   WORKSPACE_ACCESS_GRANT_DESCRIPTION,
   type AdminAccessDuration,
   type SessionAccessReach,
+  withKnownWorkspaceAccess,
 } from "../../../session-admin-access-model";
 import { userErrorText } from "../../../ui/api-error";
 
@@ -77,13 +78,21 @@ export function useSessionAdminAccess(session: {
     () => ["session-admin-access", session.workspaceId, session.id],
     [session.id, session.workspaceId],
   );
+  const keepKnown = useCallback(
+    (answer: SessionAdminAccess, before?: SessionAdminAccess | null) =>
+      withKnownWorkspaceAccess(
+        peekSharedQuery<SessionAdminAccess>(client, key)?.data ?? before,
+        answer,
+      ),
+    [client, key],
+  );
   // Older servers, or no access to read it: nothing to show.
   const { data: state, refresh } = useSharedQuery(
     client,
     key,
     useCallback(
-      () => client.getSessionAdminAccess(session.workspaceId, session.id),
-      [client, session.id, session.workspaceId],
+      async () => keepKnown(await client.getSessionAdminAccess(session.workspaceId, session.id)),
+      [client, keepKnown, session.id, session.workspaceId],
     ),
     { enabled: applies },
   );
@@ -112,7 +121,7 @@ export function useSessionAdminAccess(session: {
         const value = await (reach === "workspace"
           ? client.grantSessionWorkspaceAccess(session.workspaceId, session.id, input)
           : client.grantSessionAdminAccess(session.workspaceId, session.id, input));
-        write(key, value);
+        write(key, keepKnown(value));
         const ends = endsText(activeSessionAccess(value)?.expiresAt ?? null);
         if (reachNow === reach) toast.success("Full access updated", { description: ends });
         else
@@ -130,7 +139,7 @@ export function useSessionAdminAccess(session: {
         setBusy(false);
       }
     },
-    [client, key, reachNow, session.id, session.workspaceId],
+    [client, keepKnown, key, reachNow, session.id, session.workspaceId],
   );
 
   const end = useCallback(
@@ -140,9 +149,12 @@ export function useSessionAdminAccess(session: {
       const write = sharedQueryWriter(client);
       client
         .revokeSessionAdminAccess(session.workspaceId, session.id, { endedOnly })
-        .then((value) => {
+        .then((answer) => {
+          const value = keepKnown(answer, state);
           write(key, value);
-          if (!endedOnly) toast.success("Full access is off for this chat");
+          if (endedOnly) return;
+          if (value !== answer) throw new Error("Try again in a moment.");
+          toast.success("Full access is off for this chat");
         })
         .catch((error: unknown) => {
           toast.error(endedOnly ? "Couldn't dismiss this" : "Couldn't turn off full access", {
@@ -151,7 +163,7 @@ export function useSessionAdminAccess(session: {
         })
         .finally(() => setBusy(false));
     },
-    [busy, client, key, session.id, session.workspaceId],
+    [busy, client, keepKnown, key, session.id, session.workspaceId, state],
   );
   const revoke = useCallback(() => end(false), [end]);
   const dismissEnded = useCallback(() => end(true), [end]);

@@ -4,6 +4,7 @@ import {
   sessionAccessConcerns,
   type AdminAccessDuration,
   type SessionAccessReach,
+  withKnownWorkspaceAccess,
 } from "@opengeni/react/session-admin-access-model";
 import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniClient, SessionAdminAccess } from "@opengeni/sdk";
@@ -51,7 +52,7 @@ export function useSessionFullAccess(
     client
       .getSessionAdminAccess(workspaceId, sessionId)
       .then((value) => {
-        if (current) setState(value);
+        if (current) setState((known) => withKnownWorkspaceAccess(known, value));
       })
       // Older servers, or no access to read it: nothing to show.
       .catch(() => undefined);
@@ -93,17 +94,28 @@ export function useSessionFullAccess(
     const give = async (reach: SessionAccessReach, duration: AdminAccessDuration) => {
       const input = { durationHours: adminAccessDurationHours(duration) };
       await change(async () =>
-        reach === "workspace"
-          ? await client.grantSessionWorkspaceAccess(workspaceId, sessionId, input)
-          : await client.grantSessionAdminAccess(workspaceId, sessionId, input),
-      );
-    };
-    const end = async (endedOnly: boolean) =>
-      await succeeded(
-        change(
-          async () => await client.revokeSessionAdminAccess(workspaceId, sessionId, { endedOnly }),
+        withKnownWorkspaceAccess(
+          state,
+          reach === "workspace"
+            ? await client.grantSessionWorkspaceAccess(workspaceId, sessionId, input)
+            : await client.grantSessionAdminAccess(workspaceId, sessionId, input),
         ),
       );
+    };
+    const end = async (endedOnly: boolean) => {
+      let stillOn = false;
+      const sent = await succeeded(
+        change(async () => {
+          const answer = await client.revokeSessionAdminAccess(workspaceId, sessionId, {
+            endedOnly,
+          });
+          const value = withKnownWorkspaceAccess(state, answer);
+          stillOn = value !== answer;
+          return value;
+        }),
+      );
+      return sent && (endedOnly || !stillOn);
+    };
     return {
       state,
       give,

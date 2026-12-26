@@ -9,6 +9,7 @@ import {
   endsText,
   sessionAccessConcerns,
   workspaceAccessApproval,
+  withKnownWorkspaceAccess,
 } from "../src/session-admin-access-model";
 
 describe("session full access model", () => {
@@ -71,6 +72,26 @@ describe("session full access model", () => {
     const text = adminAccessGrantedByText(state(here));
     expect(text).toContain("in this workspace without asking, as Ada");
     expect(text).toContain("still asks before it gives anyone more access, handles a secret");
+  });
+
+  test("keeps access in the workspace that an older server's answer can't mention", () => {
+    const now = new Date("2026-12-26T10:00:00.000Z");
+    const on = state({ ...here, canRevoke: true });
+    const older = { ...off, allowed: true, canGrant: true, canRevoke: false } as never;
+    expect(withKnownWorkspaceAccess(on, older, now)).toEqual({
+      ...(older as object),
+      ...here,
+      canRevoke: true,
+    } as never);
+    // Nothing known to be on, already over, or a server that says so itself: taken as it is.
+    const until = (expiresAt: string) =>
+      state({ workspaceAccess: { ...here.workspaceAccess, expiresAt } });
+    expect(withKnownWorkspaceAccess(until("2026-12-26T10:00:01.000Z"), older, now)).not.toBe(older);
+    expect(withKnownWorkspaceAccess(until("2026-12-26T10:00:00.000Z"), older, now)).toBe(older);
+    expect(withKnownWorkspaceAccess(state(), older, now)).toBe(older);
+    expect(withKnownWorkspaceAccess(null, older, now)).toBe(older);
+    const answered = state();
+    expect(withKnownWorkspaceAccess(on, answered, now)).toBe(answered);
   });
 
   test("says when it ended, and what happens now", () => {
