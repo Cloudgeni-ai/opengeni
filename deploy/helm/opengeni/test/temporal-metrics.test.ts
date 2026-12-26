@@ -58,6 +58,7 @@ function temporalContainer(manifests: Manifest[]) {
   return deployment!.spec.template.spec.containers[0] as {
     ports: Port[];
     env: Array<{ name: string; value?: string }>;
+    args: string[];
   };
 }
 
@@ -134,5 +135,55 @@ describe.skipIf(!helm)("bundled Temporal server metrics", () => {
     expect(
       find(manifests, "NetworkPolicy", "metrics-test-opengeni-temporal")?.spec.ingress,
     ).toHaveLength(1);
+  });
+});
+
+describe.skipIf(!helm)("bundled Temporal workflow cache", () => {
+  const start = async (temporal: Record<string, unknown>) => {
+    const container = temporalContainer(await render({ temporal: { enabled: true, ...temporal } }));
+    const config = container.env.find((entry) => entry.name === "DYNAMIC_CONFIG_FILE_PATH");
+    return { script: container.args[0]!, config: config?.value };
+  };
+
+  /** Run the config part of the start script on an image's own dynamic config. */
+  async function written(script: string, own: string): Promise<unknown> {
+    const root = await mkdtemp(join(tmpdir(), "opengeni-temporal-cache-"));
+    try {
+      await Bun.write(join(root, "dynamicconfig", "docker.yaml"), own);
+      const part = script
+        .slice(script.indexOf("config=/etc"), script.indexOf("exec "))
+        .replace("/etc/temporal/config", root);
+      const child = Bun.spawn(["/bin/sh", "-ec", part], { stderr: "pipe" });
+      expect(await child.exited).toBe(0);
+      return Bun.YAML.parse(await Bun.file(join(root, "opengeni.yaml")).text());
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  test("the server reads the image's own settings plus the cache size", async () => {
+    const { script, config } = await start({});
+    expect(config).toBe("config/opengeni.yaml");
+    const size = { "history.hostLevelCacheMaxSize": [{ value: 16000 }] };
+    expect(await written(script, "")).toEqual(size);
+    expect(await written(script, "frontend.rps:\n  - value: 10")).toEqual({
+      "frontend.rps": [{ value: 10 }],
+      ...size,
+    });
+    // A size the image sets itself wins.
+    const own = "History.HostLevelCacheMaxSize:\n  - value: 5000\n";
+    expect(await written(script, own)).toEqual({
+      "History.HostLevelCacheMaxSize": [{ value: 5000 }],
+    });
+  });
+
+  test("a large size stays a plain number, and null keeps Temporal's default", async () => {
+    const large = await start({ workflowCacheSize: 2_000_000 });
+    expect(await written(large.script, "")).toEqual({
+      "history.hostLevelCacheMaxSize": [{ value: 2_000_000 }],
+    });
+    const off = await start({ workflowCacheSize: null });
+    expect(off.script).not.toContain("hostLevelCacheMaxSize");
+    expect(off.config).toBe("config/dynamicconfig/docker.yaml");
   });
 });

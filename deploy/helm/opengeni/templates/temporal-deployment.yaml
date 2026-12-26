@@ -45,6 +45,13 @@ spec:
                 echo "Waiting for PostgreSQL at $host:$DB_PORT"
                 sleep 1
               done
+              {{- with .Values.temporal.workflowCacheSize }}
+              # The image's own dynamic config, if any, plus the cache size.
+              config=/etc/temporal/config
+              cat "$config/dynamicconfig/docker.yaml" > "$config/opengeni.yaml"
+              grep -qi '^history\.hostLevelCacheMaxSize:' "$config/opengeni.yaml" ||
+                printf '\nhistory.hostLevelCacheMaxSize:\n  - value: %s\n' {{ int64 . }} >> "$config/opengeni.yaml"
+              {{- end }}
               exec /etc/temporal/entrypoint.sh autosetup
           securityContext:
             {{- toYaml .Values.temporal.securityContext | nindent 12 }}
@@ -84,7 +91,7 @@ spec:
             - name: BIND_ON_IP
               value: 0.0.0.0
             - name: DYNAMIC_CONFIG_FILE_PATH
-              value: config/dynamicconfig/docker.yaml
+              value: {{ ternary "config/opengeni.yaml" "config/dynamicconfig/docker.yaml" (not (empty .Values.temporal.workflowCacheSize)) }}
           # Schema setup on a new database, or a slow Postgres after a boot,
           # can take minutes: liveness starts only once the server listens.
           startupProbe:
