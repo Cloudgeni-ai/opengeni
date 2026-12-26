@@ -42,7 +42,7 @@ import {
   trailingTextRunStart,
 } from "./anthropic-messages/paused-turn";
 import { buildAnthropicRequest } from "./anthropic-messages/request";
-import { toolNames } from "./anthropic-messages/request-content";
+import { inlineImageBlocks, toolNames } from "./anthropic-messages/request-content";
 import { anthropicResponse } from "./anthropic-messages/response";
 import { requestSearchResultSources } from "./anthropic-messages/search-results";
 import { anthropicSse } from "./anthropic-messages/sse";
@@ -82,7 +82,7 @@ import { anthropicSearchAccountScope, anthropicWebSearchQueries } from "./anthro
 import { bedrockFetch } from "./bedrock";
 import { applyClaudeCodeIdentity } from "./claude-code-identity";
 import { withClaudeModelRequest } from "./claude-subscription-usage";
-import { createModelImageSizer } from "./model-image-sizing";
+import { type SizedImage, createRequestImageSizer } from "./model-image-sizing";
 import { isModelPreempted, preemptedResponseDone } from "./model-preemption";
 import { unsuccessfulModelResponseReporter } from "./model-call-lifecycle";
 import { rememberRefusedOpaqueReasoning } from "./opaque-reasoning-replay";
@@ -94,7 +94,7 @@ export class AnthropicMessagesModel implements Model {
   private previousRequestId: string | undefined;
   // The same bound applies from the first image onward. A growing conversation
   // must not resize its old prefix when it crosses the many-image threshold.
-  private readonly sizeImage = createModelImageSizer(2000, ANTHROPIC_IMAGE_MAX_ENCODED_BYTES);
+  private readonly sizeImages = createRequestImageSizer(2000, ANTHROPIC_IMAGE_MAX_ENCODED_BYTES);
   /** Pooled API keys Anthropic refused for lack of credits while this model ran. */
   private readonly refusedApiKeys = new Set<string>();
   /** The pooled API key each accepted response was sent with. */
@@ -169,21 +169,20 @@ export class AnthropicMessagesModel implements Model {
   }
 
   /** Project inline images only; never fetch arbitrary URLs or edit stored history. */
-  private async sizeImageBlocks(
+  private projectImageBlocks(
     blocks: Json[],
+    sized: ReadonlyMap<Json, SizedImage>,
     projection: { resized: boolean },
-    signal?: AbortSignal,
-  ): Promise<Json[]> {
+  ): Json[] {
     const result: Json[] = [];
     for (const block of blocks) {
-      signal?.throwIfAborted();
+      const image = sized.get(block);
       if (block.type === "tool_result" && Array.isArray(block.content)) {
         result.push({
           ...block,
-          content: await this.sizeImageBlocks(block.content, projection, signal),
+          content: this.projectImageBlocks(block.content, sized, projection),
         });
-      } else if (block.type === "image" && block.source?.type === "base64") {
-        const image = await this.sizeImage(block.source.data, block.source.media_type);
+      } else if (image) {
         if (image.data === block.source.data && image.mediaType === block.source.media_type) {
           result.push(block);
           continue;
@@ -241,8 +240,16 @@ export class AnthropicMessagesModel implements Model {
       ...(replay.omitThinking ? { omitThinking: replay.omitThinking } : {}),
     });
     const projection = { resized: false };
+    const images = body.messages.flatMap((message: Message) => inlineImageBlocks(message.content));
+    const sizes = await this.sizeImages(
+      images.map(({ source }: Json) => ({ data: source.data, mediaType: source.media_type })),
+      request.signal,
+    );
+    const sized = new Map<Json, SizedImage>(
+      images.map((block: Json, index: number) => [block, sizes[index]!]),
+    );
     for (const message of body.messages) {
-      message.content = await this.sizeImageBlocks(message.content, projection, request.signal);
+      message.content = this.projectImageBlocks(message.content, sized, projection);
     }
     const signedThinking = sentThinkingFingerprints(body.messages);
     request.signal?.throwIfAborted();

@@ -3800,7 +3800,10 @@ otherwise use WebP with deterministic quality steps. Image payloads never grow.
 Dimension notes describe the transport image; coordinate tools must also account
 for any provider-side resizing. Original uploads, retained artifacts and canonical
 history stay unchanged. Replays produce
-the same projection; URL images keep their existing provider-managed behavior.
+the same projection. A run holds the projected images of its latest request until
+the next one, so a picture is encoded once per run however many other chats share
+the worker; a first request encodes up to four at a time. URL images keep their
+existing provider-managed behavior.
 Usage includes fresh input, cache reads, cache writes and output. Per-response SDK
 usage preserves reported 5-minute and 1-hour creation counts separately; downstream
 durable telemetry and UI currently show aggregate writes. Registry pricing has one
