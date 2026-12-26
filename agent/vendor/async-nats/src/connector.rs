@@ -621,7 +621,7 @@ mod tests {
             .await
             .map(|_| ())
             .expect_err("no trusted root issued the certificate");
-        assert!(tls::is_unknown_issuer(&error), "{error:?}");
+        assert!(tls::is_untrusted_issuer(&error), "{error:?}");
     }
 
     #[tokio::test]

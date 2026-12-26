@@ -161,9 +161,9 @@ where
     roots
 }
 
-/// After a dial failed because no trusted root issued the server's certificate,
-/// reads the platform's store again: the missing root may have been added since
-/// the last read. Other failures, and callers that name their own roots, never
+/// After a dial failed in a way that a root missing from the last read explains,
+/// reads the platform's store again: the root may have been added or replaced
+/// since. Other failures, and callers that name their own roots, never
 /// cause a read.
 pub(crate) fn refresh_roots_after(
     options: &ConnectorOptions,
@@ -171,17 +171,25 @@ pub(crate) fn refresh_roots_after(
 ) {
     if options.tls_client_config.is_none()
         && options.certificates.is_empty()
-        && is_unknown_issuer(error)
+        && is_untrusted_issuer(error)
     {
         PLATFORM_ROOTS.refresh(rustls_native_certs::load_native_certs);
     }
 }
 
-pub(crate) fn is_unknown_issuer(error: &(dyn std::error::Error + 'static)) -> bool {
+/// Whether no trusted root vouches for the server's certificate. A root renewed
+/// under the same name gives one of the signature errors: the old one matches by
+/// name, but its key didn't sign the chain.
+pub(crate) fn is_untrusted_issuer(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut next = Some(error);
     while let Some(error) = next {
         if let Some(rustls::Error::InvalidCertificate(reason)) = error.downcast_ref() {
-            return *reason == rustls::CertificateError::UnknownIssuer;
+            return matches!(
+                reason,
+                rustls::CertificateError::UnknownIssuer
+                    | rustls::CertificateError::BadSignature
+                    | rustls::CertificateError::UnsupportedSignatureAlgorithmForPublicKeyContext { .. }
+            );
         }
         // The `source` of an `io::Error` skips the error it wraps.
         next = match error
@@ -262,6 +270,9 @@ mod platform_certs_tests {
     const PUBLIC_CHAIN_NAME: &str = "cloudflare.com";
     const PUBLIC_CHAIN_VALID_AT: Duration = Duration::from_secs(1_798_243_200);
     const PRIVATE_CA: &[u8] = include_bytes!("../tests/configs/certs/ip-ca.pem");
+    /// The private CA's name with another key, of the same and of another type.
+    const SAME_NAME_RSA_CA: &[u8] = include_bytes!("../tests/configs/certs/ip-ca-rsa-key.pem");
+    const SAME_NAME_EC_CA: &[u8] = include_bytes!("../tests/configs/certs/ip-ca-ec-key.pem");
     const PRIVATE_LEAF: &[u8] = include_bytes!("../tests/configs/certs/ip-cert.pem");
 
     fn anchor(byte: u8) -> CertificateDer<'static> {
@@ -315,7 +326,7 @@ mod platform_certs_tests {
         let mut platform_only = RootCertStore::empty();
         platform_only.add_parsable_certificates(certs(PRIVATE_CA));
         let refused = verify_public(platform_only).expect_err("no root for it");
-        assert!(is_unknown_issuer(&refused));
+        assert!(is_untrusted_issuer(&refused));
 
         verify_public(default_roots(&EMPTY, || Ok(Vec::new())).await).expect("bundled root");
         verify_public(default_roots(&UNREADABLE, || Err(io::Error::other("I/O error"))).await)
@@ -335,7 +346,29 @@ mod platform_certs_tests {
             .expect("root in the platform store");
         let refused = verify_private(default_roots(&WITHOUT, || Ok(Vec::new())).await)
             .expect_err("nobody trusts this root");
-        assert!(is_unknown_issuer(&refused));
+        assert!(is_untrusted_issuer(&refused));
+    }
+
+    #[tokio::test]
+    async fn a_root_renewed_under_the_same_name_is_picked_up_after_a_refusal() {
+        static RSA: PlatformRoots = PlatformRoots::new();
+        static EC: PlatformRoots = PlatformRoots::new();
+
+        for (roots, old) in [(&RSA, SAME_NAME_RSA_CA), (&EC, SAME_NAME_EC_CA)] {
+            let refused = verify_private(default_roots(roots, || Ok(certs(old))).await)
+                .expect_err("another key signed the chain");
+            assert!(is_untrusted_issuer(&refused), "{refused:?}");
+
+            roots
+                .refresh(|| Ok(certs(PRIVATE_CA)))
+                .expect("a read starts")
+                .await
+                .expect("joined");
+            verify_private(
+                default_roots(roots, || Err(io::Error::other("not read by a dial"))).await,
+            )
+            .expect("the renewed root is trusted");
+        }
     }
 
     #[tokio::test]
