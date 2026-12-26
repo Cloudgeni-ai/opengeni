@@ -1,0 +1,237 @@
+diff --git a/src/vmm/src/devices/virtio/block/virtio/device.rs b/src/vmm/src/devices/virtio/block/virtio/device.rs
+index 78c1add..de333d0 100644
+--- a/src/vmm/src/devices/virtio/block/virtio/device.rs
++++ b/src/vmm/src/devices/virtio/block/virtio/device.rs
+@@ -104,15 +104,26 @@ impl DiskProperties {
+         let disk_size = Self::file_size(&disk_image_path, &mut disk_image)?;
+         let image_id = Self::build_disk_image_id(&disk_image);
+ 
++        let mut file_engine = FileEngine::from_file(disk_image, file_engine_type)
++            .map_err(VirtioBlockError::FileEngine)?;
++        Self::mark_changes(&mut file_engine, &disk_image_path, disk_size)?;
++
+         Ok(Self {
+             file_path: disk_image_path,
+-            file_engine: FileEngine::from_file(disk_image, file_engine_type)
+-                .map_err(VirtioBlockError::FileEngine)?,
++            file_engine,
+             nsectors: disk_size >> SECTOR_SHIFT,
+             image_id,
+         })
+     }
+ 
++    // Helper function that has `engine` mark what the guest changes, if a file beside the disk
++    // asks for it
++    fn mark_changes(engine: &mut FileEngine, path: &str, size: u64) -> Result<(), VirtioBlockError> {
++        block_io::marks::Marks::beside(path, size)
++            .and_then(|marks| engine.mark_in(marks))
++            .map_err(|err| VirtioBlockError::BackingFile(err, format!("{path}.marks")))
++    }
++
+     /// Update the path to the file backing the block device
+     pub fn update(
+         &mut self,
+@@ -126,6 +137,7 @@ impl DiskProperties {
+         self.file_engine
+             .update_file_path(disk_image)
+             .map_err(VirtioBlockError::FileEngine)?;
++        Self::mark_changes(&mut self.file_engine, &disk_image_path, disk_size)?;
+         self.nsectors = disk_size >> SECTOR_SHIFT;
+         self.file_path = disk_image_path;
+ 
+diff --git a/src/vmm/src/devices/virtio/block/virtio/io/marks.rs b/src/vmm/src/devices/virtio/block/virtio/io/marks.rs
+new file mode 100644
+index 0000000..68671d6
+--- /dev/null
++++ b/src/vmm/src/devices/virtio/block/virtio/io/marks.rs
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: Apache-2.0
++
++//! Marks the blocks a guest changes in a file shared with whoever copies the disk.
++
++use std::fs::OpenOptions;
++use std::io;
++use std::os::fd::AsRawFd;
++use std::sync::atomic::{AtomicU64, Ordering};
++
++use crate::utils::u64_to_usize;
++
++const BLOCK_SHIFT: u32 = 12;
++
++/// One bit for each 4 KiB block of a disk, in a file mapped shared.
++///
++/// Whoever copies the disk takes marks by swapping a word for zero and reads the marked blocks
++/// after that. A block is marked before it is written, for a copy that reads it meanwhile, and
++/// again after, for one that took the first mark and read the block before the write ended.
++#[derive(Debug)]
++pub struct Marks {
++    words: *mut AtomicU64,
++    count: usize,
++}
++
++// SAFETY: `words` is a mapping only this value unmaps, and is only accessed atomically.
++unsafe impl Send for Marks {}
++
++impl Marks {
++    /// Maps the marks of the disk at `path`, `len` bytes long: `None` if nothing at
++    /// `<path>.marks` asks for them.
++    pub fn beside(path: &str, len: u64) -> io::Result<Option<Self>> {
++        let path = format!("{path}.marks");
++        let file = match OpenOptions::new().read(true).write(true).open(path) {
++            Ok(file) => file,
++            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
++            Err(err) => return Err(err),
++        };
++        let count = u64_to_usize(len.div_ceil(1 << BLOCK_SHIFT).div_ceil(64));
++        let bytes = count * size_of::<AtomicU64>();
++        if count == 0 || file.metadata()?.len() < bytes as u64 {
++            return Err(io::Error::other("marks file too short for its disk"));
++        }
++        // SAFETY: a new mapping of an open file at least as long as the mapping.
++        let words = unsafe {
++            libc::mmap(
++                std::ptr::null_mut(),
++                bytes,
++                libc::PROT_READ | libc::PROT_WRITE,
++                libc::MAP_SHARED | libc::MAP_NORESERVE,
++                file.as_raw_fd(),
++                0,
++            )
++        };
++        if words == libc::MAP_FAILED {
++            return Err(io::Error::last_os_error());
++        }
++        Ok(Some(Self {
++            words: words.cast(),
++            count,
++        }))
++    }
++
++    /// Marks every block that `len` bytes at `offset` touch.
++    pub fn mark(&self, offset: u64, len: u32) {
++        if len == 0 {
++            return;
++        }
++        let first = offset >> BLOCK_SHIFT;
++        let last = (offset + u64::from(len) - 1) >> BLOCK_SHIFT;
++        for index in first / 64..=last / 64 {
++            let from = first.max(index * 64) % 64;
++            let to = last.min(index * 64 + 63) % 64;
++            let bits = (u64::MAX >> (63 - to)) & (u64::MAX << from);
++            let index = u64_to_usize(index);
++            assert!(index < self.count, "a write past the disk's end");
++            // SAFETY: inside the mapping, as just checked.
++            let word = unsafe { &*self.words.add(index) };
++            if word.load(Ordering::SeqCst) & bits != bits {
++                word.fetch_or(bits, Ordering::SeqCst);
++            }
++        }
++    }
++}
++
++impl Drop for Marks {
++    fn drop(&mut self) {
++        // SAFETY: the mapping made in `beside`, which nothing uses any more.
++        unsafe { libc::munmap(self.words.cast(), self.count * size_of::<AtomicU64>()) };
++    }
++}
+diff --git a/src/vmm/src/devices/virtio/block/virtio/io/mod.rs b/src/vmm/src/devices/virtio/block/virtio/io/mod.rs
+index 0987a89..30a2a1c 100644
+--- a/src/vmm/src/devices/virtio/block/virtio/io/mod.rs
++++ b/src/vmm/src/devices/virtio/block/virtio/io/mod.rs
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ pub mod async_io;
++pub mod marks;
+ pub mod sync_io;
+ 
+ use std::fmt::Debug;
+@@ -82,6 +83,18 @@ impl FileEngine {
+         }
+     }
+ 
++    /// Marks what is written from now on in `marks`, if any. Only the sync engine can.
++    pub fn mark_in(&mut self, marks: Option<marks::Marks>) -> std::io::Result<()> {
++        match (self, marks) {
++            (FileEngine::Sync(engine), marks) => engine.mark_in(marks),
++            (FileEngine::Async(_), None) => {}
++            (FileEngine::Async(_), Some(_)) => {
++                return Err(std::io::Error::other("the async engine marks no writes"));
++            }
++        }
++        Ok(())
++    }
++
+     pub fn read(
+         &mut self,
+         offset: u64,
+diff --git a/src/vmm/src/devices/virtio/block/virtio/io/sync_io.rs b/src/vmm/src/devices/virtio/block/virtio/io/sync_io.rs
+index 8ef5225..c2cf48b 100644
+--- a/src/vmm/src/devices/virtio/block/virtio/io/sync_io.rs
++++ b/src/vmm/src/devices/virtio/block/virtio/io/sync_io.rs
+@@ -8,6 +8,7 @@ use std::os::unix::fs::FileTypeExt;
+ 
+ use vm_memory::{GuestMemoryBackend, GuestMemoryError, ReadVolatile, WriteVolatile};
+ 
++use super::marks::Marks;
+ use crate::vstate::memory::{GuestAddress, GuestMemoryMmap};
+ 
+ #[derive(Debug, thiserror::Error, displaydoc::Display)]
+@@ -27,6 +28,7 @@ pub enum SyncIoError {
+ #[derive(Debug)]
+ pub struct SyncFileEngine {
+     file: File,
++    marks: Option<Marks>,
+ }
+ 
+ // SAFETY: `File` is send and ultimately a POD.
+@@ -80,7 +82,18 @@ pub(super) fn file_discard_range(file: &File, range: (u64, u32)) -> Result<u32,
+ 
+ impl SyncFileEngine {
+     pub fn from_file(file: File) -> SyncFileEngine {
+-        SyncFileEngine { file }
++        SyncFileEngine { file, marks: None }
++    }
++
++    /// Marks what is written from now on in `marks`, if any.
++    pub fn mark_in(&mut self, marks: Option<Marks>) {
++        self.marks = marks;
++    }
++
++    fn mark(&self, offset: u64, count: u32) {
++        if let Some(marks) = &self.marks {
++            marks.mark(offset, count);
++        }
+     }
+ 
+     pub fn file(&self) -> &File {
+@@ -118,9 +131,14 @@ impl SyncFileEngine {
+         self.file
+             .seek(SeekFrom::Start(offset))
+             .map_err(SyncIoError::Seek)?;
+-        mem.get_slice(addr, count as usize)
++        self.mark(offset, count);
++        let written = mem
++            .get_slice(addr, count as usize)
+             .and_then(|slice| Ok(self.file.write_all_volatile(&slice)?))
+-            .map_err(SyncIoError::Transfer)?;
++            .map_err(SyncIoError::Transfer);
++        // Also when it failed: part of it may be written.
++        self.mark(offset, count);
++        written?;
+         Ok(count)
+     }
+ 
+@@ -132,7 +150,10 @@ impl SyncFileEngine {
+     }
+ 
+     pub fn discard(&mut self, range: (u64, u32)) -> Result<u32, SyncIoError> {
+-        file_discard_range(&self.file, range).map_err(SyncIoError::Discard)
++        self.mark(range.0, range.1);
++        let discarded = file_discard_range(&self.file, range).map_err(SyncIoError::Discard);
++        self.mark(range.0, range.1);
++        discarded
+     }
+ }
+ 
