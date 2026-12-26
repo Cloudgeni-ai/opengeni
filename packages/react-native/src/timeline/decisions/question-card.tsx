@@ -547,7 +547,7 @@ function HumanInputForm({
   );
   if (framed) {
     return (
-      <FramedDecision actions={actions}>
+      <FramedDecision actions={actions} question={questions[current]?.id}>
         <View style={{ gap: 8 }}>
           <QuestionText
             text={heading.title}

@@ -360,7 +360,12 @@ export function DecisionCardList(props: {
 }
 
 /** The way to what isn't a card, at the foot of the list and always in sight. */
-export function AlsoLine(props: { label: string; onPress: () => void }) {
+export function AlsoLine(props: {
+  label: string;
+  onPress: () => void;
+  /** Centred on the page by itself: as wide as its words, not as a row in the list. */
+  alone?: boolean | undefined;
+}) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   return (
@@ -380,8 +385,8 @@ export function AlsoLine(props: { label: string; onPress: () => void }) {
       <Text
         style={{
           ...fontStyle(theme),
-          // As wide as its row in the list, and as its words where it stands alone.
-          flexGrow: 1,
+          // On the phone itself a label that may grow takes the page's whole width, centred or not.
+          flexGrow: props.alone ? 0 : 1,
           flexShrink: 1,
           fontSize: 14,
           lineHeight: 20,

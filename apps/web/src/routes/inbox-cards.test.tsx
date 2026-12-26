@@ -742,6 +742,51 @@ test("a card that would be cut off gets the room it needs, and keeps it", async 
   }
 });
 
+test("a line above the buttons says that a card goes on, until its end has been on screen", async () => {
+  const sizes = { scrollHeight: 900, clientHeight: 400 };
+  const names = ["scrollHeight", "clientHeight"] as const;
+  const saved = names.map((name) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
+  for (const name of names) {
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: Element) {
+        return this.matches("[data-decision-card-scroller]") ? sizes[name] : 640;
+      },
+    });
+  }
+  pageWidth = 390;
+  const view = await open();
+  const top = () => document.querySelector('[data-mode="current"]')!;
+  const line = () => top().querySelector<HTMLElement>("[data-decision-more-line]");
+  const scroller = () => top().querySelector<HTMLElement>("[data-decision-card-scroller]")!;
+  try {
+    expect(line()?.textContent).toBe("More below");
+    const asked: ScrollToOptions[] = [];
+    scroller().scrollTo = ((to: ScrollToOptions) => asked.push(to)) as typeof scrollTo;
+    await actRun(() => line()!.click());
+    expect(asked.map((each) => each.top)).toEqual([331]);
+    const scroll = (to: number) =>
+      actRun(() => {
+        scroller().scrollTop = to;
+        scroller().dispatchEvent(new Event("scroll"));
+      });
+    await scroll(500);
+    expect(line()).toBeNull();
+    await scroll(0);
+    expect(line()).toBeNull();
+    // At phone width the suggestion stands before the text; the rest stays under it.
+    const said = [...top().querySelectorAll("dt")].map((each) => each.textContent);
+    expect(said.indexOf("I recommend")).toBe(0);
+    expect(said.indexOf("If you wait")).toBe(said.length - 1);
+  } finally {
+    await view.unmount();
+    names.forEach((name, index) => {
+      if (saved[index]) Object.defineProperty(HTMLElement.prototype, name, saved[index]);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    });
+  }
+});
+
 test("a panel stays with its card when the agent takes that card back", async () => {
   const view = await open();
   try {

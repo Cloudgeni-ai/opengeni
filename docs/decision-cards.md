@@ -233,6 +233,15 @@ dates. Screens only draw it.
   once, because it names the choice (`decisionCardSwipeShows`). When the agent
   changes the card, its choices have to be on screen anew.
 - Under a card that only words can answer, the hints name only the ways it has.
+- On a phone and in a narrow window the agent's suggestion and its downside stand
+  right under the title, before the text, so they are seen without scrolling. When
+  it needs an answer and what waiting does stay at the end. A wide window has room
+  for all of it, in the old order.
+- Where a card goes on below its edge, a line above the buttons says so: "2 more
+  choices below", or "More below" for text. The choice the button names isn't
+  counted. A press scrolls down, and the line goes for good once the end has been
+  on screen, until the agent changes the card. Where large text leaves the card
+  little room, the line is left out and the text keeps it (`decisionCardGoesOn`).
 - On a question's card, "Send answer" is off until something is picked or written.
   Where several may be picked and none has to be, it says "None of these" until
   then, and sends an answer with nothing picked (`humanInputSaysNone`).

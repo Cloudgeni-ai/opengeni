@@ -1,9 +1,10 @@
-// What a card says: who asks, what they said before, the question, its
-// pictures and choices, and what the agent suggests. It scrolls when it is
-// longer than the card; the buttons below stay in reach.
+// What a card says: who asks, what they said before, the question, what the
+// agent suggests, its text, pictures and choices, and what waiting does. It
+// scrolls when it is longer than the card; the buttons below stay in reach.
 import {
-  decisionCardAdvice,
   decisionCardEarlierWords,
+  decisionCardSuggestion,
+  decisionCardWithoutAnswer,
   type DecisionCardFill,
   type DecisionCardFilled,
 } from "@opengeni/react/decision-cards-model";
@@ -809,7 +810,7 @@ export function DecisionCardBody(props: {
           <Icon name="external-link" size={14} color={c.link} />
         </Pressable>
       ) : null}
-      <Rows border rows={decisionCardAdvice(card, t)} />
+      <Rows border rows={decisionCardWithoutAnswer(card, t)} />
     </>
   );
   return (
@@ -817,6 +818,8 @@ export function DecisionCardBody(props: {
       {props.who}
       <Again card={card} />
       <DecisionCardTitle ref={props.titleRef}>{card.title}</DecisionCardTitle>
+      {/* Before the text, or a long one keeps it from the person who decides. */}
+      <Rows rows={decisionCardSuggestion(card, t)} />
       {html ? (
         <View ref={props.frameRef} collapsable={false}>
           {html({

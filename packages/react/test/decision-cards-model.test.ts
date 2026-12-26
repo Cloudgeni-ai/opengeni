@@ -21,6 +21,10 @@ import {
   type DecisionCardMove,
   type DecisionCardStorage,
   decisionCardAdvice,
+  decisionCardGoesOn,
+  decisionCardMoreBelow,
+  decisionCardSuggestion,
+  decisionCardWithoutAnswer,
   decisionCardAwayOptions,
   decisionCardChoice,
   decisionCardEarlierWords,
@@ -1346,10 +1350,44 @@ describe("what a card says about itself", () => {
       { label: "Downside", value: "Later" },
       { label: "If you wait", value: "Nothing happens." },
     ]);
+    const suggests = card("a", { suggestion: { pick: "Ship it", downside: "Later" } });
+    expect([
+      ...decisionCardSuggestion(suggests, t),
+      ...decisionCardWithoutAnswer(suggests, t),
+    ]).toEqual(decisionCardAdvice(suggests, t));
     // Nothing waits for an answer to something they only read.
     const read = card("a", { kind: "fyi", body: "The backup ran." });
     expect(decisionCardAdvice(read, t)).toEqual([]);
     expect(decisionCardListLine(read)).toBe("The backup ran.");
+  });
+
+  test("a card's line says it goes on until its end has been on screen, where there is room", () => {
+    const page = { version: "a:1", content: 900, view: 400, offset: 0 };
+    const first = decisionCardGoesOn(page, null);
+    expect(first).toEqual({ more: true, line: true, end: null, next: 331 });
+    const end = decisionCardGoesOn({ ...page, offset: 498 }, first.end);
+    expect(end).toMatchObject({ more: false, line: false });
+    expect(decisionCardGoesOn(page, end.end)).toMatchObject({ more: true, line: false });
+    // Another version, or a picture that has loaded since, hasn't been seen.
+    expect(decisionCardGoesOn({ ...page, version: "a:2" }, end.end).line).toBe(true);
+    expect(decisionCardGoesOn({ ...page, content: 1_200 }, end.end).line).toBe(true);
+    // Nothing is known before it is laid out.
+    expect(decisionCardGoesOn({ ...page, content: 0 }, null)).toMatchObject({
+      more: false,
+      line: false,
+      end: null,
+    });
+    // The text keeps most of the room, also when the line grows with the text.
+    expect(decisionCardGoesOn({ ...page, view: 140 }, null)).toMatchObject({
+      more: true,
+      line: false,
+    });
+    expect(decisionCardGoesOn({ ...page, view: 200 }, null, 44).line).toBe(false);
+    expect([0, 1, 2].map((choices) => decisionCardMoreBelow(choices, t))).toEqual([
+      "More below",
+      "1\u00a0more choice below",
+      "2\u00a0more choices below",
+    ]);
   });
 
   test("a card they only read says what they pressed, and a button's word isn't said twice", () => {

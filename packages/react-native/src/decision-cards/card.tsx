@@ -45,7 +45,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { Icon, type NativeIconName } from "../timeline/icon";
-import { useMoreBelow } from "../timeline/more-below";
+import { MoreBelowLine, useMoreBelow } from "../timeline/more-below";
 import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 import {
   DecisionCardBody,
@@ -424,13 +424,18 @@ export function DecisionCardView(props: DecisionCardViewProps) {
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [answer, calm, drawn, hold, left, letGo, live, right, setAnswers, showChoices, shows]);
 
-  // More text below the fold draws a line above the buttons.
-  const { more, onContentSizeChange, onLayout, onScroll } = useMoreBelow();
+  // More text below the fold draws a line above the buttons, which says so.
+  const { more, line, next, onContentSizeChange, onLayout, onScroll } = useMoreBelow(
+    `${card.id}:${card.revision}`,
+  );
   const [viewHeight, setViewHeight] = useState(0);
   const asks = answeredOnCard(card);
   // While an answer is typed, its field and its own buttons need all the room there is.
   const { scrolled, writing, follow, onCaret } = useCaretInView(frame, choices.scroller, calm);
   const typing = useKeyboardUp() && (asks || writing) && !props.panelOpen;
+
+  // What stands under the agent's own page has no place yet.
+  const tells = line && !typing && !(card.html && room !== card.revision);
 
   const hidden = mode !== "current";
   const top = (
@@ -491,60 +496,71 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                   />
                 </>
               ) : (
-                <ScrollView
-                  ref={choices.scroller}
-                  style={{ flex: 1 }}
-                  contentContainerStyle={{
-                    paddingHorizontal: 20,
-                    paddingTop: TOP,
-                    paddingBottom: 20,
-                  }}
-                  keyboardShouldPersistTaps="handled"
-                  directionalLockEnabled
-                  nestedScrollEnabled
-                  scrollEnabled={props.scrolls}
-                  alwaysBounceVertical={false}
-                  scrollEventThrottle={32}
-                  onLayout={(event) => {
-                    const { height } = event.nativeEvent.layout;
-                    // The tallest it has been: the keyboard shouldn't make pictures jump.
-                    setViewHeight((before) => Math.max(before, height));
-                    onLayout(event);
-                    choices.onView(height);
-                    follow();
-                  }}
-                  onContentSizeChange={(width, height) => {
-                    onContentSizeChange(width, height);
-                    follow();
-                  }}
-                  onScroll={(event) => {
-                    scrolled.current = event.nativeEvent.contentOffset.y;
-                    onScroll(event);
-                    choices.onOffset(event.nativeEvent.contentOffset.y);
-                  }}
-                >
-                  <InPlace style={{ gap: 14 }}>
-                    <DecisionCardBody
-                      card={card}
-                      who={top}
-                      viewHeight={viewHeight}
-                      choiceId={props.choiceId}
-                      onPick={props.onPick}
-                      fill={props.fill}
-                      onFill={props.onFill}
-                      onRoom={setRoom}
-                      onHolds={(now) => {
-                        holds.value = now;
-                      }}
-                      onCaret={onCaret}
-                      frameRef={frame}
-                      onOpenPicture={props.onOpenPicture}
-                      onPictureUrl={props.onPictureUrl}
-                      laidOut={choices.laidOut}
-                      titleRef={props.titleRef}
-                    />
-                  </InPlace>
-                </ScrollView>
+                <View style={{ flex: 1 }} onLayout={onLayout}>
+                  <ScrollView
+                    ref={choices.scroller}
+                    style={{ flex: 1 }}
+                    contentContainerStyle={{
+                      paddingHorizontal: 20,
+                      paddingTop: TOP,
+                      paddingBottom: 20,
+                    }}
+                    keyboardShouldPersistTaps="handled"
+                    directionalLockEnabled
+                    nestedScrollEnabled
+                    scrollEnabled={props.scrolls}
+                    alwaysBounceVertical={false}
+                    scrollEventThrottle={32}
+                    onLayout={(event) => {
+                      const { height } = event.nativeEvent.layout;
+                      // The tallest it has been: the keyboard shouldn't make pictures jump.
+                      setViewHeight((before) => Math.max(before, height));
+                      choices.onView(height);
+                      follow();
+                    }}
+                    onContentSizeChange={(width, height) => {
+                      onContentSizeChange(width, height);
+                      follow();
+                    }}
+                    onScroll={(event) => {
+                      scrolled.current = event.nativeEvent.contentOffset.y;
+                      onScroll(event);
+                      choices.onOffset(event.nativeEvent.contentOffset.y);
+                    }}
+                  >
+                    <InPlace style={{ gap: 14 }}>
+                      <DecisionCardBody
+                        card={card}
+                        who={top}
+                        viewHeight={viewHeight}
+                        choiceId={props.choiceId}
+                        onPick={props.onPick}
+                        fill={props.fill}
+                        onFill={props.onFill}
+                        onRoom={setRoom}
+                        onHolds={(now) => {
+                          holds.value = now;
+                        }}
+                        onCaret={onCaret}
+                        frameRef={frame}
+                        onOpenPicture={props.onOpenPicture}
+                        onPictureUrl={props.onPictureUrl}
+                        laidOut={choices.laidOut}
+                        titleRef={props.titleRef}
+                      />
+                    </InPlace>
+                  </ScrollView>
+                  {tells ? (
+                    <InPlace>
+                      <MoreBelowLine
+                        choices={choices.below}
+                        onPress={() =>
+                          choices.scroller.current?.scrollTo({ y: next(), animated: !calm })
+                        }
+                      />
+                    </InPlace>
+                  ) : null}
+                </View>
               )}
               {typing ? (
                 <View style={{ height: 16 }} />
@@ -556,7 +572,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                     paddingHorizontal: 16,
                     paddingBottom: 16,
                     borderTopWidth: 1,
-                    borderTopColor: more && !asks ? c.border : "transparent",
+                    borderTopColor: more && !tells && !asks ? c.border : "transparent",
                   }}
                 >
                   {props.footer}

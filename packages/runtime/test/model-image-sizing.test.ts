@@ -140,6 +140,117 @@ test("invalid and active formats fail before entering other image decoders", asy
   expect(() => createModelImageSizer(0)).toThrow(RangeError);
 });
 
+/**
+ * The renditions of a picture over the size limit, each encoded on its own from
+ * the source, in the order they are considered. Chats keep sending the pictures
+ * they have sent, so these exact bytes may never change.
+ */
+async function renditionsOneByOne(bytes: Buffer): Promise<{ step: string; data: string }[]> {
+  const pipeline = sharp(bytes, { limitInputPixels: 64_000_000, failOn: "error" })
+    .autoOrient()
+    .resize({ width: 400, height: 400, fit: "inside", withoutEnlargement: true });
+  const renditions = [
+    { step: "png", data: (await pipeline.clone().png().toBuffer()).toString("base64") },
+  ];
+  for (const quality of [90, 65, 45]) {
+    const data = (await pipeline.clone().webp({ quality }).toBuffer()).toString("base64");
+    renditions.push({ step: `webp ${quality}`, data });
+  }
+  const smaller = await sharp(bytes, { limitInputPixels: 64_000_000, failOn: "error" })
+    .autoOrient()
+    .resize({ width: 300, height: 300, fit: "inside", withoutEnlargement: true })
+    .webp({ quality: 75 })
+    .toBuffer();
+  renditions.push({ step: "smaller", data: smaller.toString("base64") });
+  return renditions;
+}
+
+test("every outcome of a resize has the bytes of encoding one rendition after another", async () => {
+  const [width, height] = [900, 600];
+  const pixels = Buffer.alloc(width * height * 3);
+  let state = 23;
+  for (let i = 0; i < pixels.length; i++) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    pixels[i] = ((Math.floor(i / 3) % width) >> 2) + (state & 31);
+  }
+  const picture = () => sharp(pixels, { raw: { width, height, channels: 3 } });
+  const large = { compressionLevel: 0 } as const;
+  const sources: Record<string, Buffer> = {
+    png: await picture().png(large).toBuffer(),
+    "transparent png": await picture().ensureAlpha(0.4).png(large).toBuffer(),
+    "16-bit png": await picture().toColourspace("rgb16").png(large).toBuffer(),
+    "gray png": await picture().grayscale().png(large).toBuffer(),
+    jpeg: await picture().jpeg({ quality: 100 }).toBuffer(),
+    "gray jpeg": await picture().grayscale().jpeg({ quality: 100 }).toBuffer(),
+    "turned jpeg": await picture()
+      .jpeg({ quality: 100 })
+      .withMetadata({ orientation: 6, density: 300 })
+      .toBuffer(),
+    "wide-gamut jpeg": await picture().jpeg({ quality: 100 }).withIccProfile("p3").toBuffer(),
+    "cmyk jpeg": await picture().toColourspace("cmyk").jpeg({ quality: 100 }).toBuffer(),
+  };
+  // Smooth pictures take far less room as WebP than as PNG, so there the first
+  // quality fits although the PNG was many times over the limit.
+  sources["smooth jpeg"] = await picture().blur(8).jpeg({ quality: 100 }).toBuffer();
+  sources["smooth transparent png"] = await picture()
+    .blur(8)
+    .ensureAlpha(0.4)
+    .png(large)
+    .toBuffer();
+  // Hard edges at full size, like sharp text, take little less room as WebP.
+  const next = () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return state & 0xffff;
+  };
+  const cells = Array.from({ length: 134 * 84 }, () => (next() % 2 ? 20 : 240));
+  const edges = Buffer.alloc(400 * 250);
+  for (let i = 0; i < edges.length; i++) {
+    const cell = Math.floor(i / 400 / 3) * 134 + Math.floor((i % 400) / 3);
+    edges[i] = cells[cell]! + (next() & 7);
+  }
+  const edgesRaw = { raw: { width: 400, height: 250, channels: 1 } } as const;
+  sources["hard-edged png"] = await sharp(edges, edgesRaw)
+    .toColourspace("srgb")
+    .png(large)
+    .toBuffer();
+  const seen = new Set<string>();
+  for (const [name, bytes] of Object.entries(sources)) {
+    const encoded = bytes.toString("base64");
+    const renditions = await renditionsOneByOne(bytes);
+    for (const { data } of renditions) {
+      // With exactly this much room, the first rendition that fits is the answer.
+      const limit = Math.min(data.length, encoded.length);
+      const expected = renditions.find((rendition) => rendition.data.length <= limit);
+      if (!expected) continue;
+      const sized = await createModelImageSizer(400, limit)(encoded, "image/png");
+      expect({ name, step: expected.step, same: sized.data === expected.data }).toEqual({
+        name,
+        step: expected.step,
+        same: true,
+      });
+      expect(sized.mediaType).toBe(expected.step === "png" ? "image/png" : "image/webp");
+      // The qualities are encoded together when the PNG is four times too large.
+      const together = renditions[0]!.data.length >= 4 * limit;
+      seen.add(`${expected.step}, ${together ? "together" : "in turn"}`);
+    }
+  }
+  expect([...seen].sort()).toEqual([
+    "png, in turn",
+    "smaller, in turn",
+    "smaller, together",
+    "webp 45, in turn",
+    "webp 45, together",
+    "webp 65, in turn",
+    "webp 65, together",
+    "webp 90, in turn",
+    "webp 90, together",
+  ]);
+}, 60_000);
+
 test("a raster image under the wrong type label is labelled by its bytes", async () => {
   const size = createModelImageSizer(2000);
   const jpeg = (await raster(32, 16).jpeg().toBuffer()).toString("base64");
