@@ -61,6 +61,8 @@ export function FramedDecision(props: {
   actions: ReactNode;
   /** Its form in place of what it says, or back: both begin at the top. */
   editing?: boolean | undefined;
+  /** Which question it shows, where there are several: each begins at the top. */
+  question?: string | undefined;
 }) {
   const c = useNativeTimelineTheme().colors;
   const frame = useDecisionFrame();
@@ -68,13 +70,14 @@ export function FramedDecision(props: {
   const page = useRef<ComponentRef<typeof View>>(null);
   const now = useRef({ offset: 0, view: 0 });
   const [view, setView] = useState(0);
-  const { editing = false } = props;
-  const wasEditing = useRef(editing);
+  const { editing = false, question } = props;
+  const shows = `${question ?? ""}:${editing}`;
+  const showed = useRef(shows);
   useLayoutEffect(() => {
-    if (wasEditing.current === editing) return;
-    wasEditing.current = editing;
+    if (showed.current === shows) return;
+    showed.current = shows;
     scroller.current?.scrollTo({ y: 0, animated: false });
-  }, [editing]);
+  }, [shows]);
   /** The line being typed in a field that is taller than the page. */
   const reveal = useCallback(
     (node: ComponentRef<typeof View> | null, line: { height: number; below: number }) => {
@@ -88,7 +91,10 @@ export function FramedDecision(props: {
     },
     [],
   );
-  const { more, above, line, next, onLayout, onScroll, onContentSizeChange } = useMoreBelow();
+  const { more, above, line, next, onLayout, onScroll, onContentSizeChange } = useMoreBelow(
+    question,
+    true,
+  );
   // Not in their own form: they are moving through its fields.
   const tells = line && !editing;
   // Too early a touch goes to the scroller, which still scrolls.

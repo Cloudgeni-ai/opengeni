@@ -23,7 +23,8 @@ export function MoreBelowLine(props: {
       // The focus stays where it was, since this goes away.
       onMouseDown={(event) => event.preventDefault()}
       onClick={props.onPress}
-      style={over === undefined ? undefined : { bottom: over }}
+      // One pixel into the buttons' own space: their height isn't always a whole number.
+      style={over === undefined ? undefined : { bottom: over - 1 }}
       className={cn(
         // As tall as `DECISION_CARD_MORE_LINE`.
         "flex h-[29px] w-full shrink-0 cursor-pointer items-end justify-center gap-1.5 border-t border-og-border bg-og-surface-1 px-4",

@@ -281,7 +281,7 @@ mock.module("react-native", () => {
     TurboModuleRegistry: { get: () => ({ getConstants: () => ({ isEdgeToEdge: true }) }) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
     Text: host("span"),
-    TextInput,
+    TextInput: Object.assign(TextInput, { State: { currentlyFocusedInput: () => null } }),
     useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale }),
     View: host("div"),
   };
@@ -991,6 +991,21 @@ describe("the stack of decision cards on a phone", () => {
     // What it says keeps the room where there is little.
     await fill(140, 700);
     expect(button("1 more choice below")).toBeUndefined();
+  });
+
+  test("the next question begins at its top, and says again that it goes on", async () => {
+    await open("questions");
+    await fill(400, 700);
+    expect(button("More below")).toBeDefined();
+    await scrollCard(300);
+    expect(button("More below")).toBeUndefined();
+    await tap("On Monday");
+    scrolledTo = -1;
+    await tap("Next");
+    // As tall as the one before.
+    expect(topCard().textContent).toContain("Who should get it?");
+    expect(scrolledTo).toBe(0);
+    expect(button("More below")).toBeDefined();
   });
 
   test("the suggestion stands before the text, and what waiting does after it", async () => {

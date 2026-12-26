@@ -28,6 +28,8 @@ import { CARD_CONTROL_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme } from "
 export function useMoreBelow(
   /** What it shows: once the end of that has been on screen, no line tells of it again. */
   version = "",
+  /** Another version begins at its top. */
+  fromTop = false,
 ): {
   more: boolean;
   above: boolean;
@@ -59,7 +61,10 @@ export function useMoreBelow(
     },
     [lineHeight],
   );
-  useEffect(() => measure({ version }), [measure, version]);
+  useEffect(() => {
+    const another = page.current.version !== version;
+    measure({ version, ...(fromTop && another ? { offset: 0 } : null) });
+  }, [fromTop, measure, version]);
   return {
     more,
     above,

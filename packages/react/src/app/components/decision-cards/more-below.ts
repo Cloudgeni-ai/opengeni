@@ -65,7 +65,8 @@ export function useMoreBelow(
       }
       const foot = node.querySelector<HTMLElement>(":scope > footer")?.offsetHeight ?? 0;
       const page = {
-        version,
+        // The next question is another text, even one as tall as this.
+        version: `${version}:${node.getAttribute(STEP) ?? ""}`,
         content: node.scrollHeight - foot,
         view: node.clientHeight + moreLineHeight(node) - foot,
         offset: node.scrollTop,
@@ -90,6 +91,7 @@ export function useMoreBelow(
       setChoices((before) => (before.join() === under.join() ? before : under));
     };
     const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    let step: string | null = null;
     const look = () => {
       const found = find();
       if (found !== node) {
@@ -97,6 +99,10 @@ export function useMoreBelow(
         node = found;
         node?.addEventListener("scroll", measure, { passive: true });
       }
+      // The next question begins at its top, also where it is as tall as the one before.
+      const asked = node?.getAttribute(STEP) ?? null;
+      if (node && step !== null && asked !== step) node.scrollTop = 0;
+      step = asked;
       sizes?.disconnect();
       if (node) for (const each of [node, ...node.children]) sizes?.observe(each);
       measure();
@@ -106,7 +112,11 @@ export function useMoreBelow(
       within?.current && typeof MutationObserver !== "undefined"
         ? new MutationObserver(look)
         : null;
-    parts?.observe(within!.current!, { childList: true, subtree: true });
+    parts?.observe(within!.current!, {
+      childList: true,
+      subtree: true,
+      attributeFilter: [STEP],
+    });
     return () => {
       parts?.disconnect();
       sizes?.disconnect();
@@ -122,4 +132,6 @@ export function useMoreBelow(
   return { ...now, choices, onMore };
 }
 
+/** Which of its questions a form shows. */
+const STEP = "data-human-input-step";
 const NOTHING = { more: false, above: false, line: false, foot: 0 };

@@ -204,6 +204,52 @@ test("a choice's whole text stands on its card, and picking it moves nothing but
   expect(line()).toBe(true);
 });
 
+test("the next question begins at its top, and says again that it goes on", async () => {
+  const sizes = { scrollHeight: 900, clientHeight: 400 };
+  const names = ["scrollHeight", "clientHeight"] as const;
+  const saved = names.map((name) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
+  const scrolls = HTMLElement.prototype.scrollIntoView;
+  const scrolledTo: Element[] = [];
+  HTMLElement.prototype.scrollIntoView = function (this: Element) {
+    scrolledTo.push(this);
+  };
+  for (const name of names) {
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: Element) {
+        return this.matches("[data-human-input-request]") ? sizes[name] : 0;
+      },
+    });
+  }
+  try {
+    await open("questions");
+    const asked = () => card().querySelector<HTMLElement>("[data-human-input-request]")!;
+    const line = () => card().querySelector("[data-decision-more-line]");
+    await until(() => line() !== null);
+    expect(line()!.textContent).toBe("More below");
+    await actRun(() => {
+      asked().scrollTop = 500;
+      asked().dispatchEvent(new Event("scroll"));
+    });
+    expect(line()).toBeNull();
+    await pick("On Monday");
+    await press("Next");
+    // As tall as the one before.
+    await until(() => line() !== null);
+    expect(card().textContent).toContain("Who should get it?");
+    expect(asked().scrollTop).toBe(0);
+    // Its field has the focus, and its title is still in view.
+    await until(() => asked().contains(document.activeElement));
+    expect(scrolledTo).toEqual([]);
+  } finally {
+    HTMLElement.prototype.scrollIntoView = scrolls;
+    names.forEach((name, index) => {
+      if (saved[index]) Object.defineProperty(HTMLElement.prototype, name, saved[index]);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    });
+  }
+});
+
 test("Undo brings the question back as it was, and nothing is sent", async () => {
   const { chatAnswers, store } = await open("question");
   await pick("The large one");
