@@ -57,6 +57,23 @@ const sizedImages = new Map<string, RememberedImage>();
 const sizingImages = new Map<string, Promise<SizedImage>>();
 let sizedImageBytes = 0;
 
+/**
+ * Images of one request sized at the same time. Encoding runs outside the
+ * event loop, so a first request with many page scans no longer waits for
+ * them one after the other.
+ */
+const REQUEST_IMAGE_SIZING_CONCURRENCY = 4;
+
+type RequestImages = {
+  previous: ReadonlyMap<string, RememberedImage>;
+  current: Map<string, RememberedImage>;
+};
+
+/** An image that fits is remembered without a copy of the caller's own text. */
+function withoutCallersText(image: SizedImage, data: string): RememberedImage {
+  return image.data === data ? { ...image, data: null } : image;
+}
+
 function rememberSizedImage(key: string, image: RememberedImage) {
   const size = image.data?.length ?? 0;
   if (size > SIZED_IMAGE_CACHE_MAX_BYTES || sizedImages.has(key)) return;
@@ -75,6 +92,15 @@ function rememberSizedImage(key: string, image: RememberedImage) {
 
 /** Image count never changes an image's projection. */
 export function createModelImageSizer(
+  maxDimension: number,
+  maxEncodedBytes?: number,
+  options?: ModelImageSizerOptions,
+): (data: string, mediaType: string) => Promise<SizedImage> {
+  const size = createHeldImageSizer(maxDimension, maxEncodedBytes, options);
+  return (data, mediaType) => size(data, mediaType);
+}
+
+function createHeldImageSizer(
   maxDimension: number,
   maxEncodedBytes = 10 * 1024 * 1024,
   options: ModelImageSizerOptions = {},
@@ -177,7 +203,7 @@ export function createModelImageSizer(
       throw new Error("Model image could not be decoded within the image sizing limit.");
     }
   };
-  return async (data: string, mediaType: string): Promise<SizedImage> => {
+  return async (data: string, mediaType: string, held?: RequestImages): Promise<SizedImage> => {
     const key = createHash("sha256")
       .update(settings)
       .update("\0")
@@ -185,22 +211,63 @@ export function createModelImageSizer(
       .update("\0")
       .update(data)
       .digest("hex");
-    const prior = sizedImages.get(key);
+    const prior = held?.previous.get(key) ?? sizedImages.get(key);
     if (prior) {
       // Most recently used last, so the images a long chat keeps sending stay.
-      sizedImages.delete(key);
-      sizedImages.set(key, prior);
+      if (sizedImages.delete(key)) sizedImages.set(key, prior);
+      held?.current.set(key, prior);
       return prior.data === null ? { ...prior, data } : prior;
     }
-    const pending = sizingImages.get(key);
-    if (pending) return await pending;
-    const sizing = withImageMemory(() => size(data))
-      .then((image) => {
-        rememberSizedImage(key, image.data === data ? { ...image, data: null } : image);
-        return image;
-      })
-      .finally(() => sizingImages.delete(key));
-    sizingImages.set(key, sizing);
-    return await sizing;
+    let sizing = sizingImages.get(key);
+    if (!sizing) {
+      sizing = withImageMemory(() => size(data))
+        .then((image) => {
+          rememberSizedImage(key, withoutCallersText(image, data));
+          return image;
+        })
+        .finally(() => sizingImages.delete(key));
+      sizingImages.set(key, sizing);
+    }
+    const image = await sizing;
+    held?.current.set(key, withoutCallersText(image, data));
+    return image;
+  };
+}
+
+/**
+ * Sizes the images of one run's successive requests, which repeat nearly all
+ * of them. It holds what the latest request sent until the next one replaces
+ * it, so those images are never encoded again however many other chats fill
+ * the process-wide cache. Without that, a few chats reading page scans push
+ * each other's images out, and every request encodes all of its images anew.
+ *
+ * It holds at most the images of one request, and lives as long as the run.
+ */
+export function createRequestImageSizer(maxDimension: number, maxEncodedBytes?: number) {
+  const size = createHeldImageSizer(maxDimension, maxEncodedBytes);
+  let previous: RequestImages["previous"] = new Map();
+  return async (
+    images: ReadonlyArray<{ data: string; mediaType: string }>,
+    signal?: AbortSignal,
+  ): Promise<SizedImage[]> => {
+    const held: RequestImages = { previous, current: new Map() };
+    const sized = new Array<SizedImage>(images.length);
+    let next = 0;
+    const work = async () => {
+      while (next < images.length) {
+        const index = next++;
+        try {
+          signal?.throwIfAborted();
+          sized[index] = await size(images[index]!.data, images[index]!.mediaType, held);
+        } catch (error) {
+          // The request fails as a whole; start no more of its images.
+          next = images.length;
+          throw error;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: REQUEST_IMAGE_SIZING_CONCURRENCY }, work));
+    previous = held.current;
+    return sized;
   };
 }

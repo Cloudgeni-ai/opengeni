@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { randomInt } from "node:crypto";
 import sharp from "sharp";
-import { createModelImageSizer } from "../src/model-image-sizing";
+import { createModelImageSizer, createRequestImageSizer } from "../src/model-image-sizing";
 import { AnthropicMessagesModel } from "../src/anthropic-messages";
 import {
   ANTHROPIC_IMAGE_MAX_ENCODED_BYTES,
@@ -429,3 +429,89 @@ test("a new model object sends a long photo chat's request byte-identically with
     expect(attempt.buildMs * 4).toBeLessThan(cold!.buildMs);
   }
 }, 60_000);
+
+/** Other chats' images: enough of them to push everything else out of the shared cache. */
+async function fillSharedImageCache() {
+  const small = await raster(8, 8).jpeg().toBuffer();
+  const size = createModelImageSizer(2000);
+  for (let index = 0; index < 600; index++) {
+    const salt = Buffer.from(`${index}:${randomInt(2 ** 40)}`);
+    await size(Buffer.concat([small, salt]).toString("base64"), "image/jpeg");
+  }
+}
+
+test("a run keeps the images of its latest request when other chats fill the shared cache", async () => {
+  const [kept, dropped] = await Promise.all([photo(), photo()]);
+  const jpeg = (data: string) => ({ data, mediaType: "image/jpeg" });
+  const size = createRequestImageSizer(2000, ANTHROPIC_IMAGE_MAX_ENCODED_BYTES);
+  const [first, other] = await size([jpeg(kept!), jpeg(dropped!)]);
+  await fillSharedImageCache();
+  // The very same result object: encoding again would make a new one.
+  const [again] = await size([jpeg(kept!)]);
+  expect(again).toBe(first);
+  // An image the latest request no longer sent is let go. Encoding it again
+  // gives the same bytes.
+  await fillSharedImageCache();
+  const [keptAgain, back] = await size([jpeg(kept!), jpeg(dropped!)]);
+  expect(keptAgain).toBe(first);
+  expect(back).not.toBe(other);
+  expect(back).toEqual(other);
+}, 60_000);
+
+test("images sized at the same time go out in order, with the bytes each has on its own", async () => {
+  const large = await Promise.all([photo(), photo(), photo(), photo(), photo()]);
+  const fits = (await raster(32, 16).jpeg().toBuffer()).toString("base64");
+  const image = (data: string, type = "image/jpeg") => ({
+    type: "input_image",
+    image: `data:${type};base64,${data}`,
+  });
+  const opened = (callId: string, output: unknown[]) => [
+    { type: "function_call", name: "open", callId, arguments: "{}" },
+    { type: "function_call_result", name: "open", callId, output },
+  ];
+  const input: any[] = [
+    {
+      role: "user",
+      content: [{ type: "input_text", text: "Read these pages." }, image(large[0]!)],
+    },
+    // A picture that fits, one under a wrong type label, and one sent twice.
+    ...opened("a", [image(fits), image(large[1]!), image(fits, "image/png")]),
+    ...opened("b", [image(large[2]!), image(large[0]!)]),
+    ...opened("c", [image(large[3]!)]),
+    ...opened("d", [image(large[4]!)]),
+  ];
+  const bodies: string[] = [];
+  const model = new AnthropicMessagesModel(provider, "claude-opus-5-5", (async (_url, init) => {
+    bodies.push(String(init?.body));
+    return response();
+  }) as typeof fetch);
+  await model.getResponse(request(input));
+  await fillSharedImageCache();
+  await model.getResponse(request(input));
+  expect(bodies[1]).toBe(bodies[0]!);
+
+  await fillSharedImageCache();
+  const alone = createModelImageSizer(2000, ANTHROPIC_IMAGE_MAX_ENCODED_BYTES);
+  const expected: unknown[] = [];
+  for (const data of [large[0]!, fits, large[1]!, fits, large[2]!, large[0]!, large[3]!, large[4]!])
+    expected.push((await alone(data, "image/jpeg")).data);
+  const sent: unknown[] = [];
+  const visit = (blocks: any[]) => {
+    for (const block of blocks) {
+      if (block.type === "image") sent.push(block.source.data);
+      else if (Array.isArray(block.content)) visit(block.content);
+    }
+  };
+  for (const message of JSON.parse(bodies[0]!).messages) visit(message.content);
+  expect(sent).toEqual(expected);
+}, 60_000);
+
+test("a request with an image that can't be sized fails, and the run goes on", async () => {
+  const size = createRequestImageSizer(2000);
+  const small = (await raster(32, 16).jpeg().toBuffer()).toString("base64");
+  const good = { data: small, mediaType: "image/jpeg" };
+  const bad = { data: Buffer.from("not a picture").toString("base64"), mediaType: "image/jpeg" };
+  await expect(size([good, bad, good])).rejects.toThrow("could not be decoded");
+  expect((await size([good]))[0]!.data).toBe(small);
+  await expect(size([good], AbortSignal.abort(new Error("stopped")))).rejects.toThrow("stopped");
+});
