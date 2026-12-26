@@ -91,6 +91,7 @@ mock.module("@/theme", () => ({
 mock.module("@/app-links", () => ({ appSessionPath: (id: string) => `/session/${id}` }));
 mock.module("@/app-tab-bar", () => ({ ChatsMenuButton: () => null }));
 mock.module("@/app-tabs", () => ({ tabBarHeight: () => 0 }));
+mock.module("@/over-sheet", () => ({ useOverSheet: () => false }));
 let store: DecisionStackStore;
 const useStack = () => useSyncExternalStore(store.subscribe, store.getSnapshot);
 mock.module("@/inbox-store", () => ({

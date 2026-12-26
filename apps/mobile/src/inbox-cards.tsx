@@ -18,6 +18,7 @@ import { tabBarHeight } from "@/app-tabs";
 import { useAskedCard } from "@/asked-card";
 import { AppDecisionDeck } from "@/decision-deck";
 import { useAppDecisionCards, useAppInbox } from "@/inbox-store";
+import { useOverSheet } from "@/over-sheet";
 
 /** The person's stack of decision cards, in place of the inbox's rows. */
 export function InboxCards({ store }: { store: DecisionStackStore }) {
@@ -25,6 +26,9 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
   const insets = useSafeAreaInsets();
   const inbox = useAppInbox().data;
   const { stack } = useAppDecisionCards();
+
+  // A sheet starts below the status bar; there it is only to clear the round corners.
+  const top = useOverSheet() ? 14 : insets.top;
 
   const front = useIsFocused();
   useLayoutEffect(() => {
@@ -41,7 +45,7 @@ export function InboxCards({ store }: { store: DecisionStackStore }) {
   );
 
   return (
-    <View style={{ flex: 1, paddingTop: insets.top, backgroundColor: theme.colors.bg }}>
+    <View style={{ flex: 1, paddingTop: top, backgroundColor: theme.colors.bg }}>
       {/* While one chat's cards are open over that chat, the stack is there and not here too. */}
       {stack?.chat ? null : (
         <AppDecisionDeck
