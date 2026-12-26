@@ -99,6 +99,7 @@ function host(tag: string) {
         "data-scrolls": props.scrollEnabled ? "" : undefined,
         "data-bottom": bottomPadding(props.style),
         "data-max-scale": props.maxFontSizeMultiplier,
+        "data-grows": (props.style as { flexGrow?: number } | null)?.flexGrow || undefined,
         onTouchStart: props.onTouchStart,
         onTouchEnd: props.onTouchEnd,
         onTouchCancel: props.onTouchCancel,
@@ -1835,6 +1836,9 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: session.id }]);
   });
 
+  const alsoGrows = () =>
+    [...button("Also in your inbox")!.children].some((each) => each.hasAttribute("data-grows"));
+
   test("the list ends with the way to what isn't a card, when there is anything", async () => {
     await open();
     await tap("8 cards are waiting. Show all cards");
@@ -1847,6 +1851,7 @@ describe("questions and approvals in the stack on a phone", () => {
       await tap("8 cards are waiting. Show all cards");
       const sheet = mounted.container.querySelector("[data-sheet]")!;
       expect(sheet.textContent!.endsWith("Also in your inbox")).toBe(true);
+      expect(alsoGrows()).toBe(true);
       await tap("Also in your inbox");
       expect(went).toBe(1);
       // The list doesn't stay open over the page it leads to.
@@ -1867,6 +1872,11 @@ describe("questions and approvals in the stack on a phone", () => {
     try {
       await open("empty");
       expect(text()).toContain("Nothing is waiting");
+      // Large text can need more than the screen has, so the page scrolls.
+      const page = () => mounted.container.querySelector("[data-page]")!;
+      expect(page().getAttribute("data-scrolls")).toBe("");
+      // As wide as its words, or it isn't in the middle.
+      expect(alsoGrows()).toBe(false);
       await tap("Also in your inbox");
       expect(went).toBe(1);
       await close();
@@ -1878,6 +1888,8 @@ describe("questions and approvals in the stack on a phone", () => {
       await flush(600);
       expect(text()).toContain(MERGE);
       expect(button("Also in your inbox")).toBeUndefined();
+      expect(page().getAttribute("data-scrolls")).toBeNull();
+      expect(scrolledTo).toBe(0);
     } finally {
       also = null;
     }

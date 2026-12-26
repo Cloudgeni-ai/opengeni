@@ -614,6 +614,12 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
       .filter((each) => each.card.id !== currentId)
       .map((each) => ({ card: each.card, mode: "leaving" as const, way: each.way, from: each })),
   ];
+  // Without a card the page scrolls what it says instead: large text can need more than the screen has.
+  const bare = shown.length === 0;
+  useEffect(() => {
+    // A card that comes up is seen from its top.
+    if (!bare) page.current?.scrollTo({ y: 0, animated: false });
+  }, [bare]);
   const under = waiting.length - 1;
   // What hasn't gone out matters more than how to swipe.
   const unsent = decisionCardsUnsentWords(stack, t);
@@ -788,7 +794,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
         <View style={{ flex: 1 }} onLayout={(event) => setRoom(event.nativeEvent.layout.height)}>
           <ScrollView
             ref={page}
-            scrollEnabled={paged}
+            scrollEnabled={paged || bare}
             scrollEventThrottle={32}
             onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) =>
               setWhole(contentOffset.y + layoutMeasurement.height >= contentSize.height - 1)
@@ -808,7 +814,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
               left: -SIDE,
               right: -SIDE,
               // A card reaches out of its place when it is moved and when it leaves.
-              ...(paged ? null : { overflow: "visible" as const }),
+              ...(paged || bare ? null : { overflow: "visible" as const }),
             }}
             contentContainerStyle={{
               flexGrow: 1,
@@ -839,7 +845,10 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
               onTouchCancel={store.release}
               pointerEvents={waits ? "none" : "auto"}
               accessibilityState={{ busy: waits }}
-              style={{ flex: 1, minHeight: paged ? cardHeight : 0 }}
+              style={{
+                ...(bare ? { flexGrow: 1 } : { flex: 1 }),
+                minHeight: paged ? cardHeight : 0,
+              }}
             >
               {current ? (
                 <>
@@ -857,7 +866,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     onPress={() => void store.refresh()}
                     style={{ paddingHorizontal: 24 }}
                   />
-                  {also ? <AlsoLine {...also} /> : null}
+                  {also ? <AlsoLine {...also} alone /> : null}
                 </Empty>
               ) : (
                 <Empty
@@ -882,7 +891,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                       style={{ paddingHorizontal: 24 }}
                     />
                   ) : null}
-                  {also ? <AlsoLine {...also} /> : null}
+                  {also ? <AlsoLine {...also} alone /> : null}
                 </Empty>
               )}
               {shown.map(({ card, mode, way, from }) => {
@@ -1096,14 +1105,14 @@ function Empty(props: { title: string; detail?: string | undefined; children?: R
     <Animated.View
       entering={FadeIn.duration(300).delay(120)}
       style={{
-        flex: 1,
+        flexGrow: 1,
         alignItems: "center",
-        justifyContent: "center",
         gap: 8,
         padding: 24,
       }}
     >
-      <View style={{ marginBottom: 4 }}>
+      {/* In the middle by its margins: with too little room it then starts at the top, not above it. */}
+      <View style={{ marginTop: "auto", marginBottom: 4 }}>
         <Icon name="inbox" size={28} color={c["fg-muted"]} />
       </View>
       <Text
@@ -1131,7 +1140,9 @@ function Empty(props: { title: string; detail?: string | undefined; children?: R
           {props.detail}.
         </Text>
       ) : null}
-      <View style={{ marginTop: 16, alignItems: "center", gap: 8 }}>{props.children}</View>
+      <View style={{ marginTop: 16, marginBottom: "auto", alignItems: "center", gap: 8 }}>
+        {props.children}
+      </View>
     </Animated.View>
   );
 }
