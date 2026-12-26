@@ -47,7 +47,7 @@ export type PendingApproval = {
 
 /** A second way to approve, which also changes what asks from then on. */
 export type StandingApproval = {
-  /** The button, such as "Allow, and don't ask again in this workspace". */
+  /** The button, such as "Allow, and don't ask again in this chat". */
   label: string;
   /** What choosing it changes beyond this one action. */
   description: string;

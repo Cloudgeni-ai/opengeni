@@ -31,10 +31,9 @@ describe("session full access model", () => {
     const now = new Date(2026, 9, 25, 10, 0);
     expect(endsText(null, now)).toBe("No time limit");
     expect(endsText("not a date", now)).toBe("No time limit");
-    expect(endsText(new Date(2026, 9, 25, 11, 0).toISOString(), now)).toStartWith("Ends at ");
-    expect(endsText(new Date(2026, 9, 26, 9, 0).toISOString(), now)).toStartWith(
-      "Ends tomorrow at ",
-    );
+    // 24-hour in every browser and phone language.
+    expect(endsText(new Date(2026, 9, 25, 13, 24).toISOString(), now)).toBe("Ends at 13:24");
+    expect(endsText(new Date(2026, 9, 26, 0, 5).toISOString(), now)).toBe("Ends tomorrow at 00:05");
     expect(endsText(new Date(2026, 9, 30, 9, 0).toISOString(), now)).not.toContain("tomorrow");
   });
 
@@ -78,11 +77,11 @@ describe("session full access model", () => {
     const now = new Date(2026, 9, 25, 10, 0);
     const ended = (reach: string, ...at: [number, number, number, number, number]) =>
       ({ reach, endedAt: new Date(...at).toISOString() }) as never;
-    expect(accessEndedText(ended("everywhere", 2026, 9, 25, 9, 39), now)).toStartWith(
-      "Full access ended at ",
+    expect(accessEndedText(ended("everywhere", 2026, 9, 25, 9, 39), now)).toBe(
+      "Full access ended at 09:39.",
     );
-    expect(accessEndedText(ended("workspace", 2026, 9, 24, 9, 39), now)).toStartWith(
-      "Full access in this workspace ended yesterday at ",
+    expect(accessEndedText(ended("workspace", 2026, 9, 24, 21, 39), now)).toBe(
+      "Full access in this workspace ended yesterday at 21:39.",
     );
     expect(accessEndedEffect(state())).toContain("now asks you before each change");
     expect(accessEndedEffect(state(here))).toContain("still has full access in this workspace");
@@ -98,6 +97,7 @@ describe("session full access model", () => {
       workspaceAccessApproval(value, give, async () => void order.push("approve"), "the menu");
     const covered = { id: "1", name: "x", raw: { coveredByWorkspaceAccess: true } } as never;
     const standing = offer(state())!;
+    expect(standing.label).toBe("Allow, and don't ask again in this chat");
     expect(standing.offered(covered)).toBe(true);
     expect(standing.offered({ id: "2", name: "x", raw: {} } as never)).toBe(false);
     expect(standing.offered({ id: "2", name: "x" } as never)).toBe(false);

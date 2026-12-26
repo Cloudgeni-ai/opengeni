@@ -436,8 +436,8 @@ function LiveSession(props: {
       const inWorkspace = reach === "workspace";
       Alert.alert(
         inWorkspace
-          ? "Give this session full access in this workspace?"
-          : "Give this session your full access?",
+          ? "Give this chat full access in this workspace?"
+          : "Give this chat your full access?",
         `${inWorkspace ? WORKSPACE_ACCESS_GRANT_DESCRIPTION : ADMIN_ACCESS_GRANT_DESCRIPTION} You can turn it off at any time from this chat's menu.`,
         [
           { text: "Cancel", style: "cancel" },

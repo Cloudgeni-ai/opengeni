@@ -58,7 +58,7 @@ export function SessionAccessEndedNotice(props: {
                 accessible
                 accessibilityRole="button"
                 accessibilityLabel="Give full access again"
-                style={{ minHeight: 36, justifyContent: "center" }}
+                style={{ minHeight: 44, justifyContent: "center" }}
               >
                 <Text
                   style={{
@@ -79,7 +79,7 @@ export function SessionAccessEndedNotice(props: {
             onPress={props.onDismiss}
             hitSlop={8}
             style={({ pressed }) => ({
-              minHeight: 36,
+              minHeight: 44,
               justifyContent: "center",
               opacity: pressed ? 0.7 : 1,
             })}

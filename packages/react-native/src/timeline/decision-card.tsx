@@ -373,18 +373,24 @@ export function DecisionActions({
   );
 }
 
-/** A quiet text action for the lead slot (Details, Skip). */
+/**
+ * A quiet text action for the lead slot (Details, Skip). `standalone` is for
+ * one that is a choice of its own: full-strength text and a full touch target.
+ */
 export function DecisionLink({
   label,
   onPress,
   disabled = false,
+  standalone = false,
 }: {
   label: string;
   onPress: () => void;
   disabled?: boolean | undefined;
+  standalone?: boolean | undefined;
 }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
+  const color = standalone ? c.fg : c["fg-muted"];
   return (
     <Pressable
       accessibilityRole="button"
@@ -394,7 +400,7 @@ export function DecisionLink({
       onPress={onPress}
       hitSlop={8}
       style={({ pressed }) => ({
-        minHeight: 36,
+        minHeight: standalone ? 44 : 36,
         justifyContent: "center",
         // The words line up with the text above them; `hitSlop` widens the target.
         opacity: disabled ? 0.55 : pressed ? 0.7 : 1,
@@ -404,9 +410,9 @@ export function DecisionLink({
         style={{
           ...fontStyle(theme, 500),
           fontSize: theme.size.sm,
-          color: c["fg-muted"],
+          color,
           textDecorationLine: "underline",
-          textDecorationColor: withAlpha(c["fg-muted"], 0.4),
+          textDecorationColor: withAlpha(color, 0.4),
         }}
       >
         {label}

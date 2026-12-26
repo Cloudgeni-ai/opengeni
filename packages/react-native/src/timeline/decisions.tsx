@@ -839,6 +839,7 @@ function WaitingApprovals({
     >
       <DecisionLink
         label={standing.label}
+        standalone
         disabled={busy || loading}
         onPress={() =>
           void decide(approval.id, "approve", undefined, key, undefined, undefined, {

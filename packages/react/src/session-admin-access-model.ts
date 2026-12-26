@@ -67,12 +67,18 @@ export function adminAccessDurationHours(duration: AdminAccessDuration): number 
   return duration === "none" ? null : Number(duration);
 }
 
+/** Clock times stay 24-hour, whatever the browser or phone is set to, as in the rest of the app. */
+function clockTime(date: Date): string {
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
 /** "Ends at 21:30", "Ends tomorrow at 09:00", "Ends Oct 14 at 09:00" or "No time limit". */
 export function endsText(expiresAt: string | null, now: Date = new Date()): string {
   if (!expiresAt) return "No time limit";
   const end = new Date(expiresAt);
   if (Number.isNaN(end.getTime())) return "No time limit";
-  const time = end.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const time = clockTime(end);
   const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const days = Math.round((day(end).getTime() - day(now).getTime()) / 86_400_000);
   if (days <= 0) return `Ends at ${time}`;
@@ -110,7 +116,7 @@ export function accessEndedText(
   const what = ended.reach === "workspace" ? "Full access in this workspace" : "Full access";
   const end = new Date(ended.endedAt);
   if (Number.isNaN(end.getTime())) return `${what} ended.`;
-  const time = end.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const time = clockTime(end);
   const day = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const days = Math.round((day(now).getTime() - day(end).getTime()) / 86_400_000);
   if (days <= 0) return `${what} ended at ${time}.`;
@@ -122,8 +128,8 @@ export function accessEndedText(
 /** What the session's agent does now that its access ended. */
 export function accessEndedEffect(state: SessionAdminAccess): string {
   return activeSessionAccess(state)
-    ? "This session still has full access in this workspace."
-    : "This session's agent now asks you before each change.";
+    ? "This chat still has full access in this workspace."
+    : "This chat's agent now asks you before each change.";
 }
 
 /** The worker marks a waiting change that full access in the workspace would have let run. */
@@ -149,8 +155,8 @@ export function workspaceAccessApproval(
 ): StandingApproval | undefined {
   if (!state || !offersWorkspaceAccess(state) || activeSessionAccess(state)) return undefined;
   return {
-    label: "Allow, and don't ask again in this workspace",
-    description: `Gives this session full access in this workspace. It still asks before it ${WORKSPACE_ACCESS_STILL_ASKS}. Turn it off from ${whereToTurnOff}.`,
+    label: "Allow, and don't ask again in this chat",
+    description: `Gives this chat full access in this workspace. It still asks before it ${WORKSPACE_ACCESS_STILL_ASKS}. Turn it off from ${whereToTurnOff}.`,
     offered: coveredByWorkspaceAccess,
     onApprove: async (approval) => {
       // Given first: when that is refused, nothing has been allowed either.

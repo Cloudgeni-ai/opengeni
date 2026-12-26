@@ -448,7 +448,7 @@ in the app: a member's workspaces and their settings, or everything an owner
 or admin manages.
 
 - The organization allows it first: Organization settings > Security & data >
-  Agents, "Full access for agent sessions" (off by default;
+  Agents, "Full access for chats" (off by default;
   `GET`/`PATCH /v1/organizations/:id/agent-admin-access`, owners and admins).
   Turning it off removes every session's access at once, and turning it on
   again restores none.
@@ -584,7 +584,7 @@ Three ways to give it, or notice that it is gone:
   start a session that asks. In the first turn of a session an agent created,
   what reaches past the workspace is refused instead of asked about. Turning
   the organization's setting off removes every such choice.
-- **On the approval card.** "Allow, and don't ask again in this workspace"
+- **On the approval card.** "Allow, and don't ask again in this chat"
   allows the call and gives the session this level, with no time limit. The
   worker marks the approval `coveredByWorkspaceAccess` when the level would have
   let the call run, and the chat shows the choice only to someone who may give

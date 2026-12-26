@@ -706,8 +706,8 @@ function AgentAdminAccessRow({
               ? "Agents can do things in the app for people, asking before each change"
               : "Agents no longer do things in the app from a chat"
             : next
-              ? "Members can give their own sessions full access"
-              : "Full access is off for every session",
+              ? "Members can give their own chats full access"
+              : "Full access is off for every chat",
         );
       } catch (saveError) {
         if (!owns(operation)) return;
@@ -752,11 +752,11 @@ function AgentAdminAccessRow({
         }
       />
       <SettingRow
-        label="Full access for agent sessions"
-        description="Lets each member give a session they started their own access. In its own workspace, where its agent then changes things without asking first, or everywhere that person can, and never more: a member's workspaces and settings, or everything an owner or admin manages."
+        label="Full access for chats"
+        description="Lets each member give a chat they started their own access. In its own workspace, where its agent then changes things without asking first, or everywhere that person can, and never more: a member's workspaces and settings, or everything an owner or admin manages."
         control={
           <Switch
-            aria-label="Full access for agent sessions"
+            aria-label="Full access for chats"
             checked={shown("sessionAdminAccessAllowed")}
             pending={pending?.choice === "sessionAdminAccessAllowed"}
             onCheckedChange={(next) => {
@@ -771,7 +771,7 @@ function AgentAdminAccessRow({
         onOpenChange={setConfirmOff}
         size="sm"
         title="Turn off full access for agents?"
-        description="Every session that has full access loses it right away. Turning this on again doesn't give it back."
+        description="Every chat that has full access loses it right away. Turning this on again doesn't give it back."
         submitLabel="Turn off"
         pendingLabel="Turning off…"
         tone="destructive"

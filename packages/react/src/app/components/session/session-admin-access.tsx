@@ -118,8 +118,8 @@ export function useSessionAdminAccess(session: {
         else
           toast.success(
             reach === "workspace"
-              ? "This session has full access in this workspace"
-              : "This session has full access",
+              ? "This chat has full access in this workspace"
+              : "This chat has full access",
             {
               description: whileWaiting
                 ? `${ends}.`
@@ -142,7 +142,7 @@ export function useSessionAdminAccess(session: {
         .revokeSessionAdminAccess(session.workspaceId, session.id, { endedOnly })
         .then((value) => {
           write(key, value);
-          if (!endedOnly) toast.success("Full access is off for this session");
+          if (!endedOnly) toast.success("Full access is off for this chat");
         })
         .catch((error: unknown) => {
           toast.error(endedOnly ? "Couldn't dismiss this" : "Couldn't turn off full access", {
@@ -361,8 +361,8 @@ export function GrantSessionAdminAccessDialog({
             ? "Change full access"
             : "Change the time limit"
           : choosesReach
-            ? "Give this session full access?"
-            : "Give this session your full access?"
+            ? "Give this chat full access?"
+            : "Give this chat your full access?"
       }
       description={
         access ? "What you choose starts now." : choosesReach ? turnOff : `${meaning} ${turnOff}`
