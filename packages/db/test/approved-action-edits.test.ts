@@ -13,6 +13,8 @@ import {
   getSessionTurn,
   getToolActionReview,
   getToolReviewDetailsPage,
+  listAnsweredStackRequests,
+  listTurnGitHubGatewayApprovals,
   prepareConnectorActionApproval,
   readApprovedConnectorActionEdits,
   registerPendingSessionToolCall,
@@ -63,6 +65,8 @@ const reviewContext: ToolReviewContext = {
 async function waitingEmails(input: {
   count: number;
   cards?: boolean;
+  /** The first is a request from gh, which has ids of its own. */
+  github?: boolean;
   toolName?: string;
   email?: Partial<NonNullable<ToolReviewContext["email"]>>;
 }) {
@@ -131,7 +135,9 @@ async function waitingEmails(input: {
   };
   const identity = await claim({ kind: "next" });
   const turn = (await getSessionTurn(client.db, scope.workspaceId, identity.turnId))!;
-  const ids = Array.from({ length: input.count }, () => crypto.randomUUID());
+  const ids = Array.from({ length: input.count }, (_, index) =>
+    input.github && index === 0 ? `ghgw:${crypto.randomUUID()}` : crypto.randomUUID(),
+  );
   const call = (approvalId: string) => ({
     approvalId,
     connectionId: "session-mcp:gmail:synthetic",
@@ -232,6 +238,7 @@ async function waitingEmails(input: {
     claim,
     call,
     alice,
+    turnId: identity.turnId,
   };
 }
 
@@ -510,3 +517,56 @@ test("a secret the person typed can be scrubbed out of the version they approved
   ] as const)
     await expect(change(set, marked)).rejects.toThrow("identity is immutable");
 }, 180_000);
+
+test("what a signed-in person writes when they decline is marked as theirs, only where cards are on", async () => {
+  if (!shared) return;
+  const decline = async (
+    emails: Awaited<ReturnType<typeof waitingEmails>>,
+    approvalId: string,
+    extra: Partial<Parameters<typeof acceptSessionApprovalDecision>[1]> = {},
+    said: Record<string, unknown> = { message: "Say Thursday instead." },
+  ) => {
+    const accepted = await emails.approve(approvalId, undefined, {
+      payload: { approvalId, decision: "reject", ...said },
+      ...extra,
+    });
+    if (accepted.action !== "accepted") throw new Error("not accepted");
+    return accepted.event.payload;
+  };
+  const earlier = async ({ alice, scope }: Awaited<ReturnType<typeof waitingEmails>>) =>
+    Object.fromEntries(
+      (await listAnsweredStackRequests(client.db, alice, new Set([scope.workspaceId]))).map(
+        (each) => [each.sourceKey, each.answer],
+      ),
+    );
+  const message = "Say Thursday instead.";
+
+  const cards = await waitingEmails({ count: 4, github: true });
+  const [person, key, silent, parent] = cards.ids as [string, string, string, string];
+  const byPerson = { approvalId: person, decision: "reject", message, messageBy: "person" };
+  expect(await decline(cards, person)).toEqual(byPerson);
+  // A program can't say that its words are a person's.
+  expect(
+    await decline(cards, key, { decidedBySignedInPerson: false }, { message, messageBy: "person" }),
+  ).toEqual({ approvalId: key, decision: "reject", message });
+  expect(await decline(cards, silent, {}, { message: "  " })).not.toHaveProperty("messageBy");
+  expect(await decline(cards, parent, { respondedByKind: "agent_attempt" })).not.toHaveProperty(
+    "messageBy",
+  );
+  expect(await earlier(cards)).toMatchObject({ [person]: { decision: "reject", words: message } });
+  for (const id of [key, silent])
+    expect((await earlier(cards))[id]).toEqual({ decision: "reject" });
+
+  // gh's requests tell the agent in a note of their own.
+  expect(
+    await listTurnGitHubGatewayApprovals(client.db, {
+      ...cards.scope,
+      sessionId: cards.sessionId,
+      turnId: cards.turnId,
+    }),
+  ).toMatchObject([{ status: "rejected", declinedSaying: message }]);
+
+  const plain = await waitingEmails({ count: 1, cards: false });
+  const [there] = plain.ids as [string];
+  expect(await decline(plain, there)).toEqual({ approvalId: there, decision: "reject", message });
+});

@@ -9,6 +9,7 @@ import {
 } from "@opengeni/contracts";
 import {
   appendSessionHistoryItems,
+  declinedCallWords,
   getActiveSessionHistoryItems,
   interruptedToolCallEventOutput,
   interruptedToolCallResult,
@@ -16,6 +17,7 @@ import {
   listTurnApprovalDecisions,
   listTurnOpenSuffixToolCalls,
   nextSessionHistoryPosition,
+  personsDeclineWords,
   recordPendingSessionToolCallResult,
   replacePendingToolCallMcpInputRequest,
   startPausedToolCall,
@@ -485,6 +487,15 @@ export async function resultItemForOpenSuffixMember(input: {
         callId: input.row.callId,
         name,
         output: "Tool approval was rejected. This proposed tool call was not executed.",
+      });
+    }
+    const words =
+      input.row.interruptionKind === "approval" ? personsDeclineWords(payload) : undefined;
+    if (words) {
+      return memberResult({
+        callId: input.row.callId,
+        name,
+        output: `This tool call was not executed. ${declinedCallWords(words)}`,
       });
     }
     const reason = message ?? "Tool approval was rejected.";

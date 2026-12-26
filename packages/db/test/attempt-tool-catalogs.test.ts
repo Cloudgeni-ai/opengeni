@@ -8,7 +8,7 @@ import type {
 } from "@opengeni/contracts";
 import { CODEMODE_RESULT_MAX_BYTES } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   getSessionTurn,
   getSessionTurnMcpAccountBindings,
@@ -60,7 +60,7 @@ import {
   withRlsContext,
 } from "../src";
 import { toPostgresLosslessJson, toPostgresLosslessText } from "../src/lossless-json";
-import { sessionAttemptCodemodeCalls } from "../src/schema";
+import { sessionAttemptCodemodeCalls, workspaces } from "../src/schema";
 
 let available = true;
 let shared: SharedTestDatabase | null = null;
@@ -1229,10 +1229,11 @@ describe("durable programmatic review", () => {
       }
     });
   }
-  for (const scenario of ["approve", "reject", "stale", "connected"] as const) {
+  for (const scenario of ["approve", "reject", "reject in words", "stale", "connected"] as const) {
     test(`preserves origin and fences continuation: ${scenario}`, async () => {
       if (!available) throw new Error("Real database is required");
-      const outcome = scenario === "connected" ? "approve" : scenario;
+      const inWords = scenario === "reject in words";
+      const outcome = scenario === "connected" ? "approve" : inWords ? "reject" : scenario;
       const original = await fixture(scenario === "connected" ? "mail.example.test" : undefined);
       const binding = (
         await getSessionTurnMcpAccountBindings(
@@ -1369,9 +1370,22 @@ describe("durable programmatic review", () => {
         workspaceId: original.workspaceId,
         sessionId: original.sessionId,
         subjectId: "human:fixture",
-        payload: { approvalId: operationId, decision: outcome === "reject" ? "reject" : "approve" },
+        payload: {
+          approvalId: operationId,
+          decision: outcome === "reject" ? "reject" : "approve",
+          ...(inWords ? { message: "Ask Kari first." } : {}),
+        },
+        ...(inWords ? { decidedBySignedInPerson: true } : {}),
         clientEventId,
       };
+      if (inWords) {
+        await client.db
+          .update(workspaces)
+          .set({
+            settings: sql`${workspaces.settings} || '{"decisionCardsEnabled": true}'::jsonb`,
+          })
+          .where(eq(workspaces.id, original.workspaceId));
+      }
       const decision = await acceptSessionApprovalDecision(client.db, decisionInput);
       if (decision.action !== "accepted") throw new Error("Review was not accepted");
       const duplicate = await acceptSessionApprovalDecision(client.db, decisionInput);
@@ -1436,6 +1450,13 @@ describe("durable programmatic review", () => {
         catalogDigest: environment.catalog.digest,
         executionStartedAt: null,
       });
+      if (outcome === "reject") {
+        expect(adopted?.errorMessage).toBe(
+          inWords
+            ? "The person declined it and said: Ask Kari first."
+            : "This action was declined or is no longer available.",
+        );
+      }
       expect(await readTurnCodemodeOperation(client.db, continuation)).toMatchObject({
         operationId,
       });

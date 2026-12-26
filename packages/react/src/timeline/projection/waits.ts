@@ -141,7 +141,7 @@ export function onRequiresAction(
   for (const action of approvalActions) {
     const known = decidedAlready(action.id);
     if (known) {
-      action.decision = known;
+      Object.assign(action, known);
       continue;
     }
     // A wait that had already ended is a separate ask, not this one again.
@@ -186,6 +186,12 @@ export function onApprovalDecision(
     payload.decision === "reject" &&
     (payload.refusal !== undefined || event.clientEventId?.startsWith("system:") === true);
   const decision = automatic ? "automatic_reject" : payload.decision;
+  // Only a server with decision cards on says that the words are the person's own.
+  const declinedSaying =
+    decision === "reject" && payload.messageBy === "person"
+      ? stringValue(payload.message)?.trim()
+      : undefined;
+  const answer = { decision, ...(declinedSaying ? { declinedSaying } : {}) } as const;
   const round = typeof payload.elicitationRound === "number" ? payload.elicitationRound : undefined;
   let key = approvalKey(turnId ?? timeline.presentationTurnId, approvalId, round);
   if (!timeline.approvalWaitsByKey.has(key) && (turnId === null || round === undefined)) {
@@ -200,7 +206,7 @@ export function onApprovalDecision(
       key = asked;
     }
   }
-  timeline.approvalDecisions.set(key, decision);
+  timeline.approvalDecisions.set(key, answer);
   // The call it names stops waiting too: an approved call runs now, a
   // rejected one never will.
   const call = timeline.callsById.get(approvalId);
@@ -227,7 +233,7 @@ export function onApprovalDecision(
   timeline.approvalWaitsByKey.delete(key);
   for (const open of waits) {
     const action = open.notice.approvalActions?.find((each) => each.id === approvalId);
-    if (action) action.decision = decision;
+    if (action) Object.assign(action, answer);
     if (open.notice.approvalActions?.every((each) => each.decision !== undefined)) {
       resolveAnsweredApprovalWait(timeline, event, open.notice, turnId ?? open.turnId);
     }

@@ -450,6 +450,14 @@ words it, so it reads the same in every language. An approval is there only when
 the chat records who decided it, which it does for tool calls through a connection,
 such as those of connected apps; the rest are under Earlier until the app is closed.
 
+Words written on an approval, with "Say what to change", are a no with a reason. When a
+signed-in person declines that way in a workspace with cards, the server marks the words
+as theirs on the decision (`messageBy: "person"`, `packages/db/src/sessions/approvals.ts`).
+Only then does the agent read "This tool call was not executed. The person declined it and
+said: …", and only then do the chat and Earlier repeat the words. A key, a chat
+integration or an agent that declines with a message never gets that mark, and neither
+does a workspace without cards: there the agent and the chat say what they said before.
+
 A chat that has another item in the stack doesn't show its paused goal as well.
 
 ### Which question to use
