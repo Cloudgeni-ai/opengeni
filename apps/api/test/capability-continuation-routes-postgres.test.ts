@@ -87,13 +87,14 @@ const PERMISSIONS: Permission[] = [
 
 const FIKEN_TOOLS = FIRST_PARTY_MCP_TOOL_NAMES.filter((name) => name.startsWith("fiken_"));
 
-async function fixture() {
+async function fixture(settings: { decisionCardsEnabled?: boolean } = {}) {
   const [account] = await shared.admin<{ id: string }[]>`
     insert into managed_accounts (name) values ('Capability continuation API') returning id`;
   const accountId = account!.id;
   const [workspace] = await shared.admin<{ id: string }[]>`
-    insert into workspaces (account_id, name)
-    values (${accountId}, 'Capability continuation API') returning id`;
+    insert into workspaces (account_id, name, settings)
+    values (${accountId}, 'Capability continuation API', ${shared.admin.json(settings)})
+    returning id`;
   const workspaceId = workspace!.id;
   await shared.admin`
     insert into workspace_inference_controls (workspace_id, account_id)
@@ -378,35 +379,43 @@ describe("capability continuation API", () => {
     ]);
   });
 
-  test("the agent goes on after setup on the card, also when the person wrote and it answered first", async () => {
-    const f = await fixture();
-    const session = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
-    const sent = await f.app.request(sessionsPath(f, `/${session.id}/events`), {
-      method: "POST",
-      headers: f.host,
-      body: JSON.stringify({
-        type: "user.message",
-        payload: { text: "I'm connecting it now. Go on when it is connected." },
-      }),
-    });
-    expect(sent.status, await sent.clone().text()).toBeLessThan(300);
-    const answering = await claim(f, session.id);
-    await settle(f, session.id, answering, true);
-    await settle(f, session.id, answering, false);
-    expect(await peekSessionWork(client.db, f.workspaceId, session.id)).not.toEqual({
-      kind: "runnable",
-    });
+  for (const decisionCardsEnabled of [true, false])
+    test(`after setup on the card, when the person wrote and the agent answered first, the agent ${decisionCardsEnabled ? "goes on with decision cards on" : "stays idle with them off"}`, async () => {
+      const f = await fixture({ decisionCardsEnabled });
+      const session = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
+      const sent = await f.app.request(sessionsPath(f, `/${session.id}/events`), {
+        method: "POST",
+        headers: f.host,
+        body: JSON.stringify({
+          type: "user.message",
+          payload: { text: "I'm connecting it now. Go on when it is connected." },
+        }),
+      });
+      expect(sent.status, await sent.clone().text()).toBeLessThan(300);
+      const answering = await claim(f, session.id);
+      await settle(f, session.id, answering, true);
+      await settle(f, session.id, answering, false);
+      expect(await peekSessionWork(client.db, f.workspaceId, session.id)).not.toEqual({
+        kind: "runnable",
+      });
 
-    await connectFiken(f);
-    await attachFiken(f, session.id);
-    const queued = await continueAfterSetup(f, session.id, "api:fiken");
-    expect(((await queued.json()) as { outcome: string }).outcome).toBe("queued");
-    expect(await peekSessionWork(client.db, f.workspaceId, session.id)).toEqual({
-      kind: "runnable",
+      await connectFiken(f);
+      await attachFiken(f, session.id);
+      const told = await continueAfterSetup(f, session.id, "api:fiken");
+      if (!decisionCardsEnabled) {
+        expect(await told.json()).toEqual({ outcome: "not_needed", reason: "later_message" });
+        expect(await peekSessionWork(client.db, f.workspaceId, session.id)).not.toEqual({
+          kind: "runnable",
+        });
+        return;
+      }
+      expect(((await told.json()) as { outcome: string }).outcome).toBe("queued");
+      expect(await peekSessionWork(client.db, f.workspaceId, session.id)).toEqual({
+        kind: "runnable",
+      });
+      const again = await continueAfterSetup(f, session.id, "api:fiken");
+      expect(((await again.json()) as { outcome: string }).outcome).toBe("already_queued");
     });
-    const again = await continueAfterSetup(f, session.id, "api:fiken");
-    expect(((await again.json()) as { outcome: string }).outcome).toBe("already_queued");
-  });
 
   test("cards that report themselves, unknown capabilities and agents send nothing", async () => {
     const f = await fixture();

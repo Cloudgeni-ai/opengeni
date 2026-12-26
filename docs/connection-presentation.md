@@ -88,9 +88,11 @@ handled by `finishMcpCapabilityOAuthReturn` and
 `completeSessionCapabilityOAuth`), the client calls
 `continueAfterCapabilitySetup`. The API checks that the agent's latest card for
 that capability is in this chat, that the capability is now usable here, and that
-the caller is the person whose request it was. It doesn't matter whether they have
-written since the card: the agent may have answered that before setup was done, and
-would otherwise wait for news it never gets. It then records one `capability_setup_completed` internal
+the caller is the person whose request it was. If that person has written since the
+card, their message carries on and nothing is sent. In a workspace with decision
+cards on, setup finished on a card less than a day old wakes the agent anyway: it may
+have answered that message before setup was done, and would otherwise wait for news it
+never gets. The API then records one `capability_setup_completed` internal
 update, deduplicated on the card event, which wakes the agent to continue
 without the person having to say they are done. Failed or cancelled setup
 never calls it, and its result never affects the setup the person finished.

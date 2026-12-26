@@ -241,8 +241,8 @@ export async function completeSessionCapabilityOAuth(
 /**
  * After setup from an agent's capability card is verified, let the agent
  * continue the request that needed it, so the person does not have to say
- * they are done, also when they wrote something in between. The server sends at
- * most one continuation per card; a failure here never fails the setup the
+ * they are done. The server sends at most one continuation per card, and none
+ * when a message of theirs already carries on; a failure here never fails the setup the
  * person just finished, so it is swallowed. Call only on verified success.
  */
 export function continueAfterCapabilitySetup(

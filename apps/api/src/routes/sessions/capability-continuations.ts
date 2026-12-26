@@ -12,6 +12,7 @@ import {
   workflowIdForSession,
 } from "@opengeni/core";
 import {
+  CAPABILITY_CARD_CONTINUES_FOR_MS,
   appendSessionEventsIfLatestAuthCard,
   enqueueCapabilitySetupContinuation,
   getConnectionMetadata,
@@ -41,9 +42,6 @@ import {
 import { integrationDefinitionSetupItem } from "../../mcp/integration-definition-capabilities";
 import { compactSessionResponse, withEffectivePolicy } from "./projection";
 import type { SessionRouteDeps, SessionRouteHelpers } from "./route-context";
-
-/** How long after a chat began waiting a card found already done still continues its agent. */
-const ALREADY_DONE_CONTINUE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /** The chat still waits on the card: its next view sends the request again. */
 function alreadyDoneSettleRetryError(): ApiHttpError {
@@ -102,9 +100,10 @@ export function registerCapabilityContinuationRoutes(
   const { settings, db, bus, workflowClient } = deps;
   const { relatedSessionAccessFor } = helpers;
   // The person finished setup from a capability card the agent posted. Wake
-  // the agent once per card so it continues the request that needed it, also
-  // when they wrote something in between, unless the capability is not usable
-  // in this chat yet. Every skip is a normal 200 outcome.
+  // the agent once per card so it continues the request that needed it, unless
+  // the capability is not usable in this chat yet. With decision cards on that
+  // holds also when they wrote something in between. Every skip is a normal 200
+  // outcome.
   /**
    * What a continuation for a reconnected account names, or null while the
    * account is not active with the access its latest card asked for.
@@ -481,7 +480,10 @@ export function registerCapabilityContinuationRoutes(
       // A card older than a day is only cleared: opening an old chat never
       // starts its agent on a task the person has likely moved on from. The
       // card's own age counts, not the chat's oldest wait.
-      if (cardPostedAt && Date.now() - Date.parse(cardPostedAt) > ALREADY_DONE_CONTINUE_WINDOW_MS) {
+      if (
+        cardPostedAt &&
+        Date.now() - Date.parse(cardPostedAt) > CAPABILITY_CARD_CONTINUES_FOR_MS
+      ) {
         if (!(await settleThisChat())) throw alreadyDoneSettleRetryError();
         return c.json({
           outcome: "not_needed",
