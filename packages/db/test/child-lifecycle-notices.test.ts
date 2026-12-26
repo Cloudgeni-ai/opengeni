@@ -2660,7 +2660,7 @@ describe("child lifecycle notices", () => {
     [
       "Claude refused",
       { code: PROVIDER_SAFETY_REFUSAL_CODE, error: CLAUDE_REFUSAL_MESSAGE, retryable: false },
-      "Claude refused this worker's request. Another try in the same session is often refused too. Narrow the task, or give it to a new worker.",
+      "Claude refused this worker's request. Its finished work is still in its chat. Another try there is often refused too: narrow the task, or give what remains to a new worker.",
     ],
     [
       "another provider refused",

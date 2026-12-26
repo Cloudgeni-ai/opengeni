@@ -146,7 +146,7 @@ const FAILED_CHILD_SUMMARY = "Child session failed; inspect the durable child ti
 // Claude judges the whole conversation, so a refused request left in it is
 // often refused again.
 const CLAUDE_REFUSED_CHILD_SUMMARY =
-  "Claude refused this worker's request. Another try in the same session is often refused too. Narrow the task, or give it to a new worker.";
+  "Claude refused this worker's request. Its finished work is still in its chat. Another try there is often refused too: narrow the task, or give what remains to a new worker.";
 
 /** `failure` is the payload of the child's `turn.failed`, when a turn failed. */
 function failedChildSummary(failure: unknown): string {
