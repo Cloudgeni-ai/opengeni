@@ -632,8 +632,8 @@ test("full access in the workspace: what stays there runs, the rest waits for ex
   });
   const authority = await reach.authority();
   if (authority.kind !== "workspace_access") throw new Error(authority.kind);
-  const missed = async (call: object, id: string, pathParameters: object, body: object) => {
-    const answer = await callOrganizationAction(reach.actAs(authority, call), {
+  const missed = async (marks: object, id: string, pathParameters: object, body: object) => {
+    const answer = await callOrganizationAction(reach.actAs(authority, marks), {
       id,
       pathParameters: { workspaceId: home, ...pathParameters },
       query: {},
@@ -648,6 +648,12 @@ test("full access in the workspace: what stays there runs, the rest waits for ex
     await missed({ unasked: true }, "createRig", {}, { name: "Slipped", scope: "organization" }),
   ).toBe(403);
   expect(await missed({ unasked: true }, "deleteAgent", { agentId: sharedAgent.id }, {})).toBe(403);
+  expect(
+    await missed({ unasked: true }, "updateBotTemplate", { templateId: sharedAgent.id }, rename),
+  ).toBe(403);
+  expect(
+    await missed({ unasked: true }, "deleteBotTemplate", { templateId: sharedAgent.id }, {}),
+  ).toBe(403);
   // Once they allowed it, it runs as themselves.
   expect(await missed({ confirmed: true }, "updateRig", { rigId: sharedRig }, rename)).toBe(200);
 
