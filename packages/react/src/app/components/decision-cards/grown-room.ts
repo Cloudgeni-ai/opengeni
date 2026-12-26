@@ -1,5 +1,7 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 
+import { moreLineHeight } from "./more-below";
+
 /** What the cards get beside the list, as long as what they say fits in it. */
 export const CARD_ROOM = 640;
 
@@ -38,7 +40,7 @@ export function useGrownRoom(
     const measure = () => {
       node.style.setProperty(EXTRA_ROOM, `${Math.max(0, node.clientHeight - CARD_ROOM)}px`);
       if (!scroller) return;
-      const missing = scroller.scrollHeight - scroller.clientHeight;
+      const missing = scroller.scrollHeight - scroller.clientHeight - moreLineHeight(scroller);
       // Already as tall as the window lets it be.
       if (missing <= 1 || node.clientHeight < (px ?? CARD_ROOM) - 1) return;
       setGrown({ card, px: node.clientHeight + missing });

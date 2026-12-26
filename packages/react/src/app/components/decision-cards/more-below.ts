@@ -1,4 +1,31 @@
-import { useEffect, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from "react";
+
+import {
+  DECISION_CARD_MORE_LINE,
+  decisionCardGoesOn,
+  type DecisionCardPage,
+} from "../../../decision-cards-model";
+import { prefersReducedMotion } from "../../../lib/motion";
+
+/** The line under a scrolling part, which takes its room from it. */
+export const moreLineHeight = (scroller: Element): number => {
+  const line = scroller.nextElementSibling;
+  return line instanceof HTMLElement && line.dataset["decisionMoreLine"] === "under"
+    ? line.offsetHeight
+    : 0;
+};
+
+/** How much of its room that line has, for what sizes itself by the scrolling part. */
+export const LINE_ROOM = "--og-decision-line-room";
+export const lineRoom = (shows: boolean): CSSProperties | undefined =>
+  shows ? ({ [LINE_ROOM]: `${DECISION_CARD_MORE_LINE}px` } as CSSProperties) : undefined;
 
 /**
  * Whether this scrolling part has more below its fold, and whether it is
@@ -7,22 +34,67 @@ import { useEffect, useState, type RefObject } from "react";
  */
 export function useMoreBelow(
   find: () => Element | null,
-  within?: RefObject<Element | null>,
-): { more: boolean; above: boolean } {
-  const [more, setMore] = useState(false);
-  const [above, setAbove] = useState(false);
+  options: {
+    /** What it shows: once the end of that has been on screen, no line tells of it again. */
+    version: string;
+    within?: RefObject<Element | null> | undefined;
+  },
+): {
+  more: boolean;
+  above: boolean;
+  /** `MoreBelowLine` should stand under it. */
+  line: boolean;
+  /** Buttons that stay at the lower edge inside it, and cover its text. */
+  foot: number;
+  /** The choices whose names are below its edge. */
+  choices: readonly string[];
+  /** Scrolls on, for a press on the line. */
+  onMore: () => void;
+} {
+  const { version, within } = options;
+  const [now, setNow] = useState({ more: false, above: false, line: false, foot: 0 });
+  const [choices, setChoices] = useState<readonly string[]>([]);
+  const end = useRef<DecisionCardPage | null>(null);
+  const next = useRef(0);
   useEffect(() => {
     let node: Element | null = null;
     const measure = () => {
-      setMore(node !== null && node.scrollTop + node.clientHeight < node.scrollHeight - 4);
-      setAbove(node !== null && node.scrollTop > 1);
+      if (!node) {
+        setNow((before) => (before.more || before.above || before.line ? NOTHING : before));
+        return;
+      }
+      const foot = node.querySelector<HTMLElement>(":scope > footer")?.offsetHeight ?? 0;
+      const page = {
+        version,
+        content: node.scrollHeight - foot,
+        view: node.clientHeight + moreLineHeight(node) - foot,
+        offset: node.scrollTop,
+      };
+      const { line, more, ...rest } = decisionCardGoesOn(page, end.current);
+      end.current = rest.end;
+      next.current = rest.next;
+      const above = page.offset > 1;
+      setNow((before) =>
+        before.more === more &&
+        before.above === above &&
+        before.line === line &&
+        before.foot === foot
+          ? before
+          : { more, above, line, foot },
+      );
+      const edge = node.getBoundingClientRect().bottom + 1;
+      const under = [...node.querySelectorAll<HTMLElement>("[data-decision-choice]")].flatMap(
+        (name) =>
+          name.getBoundingClientRect().bottom > edge ? [name.dataset["decisionChoice"]!] : [],
+      );
+      setChoices((before) => (before.join() === under.join() ? before : under));
     };
     const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     const look = () => {
-      const now = find();
-      if (now !== node) {
+      const found = find();
+      if (found !== node) {
         node?.removeEventListener("scroll", measure);
-        node = now;
+        node = found;
         node?.addEventListener("scroll", measure, { passive: true });
       }
       sizes?.disconnect();
@@ -40,6 +112,14 @@ export function useMoreBelow(
       sizes?.disconnect();
       node?.removeEventListener("scroll", measure);
     };
-  }, [find, within]);
-  return { more, above };
+  }, [find, version, within]);
+  const onMore = useCallback(() => {
+    find()?.scrollTo({
+      top: next.current,
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
+  }, [find]);
+  return { ...now, choices, onMore };
 }
+
+const NOTHING = { more: false, above: false, line: false, foot: 0 };

@@ -15,6 +15,8 @@ import {
 import { Markdown } from "../../../components/markdown";
 import {
   decisionCardAdvice,
+  decisionCardSuggestion,
+  decisionCardWithoutAnswer,
   decisionCardEarlierWords,
   type DecisionCardFill,
   type DecisionCardFilled,
@@ -28,6 +30,7 @@ import { Link, useNavigate } from "../../lib/navigation";
 import { useWorkspaceAppLinkResolver } from "../../lib/session-artifact-navigation";
 import { cn } from "../../lib/utils";
 import { EXTRA_ROOM } from "./grown-room";
+import { LINE_ROOM } from "./more-below";
 import {
   DecisionCardAvatar,
   decisionCardChat,
@@ -256,8 +259,8 @@ const PICTURE_ASPECT = 4 / 3;
  * Room the card gets beyond the usual is for its text: the picture stays as it is.
  */
 const CHOICE_PICTURE_MAX = {
-  wide: `clamp(120px, 100cqh - var(${EXTRA_ROOM}, 0px) - 240px, 420px)`,
-  narrow: "clamp(120px, 100cqh - 296px, 420px)",
+  wide: `clamp(120px, 100cqh + var(${LINE_ROOM}, 0px) - var(${EXTRA_ROOM}, 0px) - 240px, 420px)`,
+  narrow: `clamp(120px, 100cqh + var(${LINE_ROOM}, 0px) - 296px, 420px)`,
 };
 
 /** One picture, whole and never cropped, at its own shape. Pressing it shows it large. */
@@ -461,6 +464,8 @@ export function DecisionCardBody(props: {
       <h2 id={title} className={cn(CARD_TITLE, across)}>
         {card.title}
       </h2>
+      {/* Before the text, or a long one keeps it from the person who decides. */}
+      {wide ? null : <Rows rows={decisionCardSuggestion(card, t)} />}
       {html ? (
         <div data-decision-card-own className={across}>
           <OwnHtml
@@ -537,7 +542,10 @@ export function DecisionCardBody(props: {
         </a>
       ) : null}
       {beside ? null : (
-        <Rows rows={decisionCardAdvice(card, t)} className="border-t border-og-border pt-3.5" />
+        <Rows
+          rows={(wide ? decisionCardAdvice : decisionCardWithoutAnswer)(card, t)}
+          className="border-t border-og-border pt-3.5"
+        />
       )}
     </div>
   );

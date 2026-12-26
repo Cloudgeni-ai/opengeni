@@ -24,6 +24,7 @@ import { cn } from "../../lib/utils";
 import { CARD_TITLE } from "./body";
 import { decisionCardChat, useDecisionDeckHost } from "./host";
 import { useMoreBelow } from "./more-below";
+import { MoreBelowLine } from "./more-below-line";
 
 const frame = (wide: boolean): DecisionFrame => {
   const pad = wide ? "px-7" : "px-5";
@@ -67,21 +68,22 @@ export type RequestBodyProps = {
 export default function RequestBody(props: RequestBodyProps) {
   const { wide } = useDecisionDeckHost();
   const around = useRef<HTMLDivElement>(null);
-  const { more, above } = useMoreBelow(
+  const { card } = props;
+  const { above, foot, line, more, onMore } = useMoreBelow(
     useCallback(
       () =>
         around.current?.querySelector("[data-human-input-request], [data-og-tool-review]") ?? null,
       [],
     ),
-    around,
+    { version: `${card.id}:${card.revision}`, within: around },
   );
   return (
     <DecisionFrameProvider value={useMemo(() => frame(wide), [wide])}>
       <div
         ref={around}
-        data-more={more ? "true" : undefined}
+        data-more={more && !line ? "true" : undefined}
         className={cn(
-          "group/request flex min-h-0 flex-1 flex-col border-t transition-colors duration-[120ms]",
+          "group/request relative flex min-h-0 flex-1 flex-col border-t transition-colors duration-[120ms]",
           // What is gone above ends at a line, as it does at the buttons below.
           above ? "border-og-border" : "border-transparent",
         )}
@@ -91,6 +93,7 @@ export default function RequestBody(props: RequestBodyProps) {
         ) : (
           <Approval {...props} approval={props.open.approval} />
         )}
+        {line ? <MoreBelowLine over={foot} onPress={onMore} /> : null}
       </div>
     </DecisionFrameProvider>
   );

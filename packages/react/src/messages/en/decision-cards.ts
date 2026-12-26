@@ -96,6 +96,10 @@ export const decisionCardsMessages = {
   "decisionCards.lostYouAnswered": "You had already answered it on another device: “{said}”",
   "decisionCards.copyWords": "Copy my words",
   "decisionCards.dismiss": "Dismiss",
+  /** Above the buttons of a card that goes on below its edge; a press scrolls down. */
+  "decisionCards.moreBelow": "More below",
+  "decisionCards.moreChoicesBelow_one": "{count} more choice below",
+  "decisionCards.moreChoicesBelow_other": "{count} more choices below",
   "decisionCards.newsNow": "New, now",
   "decisionCards.newsToday": "New, for today",
   "decisionCards.nextMonth": "Next month",

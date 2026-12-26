@@ -1972,18 +1972,27 @@ export function decisionCardPictures(card: DecisionCard): DecisionCardPicture[] 
   ];
 }
 
-/** Under the card's text: what the agent suggests, what it costs and what waiting does. */
-export function decisionCardAdvice(
-  card: DecisionCard,
-  t: OpenGeniText,
-): { label: string; value: string }[] {
-  const rows: { label: string; value: string }[] = [];
-  if (card.suggestion) {
-    rows.push({ label: t("decisionCards.iSuggest"), value: card.suggestion.pick });
-    if (card.suggestion.downside) {
-      rows.push({ label: t("decisionCards.downside"), value: card.suggestion.downside });
-    }
-  }
+/** What it says beside a label. */
+export type DecisionCardRow = { label: string; value: string };
+
+/** What the agent suggests, what it costs and what waiting does. */
+export function decisionCardAdvice(card: DecisionCard, t: OpenGeniText): DecisionCardRow[] {
+  return [...decisionCardSuggestion(card, t), ...decisionCardWithoutAnswer(card, t)];
+}
+
+/** What the agent would do and its downside: on a small screen it stands before the text. */
+export function decisionCardSuggestion(card: DecisionCard, t: OpenGeniText): DecisionCardRow[] {
+  if (!card.suggestion) return [];
+  const { downside, pick } = card.suggestion;
+  return [
+    { label: t("decisionCards.iSuggest"), value: pick },
+    ...(downside ? [{ label: t("decisionCards.downside"), value: downside }] : []),
+  ];
+}
+
+/** When it needs an answer, and what happens until then or without one. */
+export function decisionCardWithoutAnswer(card: DecisionCard, t: OpenGeniText): DecisionCardRow[] {
+  const rows: DecisionCardRow[] = [];
   if (card.decideBy) {
     const when = decisionCardWhen(new Date(card.decideBy), t);
     // "today at 14:30" on a line of its own.
@@ -2002,6 +2011,43 @@ export function decisionCardAdvice(
     rows.push({ label: t("decisionCards.ifYouWait"), value: card.ifYouWait });
   return rows;
 }
+
+/** The line that says a card goes on: its words and the edge above them. */
+export const DECISION_CARD_MORE_LINE = 29;
+/** What a press on it leaves in view, or a line cut in half would be missed. */
+const MORE_KEEPS = 40;
+
+/** What scrolls in a card: its height, how much shows, and how much is gone above. */
+export type DecisionCardPage = { version: string; content: number; view: number; offset: number };
+
+/**
+ * Whether a card's text goes on below its edge, and whether a line there should
+ * say so: until its end has been on screen once, and only where the text keeps
+ * most of the room. `view` counts the line's own room too, so that the line never
+ * decides about itself. `end` is what this gave last time.
+ */
+export function decisionCardGoesOn(
+  page: DecisionCardPage,
+  end: DecisionCardPage | null,
+  lineHeight: number = DECISION_CARD_MORE_LINE,
+): { more: boolean; line: boolean; end: DecisionCardPage | null; next: number } {
+  const { content, offset, version, view } = page;
+  const more = view > 0 && content - offset - view > 4;
+  // A picture that has loaded, or the next question, makes it another text.
+  const same = end?.version === version && Math.abs(end.content - content) <= 4;
+  return {
+    more,
+    line: more && !same && view >= 5 * lineHeight,
+    end: !more && view > 0 && content > 0 ? page : end,
+    next: Math.max(0, Math.min(content - view, offset + view - lineHeight - MORE_KEEPS)),
+  };
+}
+
+/** That a card goes on below its edge: `choices` are the ones down there. */
+export const decisionCardMoreBelow = (choices: number, t: OpenGeniText): string =>
+  choices > 0
+    ? t("decisionCards.moreChoicesBelow", { count: choices })
+    : t("decisionCards.moreBelow");
 
 /**
  * What stands under a waiting card's title in the list: what waiting costs, or
