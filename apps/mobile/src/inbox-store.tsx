@@ -8,7 +8,14 @@ import {
 } from "@opengeni/react-native/decision-cards";
 import { nativeInboxAttentionCount, useNativeInbox } from "@opengeni/react-native/timeline";
 import type { InboxEntry } from "@opengeni/sdk";
-import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useAccount } from "@/account";
 import { useAiConsent } from "@/ai-consent";
 import { aiConsentCardsClient } from "@/ai-consent-cards";
@@ -98,6 +105,17 @@ export function useAppInbox(): AppInbox {
   if (!inbox) throw new Error("useAppInbox needs AppInboxProvider");
   return inbox;
 }
+
+/** Whether the Inbox is the person's stack of cards; changes only when that does. */
+export function useDecisionCardsOn(): boolean {
+  const store = useContext(CardsContext);
+  return useSyncExternalStore(
+    store?.subscribe ?? never,
+    () => store?.getSnapshot().enabled ?? false,
+  );
+}
+
+const never = () => () => undefined;
 
 /** The person's stack of decision cards; null while nobody is signed in. */
 export function useAppDecisionCards(): {

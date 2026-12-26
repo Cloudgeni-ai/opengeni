@@ -12,7 +12,7 @@ import { AccountProvider, useAccount } from "@/account";
 import { AiConsentProvider } from "@/ai-consent";
 import { restoreAppearance } from "@/appearance";
 import { CallProvider } from "@/call";
-import { AppInboxProvider } from "@/inbox-store";
+import { AppInboxProvider, useDecisionCardsOn } from "@/inbox-store";
 import { restoreOutsideCallTarget } from "@/call-preferences";
 import { AppLinkRouting } from "@/app-link-routing";
 import { FeedbackHost } from "@/feedback/host";
@@ -120,6 +120,10 @@ function SignInReturn() {
  */
 function AppStack() {
   const { status } = useAccount();
+  const cards = useDecisionCardsOn();
+  // Whether a page has the native header is said here, not by the page: over a
+  // sheet, iOS starts a page afresh when that changes, which takes back what the
+  // page itself said, and so on without end.
   return (
     <Stack screenOptions={{ headerShown: true }}>
       <Stack.Screen name="index" options={{ title: "Opengeni" }} />
@@ -156,7 +160,11 @@ function AppStack() {
         {/* The chats menu opens as a drawer (SessionsDrawerHost); this
             page is for links straight to it, and leaves with the back swipe. */}
         <Stack.Screen name="sessions" options={{ title: "Sessions" }} />
-        <Stack.Screen name="inbox" options={{ title: "Inbox", animation: "none" }} />
+        <Stack.Screen
+          name="inbox"
+          // The stack of cards draws its own title row: it doubles as the place to undo.
+          options={{ title: "Inbox", animation: "none", headerShown: !cards }}
+        />
         <Stack.Screen name="inbox-more" options={{ title: "Also in your inbox" }} />
         {/* The bottom bar's places sit above Home and swap in place, like
             tabs, so they appear without a slide. */}
