@@ -55,6 +55,10 @@ export type SandboxComputeStanding = {
   /** The card is required, its tier sets a card trial and it is used: no
    * new holder joins a box no turn holds either. */
   cardTrialSpent: boolean;
+  /** No card is required only because the acting owner verified one in another
+   * organization: others' work here still needs this organization's own.
+   * Admission never reads it. */
+  cardInherited: boolean;
 };
 
 /** Called when a standing read failed and admission fell back (fails open):
@@ -349,6 +353,7 @@ export async function resolveSandboxComputeStanding(
     cardRequired,
     cardTrial,
     cardTrialSpent,
+    cardInherited: false,
   };
   const subjectId = input.actingSubjectId ?? null;
   if (!own.restrictable || subjectId === null || !subjectId.startsWith("user:")) return result;
@@ -384,6 +389,7 @@ export async function resolveSandboxComputeStanding(
     result.cardRequired = false;
     result.cardTrial = false;
     result.cardTrialSpent = false;
+    result.cardInherited = true;
   }
   result.personOwnsOrganization = person.ownsOrganization;
   result.personOtherRunningBoxes = person.otherRunningBoxes;

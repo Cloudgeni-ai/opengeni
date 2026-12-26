@@ -60,6 +60,8 @@ export type TurnSettleInput = {
     | "requires_action";
   sessionStatus: SessionStatus;
   activeTurnId: string | null;
+  /** Why the provider refused the failed attempt; see `ApplySessionTurnSettlementInput`. */
+  providerRefusal?: ApplySessionTurnSettlementInput["providerRefusal"];
   suppressGoalContinuation?: boolean;
   allowanceGoalPause?: ApplySessionTurnSettlementInput["allowanceGoalPause"];
   consumeRequestedCompactionFailure?: boolean;

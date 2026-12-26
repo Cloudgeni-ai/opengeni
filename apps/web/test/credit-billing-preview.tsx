@@ -93,6 +93,16 @@ const client = new OpenGeniBrowserClient({
           ...(withPlans ? { plan } : {}),
         },
       });
+    if (scenario === "own-card" && url.pathname === "/v1/billing/card-verification") {
+      return Response.json({
+        accountId,
+        required: false,
+        verified: false,
+        canVerify: canManage,
+        ownCardMissing: true,
+        card: null,
+      });
+    }
     if (composer && url.pathname === "/v1/billing/card-verification") {
       return Response.json({
         accountId,

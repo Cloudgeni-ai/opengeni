@@ -5061,6 +5061,9 @@
 :where(.og-root).pb-\[max\(4px\,env\(safe-area-inset-bottom\)\)\],:where(.og-root) .pb-\[max\(4px\,env\(safe-area-inset-bottom\)\)\] {
     padding-bottom: max(4px, env(safe-area-inset-bottom));
   }
+:where(.og-root).pb-\[max\(8px\,env\(safe-area-inset-bottom\)\)\],:where(.og-root) .pb-\[max\(8px\,env\(safe-area-inset-bottom\)\)\] {
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
 :where(.og-root).pb-\[max\(20px\,env\(safe-area-inset-bottom\)\)\],:where(.og-root) .pb-\[max\(20px\,env\(safe-area-inset-bottom\)\)\] {
     padding-bottom: max(20px, env(safe-area-inset-bottom));
   }

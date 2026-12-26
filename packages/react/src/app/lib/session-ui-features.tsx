@@ -50,6 +50,12 @@ export type SessionUiFeatures = Readonly<{
    * the model, machine, Find and status, and the panel has a tab strip.
    */
   workbench: boolean;
+  /**
+   * After Claude refused a request, the failed-chat banner names Claude, says
+   * what the person can do and shows Claude's reason under Details. Off, it
+   * says only that the model provider declined the request.
+   */
+  refusalAdvice: boolean;
 }>;
 
 export type SessionUiPreset = "app" | "companion" | "embed";
@@ -66,6 +72,7 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: true,
     addCredits: true,
     workbench: true,
+    refusalAdvice: true,
   },
   /**
    * First-party side panes (the Excel add-in): everything but admin access,
@@ -81,6 +88,7 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: true,
     addCredits: false,
     workbench: true,
+    refusalAdvice: true,
   },
   /**
    * A customer product page (the default): the chat list, chats and composer,
@@ -98,6 +106,7 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: false,
     addCredits: true,
     workbench: false,
+    refusalAdvice: false,
   },
 };
 

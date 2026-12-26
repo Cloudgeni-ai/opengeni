@@ -1510,6 +1510,13 @@ test("an empty refusal is a terminal policy rejection in the JSON response", asy
     request_id: "req_synthetic_refusal",
   });
   expect(error.message).not.toContain("synthetic-private-value");
+  // Kept for the person's own chat, never in what logs or events serialize.
+  expect(error.refusal).toEqual({
+    category: "synthetic_policy",
+    explanation: "synthetic-private-value",
+  });
+  expect(JSON.stringify(error)).not.toContain("synthetic_policy");
+  expect(Object.keys(error)).not.toContain("refusal");
 });
 
 test("a structured output that never matched its schema fails with its own error", async () => {
@@ -1717,6 +1724,7 @@ test.each([false, true])(
         status: 200,
         code: "content_policy_violation",
         request_id: "req_synthetic_refusal",
+        refusal: { category: null, explanation: "synthetic-private-value" },
       });
     } finally {
       clearTimeout(timer);

@@ -5,7 +5,15 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { createDb, ensureManagedAccessForUser, type DbClient } from "@opengeni/db";
+import {
+  createAdditionalManagedOrganization,
+  createDb,
+  ensureManagedAccessForUser,
+  recordCardVerification,
+  resetCardVerificationGateCache,
+  resetSandboxPersonStandingCache,
+  type DbClient,
+} from "@opengeni/db";
 import { stampDelegatedHumanAuthorization, type ApiRouteDeps } from "@opengeni/core";
 import { cardVerificationConfirmationSettled, type Permission } from "@opengeni/contracts";
 import { apiRequestBindingsForTransportPeer } from "../src/http/request-source";
@@ -85,7 +93,7 @@ async function organization() {
   return { accountId: access.defaultAccountId!, subjectId: `user:${id}` };
 }
 
-function app() {
+function app(overrides: Parameters<typeof testSettings>[0] = {}) {
   const hono = new Hono();
   registerBillingCardVerificationRoutes(hono, {
     db: client!.db,
@@ -94,6 +102,7 @@ function app() {
       billingMode: "stripe",
       stripeSecretKey: "sk_test_agent",
       publicBaseUrl: "https://app.opengeni.test",
+      ...overrides,
     }),
     managedAuth: null,
   } as ApiRouteDeps);
@@ -303,6 +312,119 @@ test("a wallet card doesn't answer a hold that asks for a card, the entered numb
     });
     expect(await complete("seti_entered", null)).toMatchObject({ required: false, verified: true });
   } finally {
+    returned.method = {};
+  }
+}, 180_000);
+
+test("an owner's card from another organization leaves this one's own missing until the same card is verified here", async () => {
+  if (!client) return;
+  const owner = await organization();
+  const second = await createAdditionalManagedOrganization(client.db, {
+    subjectId: owner.subjectId,
+    subjectLabel: "Card owner",
+    name: "Second",
+    workspaceName: "Team",
+    operationId: crypto.randomUUID(),
+  });
+  const accountId = second.organization.id;
+  const gate = async (enabled: boolean) => {
+    await fixture!.admin`insert into card_verification_gate_revisions (enabled, changed_by, reason)
+      values (${enabled}, 'test', 'own card test')`;
+    resetCardVerificationGateCache();
+    resetSandboxPersonStandingCache();
+  };
+  const request = async (subjectId: string, path: string, body?: unknown) => {
+    const made = new Request(`http://api.test/v1/billing/card-verification${path}`, {
+      method: body ? "POST" : "GET",
+      headers: { "content-type": "application/json" },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    stampDelegatedHumanAuthorization(made, {
+      organizationId: accountId,
+      subjectId,
+      permissions: ["billing:read", "billing:manage"],
+      workspaceScope: { kind: "all" },
+    });
+    const response = await app({ subscriptionPlansEnabled: true }).fetch(made);
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  };
+  const read = async (subjectId: string) =>
+    (await request(subjectId, `?accountId=${accountId}`)).body;
+  await recordCardVerification(client.db, {
+    accountId: owner.accountId,
+    subjectId: owner.subjectId,
+    provider: "stripe:test",
+    customerId: "cus_first",
+    paymentMethodId: "pm_first",
+    setupIntentId: "seti_first",
+    setupIntentCreatedAt: new Date(),
+    fingerprint: "fp_same",
+    brand: "visa",
+    last4: "4242",
+    numberEntered: true,
+  });
+  try {
+    await gate(true);
+    expect(await read(owner.subjectId)).toMatchObject({
+      required: false,
+      verified: false,
+      canVerify: true,
+      ownCardMissing: true,
+      card: null,
+    });
+    // The existing flow, with the card the first organization used.
+    await fixture!.admin`delete from billing_customers`;
+    expect(
+      (
+        await request(owner.subjectId, "/setup", {
+          accountId,
+          idempotencyKey: crypto.randomUUID(),
+        })
+      ).status,
+    ).toBe(200);
+    const metadata = {
+      opengeni_card_verification: "1",
+      opengeni_account_id: accountId,
+      opengeni_setup_subject: owner.subjectId,
+    };
+    returned.session = {
+      id: "cs_test_agent",
+      mode: "setup",
+      status: "complete",
+      livemode: false,
+      setup_intent: "seti_second",
+      customer: "cus_agent",
+      metadata,
+    };
+    returned.setupIntent = () => ({
+      id: "seti_second",
+      status: "succeeded",
+      livemode: false,
+      customer: "cus_agent",
+      payment_method: "pm_second",
+      created: Math.floor(Date.now() / 1000),
+      metadata,
+    });
+    returned.method = {
+      id: "pm_second",
+      card: {
+        fingerprint: "fp_same",
+        brand: "visa",
+        last4: "4242",
+        funding: "credit",
+        wallet: null,
+      },
+    };
+    expect(
+      await request(owner.subjectId, "/confirm", { accountId, checkoutSessionId: "cs_test_agent" }),
+    ).toMatchObject({
+      status: 200,
+      body: { required: false, verified: true, ownCardMissing: false },
+    });
+    await gate(false);
+    expect(await read(owner.subjectId)).toMatchObject({ required: false, ownCardMissing: false });
+  } finally {
+    await gate(false);
     returned.method = {};
   }
 }, 180_000);
