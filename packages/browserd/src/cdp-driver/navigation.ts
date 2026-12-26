@@ -37,6 +37,9 @@ const NAVIGATION_REATTACH_LIMIT = 3;
 
 const BROWSER_ERROR_PAGE_PREFIX = "chrome-error:";
 
+/** The document the browser said a navigation loads, null until it answered. */
+type NavigationAnswer = { loaderId: string | null };
+
 /** Back passes over at most this many history entries whose page navigates
  * on by itself as soon as it opens (a redirect step of a sign-in flow, say). */
 const HISTORY_REDIRECT_SKIPS = 3;
@@ -69,10 +72,16 @@ export class BrowserNavigation extends BrowserPageReader {
     options: BrowserTabNavigationOptions = {},
   ): Promise<string | null> {
     const loaderBefore = state.frame.loaderId;
+    const answer: NavigationAnswer = { loaderId: null };
     try {
-      return await this.navigateAttached(state, url, options);
+      return await this.navigateAttached(state, url, options, answer);
     } catch (error) {
-      if (!(await this.arrivedOnNewAttachment(state, loaderBefore, error))) throw error;
+      const arrived = (frame: TargetState["frame"]) =>
+        !frame.url.startsWith(BROWSER_ERROR_PAGE_PREFIX) &&
+        (answer.loaderId === null
+          ? frame.loaderId !== loaderBefore && sameDocumentUrl(frame.url, url)
+          : frame.loaderId === answer.loaderId);
+      if (!(await this.arrivedOnNewAttachment(state, arrived, error))) throw error;
       return null;
     }
   }
@@ -80,13 +89,15 @@ export class BrowserNavigation extends BrowserPageReader {
   /**
    * Whether a navigation failed only because the tab's debugging ended under
    * it, while the tab went on to its new page. Attaches the tab again and
-   * waits for that page. False when the tab cannot be attached, still shows
-   * the page it left, or shows the browser's error page, whose cause is then
-   * unknown: the navigation's own failure stands.
+   * waits for that page. `arrived` tells the page this navigation loaded from
+   * any other, since the tab may have moved by itself: the document the
+   * browser answered with, or the requested URL when that answer was lost.
+   * False otherwise, and when the tab cannot be attached or shows the
+   * browser's error page: the navigation's own failure stands.
    */
   private async arrivedOnNewAttachment(
     state: TargetState,
-    loaderBefore: string,
+    arrived: (frame: TargetState["frame"]) => boolean,
     error: unknown,
   ): Promise<boolean> {
     let ended = state;
@@ -104,11 +115,7 @@ export class BrowserNavigation extends BrowserPageReader {
       }
       try {
         await this.refreshFrame(current);
-        if (
-          current.frame.loaderId === loaderBefore ||
-          current.frame.url.startsWith(BROWSER_ERROR_PAGE_PREFIX)
-        )
-          return false;
+        if (!arrived(current.frame)) return false;
         await this.waitForDocumentReady(current, DEFAULT_ACTION_TIMEOUT_MS);
         await this.refreshFrame(current);
         return true;
@@ -124,8 +131,9 @@ export class BrowserNavigation extends BrowserPageReader {
     state: TargetState,
     url: string,
     options: BrowserTabNavigationOptions,
+    answer: NavigationAnswer,
   ): Promise<string | null> {
-    let errorText = await this.loadDestination(state, url, options);
+    let errorText = await this.loadDestination(state, url, options, answer);
     // The browser cancels a load that is still connecting whenever an
     // address appears or disappears on any of the machine's interfaces (on
     // Linux even a container's bridge or veth), and its own error page then
@@ -133,7 +141,7 @@ export class BrowserNavigation extends BrowserPageReader {
     // browser would. A load kept on the browser's timed-out page never
     // connected (its request failed before it left), so it is not retried.
     if (errorText === NETWORK_CHANGED_LOAD_ERROR)
-      errorText = await this.loadDestination(state, url, options);
+      errorText = await this.loadDestination(state, url, options, answer);
     // A failed load is reported whichever page the tab shows.
     if (errorText !== null && options.keepTabOnLoadError !== true) {
       const failure = new InteractionDefiniteDriverError(
@@ -156,7 +164,9 @@ export class BrowserNavigation extends BrowserPageReader {
     state: TargetState,
     url: string,
     options: BrowserTabNavigationOptions,
+    answer: NavigationAnswer,
   ): Promise<string | null> {
+    answer.loaderId = null;
     this.connection?.assertNavigable?.(url);
     const startedAt = Date.now();
     const loaderBefore = state.frame.loaderId;
@@ -186,6 +196,9 @@ export class BrowserNavigation extends BrowserPageReader {
       // answering never fails the restore of every other tab.
       result = await this.navigateTimedOut(state, url);
     }
+    const loaderId =
+      typeof result.loaderId === "string" && result.loaderId ? result.loaderId : null;
+    answer.loaderId = loaderId;
     let errorText =
       typeof result.errorText === "string" && result.errorText ? result.errorText : null;
     // A javascript: URL runs in the current document instead of loading one,
@@ -211,8 +224,6 @@ export class BrowserNavigation extends BrowserPageReader {
     // aborted one (a download, an empty response), which commits nothing. A
     // response the browser turned into a download never commits either: the
     // tab keeps its page, and the navigation is over once Chromium says so.
-    const loaderId =
-      typeof result.loaderId === "string" && result.loaderId ? result.loaderId : null;
     if (
       loaderId !== null &&
       this.engine !== "lightpanda" &&
@@ -765,4 +776,16 @@ export function destinationLoadFailureReason(
     return "destination_tls_failed";
   if (DESTINATION_RESPONSE_LOAD_ERRORS.has(errorText)) return "destination_response_invalid";
   return undefined;
+}
+
+/** Whether a frame, whose URL Chromium gives without its fragment, shows the
+ * document at `requested`. */
+function sameDocumentUrl(frameUrl: string, requested: string): boolean {
+  try {
+    const url = new URL(requested);
+    url.hash = "";
+    return new URL(frameUrl).href === url.href;
+  } catch {
+    return false;
+  }
 }

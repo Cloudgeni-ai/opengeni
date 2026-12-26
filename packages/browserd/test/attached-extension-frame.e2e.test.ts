@@ -408,7 +408,15 @@ process.stdin.on("end", () => process.exit(0));
   // How long Chrome's answer to a navigation takes to arrive. The tab's
   // events are not held back, so they can overtake it, as on a slow link.
   let navigationAnswerDelayMs = 0;
+  // Where the page sends its own tab just before the next navigation.
+  let ownMove: string | null = null;
   const bridgeRequest = async (payload: Record<string, unknown>): Promise<any> => {
+    if (payload.method === "Page.navigate" && ownMove !== null) {
+      const expression = `location.href = ${JSON.stringify(ownMove)}`;
+      ownMove = null;
+      await request({ ...payload, method: "Runtime.evaluate", params: { expression } });
+      await Bun.sleep(500);
+    }
     const answered = await request(payload);
     if (payload.method === "Page.navigate") await Bun.sleep(navigationAnswerDelayMs);
     return answered;
@@ -464,6 +472,9 @@ process.stdin.on("end", () => process.exit(0));
     origin: `http://127.0.0.1:${site.port}`,
     delayNavigationAnswers: (delayMs: number) => {
       navigationAnswerDelayMs = delayMs;
+    },
+    moveBeforeNextNavigation: (url: string) => {
+      ownMove = url;
     },
     heldFrames: () => heldFrames,
     pressEscape: () => {
@@ -879,3 +890,17 @@ for (const delayMs of [0, 150]) {
     120_000,
   );
 }
+
+e2e(
+  "a navigation the tab's own move to a PDF kept from starting is not reported as completed",
+  async () => {
+    await withFixture("src", async ({ observe, act, origin, moveBeforeNextNavigation }) => {
+      const before = await observe();
+      moveBeforeNextNavigation(`${origin}/document.pdf`);
+      const navigated = await act(before, { type: "navigate", url: `${origin}/holder` });
+      expect(navigated.state, JSON.stringify(navigated)).toBe("outcome_unknown");
+      expect((await observe()).target.url).toBe(`${origin}/document.pdf`);
+    });
+  },
+  120_000,
+);
