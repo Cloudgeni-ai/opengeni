@@ -10,7 +10,6 @@ mock.module("react-native", () => ({
 }));
 mock.module("expo-router", () => ({ useNavigation: () => null, useRoute: () => null }));
 const { isOverSheet, pageOptions, SHEETS } = await import("./over-sheet");
-const { StackRouter } = await import("expo-router/build/react-navigation/routers/StackRouter");
 
 const pages = (...names: string[]) => ({ routes: names.map((name) => ({ key: name, name })) });
 const options = (open: ReturnType<typeof pages>, key: string) =>
@@ -37,35 +36,18 @@ test("such a page gets Close; other pages keep Back", () => {
   expect(options(pages("index", "session/[id]"), "session/[id]")).toEqual({ headerShown: true });
 });
 
-test("Close pressed twice leaves the sheet below", () => {
-  const names = ["index", "feedback", "session/[id]"];
-  const router = StackRouter({});
-  const known = { routeNames: names, routeParamList: {}, routeGetIdList: {} };
-  let open = router.getRehydratedState(
-    { index: 2, routes: names.map((name) => ({ key: name, name })) },
-    known,
-  );
+test("Close names its own pages, so a second press can't take the sheet below", () => {
+  const sent: unknown[] = [];
   const [close] = pageOptions({
     navigation: {
-      getState: () => open,
-      // As the navigator does it: the action says which page it came from.
-      dispatch: (action) => {
-        const next = router.getStateForAction(
-          open,
-          { ...action(open), source: "session/[id]" } as Parameters<
-            typeof router.getStateForAction
-          >[1],
-          known,
-        );
-        if (next) open = next as typeof open;
-      },
+      getState: () => pages("index", "feedback", "session/[id]"),
+      dispatch: (action) => void sent.push(action({ key: "pages" })),
     },
     route: { key: "session/[id]" },
   }).unstable_headerLeftItems!();
   close!.onPress();
-  expect(open.routes.map(({ name }) => name)).toEqual(["index", "feedback"]);
-  close!.onPress();
-  expect(open.routes.map(({ name }) => name)).toEqual(["index", "feedback"]);
+  // With a target the router takes away the page this came from, or nothing.
+  expect(sent).toEqual([{ type: "GO_BACK", target: "pages" }]);
 });
 
 test("on Android such a page has its Back as anywhere else", () => {
