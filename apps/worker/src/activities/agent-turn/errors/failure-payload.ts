@@ -51,6 +51,7 @@ import {
   isRoutingMutationOutputRejectedError,
   isTransientModelProviderFailure,
   materializationVerificationDiagnostic,
+  providerInStreamError,
   providerQuotaExhaustedMessage,
 } from "@opengeni/runtime";
 import {
@@ -82,7 +83,7 @@ import {
 import { findPersonalMachineAccessRequiredError } from "../machine-access";
 import type { ProviderCondition } from "../provider-recovery-copy";
 import { OBJECT_STORAGE_UNAVAILABLE_CODE } from "../provider-recovery-policy";
-import { withProviderStreamFailure } from "../provider-stream-failure";
+import { providerStreamErrorFacts, withProviderStreamFailure } from "../provider-stream-failure";
 import {
   MandatoryHistoryPersistenceError,
   type MandatoryHistoryPersistenceStage,
@@ -461,7 +462,8 @@ export function baseAgentRunFailurePayload(
   /**
    * Bounded provider `code` / `type` of a streamed Responses terminal that was
    * rejected without retry, so an unrecognized provider signal is diagnosable
-   * from the turn record. Structural identifiers only, never message content.
+   * from the turn record; or of a Chat Completions error event whose code or
+   * type made it retryable. Structural identifiers only, never message content.
    */
   providerErrorCode?: string;
   providerErrorType?: string;
@@ -1000,6 +1002,20 @@ export function baseAgentRunFailurePayload(
         retryable: true,
         timeoutClass: "provider_request",
         responseObserved: false,
+      };
+    }
+    if (providerFailure?.evidence === "provider_code") {
+      // The provider's own error event named the fault. Keep what it said:
+      // attribution reads it when the retries run out.
+      const { providerErrorCode, providerErrorType } = providerStreamErrorFacts(
+        providerInStreamError(error),
+      );
+      return {
+        error: message,
+        code: "provider_unavailable",
+        retryable: true,
+        ...(providerErrorCode ? { providerErrorCode } : {}),
+        ...(providerErrorType ? { providerErrorType } : {}),
       };
     }
     return { error: message, code: "provider_unavailable", retryable: true };

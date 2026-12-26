@@ -81,6 +81,8 @@ function settledTurnFailureOrigin(
           refusal?: unknown;
           providerAccountRefusal?: unknown;
           quotaScope?: unknown;
+          providerErrorCode?: unknown;
+          providerErrorType?: unknown;
         })
       : undefined;
   return failureOrigin({
@@ -93,5 +95,8 @@ function settledTurnFailureOrigin(
     refusal: payload?.refusal,
     providerAccountRefusal: payload?.providerAccountRefusal,
     quotaScope: payload?.quotaScope,
+    // On `provider_unavailable` only the provider's own error event sets these.
+    providerStreamError:
+      payload?.providerErrorCode !== undefined || payload?.providerErrorType !== undefined,
   });
 }

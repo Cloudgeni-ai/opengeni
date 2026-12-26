@@ -116,6 +116,9 @@ export function failureOrigin(input: {
   providerAccountRefusal?: unknown;
   /** Closed exhausted-quota marker; counts on a failed compaction request. */
   quotaScope?: unknown;
+  /** The provider's own error event, inside a response it had answered with
+   * HTTP success, named the server fault behind `provider_unavailable`. */
+  providerStreamError?: boolean;
   httpStatus?: number;
 }): FailureOrigin {
   if (input.outcome !== "failed") return "none";
@@ -124,6 +127,9 @@ export function failureOrigin(input: {
   if (typeof input.code === "string" && CUSTOMER_PROVIDER_CODES.has(input.code))
     return "customer_provider";
   if (isProviderAccountRefusal(input.providerAccountRefusal)) return "customer_provider";
+  // The same failure as `provider_stream_failed`, retried first.
+  if (input.code === "provider_unavailable" && input.providerStreamError === true)
+    return "customer_provider";
   // A compaction request refused for the same exhausted provider quota as an
   // ordinary `provider_quota_exhausted` turn carries the same closed marker.
   if (

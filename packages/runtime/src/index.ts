@@ -134,6 +134,7 @@ export * from "./prompt-epoch";
 export {
   isProviderStreamFailure,
   observeProviderStream,
+  providerInStreamError,
   providerStreamFailureOf,
 } from "./provider-stream-failure";
 export {

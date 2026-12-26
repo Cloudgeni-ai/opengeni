@@ -706,6 +706,9 @@ classified. It is `customer_provider` on a provider the customer connects and
 pays for and `platform` on a deployment-paid one. An error the provider itself
 labels a rejected request (`invalid_request`, `bad_request`, a context length)
 keeps its uncoded platform record, since our request's shape can cause it.
+A Chat Completions stream error whose closed code or type names a server fault
+is retried first. When the retries run out it is `provider_unavailable` with
+`providerErrorCode` / `providerErrorType`, attributed the same way.
 Each such failure on the generic model route logs one content-free warning,
 `model stream failed after first byte`, with the attempt's `correlationId`,
 `provider`, `providerKind`, `model`, `durationMs`, `msAfterFirstByte`,
