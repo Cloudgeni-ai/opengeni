@@ -431,6 +431,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/sessions/project-previews.ts",
   "packages/db/src/sessions/queue.ts",
   "packages/db/src/sessions/recordings.ts",
+  "packages/db/src/sessions/provider-refusal.ts",
   "packages/db/src/sessions/retry-failed.ts",
   "packages/db/src/sessions/row-types.ts",
   "packages/db/src/sessions/run-state.ts",
