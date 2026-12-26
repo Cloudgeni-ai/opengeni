@@ -4,6 +4,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
   normalizeOrganizationAccessPolicy,
   organizationAccessPresetPermissions,
+  replaceReferencesDeep,
+  tokenizeSecretText,
   type AccessGrant,
   type Permission,
 } from "@opengeni/contracts";
@@ -11,11 +13,18 @@ import {
   APP_ACTION_CALL_TOOL_NAME,
   appActionChangesState,
   appActionCallCarriesSecrets,
+  appActionCallSecretInputs,
+  appActionCallStoresVaultItem,
   appActionNeedsConfirmation,
   appActionPaymentPage,
   findAppAction,
+  mapAppActionCallSecretInputs,
   type ActionCatalogEntry,
 } from "@opengeni/contracts/app-actions";
+import {
+  workspaceAccessDecision,
+  type WorkspaceAccessDecision,
+} from "@opengeni/contracts/app-action-workspace-access";
 import { ExternalIdentityReference } from "@opengeni/contracts/external-identities";
 import { hasPermission } from "@opengeni/core";
 import type { PresentedAppActionPage } from "@opengeni/contracts/session-history";
@@ -24,6 +33,7 @@ import {
   listConfirmedAppActionChanges,
   resolveSessionAdminAuthority,
   resolveSessionAppActionAuthority,
+  resolveSessionWorkspaceAuthority,
   withAccountRls,
   type Database,
   type SessionAppActionUnavailableReason,
@@ -85,6 +95,12 @@ const UNAVAILABLE: Record<SessionAppActionUnavailableReason, string> = {
 };
 const NOT_CONFIRMED =
   "Nothing was run: this change needs a confirmation from the person who sent this turn's message, given in this chat where they are signed in; an Allow from anyone else, or sent through a key or another integration, doesn't count. Call it again once with the same arguments so they can allow it. If they declined, or someone else answered, tell them so and don't call it again.";
+// With full access in this workspace, for a call that asks: no confirmation of
+// it was found, or the person can't give one.
+const WORKSPACE_ACCESS_NOT_CONFIRMED =
+  "Nothing was run: this chat's full access covers changes in this workspace, and this call needs the person's yes in this chat. Call it again once with the same arguments so they can allow it. If they declined, tell them so and don't call it again.";
+const WORKSPACE_ACCESS_CANNOT_CONFIRM =
+  "Nothing was run: this chat's full access covers changes in this workspace, and this call needs the person's yes, which they can't give here. Tell them plainly what you wanted to do.";
 const READ_ONLY =
   "Nothing was run: this chat was opened through an embed or another integration, so app actions here can only read, not change anything. The person can make this change in the app itself.";
 // For someone who uses Opengeni through another product, there is no
@@ -143,7 +159,25 @@ const CallInput = z4.object({
 type CallArgs = z4.infer<typeof CallInput>;
 
 /** Whether a saved, confirmed call is exactly this one, after the same input parsing. */
-function confirmedCall(saved: string, args: CallArgs): boolean {
+function confirmedCall(saved: string, args: unknown, input: z4.ZodType = CallInput): boolean {
+  let value: unknown;
+  try {
+    value = JSON.parse(saved);
+  } catch {
+    return false;
+  }
+  const parsed = input.safeParse(value);
+  return parsed.success && isDeepStrictEqual(parsed.data, args);
+}
+
+/**
+ * The same for a call that may carry a secret. The person confirmed it with a
+ * secret reference where the call that runs has the value, in a field the
+ * action keeps as a credential. Only there may the two differ, and only where
+ * the saved text has the reference; everything around it is the same.
+ */
+function confirmedCallWithSecrets(saved: string, args: CallArgs): boolean {
+  if (confirmedCall(saved, args)) return true;
   let value: unknown;
   try {
     value = JSON.parse(saved);
@@ -151,7 +185,73 @@ function confirmedCall(saved: string, args: CallArgs): boolean {
     return false;
   }
   const parsed = CallInput.safeParse(value);
-  return parsed.success && isDeepStrictEqual(parsed.data, args);
+  if (!parsed.success) return false;
+  if (appActionCallStoresVaultItem(parsed.data)) {
+    const { body: confirmedBody, ...confirmedRest } = parsed.data;
+    const { body, ...rest } = args;
+    return (
+      isDeepStrictEqual(plainReferences(confirmedRest), rest) &&
+      sameButForSecrets(confirmedBody, body)
+    );
+  }
+  const confirmedInputs = appActionCallSecretInputs(parsed.data);
+  const inputs = appActionCallSecretInputs(args);
+  // Outside a credential field the call keeps the reference as text.
+  const blank = (call: unknown) => mapAppActionCallSecretInputs(call, () => null);
+  return (
+    confirmedInputs.length === inputs.length &&
+    confirmedInputs.every((input, index) => sameButForSecrets(input, inputs[index])) &&
+    isDeepStrictEqual(plainReferences(blank(parsed.data)), blank(args))
+  );
+}
+
+/** What a tool that stores or sends text receives: references as written, their escapes removed. */
+function plainReferences(value: unknown): unknown {
+  return replaceReferencesDeep(value, (reference) => reference.raw);
+}
+
+/** Equal values, but for what stands in place of a secret reference in the first. */
+function sameButForSecrets(confirmed: unknown, called: unknown): boolean {
+  if (typeof confirmed === "string") {
+    if (typeof called !== "string") return false;
+    let from = 0;
+    let open = false;
+    for (const token of tokenizeSecretText(confirmed)) {
+      if (token.type === "reference") {
+        open = true;
+        continue;
+      }
+      const written = token.type === "text" ? token.value : token.raw;
+      if (written === "") continue;
+      const at = open
+        ? called.indexOf(written, from)
+        : called.startsWith(written, from)
+          ? from
+          : -1;
+      if (at < 0) return false;
+      from = at + written.length;
+      open = false;
+    }
+    return open || from === called.length;
+  }
+  if (Array.isArray(confirmed)) {
+    return (
+      Array.isArray(called) &&
+      called.length === confirmed.length &&
+      confirmed.every((item, index) => sameButForSecrets(item, called[index]))
+    );
+  }
+  if (confirmed !== null && typeof confirmed === "object") {
+    if (called === null || typeof called !== "object" || Array.isArray(called)) return false;
+    const mine = confirmed as Record<string, unknown>;
+    const theirs = called as Record<string, unknown>;
+    const keys = Object.keys(mine);
+    return (
+      Object.keys(theirs).length === keys.length &&
+      keys.every((key) => Object.hasOwn(theirs, key) && sameButForSecrets(mine[key], theirs[key]))
+    );
+  }
+  return Object.is(confirmed, called);
 }
 
 /**
@@ -211,7 +311,7 @@ function isExternalPerson(subjectId: string): boolean {
 function externalPersonCanRun(entry: ActionCatalogEntry, authority: ActingAuthority): boolean {
   if (!actionInOneWorkspace(entry)) return false;
   if (EXTERNAL_PERSON_REFUSED_READS.has(entry.id)) return false;
-  if (authority.kind === "full_access") return true;
+  if (authority.kind === "full_access" || authority.kind === "workspace_access") return true;
   if (authority.kind === "read_only" && appActionNeedsConfirmation(entry)) return false;
   if (appActionCallCarriesSecrets(entry, undefined)) return false;
   return (
@@ -219,6 +319,13 @@ function externalPersonCanRun(entry: ActionCatalogEntry, authority: ActingAuthor
     hasPermission(authority.permissions, entry.permission as Permission, "explicit")
   );
 }
+
+/** A call of a tool on another workspace, as the model made it, and that tool's own input. */
+export type ElsewhereCall = {
+  toolName: string;
+  arguments: Record<string, unknown>;
+  input: z4.ZodRawShape;
+};
 
 /**
  * The one authority path for what a session does as a person: the app-action
@@ -232,20 +339,41 @@ export type SessionAdminReach = {
    * whose changes need their confirmation; or nobody.
    */
   authority(): Promise<SessionAppActionAuthority>;
-  /** How to run an organization action as that person, within what the authority allows. */
-  actAs(authority: ActingAuthority): OrganizationActionContext;
+  /**
+   * How to run an organization action as that person, within what the authority
+   * allows. `call` matters with full access in this workspace: whether the
+   * person confirmed this very call, and whether it goes to the organization's
+   * own routes rather than a workspace's.
+   */
+  actAs(
+    authority: ActingAuthority,
+    call?: { confirmed?: boolean; organizationRoute?: boolean },
+  ): OrganizationActionContext;
+  /** Whether this person confirmed a call of this tool that `matches`, which this attempt is running now. */
+  confirmed(
+    subjectId: string,
+    toolName: string,
+    matches: (saved: string) => boolean,
+  ): Promise<boolean>;
   /**
    * Only full access reaches another workspace: how to run an action as the
    * person who gave it, or null when the session doesn't have full access
-   * right now (turned off, expired, or that person lost the workspace).
+   * right now (turned off, expired, or that person lost the workspace). With
+   * full access in this workspace only, they must have confirmed exactly this
+   * `call`; `refused` says so when they haven't.
    */
-  fullAccessPerson(): Promise<OrganizationActionContext | null>;
+  fullAccessPerson(
+    call: ElsewhereCall,
+  ): Promise<OrganizationActionContext | { refused: string } | null>;
   /**
-   * Whether the session itself has full access right now. When it does and
+   * Whether the session itself has full access right now, everywhere or in its
+   * workspace. When it does and
    * `fullAccessPerson` is null, only this turn can't use it: the person who
    * gave it didn't send its message.
    */
   sessionHasFullAccess(): Promise<boolean>;
+  /** When these tools were listed, the session's full access covered this workspace only. */
+  inWorkspaceOnly: boolean;
 };
 
 export function createSessionAdminReach(input: {
@@ -253,10 +381,12 @@ export function createSessionAdminReach(input: {
   grant: AccessGrant;
   sessionId: string;
   turnId: string;
+  attemptId: string;
   access: SessionAdminAccessDispatch;
+  inWorkspaceOnly: boolean;
   authorize: () => Promise<void>;
 }): SessionAdminReach {
-  const { db, grant, sessionId, turnId, access, authorize } = input;
+  const { db, grant, sessionId, turnId, attemptId, access, authorize } = input;
   const authority = async (): Promise<SessionAppActionAuthority> => {
     await authorize();
     return await resolveSessionAppActionAuthority(db, {
@@ -266,7 +396,19 @@ export function createSessionAdminReach(input: {
       turnId,
     });
   };
-  const actAs = (acting: ActingAuthority): OrganizationActionContext => ({
+  const confirmed: SessionAdminReach["confirmed"] = async (subjectId, toolName, matches) => {
+    const saved = await listConfirmedAppActionChanges(db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId,
+      turnId,
+      attemptId,
+      subjectId,
+      toolName,
+    });
+    return saved.some(matches);
+  };
+  const actAs: SessionAdminReach["actAs"] = (acting, call = {}) => ({
     caller: {
       kind: "person",
       accountId: grant.accountId,
@@ -280,8 +422,12 @@ export function createSessionAdminReach(input: {
       // Someone who uses Opengeni through another product has exactly one
       // workspace, so full access for them means everything they can do in
       // this chat's workspace: every path then asks the same question.
+      // Full access in this workspace is everything they can do, in this
+      // workspace; a call they confirmed runs wherever it says, as confirmed.
       access:
-        acting.kind === "full_access" && !isExternalPerson(acting.subjectId)
+        (acting.kind === "full_access" ||
+          (acting.kind === "workspace_access" && call.confirmed === true)) &&
+        !isExternalPerson(acting.subjectId)
           ? {
               preset: "full",
               permissions: organizationAccessPresetPermissions("full"),
@@ -290,7 +436,7 @@ export function createSessionAdminReach(input: {
           : normalizeOrganizationAccessPolicy({
               preset: "custom",
               permissions:
-                acting.kind === "full_access"
+                acting.kind === "full_access" || acting.kind === "workspace_access"
                   ? organizationAccessPresetPermissions("full")
                   : acting.permissions,
               workspaceScope: { kind: "selected", workspaceIds: [grant.workspaceId] },
@@ -299,12 +445,15 @@ export function createSessionAdminReach(input: {
     // A change the person confirms here may be about another workspace, and so
     // may what organization administration reads. A credential limited to
     // selected workspaces never passed that on (see turnAppActionGrant).
+    // Full access in this workspace needs it only to read the organization; a
+    // change it makes unasked never gets past this workspace.
     ...(acting.kind === "confirm" ||
+    (acting.kind === "workspace_access" && call.organizationRoute === true) ||
     (acting.kind === "read_only" && acting.permissions.includes("account:admin"))
       ? { personInChat: true }
       : {}),
     // Without full access a change runs only once they confirmed it.
-    ...(acting.kind === "confirm"
+    ...(acting.kind === "confirm" || (acting.kind === "workspace_access" && call.confirmed === true)
       ? { personPresent: "confirmed" as const }
       : acting.kind === "full_access" && acting.sentByPerson
         ? { personPresent: "full_access" as const }
@@ -325,18 +474,27 @@ export function createSessionAdminReach(input: {
   return {
     authority,
     actAs,
-    async fullAccessPerson() {
+    confirmed,
+    inWorkspaceOnly: input.inWorkspaceOnly,
+    async fullAccessPerson(call) {
       const current = await authority();
-      return current.kind === "full_access" ? actAs(current) : null;
+      if (current.kind === "full_access") return actAs(current);
+      if (current.kind !== "workspace_access") return null;
+      if (!current.canConfirm) return { refused: WORKSPACE_ACCESS_CANNOT_CONFIRM };
+      const toolInput = z4.preprocess(plainReferences, z4.object(call.input));
+      return (await confirmed(current.subjectId, call.toolName, (saved) =>
+        confirmedCall(saved, call.arguments, toolInput),
+      ))
+        ? actAs(current, { confirmed: true })
+        : { refused: WORKSPACE_ACCESS_NOT_CONFIRMED };
     },
     async sessionHasFullAccess() {
-      return (
-        (await resolveSessionAdminAuthority(db, {
-          accountId: grant.accountId,
-          workspaceId: grant.workspaceId,
-          sessionId,
-        })) !== null
-      );
+      const session = { accountId: grant.accountId, workspaceId: grant.workspaceId, sessionId };
+      const given = await Promise.all([
+        resolveSessionAdminAuthority(db, session),
+        resolveSessionWorkspaceAuthority(db, session),
+      ]);
+      return given.some((each) => each !== null);
     },
   };
 }
@@ -368,11 +526,9 @@ export function registerSessionAdminAccessTools(input: {
   server: McpServer;
   db: Database;
   grant: AccessGrant;
-  sessionId: string;
-  attempt: { turnId: string; attemptId: string };
   reach: SessionAdminReach;
 }): void {
-  const { server, db, grant, sessionId, attempt, reach } = input;
+  const { server, db, grant, reach } = input;
   const currentAuthority = reach.authority;
 
   server.registerTool(
@@ -443,8 +599,26 @@ export function registerSessionAdminAccessTools(input: {
       const authority = await currentAuthority();
       if (authority.kind === "unavailable") return failure(UNAVAILABLE[authority.reason]);
       const entry = findAppAction(args.id);
+      // Full access in this workspace: what stays in it runs, the rest only once
+      // the person confirmed exactly this call. Decided here on every call,
+      // whatever the worker showed.
+      const decision: WorkspaceAccessDecision | null =
+        authority.kind === "workspace_access" && entry && !entry.browserOnly
+          ? workspaceAccessDecision(entry, args, grant.workspaceId)
+          : null;
+      const asked = decision !== null && !decision.runs;
+      if (authority.kind === "workspace_access" && asked) {
+        if (!authority.canConfirm) return failure(WORKSPACE_ACCESS_CANNOT_CONFIRM);
+        const confirmed = await reach.confirmed(
+          authority.subjectId,
+          APP_ACTION_CALL_TOOL_NAME,
+          (saved) => confirmedCallWithSecrets(saved, args),
+        );
+        if (!confirmed) return failure(WORKSPACE_ACCESS_NOT_CONFIRMED);
+      }
       if (
         authority.kind !== "full_access" &&
+        authority.kind !== "workspace_access" &&
         entry &&
         appActionCallCarriesSecrets(entry, args.body)
       )
@@ -461,16 +635,12 @@ export function registerSessionAdminAccessTools(input: {
         // Enforced here, not only in the chat: the change runs only if this
         // attempt is executing exactly these arguments, which this same
         // person approved.
-        const confirmed = await listConfirmedAppActionChanges(db, {
-          accountId: grant.accountId,
-          workspaceId: grant.workspaceId,
-          sessionId,
-          turnId: attempt.turnId,
-          attemptId: attempt.attemptId,
-          subjectId: authority.subjectId,
-          toolName: APP_ACTION_CALL_TOOL_NAME,
-        });
-        if (!confirmed.some((saved) => confirmedCall(saved, args))) return failure(NOT_CONFIRMED);
+        const confirmed = await reach.confirmed(
+          authority.subjectId,
+          APP_ACTION_CALL_TOOL_NAME,
+          (saved) => confirmedCall(saved, args),
+        );
+        if (!confirmed) return failure(NOT_CONFIRMED);
       }
       // After the confirmation check, which compares the call as the model made it.
       const call = {
@@ -479,11 +649,15 @@ export function registerSessionAdminAccessTools(input: {
         query: args.query,
         ...(args.body !== undefined ? { body: args.body } : {}),
       };
+      const context = reach.actAs(authority, {
+        confirmed: asked,
+        organizationRoute: entry !== undefined && !entry.path.startsWith("/v1/workspaces/"),
+      });
       const page = entry ? appActionPaymentPage(entry) : undefined;
       // EU-only content stays in EU-only workspaces, for the workspace the call
       // really reaches.
       return await withAppActionContentFlow(db, grant, call, async () =>
-        callOrganizationAction(reach.actAs(authority), call, {
+        callOrganizationAction(context, call, {
           markRefusals: true,
           ...(page
             ? { note: PAYMENT_PAGE[page], billingForbidden: PAYMENT_PAGE_FORBIDDEN[page] }

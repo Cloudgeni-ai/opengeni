@@ -17,7 +17,12 @@ import {
   stampRequestBillingOrigin,
   withSessionAuthorizationReadReuse,
 } from "@opengeni/core";
-import { ambientBillingOrigin, resolveSessionAdminAuthority, sessionToolFacts } from "@opengeni/db";
+import {
+  ambientBillingOrigin,
+  resolveSessionAdminAuthority,
+  resolveSessionWorkspaceAuthority,
+  sessionToolFacts,
+} from "@opengeni/db";
 import { McpPayloadTooLargeError, boundedMcpRequest } from "@opengeni/runtime/mcp-network";
 import type { Hono, MiddlewareHandler } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -286,12 +291,19 @@ export function registerWorkspaceMcpRoute(
               // it themselves, and its guided setup (a ready-made agent's setup
               // chat lists its plan tool).
               sessionScope ? sessionToolFacts(routeDeps.db, sessionScope) : null,
-              // Live, as before: full access lists the tools whatever the selection.
+              // Live, as before: full access lists the tools whatever the
+              // selection, everywhere or in this workspace.
               sessionScope
                 ? resolveSessionAdminAuthority(routeDeps.db, sessionScope).then(
-                    (authority) => authority !== null,
+                    async (authority) =>
+                      authority !== null
+                        ? "everywhere"
+                        : (await resolveSessionWorkspaceAuthority(routeDeps.db, sessionScope)) !==
+                            null
+                          ? "workspace"
+                          : null,
                   )
-                : false,
+                : null,
               // Live: the bot tools are listed only while a bot is available.
               // Read only for a tool listing or a bot tool call.
               mcpRequestNeedsSlackBotAvailability(boundedRequest).then((needed) =>
@@ -325,7 +337,8 @@ export function registerWorkspaceMcpRoute(
                   signal: c.req.raw.signal,
                 },
                 startedByPerson,
-                fullAccess,
+                fullAccess: fullAccess !== null,
+                inWorkspaceOnly: fullAccess === "workspace",
               }
             : null,
         });

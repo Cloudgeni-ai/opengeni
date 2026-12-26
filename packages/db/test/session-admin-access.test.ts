@@ -9,11 +9,13 @@ import {
   grantSessionAdminAccess,
   nestedPostgresSqlState,
   resolveSessionAdminAuthority,
+  resolveSessionWorkspaceAuthority,
   revokeSessionAdminAccess,
   SessionAdminAccessNotAllowedError,
   SessionAdminAccessNotOwnSessionError,
   SessionAdminAccessNotWorkspaceMemberError,
   setOrganizationAgentAdminAccess,
+  withRlsContext,
   withWorkspaceSessionActivityRls,
   type DbClient,
 } from "../src";
@@ -360,5 +362,173 @@ describe("session admin access", () => {
     for (const bad of [0, -1, 1.5, 721]) {
       await expect(give(bad)).rejects.toBeInstanceOf(RangeError);
     }
+  });
+
+  test("in the workspace only: never read as access everywhere, and one replaces the other", async () => {
+    if (!client) return;
+    const db = client.db;
+    const org = await organization("workspace-access-grant");
+    const key = { accountId: org.accountId, workspaceId: org.workspaceId };
+    const own = await session(org, { kind: "subject", subjectId: org.owner });
+    const others = await session(org, { kind: "subject", subjectId: org.member });
+    const spawned = await session(org, { kind: "service", subjectId: org.owner });
+    const give = (reach: "workspace" | "everywhere", durationHours: number | null, id = own) =>
+      grantSessionAdminAccess(db, {
+        organizationId: org.accountId,
+        workspaceId: org.workspaceId,
+        sessionId: id,
+        actorSubjectId: org.owner,
+        durationHours,
+        reach,
+      });
+    const everywhere = () => resolveSessionAdminAuthority(db, { ...key, sessionId: own });
+    const workspace = () => resolveSessionWorkspaceAuthority(db, { ...key, sessionId: own });
+
+    // The same switch and the same rules about whose chat it is.
+    await expect(give("workspace", null)).rejects.toBeInstanceOf(SessionAdminAccessNotAllowedError);
+    await setOrganizationAgentAdminAccess(db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      sessionAdminAccessAllowed: true,
+    });
+    for (const id of [others, spawned]) {
+      await expect(give("workspace", null, id)).rejects.toBeInstanceOf(
+        SessionAdminAccessNotOwnSessionError,
+      );
+    }
+
+    const granted = await give("workspace", null);
+    expect(granted).toMatchObject({ grantedBySubjectId: org.owner, expiresAt: null });
+    expect(await everywhere()).toBeNull();
+    expect(await workspace()).toEqual({
+      subjectId: org.owner,
+      grantedAt: granted.grantedAt,
+      expiresAt: null,
+    });
+    // The previous release reads only this table.
+    expect(
+      await shared!.admin`select 1 from session_admin_access where session_id = ${own}`,
+    ).toHaveLength(0);
+    expect(
+      await getSessionAdminAccessView(db, { ...key, sessionId: own, viewerSubjectId: org.owner }),
+    ).toMatchObject({ grant: null, active: false, workspaceGrant: granted, workspaceActive: true });
+
+    // Everywhere counts while it lasts; the workspace is what is left after it.
+    await give("everywhere", 1);
+    expect(await everywhere()).not.toBeNull();
+    await shared!.admin`
+      update session_admin_access set expires_at = now() - interval '1 second'
+      where session_id = ${own}`;
+    expect(await everywhere()).toBeNull();
+    expect(await workspace()).not.toBeNull();
+
+    // Choosing the workspace ends access everywhere; turning it off ends both.
+    await give("everywhere", null);
+    await give("workspace", null);
+    expect(await everywhere()).toBeNull();
+    await give("everywhere", null);
+    expect(await revokeSessionAdminAccess(db, { ...key, sessionId: own })).toBe(true);
+    expect(await everywhere()).toBeNull();
+    expect(await workspace()).toBeNull();
+    expect(await revokeSessionAdminAccess(db, { ...key, sessionId: own })).toBe(false);
+
+    // Another organization never sees or uses it.
+    await give("workspace", null);
+    const other = await organization("workspace-access-other");
+    expect(
+      await resolveSessionWorkspaceAuthority(db, {
+        accountId: other.accountId,
+        workspaceId: org.workspaceId,
+        sessionId: own,
+      }),
+    ).toBeNull();
+  });
+
+  test("in the workspace only: ends with its time limit, the person's access and the switch", async () => {
+    if (!client) return;
+    const db = client.db;
+    const org = await organization("workspace-access-live");
+    const key = { accountId: org.accountId, workspaceId: org.workspaceId };
+    const allow = (sessionAdminAccessAllowed: boolean) =>
+      setOrganizationAgentAdminAccess(db, {
+        organizationId: org.accountId,
+        actorSubjectId: org.owner,
+        sessionAdminAccessAllowed,
+      });
+    await allow(true);
+    const own = await session(org, { kind: "subject", subjectId: org.admin });
+    const give = (durationHours: number | null) =>
+      grantSessionAdminAccess(db, {
+        organizationId: org.accountId,
+        workspaceId: org.workspaceId,
+        sessionId: own,
+        actorSubjectId: org.admin,
+        durationHours,
+        reach: "workspace",
+      });
+    const workspace = () => resolveSessionWorkspaceAuthority(db, { ...key, sessionId: own });
+    const rows = async () =>
+      (await shared!.admin`select 1 from session_workspace_access where session_id = ${own}`)
+        .length;
+
+    await give(1);
+    expect(await workspace()).not.toBeNull();
+    await shared!.admin`
+      update session_workspace_access set expires_at = now() - interval '1 second'
+      where session_id = ${own}`;
+    expect(await workspace()).toBeNull();
+    expect(
+      await getSessionAdminAccessView(db, { ...key, sessionId: own, viewerSubjectId: org.admin }),
+    ).toMatchObject({ workspaceGrant: null, workspaceActive: false });
+
+    await give(null);
+    await shared!.admin`
+      update organization_memberships set role = 'member'
+      where account_id = ${org.accountId} and subject_id = ${org.admin}`;
+    expect(await workspace()).toBeNull();
+    await shared!.admin`
+      update organization_memberships set role = 'admin'
+      where account_id = ${org.accountId} and subject_id = ${org.admin}`;
+    expect(await workspace()).not.toBeNull();
+
+    // Another choice in the same row leaves it alone.
+    await setOrganizationAgentAdminAccess(db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      chatActionsAllowed: false,
+    });
+    expect(await rows()).toBe(1);
+    // The previous release turns the switch off with only this write, as the
+    // application role. The rows go with it, and only that organization's.
+    const other = await organization("workspace-access-untouched");
+    await setOrganizationAgentAdminAccess(db, {
+      organizationId: other.accountId,
+      actorSubjectId: other.owner,
+      sessionAdminAccessAllowed: true,
+    });
+    const untouched = await session(other, { kind: "subject", subjectId: other.owner });
+    await grantSessionAdminAccess(db, {
+      organizationId: other.accountId,
+      workspaceId: other.workspaceId,
+      sessionId: untouched,
+      actorSubjectId: other.owner,
+      durationHours: null,
+      reach: "workspace",
+    });
+    await withRlsContext(db, { accountId: org.accountId, workspaceId: null }, async (scoped) => {
+      await scoped.execute(sql`
+        update organization_agent_admin_access set session_admin_access_allowed = false
+        where account_id = ${org.accountId}`);
+    });
+    expect(await rows()).toBe(0);
+    await allow(true);
+    expect(await workspace()).toBeNull();
+    expect(
+      await resolveSessionWorkspaceAuthority(db, {
+        accountId: other.accountId,
+        workspaceId: other.workspaceId,
+        sessionId: untouched,
+      }),
+    ).not.toBeNull();
   });
 });

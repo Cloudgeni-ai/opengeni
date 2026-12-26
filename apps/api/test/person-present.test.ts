@@ -19,6 +19,8 @@ test("an app action carries whether the person is there, and only when they are"
     grant,
     sessionId: crypto.randomUUID(),
     turnId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    inWorkspaceOnly: false,
     access: {
       origin: "http://opengeni.test",
       dispatch: async (request: Request) => await app.request(request),

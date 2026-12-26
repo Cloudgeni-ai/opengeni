@@ -144,8 +144,23 @@ export type SessionAdminAccess = {
    * owner or admin, in person, on their own session.
    */
   canGrant: boolean;
-  /** The viewer may turn it off. */
+  /** The viewer may turn it off, here and in the workspace. */
   canRevoke: boolean;
+  /**
+   * Full access in this session's own workspace only: while `active`, changes
+   * there run without asking and everything that reaches further asks. It never
+   * makes `active` above true. Null or absent from an API that doesn't have it.
+   */
+  workspaceAccess?: SessionWorkspaceAccess | null;
+};
+
+/** Full access in a session's own workspace, as the viewer sees it. */
+export type SessionWorkspaceAccess = {
+  active: boolean;
+  grantedBy: { subjectId: string; name: string | null } | null;
+  grantedAt: string | null;
+  /** While active: when it ends by itself, or null for no time limit. */
+  expiresAt: string | null;
 };
 
 /**
@@ -153,5 +168,13 @@ export type SessionAdminAccess = {
  * 720, or null for no time limit. Omitted means one hour.
  */
 export type GrantSessionAdminAccessRequest = {
+  durationHours?: number | null;
+};
+
+/**
+ * How long a session's full access in its workspace lasts from now: whole hours
+ * from 1 to 720, or null for no time limit, which is also what omitting it means.
+ */
+export type GrantSessionWorkspaceAccessRequest = {
   durationHours?: number | null;
 };

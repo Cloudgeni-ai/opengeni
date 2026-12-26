@@ -12,6 +12,7 @@ import {
   appendSessionEvents,
   applySkillLifecycle,
   applySessionTurnSettlement,
+  beginConnectorActionExecution,
   claimSessionWorkForAttempt,
   createDb,
   createSession,
@@ -25,6 +26,7 @@ import {
   listSessionEvents,
   listSkillRecords,
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
+  prepareConnectorActionApproval,
   registerNativePushDevice,
   requestAlertStands,
   requestStillWaits,
@@ -323,6 +325,8 @@ async function team() {
         grant: grantOf(ada, workspaceId) as never,
         sessionId: session.id,
         turnId: claimed.turn.id,
+        attemptId,
+        inWorkspaceOnly: false,
         access: { origin: "http://opengeni.test", dispatch: async (request) => app.fetch(request) },
         authorize: async () => undefined,
       }),
@@ -337,7 +341,7 @@ async function team() {
     /** From here on another attempt has taken the turn over. */
     const replace = () => void (replaced = true);
     /** Ada, who started the chat, gives it full access or takes that back. */
-    const fullAccess = async (on: boolean) => {
+    const fullAccess = async (on: boolean, reach: "everywhere" | "workspace" = "everywhere") => {
       const chat = { workspaceId, sessionId: session.id };
       if (!on) return void (await revokeSessionAdminAccess(client.db, { accountId, ...chat }));
       await shared!.admin`
@@ -348,12 +352,46 @@ async function team() {
       await shared!.admin`
         insert into session_turn_app_action_grants
           (turn_id, account_id, workspace_id, subject_id, changes, permissions)
-        values (${claimed.turn.id}, ${accountId}, ${workspaceId}, ${ada}, 'confirm', ${PERSON})`;
+        values (${claimed.turn.id}, ${accountId}, ${workspaceId}, ${ada}, 'confirm', ${PERSON})
+        on conflict do nothing`;
       await grantSessionAdminAccess(client.db, {
         organizationId: accountId,
         ...chat,
         actorSubjectId: ada,
         durationHours: null,
+        reach,
+      });
+    };
+    /** Ada allows exactly this call in the chat, and the attempt starts running it. */
+    const allow = async (input: Record<string, unknown>) => {
+      const identity = {
+        ...scope,
+        sessionId: session.id,
+        turnId: claimed.turn.id,
+        attemptId,
+        executionGeneration: claimed.turn.executionGeneration,
+        initiator: claimed.turn.initiator,
+      };
+      const call = {
+        approvalId: `allow-${crypto.randomUUID()}`,
+        connectionId: `session-mcp:opengeni:${"0".repeat(64)}`,
+        serverId: "opengeni",
+        toolName: "decision_card",
+        arguments: input,
+        approvalMode: "session_mcp" as const,
+        defaultDecision: "ask" as const,
+        reviewContext: { kind: "generic" as const, title: "Allow this?" },
+      };
+      await prepareConnectorActionApproval(client.db, identity, call);
+      await shared!.admin`
+        update connector_action_requests
+        set status = 'approved', decision = 'approve', decision_by_subject_id = ${ada},
+          decision_by_kind = 'human', decision_by_signed_in_person = true,
+          decision_event_id = (select id from session_events where session_id = ${session.id}
+            order by sequence desc limit 1), decided_at = now(), updated_at = now()
+        where approval_id = ${call.approvalId}`;
+      expect(await beginConnectorActionExecution(client.db, identity, call)).toMatchObject({
+        allowed: true,
       });
     };
     /** The turn that runs was started by this person's message. */
@@ -438,6 +476,7 @@ async function team() {
       pause,
       replace,
       fullAccess,
+      allow,
       worksFor,
       turnId: claimed.turn.id,
       attemptId,
@@ -2703,6 +2742,33 @@ describe("the person's cards in their other workspaces", () => {
     await planner.fullAccess(false);
     await refused(planner, "no longer has full access, so decision_card reaches only cards");
     expect(await far.messages()).toEqual([]);
+  });
+
+  test("with full access in the workspace only, each reach there needs their yes to it", async () => {
+    const { planner, second, boat, mast, far } = await twoWorkspaces();
+    // Choosing the workspace ends her access everywhere.
+    await planner.fullAccess(true, "workspace");
+    const list = { action: "list", workspaceId: second };
+    const answer = {
+      action: "answer",
+      workspaceId: second,
+      cardId: boat,
+      answer: { answer: "yes", theirWords: "Yes, blue" },
+    };
+    for (const call of [list, { ...list, workspaceId: "all" }, answer])
+      await expect(planner.tool(call)).rejects.toThrow("covers changes in this workspace");
+    await planner.allow(list);
+    expect((await planner.tool(list)).stack.map((each: { cardId: string }) => each.cardId)).toEqual(
+      [mast, boat],
+    );
+    // A yes to reading them is no yes to answering, nor to every workspace's.
+    for (const call of [{ ...list, workspaceId: "all" }, answer])
+      await expect(planner.tool(call)).rejects.toThrow("covers changes in this workspace");
+    expect(await far.messages()).toEqual([]);
+    await planner.allow(answer);
+    expect(await planner.tool(answer)).toMatchObject({ recorded: true });
+    // Here it never asks.
+    expect((await planner.tool({ action: "list" })).stack).toHaveLength(1);
   });
 
   test("an answer passed on gives the other chat none of the person's own access", async () => {

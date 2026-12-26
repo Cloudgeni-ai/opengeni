@@ -772,8 +772,10 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         return {
           kind: authority.kind,
           ...("subjectId" in authority ? { subjectId: authority.subjectId } : {}),
+          ...("canConfirm" in authority ? { canConfirm: authority.canConfirm } : {}),
         };
       },
+      interactive: async () => await chatInteractive(),
       // Names what a confirmed change touches, read as the person it asks.
       targets: async (args, reader) =>
         await resolveAppActionTargets(

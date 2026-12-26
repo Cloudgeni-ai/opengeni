@@ -550,3 +550,130 @@ test("values a card already read from the server's records aren't replaced by an
     subjectId: "user:bendik",
   });
 });
+
+/** A chat with full access in workspace "ws-1" only. */
+function inWorkspace(
+  options: { canConfirm?: boolean; interactive?: () => Promise<boolean>; targets?: object } = {},
+) {
+  const { seen, policy } = recording();
+  const cards = new Map();
+  let checks = 0;
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => {
+      checks += 1;
+      return {
+        kind: "workspace_access",
+        subjectId: "user:anna",
+        canConfirm: options.canConfirm ?? true,
+      };
+    },
+    interactive: options.interactive ?? (async () => true),
+    targets: async () => (options.targets ?? {}) as never,
+    cards,
+  });
+  return { seen, hooks, cards, checks: () => checks };
+}
+
+const sessionTool = (toolName: string, args: unknown): ConnectorActionToolCall => ({
+  ...appCall("call-1", args),
+  toolName,
+});
+
+test("full access in the workspace: what stays there runs without a card, the rest asks", async () => {
+  for (const [asks, args] of [
+    [false, { id: "createSession", body: { initialMessage: "Hello" } }],
+    [false, { id: "updateSessionGoal", pathParameters: { sessionId: "chat-2" }, body: {} }],
+    [false, { id: "getMyUsage" }],
+    [false, { id: "deletePublishedFile" }],
+    [true, invite],
+    [true, { id: "createSession", pathParameters: { workspaceId: "ws-2" }, body: {} }],
+    [true, { id: "getSession", pathParameters: { workspaceId: "ws-2", sessionId: "chat-9" } }],
+    [true, { id: "addWorkspaceMember", body: {} }],
+    [true, { id: "createApiKey", body: { name: "key" } }],
+    [true, { id: "deleteWorkspace" }],
+    [true, { id: "grantSessionAdminAccess", pathParameters: { sessionId: "chat-1" } }],
+    [true, { id: "grantSessionWorkspaceAccess", pathParameters: { sessionId: "chat-2" } }],
+  ] as const) {
+    const { seen, hooks } = inWorkspace();
+    await hooks.prepare(appCall("call-1", args));
+    expect([args.id, seen[0]!.call.defaultDecision]).toEqual([args.id, asks ? "ask" : "allow"]);
+    expect(seen[0]!.call.approvalMode).toBe(asks ? "session_mcp" : undefined);
+  }
+});
+
+test("full access in the workspace: the card says that a secret will be visible, whatever it reads", async () => {
+  const { seen, hooks } = inWorkspace();
+  const call = appCall("call-1", { id: "createApiKey", body: { name: "key" } });
+  await hooks.preview!(call);
+  await hooks.prepare({
+    ...call,
+    reviewContext: { kind: "generic", before: { values: { name: "old" } } },
+  });
+  for (const entry of seen)
+    expect(entry.call.reviewContext!.targetFacts![0]).toEqual({
+      label: "Secret",
+      value: "It will be visible in this chat.",
+    });
+});
+
+test("full access in the workspace: Opengeni's own tools ask for another workspace, and name it", async () => {
+  const targets = {
+    workspaceId: { kind: "workspace", name: "Sales" },
+    sessionId: { kind: "chat", name: "Weekly report" },
+  };
+  const { seen, hooks, cards } = inWorkspace({ targets });
+  const read = sessionTool("session_get", { sessionId: "chat-9", workspaceId: "ws-2" });
+  await hooks.prepare(read);
+  const title = seen[0]!.call.reviewContext!.title!;
+  expect(seen[0]!.call).toMatchObject({ approvalMode: "session_mcp", defaultDecision: "ask" });
+  expect(title).toContain("“Weekly report”");
+  expect(title).toContain("workspace “Sales”");
+  // The pending event asks the same question, though it isn't an app action.
+  const name = prefixedMcpToolName("opengeni", "session_get");
+  const approval = { name, rawItem: { callId: "call-1", name } };
+  const chat = { workspaceId: "ws-1", sessionId: "chat-1" };
+  expect(withAppActionApprovalTitle(approval, { ...chat, cards })).toMatchObject({
+    display: { title },
+  });
+  expect(withAppActionApprovalTitle(approval, chat)).toBe(approval);
+
+  // In this workspace they pass through untouched, without a live check.
+  const here = inWorkspace();
+  for (const args of [{ sessionId: "chat-2" }, { sessionId: "chat-2", workspaceId: "ws-1" }]) {
+    const call = sessionTool("session_queue_message", args);
+    await here.hooks.prepare(call);
+    expect(here.seen.at(-1)!.call).toBe(call);
+  }
+  expect(here.checks()).toBe(0);
+});
+
+test("only full access in the workspace asks for Opengeni's own tools", async () => {
+  // Everywhere: they run. Without full access: the API refuses, as today.
+  for (const kind of ["full_access", "confirm", "read_only", "unavailable"] as const) {
+    const { seen, hooks } = wrapped(kind);
+    await hooks.prepare(sessionTool("session_get", { sessionId: "c", workspaceId: "ws-2" }));
+    expect(seen[0]!.call.defaultDecision).toBe("allow");
+    expect(seen[0]!.call.approvalMode).toBeUndefined();
+  }
+});
+
+test("full access in the workspace: no card where nobody can answer, and one when that is unknown", async () => {
+  for (const [options, decision] of [
+    [{ canConfirm: false }, "allow"],
+    [{ interactive: async () => false }, "allow"],
+    [{ interactive: async () => Promise.reject(new Error("no database")) }, "ask"],
+  ] as const) {
+    const { seen, hooks } = inWorkspace(options);
+    await hooks.prepare(appCall("call-1", invite));
+    expect(seen[0]!.call.defaultDecision).toBe(decision);
+  }
+});
+
+test("values read for another card never ask on their own", async () => {
+  const { seen, hooks } = inWorkspace();
+  const read = { id: "getSession", pathParameters: { workspaceId: "ws-2", sessionId: "chat-9" } };
+  await hooks.prepare(appCall("call-1:current-values", read));
+  expect(seen[0]!.call.defaultDecision).toBe("allow");
+});

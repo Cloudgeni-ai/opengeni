@@ -119,6 +119,7 @@ export function sessionAuthorizationOperationForHttp(
     if (verb === "PUT" || verb === "DELETE") return "session.tool_policy.write";
     return null;
   }
+  if (suffix === "/workspace-access" && verb === "PUT") return "session.tool_policy.write";
   if (suffix === "/mcp-credentials/rotate" && verb === "POST")
     return "session.mcp.credentials.rotate";
   if (/^\/mcp-servers\/[^/]+\/approval-policy$/.test(suffix) && verb === "PATCH") {

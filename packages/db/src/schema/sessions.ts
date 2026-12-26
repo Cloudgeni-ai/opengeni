@@ -76,6 +76,35 @@ export const sessionAdminAccess = pgTable(
   (table) => [index("session_admin_access_account_idx").on(table.accountId)],
 );
 
+// A session whose agent makes changes in its own workspace as the person who
+// gave it (2282). Its own table: the release before reads every row above as
+// full access everywhere.
+export const sessionWorkspaceAccess = pgTable(
+  "session_workspace_access",
+  {
+    sessionId: uuid("session_id").primaryKey(),
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    grantedBySubjectId: text("granted_by_subject_id").notNull(),
+    grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
+    // When it ends by itself; null means no time limit.
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("session_workspace_access_account_idx").on(table.accountId),
+    foreignKey({
+      name: "session_workspace_access_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "session_workspace_access_session_fk",
+      columns: [table.workspaceId, table.sessionId],
+      foreignColumns: [sessions.workspaceId, sessions.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 // One allocation serialization row per organization, workspace, or exact user pool.
 
 // Workspace-shared channels organize root sessions ("workstreams") by work

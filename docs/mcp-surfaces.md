@@ -503,6 +503,45 @@ or admin manages.
   workspace's chats adds how a chat in another workspace is reached, without
   saying whether this one exists anywhere.
 
+### Full access in this workspace only
+
+A session can have full access in its own workspace instead. Changes there run
+without asking, in turns the granter caused and with their live access, as
+above; everything that reaches further waits for their yes in the chat, and
+then runs exactly as they allowed it. The same organization setting allows it,
+and the same people give and end it.
+
+- `PUT /v1/workspaces/:ws/sessions/:id/workspace-access`, body
+  `{ durationHours }` (1 to 720, or `null`, the default, for no time limit). It
+  replaces access everywhere. `GET …/admin-access` returns it as
+  `workspaceAccess`, never as `active`; `DELETE …/admin-access` ends both. A
+  session that has both uses access everywhere while that lasts.
+- It is stored apart, in `session_workspace_access`, so a release that doesn't
+  know it sees a session without full access, and asks. A trigger removes the
+  rows when the organization turns full access off, whichever release does it.
+- What runs and what asks is decided for each app action by
+  `workspaceAccessDecision` (`@opengeni/contracts/app-action-workspace-access`),
+  which names every change inside a workspace once. These ask:
+  - anything outside the workspace: the organization, the person's own account
+    and other workspaces, where reads ask too;
+  - giving a person, session, agent, key or outside system access, or more of
+    it, a session's own level included;
+  - a call that creates, shows or carries a secret. Without full access that is
+    refused; here it runs once allowed, and the card says when the secret will
+    be visible in the chat;
+  - running a connected app's tool this way (those keep their own approval
+    settings), spending or limiting credits, answering something that waits for
+    a person, and deleting the workspace;
+  - an action nobody has listed. A test fails until somebody does.
+- The session tools and `decision_card` ask the same way for each call that
+  names another workspace. The card names the workspace and the chat.
+- The worker shows the card; the API decides again on every call, and runs what
+  asks only while the attempt is executing exactly the call that person
+  allowed. Where nobody can answer (the organization turned confirmations off,
+  or the message came through an embed that can't confirm) no card is shown,
+  and the call is refused.
+- The new session a call creates doesn't inherit it.
+
 ### Arguments a tool does not have
 
 The MCP SDK drops arguments a tool's schema does not name and runs the tool

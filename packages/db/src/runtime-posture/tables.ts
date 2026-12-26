@@ -486,6 +486,7 @@ export const FORCE_RLS_TABLES = [
   "session_work_claim_write_capabilities",
   "session_work_claims",
   "session_workflow_wake_outbox",
+  "session_workspace_access",
   "sessions",
   "sidebar_layouts",
   "site_abuse_reports",
@@ -972,6 +973,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_turn_credit_totals",
   "session_turns",
   "session_workflow_wake_outbox",
+  "session_workspace_access",
   "sessions",
   // 1518: sidebar layouts (workspace default and personal changes).
   "sidebar_layouts",

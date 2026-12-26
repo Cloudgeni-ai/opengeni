@@ -7,6 +7,14 @@ import {
   appActionTargetFacts,
   type AppActionTargets,
 } from "@opengeni/contracts/app-actions";
+import {
+  appActionCallShowsSecret,
+  type OtherWorkspaceToolCall,
+  otherWorkspaceToolCall,
+  otherWorkspaceToolTarget,
+  otherWorkspaceToolTitle,
+  workspaceAccessCallDecision,
+} from "@opengeni/contracts/app-action-workspace-access";
 import type { Settings } from "@opengeni/config";
 import type { ToolReviewAfter, ToolReviewBefore } from "@opengeni/contracts";
 import {
@@ -17,13 +25,20 @@ import {
 import { videoPolicyCardPrice } from "../video-generation-availability";
 
 /** As whom this turn's app actions run; see resolveSessionAppActionAuthority. */
-export type AppActionAuthorityKind = "full_access" | "confirm" | "read_only" | "unavailable";
+export type AppActionAuthorityKind =
+  | "full_access"
+  | "workspace_access"
+  | "confirm"
+  | "read_only"
+  | "unavailable";
 
 /** The live check's answer: how changes run, and for whom when a person asks. */
 export type AppActionAuthority = {
   kind: AppActionAuthorityKind;
   /** The person the chat acts for, when there is one. */
   subjectId?: string;
+  /** With full access in this workspace: whether they can confirm what it doesn't cover. */
+  canConfirm?: boolean;
 };
 
 /** The person a card's targets are read as; what they may see is read live. */
@@ -54,7 +69,10 @@ export type AppActionApprovalCard = {
 function confirmationTitle(args: unknown, chat: AppActionChat, targets?: AppActionTargets): string {
   const title = appActionConfirmationTitle(args, chat, targets);
   const price = chat.settings ? videoPolicyCardPrice(chat.settings, args) : null;
-  const full = price ? `${title} ${price}` : title;
+  return titleWithinLimit(price ? `${title} ${price}` : title);
+}
+
+function titleWithinLimit(full: string): string {
   // The saved review's title holds at most 256 characters. Cut by code
   // point, so half an emoji never reaches the saved review's JSON.
   if (full.length <= TITLE_LIMIT) return full;
@@ -86,18 +104,20 @@ export function withAppActionApprovalTitle(
     item.rawItem && typeof item.rawItem === "object" && !Array.isArray(item.rawItem)
       ? (item.rawItem as Record<string, unknown>)
       : {};
-  if ((item.name ?? item.toolName ?? raw.name) !== APP_ACTION_CALL_MODEL_NAME) return approval;
+  const callId = raw.callId ?? item.callId ?? item.id;
+  const saved = typeof callId === "string" ? chat.cards?.get(callId) : undefined;
+  const appAction = (item.name ?? item.toolName ?? raw.name) === APP_ACTION_CALL_MODEL_NAME;
+  // Another of Opengeni's tools asks here only with a card of its own.
+  if (!appAction && !saved) return approval;
   const display =
     item.display && typeof item.display === "object" && !Array.isArray(item.display)
       ? (item.display as Record<string, unknown>)
       : {};
-  const callId = raw.callId ?? item.callId ?? item.id;
-  const saved = typeof callId === "string" ? chat.cards?.get(callId) : undefined;
   return {
     ...item,
     display: {
       ...display,
-      toolName: APP_ACTION_CALL_TOOL_NAME,
+      ...(appAction ? { toolName: APP_ACTION_CALL_TOOL_NAME } : {}),
       title: saved?.title ?? confirmationTitle(item.arguments ?? raw.arguments, chat),
     },
     // Beside the display, which older clients parse strictly.
@@ -115,7 +135,14 @@ export function withAppActionApprovalTitle(
  * exist, one that handles secrets, a change from a read-only embed, a turn
  * where the route is unavailable) run without a card, so nobody is asked to
  * allow what can't run. The API checks the confirmation again before a change
- * runs. Every other call passes through untouched.
+ * runs.
+ *
+ * A chat with full access in its own workspace asks only for what that doesn't
+ * cover (`workspaceAccessDecision`, which the API applies again): a call that
+ * reaches further, reads in another workspace included, gives access or handles
+ * a secret. There Opengeni's own session tools ask too when they name another
+ * workspace. Where nobody can answer no card is shown, and the API refuses.
+ * Every other call passes through untouched.
  *
  * One call keeps its first decision and wording within an attempt, so its
  * preparation, execution and pending event always agree; `cards` receives
@@ -125,6 +152,8 @@ export function withAppActionConfirmation(
   policy: ConnectorActionPolicyHooks,
   chat: AppActionChat & {
     authority: () => Promise<AppActionAuthority>;
+    /** Whether a person can answer in this chat; read only with full access in the workspace. */
+    interactive?: () => Promise<boolean>;
     /** What the call's ids name, read as the person the chat acts for. */
     targets?: (args: unknown, reader: AppActionReader) => Promise<AppActionTargets>;
     /**
@@ -141,22 +170,44 @@ export function withAppActionConfirmation(
   // before the person is asked (a paired read) can join it.
   const wordedFrom = new Map<
     string,
-    { targets: AppActionTargets | undefined; subjectId: string | undefined }
+    {
+      targets: AppActionTargets | undefined;
+      subjectId: string | undefined;
+      asksForSecrets: boolean;
+    }
   >();
   const decide = async (call: ConnectorActionToolCall): Promise<ConnectorActionToolCall> => {
-    if (call.serverId !== "opengeni" || call.toolName !== APP_ACTION_CALL_TOOL_NAME) return call;
+    if (call.serverId !== "opengeni") return call;
+    const elsewhere = otherWorkspaceToolCall(call.toolName, call.arguments, chat.workspaceId);
+    if (call.toolName !== APP_ACTION_CALL_TOOL_NAME && !elsewhere) return call;
     let pending = decided.get(call.approvalId);
     if (!pending) {
       pending = (async () => {
-        const authority =
+        const everyChange =
+          !elsewhere &&
           appActionCallNeedsConfirmation(call.arguments) &&
-          !appActionCallHandlesSecrets(call.arguments)
-            ? await chat.authority()
-            : null;
-        if (authority?.kind !== "confirm") return null;
+          !appActionCallHandlesSecrets(call.arguments);
+        // Current values read for another card never ask on their own.
+        const beyondWorkspace =
+          !call.approvalId.endsWith(CURRENT_VALUES_CHECK_SUFFIX) &&
+          (elsewhere !== null ||
+            workspaceAccessCallDecision(call.arguments, chat.workspaceId)?.runs === false);
+        if (!everyChange && !beyondWorkspace) return null;
+        const authority = await chat.authority();
+        const asks =
+          authority.kind === "confirm"
+            ? everyChange
+            : authority.kind === "workspace_access" &&
+              beyondWorkspace &&
+              authority.canConfirm === true &&
+              // Unknown reads as someone there: the card waits, it never runs.
+              ((await chat.interactive?.().catch(() => true)) ?? true);
+        if (!asks) return null;
         const card =
           (await chat.saved?.(call.approvalId).catch(() => undefined)) ??
-          (await cardFor(call.approvalId, call.arguments, authority));
+          (elsewhere
+            ? await elsewhereCard(elsewhere, authority)
+            : await cardFor(call.approvalId, call.arguments, authority));
         chat.cards?.set(call.approvalId, card);
         return card;
       })();
@@ -208,10 +259,18 @@ export function withAppActionConfirmation(
       defaultDecision: "allow",
     };
   };
+  const secretFacts = (args: unknown, asksForSecrets: boolean) =>
+    asksForSecrets && appActionCallShowsSecret(args)
+      ? [{ label: "Secret", value: "It will be visible in this chat." }]
+      : [];
   const withPairedRead = (
     args: unknown,
     card: AppActionApprovalCard,
-    from: { targets: AppActionTargets | undefined; subjectId: string | undefined },
+    from: {
+      targets: AppActionTargets | undefined;
+      subjectId: string | undefined;
+      asksForSecrets: boolean;
+    },
     read: ToolReviewBefore,
     after: ToolReviewAfter | undefined,
   ): AppActionApprovalCard => {
@@ -229,10 +288,23 @@ export function withAppActionConfirmation(
     });
     return {
       ...card,
-      targetFacts: facts,
+      targetFacts: [...secretFacts(args, from.asksForSecrets), ...facts].slice(0, 12),
       before,
       ...(after ? { after } : {}),
     };
+  };
+  /** A session tool's call on another workspace, named as that workspace and chat are. */
+  const elsewhereCard = async (
+    call: OtherWorkspaceToolCall,
+    authority: AppActionAuthority,
+  ): Promise<AppActionApprovalCard> => {
+    const targets =
+      chat.targets && authority.subjectId && call.workspaceId !== "all"
+        ? await chat
+            .targets(otherWorkspaceToolTarget(call), { subjectId: authority.subjectId })
+            .catch(() => undefined)
+        : undefined;
+    return { title: titleWithinLimit(otherWorkspaceToolTitle(call, targets)), targetFacts: [] };
   };
   const cardFor = async (
     approvalId: string,
@@ -246,13 +318,19 @@ export function withAppActionConfirmation(
         ? await chat.targets(args, { subjectId: authority.subjectId }).catch(() => undefined)
         : undefined;
     const read = appActionBefore(args, chat, targets);
-    if (!read) wordedFrom.set(approvalId, { targets, subjectId: authority.subjectId });
+    // Only full access in the workspace asks for a call that shows a secret.
+    const asksForSecrets = authority.kind === "workspace_access";
+    if (!read)
+      wordedFrom.set(approvalId, { targets, subjectId: authority.subjectId, asksForSecrets });
     // Who it was read as sees it again without another read; anyone else
     // only while they can see the record.
     const before = read && authority.subjectId ? { ...read, subjectId: authority.subjectId } : read;
     return {
       title: confirmationTitle(args, chat, targets),
-      targetFacts: appActionTargetFacts(args, chat, targets),
+      targetFacts: [
+        ...secretFacts(args, asksForSecrets),
+        ...appActionTargetFacts(args, chat, targets),
+      ].slice(0, 12),
       ...(before ? { before } : {}),
     };
   };

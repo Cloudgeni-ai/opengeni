@@ -5606,6 +5606,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "grantSessionWorkspaceAccess",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/workspace-access",
+    "request": [
+      "GrantSessionWorkspaceAccessRequest"
+    ],
+    "response": [
+      "SessionAdminAccess"
+    ]
+  },
+  {
     "id": "grantWorkspaceCredits",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/allowance/grants",

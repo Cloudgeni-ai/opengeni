@@ -120,7 +120,8 @@ export async function turnCanChangeWorkspaceSettings(
 /**
  * How this turn's app actions can change the workspace's settings: "confirm"
  * when each change waits for the person's yes in the chat, "full_access" when
- * changes run straight away, or null when they can't change them.
+ * changes run straight away (everywhere or in this workspace), or null when they
+ * can't change them.
  */
 export async function turnWorkspaceSettingsAccess(
   db: Database,
@@ -142,7 +143,9 @@ export async function turnWorkspaceSettingsAccess(
       (await resolveNamedManagedPersonalWorkspaceGrant(tx, { ...input, subjectId })) !== null
     );
   });
-  return allowed ? authority.kind : null;
+  if (!allowed) return null;
+  // Changing this workspace's settings stays in it, so it runs without asking.
+  return authority.kind === "confirm" ? "confirm" : "full_access";
 }
 
 /**

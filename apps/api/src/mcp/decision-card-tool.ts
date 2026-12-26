@@ -86,6 +86,52 @@ const REPLACED = "The calling turn was replaced before the card was saved.";
 /** How many calls at the same moment with one key are waited out. */
 const AT_ONCE = 16;
 
+const decisionCardInput = {
+  action: z.enum(["post", "priority", "withdraw", "list", "answer"]),
+  key: z.string().trim().min(1).max(DECISION_CARD_KEY_MAX_CHARS).optional(),
+  cardId: z.string().max(60).optional().describe("As list returned it."),
+  workspaceId: z
+    .string()
+    .max(60)
+    .optional()
+    .describe(
+      "Only in a private chat with full access. For list: another workspace's id, or all for every workspace in one order. For priority and answer: as list returned it. Omit for this workspace.",
+    ),
+  card: DecisionCardDraft.optional().describe("With post: the whole card."),
+  priority: DecisionCardPriority.optional().describe("Omit to keep what the card has."),
+  because: z
+    .string()
+    .trim()
+    .min(1)
+    .max(DECISION_CARD_BECAUSE_MAX_CHARS)
+    .optional()
+    .describe("Why, for them to read."),
+  chose: z
+    .object({
+      pick: z.string().trim().min(1).max(DECISION_CARD_ASSUME_MAX_CHARS),
+      choiceId: z.string().max(40).optional(),
+    })
+    .strict()
+    .optional()
+    .describe("With withdraw."),
+  deciders: z
+    .array(z.string().trim().min(1).max(320))
+    .min(1)
+    .max(DECISION_CARD_DECIDERS_MAX)
+    .optional()
+    .describe(
+      "With post: workspace members who may answer, by person id, email or name; the first answer counts. Omit for the person you work for.",
+    ),
+  answer: z
+    .object({
+      answer: z.enum(["yes", "no", "choice", "words"]),
+      choiceId: z.string().max(40).optional(),
+      theirWords: z.string().trim().min(1).max(4_000),
+    })
+    .strict()
+    .optional(),
+};
+
 export function registerDecisionCardTool(input: {
   server: McpServer;
   deps: ApiRouteDeps;
@@ -134,11 +180,15 @@ export function registerDecisionCardTool(input: {
       })
     ).private;
 
-  const elsewhere = async (subjectId: string): Promise<CardsElsewhere> => ({
+  const elsewhere = async (
+    subjectId: string,
+    args: Record<string, unknown>,
+  ): Promise<CardsElsewhere> => ({
     here: grant,
     inPrivate: await chatIsPrivate(subjectId),
     reach,
     subjectId,
+    call: { toolName: "decision_card", arguments: args, input: decisionCardInput },
   });
 
   /** Which of these chats this agent may read. */
@@ -259,51 +309,7 @@ export function registerDecisionCardTool(input: {
         "action priority changes a waiting card when what waiting costs has changed; it never alerts. Yours by key. Another chat's in this workspace, or a question or approval, by cardId, as they agreed with you or asked, with because: the reason they see, best in their own words. withdraw takes your card back as soon as it no longer needs them, with because; if you go on with something before they answer, pass chose instead and the card closes with that. list shows what waits for them from this workspace, from the top, questions and approvals too, as far as this chat may see it, then your own cards with their latest answers; it counts what it leaves out.",
         "action answer records an answer they have told you in a message, with their own words in theirWords: on your card by key, on another chat's in this workspace by cardId. Never answer from what you think they would say. If list shows theyTookBack, they took that answer back: answer again only with what they tell you afterwards. Questions and approvals only they can answer.",
       ].join(" "),
-      inputSchema: {
-        action: z.enum(["post", "priority", "withdraw", "list", "answer"]),
-        key: z.string().trim().min(1).max(DECISION_CARD_KEY_MAX_CHARS).optional(),
-        cardId: z.string().max(60).optional().describe("As list returned it."),
-        workspaceId: z
-          .string()
-          .max(60)
-          .optional()
-          .describe(
-            "Only in a private chat with full access. For list: another workspace's id, or all for every workspace in one order. For priority and answer: as list returned it. Omit for this workspace.",
-          ),
-        card: DecisionCardDraft.optional().describe("With post: the whole card."),
-        priority: DecisionCardPriority.optional().describe("Omit to keep what the card has."),
-        because: z
-          .string()
-          .trim()
-          .min(1)
-          .max(DECISION_CARD_BECAUSE_MAX_CHARS)
-          .optional()
-          .describe("Why, for them to read."),
-        chose: z
-          .object({
-            pick: z.string().trim().min(1).max(DECISION_CARD_ASSUME_MAX_CHARS),
-            choiceId: z.string().max(40).optional(),
-          })
-          .strict()
-          .optional()
-          .describe("With withdraw."),
-        deciders: z
-          .array(z.string().trim().min(1).max(320))
-          .min(1)
-          .max(DECISION_CARD_DECIDERS_MAX)
-          .optional()
-          .describe(
-            "With post: workspace members who may answer, by person id, email or name; the first answer counts. Omit for the person you work for.",
-          ),
-        answer: z
-          .object({
-            answer: z.enum(["yes", "no", "choice", "words"]),
-            choiceId: z.string().max(40).optional(),
-            theirWords: z.string().trim().min(1).max(4_000),
-          })
-          .strict()
-          .optional(),
-      },
+      inputSchema: decisionCardInput,
     },
     async (args) => {
       await authorize();
@@ -327,7 +333,7 @@ export function registerDecisionCardTool(input: {
           case "withdraw":
             return json(await asItIsNow(() => withdraw(args)));
           case "list":
-            return json(await list(owner.subjectId, args.workspaceId));
+            return json(await list(owner.subjectId, args));
           case "priority":
             return json(await prioritise(owner.subjectId, args));
           case "answer":
@@ -579,9 +585,10 @@ export function registerDecisionCardTool(input: {
     throw new DecisionCardConflictError(answered ? "answered" : "changed", card.id);
   };
 
-  const list = async (subjectId: string, asked: string | undefined) => {
+  const list = async (subjectId: string, args: Args) => {
+    const asked = args.workspaceId;
     const others = asked
-      ? await readableCardWorkspaces(deps, await elsewhere(subjectId), asked)
+      ? await readableCardWorkspaces(deps, await elsewhere(subjectId, args), asked)
       : { open: [], refused: [] };
     const names = new Map(others.open.map((each) => [each.grant.workspaceId, each.name]));
     const stacks = await Promise.all([
@@ -714,7 +721,7 @@ export function registerDecisionCardTool(input: {
     const { because, key, priority } = args;
     if (!priority) throw new ToolArgumentError("priority needs priority");
     const there = args.workspaceId
-      ? await requireCardWorkspace(deps, await elsewhere(subjectId), args.workspaceId, "read")
+      ? await requireCardWorkspace(deps, await elsewhere(subjectId, args), args.workspaceId, "read")
       : null;
     if (key !== undefined && args.cardId === undefined) {
       const card = await ownCard(key);
@@ -759,7 +766,12 @@ export function registerDecisionCardTool(input: {
     const given = args.answer;
     if (!given) throw new ToolArgumentError("answer needs answer");
     const there = args.workspaceId
-      ? await requireCardWorkspace(deps, await elsewhere(subjectId), args.workspaceId, "write")
+      ? await requireCardWorkspace(
+          deps,
+          await elsewhere(subjectId, args),
+          args.workspaceId,
+          "write",
+        )
       : null;
     const found =
       (await assumedCard(subjectId, args)) ?? (await target(subjectId, args, there?.grant));

@@ -793,6 +793,8 @@ describe("changes to who may use a subscription account are audited", () => {
         grant,
         sessionId: session.id,
         turnId,
+        attemptId: crypto.randomUUID(),
+        inWorkspaceOnly: false,
         access: { origin, dispatch: async (request) => await app.fetch(request) },
         authorize: async () => undefined,
       }),

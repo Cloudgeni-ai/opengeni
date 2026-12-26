@@ -19,6 +19,12 @@ import { subjectHasLiveWorkspaceAuthorityInScope } from "./workspace-authority";
  * {@link resolveSessionAppActionAuthority}: only turns the person who gave it
  * caused run as them, so another member's message in the same shared chat
  * never does.
+ *
+ * A session can have full access in its own workspace instead (migration
+ * 2282), under the same switch and with the same live checks: changes there
+ * run without asking, and everything that reaches further asks. It is stored
+ * apart, so a release that doesn't know it never reads it as access
+ * everywhere. With both, access everywhere counts while it lasts.
  */
 export type OrganizationAgentAdminAccess = {
   sessionAdminAccessAllowed: boolean;
@@ -112,6 +118,14 @@ async function canActInWorkspace(
   });
 }
 
+/** Where a session's full access reaches: everywhere the person can, or its own workspace. */
+export type SessionAccessReach = "everywhere" | "workspace";
+
+/** The table that holds one reach; both have the same columns. */
+function accessTable(reach: SessionAccessReach) {
+  return reach === "everywhere" ? schema.sessionAdminAccess : schema.sessionWorkspaceAccess;
+}
+
 function mapGrant(row: typeof schema.sessionAdminAccess.$inferSelect): SessionAdminAccessGrant {
   return {
     sessionId: row.sessionId,
@@ -122,10 +136,31 @@ function mapGrant(row: typeof schema.sessionAdminAccess.$inferSelect): SessionAd
 }
 
 /** A grant still in effect: no time limit, or one not yet reached (database clock). */
-const grantNotExpired = or(
-  isNull(schema.sessionAdminAccess.expiresAt),
-  gt(schema.sessionAdminAccess.expiresAt, sql`now()`),
-);
+function grantNotExpired(table: ReturnType<typeof accessTable>) {
+  return or(isNull(table.expiresAt), gt(table.expiresAt, sql`now()`));
+}
+
+/** One recorded grant of this reach, whether or not it still holds; or null. */
+async function readGrant(
+  scopedDb: Database,
+  reach: SessionAccessReach,
+  input: { workspaceId: string; sessionId: string },
+  only: "any" | "not_expired",
+): Promise<SessionAdminAccessGrant | null> {
+  const table = accessTable(reach);
+  const [row] = await scopedDb
+    .select()
+    .from(table)
+    .where(
+      and(
+        eq(table.sessionId, input.sessionId),
+        eq(table.workspaceId, input.workspaceId),
+        ...(only === "not_expired" ? [grantNotExpired(table)] : []),
+      ),
+    )
+    .limit(1);
+  return row ? mapGrant(row) : null;
+}
 
 /** The organization's agent choices. Absent reads as full access off, in-chat actions on. */
 export async function getOrganizationAgentAdminAccess(
@@ -140,8 +175,9 @@ export async function getOrganizationAgentAdminAccess(
 /**
  * Allow or stop full access for sessions, in-chat app actions, or both; an
  * omitted choice stays as it is. Only an owner or admin may change them.
- * Turning full access off also removes every session's full access, so
- * turning it on again never silently restores old grants.
+ * Turning full access off also removes every session's full access (a trigger
+ * removes access in a workspace, 2282), so turning it on again never silently
+ * restores old grants.
  */
 export async function setOrganizationAgentAdminAccess(
   db: Database,
@@ -195,22 +231,8 @@ export async function getSessionAdminAccess(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
 ): Promise<SessionAdminAccessGrant | null> {
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: null },
-    async (scopedDb) => {
-      const [row] = await scopedDb
-        .select()
-        .from(schema.sessionAdminAccess)
-        .where(
-          and(
-            eq(schema.sessionAdminAccess.sessionId, input.sessionId),
-            eq(schema.sessionAdminAccess.workspaceId, input.workspaceId),
-          ),
-        )
-        .limit(1);
-      return row ? mapGrant(row) : null;
-    },
+  return await withRlsContext(db, { accountId: input.accountId, workspaceId: null }, (scopedDb) =>
+    readGrant(scopedDb, "everywhere", input, "any"),
   );
 }
 
@@ -220,6 +242,9 @@ export async function getSessionAdminAccess(
  * that allows it, on a session they started themselves, for `durationHours` hours or, when null, with no time limit.
  * Giving it again while it is on sets a new time limit from now; after it
  * ended by itself, it counts as given anew.
+ *
+ * `reach` "workspace" gives it in the session's own workspace only, instead of
+ * any access everywhere the session had.
  */
 export async function grantSessionAdminAccess(
   db: Database,
@@ -229,8 +254,10 @@ export async function grantSessionAdminAccess(
     sessionId: string;
     actorSubjectId: string;
     durationHours: number | null;
+    reach?: SessionAccessReach;
   },
 ): Promise<SessionAdminAccessGrant> {
+  const table = accessTable(input.reach ?? "everywhere");
   const hours = input.durationHours;
   if (
     hours !== null &&
@@ -270,8 +297,13 @@ export async function grantSessionAdminAccess(
         )
         .limit(1);
       if (!own) throw new SessionAdminAccessNotOwnSessionError();
+      if (input.reach === "workspace") {
+        await scopedDb
+          .delete(schema.sessionAdminAccess)
+          .where(eq(schema.sessionAdminAccess.sessionId, input.sessionId));
+      }
       const [row] = await scopedDb
-        .insert(schema.sessionAdminAccess)
+        .insert(table)
         .values({
           sessionId: input.sessionId,
           accountId: input.organizationId,
@@ -280,15 +312,15 @@ export async function grantSessionAdminAccess(
           expiresAt,
         })
         .onConflictDoUpdate({
-          target: schema.sessionAdminAccess.sessionId,
+          target: table.sessionId,
           set: {
             expiresAt,
             grantedBySubjectId: input.actorSubjectId,
             grantedAt: sql`case
-              when ${schema.sessionAdminAccess.expiresAt} is not null
-                and ${schema.sessionAdminAccess.expiresAt} <= now()
+              when ${table.expiresAt} is not null
+                and ${table.expiresAt} <= now()
               then now()
-              else ${schema.sessionAdminAccess.grantedAt}
+              else ${table.grantedAt}
             end`,
           },
         })
@@ -299,7 +331,7 @@ export async function grantSessionAdminAccess(
   );
 }
 
-/** End a session's admin access. Returns whether it had any. */
+/** End a session's full access, everywhere and in its workspace. Returns whether it had any. */
 export async function revokeSessionAdminAccess(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
@@ -308,16 +340,18 @@ export async function revokeSessionAdminAccess(
     db,
     { accountId: input.accountId, workspaceId: null },
     async (scopedDb) => {
-      const removed = await scopedDb
-        .delete(schema.sessionAdminAccess)
-        .where(
-          and(
-            eq(schema.sessionAdminAccess.sessionId, input.sessionId),
-            eq(schema.sessionAdminAccess.workspaceId, input.workspaceId),
-          ),
-        )
-        .returning({ sessionId: schema.sessionAdminAccess.sessionId });
-      return removed.length > 0;
+      let removed = 0;
+      for (const reach of ["everywhere", "workspace"] as const) {
+        const table = accessTable(reach);
+        const rows = await scopedDb
+          .delete(table)
+          .where(
+            and(eq(table.sessionId, input.sessionId), eq(table.workspaceId, input.workspaceId)),
+          )
+          .returning({ sessionId: table.sessionId });
+        removed += rows.length;
+      }
+      return removed > 0;
     },
   );
 }
@@ -335,37 +369,47 @@ export async function resolveSessionAdminAuthority(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
 ): Promise<{ subjectId: string; grantedAt: string; expiresAt: string | null } | null> {
+  return await resolveGrantInEffect(db, input, "everywhere");
+}
+
+/**
+ * The person whose access this session uses in its own workspace right now, or
+ * null, checked live in the same way. It never stands for access everywhere:
+ * a caller that can't tell the two apart must keep to the one above.
+ */
+export async function resolveSessionWorkspaceAuthority(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string },
+): Promise<{ subjectId: string; grantedAt: string; expiresAt: string | null } | null> {
+  return await resolveGrantInEffect(db, input, "workspace");
+}
+
+async function resolveGrantInEffect(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string },
+  reach: SessionAccessReach,
+): Promise<{ subjectId: string; grantedAt: string; expiresAt: string | null } | null> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: null },
     async (scopedDb) => {
       const allowance = await readAllowance(scopedDb, input.accountId);
       if (!allowance.sessionAdminAccessAllowed) return null;
-      const [row] = await scopedDb
-        .select()
-        .from(schema.sessionAdminAccess)
-        .where(
-          and(
-            eq(schema.sessionAdminAccess.sessionId, input.sessionId),
-            eq(schema.sessionAdminAccess.workspaceId, input.workspaceId),
-            grantNotExpired,
-          ),
-        )
-        .limit(1);
-      if (!row) return null;
+      const grant = await readGrant(scopedDb, reach, input, "not_expired");
+      if (!grant) return null;
       if (
         !(await canActInWorkspace(scopedDb, {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
-          subjectId: row.grantedBySubjectId,
+          subjectId: grant.grantedBySubjectId,
         }))
       ) {
         return null;
       }
       return {
-        subjectId: row.grantedBySubjectId,
-        grantedAt: row.grantedAt.toISOString(),
-        expiresAt: row.expiresAt?.toISOString() ?? null,
+        subjectId: grant.grantedBySubjectId,
+        grantedAt: grant.grantedAt,
+        expiresAt: grant.expiresAt,
       };
     },
   );
@@ -384,27 +428,22 @@ export async function getSessionAdminAccessView(
   allowed: boolean;
   grant: SessionAdminAccessGrant | null;
   active: boolean;
+  /** The same for full access in the session's own workspace. */
+  workspaceGrant: SessionAdminAccessGrant | null;
+  workspaceActive: boolean;
   viewerStartedSession: boolean;
   viewerIsAdministrator: boolean;
 }> {
-  const [authority, details] = await Promise.all([
+  const [authority, workspaceAuthority, details] = await Promise.all([
     resolveSessionAdminAuthority(db, input),
+    resolveSessionWorkspaceAuthority(db, input),
     withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (scopedDb) => {
         const allowance = await readAllowance(scopedDb, input.accountId);
-        const [grantRow] = await scopedDb
-          .select()
-          .from(schema.sessionAdminAccess)
-          .where(
-            and(
-              eq(schema.sessionAdminAccess.sessionId, input.sessionId),
-              eq(schema.sessionAdminAccess.workspaceId, input.workspaceId),
-              grantNotExpired,
-            ),
-          )
-          .limit(1);
+        const grant = await readGrant(scopedDb, "everywhere", input, "not_expired");
+        const workspaceGrant = await readGrant(scopedDb, "workspace", input, "not_expired");
         const [session] = await scopedDb
           .select({
             createdByKind: schema.sessions.createdByKind,
@@ -429,7 +468,8 @@ export async function getSessionAdminAccessView(
         }
         return {
           allowed: allowance.sessionAdminAccessAllowed,
-          grant: grantRow ? mapGrant(grantRow) : null,
+          grant,
+          workspaceGrant,
           viewerStartedSession:
             session?.createdByKind === "subject" &&
             session.createdBySubjectId === input.viewerSubjectId,
@@ -438,7 +478,11 @@ export async function getSessionAdminAccessView(
       },
     ),
   ]);
-  return { ...details, active: authority !== null };
+  return {
+    ...details,
+    active: authority !== null,
+    workspaceActive: workspaceAuthority !== null,
+  };
 }
 
 type TurnCause = {
@@ -711,6 +755,13 @@ export async function readTurnSenderAccess(
  *   person, with everything they can do, no confirmation. `sentByPerson`
  *   marks their own message, for a change that needs them present. A turn
  *   someone else caused continues below exactly as without full access.
+ * - `workspace_access`: the session has full access in its own workspace and
+ *   the person who gave it caused this turn, as above. They run as that person
+ *   too, but only what stays in the workspace (`workspaceAccessDecision` in the
+ *   contracts) runs without asking; anything else needs their confirmation.
+ *   `canConfirm` says whether they can give one: not when the organization
+ *   turned confirmations off, nor for a message they sent from an embed that
+ *   can't confirm changes.
  * - `confirm`: the person who sent this turn's message, in a session a person
  *   started, in an organization that allows in-chat actions, from where they
  *   can confirm (see {@link TurnAppActionGrant}). Reads run; each change runs
@@ -729,14 +780,15 @@ export async function resolveSessionAppActionAuthority(
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
 ): Promise<
   | { kind: "full_access"; subjectId: string; sentByPerson?: true }
+  | { kind: "workspace_access"; subjectId: string; canConfirm: boolean }
   | { kind: "confirm" | "read_only"; subjectId: string; permissions: Permission[] }
   | { kind: "unavailable"; reason: SessionAppActionUnavailableReason }
 > {
-  return await resolveTurnAppActionAuthority(
-    db,
-    input,
-    await resolveSessionAdminAuthority(db, input),
-  );
+  const [full, workspace] = await Promise.all([
+    resolveSessionAdminAuthority(db, input),
+    resolveSessionWorkspaceAuthority(db, input),
+  ]);
+  return await resolveTurnAppActionAuthority(db, input, { full, workspace });
 }
 
 /**
@@ -748,10 +800,10 @@ export async function resolveSessionAppActionAuthority(
 export async function resolveSessionPermissionMode(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
-): Promise<"full_access" | "approvals" | "nobody_confirms"> {
-  const full = await resolveSessionAdminAuthority(db, input);
-  if (full) return "full_access";
-  const turn = await resolveTurnAppActionAuthority(db, input, null);
+): Promise<"full_access" | "workspace_access" | "approvals" | "nobody_confirms"> {
+  if (await resolveSessionAdminAuthority(db, input)) return "full_access";
+  if (await resolveSessionWorkspaceAuthority(db, input)) return "workspace_access";
+  const turn = await resolveTurnAppActionAuthority(db, input, { full: null, workspace: null });
   return turn.kind === "confirm" ? "approvals" : "nobody_confirms";
 }
 
@@ -759,7 +811,8 @@ export async function resolveSessionPermissionMode(
  * The person who both gave this session full access and sent this turn's
  * message themselves, or null. Narrower than `full_access` above, which also
  * covers that person's schedules, goals and other continuations: use it where
- * a change that reaches beyond the chat needs them present.
+ * a change that reaches beyond the chat needs them present. Full access in the
+ * session's workspace never counts: such a change reaches further than it.
  */
 export async function resolveSentTurnFullAccess(
   db: Database,
@@ -780,14 +833,19 @@ export async function resolveSentTurnFullAccess(
 async function resolveTurnAppActionAuthority(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
-  full: Awaited<ReturnType<typeof resolveSessionAdminAuthority>>,
+  given: {
+    full: Awaited<ReturnType<typeof resolveSessionAdminAuthority>>;
+    workspace: Awaited<ReturnType<typeof resolveSessionWorkspaceAuthority>>;
+  },
 ): ReturnType<typeof resolveSessionAppActionAuthority> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => {
       const turn = await readTurnCause(scopedDb, input);
-      if (full && turn && turnCausalPerson(turn) === full.subjectId) {
+      const causedBy = turn ? turnCausalPerson(turn) : null;
+      const { full, workspace } = given;
+      if (full && turn && causedBy === full.subjectId) {
         return {
           kind: "full_access",
           subjectId: full.subjectId,
@@ -795,6 +853,15 @@ async function resolveTurnAppActionAuthority(
         } as const;
       }
       const allowance = await readAllowance(scopedDb, input.accountId);
+      if (workspace && turn && causedBy === workspace.subjectId) {
+        return {
+          kind: "workspace_access",
+          subjectId: workspace.subjectId,
+          canConfirm:
+            allowance.chatActionsAllowed &&
+            (!sentByPerson(turn) || turn.frozen?.changes === "confirm"),
+        } as const;
+      }
       if (!allowance.chatActionsAllowed) {
         return { kind: "unavailable", reason: "organization_off" } as const;
       }
