@@ -6,13 +6,16 @@ import type { DecisionCard } from "@opengeni/sdk";
 import { useCallback, useEffect, useState } from "react";
 
 import { approvalAccessMissing } from "./approval-review-model";
+import type { StandingApproval } from "./approvals";
 import {
   answeredOnCard,
   isRequestCard,
   readDecisionCardRequest,
   type DecisionCardRequestsClient,
   type OpenDecisionCardRequest,
+  type RequestMove,
 } from "./decision-card-requests";
+import { workspaceAccessApproval } from "./session-admin-access-model";
 
 export {
   answeredOnCard,
@@ -58,6 +61,32 @@ export async function accessAllowedSince(
     (missing) => missing === null,
     () => false,
   );
+}
+
+/**
+ * The card's second yes, as in the chat: allow this, and give the chat full
+ * access in its workspace. Both are one move, so nothing is given before the
+ * time to undo it is over.
+ */
+export function standingApprovalMove(
+  open: OpenDecisionCardRequest,
+  onMove: (move: RequestMove) => Promise<void | false>,
+  whereToTurnOff: string,
+): StandingApproval | undefined {
+  if (open.kind !== "approval") return undefined;
+  const choice = workspaceAccessApproval(
+    open.access,
+    () => Promise.resolve(),
+    () =>
+      onMove({
+        kind: "approval",
+        decision: "approve",
+        access: true,
+        said: choice?.label ?? "",
+      }),
+    whereToTurnOff,
+  );
+  return choice;
 }
 
 function read(client: DecisionCardRequestsClient, card: DecisionCard): Read | null {

@@ -1550,6 +1550,45 @@ describe("questions and approvals in the stack on a phone", () => {
     expect(fixture.chatAnswers).toMatchObject([{ decision: "approve" }]);
   });
 
+  test("allowing without being asked again gives the chat access with the approval, and Undo leaves neither", async () => {
+    const DONT_ASK_AGAIN = "Allow, and don't ask again in this chat";
+    await open("changes");
+    await flush(600);
+    const first = store.getSnapshot().current!.id;
+    expect(await drag(260, { vx: 2 })).toBe(false);
+    expect(store.getSnapshot().undoable).toBeNull();
+
+    await tap(DONT_ASK_AGAIN);
+    expect(store.getSnapshot().current!.id).not.toBe(first);
+    expect(text()).toContain(`You: ${DONT_ASK_AGAIN}`);
+    // The same chat's next card doesn't ask what was just answered.
+    await flush(600);
+    expect(button("Allow")).toBeDefined();
+    expect(button(DONT_ASK_AGAIN)).toBeUndefined();
+    await tap("Undo");
+    await flush(6_000);
+    expect(store.getSnapshot().current!.id).toBe(first);
+    expect([fixture.accessGiven(), fixture.chatAnswers]).toEqual([false, []]);
+
+    await tap(DONT_ASK_AGAIN);
+    await flush(6_000);
+    expect(fixture.accessGiven()).toBe(true);
+    expect(fixture.chatAnswers).toMatchObject([{ decision: "approve" }]);
+  });
+
+  for (const [size, scrolled] of [
+    [1, false],
+    [1.5, true],
+  ] as const)
+    test(`at text size ${size} the second way to allow ${scrolled ? "scrolls with the text" : "stands at the buttons"}`, async () => {
+      fontScale = size;
+      await open("changes");
+      await flush(600);
+      fontScale = 1;
+      const choice = button("Allow, and don't ask again in this chat")!;
+      expect(topCard().querySelector("[data-scroller]")!.contains(choice)).toBe(scrolled);
+    });
+
   test("a Skill change shows what it changes, and one press saves it", async () => {
     await open("skill");
     expect(topCard().textContent).toContain("Save the changes to “write-to-members”?");

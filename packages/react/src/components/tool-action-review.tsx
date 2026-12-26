@@ -882,7 +882,8 @@ export function ToolActionReviewCard({
 }) {
   const t = useOpenGeniText();
   // In a frame only the buttons stay in sight; the rest is read in its place.
-  const frame = useDecisionFrame() !== null && !bare;
+  const around = useDecisionFrame();
+  const frame = around !== null && !bare;
   // The host's words for the action, its fields, the reason and the button.
   const review = useMemo(() => wordedToolActionReview(savedReview, t), [savedReview, t]);
   const edit = useToolReviewEdit(savedReview, {
@@ -954,6 +955,11 @@ export function ToolActionReviewCard({
         ) : null}
       </>
     ) : null;
+  const standingScrolls = frame && around?.standingScrolls === true;
+  const standingChoice =
+    standing && canApprove && !review.changedSinceRequested ? (
+      <StandingApprovalChoice {...standing} request={savedReview.id} disabled={busy || loading} />
+    ) : null;
   const noticePinned = Boolean(notice && noticeByButtons && canApprove && !edit?.editing);
   return (
     <ToolReviewFrame
@@ -1007,13 +1013,12 @@ export function ToolActionReviewCard({
                 </DecisionButton>
               ) : null}
             </DecisionActions>
-            {standing && canApprove && !review.changedSinceRequested ? (
-              <StandingApprovalChoice
-                {...standing}
-                request={savedReview.id}
-                disabled={busy || loading}
-              />
-            ) : null}
+            {standingScrolls ? null : frame && standingChoice ? (
+              // Its explanation stands nearer to it than to what the card has below.
+              <div className="pb-3">{standingChoice}</div>
+            ) : (
+              standingChoice
+            )}
           </>
         ) : undefined
       }
@@ -1031,6 +1036,7 @@ export function ToolActionReviewCard({
       {actionable && frame && lead ? (
         <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
       ) : null}
+      {actionable && standingScrolls ? standingChoice : null}
     </ToolReviewFrame>
   );
 }

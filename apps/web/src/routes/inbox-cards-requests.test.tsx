@@ -149,6 +149,7 @@ async function open(
 }
 
 const APPROVE = "Send email";
+const DONT_ASK_AGAIN = "Allow, and don't ask again in this chat";
 const MERGE = "Merge the fix for messages that vanish when a phone loses signal?";
 
 test("a question is answered on its card, and its chat gets the answer", async () => {
@@ -299,6 +300,8 @@ test("an approval is given with its button only, never with a key or a swipe", a
   expect(heading()).toBe(before);
   expect(store.getSnapshot().undoable).toBeNull();
 
+  // Full access in the workspace doesn't cover sending an email.
+  expect(offers(DONT_ASK_AGAIN)).toBe(false);
   await press(APPROVE);
   await until(() => heading() === MERGE);
   expect(page().textContent).toContain(`You: ${APPROVE}`);
@@ -306,6 +309,29 @@ test("an approval is given with its button only, never with a key or a swipe", a
   await until(() => chatAnswers.length === 1);
   expect(chatAnswers[0]).toMatchObject({ decision: "approve" });
 });
+
+test("allowing without being asked again gives the chat access with the approval, and Undo leaves neither", async () => {
+  const { accessGiven, chatAnswers, store } = await open("changes");
+  await until(() => offers(DONT_ASK_AGAIN));
+  const first = store.getSnapshot().current!.id;
+  for (const name of ["ArrowRight", "ArrowLeft", "Enter", "y", "1"]) await key(name);
+  expect(store.getSnapshot().undoable).toBeNull();
+
+  await press(DONT_ASK_AGAIN);
+  await until(() => store.getSnapshot().current?.id !== first && offers("Allow"));
+  expect(page().textContent).toContain(`You: ${DONT_ASK_AGAIN}`);
+  // The same chat's next card doesn't ask what was just answered.
+  expect(offers(DONT_ASK_AGAIN)).toBe(false);
+  await press("Undo");
+  await until(() => store.getSnapshot().current?.id === first && offers(DONT_ASK_AGAIN));
+  await pass(5_500);
+  expect([accessGiven(), chatAnswers]).toEqual([false, []]);
+
+  await press(DONT_ASK_AGAIN);
+  await until(() => chatAnswers.length === 1);
+  expect(accessGiven()).toBe(true);
+  expect(chatAnswers[0]).toMatchObject({ decision: "approve" });
+}, 20_000);
 
 test("a Skill change shows what it changes, and one press saves it", async () => {
   const { chatAnswers, skillDecisions } = await open("skill", (client) => {

@@ -22,6 +22,7 @@ import {
   approvalAnswered,
   buttonAndWords,
   requestAnsweredWords,
+  giveChatAccess,
   sendRequestMove,
   sentOnce,
   type DecisionCardRequestAnswered,
@@ -234,6 +235,8 @@ export type DecisionStackSnapshot = {
   away: readonly DecisionCard[];
   /** Finished, taken back or gone on without lately, newest first. */
   settled: readonly DecisionCard[];
+  /** Chats given full access with an answer here, and until when their cards were made before that. */
+  accessGiven: ReadonlyMap<string, number>;
   /** The move that can still be undone. */
   undoable: UnsentDecisionCardMove | null;
   unsent: ReadonlyMap<string, UnsentDecisionCardMove>;
@@ -279,6 +282,15 @@ const sameVersion = (a: DecisionCard, b: DecisionCard): boolean =>
 
 /** The levels a card can stand at, the most pressing first. */
 export const DECISION_CARD_PRIORITIES = [5, 4, 3, 2, 1] as const satisfies DecisionCardPriority[];
+
+/** Whether an answer here already gave this card's chat full access, so the card doesn't offer it. */
+export function chatGivenAccess(
+  stack: Pick<DecisionStackSnapshot, "accessGiven">,
+  card: Pick<DecisionCard, "sessionId" | "createdAt">,
+): boolean {
+  // One made later asks after that, so the access may have been turned off again.
+  return Date.parse(card.createdAt) <= (stack.accessGiven.get(card.sessionId) ?? -Infinity);
+}
 
 /** What a card stands at: a server from before priorities says nothing. */
 export const decisionCardPriority = (card: DecisionCard): DecisionCardPriority =>
@@ -583,6 +595,7 @@ export class DecisionStackStore {
   private given: ReadonlyMap<string, DecisionCardRequestAnswered> = new Map();
   /** Answers that didn't count, until the person has put them away. */
   private lost: DecisionCardLost[];
+  private accessGiven: ReadonlyMap<string, number> = new Map();
   /** Who waits to hear whether a move went out. */
   private waiters = new Map<string, ((sent: boolean) => void)[]>();
   /** Whether the last write to storage worked, so it can be believed. */
@@ -726,6 +739,7 @@ export class DecisionStackStore {
       withAgents,
       away,
       settled,
+      accessGiven: this.accessGiven,
       undoable: this.undoable(),
       unsent,
       picks: this.picks,
@@ -1188,6 +1202,7 @@ export class DecisionStackStore {
     this.keep((moves) => [...moves.filter((each) => each.cardId !== card.id), unsent]);
     this.latestId = unsent.id;
     this.moved.set(unsent.id, card);
+    this.setAccessGiven(unsent, Infinity);
     // Put away, the card keeps them.
     if (wordsOf(move)) this.setDraft(card.id, "");
     if (this.currentId === card.id) this.currentId = next?.id ?? null;
@@ -1398,7 +1413,17 @@ export class DecisionStackStore {
     );
   }
 
+  /** Which chats' other cards don't offer the access again. Null when nothing was given after all. */
+  private setAccessGiven({ move, request }: UnsentDecisionCardMove, at: number | null): void {
+    if (move.kind !== "approval" || !move.access || !request) return;
+    const given = new Map(this.accessGiven);
+    if (at === null) given.delete(request.sessionId);
+    else given.set(request.sessionId, at);
+    this.accessGiven = given;
+  }
+
   private forget(move: UnsentDecisionCardMove, sent = false): void {
+    this.setAccessGiven(move, null);
     clearTimeout(this.timers.get(move.id));
     this.timers.delete(move.id);
     this.tries.delete(move.id);
@@ -1507,13 +1532,21 @@ export class DecisionStackStore {
     const card =
       this.loaded?.cards.find((each) => each.id === entry.cardId) ?? this.moved.get(entry.id);
     let failure: unknown = null;
+    const access = move.kind === "approval" && move.access === true;
+    let takeBack: (() => Promise<void>) | null = null;
+    let given = false;
     try {
+      // Given first, as in the chat: when that is refused, nothing has been allowed either.
+      if (access) {
+        takeBack = await giveChatAccess(client, at);
+        given = true;
+      }
       if (await sendRequestMove(client, at, move, entry.id)) {
         this.settle(entry, card, move);
         return this.changed();
       }
     } catch (error) {
-      if (this.stopped) return;
+      if (this.stopped && !takeBack) return;
       failure = error;
       // A question's answer waits for the connection. An approval, or a secret, doesn't.
       if (!refusal(error) && !sentOnce(move)) return this.delay(entry.id);
@@ -1528,9 +1561,11 @@ export class DecisionStackStore {
       if (became === "told") return await this.letGo(entry);
     }
     const outcome = await readDecisionCardRequestOutcome(client, at).catch(() => undefined);
+    // An approval that doesn't count takes the access that came with it along.
+    if (takeBack && !(outcome && isOwnOutcome(outcome, move, subjectId))) await takeBack();
     if (this.stopped) return;
     if (outcome && !(move.kind === "approval" && move.edits)) {
-      if (isOwnOutcome(outcome, move, subjectId)) {
+      if (isOwnOutcome(outcome, move, subjectId) && given === access) {
         this.settle(entry, card, move);
         this.changed();
         return void this.refresh();
@@ -1608,6 +1643,7 @@ export class DecisionStackStore {
     given?: DecisionCardRequestAnswered,
   ): void {
     this.forget(entry, !given);
+    if (!given) this.setAccessGiven(entry, Date.now());
     // Said as on every other device: "Approved", whatever the button was called.
     const answer = given ?? (move.kind === "approval" ? approvalAnswered(move) : undefined);
     this.reads += 1;

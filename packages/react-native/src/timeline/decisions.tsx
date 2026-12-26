@@ -36,7 +36,7 @@ import {
   DecisionLink,
   DecisionMeta,
 } from "./decision-card";
-import { FramedDecision, useDecisionFrame, useNotePins } from "./decision-frame";
+import { FramedDecision, useDecisionFrame, useRoomAtButtons } from "./decision-frame";
 import { type ApprovalStripProps, defaultApprovalStripMessages } from "./decisions/messages";
 import { NativeReviewContent } from "./decisions/review-content";
 import {
@@ -159,7 +159,7 @@ function WaitingApprovals({
   // In a frame everything but the buttons scrolls, at every size.
   const framed = useDecisionFrame() !== null;
   const headerScrolls = largeText || framed;
-  const notePins = useNotePins();
+  const room = useRoomAtButtons();
   const [pending, setPending] = useState<Record<string, "approve" | "reject">>({});
   const [settled, setSettled] = useState<Record<string, "approve" | "reject">>({});
   const [details, setDetails] = useState<Record<string, boolean>>({});
@@ -908,11 +908,19 @@ function WaitingApprovals({
       lead={framed ? null : lead(edit)}
     />
   );
+  // In a card that fills the screen, what is asked keeps the room where there is little.
+  const standingScrolls = framed && !room.standing;
   const actions = (edit: ToolReviewEdit | null) =>
-    standingChoice ? (
+    standingChoice && !standingScrolls ? (
       <>
         {buttons(edit)}
-        {standingChoice}
+        {framed ? (
+          <View style={{ paddingBottom: 12, paddingHorizontal: 4, paddingTop: 8 }}>
+            {standingChoice}
+          </View>
+        ) : (
+          standingChoice
+        )}
       </>
     ) : (
       buttons(edit)
@@ -932,7 +940,7 @@ function WaitingApprovals({
       const editing = edit?.editing === true;
       // What the press does stays in sight, except where it would take the room of
       // what is asked or of the text being written.
-      const pinned = notePins && !editing;
+      const pinned = room.note && !editing;
       return (
         <FramedDecision
           key={request}
@@ -950,6 +958,7 @@ function WaitingApprovals({
           {pinned ? null : accessLine}
           {failureLine}
           {link ? <View style={{ flexDirection: "row" }}>{link}</View> : null}
+          {standingScrolls ? standingChoice : null}
         </FramedDecision>
       );
     }

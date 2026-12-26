@@ -40,6 +40,8 @@ export type DecisionFrame = {
   title: string;
   footer: string;
   button: string;
+  /** The second way to approve scrolls with the text: there is no room for it at the buttons. */
+  standingScrolls?: boolean | undefined;
 };
 const Frame = createContext<DecisionFrame | null>(null);
 export const DecisionFrameProvider = Frame.Provider;
