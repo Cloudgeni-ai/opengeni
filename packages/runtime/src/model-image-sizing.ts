@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import { withImageMemory } from "./image-memory";
 
 export type SizedImage = {
@@ -64,6 +64,18 @@ let sizedImageBytes = 0;
  */
 const REQUEST_IMAGE_SIZING_CONCURRENCY = 4;
 
+/** WebP qualities tried in this order; the first that fits its budget is sent. */
+const WEBP_QUALITIES = [90, 65, 45] as const;
+/**
+ * When the lossless rendition is this many times over the budget, the highest
+ * quality rarely fits either: for scans and screenshots it takes about a
+ * quarter to a third of the lossless size. All qualities are then encoded at
+ * once, so the request waits for one encode instead of three. Below it they
+ * are encoded one after another, since the first one is usually the answer.
+ * This decides only what is encoded early, never which rendition is sent.
+ */
+const ENCODE_TOGETHER_FROM = 4;
+
 type RequestImages = {
   previous: ReadonlyMap<string, RememberedImage>;
   current: Map<string, RememberedImage>;
@@ -88,6 +100,27 @@ function rememberSizedImage(key: string, image: RememberedImage) {
   }
   sizedImages.set(key, image);
   sizedImageBytes += size;
+}
+
+/** The WebP renditions of an oriented, resized image, in the order they are considered. */
+async function* webpRenditions(pipeline: Sharp, together: boolean) {
+  if (!together) {
+    for (const quality of WEBP_QUALITIES)
+      yield await pipeline.clone().webp({ quality }).toBuffer({ resolveWithObject: true });
+    return;
+  }
+  // Encoding the finished pixels gives the same bytes as starting from the
+  // source each time, with one decode and resize instead of three.
+  const { data, info } = await pipeline.clone().raw().toBuffer({ resolveWithObject: true });
+  const { width, height, channels } = info;
+  const encodes = WEBP_QUALITIES.map((quality) =>
+    sharp(data, { raw: { width, height, channels } })
+      .webp({ quality })
+      .toBuffer({ resolveWithObject: true }),
+  );
+  // An encode nobody waits for any more must not fail the process.
+  for (const encode of encodes) encode.catch(() => undefined);
+  for (const encode of encodes) yield await encode;
 }
 
 /** Image count never changes an image's projection. */
@@ -162,10 +195,14 @@ function createHeldImageSizer(
               .toBuffer({ resolveWithObject: true })
           : await pipeline.clone().png().toBuffer({ resolveWithObject: true });
         let outputType = asJpeg ? "image/jpeg" : "image/png";
-        for (const quality of [90, 65, 45]) {
-          if (Math.ceil(resized.data.length / 3) * 4 <= encodedBudget) break;
-          resized = await pipeline.clone().webp({ quality }).toBuffer({ resolveWithObject: true });
-          outputType = "image/webp";
+        const firstLength = Math.ceil(resized.data.length / 3) * 4;
+        if (firstLength > encodedBudget) {
+          const together = firstLength >= ENCODE_TOGETHER_FROM * encodedBudget;
+          for await (const rendition of webpRenditions(pipeline, together)) {
+            resized = rendition;
+            outputType = "image/webp";
+            if (Math.ceil(resized.data.length / 3) * 4 <= encodedBudget) break;
+          }
         }
         // Prefer a smaller, readable rendition to progressively destroying
         // high-frequency detail at the lowest codec quality.
