@@ -866,7 +866,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                     onPress={() => void store.refresh()}
                     style={{ paddingHorizontal: 24 }}
                   />
-                  {also ? <AlsoLine {...also} /> : null}
+                  {also ? <AlsoLine {...also} alone /> : null}
                 </Empty>
               ) : (
                 <Empty
@@ -891,7 +891,7 @@ export function NativeDecisionDeck(props: NativeDecisionDeckProps) {
                       style={{ paddingHorizontal: 24 }}
                     />
                   ) : null}
-                  {also ? <AlsoLine {...also} /> : null}
+                  {also ? <AlsoLine {...also} alone /> : null}
                 </Empty>
               )}
               {shown.map(({ card, mode, way, from }) => {
