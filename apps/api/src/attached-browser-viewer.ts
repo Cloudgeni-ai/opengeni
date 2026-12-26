@@ -9,7 +9,7 @@ import {
   type AttachedBrowserViewer,
   listAttachedBrowserDevices,
 } from "@opengeni/db";
-import { ApiHttpError } from "./http/api-error";
+import { API_PUBLIC_ERROR_MESSAGE_MAX_BYTES, ApiHttpError } from "./http/api-error";
 
 /**
  * The refusal for a person's own Chrome that can't be reached now: the
@@ -54,35 +54,50 @@ export async function attachedBrowserViewer(
   return { accountId: grant.accountId, workspaceId, subjectId };
 }
 
-/** At most this many attached browsers are named in one refusal. */
-const NAMED_ATTACHED_BROWSERS = 10;
+const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+
+/** A name people wrote, in quotation marks and short enough that an id after
+ * it is never cut off. */
+function shortName(name: string, maxBytes: number): string {
+  if (utf8Bytes(name) <= maxBytes) return `"${name}"`;
+  let kept = "";
+  for (const character of name) {
+    if (utf8Bytes(kept + character) > maxBytes - utf8Bytes("…")) break;
+    kept += character;
+  }
+  return `"${kept}…"`;
+}
 
 /** The refusal for a connected machine's id given as a `deviceId`: names the
- * machine, and the attached browsers this caller can use instead. */
+ * machine and what this caller can use instead, that machine's own browsers
+ * first. Names only as many browsers as fit whole in a public error message. */
 export function machineAsAttachedBrowserMessage(
   machine: { sandboxId: string; machineName: string },
   inventory: AttachedBrowserDeviceListResponse,
 ): string {
-  const machineNames = new Map(
-    inventory.bridges.map((bridge) => [bridge.enrollmentId, bridge.machineName]),
-  );
-  const usable = inventory.devices.filter(
-    (device) => device.state === "connected" && device.capabilities.debuggerAttachment,
-  );
-  const named = usable.slice(0, NAMED_ATTACHED_BROWSERS).map((device) => {
+  const wrongId = `This deviceId is the connected machine ${shortName(machine.machineName, 60)}, not an attached browser.`;
+  const bridges = new Map(inventory.bridges.map((bridge) => [bridge.enrollmentId, bridge]));
+  const onMachine = (device: { enrollmentId: string }) =>
+    bridges.get(device.enrollmentId)?.sandboxId === machine.sandboxId;
+  const usable = inventory.devices
+    .filter((device) => device.state === "connected" && device.capabilities.debuggerAttachment)
+    .sort((left, right) => Number(onMachine(right)) - Number(onMachine(left)));
+  if (usable.length === 0)
+    return `${wrongId} No attached browser you can use is connected right now. Leave out deviceId to get the steps for connecting one.`;
+  const named = usable.map((device) => {
     const label =
-      device.profileLabel && device.profileLabel !== device.name ? ` (${device.profileLabel})` : "";
-    const on = machineNames.get(device.enrollmentId);
-    return `"${device.name}"${label}${on ? ` on "${on}"` : ""}, deviceId ${device.id}`;
+      device.profileLabel && device.profileLabel !== device.name
+        ? ` (${shortName(device.profileLabel, 40)})`
+        : "";
+    const on = bridges.get(device.enrollmentId)?.machineName;
+    return `${shortName(device.name, 40)}${label}${on ? ` on ${shortName(on, 40)}` : ""}, deviceId ${device.id}`;
   });
-  const more = usable.length - named.length;
-  return [
-    `This deviceId is the connected machine "${machine.machineName}", not an attached browser.`,
-    named.length > 0
-      ? `Attached browsers you can use: ${named.join("; ")}${more > 0 ? `; and ${more} more` : ""}.`
-      : "No attached browser you can use is connected right now.",
-    `To open a managed browser on that machine instead, use placement kind connected_machine with sandboxId ${machine.sandboxId}.`,
-  ].join(" ");
+  const message = (count: number) =>
+    `${wrongId} To open a managed browser on that machine, use placement kind connected_machine with sandboxId ${machine.sandboxId}; this chat then runs there too. ` +
+    `Attached browsers you can use: ${named.slice(0, count).join("; ")}${count < named.length ? `; and ${named.length - count} more` : ""}.`;
+  let count = named.length;
+  while (count > 1 && utf8Bytes(message(count)) > API_PUBLIC_ERROR_MESSAGE_MAX_BYTES) count -= 1;
+  return message(count);
 }
 
 /** Explains a `deviceId` that is a connected machine the caller can use. Any
