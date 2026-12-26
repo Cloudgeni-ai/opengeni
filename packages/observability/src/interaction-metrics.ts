@@ -127,6 +127,44 @@ const INTERACTION_INTERVENTION_OUTCOMES = new Set([
   "cancelled",
 ]);
 
+/**
+ * Operations refused because a machine is offline, by a fixed hashed group of
+ * the machine. The failure alert leaves out the machine with the most, so one
+ * laptop that was closed can't raise it, however often a script asks. A
+ * failure whose machine is unknown, or is a cloud sandbox of ours, is "other"
+ * and always counts.
+ */
+const INTERACTION_OFFLINE_METRIC = {
+  name: "opengeni_interaction_offline_operations_total",
+  help: "Browser and Computer operations refused because the machine was offline, by operation and by a fixed hashed group of the person's machine ('other' for a cloud sandbox or an unknown machine). Programs attaching to a live view are not counted.",
+} as const;
+const OFFLINE_REASON = "control_agent_offline";
+const OTHER_MACHINE_GROUP = "other";
+export const INTERACTION_MACHINE_GROUPS: readonly string[] = Array.from(
+  { length: 16 },
+  (_, index) => String(index).padStart(2, "0"),
+);
+const MACHINE_GROUP_LABELS = new Set([...INTERACTION_MACHINE_GROUPS, OTHER_MACHINE_GROUP]);
+
+export function initializeInteractionOfflineMetrics(
+  observability: Observability,
+  operations: Iterable<{ resource: string; operation: string }>,
+): void {
+  try {
+    for (const { resource, operation } of operations) {
+      for (const machine_group of MACHINE_GROUP_LABELS) {
+        observability.incrementCounter({
+          ...INTERACTION_OFFLINE_METRIC,
+          labels: { resource, operation, machine_group },
+          amount: 0,
+        });
+      }
+    }
+  } catch {
+    recordObserverFailure(observability, "interaction_operation");
+  }
+}
+
 export type InteractionOperationMetricObservation = {
   resource: string;
   operation: string;
@@ -134,6 +172,8 @@ export type InteractionOperationMetricObservation = {
   mode: string;
   /** Bounded failure reason; `none` for successful or non-failed outcomes. */
   reason?: string | undefined;
+  /** Group of the person's machine that was offline (INTERACTION_MACHINE_GROUPS). */
+  machineGroup?: string | undefined;
   durationMs: number;
   replayed?: boolean | undefined;
 };
@@ -158,6 +198,17 @@ export function interactionOperationMetricObserver(
         help: "Browser and Computer operations by bounded resource, operation, mode, outcome, and failure reason.",
         labels: { resource, operation, mode, outcome, reason },
       });
+      if (reason === OFFLINE_REASON && mode !== "automated") {
+        const group = observation.machineGroup ?? OTHER_MACHINE_GROUP;
+        observability.incrementCounter({
+          ...INTERACTION_OFFLINE_METRIC,
+          labels: {
+            resource,
+            operation,
+            machine_group: MACHINE_GROUP_LABELS.has(group) ? group : OTHER_MACHINE_GROUP,
+          },
+        });
+      }
       observability.observeHistogram({
         name: "opengeni_interaction_operation_duration_seconds",
         help: "Browser and Computer operation duration in seconds.",

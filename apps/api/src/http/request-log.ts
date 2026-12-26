@@ -8,6 +8,7 @@ import {
   interactionFailureReasonFromError,
   observeInteractionRouteOutcome,
 } from "../interaction-metrics";
+import { offlineConnectedMachineId } from "./interaction-control-error";
 import { registeredHandlerRoutePath } from "./registered-route-label";
 import {
   type HttpRejectionFacts,
@@ -95,6 +96,7 @@ export function installRequestCompletionLog(
             durationMs: durationSeconds * 1000,
             rejectionReason: rejection?.reason,
             failureReason: status >= 400 ? interactionFailureReasonFromError(c.error) : null,
+            offlineMachineId: offlineConnectedMachineId(c.error),
           });
           if (isOAuthCallbackRoute(route)) {
             observeOAuthCallback(observability, {
@@ -155,6 +157,7 @@ export function installRequestCompletionLog(
             durationMs: durationSeconds * 1000,
             rejectionReason: rejection.reason,
             failureReason: interactionFailureReasonFromError(error),
+            offlineMachineId: offlineConnectedMachineId(error),
           });
           observability.recordHttpRejection({
             method: c.req.method,

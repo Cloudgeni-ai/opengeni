@@ -9,14 +9,24 @@ import {
   type InteractionInterventionMutationResponse,
 } from "@opengeni/contracts";
 import { createObservability } from "@opengeni/observability";
-import { BrowserControlRequestError } from "@opengeni/runtime/sandbox";
+import {
+  agentErrorToControlError,
+  BrowserControlRequestError,
+  offlineAgentError,
+} from "@opengeni/runtime/sandbox";
+import type { AppDependencies } from "@opengeni/core";
 import { Hono } from "hono";
+import { installFallbackHandlers } from "../src/http/fallback-handlers";
+import { interactionControlApiError } from "../src/http/interaction-control-error";
+import { installRequestCompletionLog } from "../src/http/request-log";
 import {
   rejectedTargetTelemetryKey,
   rejectedWorkspaceTelemetryKey,
 } from "../src/http/rejection-telemetry";
 import {
+  initializeInteractionRouteMetrics,
   interactionFailureReasonFromError,
+  markAutomatedInteractionAttachment,
   observeBrowserActionResult,
   observeComputerActionResult,
   observeInteractionRouteOutcome,
@@ -34,6 +44,79 @@ const settings = {
   observabilityOtlpEndpoint: "",
   observabilityOtlpHeaders: "",
 };
+
+describe("operations refused by an offline machine", () => {
+  const offlineSeries = async (observability: ReturnType<typeof createObservability>) =>
+    (await observability.prometheusMetrics())
+      .split("\n")
+      .filter((line) => line.startsWith("opengeni_interaction_offline_operations_total{"));
+
+  test("each machine counts under its own fixed group, and an unknown one under other", async () => {
+    const observability = createObservability(settings, { component: "api" });
+    initializeInteractionRouteMetrics(observability);
+    const start = await offlineSeries(observability);
+    expect(start.length).toBeGreaterThan(0);
+    expect(start.every((line) => line.endsWith(" 0"))).toBe(true);
+
+    const app = new Hono();
+    installRequestCompletionLog(
+      { settings } as unknown as AppDependencies,
+      app,
+      observability,
+      new WeakMap(),
+      () => undefined,
+    );
+    installFallbackHandlers(app, {} as never, new WeakMap(), () => undefined);
+    const browser = "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId";
+    const refuse = (machine: string | undefined) => {
+      throw interactionControlApiError(
+        agentErrorToControlError(offlineAgentError("offline", true), null, machine ?? null),
+        "browser",
+        "read",
+      )!;
+    };
+    app.get(`${browser}/targets`, (context) => refuse(context.req.query("machine")));
+    app.post(`${browser}/attachments`, (context) => {
+      markAutomatedInteractionAttachment(context);
+      return refuse("machine-a");
+    });
+
+    const at = "http://api.test/v1/workspaces/workspace-a/browser-sessions";
+    for (const path of [
+      "browser-1/targets?machine=machine-a",
+      "browser-2/targets?machine=machine-a",
+      "browser-3/targets?machine=machine-b",
+      "browser-4/targets",
+    ]) {
+      expect((await app.request(`${at}/${path}`)).status).toBe(503);
+    }
+    // A program attaching to a live view stays out, as in the alert.
+    expect((await app.request(`${at}/browser-1/attachments`, { method: "POST" })).status).toBe(503);
+
+    const lines = await offlineSeries(observability);
+    expect(lines).toHaveLength(start.length);
+    const counted = lines
+      .filter((line) => !line.endsWith(" 0"))
+      .map((line) => ({
+        operation: /operation="([^"]+)"/.exec(line)![1],
+        group: /machine_group="([^"]+)"/.exec(line)![1],
+        count: Number(line.split(" ").at(-1)),
+      }));
+    expect(counted.every(({ operation }) => operation === "observe")).toBe(true);
+    expect(counted.find(({ group }) => group === "other")?.count).toBe(1);
+    expect(
+      counted
+        .filter(({ group }) => group !== "other")
+        .map(({ count }) => count)
+        .sort(),
+    ).toEqual([1, 2]);
+    const metrics = await observability.prometheusMetrics();
+    expect(metrics).not.toContain("machine-a");
+    expect(metrics).toMatch(
+      /opengeni_interaction_operations_total\{[^}]*mode="semantic"[^}]*reason="control_agent_offline"[^}]*\} 4\b/,
+    );
+  });
+});
 
 describe("interaction metrics projection", () => {
   test("a wait and a click have distinct reasons, one metric and one log attribution each, even on HTTP 200", async () => {

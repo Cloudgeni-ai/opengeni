@@ -163,6 +163,9 @@ export class SelfhostedControlError extends Error {
   /** Exact inner control request that produced this failure. Safe opaque
    * correlation only; never a NATS subject, token, or machine credential. */
   readonly controlRequestId: string | null;
+  /** The person's own machine whose agent is offline, when the thrower knows
+   *  it. Never set for a cloud sandbox. Only for telemetry, and only hashed. */
+  readonly offlineConnectedMachineId: string | null;
   readonly detail: Record<string, string>;
 
   constructor(input: {
@@ -178,6 +181,7 @@ export class SelfhostedControlError extends Error {
     neverSent?: boolean;
     connectionReplaced?: boolean;
     controlRequestId?: string | null;
+    offlineConnectedMachineId?: string | null;
     detail?: Record<string, string>;
   }) {
     // Every failed process start is reduced to the program's name, so no
@@ -200,6 +204,7 @@ export class SelfhostedControlError extends Error {
     this.neverSent = input.neverSent ?? false;
     this.connectionReplaced = input.connectionReplaced ?? false;
     this.controlRequestId = input.controlRequestId ?? null;
+    this.offlineConnectedMachineId = input.offlineConnectedMachineId ?? null;
     this.detail =
       startFailure && input.detail
         ? Object.fromEntries(
@@ -238,6 +243,7 @@ export class SelfhostedControlError extends Error {
 export function agentErrorToControlError(
   err: AgentError,
   controlRequestId: string | null = null,
+  connectedMachineId: string | null = null,
 ): SelfhostedControlError {
   const message = err.message || `agent error (${err.code})`;
   const detail = err.detail ?? {};
@@ -256,6 +262,7 @@ export function agentErrorToControlError(
         neverSent: detail[NEVER_SENT_DETAIL_KEY] === "1",
         connectionReplaced: detail[CONNECTION_REPLACED_DETAIL_KEY] === "1",
         controlRequestId,
+        offlineConnectedMachineId: connectedMachineId,
         detail,
       });
     case ErrorCode.ERROR_CODE_TIMEOUT:

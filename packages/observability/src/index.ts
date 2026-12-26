@@ -112,6 +112,8 @@ export {
 export {
   type InteractionOperationMetricObservation,
   interactionOperationMetricObserver,
+  initializeInteractionOfflineMetrics,
+  INTERACTION_MACHINE_GROUPS,
   type InteractionAuthMetricObservation,
   interactionAuthMetricObserver,
   type InteractionInterventionMetricObservation,

@@ -288,6 +288,11 @@ export class SelfhostedCalls {
     }
   }
 
+  /** A person's own machine, or null for a compute sandbox. */
+  private connectedMachineId(): string | null {
+    return this.backendId === "selfhosted" ? this.agentId : null;
+  }
+
   protected async admitOperation(
     commandPolicy: boolean,
     noWake = false,
@@ -335,6 +340,7 @@ export class SelfhostedCalls {
         reason: "agent_offline",
         retryable: false,
         agentOffline: true,
+        offlineConnectedMachineId: this.connectedMachineId(),
       });
     }
     if (!connectedMachineWorkspaceRootsEqual(resolved.workspaceRoot, this.workspaceRoot)) {
@@ -584,7 +590,7 @@ export class SelfhostedCalls {
         return res.result;
       }
       const error = res.error
-        ? agentErrorToControlError(res.error, req.requestId)
+        ? agentErrorToControlError(res.error, req.requestId, this.connectedMachineId())
         : agentErrorToControlError(
             {
               code: 7, // ERROR_CODE_PROTOCOL — an empty result is a protocol violation
