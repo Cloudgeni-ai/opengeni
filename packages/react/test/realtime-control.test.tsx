@@ -1749,6 +1749,16 @@ describe("ordinary session Codex realtime control", () => {
         picked: codex,
         models: [model(codex), model(max, { organizationDefault: true })],
       },
+      // A pick the person can't use here doesn't: the workspace's choice starts.
+      {
+        expected: mini,
+        picked: max,
+        models: [
+          model(codex),
+          model(max, { available: false }),
+          model(mini, { workspaceDefault: true }),
+        ],
+      },
     ];
     for (const [index, { expected, models, picked }] of cases.entries()) {
       const workspaceId = `77777777-7777-4777-8777-77777777777${index}`;
