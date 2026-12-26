@@ -1194,6 +1194,7 @@ describe("the stack of decision cards on a phone", () => {
 
   for (const [size, stands] of [
     [1, "row"],
+    [1.3, "row"],
     [1.35, null],
   ] as const)
     test(`at text size ${size} a label stands ${stands ? "beside" : "above"} what it says`, async () => {

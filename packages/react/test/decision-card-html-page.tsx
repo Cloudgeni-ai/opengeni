@@ -1,5 +1,5 @@
 // The page `decision-card-html.browser.e2e.ts` opens: the production stack with
-// one card, whose middle is the HTML in the address.
+// one card, whose middle is the HTML in the address, or whatever `card` there says.
 import { createRoot } from "react-dom/client";
 import { AppContext } from "../src/app/app-context";
 import { DecisionDeck } from "../src/app/components/decision-cards/deck";
@@ -23,12 +23,20 @@ configurePageAppHost({
   } as unknown as NavigationHost,
 });
 
+const drawn = (width: number, height: number) =>
+  `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#8aa"/></svg>`,
+  )}`;
+
 const asked = new URLSearchParams(location.search);
 const fixture = createDecisionCardsFixture({
   scenario: "drawn-deposit",
-  pictures: {},
+  // As tall as a phone's screenshot, and a little more.
+  pictures: { tall: drawn(400, 1300) },
   html: asked.get("html") ?? undefined,
 });
+const written = asked.get("card");
+if (written) fixture.change("deposit", { changed: null, html: null, ...JSON.parse(written) });
 if (asked.has("choices")) {
   fixture.change("deposit", {
     changed: null,
@@ -39,6 +47,10 @@ if (asked.has("choices")) {
     suggestedChoiceId: "once",
   });
 }
+// Moves what the card says by single pixels, as other fonts and words would.
+const space = document.createElement("style");
+space.textContent = `[data-decision-card-scroller]::before{content:"";display:block;margin-top:${Number(asked.get("space"))}px}`;
+document.head.append(space);
 const store = new DecisionStackStore({
   client: fixture.client,
   subjectId: DECISION_CARDS_FIXTURE_SUBJECT,

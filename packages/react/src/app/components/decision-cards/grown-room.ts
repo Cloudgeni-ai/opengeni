@@ -3,6 +3,12 @@ import { useLayoutEffect, useState, type RefObject } from "react";
 /** What the cards get beside the list, as long as what they say fits in it. */
 export const CARD_ROOM = 640;
 
+/**
+ * How much of the room is more than the usual, for what sizes itself by it. That
+ * leaves this out, or it would grow with the room and never fit.
+ */
+export const EXTRA_ROOM = "--og-decision-extra-room";
+
 /** What scrolls in the card on top: its own text, a question's form or an approval's review. */
 const SCROLLS = [
   "[data-decision-card-scroller]",
@@ -30,6 +36,7 @@ export function useGrownRoom(
     if (!node || card === null) return;
     let scroller: Element | null = null;
     const measure = () => {
+      node.style.setProperty(EXTRA_ROOM, `${Math.max(0, node.clientHeight - CARD_ROOM)}px`);
       if (!scroller) return;
       const missing = scroller.scrollHeight - scroller.clientHeight;
       // Already as tall as the window lets it be.
