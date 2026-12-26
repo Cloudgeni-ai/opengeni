@@ -1236,6 +1236,20 @@ describe("the stack of decision cards on a phone", () => {
       expect(label.parentElement!.getAttribute("data-direction")).toBe(stands);
     });
 
+  for (const [size, says] of [
+    [1, true],
+    [1.35, false],
+  ] as const)
+    test(`at text size ${size} the top line ${says ? "names" : "leaves out"} the workspace`, async () => {
+      fontScale = size;
+      await open("questions");
+      fontScale = 1;
+      const chat = buttons().find((each) => nameOf(each).startsWith("Open chat"))!;
+      expect(chat.textContent!.includes("\u00b7")).toBe(says);
+      // A screen reader has room for it all.
+      expect(nameOf(chat)).toContain("Ski club");
+    });
+
   for (const [scenario, title, controls] of [
     [
       "everything",
