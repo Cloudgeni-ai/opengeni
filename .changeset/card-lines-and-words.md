@@ -2,6 +2,7 @@
 "@opengeni/api-router": patch
 "@opengeni/core": patch
 "@opengeni/db": patch
+"@opengeni/observability": patch
 "@opengeni/react": patch
 "@opengeni/react-native": patch
 ---
