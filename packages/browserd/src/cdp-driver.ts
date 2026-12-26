@@ -368,6 +368,7 @@ export class AgentBrowserDriver extends BrowserActions implements BrowserInterac
     await this.requireTargetInfo(connection, targetId);
     this.closingTargetIds.add(targetId);
     try {
+      await this.keepBrowserOpenWithout(connection, targetId);
       await connection.send("Target.closeTarget", { targetId });
     } catch (error) {
       this.closingTargetIds.delete(targetId);
@@ -394,6 +395,21 @@ export class AgentBrowserDriver extends BrowserActions implements BrowserInterac
     } catch (error) {
       throw closedTargetListFailure(error);
     }
+  }
+
+  /** Chrome with a window quits when its last tab closes. The next call would
+   * then find the connection ended, and fail if it changes anything. So the
+   * last tab of a managed browser is replaced by a blank one first. In the
+   * person's own Chrome the extension does the same; a browser context shares
+   * a process that outlives its tabs. */
+  private async keepBrowserOpenWithout(
+    connection: BrowserCdpConnection,
+    targetId: string,
+  ): Promise<void> {
+    if (this.targetLifecycle === "cdp" || this.browserContextId) return;
+    const infos = await this.targetInfos(connection);
+    if (infos.some((info) => info.type === "page" && info.targetId !== targetId)) return;
+    await connection.send("Target.createTarget", { url: "about:blank", background: true });
   }
 
   /** Close the tabs this session opened in the person's browser that are
