@@ -293,6 +293,21 @@ test("a daily schedule already told about failures pauses once a run says no pla
   ).toMatchObject({ state: "paused", reason: "subscription_plan_excludes_model" });
 });
 
+test("a daily schedule whose run needs a verified card tells its owner that, without pausing", async () => {
+  const { task, sessionId } = await scheduleInChat();
+  await turnFailed(task, { code: "sandbox_card_required", recoveryHint: "user" });
+  await review();
+  const posted = await notices(sessionId);
+  expect(posted).toHaveLength(1);
+  expect(posted[0]?.payload).toMatchObject({ title: "Schedule needs attention" });
+  expect(String(posted[0]?.payload.body)).toContain(
+    "because the organization needs a verified card to use sandboxes. The organization's owner can verify one under Billing in the organization settings.",
+  );
+  expect((await getScheduledTask(client.db, workspace.workspaceId, task.id))?.status).toBe(
+    "active",
+  );
+});
+
 /** Runs settled one after another, written without the admission triggers. */
 async function settleRuns(task: ScheduledTask, ...errors: string[]) {
   await shared.admin.begin(async (sql) => {

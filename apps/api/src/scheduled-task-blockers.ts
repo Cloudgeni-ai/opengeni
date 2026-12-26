@@ -197,6 +197,12 @@ const TURN_FAILURE_TEXT: Record<string, FailureText> = {
     cause: "its model provider reported a billing problem",
     fix: "Check billing with that provider or choose another model for it.",
   },
+  // Also reported while the organization's one trial sandbox is in use, so this
+  // doesn't say the trial is used up.
+  sandbox_card_required: {
+    cause: "the organization needs a verified card to use sandboxes",
+    fix: "The organization's owner can verify one under Billing in the organization settings.",
+  },
 };
 
 /** Plain words for a turn's failure, or null for one this release doesn't word. */

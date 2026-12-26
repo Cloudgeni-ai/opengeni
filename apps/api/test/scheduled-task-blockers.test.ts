@@ -415,6 +415,10 @@ describe("decideScheduledTaskBlocker", () => {
     expect(message([failed({ code: "something_new" })])).toContain(
       "Open the latest run to see why.",
     );
+    // Closed for hours, for a day or until there is credit: only the run says which.
+    expect(message([failed({ code: "sandbox_compute_unavailable" })])).toContain(
+      "Open the latest run to see why.",
+    );
     // A run refused before it started did nothing with its event, paused or not.
     expect(
       message(
@@ -429,6 +433,45 @@ describe("decideScheduledTaskBlocker", () => {
         events,
       ),
     ).toEndWith("The event that started it wasn't handled and isn't tried again.");
+  });
+
+  const cardRequired = (overrides: Partial<ScheduledTaskBlockerRun> = {}) =>
+    run("failed", {
+      error: "scheduled_turn_failed",
+      turnFailure: {
+        code: "sandbox_card_required",
+        recoveryHint: "user",
+        waitReason: null,
+        refusal: null,
+        model: null,
+      },
+      ...overrides,
+    });
+  test("a scheduled run stopped for want of a verified card says who can verify one and where", () => {
+    // Told, never paused: the next run works once the card is verified.
+    expect(
+      decideScheduledTaskBlocker(facts([cardRequired()], { task: { schedule: daily } })),
+    ).toMatchObject({
+      kind: "block",
+      state: "notified",
+      message:
+        "The last scheduled run failed because the organization needs a verified card to use sandboxes. The organization's owner can verify one under Billing in the organization settings. The schedule keeps trying.",
+    });
+  });
+
+  test("an event's run stopped for want of a verified card says the same and what became of the event", () => {
+    expect(
+      decideScheduledTaskBlocker(
+        facts([cardRequired({ event: true, sessionId: chatId })], {
+          task: { schedule: { type: "manual" }, events: { once: false, completed: false } },
+        }),
+      ),
+    ).toMatchObject({
+      kind: "block",
+      state: "notified",
+      message:
+        "The last run failed because the organization needs a verified card to use sandboxes. The organization's owner can verify one under Billing in the organization settings. It runs again when the next event arrives. The event that started it may not have been handled and isn't tried again.",
+    });
   });
 
   test("a daily, weekly or one-time schedule tells the owner on its first failed run", () => {
