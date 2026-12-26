@@ -20,7 +20,8 @@
  *       executable source maps.
  *   (g) a package's built runtime, shipped source, or emitted declarations
  *       reference an @opengeni/* package that its published manifest does not
- *       declare.
+ *       declare, or its built runtime or a declaration its exports reach
+ *       references any other package the manifest does not declare.
  *   (h) a package's built runtime imports a name from another @opengeni/*
  *       package whose built entry does not export it by name, so Node and Bun
  *       would refuse to load it (scripts/dist-named-imports.ts).
@@ -37,6 +38,8 @@ import { artifactKernelWasmPackageSizeBudgets } from "./build-artifact-kernel-wa
 import { verifyDistNamedImports } from "./dist-named-imports";
 import {
   declarationModuleSpecifiers,
+  packageOfSpecifier,
+  reachableDeclarationFiles,
   runtimeModuleSpecifiers,
   type RuntimeLoader,
 } from "./publish-closure-imports";
@@ -518,6 +521,24 @@ function assertBuiltExportTargets(pkg: WorkspacePackage): void {
   }
 }
 
+/** The built declaration behind every export of a package. */
+function exportedDeclarationFiles(pkg: WorkspacePackage): string[] {
+  const files = new Set<string>();
+  const visit = (value: unknown): void => {
+    if (value && typeof value === "object") Object.values(value).forEach(visit);
+    if (typeof value !== "string") return;
+    for (const target of value.includes("*") ? expandSourcePattern(pkg.dir, value) : [value]) {
+      const declaration = target.endsWith(".d.ts") ? target : compiledTarget(target, "types");
+      const path = declaration && join(repoRoot, pkg.dir, declaration);
+      if (path && existsSync(path)) files.add(path);
+    }
+  };
+  const { exports, types } = pkg.packageJson as { exports?: unknown; types?: unknown };
+  visit(exports);
+  visit(types);
+  return [...files];
+}
+
 for (const pkg of publishable) {
   const pkgDir = pkg.dir;
   ensureBuilt(pkgDir);
@@ -593,10 +614,26 @@ function shippedSourceFiles(dir: string): string[] {
 // every external @opengeni/* specifier to be present in a published dependency
 // map. Runtime discovery includes ESM, dynamic import, and CommonJS require;
 // declaration discovery includes type-only imports/exports and reference types.
+//
+// Other packages are held to the same rule where a consumer resolves them: the
+// built runtime and the declarations its exports reach. Shipped source may name
+// packages that the build bundles.
+const knownUndeclaredPackages = new Map([
+  // Type only. A peer dependency can give a host a second copy of core, and an
+  // ordinary one installs Better Auth for hosts that never use it.
+  ["@opengeni/core", new Set(["better-auth"])],
+  // Sandbox providers the bundled Agents SDK loads on request, with an error
+  // that names the package to install.
+  ["@opengeni/runtime", new Set(["@blaxel/core", "@e2b/code-interpreter", "@vercel/sandbox"])],
+]);
 for (const pkg of publishable) {
   const distDir = join(repoRoot, pkg.dir, "dist");
   const sourceDir = join(repoRoot, pkg.dir, "src");
   const declaredRuntimePackages = new Set(workspaceDependencyNames(pkg, PUBLISHED_DEP_FIELDS));
+  const declaredPackages = new Set(
+    PUBLISHED_DEP_FIELDS.flatMap((field) => Object.keys(pkg.packageJson[field] ?? {})),
+  );
+  const consumerDeclarations = reachableDeclarationFiles(exportedDeclarationFiles(pkg));
   const importSurfaces = [
     ...(existsSync(distDir) ? builtContractFiles(distDir) : []),
     ...(existsSync(sourceDir) ? shippedSourceFiles(sourceDir) : []),
@@ -625,6 +662,20 @@ for (const pkg of publishable) {
         failures.push(
           `${path.slice(repoRoot.length + 1)} imports undeclared runtime workspace package ${importedPackage}. ` +
             `${pkg.name} must declare every externalized direct import in dependencies, peerDependencies, or optionalDependencies.`,
+        );
+      }
+      const resolvedByConsumer = path.endsWith(".d.ts")
+        ? consumerDeclarations.has(path)
+        : path.startsWith(distDir);
+      const needed = resolvedByConsumer && !importedPackage ? packageOfSpecifier(imported) : null;
+      if (
+        needed &&
+        !declaredPackages.has(needed) &&
+        !knownUndeclaredPackages.get(pkg.name)?.has(needed)
+      ) {
+        failures.push(
+          `${path.slice(repoRoot.length + 1)} imports undeclared package ${needed}. ` +
+            `${pkg.name} must declare it in dependencies, peerDependencies, or optionalDependencies.`,
         );
       }
     }

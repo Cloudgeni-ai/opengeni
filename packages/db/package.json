@@ -149,7 +149,8 @@
     "@opengeni/xai-subscription": "workspace:*",
     "drizzle-orm": "^0.45.2",
     "postal-mime": "2.7.5",
-    "postgres": "^3.4.7"
+    "postgres": "^3.4.7",
+    "zod": "^4.2.1"
   },
   "devDependencies": {
     "@opengeni/testing": "workspace:*",
