@@ -102,9 +102,9 @@ export function registerCapabilityContinuationRoutes(
   const { settings, db, bus, workflowClient } = deps;
   const { relatedSessionAccessFor } = helpers;
   // The person finished setup from a capability card the agent posted. Wake
-  // the agent once per card so it continues the request that needed it,
-  // unless the person already wrote since the card or the capability is not
-  // usable in this chat yet. Every skip is a normal 200 outcome.
+  // the agent once per card so it continues the request that needed it, also
+  // when they wrote something in between, unless the capability is not usable
+  // in this chat yet. Every skip is a normal 200 outcome.
   /**
    * What a continuation for a reconnected account names, or null while the
    * account is not active with the access its latest card asked for.

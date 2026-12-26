@@ -378,6 +378,36 @@ describe("capability continuation API", () => {
     ]);
   });
 
+  test("the agent goes on after setup on the card, also when the person wrote and it answered first", async () => {
+    const f = await fixture();
+    const session = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
+    const sent = await f.app.request(sessionsPath(f, `/${session.id}/events`), {
+      method: "POST",
+      headers: f.host,
+      body: JSON.stringify({
+        type: "user.message",
+        payload: { text: "I'm connecting it now. Go on when it is connected." },
+      }),
+    });
+    expect(sent.status, await sent.clone().text()).toBeLessThan(300);
+    const answering = await claim(f, session.id);
+    await settle(f, session.id, answering, true);
+    await settle(f, session.id, answering, false);
+    expect(await peekSessionWork(client.db, f.workspaceId, session.id)).not.toEqual({
+      kind: "runnable",
+    });
+
+    await connectFiken(f);
+    await attachFiken(f, session.id);
+    const queued = await continueAfterSetup(f, session.id, "api:fiken");
+    expect(((await queued.json()) as { outcome: string }).outcome).toBe("queued");
+    expect(await peekSessionWork(client.db, f.workspaceId, session.id)).toEqual({
+      kind: "runnable",
+    });
+    const again = await continueAfterSetup(f, session.id, "api:fiken");
+    expect(((await again.json()) as { outcome: string }).outcome).toBe("already_queued");
+  });
+
   test("cards that report themselves, unknown capabilities and agents send nothing", async () => {
     const f = await fixture();
     const session = await idleSessionWithFikenCard(f);

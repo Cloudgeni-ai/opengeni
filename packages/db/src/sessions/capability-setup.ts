@@ -49,8 +49,10 @@ export type EnqueueCapabilitySetupContinuationInput = {
   /** The authenticated person who finished setup. */
   requesterSubjectId: string;
   /**
-   * The card the caller checked readiness against (a card that found its
-   * setup already done). Nothing is queued once a newer card replaced it.
+   * Set by a card that found its setup already done: the card the caller
+   * checked readiness against. Nothing is queued once a newer card replaced
+   * it, or once the person has written since: when setup was finished isn't
+   * known here, so their message may have come after it and carries on.
    */
   cardEventId?: string;
 };
@@ -86,9 +88,12 @@ export function capabilitySetupContinuationDedupeKey(cardEventId: string): strin
 /**
  * Wake the agent once after the person finished setup from the latest card it
  * posted for `capabilityId`. The caller has already checked that the
- * capability is usable in this chat. Nothing is sent when no such card exists,
- * when the person has written since the card (their message carries on), or
- * when the request the card belongs to is someone else's. The update runs in
+ * capability is usable in this chat. Nothing is sent when no such card exists
+ * or when the request the card belongs to is someone else's. What the person
+ * wrote before they finished setup on the card doesn't matter: the agent may
+ * have answered it already, and it can't know that setup is done since. A
+ * message sent in the same moment costs one turn too many at most. A card that
+ * found its setup already done (`cardEventId`) is stricter. The update runs in
  * the person's receiving context, exactly as their own next message would.
  */
 export async function enqueueCapabilitySetupContinuation(
@@ -132,7 +137,7 @@ export async function enqueueCapabilitySetupContinuation(
     if (!session || session.status === "cancelled" || session.contentArchiveState !== null) {
       return { kind: "skip", reason: "session_closed" } as const;
     }
-    if (await userMessageAfterSequenceTx(tx, input, card.sequence)) {
+    if (input.cardEventId && (await userMessageAfterSequenceTx(tx, input, card.sequence))) {
       return { kind: "skip", reason: "later_message" } as const;
     }
     if (!session.executionContextTurnId) return { kind: "skip", reason: "not_requester" } as const;
@@ -223,8 +228,9 @@ export async function enqueueCapabilitySetupContinuation(
       },
       async () => undefined,
       {
-        // Re-check under the session lock: a message or a new receiving
-        // context committed since the read wins over this continuation.
+        // Re-check under the session lock: a new receiving context committed
+        // since the read wins over this continuation, and so does a message or
+        // a newer card for a card that found its setup already done.
         prepareSource: async (tx) => {
           const [locked] = await tx
             .select({ executionContextTurnId: schema.sessions.executionContextTurnId })
@@ -236,10 +242,10 @@ export async function enqueueCapabilitySetupContinuation(
               ),
             )
             .limit(1);
-          if (await userMessageAfterSequenceTx(tx, input, card.sequence)) {
-            throw new CapabilitySetupContinuationNotNeeded("later_message");
-          }
           if (input.cardEventId) {
+            if (await userMessageAfterSequenceTx(tx, input, card.sequence)) {
+              throw new CapabilitySetupContinuationNotNeeded("later_message");
+            }
             const [latest] = await latestAuthCardTx(tx, input);
             if (latest?.id !== card.id) throw new CapabilitySetupContinuationNotNeeded("not_ready");
           }

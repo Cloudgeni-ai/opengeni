@@ -156,7 +156,8 @@ export const CapabilitySetupContinuationSkipReason = /* @__PURE__ */ defineSchem
     // No card for this capability was posted in this chat (for `alreadyDone`,
     // none the chat still waits on).
     "no_card",
-    // The person already wrote after the card; their message carries on.
+    // For `alreadyDone`: the person already wrote after the card, and their
+    // message carries on.
     "later_message",
     // The capability is not yet usable in this chat.
     "not_ready",

@@ -178,6 +178,7 @@ function continueAfterSetup(
   sessionId: string,
   requesterSubjectId?: string,
   toolsVerified = true,
+  foundDoneCardId?: string,
 ) {
   return enqueueCapabilitySetupContinuation(client.db, {
     accountId: grant.accountId,
@@ -187,6 +188,7 @@ function continueAfterSetup(
     capabilityName: CAPABILITY.name,
     toolsVerified,
     requesterSubjectId: requesterSubjectId ?? grant.subjectId,
+    ...(foundDoneCardId ? { cardEventId: foundDoneCardId } : {}),
   });
 }
 
@@ -285,16 +287,21 @@ describe("capability setup continuation", () => {
     expect(delivered.map((update) => update.kind)).toEqual(["capability_setup_completed"]);
   });
 
-  test("nothing is sent once the person has written after the card", async () => {
+  test("setup finished on the card wakes the agent also when the person has written since", async () => {
     const grant = await workspace();
-    const { session } = await sessionWithCard(grant);
+    const { session, card } = await sessionWithCard(grant);
     await appendSessionEvents(client.db, grant.workspaceId, session.id, [
-      { type: "user.message", payload: { text: "ok i did it" } },
+      { type: "user.message", payload: { text: "I'm on it, go on when it's connected" } },
     ]);
-    expect(await continueAfterSetup(grant, session.id)).toEqual({
+    // A card that only finds setup done can't tell which came first.
+    expect(await continueAfterSetup(grant, session.id, undefined, true, card.id)).toEqual({
       outcome: "not_needed",
       reason: "later_message",
     });
+    const queued = await continueAfterSetup(grant, session.id);
+    if (queued.outcome !== "queued") throw new Error(`not queued: ${JSON.stringify(queued)}`);
+    expect(queued.shouldWake).toBe(true);
+    expect((await continueAfterSetup(grant, session.id)).outcome).toBe("already_queued");
   });
 
   test("nothing is sent without a card for that capability", async () => {
