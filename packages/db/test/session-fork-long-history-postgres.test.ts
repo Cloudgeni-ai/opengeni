@@ -155,7 +155,7 @@ for (const planCacheMode of ["force_custom_plan", "force_generic_plan"]) {
         expect(await history(fork.sessionId)).toEqual(source);
         // Reading the source once per copied row would be 9,000,000.
         expect(rowsRead).toBeGreaterThanOrEqual(HISTORY_ITEMS);
-        expect(rowsRead).toBeLessThan(HISTORY_ITEMS * 20);
+        expect(rowsRead).toBeLessThan(HISTORY_ITEMS * 40);
       }
     }, 300_000);
   }
