@@ -14,6 +14,7 @@ import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard } from "@opengeni/sdk";
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
+import { Icon } from "../timeline/icon";
 import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 import { DecisionCardAvatar, useDecisionCardAsker, useDecisionCardHost } from "./body";
 
@@ -355,5 +356,39 @@ export function DecisionCardList(props: {
         </Section>
       ) : null}
     </View>
+  );
+}
+
+/** The way to what isn't a card, at the foot of the list and always in sight. */
+export function AlsoLine(props: { label: string; onPress: () => void }) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={props.onPress}
+      style={({ pressed }) => ({
+        minHeight: 44,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 8,
+        borderRadius: 10,
+        backgroundColor: pressed ? c["surface-2"] : "transparent",
+      })}
+    >
+      <Text
+        style={{
+          ...fontStyle(theme),
+          flex: 1,
+          fontSize: 14,
+          lineHeight: 20,
+          color: c["fg-muted"],
+        }}
+      >
+        {props.label}
+      </Text>
+      <Icon name="chevron-right" size={16} color={c["fg-muted"]} />
+    </Pressable>
   );
 }

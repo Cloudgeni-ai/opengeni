@@ -86,6 +86,7 @@ import {
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { cn } from "@opengeni/react/app/lib/utils";
 import { BillingInboxRow, BillingInboxSection } from "../components/billing-inbox";
+import { ALSO_IN_INBOX, AlsoInInbox } from "../components/inbox-also";
 import { InboxApprovalRow } from "../components/inbox-approval-row";
 import { InboxList, InboxRow, KindIcon } from "../components/inbox-row";
 import { INBOX_SETTINGS_ANCHOR } from "../components/settings/inbox-settings-sections";
@@ -304,6 +305,11 @@ function CardsInbox(props: {
         />
       }
       moreWaiting={count > 0}
+      also={
+        data && data.items.length + (data.billingNotifications?.length ?? 0) > 0 ? (
+          <AlsoInInbox workspaceId={workspaceId} />
+        ) : null
+      }
     />
   );
 }
@@ -1003,7 +1009,7 @@ function RowsInbox({
         ) : null}
         <PageHeader
           icon={<InboxIcon />}
-          title={besideCards ? "Also in your inbox" : "Inbox"}
+          title={besideCards ? ALSO_IN_INBOX : "Inbox"}
           actionsInline
           actions={personal ? <InboxSettingsButton workspaceId={workspaceId} /> : null}
         />

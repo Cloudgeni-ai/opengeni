@@ -463,6 +463,8 @@ const answerAsked = async (allows: boolean) => {
 let writtenDown: (text: string) => void;
 let storage: Map<string, string>;
 const opened: string[] = [];
+/** What else the inbox has, or null when there is nothing. */
+let also: { label: string; onPress: () => void } | null = null;
 const copied: string[] = [];
 
 function Deck() {
@@ -488,6 +490,7 @@ function Deck() {
     focused,
     ...(drawsHtml ? { renderHtml: renderDecisionCardHtml } : {}),
     ...(allowed === null ? {} : { permission: PERMISSION }),
+    ...(also ? { also } : {}),
   } as never);
 }
 const PERMISSION = {
@@ -1766,6 +1769,27 @@ describe("questions and approvals in the stack on a phone", () => {
     await flush(6_000);
     const session = chosen.choices.find((each) => each.label === "Session")!;
     expect(fixture.answers).toMatchObject([{ answer: "choice", choiceId: session.id }]);
+  });
+
+  test("the list ends with the way to what isn't a card, when there is anything", async () => {
+    await open();
+    await tap("8 cards are waiting. Show all cards");
+    expect(button("Also in your inbox")).toBeUndefined();
+    await close();
+    let went = 0;
+    also = { label: "Also in your inbox", onPress: () => void (went += 1) };
+    try {
+      await open();
+      await tap("8 cards are waiting. Show all cards");
+      const sheet = mounted.container.querySelector("[data-sheet]")!;
+      expect(sheet.textContent!.endsWith("Also in your inbox")).toBe(true);
+      await tap("Also in your inbox");
+      expect(went).toBe(1);
+      // The list doesn't stay open over the page it leads to.
+      expect(mounted.container.querySelector("[data-sheet]")).toBeNull();
+    } finally {
+      also = null;
+    }
   });
 
   test("what an agent answered for them stands apart, and one press takes it back", async () => {
