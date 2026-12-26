@@ -246,7 +246,8 @@ export class AgentBrowserDriver extends BrowserActions implements BrowserInterac
       }
     }
     await this.closeLeftBlankTarget(connection, previousSelection);
-    return createdState;
+    // Navigating may have moved the tab to a new attachment.
+    return this.states.get(result.targetId) ?? createdState;
   }
 
   private async discardCreatedTarget(
