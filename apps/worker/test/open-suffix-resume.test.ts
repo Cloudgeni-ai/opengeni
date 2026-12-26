@@ -350,7 +350,12 @@ describe("open suffix approval results", () => {
     return {
       calls,
       log,
-      resume: (decision: string | undefined, message?: unknown, refusal?: unknown) =>
+      resume: (
+        decision: string | undefined,
+        message?: unknown,
+        refusal?: unknown,
+        messageBy?: string,
+      ) =>
         resultItemForOpenSuffixMember({
           agent,
           row,
@@ -361,6 +366,7 @@ describe("open suffix approval results", () => {
               decision,
               message,
               ...(refusal !== undefined ? { refusal } : {}),
+              ...(messageBy ? { messageBy } : {}),
             },
           },
           humanInputResume: null,
@@ -502,6 +508,15 @@ describe("open suffix approval results", () => {
     const { resume, calls } = fixture();
     const reason = "  Keep the original title.\nAnother call may already have run.  ";
     expectInterruptedResult(await resume("reject", reason), reason);
+    expect(calls).toEqual([]);
+  });
+
+  test("a person's own words read as theirs, and the call as not executed", async () => {
+    const { resume, calls } = fixture();
+    expectPairedResult(
+      await resume("reject", " Say Thursday instead. ", undefined, "person"),
+      "This tool call was not executed. The person declined it and said: Say Thursday instead.",
+    );
     expect(calls).toEqual([]);
   });
 

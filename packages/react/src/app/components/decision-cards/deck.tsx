@@ -78,6 +78,8 @@ export type DecisionDeckProps = {
   above?: ReactNode;
   /** Something in `above` needs the person too, so an empty stack isn't all done. */
   moreWaiting?: boolean | undefined;
+  /** The way to what isn't a card, new or not: at the foot of the list, always in sight. */
+  also?: ReactNode;
   /** Beside the title. */
   actions?: ReactNode;
 };
@@ -682,6 +684,9 @@ export function DecisionDeck(props: DecisionDeckProps) {
       onAll={() => store.only(null)}
     />
   );
+  const foot = props.also ? (
+    <div className="shrink-0 border-t border-og-border pt-1.5">{props.also}</div>
+  ) : null;
   const title = (
     <div className="min-w-0 flex-1">
       <h1
@@ -720,6 +725,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 {props.above}
                 {stack.loaded ? list : null}
               </div>
+              {foot && <div className="shrink-0 pr-3 pb-1.5">{foot}</div>}
             </aside>
           ) : null}
           <div
@@ -1002,9 +1008,17 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 <XIcon aria-hidden="true" className="size-[18px]" />
               </SheetClose>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-1 pb-[max(20px,env(safe-area-inset-bottom))]">
+            <div
+              className={cn(
+                "min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-1",
+                foot ? "pb-5" : "pb-[max(20px,env(safe-area-inset-bottom))]",
+              )}
+            >
               {list}
             </div>
+            {foot && (
+              <div className="shrink-0 px-3 pb-[max(8px,env(safe-area-inset-bottom))]">{foot}</div>
+            )}
           </SheetContent>
         </Sheet>
       </DecisionDeckHostProvider>

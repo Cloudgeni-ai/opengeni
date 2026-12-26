@@ -4,7 +4,7 @@ import { type Database, rawRows, withWorkspaceRls } from "../database";
 import { decisionCards, sessions, workspaces } from "../schema";
 import { sameSessionCausalAuthorityTx } from "../sessions/background-command-settlement";
 import { addSessionSystemUpdateWithSourceMutation } from "../sessions/system-updates";
-import { cardsTurnedOn, decisionCardsOnTx } from "./read";
+import { cardsTurnedOn, workspaceHasDecisionCardsTx } from "./read";
 import { assumeDecisionCardInTransaction, withdrawDecisionCardsInTransaction } from "./write";
 
 // A card that says what its agent goes on with, and from when, closes by itself
@@ -108,7 +108,7 @@ function assumes(chat: SessionScope, card: ReadCard, assume: Assume, at: Date): 
       choiceId: assume.choiceId ?? null,
     },
     close: async (tx) =>
-      (await decisionCardsOnTx(tx, chat.workspaceId)) &&
+      (await workspaceHasDecisionCardsTx(tx, chat.workspaceId)) &&
       (await assumeDecisionCardInTransaction(tx, { ...chat, cardId, revision })) !== null,
   };
 }
@@ -121,7 +121,7 @@ function takesBack(chat: SessionScope, card: ReadCard, cards: ReadCard[]): Closi
     summary: `Decision cards were turned off in this workspace, so your ${one ? "card" : "cards"} ${cards.map(named).join(", ")} ${one ? "is" : "are"} closed. The person may not have been able to answer, and nothing was decided. Don't go on with anything you said you would do without an answer: ask them in your reply first.`,
     deadlineAt: new Date(),
     close: async (tx) =>
-      !(await decisionCardsOnTx(tx, chat.workspaceId)) &&
+      !(await workspaceHasDecisionCardsTx(tx, chat.workspaceId)) &&
       (await withdrawDecisionCardsInTransaction(
         tx,
         chat,

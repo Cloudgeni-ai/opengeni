@@ -8,6 +8,7 @@ import {
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, withWorkspaceSubjectRls } from "../database";
 import { readableApprovalToolName } from "../session-input-wait-reason";
+import { personsDeclineWordsByEvent } from "../sessions/approval-decisions";
 
 // Questions and approvals the person answered themselves, in the stack or in the
 // chat, for the stack's own "Earlier". The answer is read where it is kept; an
@@ -49,16 +50,12 @@ async function readAnswered(
   const chat = sql`chat.id as "sessionId", chat.title as "sessionTitle",
     chat.avatar as "sessionAvatar", chat.agent_id as "agentId"`;
   const open = sql`chat.archived_at is null and chat.content_archive_state is null`;
-  const { approvals, questions } = await withWorkspaceSubjectRls(
-    db,
-    workspaceId,
-    subjectId,
-    async (tx) => ({
-      questions: await rawRows<
-        Chat & { questions: HumanInputQuestion[]; response: HumanInputResponse }
-      >(
-        tx,
-        sql`select ${chat}, asked.id as "sourceKey", asked.questions, asked.response,
+  const found = await withWorkspaceSubjectRls(db, workspaceId, subjectId, async (tx) => {
+    const questions = await rawRows<
+      Chat & { questions: HumanInputQuestion[]; response: HumanInputResponse }
+    >(
+      tx,
+      sql`select ${chat}, asked.id as "sourceKey", asked.questions, asked.response,
             asked.created_at as "createdAt", asked.responded_at as "answeredAt"
           from session_human_input_requests asked
           join sessions chat on chat.workspace_id = asked.workspace_id and chat.id = asked.session_id
@@ -67,18 +64,20 @@ async function readAnswered(
             and asked.response is not null and ${open}
           order by asked.responded_at desc
           limit ${ANSWERED_MAX}`,
-      ),
-      approvals: await rawRows<
-        Chat & {
-          decision: "approve" | "reject";
-          edited: boolean;
-          title: string | null;
-          toolName: string;
-        }
-      >(
-        tx,
-        sql`select ${chat}, action.approval_id as "sourceKey", action.decision,
+    );
+    const approvals = await rawRows<
+      Chat & {
+        decision: "approve" | "reject";
+        edited: boolean;
+        decisionEventId: string | null;
+        title: string | null;
+        toolName: string;
+      }
+    >(
+      tx,
+      sql`select ${chat}, action.approval_id as "sourceKey", action.decision,
             action.approved_edits is not null as edited, asked.title,
+            action.decision_event_id as "decisionEventId",
             action.tool_name as "toolName", action.created_at as "createdAt",
             action.decided_at as "answeredAt"
           from connector_action_requests action
@@ -102,9 +101,14 @@ async function readAnswered(
             and action.decided_at > ${lately} and action.status <> 'pending' and ${open}
           order by action.decided_at desc
           limit ${ANSWERED_MAX}`,
-      ),
-    }),
-  );
+    );
+    const declined = await personsDeclineWordsByEvent(
+      tx,
+      workspaceId,
+      approvals.map((row) => (row.decision === "reject" ? row.decisionEventId : null)),
+    );
+    return { approvals, declined, questions };
+  });
   const at = (row: Chat) => ({
     workspaceId,
     sessionId: row.sessionId,
@@ -116,7 +120,7 @@ async function readAnswered(
     answeredAt: new Date(row.answeredAt).toISOString(),
   });
   return [
-    ...questions.map((row) => ({
+    ...found.questions.map((row) => ({
       ...at(row),
       kind: "question" as const,
       title: row.questions[0]?.prompt ?? "",
@@ -132,11 +136,18 @@ async function readAnswered(
         response: row.response,
       },
     })),
-    ...approvals.map((row) => ({
-      ...at(row),
-      kind: "approval" as const,
-      title: row.title?.trim() || readableApprovalToolName(row.toolName),
-      answer: { decision: row.decision, ...(row.edited ? { edited: true as const } : {}) },
-    })),
+    ...found.approvals.map((row) => {
+      const words = row.decisionEventId ? found.declined.get(row.decisionEventId) : undefined;
+      return {
+        ...at(row),
+        kind: "approval" as const,
+        title: row.title?.trim() || readableApprovalToolName(row.toolName),
+        answer: {
+          decision: row.decision,
+          ...(row.edited ? { edited: true as const } : {}),
+          ...(words ? { words } : {}),
+        },
+      };
+    }),
   ];
 }

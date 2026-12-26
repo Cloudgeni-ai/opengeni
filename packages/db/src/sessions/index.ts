@@ -4,7 +4,12 @@ export {
   type ReleaseSessionAdmissionBlocksResult,
   releaseSessionAdmissionBlocksAfterAccessChange,
 } from "./admission-blocks";
-export { type TurnApprovalDecision, listTurnApprovalDecisions } from "./approval-decisions";
+export {
+  type TurnApprovalDecision,
+  declinedCallWords,
+  listTurnApprovalDecisions,
+  personsDeclineWords,
+} from "./approval-decisions";
 export {
   type AcceptSessionApprovalDecisionResult,
   type SessionApprovalConflictReason,
@@ -353,6 +358,7 @@ export {
   listSessions,
   getLatestSessionModelForSubject,
 } from "./list";
+export { getTurnProviderRefusal } from "./provider-refusal";
 export {
   SessionListCursorError,
   SessionListCursorExpiredError,

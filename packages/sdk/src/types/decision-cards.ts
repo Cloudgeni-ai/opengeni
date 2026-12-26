@@ -114,6 +114,7 @@ export type DecisionCard = {
   draft: { to?: string | undefined; subject?: string | undefined; text: string } | null;
   pictures: DecisionCardPicture[];
   choices: DecisionCardChoice[];
+  /** The choice the agent suggests, or `no` when it suggests the no button. */
   suggestedChoiceId: string | null;
   link: { url: string; label: string } | null;
   yesLabel: string;
@@ -173,8 +174,11 @@ export type DecisionCardRequestAnswer =
       }>;
       response: HumanInputResponse;
     }
-  /** `edited`: what was approved is the person's own version, not the agent's. */
-  | { decision: "approve" | "reject"; edited?: true | undefined };
+  /**
+   * `edited`: what was approved is the person's own version, not the agent's.
+   * `words`: what the person wrote when they declined it.
+   */
+  | { decision: "approve" | "reject"; edited?: true | undefined; words?: string | undefined };
 
 /** A question or an approval the person answered themselves lately, in the stack or its chat. */
 export type AnsweredDecisionCardRequest = {

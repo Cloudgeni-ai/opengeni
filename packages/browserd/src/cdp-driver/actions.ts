@@ -302,6 +302,10 @@ export class BrowserActions extends BrowserTransfers {
           await this.requireTargetInfo(await this.ensureConnection(), info.targetId),
         );
       if (command.observationMode === "none") return null;
+      // A navigation may have moved the tab to a new attachment (a PDF ends
+      // the old one): the page it opened is read there.
+      if (actions.at(-1)?.type === "navigate" && !this.attached(state))
+        return await this.observe(command.targetId);
       if (command.observationMode === "input") {
         // A live viewer already has pixels. Only native dropdowns need the
         // semantic options that Chromium's page stream cannot paint. Keep

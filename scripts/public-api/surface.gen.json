@@ -21351,7 +21351,8 @@
         "$|0.response": "ref(HumanInputResponse)!",
         "$|edited=true": "object",
         "$|edited=true.decision": "enum!=[\"\\\"approve\\\"\",\"\\\"reject\\\"\"]",
-        "$|edited=true.edited": "const?=[\"true\"]"
+        "$|edited=true.edited": "const?=[\"true\"]",
+        "$|edited=true.words": "string?"
       }
     },
     "DecisionCardRequestKind": {
@@ -48189,6 +48190,7 @@
       "decisionCardHeldBack": "value",
       "DecisionCardInstead": "type",
       "decisionCardLastWords": "value",
+      "decisionCardLeansNo": "value",
       "decisionCardListLine": "value",
       "DecisionCardLost": "type",
       "decisionCardLostWords": "value",

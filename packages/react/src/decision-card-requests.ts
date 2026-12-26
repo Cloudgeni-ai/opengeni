@@ -188,8 +188,11 @@ export type DecisionCardRequestOutcome =
 /** What was answered, before it is put in words. */
 export type DecisionCardRequestAnswered =
   | { questions: readonly AnsweredQuestion[]; response: HumanInputResponse }
-  /** `edited`: what was approved is somebody's own version, not the agent's. */
-  | { decision: "approve" | "reject"; edited?: true | undefined };
+  /**
+   * `edited`: what was approved is somebody's own version, not the agent's.
+   * `words`: what the person wrote when they declined it.
+   */
+  | { decision: "approve" | "reject"; edited?: true | undefined; words?: string | undefined };
 
 /** Only what puts an answer in words, which is all the stack is told of an answered question. */
 type AnsweredQuestion = Pick<HumanInputQuestion, "id" | "kind" | "required" | "validation"> & {
@@ -326,7 +329,7 @@ export function requestWordsMove(
   if (open.kind === "approval") {
     return open.approval.elicitation
       ? null
-      : { kind: "approval", decision: "reject", said: words, words };
+      : { kind: "approval", decision: "reject", said: declinedWords(words, t), words };
   }
   // A list of answers has a field of its own for another one.
   const [question] = open.request.questions;
@@ -434,7 +437,20 @@ export function isOwnOutcome(
 
 export function requestAnsweredWords(answer: DecisionCardRequestAnswered, t: OpenGeniText): string {
   if (!("decision" in answer)) return questionAnswerWords(answer.questions, answer.response, t);
-  return t(answer.decision === "approve" ? "decisionCards.approved" : "decisionCards.declined");
+  if (answer.decision === "approve") return t("decisionCards.approved");
+  return declinedWords(answer.words ?? "", t);
+}
+
+/** "Declined. Say Thursday instead": the same on the device it was written on and on every other. */
+function declinedWords(words: string, t: OpenGeniText): string {
+  return buttonAndWords(t("decisionCards.declined"), words, t);
+}
+
+/** "Merge. Only after the backup is done": the button, then what they added. */
+export function buttonAndWords(button: string, words: string, t: OpenGeniText): string {
+  if (!words) return button;
+  if (/[.!?…]$/.test(button)) return `${button} ${words}`;
+  return t("decisionCards.buttonAndWords", { button, words });
 }
 
 /** Longer answers are cut: the line beside Undo and a row in the list have no room for them. */

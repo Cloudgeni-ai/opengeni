@@ -13,7 +13,7 @@ import {
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceSessionActivityRls } from "../database";
-import { decisionCardsOnTx } from "../decision-cards/read";
+import { workspaceHasDecisionCardsTx } from "../decision-cards/read";
 import { turnHuman } from "../inbox-execution-context";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
@@ -154,7 +154,7 @@ export async function enqueueCapabilitySetupContinuation(
     const messageEnds =
       input.cardEventId !== undefined ||
       Date.now() - card.occurredAt.getTime() > CAPABILITY_CARD_CONTINUES_FOR_MS ||
-      !(await decisionCardsOnTx(tx, input.workspaceId));
+      !(await workspaceHasDecisionCardsTx(tx, input.workspaceId));
     if (messageEnds && (await userMessageAfterSequenceTx(tx, input, card.sequence))) {
       return { kind: "skip", reason: "later_message" } as const;
     }

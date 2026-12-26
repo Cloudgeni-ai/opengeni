@@ -87,6 +87,7 @@ person's permissions, exactly as in the web app. A switch only hides.
 | `keyboardShortcuts` (⌘K menu, shortcut keys, shortcut sheet (⌘/ or ?); `newChatShortcut` is a deprecated alias) | on | off | off |
 | `brand` (the Opengeni row at the top of the chat list) | on | on | off |
 | `shareLinks` (Share in the chat header: a read-only link anyone holding it can open) | on | on | off |
+| `refusalAdvice` (after Claude refused a request: what the person can do, and Claude's reason under Details) | on | on | off |
 
 `SessionApp` defaults to `embed`; first-party hosts pass `companion` or `app`.
 With the dock off, entries that only open a dock panel (the header's usage
