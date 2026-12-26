@@ -68,10 +68,15 @@ const REQUEST_IMAGE_SIZING_CONCURRENCY = 4;
 const WEBP_QUALITIES = [90, 65, 45] as const;
 /**
  * When the lossless rendition is this many times over the budget, the highest
- * quality rarely fits either: for scans and screenshots it takes about a
+ * quality rarely fits a scan or a screenshot either: there it takes about a
  * quarter to a third of the lossless size. All qualities are then encoded at
  * once, so the request waits for one encode instead of three. Below it they
  * are encoded one after another, since the first one is usually the answer.
+ *
+ * Photos take far less room than their lossless size suggests, so for many of
+ * them the lower qualities are encoded for nothing. A JPEG's own size doesn't
+ * tell those from scans, which gain much more than such a photo loses.
+ *
  * This decides only what is encoded early, never which rendition is sent.
  */
 const ENCODE_TOGETHER_FROM = 4;
