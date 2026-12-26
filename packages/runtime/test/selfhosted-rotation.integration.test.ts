@@ -2,6 +2,7 @@
 // pass OPENGENI_ROTATION_PROBE_BINARY plus OPENGENI_NATS_SERVER_BIN. The broker
 // issues real short-lived JWTs; no production agent or enrollment is touched.
 import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -31,6 +32,23 @@ const brokerBinary = process.env.OPENGENI_NATS_SERVER_BIN;
 // Optional Linux preload built from fixtures/realtime-offset.c. Only the test
 // agent sees it; the broker, caller and host retain their real clocks.
 const clockShim = process.env.OPENGENI_TEST_CLOCK_SHIM;
+// Agent CI sets this, so a missing binary fails there instead of skipping.
+if (process.env.OPENGENI_REQUIRE_ROTATION_TEST === "1") {
+  for (const binary of [agentBinary, brokerBinary]) {
+    if (!binary || !existsSync(binary)) {
+      throw new Error(`Required rotation test binary is missing: ${binary ?? "(not set)"}`);
+    }
+  }
+}
+
+/** Print the end of each process's log; the full files stay in `root`. */
+async function reportLogs(root: string): Promise<void> {
+  console.error(`Rotation test failed; its logs are in ${root}`);
+  for (const name of ["agent.log", "agent-stderr.log", "broker.log"]) {
+    const log = await readFile(join(root, name), "utf8").catch(() => "(not written)");
+    console.error(`${name}:\n${log.split("\n").slice(-200).join("\n")}`);
+  }
+}
 
 test.skipIf(!agentBinary || !brokerBinary)(
   "native JWT rotation keeps its exact runner and a running command across socket handoff",
@@ -60,13 +78,15 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
     let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
     let controller: Awaited<ReturnType<typeof connect>> | undefined;
     let child: ReturnType<typeof Bun.spawn> | undefined;
+    let passed = false;
     try {
-      for (let attempt = 0; ; attempt++) {
+      const brokerBy = performance.now() + 20_000;
+      for (;;) {
         try {
           auth = await connect({ servers: url, user: "auth", pass: "auth" });
           break;
         } catch (error) {
-          if (attempt === 50) throw error;
+          if (performance.now() > brokerBy) throw error;
           await Bun.sleep(20);
         }
       }
@@ -162,7 +182,8 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
           stderr: Bun.file(join(root, "agent-stderr.log")),
         },
       );
-      const readyBy = Date.now() + 10_000;
+      // Starting a debug agent on a busy machine; nothing is measured here.
+      const readyBy = Date.now() + 30_000;
       // eslint-disable-next-line no-unmodified-loop-condition -- broker callback updates hellos
       while (hellos === 0 && Date.now() < readyBy) await Bun.sleep(20);
       expect(hellos).toBeGreaterThan(0);
@@ -328,7 +349,8 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
               op: { $case: "ping", ping: {} },
             }),
           ).finish(),
-          { timeout: 1_000 },
+          // Nothing resends it, so a lost request fails here at any limit.
+          { timeout: 5_000 },
         );
         expect(ControlResponse.decode(ping.data).result?.$case).toBe("ping");
         await Bun.sleep(10);
@@ -356,22 +378,35 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
       expect(new TextDecoder().decode(streamed.response.stdout)).toBe("beforeafter");
       expect(await readFile(join(root, "stream-executions"), "utf8")).toBe("x");
       expect(streamMs).toBeLessThan(10_000);
-      const boundedStarted = performance.now();
+      let reconnectedAt = Number.POSITIVE_INFINITY;
+      const statuses = controller!.status();
+      const watching = (async () => {
+        for await (const status of statuses) {
+          if (status.type === "reconnect") {
+            reconnectedAt = performance.now();
+            break;
+          }
+        }
+      })();
       const bounded = stream.exec(
         crypto.randomUUID(),
         ExecRequest.fromPartial({
-          command: ["/bin/sh", "-c", "printf x >> deadline-executions; sleep 10"],
+          command: ["/bin/sh", "-c", "printf x >> deadline-executions; sleep 30"],
           cwd: root,
           timeoutMs: 1_000,
         }),
         1_000,
-        4_000,
+        15_000,
       );
       await Bun.sleep(100);
       await controller!.reconnect();
       const timed = await bounded;
       expect(timed.response.timedOut).toBe(true);
-      expect(performance.now() - boundedStarted).toBeLessThan(3_000);
+      // The caller waits 2 to 3 s before it reconnects (jittered). The command
+      // timed out meanwhile, so its result must follow as soon as it is back.
+      const settledAt = performance.now();
+      await watching;
+      expect(settledAt - reconnectedAt).toBeLessThan(2_000);
       expect(await readFile(join(root, "deadline-executions"), "utf8")).toBe("x");
       if (clockShim) {
         const lease = await connection.request(
@@ -445,6 +480,7 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
       } finally {
         await restricted.close();
       }
+      passed = true;
     } finally {
       await writeFile(join(root, "stop"), "stop");
       if (child) {
@@ -456,7 +492,8 @@ authorization { auth_callout { issuer: ${account.getPublicKey()}, auth_users: [a
       await auth?.close();
       broker.kill();
       await broker.exited;
-      await rm(root, { recursive: true, force: true });
+      if (passed) await rm(root, { recursive: true, force: true });
+      else await reportLogs(root);
     }
   },
   140_000,

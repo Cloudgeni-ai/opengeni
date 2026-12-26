@@ -54,6 +54,7 @@ on:
       # What drives the agent's own debug binaries below.
       - "packages/codemode/test/native-cli-arguments.test.ts"
       - "packages/runtime/test/selfhosted-native-file-transfer.test.ts"
+      - "packages/runtime/test/selfhosted-rotation.integration.test.ts"
       - ".bun-version"
       - "bun.lock"
 
@@ -443,6 +444,23 @@ jobs:
           bun test --max-concurrency=1 --timeout 120000 \
             ./packages/runtime/test/selfhosted-native-file-transfer.test.ts \
             ./packages/codemode/test/native-cli-arguments.test.ts
+
+      # The probe is a unit test inside the agent's own test binary, which the
+      # test step built; cargo only names it here.
+      - name: Rotate a running agent's NATS credentials from TypeScript
+        if: runner.os == 'Linux'
+        working-directory: .
+        timeout-minutes: 6
+        env:
+          OPENGENI_REQUIRE_ROTATION_TEST: "1"
+        run: |
+          set -euo pipefail
+          OPENGENI_ROTATION_PROBE_BINARY="$(cd agent && cargo test --workspace --all-features --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "opengeni-agent" and (.target.kind | index("bin"))) | .executable')"
+          OPENGENI_NATS_SERVER_BIN="$(command -v nats-server)"
+          export OPENGENI_ROTATION_PROBE_BINARY OPENGENI_NATS_SERVER_BIN
+          bun test --max-concurrency=1 --timeout 140000 \
+            ./packages/runtime/test/selfhosted-rotation.integration.test.ts
 
       - name: Verify publication receipts, websocket dialing and platform roots across reconnects
         run: cargo test --manifest-path vendor/async-nats/Cargo.toml --locked --lib --no-default-features --features ring,websockets -- flush_custody connector::tests platform_certs_tests
