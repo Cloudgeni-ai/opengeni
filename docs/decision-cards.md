@@ -255,7 +255,9 @@ dates. Screens only draw it.
   person is told and keeps their words.
 - What isn't a card (finished replies, billing, notifications) stays one tap away:
   above the cards while something is new or needs the person, and always at the
-  foot of the list. Nothing counts twice. An unread note an agent
+  foot of the list. Where the list isn't beside the cards, the way there also
+  stands on the page itself when there is no card, or when the cards couldn't
+  load. Nothing counts twice. An unread note an agent
   called `time_sensitive` shows its title there, since it can't wait to be found.
 - A choice's `preview` stands in full on a question's card, and the card scrolls.
   In a chat a long one scrolls in a box of its own, as before.
