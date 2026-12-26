@@ -40,6 +40,7 @@ describe("worker concurrency contract", () => {
 
   test("keeps ordinary horizontally-scaled settings on a fixed ceiling", () => {
     expect(turnWorkerConcurrencyOptions(fixed)).toEqual({
+      activityTaskPollerBehavior: { type: "simple-maximum", maximum: 2 },
       maxConcurrentActivityTaskExecutions: 16,
     });
     expect(turnWorkerConcurrencyLogFields(fixed)).toEqual({
@@ -67,6 +68,11 @@ describe("worker concurrency contract", () => {
     expect(plan.admission).toBeInstanceOf(MemoryAwareTurnSlotSupplier);
     expect(plan.options.maxConcurrentActivityTaskExecutions).toBeUndefined();
     expect(plan.options.tuner).toBeDefined();
+    // Every open poll holds a slot that the Postgres engine cannot use.
+    expect(plan.options.activityTaskPollerBehavior).toEqual({
+      type: "simple-maximum",
+      maximum: 2,
+    });
     expect(plan.admission?.snapshot()).toMatchObject({
       maximumTurns: 16,
       hardBytesPerTurn: 100 * MIB,
@@ -81,6 +87,7 @@ describe("worker concurrency contract", () => {
       turnWorkerMaxConcurrentTurns: 256,
     };
     const expected = {
+      activityTaskPollerBehavior: { type: "simple-maximum" as const, maximum: 2 },
       tuner: {
         tunerOptions: {
           targetCpuUsage: 0.8,
