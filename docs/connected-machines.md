@@ -663,6 +663,8 @@ Chrome itself keeps running, as it does on macOS. The extension therefore never
 closes a profile's only tab without first opening a new tab page in its place
 (a new unfocused window when that tab is in a popup or app window), and when
 Chrome has no window open it creates a requested tab in a new unfocused window.
+A managed browser's only tab is likewise replaced by a blank tab before it
+closes, because Chrome with a window would quit with it.
 A tab close whose connection ends before the extension answers is reported as
 `outcome_unknown` (HTTP 409), because the tab may already be closed; a tab
 Chrome reports as gone is `target_not_found`, and the agent then forgets only
