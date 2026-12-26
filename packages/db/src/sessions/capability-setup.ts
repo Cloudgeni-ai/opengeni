@@ -13,6 +13,7 @@ import {
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceSessionActivityRls } from "../database";
+import { workspaceHasDecisionCardsTx } from "../decision-cards/read";
 import { turnHuman } from "../inbox-execution-context";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
@@ -49,8 +50,10 @@ export type EnqueueCapabilitySetupContinuationInput = {
   /** The authenticated person who finished setup. */
   requesterSubjectId: string;
   /**
-   * The card the caller checked readiness against (a card that found its
-   * setup already done). Nothing is queued once a newer card replaced it.
+   * Set by a card that found its setup already done: the card the caller
+   * checked readiness against. Nothing is queued once a newer card replaced
+   * it, or once the person has written since: when setup was finished isn't
+   * known here, so their message may have come after it and carries on.
    */
   cardEventId?: string;
 };
@@ -78,6 +81,13 @@ class CapabilitySetupContinuationNotNeeded extends Error {
   }
 }
 
+/**
+ * How old a card may be and still start its agent when its setup may have been
+ * finished earlier: opening an old chat never starts one on a task the person
+ * has likely moved on from.
+ */
+export const CAPABILITY_CARD_CONTINUES_FOR_MS = 24 * 60 * 60 * 1000;
+
 /** The card's dedupe key: at most one continuation per posted card. */
 export function capabilitySetupContinuationDedupeKey(cardEventId: string): string {
   return `capability-setup-continuation:${cardEventId}`;
@@ -87,9 +97,18 @@ export function capabilitySetupContinuationDedupeKey(cardEventId: string): strin
  * Wake the agent once after the person finished setup from the latest card it
  * posted for `capabilityId`. The caller has already checked that the
  * capability is usable in this chat. Nothing is sent when no such card exists,
- * when the person has written since the card (their message carries on), or
- * when the request the card belongs to is someone else's. The update runs in
- * the person's receiving context, exactly as their own next message would.
+ * when the request the card belongs to is someone else's, or when the person has
+ * written since the card (their message carries on).
+ *
+ * In a workspace with decision cards, what they wrote before finishing setup on
+ * the card doesn't matter: the agent may have answered it already, and it can't
+ * know that setup is done since. A message sent in the same moment costs one turn
+ * too many at most. A card that found its setup already done (`cardEventId`) can't
+ * tell which came first, and one older than `CAPABILITY_CARD_CONTINUES_FOR_MS` may
+ * be finished long ago, so a message still ends both.
+ *
+ * The update runs in the person's receiving context, exactly as their own next
+ * message would.
  */
 export async function enqueueCapabilitySetupContinuation(
   db: Database,
@@ -132,7 +151,11 @@ export async function enqueueCapabilitySetupContinuation(
     if (!session || session.status === "cancelled" || session.contentArchiveState !== null) {
       return { kind: "skip", reason: "session_closed" } as const;
     }
-    if (await userMessageAfterSequenceTx(tx, input, card.sequence)) {
+    const messageEnds =
+      input.cardEventId !== undefined ||
+      Date.now() - card.occurredAt.getTime() > CAPABILITY_CARD_CONTINUES_FOR_MS ||
+      !(await workspaceHasDecisionCardsTx(tx, input.workspaceId));
+    if (messageEnds && (await userMessageAfterSequenceTx(tx, input, card.sequence))) {
       return { kind: "skip", reason: "later_message" } as const;
     }
     if (!session.executionContextTurnId) return { kind: "skip", reason: "not_requester" } as const;
@@ -157,7 +180,7 @@ export async function enqueueCapabilitySetupContinuation(
     ) {
       return { kind: "skip", reason: "not_requester" } as const;
     }
-    return { kind: "card", card, context } as const;
+    return { kind: "card", card, context, messageEnds } as const;
   });
   if (read.kind === "skip") return { outcome: "not_needed", reason: read.reason };
   if (read.kind === "existing") {
@@ -170,7 +193,7 @@ export async function enqueueCapabilitySetupContinuation(
       events: [],
     };
   }
-  const { card, context } = read;
+  const { card, context, messageEnds } = read;
   const human = turnHuman(context);
   // The receiving context's exact authority, as a goal continuation copies
   // its causal turn's: the claim then admits it into that context and
@@ -223,8 +246,9 @@ export async function enqueueCapabilitySetupContinuation(
       },
       async () => undefined,
       {
-        // Re-check under the session lock: a message or a new receiving
-        // context committed since the read wins over this continuation.
+        // Re-check under the session lock: a new receiving context committed
+        // since the read wins over this continuation, and so does a message,
+        // where one ends it, or a newer card than the one the caller checked.
         prepareSource: async (tx) => {
           const [locked] = await tx
             .select({ executionContextTurnId: schema.sessions.executionContextTurnId })
@@ -236,7 +260,7 @@ export async function enqueueCapabilitySetupContinuation(
               ),
             )
             .limit(1);
-          if (await userMessageAfterSequenceTx(tx, input, card.sequence)) {
+          if (messageEnds && (await userMessageAfterSequenceTx(tx, input, card.sequence))) {
             throw new CapabilitySetupContinuationNotNeeded("later_message");
           }
           if (input.cardEventId) {
@@ -275,7 +299,7 @@ async function latestAuthCardTx(
     EnqueueCapabilitySetupContinuationInput,
     "workspaceId" | "sessionId" | "capabilityId" | "connectionId" | "endpointUrl"
   >,
-): Promise<Array<{ id: string; sequence: number; payload: unknown }>> {
+): Promise<Array<{ id: string; sequence: number; payload: unknown; occurredAt: Date }>> {
   const capabilityCard = sql`${schema.sessionEvents.payload} -> 'capability' ->> 'id' = ${input.capabilityId}`;
   // The card keeps the address as the agent gave it; ignore case and a
   // trailing slash so the saved server's address still finds it.
@@ -287,6 +311,7 @@ async function latestAuthCardTx(
       id: schema.sessionEvents.id,
       sequence: schema.sessionEvents.sequence,
       payload: schema.sessionEvents.payload,
+      occurredAt: schema.sessionEvents.occurredAt,
     })
     .from(schema.sessionEvents)
     .where(
