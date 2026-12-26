@@ -831,6 +831,7 @@ export function ToolActionReviewCard({
   notice,
   approvingLabel,
   interruptible,
+  standing,
   loading = false,
 }: {
   review: ToolActionReview;
@@ -859,6 +860,8 @@ export function ToolActionReviewCard({
    * buttons stay pressable: pressing again stops that wait.
    */
   interruptible?: boolean | undefined;
+  /** A second way to approve, under the buttons, with what it changes from then on. */
+  standing?: { label: string; description: string; onApprove: () => void } | undefined;
   /**
    * The review is still being read: the card shows what the call itself
    * says, and Approve waits (disabled) until the review arrives. Decline
@@ -955,41 +958,50 @@ export function ToolActionReviewCard({
       data-review-status={review.status}
       footer={
         actionable ? (
-          <DecisionActions pair lead={frame ? undefined : lead}>
-            {canReject ? (
-              <DeclineButton
-                busy={busy}
-                submitting={submitting === "reject"}
-                label={rejectLabel}
-                onClick={onReject!}
+          <>
+            <DecisionActions pair lead={frame ? undefined : lead}>
+              {canReject ? (
+                <DeclineButton
+                  busy={busy}
+                  submitting={submitting === "reject"}
+                  label={rejectLabel}
+                  onClick={onReject!}
+                  request={savedReview.id}
+                  primary={Boolean(review.changedSinceRequested)}
+                />
+              ) : null}
+              {edit ? (
+                <DecisionButton
+                  disabled={busy}
+                  onClick={edit.editing ? edit.finish : edit.start}
+                  aria-expanded={edit.editing}
+                  data-og-review-edit-toggle=""
+                >
+                  {edit.editing ? t("toolActionReview.edit.done") : t("toolActionReview.edit")}
+                </DecisionButton>
+              ) : null}
+              {canApprove ? (
+                <DecisionButton
+                  kind={review.changedSinceRequested ? "secondary" : "primary"}
+                  disabled={busy || loading}
+                  busy={submitting === "approve"}
+                  {...approvePress}
+                  data-og-review-approve=""
+                >
+                  {submitting === "approve"
+                    ? (approvingLabel ?? t("toolActionReview.approving"))
+                    : review.approveLabel}
+                </DecisionButton>
+              ) : null}
+            </DecisionActions>
+            {standing && canApprove && !review.changedSinceRequested ? (
+              <StandingApprovalChoice
+                {...standing}
                 request={savedReview.id}
-                primary={Boolean(review.changedSinceRequested)}
+                disabled={busy || loading}
               />
             ) : null}
-            {edit ? (
-              <DecisionButton
-                disabled={busy}
-                onClick={edit.editing ? edit.finish : edit.start}
-                aria-expanded={edit.editing}
-                data-og-review-edit-toggle=""
-              >
-                {edit.editing ? t("toolActionReview.edit.done") : t("toolActionReview.edit")}
-              </DecisionButton>
-            ) : null}
-            {canApprove ? (
-              <DecisionButton
-                kind={review.changedSinceRequested ? "secondary" : "primary"}
-                disabled={busy || loading}
-                busy={submitting === "approve"}
-                {...approvePress}
-                data-og-review-approve=""
-              >
-                {submitting === "approve"
-                  ? (approvingLabel ?? t("toolActionReview.approving"))
-                  : review.approveLabel}
-              </DecisionButton>
-            ) : null}
-          </DecisionActions>
+          </>
         ) : undefined
       }
     >
@@ -1007,6 +1019,43 @@ export function ToolActionReviewCard({
         <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
       ) : null}
     </ToolReviewFrame>
+  );
+}
+
+/** The quiet second yes under an action's buttons, and what it changes. */
+function StandingApprovalChoice({
+  label,
+  description,
+  request,
+  disabled,
+  onApprove,
+}: {
+  label: string;
+  description: string;
+  request: string;
+  disabled: boolean;
+  onApprove: () => void;
+}) {
+  const descriptionId = useId();
+  const press = useDecisionPress(["approve standing", useDecisionRequest(request)], onApprove);
+  return (
+    <div
+      className="mt-3 flex min-w-0 flex-col items-start gap-0.5 border-t border-og-border pt-2.5"
+      data-og-review-standing=""
+    >
+      <button
+        type="button"
+        disabled={disabled}
+        aria-describedby={descriptionId}
+        {...press}
+        className="inline-flex min-h-8 items-center rounded-og-sm text-left text-og-sm font-medium text-og-fg underline decoration-og-border-strong underline-offset-4 hover:decoration-current disabled:cursor-not-allowed disabled:opacity-55 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
+      >
+        {label}
+      </button>
+      <p id={descriptionId} className="m-0 text-og-xs leading-relaxed text-og-fg-muted">
+        {description}
+      </p>
+    </div>
   );
 }
 

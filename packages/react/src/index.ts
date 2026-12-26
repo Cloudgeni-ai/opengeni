@@ -465,7 +465,7 @@ export {
   approvalsFromRequiresAction,
   projectPendingApprovals,
 } from "./approvals";
-export type { PendingApproval } from "./approvals";
+export type { PendingApproval, StandingApproval } from "./approvals";
 export { ApprovalSurface, defaultApprovalSurfaceMessages } from "./components/approval-surface";
 export { ToolActionReviewCard, ToolActionReviewDetails } from "./components/tool-action-review";
 export type { ToolReviewDetailsLoader } from "./components/tool-action-review";

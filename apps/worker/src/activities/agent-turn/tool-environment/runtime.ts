@@ -63,6 +63,7 @@ import {
   resolveAttemptConnectorToolDecision,
   retryDatabaseConnectionLoss,
   resolveInitiatingHuman,
+  getSessionAccessDefault,
   resolveSessionAppActionAuthority,
   sessionRepositoryRemoved,
   settleSessionFirstRequestToolsRevision,
@@ -776,6 +777,9 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         };
       },
       interactive: async () => await chatInteractive(),
+      newChatsGetAccess: async (whose) =>
+        (await getSessionAccessDefault(db, { accountId: input.accountId, ...whose }))
+          .workspaceAccess,
       // Names what a confirmed change touches, read as the person it asks.
       targets: async (args, reader) =>
         await resolveAppActionTargets(

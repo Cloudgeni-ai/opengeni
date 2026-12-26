@@ -2,9 +2,11 @@ import type { McpElicitationAnswer, ToolReviewEdits } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { approvalCardTitle, approvalReviewTitle } from "../../../components/approval-surface";
 import { type PendingApproval, approvalsDecidable } from "../../../session";
+import { workspaceAccessApproval } from "../../../session-admin-access-model";
 import { sessionAgentsSignal } from "../../../session-agents-model";
 import type { SessionChromeNeedsYou } from "../../../session-ui";
 import type { AppContextValue } from "../../app-context";
+import { useSessionAdminAccess } from "../../components/session/session-admin-access";
 import {
   interventionsFor,
   useSessionInterventions,
@@ -216,6 +218,20 @@ export function usePaneApprovals({
     },
     [approvalPending, approvalSettled, props],
   );
+  // The card's second yes, for a change that full access here would let run.
+  const adminAccess = useSessionAdminAccess(props.session);
+  const standingApproval = useMemo(
+    () =>
+      workspaceAccessApproval(
+        adminAccess?.state,
+        async () => {
+          await adminAccess?.grant("workspace", "none");
+        },
+        (approval) => decideApproval(approval.id, "approve"),
+        "the shield beside the title",
+      ),
+    [adminAccess, decideApproval],
+  );
   // What the chat waits on the person for, in the composer's status row: the
   // first waiting approval's card title (or the open question), which opens
   // that card. The sidebar says the same from `waitingOn.reason`; the inbox
@@ -355,6 +371,8 @@ export function usePaneApprovals({
     viewToolReviewDetails,
     loadToolReviewDetails,
     decideApproval,
+    adminAccess,
+    standingApproval,
     timelineRef,
     needsYou,
   };

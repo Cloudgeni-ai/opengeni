@@ -484,6 +484,7 @@ export const WORKSPACE_ACCESS_ASKS: Readonly<
     "updateOpenGeniSlackAgent",
     "updateOpenGeniSlackChannelRoutes",
     "updateRigReach",
+    "updateSessionAccessDefault",
     "updateSessionMcpApprovalPolicy",
     "updateSessionMcpToolPermissions",
     "updateSessionToolPolicy",
@@ -666,6 +667,18 @@ export function appActionCallShowsSecret(args: unknown): boolean {
   const id = parsedArguments(args)?.["id"];
   const entry = typeof id === "string" ? findAppAction(id) : undefined;
   return (entry?.secretFields ?? []).some((field) => !field.startsWith("request"));
+}
+
+/** The workspace a call starts a new top-level chat in, or null when it starts none. */
+export function appActionNewChatWorkspace(args: unknown, hereWorkspaceId: string): string | null {
+  const call = parsedArguments(args);
+  if (call?.["id"] !== "createSession") return null;
+  const path = call["pathParameters"];
+  const named =
+    path !== null && typeof path === "object"
+      ? (path as Record<string, unknown>)["workspaceId"]
+      : undefined;
+  return typeof named === "string" && named ? named : hereWorkspaceId;
 }
 
 /** Every change inside a workspace, which the lists above must name exactly once. */

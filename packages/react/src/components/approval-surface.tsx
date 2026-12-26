@@ -16,7 +16,7 @@ import {
   type ToolActionReview,
   type ToolReviewEdits,
 } from "@opengeni/sdk";
-import type { PendingApproval } from "../approvals";
+import type { PendingApproval, StandingApproval } from "../approvals";
 import { accessNeededWording } from "../auth-needed-presentation";
 import { cn } from "../lib/cn";
 import { useErrorMessage } from "../lib/error-message";
@@ -173,6 +173,8 @@ export type ApprovalSurfaceProps = {
    * stays.
    */
   allowApproveAll?: boolean | undefined;
+  /** A second way to approve on the cards it is offered for, which also changes what asks. */
+  standingApproval?: StandingApproval | undefined;
   /**
    * The chat these actions wait in. When a person's own version of an email
    * wasn't sent because the action was decided first, the surface says so and
@@ -268,6 +270,7 @@ function WaitingApprovals({
   selectedApprovalId,
   onSelectedApprovalChange,
   allowApproveAll = true,
+  standingApproval,
   className,
 }: Omit<ApprovalSurfaceProps, "unsentEditsScope" | "showUnsentEdits"> & { scope: string }) {
   const t = useOpenGeniText();
@@ -509,6 +512,7 @@ function WaitingApprovals({
     answer?: McpElicitationAnswer,
     access?: { needed: ToolReviewAccessNeeded; consent: string },
     edits?: ToolReviewEdits,
+    standing?: StandingApproval,
   ) => {
     if (responding || bulkRef.current || decidedBy(approval)) return;
     // Pressing again while the provider's window is open stops waiting for it
@@ -562,11 +566,13 @@ function WaitingApprovals({
         setPending({ id: approval.id, decision });
       }
       await (decision === "approve"
-        ? edits
-          ? onApproveEdited!(approval, edits)
-          : answer
-            ? onApprove(approval, answer)
-            : onApprove(approval)
+        ? standing
+          ? standing.onApprove(approval)
+          : edits
+            ? onApproveEdited!(approval, edits)
+            : answer
+              ? onApprove(approval, answer)
+              : onApprove(approval)
         : onReject(approval));
       settleToolReviewDraft(approval.id);
     } catch (cause) {
@@ -598,7 +604,14 @@ function WaitingApprovals({
                       ? toolReviewDraftEdits(approval.id)
                       : { ok: true as const, edits: null };
                   if (!version.ok) return showToolReviewProblem(approval.id, version.problem);
-                  void decide(approval, decision, answer, askOnRetry, version.edits ?? undefined);
+                  void decide(
+                    approval,
+                    decision,
+                    answer,
+                    askOnRetry,
+                    version.edits ?? undefined,
+                    standing,
+                  );
                 },
         });
       }
@@ -943,6 +956,23 @@ function WaitingApprovals({
                       onApprove={(access, edits) =>
                         void decide(approval, "approve", undefined, access, edits)
                       }
+                      standing={
+                        standingApproval?.offered(approval)
+                          ? {
+                              label: standingApproval.label,
+                              description: standingApproval.description,
+                              onApprove: () =>
+                                void decide(
+                                  approval,
+                                  "approve",
+                                  undefined,
+                                  undefined,
+                                  undefined,
+                                  standingApproval,
+                                ),
+                            }
+                          : undefined
+                      }
                       allowsEdits={Boolean(onApproveEdited)}
                       onAnswer={(content) =>
                         approval.elicitation
@@ -1032,6 +1062,8 @@ function ApprovalRequest({
   /** Access already allowed here, which this card no longer asks for. */
   accessAllowed: (access: ToolReviewAccessNeeded) => boolean;
   disabled: boolean;
+  /** The second way to approve this one, when the host offers it. */
+  standing: { label: string; description: string; onApprove: () => void } | undefined;
   /** The host can send a person's own version with the decision. */
   allowsEdits: boolean;
   onApprove: (

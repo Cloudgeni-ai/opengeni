@@ -753,7 +753,7 @@ function AgentAdminAccessRow({
       />
       <SettingRow
         label="Full access for agent sessions"
-        description="Lets each member give a session they started their own access. Its agent can then do what that person can in the app without asking first, and never more: a member's workspaces and settings, or everything an owner or admin manages."
+        description="Lets each member give a session they started their own access. In its own workspace, where its agent then changes things without asking first, or everywhere that person can, and never more: a member's workspaces and settings, or everything an owner or admin manages."
         control={
           <Switch
             aria-label="Full access for agent sessions"

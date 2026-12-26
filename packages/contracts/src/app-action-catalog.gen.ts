@@ -4925,6 +4925,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:read"
   },
   {
+    "id": "getSessionAccessDefault",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/session-access-default",
+    "request": [],
+    "response": [
+      "SessionAccessDefault"
+    ],
+    "permission": "sessions:read"
+  },
+  {
     "id": "getSessionAdminAccess",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/admin-access",
@@ -10248,6 +10258,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/admin-access",
     "request": [],
+    "query": [
+      "endedOnly"
+    ],
     "response": [
       "SessionAdminAccess"
     ]
@@ -12181,6 +12194,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "Session"
     ],
     "permission": "sessions:control"
+  },
+  {
+    "id": "updateSessionAccessDefault",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/session-access-default",
+    "request": [
+      "UpdateSessionAccessDefaultRequest"
+    ],
+    "response": [
+      "SessionAccessDefault"
+    ]
   },
   {
     "id": "updateSessionAgent",

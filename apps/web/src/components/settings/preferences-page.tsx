@@ -1,7 +1,7 @@
 // Settings > You > Preferences: how the app looks and works for this person,
 // in every workspace. Appearance (theme, colours, accent, fonts) comes first;
 // the account menu keeps its Appearance and Simplified interface shortcuts.
-// This page also holds the Sidebar, the person's Inbox settings (the Inbox
+// This page also holds the Sidebar, what chats they start here may do, the person's Inbox settings (the Inbox
 // page's settings icon opens them here) and their own Agent learning modes
 // for their private chats.
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -9,6 +9,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { AppearanceSection } from "./appearance-section";
 import { INBOX_SETTINGS_ANCHOR, InboxSettingsSections } from "./inbox-settings-sections";
 import { NewestModelVersionsRow } from "./newest-model-versions-row";
+import { SessionAccessDefaultSection } from "./session-access-default-row";
 import {
   PrivateChatLearningSection,
   useLearningDefaults,
@@ -61,6 +62,7 @@ export function PreferencesPage({ workspaceId }: { workspaceId: string }) {
           />
         </SettingRowGroup>
       </Section>
+      {inbox ? <SessionAccessDefaultSection workspaceId={workspaceId} /> : null}
       {inbox ? (
         <InboxSettingsSections
           workspaceId={workspaceId}

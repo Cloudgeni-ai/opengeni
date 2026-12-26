@@ -4,6 +4,7 @@ import type {
   ForkSessionResponse,
   GrantSessionAdminAccessRequest,
   GrantSessionWorkspaceAccessRequest,
+  SessionAccessDefault,
   SessionAdminAccess,
   SessionLink,
   SessionLinksResponse,
@@ -15,6 +16,7 @@ import type {
   SessionVisibility,
   SessionVisibilityChangePreview,
   SharedSession,
+  UpdateSessionAccessDefaultRequest,
   UpdateSessionVisibilityRequest,
   UpdateSessionVisibilityResponse,
 } from "../types";
@@ -230,14 +232,42 @@ export class SessionSharingApi extends SessionEventsApi {
     );
   }
 
-  /** End this session's admin access, and its full access in its workspace. */
+  /**
+   * End this session's admin access, and its full access in its workspace. With
+   * `endedOnly`, only clear access that already reached its time limit, so
+   * `ended` is null again.
+   */
   async revokeSessionAdminAccess(
     workspaceId: string,
     sessionId: string,
+    options: { endedOnly?: boolean } = {},
   ): Promise<SessionAdminAccess> {
     return await this.requestJson<SessionAdminAccess>(
       "DELETE",
-      `${sessionPath(workspaceId, sessionId)}/admin-access`,
+      `${sessionPath(workspaceId, sessionId)}/admin-access${options.endedOnly ? "?endedOnly=true" : ""}`,
+    );
+  }
+
+  /** Whether sessions you start in this workspace get full access in it from the start. */
+  async getSessionAccessDefault(workspaceId: string): Promise<SessionAccessDefault> {
+    return await this.requestJson<SessionAccessDefault>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/session-access-default`,
+    );
+  }
+
+  /**
+   * Choose it, for yourself in this workspace. It covers top-level sessions your
+   * own agents create for you too, and changes no session that exists.
+   */
+  async updateSessionAccessDefault(
+    workspaceId: string,
+    input: UpdateSessionAccessDefaultRequest,
+  ): Promise<SessionAccessDefault> {
+    return await this.requestJson<SessionAccessDefault>(
+      "PUT",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/session-access-default`,
+      input,
     );
   }
 }

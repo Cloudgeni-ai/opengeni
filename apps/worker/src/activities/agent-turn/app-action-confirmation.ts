@@ -9,6 +9,7 @@ import {
 } from "@opengeni/contracts/app-actions";
 import {
   appActionCallShowsSecret,
+  appActionNewChatWorkspace,
   type OtherWorkspaceToolCall,
   otherWorkspaceToolCall,
   otherWorkspaceToolTarget,
@@ -122,6 +123,12 @@ export function withAppActionApprovalTitle(
     },
     // Beside the display, which older clients parse strictly.
     ...(saved && saved.targetFacts.length > 0 ? { targetFacts: saved.targetFacts } : {}),
+    // The chat can offer full access in the workspace instead of asking again:
+    // only for a change that access covers. The API decides who may give it.
+    ...(appAction &&
+    workspaceAccessCallDecision(item.arguments ?? raw.arguments, chat.workspaceId)?.runs
+      ? { coveredByWorkspaceAccess: true }
+      : {}),
   };
 }
 
@@ -154,6 +161,8 @@ export function withAppActionConfirmation(
     authority: () => Promise<AppActionAuthority>;
     /** Whether a person can answer in this chat; read only with full access in the workspace. */
     interactive?: () => Promise<boolean>;
+    /** Whether chats this person starts in a workspace get full access in it. */
+    newChatsGetAccess?: (whose: { workspaceId: string; subjectId: string }) => Promise<boolean>;
     /** What the call's ids name, read as the person the chat acts for. */
     targets?: (args: unknown, reader: AppActionReader) => Promise<AppActionTargets>;
     /**
@@ -259,6 +268,15 @@ export function withAppActionConfirmation(
       defaultDecision: "allow",
     };
   };
+  /** A new chat that starts with full access in its workspace says so before it is allowed. */
+  const newChatFacts = async (args: unknown, subjectId: string | undefined) => {
+    const workspaceId = subjectId ? appActionNewChatWorkspace(args, chat.workspaceId) : null;
+    if (!workspaceId || !subjectId || !chat.newChatsGetAccess) return [];
+    const gets = await chat.newChatsGetAccess({ workspaceId, subjectId }).catch(() => false);
+    return gets
+      ? [{ label: "Access", value: "The new chat gets full access in its workspace." }]
+      : [];
+  };
   const secretFacts = (args: unknown, asksForSecrets: boolean) =>
     asksForSecrets && appActionCallShowsSecret(args)
       ? [{ label: "Secret", value: "It will be visible in this chat." }]
@@ -329,6 +347,7 @@ export function withAppActionConfirmation(
       title: confirmationTitle(args, chat, targets),
       targetFacts: [
         ...secretFacts(args, asksForSecrets),
+        ...(await newChatFacts(args, authority.subjectId)),
         ...appActionTargetFacts(args, chat, targets),
       ].slice(0, 12),
       ...(before ? { before } : {}),
