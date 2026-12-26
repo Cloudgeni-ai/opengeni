@@ -481,6 +481,15 @@ describe("an error event in a Chat Completions stream (production worker, Postgr
       "provider_quota_exhausted",
     ],
     ["unrecognized", { message: "Nope.", code: "new_code", type: "new_type" }, undefined],
+    ["numeric 400", { message: "Bad tool schema.", code: 400, type: "server_error" }, undefined],
+    [
+      "numeric 429 quota",
+      {
+        message: "You exceeded your current quota, please check your plan and billing details.",
+        code: 429,
+      },
+      "provider_quota_exhausted",
+    ],
   ] as const)
     test(`a ${name} code still ends the turn after one request`, async () => {
       const result = await turn([failure(error), answer]);
@@ -498,6 +507,40 @@ describe("an error event in a Chat Completions stream (production worker, Postgr
     expect(result.statuses).toEqual(["idle"]);
     expect(result.payloads("turn.recovery.requested")).toEqual([]);
   }, 120_000);
+
+  test("a numeric 402 waits for credit after one request, as the string does", async () => {
+    for (const code of [402, "402"]) {
+      const result = await turn([
+        failure({ message: "Payment required.", code, type: "server_error" }),
+        answer,
+      ]);
+      expect(result.statuses).toEqual(["waiting_capacity"]);
+      expect(result.requests).toHaveLength(1);
+    }
+  }, 120_000);
+
+  test("a failed compaction request recovers exactly as on a Responses stream", async () => {
+    const overflow = { message: "Too long.", code: "context_length_exceeded" };
+    const responsesFailure =
+      (error: object): Reply =>
+      (id) => [
+        { type: "response.created", response: responsesBase(id, "in_progress") },
+        { type: "response.failed", response: { ...responsesBase(id, "failed"), error } },
+      ];
+    for (const [api, fail, good] of [
+      ["chat", failure, answer],
+      ["responses", responsesFailure, responsesAnswer],
+    ] as const) {
+      const once = await turn([fail(overflow), fail(SERVER_ERROR), good], { api });
+      expect(once.statuses).toEqual(["recovering", "idle"]);
+      expect(once.requests).toHaveLength(3);
+      // The overflowed request, then the first compaction request and its five retries.
+      const always = await turn([fail(overflow), fail(SERVER_ERROR)], { api });
+      expect(always.statuses).toEqual([...Array(5).fill("recovering"), "failed"]);
+      expect(always.requests).toHaveLength(7);
+      expect(always.failed).toMatchObject({ code: "provider_unavailable" });
+    }
+  }, 240_000);
 
   test("a tool's error with the same code or class is no provider failure", async () => {
     for (const toolError of [

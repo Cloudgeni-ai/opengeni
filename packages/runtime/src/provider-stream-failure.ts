@@ -101,30 +101,35 @@ const chatStreamErrors = new WeakSet<object>();
  * is the provider's in-stream error. A tool that calls a provider with the
  * same SDK can throw an identical error, so its shape alone is no evidence
  * that the chat's model failed.
+ *
+ * Some gateways put the HTTP status in `code` as a number. The SDK declares
+ * `code` a string and every reader of it (quota, rate limit, category) expects
+ * one, so it is made a string here; the raw body in `error` stays untouched.
  */
 export function markChatStreamError(error: unknown): void {
   const providerError = providerInStreamError(error);
-  if (providerError) chatStreamErrors.add(providerError);
+  if (!providerError) return;
+  chatStreamErrors.add(providerError);
+  const { code } = providerError as { code?: unknown };
+  if (Number.isSafeInteger(code)) (providerError as { code?: unknown }).code = String(code);
 }
 
 /**
  * The closed category of the Chat Completions in-stream error that `error` is
  * or wraps, read from the provider's own `code` and `type` exactly as for a
- * Responses stream; undefined for every other error. Some gateways put the
- * HTTP status in `code` as a number.
+ * Responses stream; undefined for every other error.
  */
 export function chatStreamErrorCategory(error: unknown): StreamErrorCategory | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 4 && current !== null && typeof current === "object"; depth += 1) {
     if (chatStreamErrors.has(current)) {
       const { code, type, message } = current as Record<"code" | "type" | "message", unknown>;
+      const closedCode = typeof code === "string" ? code : undefined;
+      // A 4xx refusal outranks a broad type; 408 and 429 can clear on a retry.
+      if (closedCode && /^4\d\d$/.test(closedCode) && !["408", "429"].includes(closedCode))
+        return "request";
       return streamErrorCategory({
-        code:
-          typeof code === "string"
-            ? code
-            : typeof code === "number" && Number.isSafeInteger(code)
-              ? String(code)
-              : undefined,
+        code: closedCode,
         type: typeof type === "string" ? type : undefined,
         detail: typeof message === "string" ? message : "",
       });

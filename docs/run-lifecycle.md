@@ -1818,7 +1818,12 @@ documents mid-stream `server_error` as a 500 and `too_many_requests` as a 429;
 OpenAI's `service_unavailable_error` is its 503). Invalid requests,
 content-policy refusals, and unknown codes without such a type remain terminal
 even when their diagnostic mentions transient failures, and record the bounded
-provider code and type as `providerErrorCode` / `providerErrorType`. The
+provider code and type as `providerErrorCode` / `providerErrorType`. An error
+event inside a Chat Completions stream is decided by the same closed codes and
+types when its wording says nothing, but only when the chat's own model stream
+raised it; a 4xx status in `code` is a refused request. It is not retried when
+text was already shown without a response id, because clients would join that
+text to the retry's. The
 failure/recovery `detail` preserves the exact provider message through 4 KiB;
 larger messages keep a UTF-8-safe prefix and explicit truncation marker. SDK
 error messages, tracing and worker public diagnostics stay structural.

@@ -275,6 +275,20 @@ describe("an error event in a Chat Completions stream", () => {
       });
   });
 
+  test("a 4xx status code is a refused request whatever its type says", async () => {
+    for (const code of [400, 401, 404, "422"])
+      expect(
+        classifyModelProviderFailure(
+          await streamed({ error: { message: "Unhelpful.", code, type: "server_error" } }),
+        ),
+      ).toBeNull();
+    expect(
+      classifyModelProviderFailure(
+        await streamed({ error: { message: "Unhelpful.", code: 429, type: "server_error" } }),
+      ),
+    ).toMatchObject({ failureClass: "rate_limited" });
+  });
+
   test("the same error from anywhere else means nothing", () => {
     const body = { message: "Unhelpful.", code: "server_error", type: "server_error" };
     for (const error of [
