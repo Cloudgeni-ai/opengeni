@@ -25,6 +25,8 @@ import {
 } from "./session-realtime-context";
 
 const ACCESS_TOKEN_TIMEOUT_MILLISECONDS = 20_000;
+/** The log drops a failure message that has a comma or is longer than this. */
+const LOGGED_FAILURE_MESSAGE_LENGTH = 160;
 
 /**
  * An access token for the deployment's Azure voice resource. The caller sees
@@ -54,10 +56,17 @@ async function azureLiveAccessToken(
     const entra = error instanceof AzureEntraTokenError ? error : null;
     const temporary = entra?.reason === "network" || entra?.reason === "unavailable";
     throw new CodexRealtimeBrokerError(
-      temporary ? "network_error" : "credential_unavailable",
+      // The person has no connection of their own to check here, so a refusal
+      // reads like a refused key: the service can't be reached.
+      temporary ? "network_error" : "provider_error",
       "Hosted voice connection could not be established",
       null,
-      entra ? { message: entra.message, diagnostics: { stage: "request" } } : undefined,
+      entra
+        ? {
+            message: entra.message.replaceAll(",", "").slice(0, LOGGED_FAILURE_MESSAGE_LENGTH),
+            diagnostics: { stage: "request" },
+          }
+        : undefined,
     );
   } finally {
     signal.removeEventListener("abort", stop);

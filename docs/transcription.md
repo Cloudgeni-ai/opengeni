@@ -332,6 +332,9 @@ the browser negotiates WebRTC using the ordinary session owner proof.
   role **Cognitive Services OpenAI User** on the voice resource, which is
   Microsoft's role for calling models on Azure OpenAI. Without it Azure answers
   403 and the call doesn't start.
+  Give the role before you set the endpoint: once hosted Azure voice counts as
+  set up, it takes the place of the deployment's own Gateway voices in the list,
+  also when its calls are refused.
 - **With neither**, hosted Azure voice counts as not set up, and no model from it
   is offered.
 

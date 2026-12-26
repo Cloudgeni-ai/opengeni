@@ -4,7 +4,9 @@ import {
   AzureEntraTokenError,
   createAzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
+import { createObservability } from "@opengeni/observability";
 import { brokerAzureLive } from "../src/azure-live";
+import { codexRealtimeFailureLogAttributes } from "../src/codex-realtime";
 const settings = testSettings({
   azureLiveEndpoint: "https://voice.example.test",
   azureLiveApiKey: "synthetic-key",
@@ -170,15 +172,15 @@ describe("sign-in with the deployment's Entra identity", () => {
     expect(calls).toBe(1);
   });
 
-  test("without a token nothing is sent, and only the operator's log names the cause", async () => {
+  test("without a token nothing is sent, and the caller is not told why", async () => {
     const failing = (error: Error) =>
       Object.assign(async () => Promise.reject(error), {
         discard: () => undefined,
         expiresAt: () => null,
       });
     const cases = [
-      { entraReason: "rejected", reason: "credential_unavailable" },
-      { entraReason: "not_configured", reason: "credential_unavailable" },
+      { entraReason: "rejected", reason: "provider_error" },
+      { entraReason: "not_configured", reason: "provider_error" },
       { entraReason: "network", reason: "network_error" },
       { entraReason: "unavailable", reason: "network_error" },
     ] as const;
@@ -204,6 +206,59 @@ describe("sign-in with the deployment's Entra identity", () => {
         providerCause: { message: "refused (AADSTS7000215)" },
       });
     }
+  });
+
+  test("the operator's log line names why Entra refused", async () => {
+    const refusedLine = async (errorCodes: number[]) => {
+      const error = await brokerAzureLive({
+        ...call,
+        settings: testSettings(identity),
+        model: "opengeni-azure/gpt-live-1",
+        tokenSource: createAzureEntraAccessTokenSource(
+          { tenantId: "tenant", clientId: "client", clientSecret: "synthetic-secret" },
+          {
+            fetch: async () =>
+              Response.json(
+                {
+                  error: "invalid_client",
+                  error_description: "private Entra text",
+                  error_codes: errorCodes,
+                },
+                { status: 401 },
+              ),
+          },
+        ),
+        fetch: async () => {
+          throw new Error("must not be called");
+        },
+      }).catch((caught: unknown) => caught);
+      const lines: string[] = [];
+      const original = console.warn;
+      console.warn = (line: string) => lines.push(line);
+      try {
+        createObservability(
+          {
+            observabilityStructuredLogs: true,
+            serviceName: "opengeni",
+            environment: "test",
+          } as never,
+          { component: "api" },
+        ).warn("Realtime WebRTC negotiation rejected", codexRealtimeFailureLogAttributes(error));
+      } finally {
+        console.warn = original;
+      }
+      expect(lines[0]).not.toContain("private Entra text");
+      return JSON.parse(lines[0]!) as Record<string, unknown>;
+    };
+    expect(await refusedLine([7000215])).toMatchObject({
+      reason: "provider_error",
+      realtimeStage: "request",
+      realtimeFailureMessage: "Microsoft Entra ID refused a token (invalid_client AADSTS7000215)",
+    });
+    // Eight numbers are too long for the log, which keeps the first ones.
+    expect((await refusedLine(Array(8).fill(7000215))).realtimeFailureMessage).toStartWith(
+      "Microsoft Entra ID refused a token (invalid_client AADSTS7000215 AADSTS7000215",
+    );
   });
 
   test("a caller who leaves does not wait for a token", async () => {
