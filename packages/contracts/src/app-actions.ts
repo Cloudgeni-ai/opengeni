@@ -229,6 +229,11 @@ function mapFilledAt(value: unknown, path: string, visit: (value: unknown) => un
   return next === object[key] ? value : { ...object, [key]: next };
 }
 
+/** Whether a call's body has a non-empty value at a field path such as ".agent.toolServers". */
+export function appActionBodyFills(body: unknown, path: string): boolean {
+  return filledAt(body, path);
+}
+
 /** Whether a body has a non-empty value at a catalog field path such as ".mcpServers[].headers". */
 function filledAt(value: unknown, path: string): boolean {
   if (path === "") return filled(value);
@@ -396,6 +401,15 @@ function targetLabel(target: AppActionTarget): string | undefined {
   if (!name) return undefined;
   const account = plainName(target.account);
   return account && account !== name ? `${name} · ${account}` : name;
+}
+
+/** One target's name and account as a question quotes them, or undefined when it wasn't read. */
+export function appActionTargetLabel(
+  targets: AppActionTargets,
+  parameter: string,
+): string | undefined {
+  const target = targets[parameter];
+  return target ? targetLabel(target) : undefined;
 }
 
 function capitalized(text: string): string {
@@ -581,6 +595,8 @@ export function appActionConfirmationTitle(
       return `Create a link to ${chat}? Anyone with the link can read the conversation up to now.`;
     case "revokeSessionShareLink":
       return `Stop sharing ${chat}? Its link will stop working.`;
+    case "grantSessionWorkspaceAccess":
+      return `Give ${chat} full access in ${workspace}?`;
     case "updateWorkspaceSettings":
       return `Change ${workspace}'s settings?`;
     case "updateOrganizationModelDefaults":

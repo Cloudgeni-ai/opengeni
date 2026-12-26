@@ -139,6 +139,7 @@ export function registerSessionControlTools(
       },
       inThisWorkspaceOr(
         "session_queue_message",
+        sessionQueueMessageInput,
         async ({ sessionId: targetSessionId, text, idempotencyKey, mcpCredentialUpdates }) => {
           try {
             await authorizeFirstPartySession(deps, grant, targetSessionId, "session.append");
@@ -230,64 +231,68 @@ export function registerSessionControlTools(
           "Pause the selected session workstream, including descendants. From an agent, pausing an ancestor also pauses this caller; it cannot then issue its own Resume. Do not use ancestor Pause merely to prevent concurrent edits. Waiting prompts stay saved and inert until Resume. To abandon or replace a sub-chat instead, set stop: its work is cancelled and its goal paused, and nothing waits for Resume.",
         inputSchema: sessionPauseInput,
       },
-      inThisWorkspaceOr("session_pause", async ({ sessionId, idempotencyKey, reason, stop }) => {
-        if (callerSessionId !== null) {
-          const controlled = await controlAgentSessionWorkstream(
+      inThisWorkspaceOr(
+        "session_pause",
+        sessionPauseInput,
+        async ({ sessionId, idempotencyKey, reason, stop }) => {
+          if (callerSessionId !== null) {
+            const controlled = await controlAgentSessionWorkstream(
+              deps,
+              exactAgentCommandContext(grant, callerSessionId, "first_party_mcp"),
+              {
+                targetSessionId: sessionId,
+                action: stop ? "stop" : "pause",
+                idempotencyKey,
+                reason: reason ?? (stop ? "agent_mcp_stop" : "agent_mcp_pause"),
+              },
+            );
+            const effectiveControl = projectEffectiveControlForRelatedAccess(
+              serializeEffectiveSessionControl(controlled.control),
+              sessionId,
+              controlled.authorization?.relatedSessionAccess ?? "root",
+            );
+            return json(
+              sessionControlMutationReceipt({
+                operation: "session_pause",
+                sessionId,
+                state: effectiveControl.state,
+                receiptId: controlled.receipt.id,
+                timestamp: controlled.receipt.createdAt.toISOString(),
+                outcome: controlled.outcome,
+                interruptionCount: controlled.interruptionCount,
+                ...(stop ? { stopped: true } : {}),
+              }),
+            );
+          }
+          const controlled = await controlHumanSessionWorkstreamWithOutcome(
             deps,
-            exactAgentCommandContext(grant, callerSessionId, "first_party_mcp"),
             {
-              targetSessionId: sessionId,
-              action: stop ? "stop" : "pause",
-              idempotencyKey,
-              reason: reason ?? (stop ? "agent_mcp_stop" : "agent_mcp_pause"),
+              accountId: grant.accountId,
+              workspaceId: grant.workspaceId,
+              sessionId,
+              subjectId: grant.subjectId,
+              authorizationSurface: "first_party_mcp",
             },
-          );
-          const effectiveControl = projectEffectiveControlForRelatedAccess(
-            serializeEffectiveSessionControl(controlled.control),
-            sessionId,
-            controlled.authorization?.relatedSessionAccess ?? "root",
+            {
+              action: stop ? "stop" : "pause",
+              clientEventId: idempotencyKey,
+              ...(reason ? { reason } : {}),
+            },
           );
           return json(
             sessionControlMutationReceipt({
               operation: "session_pause",
               sessionId,
-              state: effectiveControl.state,
-              receiptId: controlled.receipt.id,
-              timestamp: controlled.receipt.createdAt.toISOString(),
+              state: controlled.response.effectiveControl.state,
+              receiptId: controlled.response.receipt.id,
+              timestamp: controlled.response.receipt.createdAt,
               outcome: controlled.outcome,
-              interruptionCount: controlled.interruptionCount,
+              interruptionCount: controlled.response.interruptionCount,
               ...(stop ? { stopped: true } : {}),
             }),
           );
-        }
-        const controlled = await controlHumanSessionWorkstreamWithOutcome(
-          deps,
-          {
-            accountId: grant.accountId,
-            workspaceId: grant.workspaceId,
-            sessionId,
-            subjectId: grant.subjectId,
-            authorizationSurface: "first_party_mcp",
-          },
-          {
-            action: stop ? "stop" : "pause",
-            clientEventId: idempotencyKey,
-            ...(reason ? { reason } : {}),
-          },
-        );
-        return json(
-          sessionControlMutationReceipt({
-            operation: "session_pause",
-            sessionId,
-            state: controlled.response.effectiveControl.state,
-            receiptId: controlled.response.receipt.id,
-            timestamp: controlled.response.receipt.createdAt,
-            outcome: controlled.outcome,
-            interruptionCount: controlled.response.interruptionCount,
-            ...(stop ? { stopped: true } : {}),
-          }),
-        );
-      }),
+        },
+      ),
     );
 
     server.registerTool(
@@ -297,62 +302,66 @@ export function registerSessionControlTools(
           "Resume the selected session workstream through older parent/workspace pauses. This creates no message.",
         inputSchema: sessionResumeInput,
       },
-      inThisWorkspaceOr("session_resume", async ({ sessionId, idempotencyKey, reason }) => {
-        if (callerSessionId !== null) {
-          const controlled = await controlAgentSessionWorkstream(
+      inThisWorkspaceOr(
+        "session_resume",
+        sessionResumeInput,
+        async ({ sessionId, idempotencyKey, reason }) => {
+          if (callerSessionId !== null) {
+            const controlled = await controlAgentSessionWorkstream(
+              deps,
+              exactAgentCommandContext(grant, callerSessionId, "first_party_mcp"),
+              {
+                targetSessionId: sessionId,
+                action: "resume",
+                idempotencyKey,
+                reason: reason ?? "agent_mcp_resume",
+              },
+            );
+            const effectiveControl = projectEffectiveControlForRelatedAccess(
+              serializeEffectiveSessionControl(controlled.control),
+              sessionId,
+              controlled.authorization?.relatedSessionAccess ?? "root",
+            );
+            return json(
+              sessionControlMutationReceipt({
+                operation: "session_resume",
+                sessionId,
+                state: effectiveControl.state,
+                receiptId: controlled.receipt.id,
+                timestamp: controlled.receipt.createdAt.toISOString(),
+                outcome: controlled.outcome,
+                interruptionCount: controlled.interruptionCount,
+              }),
+            );
+          }
+          const controlled = await controlHumanSessionWorkstreamWithOutcome(
             deps,
-            exactAgentCommandContext(grant, callerSessionId, "first_party_mcp"),
             {
-              targetSessionId: sessionId,
-              action: "resume",
-              idempotencyKey,
-              reason: reason ?? "agent_mcp_resume",
+              accountId: grant.accountId,
+              workspaceId: grant.workspaceId,
+              sessionId,
+              subjectId: grant.subjectId,
+              authorizationSurface: "first_party_mcp",
             },
-          );
-          const effectiveControl = projectEffectiveControlForRelatedAccess(
-            serializeEffectiveSessionControl(controlled.control),
-            sessionId,
-            controlled.authorization?.relatedSessionAccess ?? "root",
+            {
+              action: "resume",
+              clientEventId: idempotencyKey,
+              ...(reason ? { reason } : {}),
+            },
           );
           return json(
             sessionControlMutationReceipt({
               operation: "session_resume",
               sessionId,
-              state: effectiveControl.state,
-              receiptId: controlled.receipt.id,
-              timestamp: controlled.receipt.createdAt.toISOString(),
+              state: controlled.response.effectiveControl.state,
+              receiptId: controlled.response.receipt.id,
+              timestamp: controlled.response.receipt.createdAt,
               outcome: controlled.outcome,
-              interruptionCount: controlled.interruptionCount,
+              interruptionCount: controlled.response.interruptionCount,
             }),
           );
-        }
-        const controlled = await controlHumanSessionWorkstreamWithOutcome(
-          deps,
-          {
-            accountId: grant.accountId,
-            workspaceId: grant.workspaceId,
-            sessionId,
-            subjectId: grant.subjectId,
-            authorizationSurface: "first_party_mcp",
-          },
-          {
-            action: "resume",
-            clientEventId: idempotencyKey,
-            ...(reason ? { reason } : {}),
-          },
-        );
-        return json(
-          sessionControlMutationReceipt({
-            operation: "session_resume",
-            sessionId,
-            state: controlled.response.effectiveControl.state,
-            receiptId: controlled.response.receipt.id,
-            timestamp: controlled.response.receipt.createdAt,
-            outcome: controlled.outcome,
-            interruptionCount: controlled.response.interruptionCount,
-          }),
-        );
-      }),
+        },
+      ),
     );
 
     server.registerTool(
@@ -362,60 +371,70 @@ export function registerSessionControlTools(
           "Change what another session or agent (a worker you spawned, your parent or a peer) is doing now. Like a person's Steer in the chat, it gets your instruction at its next step, after its current tool calls finish, and the instruction replaces its current direction. A paused session is resumed; a session with no turn running starts one. To add information without changing what a session is doing now, use session_queue_message instead. When relaying a person's direction, quote their own words rather than restating them as a stricter or looser specification. A newer steer replaces an older one the target has not received yet. The Agent Steer is a typed machine input shown in the target queue/timeline and durably retained in model history; it never impersonates a human prompt. Follow the returned updateId with session_message_status. Sessionless operator calls append a human/API steer and resource.id is its turn ID.",
         inputSchema: sessionSteerInput,
       },
-      inThisWorkspaceOr("session_steer", async ({ sessionId, instruction, idempotencyKey }) => {
-        try {
-          if (callerSessionId === null) {
-            await authorizeFirstPartySession(deps, grant, sessionId, "session.steer");
-            const { accepted, turn, replay, routing, waitsForMachineOwner } =
-              await acceptSessionUserMessageWithOutcome(deps, grant, grant.workspaceId, sessionId, {
-                text: instruction,
-                delivery: "steer",
-                origin: "operator",
-                clientEventId: idempotencyKey,
-              });
+      inThisWorkspaceOr(
+        "session_steer",
+        sessionSteerInput,
+        async ({ sessionId, instruction, idempotencyKey }) => {
+          try {
+            if (callerSessionId === null) {
+              await authorizeFirstPartySession(deps, grant, sessionId, "session.steer");
+              const { accepted, turn, replay, routing, waitsForMachineOwner } =
+                await acceptSessionUserMessageWithOutcome(
+                  deps,
+                  grant,
+                  grant.workspaceId,
+                  sessionId,
+                  {
+                    text: instruction,
+                    delivery: "steer",
+                    origin: "operator",
+                    clientEventId: idempotencyKey,
+                  },
+                );
+              return json(
+                mcpMutationReceipt({
+                  operation: "session_steer",
+                  committed: true,
+                  outcome: replay ? "replayed" : "steered",
+                  changed: !replay,
+                  summary: operatorSessionInputSummary({ routing, replay }),
+                  resource: {
+                    type: "session_turn",
+                    id: turn.id,
+                    version: turn.version,
+                    state: turn.status,
+                  },
+                  relatedResources: [
+                    { type: "session", id: sessionId },
+                    { type: "session_event", id: accepted.id, state: accepted.type },
+                  ],
+                  timestamp: accepted.occurredAt,
+                  idempotency: { status: replay ? "replayed" : "applied" },
+                  ...(waitsForMachineOwner ? { warnings: [WAITS_FOR_MACHINE_OWNER_WARNING] } : {}),
+                  nextAction: { tool: "session_get", arguments: { sessionId } },
+                }),
+              );
+            }
+            const result = await steerAgentSession(
+              deps,
+              exactAgentCommandContext(grant, callerSessionId, "first_party_mcp"),
+              { targetSessionId: sessionId, instruction, idempotencyKey },
+            );
             return json(
-              mcpMutationReceipt({
+              agentSessionInputReceipt({
                 operation: "session_steer",
-                committed: true,
-                outcome: replay ? "replayed" : "steered",
-                changed: !replay,
-                summary: operatorSessionInputSummary({ routing, replay }),
-                resource: {
-                  type: "session_turn",
-                  id: turn.id,
-                  version: turn.version,
-                  state: turn.status,
-                },
-                relatedResources: [
-                  { type: "session", id: sessionId },
-                  { type: "session_event", id: accepted.id, state: accepted.type },
-                ],
-                timestamp: accepted.occurredAt,
-                idempotency: { status: replay ? "replayed" : "applied" },
-                ...(waitsForMachineOwner ? { warnings: [WAITS_FOR_MACHINE_OWNER_WARNING] } : {}),
-                nextAction: { tool: "session_get", arguments: { sessionId } },
+                targetSessionId: sessionId,
+                updateId: result.updateId,
+                readAt: result.readAt,
+                replay: result.replay,
+                timestamp: result.receipt.createdAt.toISOString(),
               }),
             );
+          } catch (error) {
+            return orchestrationFailureResult("session_steer", error, deps, grant, denialHint);
           }
-          const result = await steerAgentSession(
-            deps,
-            exactAgentCommandContext(grant, callerSessionId, "first_party_mcp"),
-            { targetSessionId: sessionId, instruction, idempotencyKey },
-          );
-          return json(
-            agentSessionInputReceipt({
-              operation: "session_steer",
-              targetSessionId: sessionId,
-              updateId: result.updateId,
-              readAt: result.readAt,
-              replay: result.replay,
-              timestamp: result.receipt.createdAt.toISOString(),
-            }),
-          );
-        } catch (error) {
-          return orchestrationFailureResult("session_steer", error, deps, grant, denialHint);
-        }
-      }),
+        },
+      ),
     );
 
     if (callerSessionId !== null) {

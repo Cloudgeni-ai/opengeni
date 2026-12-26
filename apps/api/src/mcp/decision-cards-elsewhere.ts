@@ -10,7 +10,7 @@ import {
   listWorkspacesWithDecisionCards,
   WorkspaceContentFlowRefusedError,
 } from "@opengeni/db";
-import type { SessionAdminReach } from "./session-admin-access-tools";
+import type { ElsewhereCall, SessionAdminReach } from "./session-admin-access-tools";
 import { personWithFullAccess } from "./session-other-workspace";
 import { ToolRefusal } from "./tool-refusal";
 import {
@@ -33,6 +33,8 @@ export type CardsElsewhere = {
   reach: SessionAdminReach | null;
   /** Whom this turn works for. */
   subjectId: string;
+  /** The call that reaches there. */
+  call: ElsewhereCall;
 };
 
 const NOT_REACHABLE =
@@ -46,10 +48,10 @@ const READS_ONLY =
  */
 async function requireReach(
   deps: ApiRouteDeps,
-  { inPrivate, reach, subjectId }: CardsElsewhere,
+  { call, inPrivate, reach, subjectId }: CardsElsewhere,
 ): Promise<readonly AccessGrant[]> {
   const what = { reach: "decision_card reaches", things: "cards" } as const;
-  const acting = await personWithFullAccess(reach, what, subjectId);
+  const acting = await personWithFullAccess(reach, call, what, subjectId);
   if ("refused" in acting) throw new ToolRefusal(acting.refused);
   if (!inPrivate) {
     throw new ToolRefusal(

@@ -230,6 +230,8 @@ describe("a Personal workspace owner's own chat", () => {
         grant,
         sessionId: first.sessionId,
         turnId: claim.turn.id,
+        attemptId,
+        inWorkspaceOnly: false,
         access: { origin, dispatch: async (request) => await app.fetch(request) },
         authorize: async () => undefined,
       }),

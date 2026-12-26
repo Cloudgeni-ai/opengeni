@@ -39,6 +39,21 @@ export type UpdateOrganizationAgentAdminAccessRequest = z.infer<
   typeof UpdateOrganizationAgentAdminAccessRequest
 >;
 
+/** Full access in a session's own workspace, as the viewer sees it. */
+export const SessionWorkspaceAccess = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    active: primitives.boolean,
+    grantedBy: z
+      .object({ subjectId: primitives.string, name: primitives.nullableString })
+      .nullable(),
+    grantedAt: primitives.nullableString,
+    /** While active: when it ends by itself, or null for no time limit. */
+    expiresAt: primitives.nullableString,
+  }),
+);
+
+export type SessionWorkspaceAccess = z.infer<typeof SessionWorkspaceAccess>;
+
 /**
  * A session's admin access as the viewer sees it. While `active`, the agent
  * in this session can do what `grantedBy` can do, checked live on every
@@ -60,8 +75,15 @@ export const SessionAdminAccess = /* @__PURE__ */ defineSchema(() =>
      * member, in person, on a session they started.
      */
     canGrant: primitives.boolean,
-    /** The viewer may turn it off. */
+    /** The viewer may turn it off, here and in the workspace. */
     canRevoke: primitives.boolean,
+    /**
+     * Full access in this session's own workspace only: while `active`, changes
+     * there run without asking and everything that reaches further asks. It
+     * never makes `active` above true, and counts once that one is off. The
+     * same people may give and end it. Null from an API that doesn't have it.
+     */
+    workspaceAccess: SessionWorkspaceAccess.nullable().default(null),
   }),
 );
 
@@ -92,3 +114,26 @@ export const GrantSessionAdminAccessRequest = /* @__PURE__ */ defineSchema(() =>
 );
 
 export type GrantSessionAdminAccessRequest = z.input<typeof GrantSessionAdminAccessRequest>;
+
+/**
+ * How long a session's full access in its own workspace lasts from now: whole
+ * hours, or null for no time limit, which is also what omitting it means.
+ */
+export const GrantSessionWorkspaceAccessRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      durationHours: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_SESSION_ADMIN_ACCESS_HOURS)
+        .nullable()
+        .default(null)
+        .describe(
+          "Hours until full access in the workspace ends by itself (1 to 720), or null for no time limit. Defaults to no time limit.",
+        ),
+    })
+    .strict(),
+);
+
+export type GrantSessionWorkspaceAccessRequest = z.input<typeof GrantSessionWorkspaceAccessRequest>;

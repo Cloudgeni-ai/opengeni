@@ -2,22 +2,26 @@ import { lastStandingLine, sendStandingLine, type HistoryRow } from "./standing-
 
 /**
  * How changes made with app actions run in a chat: at once (`full_access`),
- * after the person confirms each one (`approvals`), or, where nobody can
- * confirm one (an embed that may not, an unattended or continued turn, an
- * organization that turned it off), not at all (`nobody_confirms`).
+ * at once in its own workspace only (`workspace_access`), after the person
+ * confirms each one (`approvals`), or, where nobody can confirm one (an embed
+ * that may not, an unattended or continued turn, an organization that turned
+ * it off), not at all (`nobody_confirms`).
  */
-export type PermissionMode = "full_access" | "approvals" | "nobody_confirms";
+export type PermissionMode = "full_access" | "workspace_access" | "approvals" | "nobody_confirms";
 
 export const APPROVALS_ON_LINE =
   "[Opengeni permissions] Approvals are on: each change you make with app actions waits for the person's yes in this chat. Reads run at once. This holds until a later [Opengeni permissions] line.";
 export const FULL_ACCESS_ON_LINE =
   "[Opengeni permissions] Full access is on: in turns started by the person who gave it, changes you make with app actions run at once, without asking. Connected apps keep their own approval settings. This holds until a later [Opengeni permissions] line.";
+export const WORKSPACE_ACCESS_ON_LINE =
+  "[Opengeni permissions] Full access in this workspace is on: in turns started by the person who gave it, changes you make here with app actions run at once, without asking. These wait for their yes in this chat: anything outside this workspace, and here, giving more access, handling secrets, spending credits and deleting the workspace. Connected apps keep their own approval settings. This holds until a later [Opengeni permissions] line.";
 export const FULL_ACCESS_OFF_LINE =
   "[Opengeni permissions] Full access is off. This holds until a later [Opengeni permissions] line.";
 
 const LINES: ReadonlySet<string> = new Set([
   APPROVALS_ON_LINE,
   FULL_ACCESS_ON_LINE,
+  WORKSPACE_ACCESS_ON_LINE,
   FULL_ACCESS_OFF_LINE,
 ]);
 
@@ -45,10 +49,14 @@ export async function permissionModeLine(input: {
   const line =
     mode === "full_access"
       ? FULL_ACCESS_ON_LINE
-      : mode === "approvals" && input.offersAppActions
-        ? APPROVALS_ON_LINE
-        : last?.line === FULL_ACCESS_ON_LINE || last?.line === FULL_ACCESS_OFF_LINE
-          ? FULL_ACCESS_OFF_LINE
-          : undefined;
+      : mode === "workspace_access"
+        ? WORKSPACE_ACCESS_ON_LINE
+        : mode === "approvals" && input.offersAppActions
+          ? APPROVALS_ON_LINE
+          : last?.line === FULL_ACCESS_ON_LINE ||
+              last?.line === WORKSPACE_ACCESS_ON_LINE ||
+              last?.line === FULL_ACCESS_OFF_LINE
+            ? FULL_ACCESS_OFF_LINE
+            : undefined;
   return sendStandingLine(last, line, input.besideOtherNotes);
 }

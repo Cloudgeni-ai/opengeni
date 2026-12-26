@@ -23,7 +23,13 @@ export type McpServerOptions = {
    * whom it runs and whether a change was confirmed.
    */
   appActions?:
-    | { access: SessionAdminAccessDispatch; startedByPerson: boolean; fullAccess: boolean }
+    | {
+        access: SessionAdminAccessDispatch;
+        startedByPerson: boolean;
+        fullAccess: boolean;
+        /** The full access covers this workspace only, so anything further asks. */
+        inWorkspaceOnly?: boolean;
+      }
     | null
     | undefined;
   /**

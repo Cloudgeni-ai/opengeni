@@ -508,6 +508,7 @@ function registerSessionReadTools(
       },
       inThisWorkspaceOr(
         "sessions_list",
+        sessionsListInput,
         async ({
           limit,
           cursor,
@@ -640,62 +641,66 @@ function registerSessionReadTools(
           "Get an authorized session. Omit sessionId to read only the authenticated current agent session (a child reads itself, never its parent or root); sessionless/operator callers must provide an explicit ID. Both forms retain live-attempt and target authorization checks. Default detail=compact returns status, goal (including completion evidence or pause rationale), latest recorded goal progress, meaningful pause/wait state, queue counts, active turn and snapshot lastSequence. Queued status and updatedAt are not proof of execution; inspect the active turn and durable results. An unchanged snapshot is not new evidence of a child's progress: do not poll it between session_wait calls as a ritual. For a long or uncertain child wait, call wait_for_input instead; no preliminary snapshot or short wait is required. Its terminal result wakes you and carries its final answer (payload.finalAnswer). Meaningful user/task/Skill monitoring cadences remain supported. Goal completion is not a terminal child result: join with session_wait waitFor=completion from the last consumed event cursor (0 if none), not this snapshot lastSequence, which may already include an unread completion. For an already-settled child, retrieve its result-bearing completion with session_events or join from the last consumed cursor. Use detail=full for the legacy bounded configuration including resources, persisted tool refs and effectiveToolPolicy. Full mode is configuration, not a substitute for compact goal/progress facts. Self reads inspect session state, not conversation history, which is supplied directly. Text loss is explicit; REST/UI defaults are unchanged.",
         inputSchema: sessionGetInput,
       },
-      inThisWorkspaceOr("session_get", async ({ sessionId: requestedSessionId, detail }) => {
-        const sessionId = requestedSessionId ?? exactAgentAttemptClaims(grant)?.sessionId;
-        if (sessionId === undefined) {
-          throw new ToolArgumentError(
-            "session_get requires an explicit sessionId without authenticated current agent session context",
+      inThisWorkspaceOr(
+        "session_get",
+        sessionGetInput,
+        async ({ sessionId: requestedSessionId, detail }) => {
+          const sessionId = requestedSessionId ?? exactAgentAttemptClaims(grant)?.sessionId;
+          if (sessionId === undefined) {
+            throw new ToolArgumentError(
+              "session_get requires an explicit sessionId without authenticated current agent session context",
+            );
+          }
+          const authorization = await authorizeFirstPartySession(
+            deps,
+            grant,
+            sessionId,
+            "session.read",
           );
-        }
-        const authorization = await authorizeFirstPartySession(
-          deps,
-          grant,
-          sessionId,
-          "session.read",
-        );
-        const session = await getSession(deps.db, grant.workspaceId, sessionId);
-        if (!session) {
-          throw new ToolArgumentError("session not found");
-        }
-        const queue = await (
-          detail === "full" ? getSessionQueueSnapshot : getSessionQueueMonitoringSummary
-        )(deps.db, grant.workspaceId, sessionId);
-        const projected = projectSessionForRelatedAccess(
-          {
-            ...session,
-            effectiveControl: queue?.effectiveControl ?? session.effectiveControl,
-          },
-          authorization?.relatedSessionAccess ?? "root",
-        );
-        if (detail !== "full") {
+          const session = await getSession(deps.db, grant.workspaceId, sessionId);
+          if (!session) {
+            throw new ToolArgumentError("session not found");
+          }
+          const queue = await (
+            detail === "full" ? getSessionQueueSnapshot : getSessionQueueMonitoringSummary
+          )(deps.db, grant.workspaceId, sessionId);
+          const projected = projectSessionForRelatedAccess(
+            {
+              ...session,
+              effectiveControl: queue?.effectiveControl ?? session.effectiveControl,
+            },
+            authorization?.relatedSessionAccess ?? "root",
+          );
+          if (detail !== "full") {
+            return json(
+              withChatUrl(
+                boundSessionCompactDetailMcp(
+                  projected,
+                  await getSessionMcpMonitoringSummary(deps.db, grant.workspaceId, sessionId),
+                  queue,
+                ),
+                sessionId,
+              ),
+            );
+          }
           return json(
             withChatUrl(
-              boundSessionCompactDetailMcp(
-                projected,
-                await getSessionMcpMonitoringSummary(deps.db, grant.workspaceId, sessionId),
-                queue,
+              boundSessionDetailMcp(
+                await withMcpEffectivePolicy(
+                  deps,
+                  grant.workspaceId,
+                  grant.subjectId,
+                  // The Codex pointers by cutover disposition, as REST shows them.
+                  (
+                    await loadCodexSessionPointerProjection(deps.db, grant.workspaceId, [projected])
+                  )(projected),
+                ),
               ),
               sessionId,
             ),
           );
-        }
-        return json(
-          withChatUrl(
-            boundSessionDetailMcp(
-              await withMcpEffectivePolicy(
-                deps,
-                grant.workspaceId,
-                grant.subjectId,
-                // The Codex pointers by cutover disposition, as REST shows them.
-                (await loadCodexSessionPointerProjection(deps.db, grant.workspaceId, [projected]))(
-                  projected,
-                ),
-              ),
-            ),
-            sessionId,
-          ),
-        );
-      }),
+        },
+      ),
     );
 
     server.registerTool(
@@ -707,6 +712,7 @@ function registerSessionReadTools(
       },
       inThisWorkspaceOr(
         "session_events",
+        sessionEventsInput,
         async (
           {
             sessionId,
@@ -978,6 +984,7 @@ function registerSessionReadTools(
       },
       inThisWorkspaceOr(
         "session_wait",
+        sessionWaitInput,
         async ({ targets, includeOwnPendingUpdates, waitFor, maxWaitSeconds }, extra) => {
           const distinct = new Set(targets.map((target) => target.sessionId));
           if (distinct.size !== targets.length) {

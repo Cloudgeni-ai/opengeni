@@ -3,6 +3,7 @@ import type {
   ForkSessionRequest,
   ForkSessionResponse,
   GrantSessionAdminAccessRequest,
+  GrantSessionWorkspaceAccessRequest,
   SessionAdminAccess,
   SessionLink,
   SessionLinksResponse,
@@ -211,7 +212,25 @@ export class SessionSharingApi extends SessionEventsApi {
     );
   }
 
-  /** End this session's admin access. */
+  /**
+   * Give your own session full access in its workspace: its agent then makes
+   * changes there as you without asking, and still asks before anything that
+   * reaches further. It replaces admin access the session had, and has no time
+   * limit unless `durationHours` sets one (1 to 720).
+   */
+  async grantSessionWorkspaceAccess(
+    workspaceId: string,
+    sessionId: string,
+    input: GrantSessionWorkspaceAccessRequest = {},
+  ): Promise<SessionAdminAccess> {
+    return await this.requestJson<SessionAdminAccess>(
+      "PUT",
+      `${sessionPath(workspaceId, sessionId)}/workspace-access`,
+      input,
+    );
+  }
+
+  /** End this session's admin access, and its full access in its workspace. */
   async revokeSessionAdminAccess(
     workspaceId: string,
     sessionId: string,

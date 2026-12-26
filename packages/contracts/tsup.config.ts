@@ -78,6 +78,8 @@ export default defineConfig({
     "src/target-wording.ts",
     "src/app-actions.ts",
     "src/app-action-current-values.ts",
+    "src/app-action-access-within.ts",
+    "src/app-action-workspace-access.ts",
     "src/tool-review-current-values.ts",
     "src/code-search.ts",
     "src/workspace-integration-wire.ts",

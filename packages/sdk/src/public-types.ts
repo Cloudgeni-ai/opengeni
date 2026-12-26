@@ -309,6 +309,8 @@ export type {
   FeatureUnavailableReason,
   SessionAdminAccess,
   GrantSessionAdminAccessRequest,
+  GrantSessionWorkspaceAccessRequest,
+  SessionWorkspaceAccess,
   WorkspaceRealtimeModelCatalogItem,
   WorkspaceRealtimeModelCatalogResponse,
   RealtimeTurnEagerness,

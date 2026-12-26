@@ -56,6 +56,7 @@ const NO_RECORD_READ = [
   "defineSiteSqlQuery",
   "editQueueItem",
   "ensureWorkspace",
+  "grantSessionWorkspaceAccess",
   "heartbeatSessionRealtime",
   "PATCH /v1/organizations/:organizationId/codex/accounts/:accountId",
   "PATCH /v1/organizations/:organizationId/codex/accounts/:accountId/allocator",

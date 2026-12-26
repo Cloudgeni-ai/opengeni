@@ -208,7 +208,9 @@ export function buildOpenGeniMcpServer(
           grant,
           sessionId,
           turnId: attemptClaims.turnId,
+          attemptId: attemptClaims.attemptId,
           access: appActions.access,
+          inWorkspaceOnly: appActions.inWorkspaceOnly === true,
           authorize: async () => {
             await authorizeFirstPartySession(
               deps,
@@ -225,8 +227,6 @@ export function buildOpenGeniMcpServer(
       server,
       db: deps.db,
       grant,
-      sessionId,
-      attempt: { turnId: attemptClaims.turnId, attemptId: attemptClaims.attemptId },
       reach: sessionAdminReach,
     });
   }

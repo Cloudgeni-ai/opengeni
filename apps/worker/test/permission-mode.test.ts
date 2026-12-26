@@ -6,6 +6,7 @@ import {
   FULL_ACCESS_OFF_LINE,
   FULL_ACCESS_ON_LINE,
   permissionModeLine,
+  WORKSPACE_ACCESS_ON_LINE,
   type PermissionMode,
 } from "../src/activities/agent-turn/permission-mode";
 
@@ -58,6 +59,22 @@ test("the newest line decides, and a change always follows it", async () => {
   expect(await lineFor("approvals", [...on, notice(FULL_ACCESS_OFF_LINE)])).toBe(APPROVALS_ON_LINE);
 });
 
+test("full access in the workspace has its own line, said when it starts, changes and ends", async () => {
+  expect(await lineFor("workspace_access")).toBe(WORKSPACE_ACCESS_ON_LINE);
+  // It lists the tools in any chat it is given to, as full access does.
+  expect(await lineFor("workspace_access", [], { offersAppActions: false })).toBe(
+    WORKSPACE_ACCESS_ON_LINE,
+  );
+  const here = [notice(WORKSPACE_ACCESS_ON_LINE)];
+  expect(await lineFor("workspace_access", here)).toBeUndefined();
+  expect(await lineFor("full_access", here)).toBe(FULL_ACCESS_ON_LINE);
+  expect(await lineFor("approvals", here)).toBe(APPROVALS_ON_LINE);
+  expect(await lineFor("nobody_confirms", here)).toBe(FULL_ACCESS_OFF_LINE);
+  expect(await lineFor("workspace_access", [notice(FULL_ACCESS_ON_LINE)])).toBe(
+    WORKSPACE_ACCESS_ON_LINE,
+  );
+});
+
 test("a chat without the app action tools hears of full access only", async () => {
   const without = { offersAppActions: false };
   expect(await lineFor("approvals", [], without)).toBeUndefined();
@@ -108,4 +125,5 @@ test("an unattended turn is not told that approvals are on", async () => {
     FULL_ACCESS_OFF_LINE,
   );
   expect(await turnLine("full_access", true)).toBe(FULL_ACCESS_ON_LINE);
+  expect(await turnLine("workspace_access", true)).toBe(WORKSPACE_ACCESS_ON_LINE);
 });

@@ -503,6 +503,77 @@ or admin manages.
   workspace's chats adds how a chat in another workspace is reached, without
   saying whether this one exists anywhere.
 
+### Full access in this workspace only
+
+A session can have full access in its own workspace instead. Changes there run
+without asking, in turns the granter caused and with their live access, as
+above; everything that reaches further waits for their yes in the chat, and
+then runs exactly as they allowed it. The same organization setting allows it,
+and the same people give and end it.
+
+- `PUT /v1/workspaces/:ws/sessions/:id/workspace-access`, body
+  `{ durationHours }` (1 to 720, or `null`, the default, for no time limit). It
+  replaces access everywhere. `GET …/admin-access` returns it as
+  `workspaceAccess`, never as `active`; `DELETE …/admin-access` ends both. A
+  session that has both uses access everywhere while that lasts.
+- It is stored apart, in `session_workspace_access`, so a release that doesn't
+  know it sees a session without full access, and asks. A trigger removes the
+  rows when the organization turns full access off, whichever release does it.
+- What runs and what asks is decided for each app action by
+  `workspaceAccessDecision` (`@opengeni/contracts/app-action-workspace-access`),
+  which names every change inside a workspace once. These ask:
+  - anything outside the workspace: the organization, the person's own account
+    and other workspaces, where reads ask too. That includes what a workspace
+    route makes or changes for the whole organization, such as an organization
+    rig, Skill, vault or Knowledge entry or an agent anyone there can use, and
+    the person's own machines, subscriptions and connected accounts. Where the
+    call doesn't say whose record it changes, the server looks it up
+    (`workspaceKeepsRecord`), and asks unless it is the workspace's own;
+  - a change that makes access wider than what is stored: giving a person, key or
+    outside system access, removing a member or lowering their role, showing
+    something private to others, loosening a tool approval, a session's own
+    level. Making it narrower runs, as does a change that gives a session,
+    agent or schedule no more than the calling session has: its permissions,
+    capabilities, vaults, connectors and their tools, and built-in tools. What a
+    new session or schedule leaves out counts as the default it then gets, so a
+    session that follows every default starts another without a question, and
+    one whose tools were narrowed asks. Where that can't be read, it asks;
+  - a change that leaves behind rules which make a connector's tools ask or
+    block them: a new session or schedule made from a session with approval
+    rules, or one that runs under an agent with rules (its own or that of a
+    session above it) or a guided setup, unless it is with that same agent; a
+    fork of a session under such a session; taking a schedule from an agent or
+    session with rules; and deleting an agent that has rules;
+  - a schedule that runs as the workspace, which no person's access limits;
+  - turning on learned instructions, Knowledge or Skills where the person chose
+    to review them first;
+  - a call that creates, shows or carries a secret. Without full access that is
+    refused; here it runs once allowed, and the card says when the secret will
+    be visible in the chat. Removing secrets from stored history asks too, as
+    does deleting a whole vault, which can't be restored. Removing a key or a
+    connection runs;
+  - running a connected app's tool this way (those keep their own approval
+    settings), spending or limiting credits, changing an app's limits, answering something that waits for
+    a person, and deleting the workspace;
+  - an action nobody has listed. A test fails until somebody does, and another
+    fails when an action takes a new field about access or secrets that nobody
+    has decided on.
+- A change that runs without a question goes to its route without the
+  organization's own permissions, so one that reaches past the workspace by a
+  way nobody listed is refused there.
+- The session tools and `decision_card` ask the same way for each call that
+  names another workspace. The card names the workspace and the chat.
+- The worker shows the card; the API decides again on every call, and runs what
+  asks only while the attempt is executing exactly the call that person
+  allowed. Where nobody can answer (the organization turned confirmations off,
+  the message came through an embed that can't confirm, a schedule's run, or a
+  session set to work without a person) no card is shown, and the call is
+  refused.
+- The new session a call creates doesn't inherit it.
+- Writing to another session in the workspace runs, whatever level that session
+  has. One the same person gave access everywhere then acts with its own access,
+  as it does when they write to it themselves.
+
 ### Arguments a tool does not have
 
 The MCP SDK drops arguments a tool's schema does not name and runs the tool

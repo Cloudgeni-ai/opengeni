@@ -14,6 +14,7 @@ import {
   recordTurnAppActionGrant,
   resolveSessionAppActionAuthority,
   resolveSessionPermissionMode,
+  resolveSentTurnFullAccess,
   resolveSessionAdminAuthority,
   sessionStartedByPerson,
   setOrganizationAgentAdminAccess,
@@ -408,6 +409,123 @@ describe("app actions in a chat", () => {
     });
   });
 
+  test("full access in the workspace covers only turns its giver caused, and says who can confirm the rest", async () => {
+    if (!client) return;
+    const db = client.db;
+    const org = await organization("app-actions-workspace-access");
+    const set = (choice: { sessionAdminAccessAllowed?: boolean; chatActionsAllowed?: boolean }) =>
+      setOrganizationAgentAdminAccess(db, {
+        organizationId: org.accountId,
+        actorSubjectId: org.owner,
+        ...choice,
+      });
+    await set({ sessionAdminAccessAllowed: true });
+    const keyOf = (turn: Awaited<ReturnType<typeof claimedTurn>>) => ({
+      accountId: org.accountId,
+      workspaceId: org.workspaceId,
+      sessionId: turn.sessionId,
+      turnId: turn.turnId,
+    });
+    const give = async (sessionId: string, reach: "workspace" | "everywhere") =>
+      await grantSessionAdminAccess(db, {
+        organizationId: org.accountId,
+        workspaceId: org.workspaceId,
+        sessionId,
+        actorSubjectId: org.owner,
+        durationHours: null,
+        reach,
+      });
+    const turnFrom = async (sender: string, frozen?: TurnAppActionGrant | null) => {
+      const turn = await claimedTurn(org, {
+        createdBy: { kind: "subject", subjectId: org.owner },
+        sender,
+        ...(frozen === undefined ? {} : { frozen }),
+      });
+      await give(turn.sessionId, "workspace");
+      return keyOf(turn);
+    };
+
+    const own = await turnFrom(org.owner);
+    const theirs = { kind: "workspace_access", subjectId: org.owner } as const;
+    expect(await resolveSessionAppActionAuthority(db, own)).toEqual({
+      ...theirs,
+      canConfirm: true,
+    });
+    expect(await resolveSessionPermissionMode(db, own)).toBe("workspace_access");
+    // Never what a release without this level, or a change beyond the chat, asks for.
+    expect(await resolveSessionAdminAuthority(db, own)).toBeNull();
+    expect(await resolveSentTurnFullAccess(db, own)).toBeNull();
+
+    // Sent from an embed that can't confirm changes: still theirs, but nobody
+    // to ask. The same when the organization turned confirmations off.
+    const embedded = await turnFrom(org.owner, {
+      subjectId: org.owner,
+      changes: "none",
+      permissions: ["workspace:read"],
+    });
+    expect(await resolveSessionAppActionAuthority(db, embedded)).toEqual({
+      ...theirs,
+      canConfirm: false,
+    });
+    await set({ chatActionsAllowed: false });
+    expect(await resolveSessionAppActionAuthority(db, own)).toEqual({
+      ...theirs,
+      canConfirm: false,
+    });
+    await set({ chatActionsAllowed: true });
+
+    // Another member's message gets nothing from it.
+    const others = await turnFrom(org.member);
+    expect(await resolveSessionAppActionAuthority(db, others)).toEqual({
+      kind: "confirm",
+      subjectId: org.member,
+      permissions: [...SENT_PERMISSIONS],
+    });
+    // Nor does a message with the owner's identity but no sign-in of theirs.
+    expect(await resolveSessionAppActionAuthority(db, await turnFrom(org.owner, null))).toEqual({
+      kind: "unavailable",
+      reason: "not_signed_in_person",
+    });
+
+    // A goal's turn counts only when the giver caused it.
+    const continuation = async (causalPerson: string | null) => {
+      await shared!.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`
+          update session_turns
+          set source = 'goal', initiator_kind = 'service', initiator_subject_id = 'scheduler',
+            initiating_human_subject_id = ${causalPerson}
+          where id = ${others.turnId}`;
+      });
+      return await resolveSessionAppActionAuthority(db, others);
+    };
+    for (const person of [org.member, null]) {
+      expect(await continuation(person)).toEqual({
+        kind: "unavailable",
+        reason: "no_person_present",
+      });
+    }
+    expect(await continuation(org.owner)).toEqual({ ...theirs, canConfirm: true });
+
+    // Nobody is asked in a session set to work without a person.
+    await shared!.admin`
+      update sessions set unattended_setting = 'unattended' where id = ${others.sessionId}`;
+    expect(await resolveSessionAppActionAuthority(db, others)).toEqual({
+      ...theirs,
+      canConfirm: false,
+    });
+
+    // Access everywhere counts first while the chat has both.
+    await give(own.sessionId, "everywhere");
+    expect(await resolveSessionAppActionAuthority(db, own)).toMatchObject({ kind: "full_access" });
+    expect(await resolveSessionPermissionMode(db, own)).toBe("full_access");
+
+    // The organization's switch ends it.
+    await set({ sessionAdminAccessAllowed: false });
+    expect(await resolveSessionAppActionAuthority(db, own)).toMatchObject({ kind: "confirm" });
+    expect(await resolveSessionPermissionMode(db, own)).toBe("approvals");
+  });
+
   test("what the message could do is frozen with its turn: where it came from and its access", async () => {
     if (!client) return;
     const db = client.db;
@@ -630,19 +748,20 @@ describe("app actions in a chat", () => {
       sender: string,
       frozen: TurnAppActionGrant,
       workspaceId = org.workspaceId,
-      fullAccess = false,
+      reach?: "everywhere" | "workspace",
     ): Promise<boolean> => {
       const turn = await claimedTurn(
         { ...org, workspaceId },
         { createdBy: { kind: "subject", subjectId: sender }, sender, frozen },
       );
-      if (fullAccess) {
+      if (reach) {
         await grantSessionAdminAccess(db, {
           organizationId: org.accountId,
           workspaceId,
           sessionId: turn.sessionId,
           actorSubjectId: sender,
           durationHours: null,
+          reach,
         });
       }
       const scope = {
@@ -693,10 +812,23 @@ describe("app actions in a chat", () => {
     });
     const none = { changes: "none", permissions: [] } as const;
     expect(
-      await canChange(org.member, { subjectId: org.member, ...none }, org.workspaceId, true),
+      await canChange(
+        org.member,
+        { subjectId: org.member, ...none },
+        org.workspaceId,
+        "everywhere",
+      ),
     ).toBe(false);
     expect(
-      await canChange(org.owner, { subjectId: org.owner, ...none }, org.workspaceId, true),
+      await canChange(org.owner, { subjectId: org.owner, ...none }, org.workspaceId, "everywhere"),
+    ).toBe(true);
+    expect(lastAccess).toBe("full_access");
+    // Full access in the workspace covers its settings, for someone who may change them.
+    expect(
+      await canChange(org.member, { subjectId: org.member, ...none }, org.workspaceId, "workspace"),
+    ).toBe(false);
+    expect(
+      await canChange(org.owner, { subjectId: org.owner, ...none }, org.workspaceId, "workspace"),
     ).toBe(true);
     expect(lastAccess).toBe("full_access");
     // A Personal workspace's owner holds no admin grant there, but its settings
@@ -707,9 +839,9 @@ describe("app actions in a chat", () => {
     await shared!.admin`
       insert into workspace_inference_controls (workspace_id, account_id)
       values (${own!.id}, ${org.accountId}) on conflict do nothing`;
-    expect(await canChange(org.member, { subjectId: org.member, ...none }, own!.id, true)).toBe(
-      true,
-    );
+    expect(
+      await canChange(org.member, { subjectId: org.member, ...none }, own!.id, "everywhere"),
+    ).toBe(true);
     expect(
       await canChange(
         org.member,

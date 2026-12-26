@@ -1,5 +1,6 @@
 import {
   GrantSessionAdminAccessRequest,
+  GrantSessionWorkspaceAccessRequest,
   OrganizationAgentAdminAccess,
   SessionAdminAccess,
   UpdateOrganizationAgentAdminAccessRequest,
@@ -20,6 +21,8 @@ import {
   grantSessionAdminAccess,
   nestedPostgresSqlState,
   revokeSessionAdminAccess,
+  type SessionAccessReach,
+  type SessionAdminAccessGrant,
   SessionAdminAccessNotAllowedError,
   SessionAdminAccessNotOwnSessionError,
   SessionAdminAccessNotWorkspaceMemberError,
@@ -46,7 +49,9 @@ import { parseRequestBody } from "../http/request-body";
    number of hours they choose, or with no time limit: the agent there gets
    the organization's actions and runs them as that person, with exactly what
    they can do right now (an owner or admin can manage more than a member). It ends by itself when the time is up. Turning the
-   organization setting off ends every session's admin access. An agent with
+   organization setting off ends every session's admin access.
+   A session can instead have full access in its own workspace only, by its own
+   route and with no time limit unless one is chosen. An agent with
    the person's full access (such as one with admin access) can do all of
    this as them; an agent with less can read the state and end access, never
    start it.
@@ -168,22 +173,30 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
     const asThePerson =
       (!isAgentActingAsPerson(c) || isAgentWithFullAccess(c)) &&
       (target.grant.principalKind === undefined || target.grant.principalKind === "human_session");
-    const grantedBy = state.grant
-      ? {
-          subjectId: state.grant.grantedBySubjectId,
-          name: await personName(deps, state.grant.grantedBySubjectId),
-        }
-      : null;
+    const giver = async (grant: SessionAdminAccessGrant | null) =>
+      grant && {
+        subjectId: grant.grantedBySubjectId,
+        name: await personName(deps, grant.grantedBySubjectId),
+      };
+    const mayEnd = (grant: SessionAdminAccessGrant | null) =>
+      grant !== null &&
+      (grant.grantedBySubjectId === target.grant.subjectId || state.viewerIsAdministrator);
+    const given = [state.grant, state.workspaceGrant].filter((grant) => grant !== null);
     return SessionAdminAccess.parse({
       active: state.active,
-      grantedBy: state.active ? grantedBy : null,
+      grantedBy: state.active ? await giver(state.grant) : null,
       grantedAt: state.active ? (state.grant?.grantedAt ?? null) : null,
       expiresAt: state.active ? (state.grant?.expiresAt ?? null) : null,
       allowed: state.allowed,
       canGrant: state.allowed && asThePerson && state.viewerStartedSession,
-      canRevoke:
-        state.grant !== null &&
-        (state.grant.grantedBySubjectId === target.grant.subjectId || state.viewerIsAdministrator),
+      // Ending it ends both, so whoever ends it must be able to end each.
+      canRevoke: given.length > 0 && given.every(mayEnd),
+      workspaceAccess: {
+        active: state.workspaceActive,
+        grantedBy: state.workspaceActive ? await giver(state.workspaceGrant) : null,
+        grantedAt: state.workspaceActive ? (state.workspaceGrant?.grantedAt ?? null) : null,
+        expiresAt: state.workspaceActive ? (state.workspaceGrant?.expiresAt ?? null) : null,
+      },
     });
   };
 
@@ -193,8 +206,18 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
     return c.json(await view(c, target));
   });
 
-  app.put(sessionPath, async (c) => {
-    requireFullAccessIfAgent(c, "Giving a session admin access");
+  /** Give the session `reach` as the person asking, for the time the request says. */
+  const give = async (
+    c: Context,
+    reach: SessionAccessReach,
+    request: typeof GrantSessionAdminAccessRequest | typeof GrantSessionWorkspaceAccessRequest,
+  ) => {
+    requireFullAccessIfAgent(
+      c,
+      reach === "workspace"
+        ? "Giving a session full access in its workspace"
+        : "Giving a session admin access",
+    );
     // The phone and desktop apps sign in with a bearer credential, which a
     // page on another site can't send; only a cookie session must be same-origin.
     if (!c.req.header("authorization")) requireSameOriginBrowserMutation(c, deps);
@@ -208,7 +231,7 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
       throw new HTTPException(403, { message: "Give a session your access as yourself" });
     }
     const human = { subjectId: target.grant.subjectId };
-    // No body (older clients) means the default: one hour.
+    // No body means the default: one hour, or no time limit in the workspace.
     const raw = (await c.req.text().catch(() => "")).trim();
     let input: unknown = null;
     try {
@@ -216,7 +239,7 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
     } catch {
       input = null;
     }
-    const body = GrantSessionAdminAccessRequest.safeParse(input);
+    const body = request.safeParse(input);
     if (!body.success) {
       throw new HTTPException(422, {
         message:
@@ -230,6 +253,7 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
         sessionId: target.sessionId,
         actorSubjectId: human.subjectId,
         durationHours: body.data.durationHours,
+        reach,
       });
     try {
       if (target.authorization) await withResolvedSessionAuthorization(target.authorization, grant);
@@ -247,7 +271,16 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
       throw error;
     }
     return c.json(await view(c, target));
-  });
+  };
+
+  app.put(sessionPath, async (c) => await give(c, "everywhere", GrantSessionAdminAccessRequest));
+
+  // Its own route, so an API that doesn't have it answers "not found" and never
+  // gives access everywhere instead.
+  app.put(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/workspace-access",
+    async (c) => await give(c, "workspace", GrantSessionWorkspaceAccessRequest),
+  );
 
   app.delete(sessionPath, async (c) => {
     const target = await authorizeSession(c, deps, "session.tool_policy.write");
@@ -262,7 +295,7 @@ export function registerSessionAdminAccessRoutes(app: Hono, deps: ApiRouteDeps):
       if (target.authorization)
         await withResolvedSessionAuthorization(target.authorization, revoke);
       else await revoke();
-    } else if (current.active) {
+    } else if (current.active || current.workspaceAccess?.active) {
       throw new HTTPException(403, {
         message: "Only the person who gave this session access, or an owner or admin, can end it",
       });
