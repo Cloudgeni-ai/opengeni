@@ -541,7 +541,7 @@ test("a card says which choice is suggested, and one that suggests none waits fo
   try {
     await key("ArrowDown");
     expect(choices()).toEqual([
-      ["What's leftSuggested · One number", true],
+      ["What's leftRecommended · One number", true],
       ["Day by dayA chart", false],
     ]);
   } finally {
@@ -550,7 +550,7 @@ test("a card says which choice is suggested, and one that suggests none waits fo
   view = await open({ choose: true });
   try {
     expect(choices().length).toBeGreaterThan(1);
-    expect(choices().every(([label, on]) => !on && !String(label).includes("Suggested"))).toBe(
+    expect(choices().every(([label, on]) => !on && !String(label).includes("Recommended"))).toBe(
       true,
     );
     expect(button("Pick one first")?.disabled).toBe(true);
@@ -636,6 +636,43 @@ test("keys leave the cards alone under an open list", async () => {
     expect(view.store.cards!.store!.getSnapshot().undoable).toBeNull();
   } finally {
     await view.unmount();
+  }
+});
+
+test("a card that would be cut off gets the room it needs, and keeps it", async () => {
+  const sizes = { scrollHeight: 700, clientHeight: 500 };
+  const scrolls = (node: Element) => node.matches("[data-decision-card-scroller]");
+  const tall = { scrollHeight: 0, clientHeight: 640 };
+  const names = ["scrollHeight", "clientHeight"] as const;
+  const saved = names.map((name) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
+  for (const name of names) {
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: Element) {
+        return scrolls(this) ? sizes[name] : tall[name];
+      },
+    });
+  }
+  const view = await open();
+  const rows = () =>
+    document.querySelector<HTMLElement>("[data-decision-deck] .grid")!.style.gridTemplateRows;
+  try {
+    expect(rows()).toContain("840px");
+    // The window gives no more than 640, so it isn't asked again.
+    sizes.scrollHeight = 900;
+    await key("l");
+    expect(rows()).toContain("840px");
+    await key("Escape");
+    // One that fits gets the usual room.
+    sizes.scrollHeight = 500;
+    await key("j");
+    expect(rows()).toContain("640px");
+  } finally {
+    await view.unmount();
+    names.forEach((name, index) => {
+      if (saved[index]) Object.defineProperty(HTMLElement.prototype, name, saved[index]);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    });
   }
 });
 

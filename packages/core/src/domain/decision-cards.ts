@@ -128,7 +128,7 @@ export function presentStackRequest(
     sessionAvatar: request.sessionAvatar,
     agentId: request.agentId,
     kind: "decision",
-    title: request.title,
+    title: request.personTitle ?? request.title,
     decideBy: request.decideBy,
     priority: request.priority,
     priorityReason: request.priorityReason,

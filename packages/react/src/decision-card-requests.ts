@@ -441,16 +441,41 @@ export function requestAnsweredWords(answer: DecisionCardRequestAnswered, t: Ope
   return declinedWords(answer.words ?? "", t);
 }
 
+/** What the person decided on this device, as every other device reads it from the server. */
+export function approvalAnswered(
+  move: Extract<RequestMove, { kind: "approval" }>,
+): DecisionCardRequestAnswered {
+  return {
+    decision: move.decision,
+    ...(move.edits ? { edited: true } : {}),
+    ...(move.words ? { words: move.words } : {}),
+  };
+}
+
 /** "Declined. Say Thursday instead": the same on the device it was written on and on every other. */
 function declinedWords(words: string, t: OpenGeniText): string {
   return buttonAndWords(t("decisionCards.declined"), words, t);
 }
 
-/** "Merge. Only after the backup is done": the button, then what they added. */
+/**
+ * "Merge. Only after the backup is done": the button, then what they added.
+ * Words that begin with the button say it themselves: "No, don't order it".
+ */
 export function buttonAndWords(button: string, words: string, t: OpenGeniText): string {
   if (!words) return button;
+  if (saysButton(button, words, t.locale)) return words;
   if (/[.!?…]$/.test(button)) return `${button} ${words}`;
   return t("decisionCards.buttonAndWords", { button, words });
+}
+
+/** Only with a mark after it: "No problem, go ahead" doesn't say the "No" they pressed. */
+function saysButton(button: string, words: string, locale: string | undefined): boolean {
+  const said = words.trim().slice(0, button.length);
+  const after = words.trim().slice(button.length);
+  return (
+    said.toLocaleLowerCase(locale) === button.toLocaleLowerCase(locale) &&
+    /^(?:$|\s*[.,;:!…]|\s+[–—-]\s|\s*\n)/u.test(after)
+  );
 }
 
 /** Longer answers are cut: the line beside Undo and a row in the list have no room for them. */

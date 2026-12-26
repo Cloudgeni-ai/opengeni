@@ -21,7 +21,9 @@ import {
   sessionHumanInputRequests,
   sessions,
 } from "../schema";
+import { readableApprovalToolName } from "../session-input-wait-reason";
 import { anyOf } from "../sql-arrays";
+import { approvalKey, approvalTitle, readApprovalsAboutTx } from "./approval-titles";
 import { DecisionCardNotFoundError } from "./errors";
 import { compareInStack, decisionRequestAlerts, type StackScope } from "./order";
 import { cardsTurnedOn, type DecisionStackEntry, readDecisionStack } from "./read";
@@ -37,8 +39,14 @@ export const DEFAULT_REQUEST_PRIORITY: DecisionCardPriority = 3;
 /** Someone who wrote or answered in a chat this recently is working with it. */
 const IN_THE_CHAT_MINUTES = 30;
 
-/** True whether the agent stands still or went on without it. */
-const ACCESS_WITHOUT_REASON = "Something the agent tried in this chat needs it.";
+/** What access is for when the agent gave no reason: true whether it stands still or went on. */
+function accessWithoutReason(toolName: string | null | undefined): string {
+  const tried = readableApprovalToolName(toolName);
+  return tried === UNNAMED_TOOL
+    ? "Something the agent tried in this chat needs it."
+    : `The agent needs it for “${tried}”, which it tried in this chat.`;
+}
+const UNNAMED_TOOL = readableApprovalToolName(null);
 
 /** Whom a request's own number counts for. */
 export const EVERYONE = "";
@@ -59,6 +67,8 @@ export type StackRequestRow = StackRequestRef & {
   /** Which of the call's questions this is, when an MCP server asks. */
   round: number | null;
   title: string;
+  /** What the person reads instead: an approval also with whom it reaches and what it is about. */
+  personTitle?: string;
   body: string;
   /** When a question stops waiting; null when it doesn't. */
   decideBy: string | null;
@@ -136,7 +146,10 @@ async function readRequests(
       ? [{ sessionId: item.sessionId, sequence: item.eventSequence }]
       : [],
   );
-  const { chats, priorities, questions, accessCards } = await withWorkspaceSubjectRls(
+  const waitingApprovals = asked.flatMap(({ item, kind }) =>
+    kind === "approval" ? [{ sessionId: item.sessionId, approvalId: item.sourceKey }] : [],
+  );
+  const { chats, priorities, questions, accessCards, approvals } = await withWorkspaceSubjectRls(
     db,
     workspaceId,
     subjectId,
@@ -208,6 +221,7 @@ async function readRequests(
                   ),
                 ),
               ),
+      approvals: await readApprovalsAboutTx(tx, workspaceId, waitingApprovals),
     }),
   );
   const chatById = new Map(chats.map((chat) => [chat.id, chat]));
@@ -219,8 +233,8 @@ async function readRequests(
         each.sessionId === item.sessionId && each.sequence + 1 === (item.eventSequence ?? 0),
     );
     const read = ToolAuthNeededPayload.safeParse(card?.payload);
-    const { capability, setupRequest } = read.data ?? {};
-    return (capability ?? setupRequest)?.rationale.trim() || ACCESS_WITHOUT_REASON;
+    const { capability, setupRequest, toolName } = read.data ?? {};
+    return (capability ?? setupRequest)?.rationale.trim() || accessWithoutReason(toolName);
   };
   return asked.flatMap(({ item, kind }) => {
     const chat = chatById.get(item.sessionId);
@@ -241,6 +255,14 @@ async function readRequests(
         sourceKey: item.sourceKey,
         round: item.serverQuestion?.round ?? null,
         title: item.title,
+        ...(kind === "approval"
+          ? {
+              personTitle: approvalTitle(
+                item.title,
+                approvals.get(approvalKey(item.sessionId, item.sourceKey)),
+              ),
+            }
+          : {}),
         body: kind === "access" ? accessReason(item) : item.body,
         decideBy: expiry.get(item.sourceKey)?.toISOString() ?? null,
         sessionTitle: chat.title,

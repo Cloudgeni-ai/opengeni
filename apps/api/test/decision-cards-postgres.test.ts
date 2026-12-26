@@ -2105,12 +2105,26 @@ describe("questions and approvals in the stack", () => {
         (account_id, workspace_id, session_id, turn_id, creation_attempt_id,
          creation_execution_generation, approval_id, initiator_kind, initiator_subject_id,
          connection_id, server_id, tool_name, action_name, policy_source, policy_decision,
-         action_fingerprint, status)
+         action_fingerprint, status, review_context)
       select account_id, workspace_id, session_id, turn_id, id, execution_generation,
         'call-mail', 'subject', ${ada}, 'session-mcp:gmail:hash', 'gmail', 'send_email',
-        'send_email', 'default', 'ask', ${"f".repeat(64)}, 'pending'
+        'send_email', 'default', 'ask', ${"f".repeat(64)}, 'pending',
+        ${shared!.admin.json({
+          kind: "gmail",
+          email: {
+            to: "=?UTF-8?B?w4VzZQ==?= Berg <ase@example.test>, Bo <bo@example.test>",
+            subject: "Offer for\nthe garage",
+          },
+        })}
       from session_turn_attempts where turn_id = ${buys.turnId}`;
     expect(await answered()).toEqual([]);
+    // The person reads whom it reaches; an agent only that something waits.
+    const about = "Send email to Åse Berg and 1 other: Offer for the garage";
+    const listed = await http(ada, "GET", "/v1/decision-cards?requests=true");
+    expect(titles(listed.json.cards)).toContain(about);
+    const { stack } = await asks.tool({ action: "list" });
+    expect(titles(stack)).toContain("Send email");
+    expect(JSON.stringify(stack)).not.toContain("garage");
     const response = { outcome: "answered", answers: [{ questionId: "box", values: ["l"] }] };
     await send(asks, {
       type: "user.humanInputResponse",
@@ -2127,8 +2141,24 @@ describe("questions and approvals in the stack", () => {
       sessionId: buys.session.id,
       kind: "approval",
       sourceKey: "call-mail",
-      title: "Send email",
+      title: about,
       answer: { decision: "approve" },
+    });
+    // What they approved in their own version is what stands there.
+    const version = {
+      to: ["Kari Moe <kari@example.test>"],
+      subject: [{ text: "Offer for the cabin" }],
+      body: [{ text: "Only for them to read" }],
+    };
+    await shared!.admin.begin(async (tx) => {
+      // The table takes edits with the approval alone.
+      await tx`set local session_replication_role = replica`;
+      await tx`update connector_action_requests set approved_edits = ${tx.json(version)}
+        where approval_id = 'call-mail' and workspace_id = ${buys.workspaceId}`;
+    });
+    expect((await answered())![0]).toMatchObject({
+      title: "Send email to Kari Moe: Offer for the cabin",
+      answer: { decision: "approve", edited: true },
     });
     expect(box).toMatchObject({
       workspaceId: asks.workspaceId,
@@ -2433,11 +2463,13 @@ describe("questions and approvals in the stack", () => {
     });
     await post(wanted("Your order receipts are in Gmail."));
     await post({ providerDomain: "linear.app", toolName: "list_issues", reason: "expired" });
+    await post({ providerDomain: "notion.com", toolName: "tool", reason: "expired" });
     const said = async () =>
       Object.fromEntries((await wholeStack()).map((each) => [each.title, each.body]));
     expect(await said()).toEqual({
       "Connect Gmail": "Your order receipts are in Gmail.",
-      "Reconnect Linear": "Something the agent tried in this chat needs it.",
+      "Reconnect Linear": "The agent needs it for “List issues”, which it tried in this chat.",
+      "Reconnect Notion": "Something the agent tried in this chat needs it.",
     });
     // Asked again, the card says the newest reason.
     await post(wanted("The delivery date is in Gmail."));
@@ -2448,6 +2480,7 @@ describe("questions and approvals in the stack", () => {
       subjectId: ada,
     });
     expect(items.map((item) => item.body)).toEqual([
+      "The agent is waiting for you in this chat.",
       "The agent is waiting for you in this chat.",
       "The agent is waiting for you in this chat.",
     ]);
