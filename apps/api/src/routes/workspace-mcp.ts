@@ -19,8 +19,7 @@ import {
 } from "@opengeni/core";
 import {
   ambientBillingOrigin,
-  resolveSessionAdminAuthority,
-  resolveSessionWorkspaceAuthority,
+  resolveSessionAccessAuthorities,
   sessionToolFacts,
 } from "@opengeni/db";
 import { McpPayloadTooLargeError, boundedMcpRequest } from "@opengeni/runtime/mcp-network";
@@ -294,14 +293,8 @@ export function registerWorkspaceMcpRoute(
               // Live, as before: full access lists the tools whatever the
               // selection, everywhere or in this workspace.
               sessionScope
-                ? resolveSessionAdminAuthority(routeDeps.db, sessionScope).then(
-                    async (authority) =>
-                      authority !== null
-                        ? "everywhere"
-                        : (await resolveSessionWorkspaceAuthority(routeDeps.db, sessionScope)) !==
-                            null
-                          ? "workspace"
-                          : null,
+                ? resolveSessionAccessAuthorities(routeDeps.db, sessionScope).then((given) =>
+                    given.everywhere ? "everywhere" : given.workspace ? "workspace" : null,
                   )
                 : null,
               // Live: the bot tools are listed only while a bot is available.
