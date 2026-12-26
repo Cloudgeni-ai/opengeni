@@ -35,19 +35,19 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
-    "@llamaindex/liteparse": "2.14.2",
+    "@llamaindex/liteparse": "2.26.0",
     "@opengeni/config": "workspace:*",
     "@opengeni/contracts": "workspace:*",
     "@opengeni/db": "workspace:*",
     "@opengeni/network": "workspace:*",
     "@opengeni/storage": "workspace:*",
-    "drizzle-orm": "^0.45.2",
-    "openai": "6.47.0"
+    "drizzle-orm": "^0.45.4",
+    "openai": "7.79.0"
   },
   "devDependencies": {
     "@opengeni/testing": "workspace:*",
     "sharp": "^0.35.6",
-    "tsup": "^8.5.0",
+    "tsup": "^9.0.0",
     "typescript": "7.1.2"
   },
   "engines": {

@@ -32,15 +32,15 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1044.0",
-    "@aws-sdk/s3-request-presigner": "^3.1044.0",
-    "@azure/storage-blob": "^12.29.1",
-    "@google-cloud/storage": "^7.19.0",
+    "@aws-sdk/s3-request-presigner": "^3.1194.0",
+    "@azure/storage-blob": "^12.34.0",
+    "@google-cloud/storage": "^9.1.0",
     "@opengeni/config": "workspace:*",
     "@opengeni/contracts": "workspace:*",
     "@opengeni/network": "workspace:*"
   },
   "devDependencies": {
-    "tsup": "^8.5.0",
+    "tsup": "^9.0.0",
     "typescript": "7.1.2"
   },
   "engines": {
