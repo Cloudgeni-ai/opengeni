@@ -399,7 +399,7 @@ export function ThisComputerSetup({
     footer = (
       <>
         <button type="button" className="og-tc-button og-tc-quiet" onClick={close}>
-          {labels.close}
+          {labels.later}
         </button>
         <button type="button" className="og-tc-button og-tc-primary" onClick={() => void turnOn()}>
           {labels.tryAgain}
