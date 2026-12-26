@@ -177,6 +177,11 @@ export async function acceptSessionApprovalDecision(
      * decision confirms an app-action change.
      */
     decidedBySignedInPerson?: boolean;
+    /**
+     * The words in the decision are the person's own. Never for a personal
+     * key or connected agent, also where it may decide for them.
+     */
+    saidBySignedInPerson?: boolean;
     clientEventId?: string | null;
     interactionIntervention?: {
       interventionId: string;
@@ -478,6 +483,7 @@ export async function acceptSessionApprovalDecision(
         // the agent and the chat are told that the words are theirs.
         if (
           byPerson &&
+          input.saidBySignedInPerson === true &&
           payload.decision === "reject" &&
           typeof payload.message === "string" &&
           payload.message.trim() &&

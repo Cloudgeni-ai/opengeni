@@ -218,6 +218,7 @@ async function waitingEmails(input: {
       payload: { approvalId, decision: "approve" },
       ...(fields ? { edits: { actionDigest, fields } } : {}),
       decidedBySignedInPerson: true,
+      saidBySignedInPerson: true,
       clientEventId: crypto.randomUUID(),
       ...rest,
     });
@@ -541,20 +542,26 @@ test("what a signed-in person writes when they decline is marked as theirs, only
     );
   const message = "Say Thursday instead.";
 
-  const cards = await waitingEmails({ count: 4, github: true });
-  const [person, key, silent, parent] = cards.ids as [string, string, string, string];
+  const cards = await waitingEmails({ count: 5, github: true });
+  const [person, key, silent, parent, own] = cards.ids as [string, string, string, string, string];
   const byPerson = { approvalId: person, decision: "reject", message, messageBy: "person" };
   expect(await decline(cards, person)).toEqual(byPerson);
   // A program can't say that its words are a person's.
   expect(
     await decline(cards, key, { decidedBySignedInPerson: false }, { message, messageBy: "person" }),
   ).toEqual({ approvalId: key, decision: "reject", message });
+  // Nor for the person's own key, where the deployment lets it decide for them.
+  expect(await decline(cards, own, { saidBySignedInPerson: false })).toEqual({
+    approvalId: own,
+    decision: "reject",
+    message,
+  });
   expect(await decline(cards, silent, {}, { message: "  " })).not.toHaveProperty("messageBy");
   expect(await decline(cards, parent, { respondedByKind: "agent_attempt" })).not.toHaveProperty(
     "messageBy",
   );
   expect(await earlier(cards)).toMatchObject({ [person]: { decision: "reject", words: message } });
-  for (const id of [key, silent])
+  for (const id of [key, own, silent])
     expect((await earlier(cards))[id]).toEqual({ decision: "reject" });
 
   // gh's requests tell the agent in a note of their own.

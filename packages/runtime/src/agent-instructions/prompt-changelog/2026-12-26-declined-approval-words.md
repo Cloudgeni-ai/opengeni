@@ -16,13 +16,15 @@ own in a workspace with decision cards:
 - The error of a call from a program, in place of "This action was declined or is no longer
   available.": "The person declined it and said: <words>". The note about stored
   programmatic operations repeats it after the call's state.
+  An error holds at most 4,096 characters, so longer words are cut there and end in
+  "… [cut: the rest is too long to show here]". The chat keeps all of them.
 - The note about requests from `gh` or `git`: "- Declined: <title>. Do not run the same
   command again. The person said: <words>" in place of "- Declined: <title>. Do not retry
   it."
 
 Everything else is as before, byte for byte: a workspace without decision cards, a decline
-without words, and a decline by an API key, a chat integration or an agent. No tool
-description, schema or instruction changes.
+without words, and a decline by an API key, a chat integration or an agent, whatever the
+deployment lets them confirm. No tool description, schema or instruction changes.
 
 Size in tokens with the words "Say Thursday instead.", counted with o200k_base for GPT and
 with Anthropic's `count_tokens` for Claude Opus 5.6:

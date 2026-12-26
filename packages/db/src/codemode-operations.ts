@@ -639,7 +639,7 @@ type CodemodeOutcome = {
 };
 
 /** Keep all previously representable values literal for rolling readers. */
-function encodeCodemodeOutcome(outcome: CodemodeOutcome) {
+export function encodeCodemodeOutcome(outcome: CodemodeOutcome) {
   const { result, errorCode, errorMessage } = outcome;
   if (
     !hasPostgresIncompatibleJsonStrings(result) &&
