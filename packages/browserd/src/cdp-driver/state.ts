@@ -108,6 +108,8 @@ export class BrowserDriverState {
   private readonly reloadedTabs = new Map<string, ReloadedBrowserTab>();
   /** Tabs a close-tab call of this driver is closing. */
   protected readonly closingTargetIds = new Set<string>();
+  /** Settles when the tab closes started so far have ended. */
+  protected tabClosing: Promise<void> = Promise.resolve();
   /** The tab an earlier runtime of this session was using; start continues
    * in it rather than opening another. */
   protected rebindTargetId: string | null = null;

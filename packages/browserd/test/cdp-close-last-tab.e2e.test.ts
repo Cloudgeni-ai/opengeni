@@ -53,6 +53,14 @@ e2e(
         const remaining = await driver.closeTarget(opened.target.id);
         expect(remaining.map((target) => target.url)).toEqual(["about:blank"]);
       }
+      // Closed at the same moment, no tab counts on another that is going too.
+      for (const count of [2, 3]) {
+        for (let opened = 0; opened < count; opened += 1) await driver.openTarget(url);
+        const tabs = await driver.listTargets();
+        await Promise.all(tabs.map((target) => driver.closeTarget(target.id)));
+        await Bun.sleep(1_000);
+        expect((await driver.listTargets()).map((target) => target.url)).toEqual(["about:blank"]);
+      }
       // The blank tab itself can be closed too: a new one takes its place.
       const [blank] = await driver.listTargets();
       const replaced = await driver.closeTarget(blank!.id);

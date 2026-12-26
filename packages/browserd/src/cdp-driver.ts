@@ -292,8 +292,10 @@ export class AgentBrowserDriver extends BrowserActions implements BrowserInterac
     connection: BrowserCdpConnection,
     targetId: string,
   ): Promise<void> {
-    await connection.send("Target.closeTarget", { targetId });
-    await this.settleClosedTarget(connection, targetId);
+    await this.keepingBrowserOpen(connection, targetId, async () => {
+      await connection.send("Target.closeTarget", { targetId });
+      await this.settleClosedTarget(connection, targetId);
+    });
   }
 
   private async settleClosedTarget(
@@ -365,23 +367,24 @@ export class AgentBrowserDriver extends BrowserActions implements BrowserInterac
       );
     }
     const connection = await this.ensureConnection();
+    let settleFailure: unknown;
     await this.requireTargetInfo(connection, targetId);
     this.closingTargetIds.add(targetId);
     try {
-      await this.keepBrowserOpenWithout(connection, targetId);
-      await connection.send("Target.closeTarget", { targetId });
+      await this.keepingBrowserOpen(connection, targetId, async () => {
+        await connection.send("Target.closeTarget", { targetId });
+        // The browser closed the tab. Losing the connection before the tab
+        // list is read must not report the close as a failure (attached Chrome
+        // can end the connection right after the tab closes).
+        try {
+          await this.settleClosedTarget(connection, targetId);
+        } catch (error) {
+          settleFailure = error;
+        }
+      });
     } catch (error) {
       this.closingTargetIds.delete(targetId);
       throw error;
-    }
-    // The browser closed the tab. Losing the connection before the tab list
-    // is read must not report the close as a failure (attached Chrome can
-    // end the connection right after the tab closes).
-    let settleFailure: unknown;
-    try {
-      await this.settleClosedTarget(connection, targetId);
-    } catch (error) {
-      settleFailure = error;
     }
     this.rememberClosedTarget(targetId, true);
     this.closingTargetIds.delete(targetId);
@@ -399,17 +402,26 @@ export class AgentBrowserDriver extends BrowserActions implements BrowserInterac
 
   /** Chrome with a window quits when its last tab closes. The next call would
    * then find the connection ended, and fail if it changes anything. So the
-   * last tab of a managed browser is replaced by a blank one first. In the
-   * person's own Chrome the extension does the same; a browser context shares
-   * a process that outlives its tabs. */
-  private async keepBrowserOpenWithout(
+   * last tab is replaced by a blank one before it closes, and tabs close one
+   * at a time: two closing together would each count the other as still there.
+   * In the person's own Chrome the extension does the same; a browser context
+   * shares a process that outlives its tabs. */
+  private async keepingBrowserOpen(
     connection: BrowserCdpConnection,
     targetId: string,
+    close: () => Promise<void>,
   ): Promise<void> {
-    if (this.targetLifecycle === "cdp" || this.browserContextId) return;
-    const infos = await this.targetInfos(connection);
-    if (infos.some((info) => info.type === "page" && info.targetId !== targetId)) return;
-    await connection.send("Target.createTarget", { url: "about:blank", background: true });
+    if (this.ownedTabs || this.browserContextId) return await close();
+    const turn = this.tabClosing.then(async () => {
+      // Another call may have closed this tab while this one waited.
+      await this.requireTargetInfo(connection, targetId);
+      const infos = await this.targetInfos(connection);
+      if (!infos.some((info) => info.type === "page" && info.targetId !== targetId))
+        await connection.send("Target.createTarget", { url: "about:blank", background: true });
+      await close();
+    });
+    this.tabClosing = turn.catch(() => undefined);
+    await turn;
   }
 
   /** Close the tabs this session opened in the person's browser that are
