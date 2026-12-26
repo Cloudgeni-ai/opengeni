@@ -71,6 +71,7 @@ export function reportUnexpectedDispatchError(
       error: {
         name: diagnostic.errorClass,
         ...(diagnostic.frame ? { frame: diagnostic.frame } : {}),
+        ...(diagnostic.reason ? { reason: diagnostic.reason } : {}),
         message: error instanceof Error ? redactInteractionDriverMessage(error.message) : "",
       },
     }),

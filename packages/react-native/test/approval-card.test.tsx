@@ -497,6 +497,17 @@ describe("the standard approval card on React Native", () => {
     expect(button("Show less")).toBeDefined();
   });
 
+  test("a value this app doesn't know shows under the label it came with", async () => {
+    const fields = [
+      { path: "/new/kind", label: "A new label", preview: "What the agent wrote", truncated: true },
+    ];
+    mounted = await renderComponent(strip([item("a")], { overrides: { fields, samples: [] } }));
+    await flush();
+    expect(text()).toContain("A new label");
+    expect(text()).toContain("What the agent wrote");
+    expect(button("Details")).toBeDefined();
+  });
+
   test("short text is never clamped and offers no toggle", async () => {
     mounted = await renderComponent(strip([item("a")]));
     await flush();

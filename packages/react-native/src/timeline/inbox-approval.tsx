@@ -153,7 +153,7 @@ export function inboxApprovalExpanders(
 export function inboxApprovalSpoken(t: OpenGeniText, state: InboxApprovalState): string[] {
   return [
     ...state.facts.map((fact) => `${fact.label}: ${fact.values.join(", ")}`),
-    ...[state.consequence, state.note, state.more].flatMap((line) =>
+    ...[state.message, state.consequence, state.note, state.more].flatMap((line) =>
       line ? [line.replace(/\.$/, "")] : [],
     ),
   ];
@@ -246,6 +246,9 @@ export function InboxApprovalFacts({
             </View>
           ))}
         </View>
+      ) : null}
+      {state.message ? (
+        <Text style={{ ...text, marginTop: 2, color: c.fg }}>{state.message}</Text>
       ) : null}
       {state.consequence ? (
         <Text style={{ ...text, marginTop: 2, color: c.fg }}>{state.consequence}</Text>

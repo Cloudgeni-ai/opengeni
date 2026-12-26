@@ -1,4 +1,5 @@
 import type { ToolReviewEditedFields } from "@opengeni/contracts";
+import { firstMessageLine } from "@opengeni/contracts/tool-review-presentation";
 import { splitEmailRecipients, toolReviewPartsText } from "@opengeni/contracts/tool-review-text";
 import { sql } from "drizzle-orm";
 import { readableMailboxes } from "../connections/readable-email-names";
@@ -15,6 +16,9 @@ const SUBJECT_MAX = 100;
 /** Enough of a stored line to read the first name and count the rest. */
 const RECIPIENTS_READ = 32_768;
 const SUBJECT_READ = 1_024;
+const MESSAGE_MAX = 100;
+/** A call this large is not read for a line in the list. */
+const CALL_READ = 65_536;
 
 /** Whom an approved action reaches and what it is about, as its review has it. */
 export type ApprovalAbout = {
@@ -23,6 +27,9 @@ export type ApprovalAbout = {
   subject: string | null;
   eventTitle: string | null;
 };
+
+/** What a waiting approval is about, and the call itself where it may start a chat. */
+export type WaitingApprovalAbout = ApprovalAbout & { appAction: string | null };
 
 /** Breaks, and the marks that would turn the rest of the line around. */
 const NOT_ON_ONE_LINE = /[\s\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069]+/gu;
@@ -65,6 +72,10 @@ export function approvalTitle(name: string, about: ApprovalAbout | undefined): s
   return subject ? `${reaches}: ${subject}` : reaches;
 }
 
+/** Under that title: how the agent's first message to a new chat starts, where it asks for one. */
+export const approvalBody = (body: string, about: WaitingApprovalAbout | undefined): string =>
+  firstMessageLine(about?.appAction, MESSAGE_MAX) || body;
+
 /** What the person approved: their own version of the email where they changed it. */
 export function approvedAbout(
   about: ApprovalAbout,
@@ -92,13 +103,16 @@ export async function readApprovalsAboutTx(
   tx: Database,
   workspaceId: string,
   approvals: ReadonlyArray<{ sessionId: string; approvalId: string }>,
-): Promise<ReadonlyMap<string, ApprovalAbout>> {
+): Promise<ReadonlyMap<string, WaitingApprovalAbout>> {
   if (approvals.length === 0) return new Map();
-  const rows = await rawRows<ApprovalAbout & { sessionId: string; approvalId: string }>(
+  const rows = await rawRows<WaitingApprovalAbout & { sessionId: string; approvalId: string }>(
     tx,
     sql`select distinct on (action.session_id, action.approval_id)
           action.session_id as "sessionId", action.approval_id as "approvalId",
-          ${approvalAboutColumns}
+          ${approvalAboutColumns},
+          case when action.server_id = 'opengeni' and action.tool_name = 'admin_action_call'
+            and octet_length(action.review_arguments) <= ${CALL_READ}::int
+            then action.review_arguments end as "appAction"
         from connector_action_requests action
         where action.workspace_id = ${workspaceId}::uuid and action.status = 'pending'
           and ${anyOf(

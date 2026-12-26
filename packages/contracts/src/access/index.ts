@@ -6,6 +6,7 @@ export {
   GrantSessionAdminAccessRequest,
   SessionWorkspaceAccess,
   GrantSessionWorkspaceAccessRequest,
+  ApproveWithWorkspaceAccessRequest,
   SessionAccessDefault,
   UpdateSessionAccessDefaultRequest,
 } from "./admin-access";

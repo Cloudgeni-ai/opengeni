@@ -191,6 +191,39 @@ test("a private Slack app-action review names its target and the server's facts"
   ).toBe("Sent by the agent: Connection: Not found. It may have been removed already.");
 });
 
+test("a new chat's long first message still leaves an answer in Slack", () => {
+  for (const text of ["Read it. ", "Read it.\n\n", 'Say "yes" ', "😀 "]) {
+    const start = {
+      id: "createSession",
+      pathParameters: { workspaceId: "ws-1" },
+      body: {
+        initialMessage: text.repeat(Math.ceil(4_000 / text.length)),
+        visibility: "workspace",
+        model: "m".repeat(200),
+        goal: { text: "g".repeat(500) },
+      },
+    };
+    const context = {
+      kind: "generic" as const,
+      title: "Start a new chat?",
+      targetFacts: [{ label: "Access", value: "f".repeat(240) }],
+    };
+    const long = {
+      ...review,
+      ...toolReviewAction("admin_action_call", start, context),
+      ...toolReviewFields(start, context, "admin_action_call"),
+      samples: [],
+    };
+    expect(slackToolReviewCanDecide(long)).toBe(true);
+    const blocks = slackToolReviewBlocks(long, true);
+    expect(JSON.stringify(blocks)).toContain("First message, written by the agent: ");
+    // Slack takes at most 3,000 characters in one block.
+    for (const block of blocks) {
+      if (block.type === "section") expect(block.text.text.length).toBeLessThanOrEqual(2_800);
+    }
+  }
+});
+
 test("in Slack, nothing the agent sent can add a line that reads as a server fact", () => {
   const removal = {
     id: "deleteScheduledTask",

@@ -13039,7 +13039,19 @@ async function slackOwnLoginApproval(
   value: SlackFixture,
   rootTimestamp: string,
   owner: string | null,
+  call: Pick<
+    Parameters<typeof prepareConnectorActionApproval>[2],
+    "connectionId" | "serverId" | "toolName" | "arguments" | "defaultDecision" | "reviewContext"
+  > = {
+    connectionId: "session-mcp:mail:own-login",
+    serverId: "mail",
+    toolName: "batch_modify_messages",
+    arguments: { messageIds: ["synthetic-a"], addLabelIds: ["TRASH"], removeLabelIds: ["INBOX"] },
+    reviewContext: { kind: "gmail", accountLabel: "fixture-mail@example.test" },
+  },
 ) {
+  const { connectionId } = call;
+  const name = `${call.serverId}__${call.toolName}`;
   await postEvent(value.app, {
     teamId: value.teamId,
     eventId: `E_OWNER_${crypto.randomUUID()}`,
@@ -13068,8 +13080,6 @@ async function slackOwnLoginApproval(
   });
   if (claimed.action !== "claimed") throw new Error("Fixture claim unavailable");
   const approvalId = crypto.randomUUID();
-  const connectionId = "session-mcp:mail:own-login";
-  const args = { messageIds: ["synthetic-a"], addLabelIds: ["TRASH"], removeLabelIds: ["INBOX"] };
   await prepareConnectorActionApproval(
     client.db,
     {
@@ -13081,15 +13091,7 @@ async function slackOwnLoginApproval(
       executionGeneration: claimed.turn.executionGeneration,
       initiator: claimed.turn.initiator,
     },
-    {
-      approvalId,
-      connectionId,
-      serverId: "mail",
-      toolName: "batch_modify_messages",
-      arguments: args,
-      approvalMode: "session_mcp",
-      reviewContext: { kind: "gmail", accountLabel: "fixture-mail@example.test" },
-    },
+    { ...call, approvalId, approvalMode: "session_mcp" },
   );
   // Frozen authority is immutable once accepted, so the fixture skips that
   // trigger to say whose own login this synthetic call runs on.
@@ -13120,7 +13122,7 @@ async function slackOwnLoginApproval(
       {
         type: "session.requiresAction",
         payload: {
-          approvals: [{ id: approvalId, name: "mail__batch_modify_messages", arguments: args }],
+          approvals: [{ id: approvalId, name, arguments: call.arguments }],
         },
       },
       { type: "session.status.changed", payload: { status: "requires_action" } },
@@ -13134,6 +13136,35 @@ async function slackOwnLoginApproval(
     )[0]!.status as string;
   return { card: value.slack.posts.at(-1)!, runsOn, status };
 }
+
+test("a long app action that waited with another title is still answered in Slack", async () => {
+  if (!available) throw new Error("Real database is required");
+  const value = await fixture({ linkOther: true });
+  const rootTimestamp = "1770000000.000301";
+  const { card, status } = await slackOwnLoginApproval(value, rootTimestamp, null, {
+    connectionId: `session-mcp:opengeni:${"0".repeat(64)}`,
+    serverId: "opengeni",
+    toolName: "admin_action_call",
+    arguments: {
+      id: "createSession",
+      pathParameters: { workspaceId: value.owner.workspaceId },
+      body: { initialMessage: "Read the next note.\n".repeat(200) },
+    },
+    defaultDecision: "ask",
+    reviewContext: { kind: "generic", title: "A title an earlier release saved?" },
+  });
+  const rendered = JSON.stringify(card);
+  expect(rendered).toContain("A title an earlier release saved?");
+  expect(rendered).toContain("First message, written by the agent: Read the next note.");
+  await pressSlackButton(value, {
+    post: card,
+    rootTimestamp,
+    actionId: "opengeni.approval.approve",
+    handleId: await pendingHandle(card, "approval_approve"),
+    actionTs: "1770000000.300001",
+  });
+  expect(await status()).toBe("approved");
+}, 60_000);
 
 test("an action on someone else's own login offers Slack only Decline", async () => {
   if (!available) throw new Error("Real database is required");

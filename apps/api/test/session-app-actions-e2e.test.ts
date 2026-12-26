@@ -206,8 +206,14 @@ describe("app actions in an ordinary chat end to end", () => {
             decision_by_kind = 'human', decision_by_signed_in_person = ${signedIn},
             decision_event_id = ${event!.id}, decided_at = now(), updated_at = now()
           where turn_id = ${claim.turn.id} and approval_id = ${approvalId}`;
-        expect(await beginConnectorActionExecution(db, identity, ledgerCall)).toMatchObject({
+        // A release with other words for the same action runs what was allowed under the old ones.
+        const reworded = {
+          ...ledgerCall,
+          reviewContext: { ...ledgerCall.reviewContext, title: "Change this now?" },
+        };
+        expect(await beginConnectorActionExecution(db, identity, reworded)).toMatchObject({
           allowed: true,
+          reviewed: { title: "Make this change?" },
         });
       };
       return {

@@ -1125,6 +1125,26 @@ test("the row says what the action's card warns of or explains", async () => {
   });
 });
 
+test("the row says how the first message of a chat it would start begins", async () => {
+  const fields = [
+    {
+      ...field(
+        "message",
+        "First message, written by the agent",
+        "Delete old branches.\n\nThen stop.",
+      ),
+      path: "/body/initialMessage",
+    },
+  ];
+  const review = emailReview(fields, { toolName: "admin_action_call" });
+  await withApproval(review, async (view) => {
+    expect(view.container.textContent).toContain(
+      "First message, written by the agent: Delete old branches. Then stop.",
+    );
+    expect(approveButton()).toBeDefined();
+  });
+});
+
 test("a long recipient list says exactly how many more there are and shows them all on request", async () => {
   const everyone = Array.from({ length: 12 }, (_, index) => `person${index + 1}@example.com`);
   const review = emailReview([field("to", "To", everyone.join(", ")), toKari[2]]);

@@ -125,7 +125,7 @@ async function openChat(preset: SessionUiPreset) {
     allowed: true,
     canGrant: true,
     canRevoke: true,
-    workspaceAccess: off,
+    workspaceAccess: { ...off, withApproval: true },
     ended: { reach: "everywhere", endedAt: AT },
   }));
   const own: Record<string, unknown> = {

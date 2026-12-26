@@ -27,12 +27,9 @@ import {
   workflowIdForSession,
 } from "@opengeni/core";
 import {
-  ApprovalEditsRefusedError,
   HumanInputResponseValidationError,
-  SessionApprovalAnswerError,
   SessionRetryConflictError,
   SkillHumanResponseError,
-  acceptSessionApprovalDecision,
   acceptSessionHumanInputResponse,
   getSession,
   getSessionHumanInputRequest,
@@ -46,7 +43,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { recordAcceptedApiAdmission } from "../../admission-trace";
-import { ApiHttpError, approvalForbiddenHttpError } from "../../http/api-error";
+import { ApiHttpError } from "../../http/api-error";
 import {
   SESSION_SEQUENCE_HEADER,
   assertSessionExists,
@@ -66,23 +63,12 @@ import {
 import { withOptionalSiteCommandOrigin } from "../../site-session-origin";
 import { requireAiProcessingConsent } from "../ai-processing-consent";
 import { vaultProviderRegistryFor } from "../vault-providers";
+import {
+  acceptApprovalDecision,
+  childRequiresActionRespondedByKindForGrant,
+} from "./approval-decision";
 import { commandConflictResponse, sessionAuthorizationHttpError } from "./http-responses";
 import type { SessionRouteDeps, SessionRouteHelpers } from "./route-context";
-import { decidesAsSignedInPerson, speaksAsSignedInPerson } from "./signed-in-person";
-
-/**
- * Bounded responder kind recorded on a child's requires-action resolution
- * notice for its parent: a key principal is `api`, a signed agent attempt is
- * `agent_attempt`, and every other HTTP caller is a human. Never a subject id.
- */
-function childRequiresActionRespondedByKindForGrant(
-  grant: Pick<AccessGrant, "principalKind">,
-): "human" | "api" | "agent_attempt" | "system" {
-  if (grant.principalKind === "api_key" || grant.principalKind === "configured_key") return "api";
-  if (grant.principalKind === "agent_attempt") return "agent_attempt";
-  if (grant.principalKind === "service") return "system";
-  return "human";
-}
 
 export function registerSessionCommandRoutes(
   app: Hono,
@@ -335,54 +321,15 @@ export function registerSessionCommandRoutes(
 
     if (event.type === "user.approvalDecision") {
       const { mcpCredentialUpdates: _writeOnlyCredentials, edits, ...payload } = event.payload;
-      let accepted;
-      try {
-        accepted = await acceptSessionApprovalDecision(db, {
-          accountId: grant.accountId,
-          workspaceId,
-          sessionId,
-          subjectId: grant.subjectId,
-          respondedByKind: childRequiresActionRespondedByKindForGrant(grant),
-          decidedBySignedInPerson: decidesAsSignedInPerson(settings, grant, authorization),
-          saidBySignedInPerson: speaksAsSignedInPerson(settings, grant, authorization),
-          payload,
-          ...(edits ? { edits } : {}),
-          mcpCredentialUpdates,
-          clientEventId: event.clientEventId ?? null,
-        });
-      } catch (error) {
-        if (error instanceof Error && error.message.startsWith("Unknown session MCP server")) {
-          throw new HTTPException(422, { message: error.message });
-        }
-        if (error instanceof SessionApprovalAnswerError) {
-          throw new HTTPException(422, { message: error.message });
-        }
-        if (error instanceof ApprovalEditsRefusedError) {
-          throw new HTTPException(
-            error.code === "not_a_person" ? 403 : error.code === "stale" ? 409 : 422,
-            { message: error.message },
-          );
-        }
-        const forbidden = approvalForbiddenHttpError(error);
-        if (forbidden) throw forbidden;
-        throw error;
-      }
-      if (accepted.action === "conflict") {
-        // A still-undecided approval is never refused while the session
-        // resumes; what is left is a decision that cannot change anything.
-        throw new HTTPException(409, { message: accepted.message });
-      }
-      await publishDurableSessionEvents(bus, workspaceId, sessionId, accepted.events);
-      const workflowId = workflowIdForSession(sessionId);
-      await workflowClient.signalApprovalDecision({
-        accountId: grant.accountId,
+      const accepted = await acceptApprovalDecision(deps, authorization, {
         workspaceId,
         sessionId,
-        eventId: accepted.event.id,
-        workflowId,
-        workflowWakeRevision: accepted.workflowWakeRevision,
+        payload,
+        ...(edits ? { edits } : {}),
+        mcpCredentialUpdates,
+        clientEventId: event.clientEventId ?? null,
       });
-      return c.json(accepted.event, 202);
+      return c.json(accepted, 202);
     }
 
     if (event.type === "user.humanInputResponse") {

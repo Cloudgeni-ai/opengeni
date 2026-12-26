@@ -22,12 +22,16 @@ import {
   getCanonicalHumanExactLoginBindingForAuthUser,
   grantSessionAdminAccess,
   initializeSessionStartAtomically,
+  listDecisionCardPlaces,
   listDueDecisionCards,
   listInboxItems,
   listSessionEvents,
   listSkillRecords,
+  listStackSkillChanges,
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
   prepareConnectorActionApproval,
+  readPlacedDecisionCards,
+  readSessionParents,
   registerNativePushDevice,
   requestAlertStands,
   requestStillWaits,
@@ -2188,6 +2192,46 @@ describe("questions and approvals in the stack", () => {
     }
   });
 
+  test("a chat that waits to be started shows how its message starts, to the person alone", async () => {
+    const { ada, http, agent, wholeStack } = await team();
+    const asks = await agent();
+    await asks.pause({ approvals: ["call-start"] });
+    // Saved by an earlier release, with the title it had then.
+    const call = {
+      id: "createSession",
+      pathParameters: { workspaceId: asks.workspaceId },
+      body: { initialMessage: `Sort the garage notes.\n\n${"Then the rest. ".repeat(270)}` },
+    };
+    await shared!.admin`
+      insert into connector_action_requests
+        (account_id, workspace_id, session_id, turn_id, creation_attempt_id,
+         creation_execution_generation, approval_id, initiator_kind, initiator_subject_id,
+         connection_id, server_id, tool_name, action_name, policy_source, policy_decision,
+         action_fingerprint, status, review_arguments, review_context)
+      select account_id, workspace_id, session_id, turn_id, id, execution_generation,
+        'call-start', 'subject', ${ada}, 'session-mcp:opengeni:hash', 'opengeni',
+        'admin_action_call', 'admin_action_call', 'default', 'ask', ${"f".repeat(64)}, 'pending',
+        ${JSON.stringify(call)}, ${shared!.admin.json({ kind: "generic", title: "An earlier title?" })}
+      from session_turn_attempts where turn_id = ${asks.turnId}`;
+    const [waiting] = await wholeStack();
+    expect(waiting!.body).toMatch(/^Sort the garage notes\. Then the rest\..* (Then|the|rest\.)…$/);
+    // Agents read only that something waits.
+    const { stack } = await asks.tool({ action: "list" });
+    expect(stack).toHaveLength(1);
+    expect(JSON.stringify(stack)).not.toContain("garage");
+
+    const chat = `/v1/workspaces/${asks.workspaceId}/sessions/${asks.session.id}`;
+    const decided = await http(ada, "POST", `${chat}/events`, {
+      type: "user.approvalDecision",
+      payload: { approvalId: "call-start", decision: "approve" },
+    });
+    expect(decided.status).toBeLessThan(300);
+    const [saved] = await shared!.admin`
+      select status, review_context ->> 'title' as title from connector_action_requests
+      where approval_id = 'call-start' and workspace_id = ${asks.workspaceId}`;
+    expect(saved).toEqual({ status: "approved", title: "An earlier title?" });
+  });
+
   test("what the person answered themselves stays to look back on, for them alone", async () => {
     const { ada, bea, http, agent } = await team();
     const answered = async (subjectId = ada, query = "?requests=true") =>
@@ -3552,6 +3596,91 @@ describe("Skill changes in the stack", () => {
       await hears(2);
     } finally {
       await listening.unlisten();
+    }
+  });
+
+  test("reading them looks up their own chats and turns, however many the workspace has", async () => {
+    const { ada, accountId, agent, answer, change, scope, skill } = await reviewed();
+    const admin = shared!.admin;
+    /** Finished copies of a row, written without triggers. */
+    const fill = async (table: "sessions" | "session_turns", id: string, own: string) => {
+      const columns = await admin<{ name: string }[]>`
+        select column_name as name from information_schema.columns
+        where table_schema = 'public' and table_name = ${table}
+          and generation_expression is null and is_identity = 'NO'`;
+      const value = (name: string) =>
+        name === "id" ? "copy.id" : name === "status" ? own : `source."${name}"`;
+      await admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx.unsafe(
+          `insert into ${table} (${columns.map(({ name }) => `"${name}"`).join(", ")})
+           select ${columns.map(({ name }) => value(name)).join(", ")}
+           from ${table} source,
+             (select gen_random_uuid() as id from generate_series(1, 3000)) copy
+           where source.id = $1::uuid`,
+          [id],
+        );
+      });
+    };
+    // Before the rows that are looked up, so that a read of the whole table can't end early.
+    const other = await agent();
+    await fill("sessions", other.session.id, "'idle'");
+    await fill("session_turns", other.turnId, "'completed'");
+    const chat = await agent();
+    await change(chat, await skill(), "Use large boxes.");
+    for (const title of ["Ship it?", "Bill it?", "Send it?"]) {
+      await chat.tool({ action: "post", key: title, card: card(title) });
+    }
+    const person = { accountId, subjectId: ada };
+    const [answered] = await listDecisionCardPlaces(client.db, person);
+    const sent = await answer(chat, answered!.cardId, { answer: "yes" });
+    expect(sent.status).toBe(200);
+    const [{ turnId } = { turnId: null }] = await admin<{ turnId: string | null }[]>`
+      select turn_id as "turnId" from decision_card_answers where card_id = ${answered!.cardId}`;
+    expect(turnId).not.toBeNull();
+    // The running turn took the answer in, so the answer's own turn never runs.
+    await admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turns set status = 'superseded',
+        metadata = metadata || ${tx.json({ addToTurnId: chat.turnId })} where id = ${turnId}`;
+      await tx`update sessions set parent_session_id = ${other.session.id},
+        root_session_id = ${other.session.id} where id = ${chat.session.id}`;
+    });
+    await admin`analyze sessions, session_turns`;
+
+    // One connection, so that the server counts all of its rows when it is asked to.
+    const own = createDb(shared!.appUrl, { max: 1 });
+    try {
+      const driver = (own.db as unknown as { $client: typeof admin }).$client;
+      const rowsRead = async () => {
+        await driver.unsafe("select pg_stat_force_next_flush()");
+        await driver.unsafe("select 1");
+        const [row] = await admin<{ rows: number }[]>`
+          select sum(seq_tup_read + idx_tup_fetch)::int as rows from pg_stat_user_tables
+          where relname in ('sessions', 'session_turns')`;
+        return row!.rows;
+      };
+      const places = await listDecisionCardPlaces(own.db, person);
+      let before = await rowsRead();
+      const cards = await readPlacedDecisionCards(own.db, ada, places);
+      const forCards = (await rowsRead()) - before;
+      expect(cards.map((each) => each.state).sort()).toEqual(["waiting", "waiting", "with_agent"]);
+      before = await rowsRead();
+      const changes = await listStackSkillChanges(own.db, person, new Set([scope.workspaceId]));
+      const forChanges = (await rowsRead()) - before;
+      expect(changes.map((each) => each.sessionId)).toEqual([chat.session.id]);
+      before = await rowsRead();
+      const parents = await readSessionParents(own.db, ada, [...cards, ...changes]);
+      const forParents = (await rowsRead()) - before;
+      expect(parents).toEqual({ [chat.session.id]: other.session.id });
+      expect(forCards).toBeGreaterThan(0);
+      expect(forCards).toBeLessThan(100);
+      expect(forChanges).toBeGreaterThan(0);
+      expect(forChanges).toBeLessThan(100);
+      expect(forParents).toBeGreaterThan(0);
+      expect(forParents).toBeLessThan(100);
+    } finally {
+      await own.close();
     }
   });
 });

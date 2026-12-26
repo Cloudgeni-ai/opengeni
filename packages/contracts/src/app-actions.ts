@@ -568,6 +568,8 @@ export function appActionConfirmationTitle(
     entry.id === "updateSessionArchive" ? keptChatsArchived(body, path?.sessionId) : null;
   if (kept) return `Archive ${chat}, although “Never archive automatically” is on for ${kept}?`;
   switch (entry.id) {
+    case "updateSessionArchive":
+      return body?.archived === false ? `Take ${chat} out of the archive?` : `Archive ${chat}?`;
     case "createOrganizationInvitation": {
       const email = typeof body?.email === "string" ? body.email : "";
       const who = PLAIN_EMAIL.test(email) ? email : "someone";
@@ -595,6 +597,12 @@ export function appActionConfirmationTitle(
       return `Create a link to ${chat}? Anyone with the link can read the conversation up to now.`;
     case "revokeSessionShareLink":
       return `Stop sharing ${chat}? Its link will stop working.`;
+    case "createSession":
+      return `Start a new chat${workspace === "this workspace" ? "" : ` in ${workspace}`}?`;
+    case "grantSessionAdminAccess":
+      return `Give ${chat} full access everywhere?`;
+    case "revokeSessionAdminAccess":
+      return `Turn off full access for ${chat}?`;
     case "grantSessionWorkspaceAccess":
       return `Give ${chat} full access in ${workspace}?`;
     case "updateSessionAccessDefault":
@@ -657,7 +665,8 @@ export function appActionConfirmationTitle(
       const parameter = appActionTargetParameter(entry);
       const target = parameter ? targets?.[parameter] : undefined;
       const label = target ? targetLabel(target) : undefined;
-      const action = sentence(entry);
+      const sessionWords = sentence(entry);
+      const action = inChatWords(sessionWords, typeof path?.sessionId === "string");
       const where =
         typeof path?.sessionId === "string"
           ? ` for ${chat}`
@@ -667,9 +676,9 @@ export function appActionConfirmationTitle(
               ? " in your organization"
               : "";
       // The action is on the chat or workspace itself: "Delete chat “Q3 plan”?"
-      const itself = / (session|workspace)$/.exec(action);
+      const itself = / (session|workspace)$/.exec(sessionWords);
       if (itself && parameter === (itself[1] === "session" ? "sessionId" : "workspaceId"))
-        return `${action.slice(0, itself.index)} ${itself[1] === "session" ? chat : workspace}?`;
+        return `${sessionWords.slice(0, itself.index)} ${itself[1] === "session" ? chat : workspace}?`;
       if (!label || parameter === "workspaceId" || parameter === "sessionId") {
         // A route-named action never puts its request line beside a name.
         if (!/^[a-z][A-Za-z0-9]*$/.test(entry.id) && where.includes("“"))
@@ -825,6 +834,18 @@ function sentence(entry: ActionCatalogEntry): string {
     return words.charAt(0).toUpperCase() + words.slice(1);
   }
   return `Run ${entry.method} ${entry.path}`;
+}
+
+/**
+ * People read "chat" where the API says "session". Beside "for this chat" the
+ * word is left out: "Update pin for this chat?". Browser, computer and billing
+ * sessions are something else and keep their name.
+ */
+function inChatWords(action: string, onChat: boolean): string {
+  if (/\b(browser|computer|billing)\b/i.test(action)) return action;
+  return onChat
+    ? action.replace(/ session(?= \w)/, "")
+    : action.replace(/\bsession(s?)\b/g, "chat$1");
 }
 
 function record(value: unknown): Record<string, unknown> | null {

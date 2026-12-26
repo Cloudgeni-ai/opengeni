@@ -94,8 +94,7 @@ function Card({ entry }: { entry: Scene }) {
       onReject={async () => wait(900)}
       standingApproval={workspaceAccessApproval(
         OFF,
-        async () => wait(400),
-        async () => wait(400),
+        async () => wait(800),
         "the shield beside the title",
       )}
     />
@@ -106,6 +105,7 @@ const control = (state: SessionAdminAccess): SessionAdminAccessControl => ({
   state,
   busy: false,
   grant: async () => wait(700),
+  approve: async () => wait(700),
   revoke: () => undefined,
   dismissEnded: () => undefined,
 });

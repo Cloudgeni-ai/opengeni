@@ -53,12 +53,9 @@ export { ADMIN_ACCESS_DURATIONS, endsText, type AdminAccessDuration };
 export type SessionAdminAccessControl = {
   state: SessionAdminAccess;
   busy: boolean;
-  grant: (
-    reach: SessionAccessReach,
-    duration: AdminAccessDuration,
-    /** Its agent waits on an approval now, so what comes after that already has the access. */
-    whileWaiting?: boolean,
-  ) => Promise<void>;
+  grant: (reach: SessionAccessReach, duration: AdminAccessDuration) => Promise<void>;
+  /** Approve a waiting action and give full access in the workspace: both, or neither. */
+  approve: (approvalId: string) => Promise<void>;
   revoke: () => void;
   /** Stop saying that access ended. */
   dismissEnded: () => void;
@@ -104,7 +101,7 @@ export function useSessionAdminAccess(session: {
 
   const reachNow = access?.reach ?? null;
   const grant = useCallback(
-    async (reach: SessionAccessReach, duration: AdminAccessDuration, whileWaiting = false) => {
+    async (reach: SessionAccessReach, duration: AdminAccessDuration) => {
       setBusy(true);
       const write = sharedQueryWriter(client);
       const input = { durationHours: durationHours(duration) };
@@ -121,9 +118,7 @@ export function useSessionAdminAccess(session: {
               ? "This chat has full access in this workspace"
               : "This chat has full access",
             {
-              description: whileWaiting
-                ? `${ends}.`
-                : `Its agent can use it from its next message. ${ends}.`,
+              description: `Its agent can use it from its next message. ${ends}.`,
             },
           );
       } finally {
@@ -131,6 +126,34 @@ export function useSessionAdminAccess(session: {
       }
     },
     [client, key, reachNow, session.id, session.workspaceId],
+  );
+
+  const approve = useCallback(
+    async (approvalId: string) => {
+      setBusy(true);
+      const write = sharedQueryWriter(client);
+      try {
+        const { access: given } = await client.approveWithWorkspaceAccess(
+          session.workspaceId,
+          session.id,
+          {
+            approvalId,
+            clientEventId: crypto.randomUUID(),
+          },
+        );
+        write(key, given);
+        toast.success("This chat has full access in this workspace", {
+          description: `${endsText(activeSessionAccess(given)?.expiresAt ?? null)}.`,
+        });
+      } catch (error) {
+        // It may have been done although the answer was lost.
+        void refresh();
+        throw error;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [client, key, refresh, session.id, session.workspaceId],
   );
 
   const end = useCallback(
@@ -157,7 +180,7 @@ export function useSessionAdminAccess(session: {
   const dismissEnded = useCallback(() => end(true), [end]);
 
   if (!state || !sessionAccessConcerns(state)) return null;
-  return { state, busy, grant, revoke, dismissEnded };
+  return { state, busy, grant, approve, revoke, dismissEnded };
 }
 
 /** Says that the session's access reached its time limit, to the person who gave it. */

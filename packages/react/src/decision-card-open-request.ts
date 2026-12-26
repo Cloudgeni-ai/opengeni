@@ -65,8 +65,8 @@ export async function accessAllowedSince(
 
 /**
  * The card's second yes, as in the chat: allow this, and give the chat full
- * access in its workspace. Both are one move, so nothing is given before the
- * time to undo it is over.
+ * access in its workspace. Both are one move and one request, so nothing is
+ * given before the time to undo it is over.
  */
 export function standingApprovalMove(
   open: OpenDecisionCardRequest,
@@ -76,7 +76,6 @@ export function standingApprovalMove(
   if (open.kind !== "approval") return undefined;
   const choice = workspaceAccessApproval(
     open.access,
-    () => Promise.resolve(),
     () =>
       onMove({
         kind: "approval",

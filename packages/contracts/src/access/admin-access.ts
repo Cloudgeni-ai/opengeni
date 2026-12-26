@@ -49,6 +49,12 @@ export const SessionWorkspaceAccess = /* @__PURE__ */ defineSchema(() =>
     grantedAt: primitives.nullableString,
     /** While active: when it ends by itself, or null for no time limit. */
     expiresAt: primitives.nullableString,
+    /**
+     * The viewer may give it with their yes to one waiting action, in one
+     * request that does both or neither. Left out where they can't, and by an
+     * API that doesn't have that request.
+     */
+    withApproval: z.literal(true).optional(),
   }),
 );
 
@@ -146,6 +152,22 @@ export const GrantSessionWorkspaceAccessRequest = /* @__PURE__ */ defineSchema((
 );
 
 export type GrantSessionWorkspaceAccessRequest = z.input<typeof GrantSessionWorkspaceAccessRequest>;
+
+/**
+ * Approve one waiting action and give the session full access in its workspace,
+ * with no time limit: both, or neither. The same `clientEventId` again returns
+ * what was recorded the first time.
+ */
+export const ApproveWithWorkspaceAccessRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      approvalId: z.string().min(1).max(1_000),
+      clientEventId: z.string().min(1).max(200),
+    })
+    .strict(),
+);
+
+export type ApproveWithWorkspaceAccessRequest = z.infer<typeof ApproveWithWorkspaceAccessRequest>;
 
 /**
  * The viewer's own choice for one workspace: whether sessions they start there

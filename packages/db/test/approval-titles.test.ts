@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { approvalTitle, approvedAbout } from "../src/decision-cards/approval-titles";
+import { approvalBody, approvalTitle, approvedAbout } from "../src/decision-cards/approval-titles";
 
 const none = { to: null, subject: null, eventTitle: null };
 
@@ -30,6 +30,23 @@ describe("an approval's line in the person's stack", () => {
   test("only the action's name where its review names neither", () => {
     expect(approvalTitle("Merge pull request", undefined)).toBe("Merge pull request");
     expect(approvalTitle("Merge pull request", none)).toBe("Merge pull request");
+  });
+
+  test("under it, how the first message to a new chat starts", () => {
+    const under = (call: unknown) =>
+      approvalBody("Opengeni", { ...none, appAction: JSON.stringify(call) });
+    const start = (initialMessage: string) =>
+      under({ id: "createSession", body: { initialMessage } });
+    expect(start("Read the notes.\n\nThen sort them.")).toBe("Read the notes. Then sort them.");
+    const long = start("review ".repeat(100));
+    expect(long).toMatch(/ review…$/);
+    expect(long.length).toBeLessThanOrEqual(101);
+    expect(start("Read https://anna:hunter2@example.com/feed")).not.toContain("hunter2");
+    // Anything else keeps the app's name.
+    expect(start(" ")).toBe("Opengeni");
+    expect(under({ id: "updateSession", body: { initialMessage: "Read" } })).toBe("Opengeni");
+    expect(approvalBody("Gmail", { ...none, appAction: null })).toBe("Gmail");
+    expect(approvalBody("Gmail", undefined)).toBe("Gmail");
   });
 
   test("one short line, whatever the email holds", () => {

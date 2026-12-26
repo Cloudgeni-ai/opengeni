@@ -236,6 +236,38 @@ describe("error cause classification", () => {
     });
   });
 
+  test("a failed request logs which browser connection failure it met", () => {
+    const failure = new BrowserControlRequestError(
+      500,
+      {
+        code: "driver_failed",
+        message: "interaction controller request failed",
+        retryable: false,
+      },
+      { errorClass: "CdpTransportError", frame: "callListener", reason: "CDP connection closed" },
+    );
+    const attributes = errorCauseAttributes(failure);
+    expect(attributes).toMatchObject({
+      causeDriverClass: "CdpTransportError",
+      causeDriverReason: "CDP connection closed",
+    });
+    const lines = capture((obs) => {
+      obs.warn("Channel-A operation failed", {
+        errorClass: "SandboxChannelAOperationError",
+        ...attributes,
+      });
+      obs.warn("Channel-A operation failed", {
+        errorClass: "SandboxChannelAOperationError",
+        ...attributes,
+        causeDriverReason: "CDP connection closed Secret Plans",
+      });
+    });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ causeDriverReason: "CDP connection closed" });
+    expect(JSON.parse(lines[1]!)).toMatchObject({ causeDriverClass: "CdpTransportError" });
+    expect(JSON.parse(lines[1]!)).not.toHaveProperty("causeDriverReason");
+    expect(lines[1]).not.toContain("Secret");
+  });
+
   test("a read the controller gave up retrying keeps the driver's class and frame", () => {
     const failure = new BrowserControlRequestError(
       503,
