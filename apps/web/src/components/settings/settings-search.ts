@@ -362,6 +362,10 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
       label: "Agent learning in your private chats",
       keywords: ["only me", "private chats", "learning", "knowledge", "skills", "memory"],
     },
+    {
+      label: "Full access for chats you start",
+      keywords: ["new chats", "approvals", "stop asking", "without asking", "permission"],
+    },
   ],
   "organization:people": [
     { label: "Invite people", keywords: ["add members", "invitation"], search: { view: "invite" } },

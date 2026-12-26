@@ -559,10 +559,36 @@ and the same people give and end it.
   the message came through an embed that can't confirm, a schedule's run, or a
   session set to work without a person) no card is shown, and the call is
   refused.
-- The new session a call creates doesn't inherit it.
+- The new session a call creates doesn't inherit it. It has it only by the
+  person's own choice for new sessions, below.
 - Writing to another session in the workspace runs, whatever level that session
   has. One the same person gave access everywhere then acts with its own access,
   as it does when they write to it themselves.
+
+Three ways to give it, or notice that it is gone:
+
+- **For new sessions.** Preferences has "Chats I start here get full access in
+  this workspace", one choice per person and workspace, off from the start
+  (`GET`/`PUT /v1/workspaces/:ws/session-access-default`, table
+  `session_workspace_access_defaults`). A top-level session gets its own row in
+  the transaction that creates it, and from then on only that row counts:
+  changing the choice changes no session that exists. It covers what the person
+  starts signed in, and what their own agent starts for them when it has
+  everything they can do in that workspace or they allowed that very call. Then
+  the approval card says that the new chat gets it. A child session, an
+  embedded chat, a chat integration, a service and an agent or key with less
+  start a session that asks. In the first turn of a session an agent created,
+  what reaches past the workspace is refused instead of asked about. Turning
+  the organization's setting off removes every such choice.
+- **On the approval card.** "Allow, and don't ask again in this workspace"
+  allows the call and gives the session this level, with no time limit. The
+  worker marks the approval `coveredByWorkspaceAccess` when the level would have
+  let the call run, and the chat shows the choice only to someone who may give
+  it. The access applies at once, also to the rest of the turn.
+- **When a time limit runs out.** `GET …/admin-access` returns `ended` (which
+  level, and when) to the person who gave it, for seven days or until they
+  dismiss it (`DELETE …/admin-access?endedOnly=true`) or give access again. The
+  chat shows it above the composer.
 
 ### Arguments a tool does not have
 
