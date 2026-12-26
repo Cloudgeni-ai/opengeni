@@ -414,6 +414,10 @@
       "types": "./src/app-actions.ts",
       "default": "./src/app-actions.ts"
     },
+    "./app-action-access-within": {
+      "types": "./src/app-action-access-within.ts",
+      "default": "./src/app-action-access-within.ts"
+    },
     "./app-action-workspace-access": {
       "types": "./src/app-action-workspace-access.ts",
       "default": "./src/app-action-workspace-access.ts"

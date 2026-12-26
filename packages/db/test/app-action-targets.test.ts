@@ -16,7 +16,7 @@ import {
   savePersonalInstructions,
   undoPersonalInstructionChange,
   type DbClient,
-  workspaceKeepsRecord,
+  workspaceAccessCheckHolds,
 } from "../src";
 import {
   resolveAppActionTargets,
@@ -973,10 +973,15 @@ test("documents follow the document routes' authority, wherever they were added"
   const own = await document("Plan", { kind: "workspace", workspaceId: org.workspaceId });
   const everyones = await document("Policy", { kind: "organization" });
   const kept = async (id: string) =>
-    await workspaceKeepsRecord(
+    await workspaceAccessCheckHolds(
       client!.db,
-      { accountId: org.accountId, workspaceId: org.workspaceId, subjectId: person },
-      { kind: "document", id },
+      {
+        accountId: org.accountId,
+        workspaceId: org.workspaceId,
+        subjectId: person,
+        sessionId: crypto.randomUUID(),
+      },
+      { kind: "own", record: { kind: "document", id } },
     );
   expect(await kept(own)).toBe(true);
   for (const id of [everyones, handbook, mine, theirs, elsewhere, "undefined"])

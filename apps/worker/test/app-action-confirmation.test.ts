@@ -557,7 +557,7 @@ function inWorkspace(
     canConfirm?: boolean;
     interactive?: () => Promise<boolean>;
     targets?: object;
-    staysHere?: () => Promise<boolean>;
+    holds?: () => Promise<boolean>;
   } = {},
 ) {
   const { seen, policy } = recording();
@@ -576,7 +576,7 @@ function inWorkspace(
     },
     interactive: options.interactive ?? (async () => true),
     targets: async () => (options.targets ?? {}) as never,
-    ...(options.staysHere ? { staysHere: options.staysHere } : {}),
+    ...(options.holds ? { holds: options.holds } : {}),
     cards,
   });
   return { seen, hooks, cards, checks: () => checks };
@@ -602,7 +602,7 @@ test("full access in the workspace: what stays there runs without a card, the re
     [true, { id: "grantSessionAdminAccess", pathParameters: { sessionId: "chat-1" } }],
     [true, { id: "grantSessionWorkspaceAccess", pathParameters: { sessionId: "chat-2" } }],
   ] as const) {
-    const { seen, hooks } = inWorkspace();
+    const { seen, hooks } = inWorkspace({ holds: async () => true });
     await hooks.prepare(appCall("call-1", args));
     expect([args.id, seen[0]!.call.defaultDecision]).toEqual([args.id, asks ? "ask" : "allow"]);
     expect(seen[0]!.call.approvalMode).toBe(asks ? "session_mcp" : undefined);
@@ -611,13 +611,13 @@ test("full access in the workspace: what stays there runs without a card, the re
 
 test("full access in the workspace: a record asks unless it is the workspace's own", async () => {
   const change = { id: "updateRig", pathParameters: { rigId: "rig-1" }, body: { name: "x" } };
-  for (const [decision, staysHere] of [
+  for (const [decision, holds] of [
     ["allow", async () => true],
     ["ask", async () => false],
     ["ask", () => Promise.reject(new Error("down"))],
     ["ask", undefined],
   ] as const) {
-    const { seen, hooks } = inWorkspace(staysHere ? { staysHere } : {});
+    const { seen, hooks } = inWorkspace(holds ? { holds } : {});
     await hooks.prepare(appCall("call-1", change));
     expect(seen[0]!.call.defaultDecision).toBe(decision);
   }

@@ -23,6 +23,7 @@ import {
 } from "@opengeni/contracts/app-actions";
 import {
   settledWorkspaceAccess,
+  WORKSPACE_ACCESS_WITHHOLDS,
   workspaceAccessDecision,
   type WorkspaceAccessDecision,
 } from "@opengeni/contracts/app-action-workspace-access";
@@ -34,7 +35,7 @@ import {
   listConfirmedAppActionChanges,
   resolveSessionAdminAuthority,
   resolveSessionAppActionAuthority,
-  workspaceKeepsRecord,
+  workspaceAccessCheckHolds,
   resolveSessionWorkspaceAuthority,
   withAccountRls,
   type Database,
@@ -100,7 +101,7 @@ const NOT_CONFIRMED =
 // With full access in this workspace, for a call that asks: no confirmation of
 // it was found, or the person can't give one.
 const WORKSPACE_ACCESS_NOT_CONFIRMED =
-  "Nothing was run: this chat's full access covers changes in this workspace, and this call needs the person's yes in this chat. Call it again once with the same arguments so they can allow it. If they declined, tell them so and don't call it again.";
+  "Nothing was run: this chat's full access covers changes in this workspace, and this call needs the person's yes in this chat. Call it again once with the same arguments so they can allow it. If they declined, don't call it again.";
 const WORKSPACE_ACCESS_CANNOT_CONFIRM =
   "Nothing was run: this chat's full access covers changes in this workspace, and this call needs the person's yes, which they can't give here. Tell them plainly what you wanted to do.";
 const READ_ONLY =
@@ -344,12 +345,13 @@ export type SessionAdminReach = {
   /**
    * How to run an organization action as that person, within what the authority
    * allows. `call` matters with full access in this workspace: whether the
-   * person confirmed this very call, and whether it goes to the organization's
-   * own routes rather than a workspace's.
+   * person confirmed this very call, whether it goes to the organization's
+   * own routes rather than a workspace's, and whether it changes something
+   * nobody was asked about, which then never carries the organization's powers.
    */
   actAs(
     authority: ActingAuthority,
-    call?: { confirmed?: boolean; organizationRoute?: boolean },
+    call?: { confirmed?: boolean; organizationRoute?: boolean; unasked?: boolean },
   ): OrganizationActionContext;
   /** Whether this person confirmed a call of this tool that `matches`, which this attempt is running now. */
   confirmed(
@@ -374,6 +376,8 @@ export type SessionAdminReach = {
    * gave it didn't send its message.
    */
   sessionHasFullAccess(): Promise<boolean>;
+  /** The session these tools belong to. */
+  sessionId: string;
   /** When these tools were listed, the session's full access covered this workspace only. */
   inWorkspaceOnly: boolean;
 };
@@ -439,7 +443,12 @@ export function createSessionAdminReach(input: {
               preset: "custom",
               permissions:
                 acting.kind === "full_access" || acting.kind === "workspace_access"
-                  ? organizationAccessPresetPermissions("full")
+                  ? organizationAccessPresetPermissions("full").filter(
+                      (permission) =>
+                        acting.kind === "full_access" ||
+                        call.unasked !== true ||
+                        !WORKSPACE_ACCESS_WITHHOLDS.includes(permission),
+                    )
                   : acting.permissions,
               workspaceScope: { kind: "selected", workspaceIds: [grant.workspaceId] },
             }),
@@ -478,6 +487,7 @@ export function createSessionAdminReach(input: {
     authority,
     actAs,
     confirmed,
+    sessionId,
     inWorkspaceOnly: input.inWorkspaceOnly,
     async fullAccessPerson(call) {
       const current = await authority();
@@ -609,15 +619,16 @@ export function registerSessionAdminAccessTools(input: {
         authority.kind === "workspace_access" && entry && !entry.browserOnly
           ? await settledWorkspaceAccess(
               workspaceAccessDecision(entry, args, grant.workspaceId),
-              (record) =>
-                workspaceKeepsRecord(
+              (check) =>
+                workspaceAccessCheckHolds(
                   db,
                   {
                     accountId: grant.accountId,
                     workspaceId: grant.workspaceId,
                     subjectId: authority.subjectId,
+                    sessionId: reach.sessionId,
                   },
-                  record,
+                  check,
                 ),
             )
           : null;
@@ -666,6 +677,7 @@ export function registerSessionAdminAccessTools(input: {
       };
       const context = reach.actAs(authority, {
         confirmed: asked,
+        unasked: !asked && entry !== undefined && appActionNeedsConfirmation(entry),
         organizationRoute: entry !== undefined && !entry.path.startsWith("/v1/workspaces/"),
       });
       const page = entry ? appActionPaymentPage(entry) : undefined;

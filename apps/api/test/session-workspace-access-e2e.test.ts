@@ -17,6 +17,8 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { createApp } from "../src/app";
 import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
+import { createSessionAdminReach } from "../src/mcp/session-admin-access-tools";
+import { callOrganizationAction } from "../src/organization-mcp/run";
 
 /* End to end through the real app and PostgreSQL: a chat with full access in
    its own workspace. What stays there runs without asking; everything that
@@ -265,7 +267,16 @@ test("full access in the workspace: what stays there runs, the rest waits for ex
   // In the workspace, without asking: a new top-level chat, theirs…
   const created = await action({
     id: "createSession",
-    body: { initialMessage: "Tidy the backlog", model: "scripted-model" },
+    body: {
+      initialMessage: "Tidy the backlog",
+      model: "scripted-model",
+      agentAccess: "workspace",
+      visibility: "workspace",
+      memoryScope: "workspace",
+      sandboxBackend: "none",
+      agent: { capabilities: "all" },
+      goal: { text: "An empty backlog", successCriteria: "Nothing older than a week" },
+    },
   });
   expect(created.isError, created.text).toBe(false);
   const newChat = (JSON.parse(created.text) as { body: { id: string } }).body.id;
@@ -285,6 +296,22 @@ test("full access in the workspace: what stays there runs, the rest waits for ex
     body: { status: "paused", rationale: "Not this week." },
   });
   expect(goal.isError, goal.text).toBe(false);
+  const goalText = (values: object) => ({
+    id: "updateGoal",
+    pathParameters: { sessionId: neighbour },
+    body: {
+      changeKind: "refinement",
+      expectedObjectiveRevision: 1,
+      rationale: "Clearer",
+      text: "Keep the list to ten.",
+      successCriteria: "Ten or fewer",
+      ...values,
+    },
+  });
+  const loosened = await action(goalText({ mutationPolicy: "autonomous_adaptation" }));
+  expect(loosened.text).toStartWith(NOT_CONFIRMED);
+  const reworded = await action(goalText({}));
+  expect(reworded.isError, reworded.text).toBe(false);
   const renamed = await action({ id: "updateWorkspace", body: { name: "Acme HQ" } });
   expect(renamed.isError, renamed.text).toBe(false);
   // The new chat doesn't inherit the level: it asks as any other.
@@ -550,12 +577,79 @@ test("full access in the workspace: what stays there runs, the rest waits for ex
     pathParameters: { vaultId },
     body: { confirmName },
   });
-  await runs(removeVault(await vault("workspace"), "workspace vault"));
+  // Deleting a vault can't be undone; an item in one can be restored.
+  await waits(removeVault(await vault("workspace"), "workspace vault"));
   await waits(removeVault(await vault("organization"), "organization vault"));
   await waits({
     id: "POST /v1/workspaces/:workspaceId/vaults",
     body: { name: "Shared", ownerKind: "organization" },
   });
+
+  // Shown to the workspace: at once what it sees already, else after a yes.
+  const secretAgent = await agentOf("Mine", "private");
+  const show = (agentRow: { id: string; version: number }) => ({
+    ...describeAgent(agentRow),
+    body: { expectedVersion: agentRow.version, visibility: "workspace" },
+  });
+  await waits(show(secretAgent));
+  await runs(show({ id: ownAgent.id, version: ownAgent.version + 1 }));
+  const ownOnly = await startChat(home, { visibility: "private" });
+  const showChat = (sessionId: string) => ({
+    id: "forkSession",
+    pathParameters: { sessionId },
+    body: { visibility: "workspace" },
+  });
+  await waits(showChat(ownOnly));
+  expect((await action(showChat(neighbour))).text).not.toStartWith(NOT_CONFIRMED);
+
+  // A chat that may use fewer vaults doesn't start one that may use them all.
+  const vaults = async (policy: object) =>
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set vault_policy = ${tx.json(policy as never)} where id = ${own}`;
+    });
+  const another = { id: "createSession", body: { initialMessage: "Hi", model: "scripted-model" } };
+  await vaults({ mode: "selected", vaultIds: [] });
+  await waits(another);
+  await runs({
+    ...another,
+    body: { ...another.body, vaultPolicy: { mode: "selected", vaultIds: [] } },
+  });
+  await vaults({ mode: "all" });
+  await runs(another);
+
+  // Whatever the lists say, a change nobody was asked about never reaches the
+  // organization: its own route refuses it.
+  const reach = createSessionAdminReach({
+    db: deps.db,
+    grant: agent,
+    sessionId: own,
+    turnId: identity.turnId,
+    attemptId,
+    access: { origin, dispatch: async (request: Request) => await app.fetch(request) },
+    inWorkspaceOnly: true,
+    authorize: async () => undefined,
+  });
+  const authority = await reach.authority();
+  if (authority.kind !== "workspace_access") throw new Error(authority.kind);
+  const missed = async (call: object, id: string, pathParameters: object, body: object) => {
+    const answer = await callOrganizationAction(reach.actAs(authority, call), {
+      id,
+      pathParameters: { workspaceId: home, ...pathParameters },
+      query: {},
+      body,
+    } as never);
+    return (JSON.parse((answer.content[0] as { text: string }).text) as { status: number }).status;
+  };
+  const rename = { description: "Slipped through" };
+  expect(await missed({ unasked: true }, "updateRig", { rigId: sharedRig }, rename)).toBe(403);
+  expect(await missed({ unasked: true }, "updateRig", { rigId: ownRig }, rename)).toBe(200);
+  expect(
+    await missed({ unasked: true }, "createRig", {}, { name: "Slipped", scope: "organization" }),
+  ).toBe(403);
+  expect(await missed({ unasked: true }, "deleteAgent", { agentId: sharedAgent.id }, {})).toBe(403);
+  // Once they allowed it, it runs as themselves.
+  expect(await missed({ confirmed: true }, "updateRig", { rigId: sharedRig }, rename)).toBe(200);
 
   // In a schedule's run nobody is there to ask, and the answer says so.
   const scheduled = async (metadata: object) => {

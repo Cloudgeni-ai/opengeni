@@ -14,7 +14,7 @@ export const APPROVALS_ON_LINE =
 export const FULL_ACCESS_ON_LINE =
   "[Opengeni permissions] Full access is on: in turns started by the person who gave it, changes you make with app actions run at once, without asking. Connected apps keep their own approval settings. This holds until a later [Opengeni permissions] line.";
 export const WORKSPACE_ACCESS_ON_LINE =
-  "[Opengeni permissions] Full access in this workspace is on: in turns started by the person who gave it, changes you make here with app actions run at once, without asking. Anything outside this workspace waits for their yes in this chat, and so do giving access, secrets and deleting the workspace. Connected apps keep their own approval settings. This holds until a later [Opengeni permissions] line.";
+  "[Opengeni permissions] Full access in this workspace is on: in turns started by the person who gave it, changes you make here with app actions run at once, without asking. These wait for their yes in this chat: anything outside this workspace, and here, giving more access, handling secrets, spending credits and deleting the workspace. Connected apps keep their own approval settings. This holds until a later [Opengeni permissions] line.";
 export const FULL_ACCESS_OFF_LINE =
   "[Opengeni permissions] Full access is off. This holds until a later [Opengeni permissions] line.";
 

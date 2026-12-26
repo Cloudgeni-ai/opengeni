@@ -222,10 +222,13 @@ export async function updateBotTemplateForViewer(input: {
   templateId: string;
   viewer: BotTemplateViewer;
   request: ParsedUpdateBotTemplateRequest;
+  /** Throws when the caller's reach is too small for this agent. */
+  requireReach?: (agent: AgentRecord) => void;
 }): Promise<WorkspaceBotTemplate> {
   const { db, request, viewer, workspaceId } = input;
   const { home, agent } = await requireTemplate(db, workspaceId, input.templateId, viewer);
   requireManage(viewer, agent);
+  input.requireReach?.(agent);
   const makesPrivate = request.visibility === "private" && agent.visibility !== "private";
   if (makesPrivate && !botTemplateViewerCanMakePrivate(viewer, agent)) {
     throw new HTTPException(agent.createdBySubjectId === null ? 422 : 403, {
@@ -297,6 +300,8 @@ export async function deleteBotTemplateForViewer(input: {
   workspaceId: string;
   templateId: string;
   viewer: BotTemplateViewer;
+  /** Throws when the caller's reach is too small for this agent. */
+  requireReach?: (agent: AgentRecord) => void;
 }): Promise<void> {
   const { home, agent } = await requireTemplate(
     input.db,
@@ -305,6 +310,7 @@ export async function deleteBotTemplateForViewer(input: {
     input.viewer,
   );
   requireOwnerOrAdmin(input.viewer, agent);
+  input.requireReach?.(agent);
   const deleted = await deleteAgent(input.db, home, agent.id, (current) =>
     agentManageableBy(input.viewer, current),
   ).catch((error: unknown) => editRefused(error, MANAGE_REFUSED));

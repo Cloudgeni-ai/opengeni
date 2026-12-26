@@ -1,0 +1,202 @@
+import { describe, expect, test } from "bun:test";
+
+import { type AccessValueName, accessWithin, givesAccess } from "../src/app-action-access-within";
+import { allAgentCapabilities, noneAgentCapabilities } from "../src/agent-config/capabilities";
+import { DEFAULT_FIRST_PARTY_MCP_PERMISSIONS } from "../src/tools/first-party-tools";
+
+const [first, second] = DEFAULT_FIRST_PARTY_MCP_PERMISSIONS;
+const within = (name: AccessValueName, wanted: unknown, held: unknown) =>
+  accessWithin([[name, wanted]], { [name]: held });
+
+/** Each comparison: what gives no more than is held, and what gives more. */
+const CASES: Record<AccessValueName, { held: unknown; same: unknown[]; more: unknown[] }[]> = {
+  permissions: [
+    {
+      held: [first, "workspace:admin"],
+      same: [[first], ["workspace:admin"], []],
+      more: [[first, "account:admin"]],
+    },
+    // Without a list of its own a chat has the default.
+    { held: null, same: [null, [first, second]], more: [["workspace:admin"]] },
+    { held: [first], same: [[first]], more: [null] },
+  ],
+  vaults: [
+    { held: null, same: [{ mode: "all" }, { mode: "selected", vaultIds: ["a"] }], more: [] },
+    {
+      held: { mode: "selected", vaultIds: ["a", "b"] },
+      same: [{ mode: "selected", vaultIds: ["b"] }],
+      more: [null, { mode: "all" }, { mode: "selected", vaultIds: ["a", "c"] }],
+    },
+  ],
+  capabilities: [
+    { held: { capabilities: allAgentCapabilities() }, same: ["all", "none"], more: [] },
+    { held: { capabilities: noneAgentCapabilities() }, same: ["none"], more: ["all"] },
+    // What this deployment doesn't offer, a new chat doesn't get either.
+    {
+      held: {
+        capabilities: { ...allAgentCapabilities(), browser: false, secrets: false },
+        unavailable: ["browser"],
+      },
+      same: [{ from: "all", secrets: false }],
+      more: ["all"],
+    },
+    { held: null, same: [], more: ["all", "none"] },
+  ],
+  toolPolicy: [
+    {
+      held: {
+        policy: { mode: "explicit" },
+        permissions: [first],
+        tools: [{ id: "mail", allowedTools: ["read"] }, { id: "docs" }],
+        firstPartyMcpTools: ["a"],
+      },
+      same: [
+        {
+          mode: "explicit",
+          tools: [{ id: "mail", allowedTools: ["read"] }],
+          firstPartyMcpTools: ["a"],
+          firstPartyMcpPermissions: [first],
+        },
+        {
+          mode: "explicit",
+          tools: [{ id: "docs", allowedTools: ["x"] }],
+          firstPartyMcpPermissions: [],
+        },
+      ],
+      more: [
+        { mode: "workspace_default" },
+        {
+          mode: "explicit",
+          tools: [{ id: "mail" }],
+          firstPartyMcpPermissions: [first],
+        },
+        { mode: "explicit", tools: [{ id: "new" }], firstPartyMcpPermissions: [first] },
+        {
+          mode: "explicit",
+          tools: [],
+          firstPartyMcpTools: ["b"],
+          firstPartyMcpPermissions: [first],
+        },
+        { mode: "explicit", tools: [], firstPartyMcpPermissions: ["workspace:admin"] },
+      ],
+    },
+    {
+      held: {
+        policy: { mode: "workspace_default", excludedMcpServerIds: ["mail"] },
+        permissions: null,
+      },
+      same: [{ mode: "workspace_default", excludedMcpServerIds: ["mail", "docs"] }],
+      more: [{ mode: "workspace_default" }, { mode: "explicit", tools: [] }],
+    },
+  ],
+  toolRules: [
+    {
+      held: [{ connector: "mail", tool: "send", permission: "ask" }],
+      same: [
+        [{ connector: "mail", tool: "send", permission: "block" }],
+        [
+          { connector: "mail", tool: "send", permission: "ask" },
+          { connector: "docs", tool: null, permission: "block" },
+        ],
+      ],
+      more: [
+        [],
+        [{ connector: "mail", tool: "send", permission: "allow" }],
+        [
+          { connector: "mail", tool: "send", permission: "ask" },
+          { connector: "docs", tool: null, permission: "allow" },
+        ],
+      ],
+    },
+  ],
+  identities: [
+    { held: { aws: "a" }, same: [{ aws: "a" }, { aws: null }], more: [{ aws: "b" }, { gcp: "a" }] },
+  ],
+  repositories: [
+    {
+      held: [
+        { githubInstallationId: 1, githubRepositoryId: 2 },
+        { githubInstallationId: 1, githubRepositoryId: 3, enabled: false },
+      ],
+      same: [[], [{ githubInstallationId: 1, githubRepositoryId: 2 }]],
+      more: [[{ githubInstallationId: 1, githubRepositoryId: 3 }]],
+    },
+  ],
+  personalRepositories: [
+    {
+      held: [{ connectionType: "github_personal", repository: "a/b", ref: "main" }],
+      same: [
+        [{ connectionType: "github_personal", repository: "a/b" }],
+        [{ connectionType: "github_app", repository: "x/y" }],
+      ],
+      more: [[{ connectionType: "github_personal", repository: "a/c" }]],
+    },
+  ],
+  scheduleConfig: [
+    {
+      held: { vaultPolicy: { mode: "selected", vaultIds: ["a"] }, mcpServers: [{ id: "x" }] },
+      same: [{ prompt: "New words", vaultPolicy: { mode: "selected", vaultIds: ["a"] } }],
+      // What is left out counts too: without a policy a run may use every vault.
+      more: [
+        { prompt: "New words" },
+        { vaultPolicy: { mode: "selected", vaultIds: ["a"] }, mcpServers: [{ id: "y" }] },
+        {
+          vaultPolicy: { mode: "selected", vaultIds: ["a"] },
+          incidentTelemetryPreflight: { a: 1 },
+        },
+      ],
+    },
+  ],
+  sessionToolDefaults: [
+    {
+      held: { inheritConnectedMcpServers: true, tools: ["a", "b"] },
+      same: [{ inheritConnectedMcpServers: false }, { tools: ["a"] }],
+      more: [{ tools: ["c"] }, { other: true }],
+    },
+    {
+      held: { inheritConnectedMcpServers: false },
+      same: [],
+      more: [{ inheritConnectedMcpServers: true }],
+    },
+  ],
+  sessionAgentDefaults: [{ held: { a: 1 }, same: [{ a: 1 }], more: [{ a: 2 }] }],
+  slackReactionSummon: [
+    { held: { emoji: "eyes" }, same: [{ emoji: "eyes" }], more: [{ emoji: "x" }] },
+  ],
+  editAccess: [
+    { held: "creator_and_admins", same: ["creator_and_admins"], more: ["workspace"] },
+    { held: "workspace", same: ["creator_and_admins", "workspace"], more: [] },
+  ],
+  pinnedAccounts: [
+    { held: [{ serverId: "a" }], same: [[{ serverId: "a" }]], more: [[], [{ serverId: "b" }]] },
+  ],
+};
+
+describe("whether a change gives more than there is", () => {
+  for (const [name, cases] of Object.entries(CASES) as [
+    AccessValueName,
+    (typeof CASES)[AccessValueName],
+  ][])
+    test(name, () => {
+      for (const { held, same, more } of cases) {
+        for (const wanted of same)
+          expect([wanted, within(name, wanted, held)]).toEqual([wanted, true]);
+        for (const wanted of more)
+          expect([wanted, within(name, wanted, held)]).toEqual([wanted, false]);
+      }
+    });
+
+  test("what wasn't read counts as more", () => {
+    expect(accessWithin([["vaults", { mode: "all" }]], {})).toBe(false);
+    expect(accessWithin([], {})).toBe(true);
+  });
+
+  test("the workspace's own repositories give nothing", () => {
+    expect(givesAccess(["personalRepositories", [{ connectionType: "github_app" }]])).toBe(false);
+    expect(givesAccess(["personalRepositories", [{ connectionType: "github_personal" }]])).toBe(
+      true,
+    );
+    expect(givesAccess(["vaults", undefined])).toBe(false);
+    expect(givesAccess(["vaults", null])).toBe(true);
+  });
+});

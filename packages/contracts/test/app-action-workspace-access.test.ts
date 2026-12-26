@@ -11,6 +11,7 @@ import {
   workspaceAccessCallDecision,
   workspaceAccessDecision,
   type WorkspaceAccessAskReason,
+  type WorkspaceAccessCheck,
   type WorkspaceAccessRecord,
 } from "../src/app-action-workspace-access";
 import {
@@ -25,10 +26,31 @@ const HERE = "00000000-0000-4000-8000-000000000001";
 const ELSEWHERE = "00000000-0000-4000-8000-000000000002";
 const CHAT = "00000000-0000-4000-8000-000000000003";
 
-const decide = (id: string, call: { pathParameters?: object; body?: unknown } = {}) =>
-  workspaceAccessCallDecision({ id, ...call }, HERE);
+const decide = (
+  id: string,
+  call: { pathParameters?: object; query?: object; body?: unknown } = {},
+) => workspaceAccessCallDecision({ id, ...call }, HERE);
 const RUNS = { runs: true } as const;
 const asks = (reason: WorkspaceAccessAskReason) => ({ runs: false, reason }) as const;
+/** Runs only once the server finds that every one of these holds. */
+const unless = (reason: WorkspaceAccessAskReason, ...checks: WorkspaceAccessCheck[]) => ({
+  ...asks(reason),
+  checks,
+});
+const NEW_CHAT = unless("access", {
+  kind: "within",
+  holder: { kind: "own_chat" },
+  wants: [
+    ["capabilities", "all"],
+    ["vaults", { mode: "all" }],
+  ],
+});
+/** The kinds of what the server still has to look up; "runs", or why it asks whatever it finds. */
+const outcome = (id: string, call: Parameters<typeof decide>[1] = {}) => {
+  const decision = decide(id, call)!;
+  if (decision.runs) return "runs";
+  return decision.checks?.map((check) => check.kind).join("+") ?? decision.reason;
+};
 
 describe("the lists", () => {
   test("name every change inside a workspace exactly once, and nothing else", () => {
@@ -54,15 +76,26 @@ describe("the lists", () => {
 
 describe("in the workspace", () => {
   test("creating chats and changing other chats and their goals runs", () => {
-    for (const id of ["createSession", "updateSession", "deleteSession"]) {
+    // A new chat may use every vault, so this one must be able to.
+    for (const id of ["createSession", "createScheduledTask"])
+      expect(decide(id, { body: { name: "x" } })).toEqual(NEW_CHAT);
+    for (const id of ["updateSession", "deleteSession"]) {
       expect(decide(id, { pathParameters: { sessionId: CHAT } })).toEqual(RUNS);
       expect(decide(id, { pathParameters: { sessionId: CHAT, workspaceId: HERE } })).toEqual(RUNS);
     }
-    const goals = changesInsideAWorkspace().filter((entry) => /goal/i.test(entry.id));
-    expect(goals.length).toBeGreaterThan(0);
-    // Applying a revision the person asked to review is their answer.
-    for (const entry of goals)
-      expect(decide(entry.id)).toEqual(entry.id === "applyGoalRevision" ? asks("approval") : RUNS);
+    // Only a goal whose changes the person chose to review asks.
+    for (const id of [
+      "updateGoal",
+      "applyGoalRevision",
+      "rejectGoalRevision",
+      "rollbackGoalRevision",
+    ])
+      expect(decide(id, { pathParameters: { sessionId: CHAT } })).toEqual(
+        unless("approval", { kind: "goal", sessionId: CHAT }),
+      );
+    for (const status of ["paused", "active"])
+      expect(outcome("updateGoal", { body: { status, rationale: "Not now." } })).toBe("runs");
+    expect(outcome("deleteGoal")).toBe("runs");
   });
 
   test("giving access, secrets and deleting the workspace ask", () => {
@@ -72,6 +105,8 @@ describe("in the workspace", () => {
       "createSessionShareLink",
       "grantSessionAdminAccess",
       "grantSessionWorkspaceAccess",
+      "removeWorkspaceMember",
+      "updateWorkspaceMember",
       "updateSessionVisibility",
     ])
       expect(decide(id)).toMatchObject({ runs: false });
@@ -92,36 +127,159 @@ describe("in the workspace", () => {
   });
 
   test("a chat, agent or setting that gives more access asks because of its fields", () => {
-    expect(decide("createSession", { body: { initialMessage: "Hi" } })).toEqual(RUNS);
+    expect(decide("createSession", { body: { initialMessage: "Hi" } })).toEqual(NEW_CHAT);
     expect(
       decide("createSession", {
         body: { initialMessage: "Hi", firstPartyMcpPermissions: ["workspace:admin"] },
       }),
-    ).toEqual(asks("access"));
-    expect(decide("updateAgent", { body: { visibility: "workspace" } })).toEqual(asks("access"));
+    ).toEqual(
+      unless("access", {
+        kind: "within",
+        holder: { kind: "own_chat" },
+        wants: [
+          ["permissions", ["workspace:admin"]],
+          ["capabilities", "all"],
+          ["vaults", { mode: "all" }],
+        ],
+      }),
+    );
+    for (const field of ["mcpServers", "connectionAuthorities", "connectionAccounts"])
+      expect(decide("createSession", { body: { [field]: [{ id: "x" }] } })).toEqual(asks("access"));
   });
 
   test("a schedule, webhook, agent setup or copy that gives more access asks", () => {
     for (const id of ["createScheduledTask", "updateScheduledTask"]) {
-      expect(decide(id, { body: { name: "Weekly", agentConfig: { prompt: "Hi" } } })).toEqual(RUNS);
+      const call = (body: object) => ({ pathParameters: { taskId: CHAT }, body });
+      const plain = { name: "Weekly", agentConfig: { prompt: "Hi" } };
+      expect(outcome(id, call(plain))).toBe("within");
       for (const body of [
-        { agentConfig: { firstPartyMcpPermissions: ["workspace:admin"] } },
-        { agentConfig: { mcpServers: [{ id: "x" }] } },
-        { agentConfig: { agent: { vaultPolicy: { mode: "all" } } } },
-        { vaultPolicy: { mode: "all" } },
-        { agentLearning: { scope: "workspace" } },
-        { visibility: "workspace" },
-        { pinnedAccounts: [{ serverId: "x" }] },
+        { connectionAuthorities: [{ connectionId: CHAT }] },
+        { adoptSessionSettings: true },
+        { agentLearning: { settings: { knowledge: "automatic" } } },
       ])
-        expect(decide(id, { body })).toEqual(asks("access"));
+        expect([id, body, outcome(id, call(body))]).toEqual([id, body, "access"]);
+      for (const body of [
+        { agentConfig: { firstPartyMcpPermissions: ["sessions:create"] } },
+        { vaultPolicy: { mode: "all" } },
+      ])
+        expect(outcome(id, call(body))).toBe("within");
     }
-    expect(decide("updateSessionAgent", { body: { agent: {} } })).toEqual(asks("access"));
-    expect(decide("forkSession", { body: {} })).toEqual(RUNS);
-    expect(decide("forkSession", { body: { visibility: "workspace" } })).toEqual(asks("access"));
+    // A power of the organization's is given anew, whoever has it.
+    for (const id of ["createSession", "createScheduledTask"])
+      expect(
+        decide(id, {
+          body: {
+            firstPartyMcpPermissions: ["account:admin"],
+            agentConfig: { firstPartyMcpPermissions: ["account:admin"] },
+          },
+        }),
+      ).toEqual(asks("access"));
+    expect(
+      outcome("createScheduledTask", { body: { agentConfig: { mcpServers: [{ id: "x" }] } } }),
+    ).toBe("access");
+    expect(decide("updateWorkspaceWebhook", { body: { eventTypes: ["turn.failed"] } })).toEqual(
+      asks("access"),
+    );
     expect(decide("updateWorkspaceWebhook", { body: { enabled: false } })).toEqual(RUNS);
     expect(decide("updateWorkspaceWebhook", { body: { url: "https://example.com" } })).toEqual(
       asks("access"),
     );
+  });
+
+  test("showing asks only when what is shown was private", () => {
+    for (const [id, parameter, kind] of [
+      ["updateSessionVisibility", "sessionId", "chat"],
+      ["forkSession", "sessionId", "chat"],
+      ["updateFileVisibility", "fileId", "file"],
+      ["updateWorkspaceArtifactVisibility", "artifactId", "app"],
+      ["updateEditableArtifactVisibility", "artifactId", "document"],
+      ["updateScheduledTask", "taskId", "schedule"],
+      ["updateChannel", "channelId", "project"],
+      ["updateEventSource", "sourceId", "event_source"],
+    ] as const) {
+      const pathParameters = { [parameter]: CHAT };
+      expect(decide(id, { pathParameters, body: { visibility: "workspace" } })).toEqual(
+        unless("access", { kind: "shared", item: { kind, id: CHAT } }),
+      );
+      expect([id, outcome(id, { pathParameters, body: { visibility: "private" } })]).toEqual([
+        id,
+        "runs",
+      ]);
+    }
+    // Something new was never private.
+    for (const id of ["createAgent", "createChannel"])
+      expect(outcome(id, { body: { visibility: "workspace" } })).toBe("runs");
+    for (const id of ["createSession", "createScheduledTask"])
+      expect(decide(id, { body: { visibility: "workspace" } })).toEqual(NEW_CHAT);
+    // Without the field the call can't be judged.
+    expect(decide("updateSessionVisibility", { body: {} })).toEqual(asks("access"));
+    const reach = (...ids: string[]) =>
+      outcome("updateFileReach", {
+        pathParameters: { fileId: CHAT },
+        body: { reachWorkspaceIds: ids },
+      });
+    expect(reach(HERE)).toBe("runs");
+    expect(reach(HERE, ELSEWHERE)).toBe("outside");
+    expect(outcome("updateFileReach", { body: {} })).toBe("outside");
+  });
+
+  test("a tool's approval may be tightened, never loosened", () => {
+    for (const [id, field] of [
+      ["updateSessionMcpToolPermissions", "permission"],
+      ["updateConnectorToolPermissions", "permission"],
+      ["updateGitHubActionPolicy", "decision"],
+    ] as const) {
+      expect(outcome(id, { body: { [field]: "block" } })).toBe("runs");
+      expect(outcome(id, { body: { [field]: "ask" } })).toBe("nothing_blocked");
+      for (const body of [{ [field]: "allow" }, {}])
+        expect(decide(id, { body })).toEqual(asks("access"));
+    }
+    expect(outcome("updateSessionMcpApprovalPolicy", { body: { requireApproval: true } })).toBe(
+      "runs",
+    );
+    expect(outcome("updateSessionMcpApprovalPolicy", { body: { requireApproval: false } })).toBe(
+      "access",
+    );
+  });
+
+  test("deleting runs where it can be undone", () => {
+    const item = "DELETE /v1/workspaces/:workspaceId/vaults/:vaultId/items/:itemId";
+    expect(outcome(item)).toBe("own");
+    expect(outcome(item, { query: { permanent: "true" } })).toBe("secret");
+    expect(outcome("DELETE /v1/workspaces/:workspaceId/vaults/:vaultId")).toBe("secret");
+  });
+
+  test("an ordinary new chat and goal change, as an agent sends them, runs", async () => {
+    const chat = decide("createSession", {
+      body: {
+        initialMessage: "Take over the weekly report.",
+        agentAccess: "workspace",
+        visibility: "workspace",
+        goal: { text: "Weekly report", successCriteria: "Sent", mutationPolicy: "preserve_intent" },
+        agent: { profile: "default" },
+        model: "scripted-model",
+        reasoningEffort: "high",
+        channelId: CHAT,
+        memoryScope: "workspace",
+        sandboxBackend: "selfhosted",
+        targetSandboxId: CHAT,
+        firstPartyMcpPermissions: ["sessions:create"],
+      },
+    })!;
+    // Only what its own chat has too.
+    expect(chat).toMatchObject({ checks: [{ kind: "within", holder: { kind: "own_chat" } }] });
+    expect(await settledWorkspaceAccess(chat, async () => true)).toEqual(RUNS);
+    const goal = decide("updateGoal", {
+      pathParameters: { sessionId: CHAT },
+      body: {
+        changeKind: "refinement",
+        expectedObjectiveRevision: 3,
+        rationale: "Clearer",
+        successCriteria: "Sent every Monday",
+        text: "Weekly report",
+      },
+    })!;
+    expect(await settledWorkspaceAccess(goal, async () => true)).toEqual(RUNS);
   });
 
   test("what the organization or the person owns asks, by what the body says", () => {
@@ -143,8 +301,6 @@ describe("in the workspace", () => {
     for (const [id, body] of [
       ["createRig", { name: "x" }],
       ["createAgent", { name: "x", visibility: "workspace" }],
-      ["saveWorkspaceSkill", { expectedRevisionId: null }],
-      ["saveKnowledgeEntry", { expectedVersion: 0, scope: "workspace" }],
       ["updateSidebarLayout", { scope: "personal" }],
     ] as const)
       expect([id, decide(id, { body })]).toEqual([id, RUNS]);
@@ -152,26 +308,44 @@ describe("in the workspace", () => {
 
   test("a change to an existing record asks until the server finds it is the workspace's own", async () => {
     const wider = asks("person_or_organization");
-    const record = (kind: WorkspaceAccessRecord["kind"], id = CHAT) => ({
-      ...wider,
-      record: { kind, id },
-    });
+    const record = (kind: WorkspaceAccessRecord["kind"], id = CHAT) =>
+      unless("person_or_organization", { kind: "own", record: { kind, id } });
+    const learned = (kind: "skill" | "knowledge", learning: "skills" | "knowledge") =>
+      unless(
+        "person_or_organization",
+        { kind: "own", record: { kind, id: CHAT } },
+        { kind: "automatic", learning },
+      );
+    // Something new is the workspace's own, if agents may publish it at all.
+    expect(decide("saveWorkspaceSkill", { body: { expectedRevisionId: null } })).toEqual(
+      unless("approval", { kind: "automatic", learning: "skills" }),
+    );
+    expect(
+      decide("saveKnowledgeEntry", { body: { expectedVersion: 0, scope: "workspace" } }),
+    ).toEqual(unless("approval", { kind: "automatic", learning: "knowledge" }));
     expect(decide("updateRig", { pathParameters: { rigId: CHAT } })).toEqual(record("rig"));
     expect(decide("updateAgent", { pathParameters: { agentId: CHAT } })).toEqual(record("agent"));
     expect(decide("removeWorkspaceSkill", { pathParameters: { skillId: CHAT } })).toEqual(
-      record("skill"),
+      learned("skill", "skills"),
     );
     for (const body of [
       { entryId: CHAT, expectedVersion: 1, scope: "workspace" },
       { entryId: CHAT, expectedVersion: 0 },
     ])
-      expect(decide("saveKnowledgeEntry", { body })).toEqual(record("knowledge"));
+      expect(decide("saveKnowledgeEntry", { body })).toEqual(learned("knowledge", "knowledge"));
+    // An agent by its older name.
+    const pathParameters = { templateId: CHAT };
+    expect(decide("deleteBotTemplate", { pathParameters })).toEqual(record("agent"));
+    expect(
+      outcome("updateBotTemplate", { pathParameters, body: { visibility: "workspace" } }),
+    ).toBe("own+shared");
     // Every action whose path names such a record says so.
-    const named = /\/(rigs\/:rigId|agents\/:agentId|entries\/:entryId|vaults\/:vaultId)(\/|$)/;
+    const named =
+      /\/(rigs\/:rigId|agents\/:agentId|entries\/:entryId|vaults\/:vaultId|bot-templates\/:templateId)(\/|$)/;
     for (const entry of changesInsideAWorkspace()) {
       if (!named.test(entry.path) || !WORKSPACE_ACCESS_RUNS.has(entry.id)) continue;
       if (/slack|download-url/.test(entry.path)) continue;
-      expect([entry.id, decide(entry.id)]).toMatchObject([entry.id, { record: {} }]);
+      expect([entry.id, outcome(entry.id)]).toEqual([entry.id, expect.stringMatching(/^own/)]);
     }
 
     const asked = decide("updateRig", { pathParameters: { rigId: CHAT } })!;

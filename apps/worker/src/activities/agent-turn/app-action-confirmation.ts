@@ -14,7 +14,7 @@ import {
   otherWorkspaceToolTarget,
   otherWorkspaceToolTitle,
   settledWorkspaceAccess,
-  type WorkspaceAccessRecord,
+  type WorkspaceAccessCheck,
   workspaceAccessCallDecision,
 } from "@opengeni/contracts/app-action-workspace-access";
 import type { Settings } from "@opengeni/config";
@@ -156,8 +156,8 @@ export function withAppActionConfirmation(
     authority: () => Promise<AppActionAuthority>;
     /** Whether a person can answer in this chat; read only with full access in the workspace. */
     interactive?: () => Promise<boolean>;
-    /** Whether a record the call changes is this workspace's own, read as that person. */
-    staysHere?: (record: WorkspaceAccessRecord, reader: AppActionReader) => Promise<boolean>;
+    /** Whether what the call depends on is as full access here needs, read as that person. */
+    holds?: (check: WorkspaceAccessCheck, reader: AppActionReader) => Promise<boolean>;
     /** What the call's ids name, read as the person the chat acts for. */
     targets?: (args: unknown, reader: AppActionReader) => Promise<AppActionTargets>;
     /**
@@ -201,7 +201,7 @@ export function withAppActionConfirmation(
         if (!everyChange && !beyondWorkspace) return null;
         const authority = await chat.authority();
         const { subjectId } = authority;
-        // What the call changes may be the workspace's own; unknown asks.
+        // What it reaches may be there already; unknown asks.
         if (
           authority.kind === "workspace_access" &&
           !elsewhere &&
@@ -210,7 +210,7 @@ export function withAppActionConfirmation(
           (
             await settledWorkspaceAccess(
               inWorkspace,
-              async (record) => (await chat.staysHere?.(record, { subjectId })) ?? false,
+              async (check) => (await chat.holds?.(check, { subjectId })) ?? false,
             )
           ).runs
         )
