@@ -68,6 +68,10 @@
   overflow-y: auto;
   padding: 30px 30px 4px;
 }
+/* Without buttons under it (while it connects), the content keeps its distance to the edge. */
+.og-tc-body:last-child {
+  padding-bottom: 30px;
+}
 .og-tc-content {
   display: flex;
   flex-direction: column;

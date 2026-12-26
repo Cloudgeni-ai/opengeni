@@ -2,8 +2,10 @@ import type {
   ThisComputerErrorCode,
   ThisComputerPermissionId,
   ThisComputerPlatform,
+  ThisComputerWaitingOn,
 } from "@opengeni/sdk/this-computer";
 import { createOpenGeniText, type OpenGeniText } from "../../messages/runtime";
+import { computerUseStalledText } from "./computer-use";
 
 /** Words for one permission step, as the person meets it. */
 export interface ThisComputerPermissionLabels {
@@ -75,6 +77,10 @@ export interface ThisComputerLabels {
   ready(machineName: string): string;
   /** Connected, while the app starts its agent again. */
   reconnecting(machineName: string): string;
+  /** Connecting has taken too long: the setup's title, what it waits for, and what to do. */
+  stalledTitle(machineName: string): string;
+  stalled(waitingOn: ThisComputerWaitingOn | null, machineName: string): string;
+  stalledNext: string;
   paused(machineName: string): string;
   resume: string;
   pause: string;
@@ -187,6 +193,9 @@ export function defaultThisComputerLabels(
     later: t("thisComputer.later"),
     ready: (machineName) => t("thisComputer.ready", { machineName }),
     reconnecting: (machineName) => t("thisComputer.reconnecting", { machineName }),
+    stalledTitle: (machineName) => t("thisComputer.stalledTitle", { machineName }),
+    stalled: (waitingOn, machineName) => computerUseStalledText(waitingOn, machineName, t),
+    stalledNext: t("thisComputer.stalledNext"),
     paused: (machineName) => t("thisComputer.paused", { machineName }),
     resume: t("thisComputer.resume"),
     pause: t("thisComputer.pause"),

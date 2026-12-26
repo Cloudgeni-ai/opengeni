@@ -3,6 +3,7 @@ import type { ThisComputerHost, ThisComputerStatus } from "@opengeni/sdk/this-co
 import { useThisComputer } from "../src/components/this-computer/use-this-computer";
 import { actRun, flush, registerDom, renderHook, renderComponent } from "./render-hook";
 import { ThisComputerCard } from "../src/components/this-computer/this-computer-card";
+import { defaultThisComputerLabels } from "../src/components/this-computer/labels";
 import { ThisComputerSetup } from "../src/components/this-computer/this-computer-setup";
 import { ThisComputerPanel } from "../src/components/this-computer/this-computer-status";
 import type { UseThisComputerResult } from "../src/components/this-computer/use-this-computer";
@@ -454,11 +455,23 @@ test("setup finishes when the server sees the computer online, without the host 
   host.resume = async () => {
     resumed += 1;
   };
+  // The host's own words reach every line, also the ones about waiting too long.
+  const labels = {
+    ...defaultThisComputerLabels(),
+    stalledTitle: (machineName: string) => `Acme can't reach ${machineName}`,
+    stalled: () => "Acme doesn't see it yet.",
+    stalledNext: "Check the network.",
+  };
   function Setup() {
     const computer = useThisComputer(host, "workspace");
     return (
       <>
-        <ThisComputerPanel computer={computer} platform="windows" onSetup={() => undefined} />
+        <ThisComputerPanel
+          computer={computer}
+          platform="windows"
+          labels={labels}
+          onSetup={() => undefined}
+        />
         {computer.status ? (
           <ThisComputerSetup
             open
@@ -466,6 +479,7 @@ test("setup finishes when the server sees the computer online, without the host 
             computer={computer}
             platform="windows"
             productName="Acme"
+            labels={labels}
             onReady={() => {
               ready += 1;
             }}
@@ -490,8 +504,10 @@ test("setup finishes when the server sees the computer online, without the host 
     // A minute without coming online: what is wrong, and Try again.
     await pass(60_000);
     expect(dialog().querySelector('[role="progressbar"]')).toBeNull();
-    expect(dialog().textContent).toContain("Couldn't connect");
-    expect(dialog().textContent).toContain("the server can't see");
+    expect(dialog().textContent).toContain("Acme can't reach");
+    expect(dialog().textContent).toContain("Acme doesn't see it yet.");
+    expect(dialog().textContent).toContain("Check the network.");
+    expect(view.container.textContent).toContain("Acme doesn't see it yet.");
     expect(button(view.container, "Try again")).toBeDefined();
     await actRun(() => button(dialog(), "Try again")!.click());
     await flush();

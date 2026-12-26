@@ -17891,6 +17891,9 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   overflow-y: auto;
   padding: 30px 30px 4px;
 }
+:where(.og-root).og-tc-body:last-child,:where(.og-root) .og-tc-body:last-child {
+  padding-bottom: 30px;
+}
 :where(.og-root).og-tc-content,:where(.og-root) .og-tc-content {
   display: flex;
   flex-direction: column;

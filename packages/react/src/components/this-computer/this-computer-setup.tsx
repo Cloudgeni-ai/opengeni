@@ -19,7 +19,6 @@ import {
   SettingsRowIllustration,
 } from "./illustrations";
 import { useOpenGeniText } from "../../messages/runtime";
-import { computerUseStalledText } from "./computer-use";
 import { defaultThisComputerLabels, type ThisComputerLabels } from "./labels";
 import type { UseThisComputerResult } from "./use-this-computer";
 
@@ -392,10 +391,10 @@ export function ThisComputerSetup({
       </>
     );
   } else if (stalled) {
-    title = catalogText("thisComputer.stalledTitle", { machineName });
-    description = computerUseStalledText(status?.waitingOn ?? null, machineName, catalogText);
+    title = labels.stalledTitle(machineName);
+    description = labels.stalled(status?.waitingOn ?? null, machineName);
     lead = <ComputerIllustration mark={agentMark} />;
-    body = <p className="og-tc-safety">{catalogText("thisComputer.stalledNext")}</p>;
+    body = <p className="og-tc-safety">{labels.stalledNext}</p>;
     footer = (
       <>
         <button type="button" className="og-tc-button og-tc-quiet" onClick={close}>

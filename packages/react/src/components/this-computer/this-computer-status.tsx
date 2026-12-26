@@ -6,7 +6,6 @@ import {
 import { LaptopIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useOpenGeniText } from "../../messages/runtime";
-import { computerUseStalledText } from "./computer-use";
 import { defaultThisComputerLabels, type ThisComputerLabels } from "./labels";
 import { useReadWhileUnknown, type UseThisComputerResult } from "./use-this-computer";
 
@@ -130,7 +129,7 @@ export function ThisComputerOffer({
       <div className={classes} data-view={view} role="status">
         <span className="og-tc-offer-mark">{mark}</span>
         <span className="og-tc-offer-line">
-          {computerUseStalledText(status?.waitingOn ?? null, machineName, catalogText)}
+          {labels.stalled(status?.waitingOn ?? null, machineName)}
         </span>
         <button
           type="button"
@@ -293,7 +292,7 @@ export function ThisComputerPanel({
         view === "ready"
           ? labels.ready(machineName)
           : stalled
-            ? computerUseStalledText(status?.waitingOn ?? null, machineName, catalogText)
+            ? labels.stalled(status?.waitingOn ?? null, machineName)
             : labels.reconnecting(machineName);
       actions = (
         <>
