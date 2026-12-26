@@ -14,6 +14,22 @@ export class GitHubError extends Error {
   }
 }
 
+/**
+ * GitHub refused a request because this App used up its quota, or sent too
+ * much at once. The request was not carried out, whatever it was.
+ */
+export class GitHubRateLimitError extends GitHubError {
+  constructor(
+    status: number,
+    path: string,
+    body: string,
+    /** When GitHub takes requests again (epoch ms). */
+    readonly resetAt: number,
+  ) {
+    super(status, path, body);
+  }
+}
+
 /** A request that never got an answer: the network failed or it timed out. */
 export class GitHubNetworkError extends Error {
   constructor(
@@ -93,9 +109,12 @@ export type MergeResult = { kind: "merged"; sha: string; tree: string } | { kind
 export interface GitHub {
   mainSha(): Promise<string>;
   queuedPulls(queueLabel: string): Promise<PullSummary[]>;
-  check(headSha: string, name: string): Promise<CheckSummary | null>;
+  /** The newest GitHub Actions check of this name on each head, or null where there is none. */
+  checks(headShas: string[], name: string): Promise<Map<string, CheckSummary | null>>;
   /** Null when the PR changes too many files to list. */
   pullFiles(number: number): Promise<PullFile[] | null>;
+  /** `pullFiles` for many PRs at once. */
+  changedFiles(numbers: number[]): Promise<Map<number, PullFile[] | null>>;
   /**
    * "Name <email>" of everyone with a GitHub account who wrote a commit of
    * the PR, other than whoever opened it, bots and merge commits left out.
@@ -147,6 +166,11 @@ export interface GitHub {
   comment(number: number, body: string): Promise<void>;
   /** The bodies of a PR's comments created or edited at or after `since` (epoch ms). */
   commentBodies(number: number, since: number): Promise<string[]>;
+  /** `commentBodies` for many PRs, each since `skewMs` before its head commit's date. */
+  commentsSinceHead(
+    pulls: { number: number; headSha: string }[],
+    skewMs: number,
+  ): Promise<Map<number, string[]>>;
   removeLabel(number: number, label: string): Promise<void>;
   addLabel(number: number, label: string): Promise<void>;
   /** Creates the label unless it already exists. */
@@ -172,6 +196,7 @@ export function gitFileMode(mode: number): string {
  * code, would fail the same way again.
  */
 export function isTransientGitHubFailure(error: unknown): boolean {
+  if (error instanceof GitHubRateLimitError) return true;
   if (error instanceof GitHubError)
     return (
       error.status >= 500 ||
@@ -205,21 +230,156 @@ export function queuedTime(
   return all.length ? Math.min(...all) : 0;
 }
 
+const GRAPHQL = "https://api.github.com/graphql";
+
+/** GitHub counts REST and GraphQL requests against separate quotas. */
+type Quota = "REST" | "GraphQL";
+
+/**
+ * How long refused requests may wait for GitHub in place, each and in all.
+ * What the pass decided on is then at most this much older; past it, the pass
+ * starts over instead (see `run`).
+ */
+const SHORT_WAIT_MS = 60_000;
+const SHORT_WAITS_MS = 120_000;
+
+/**
+ * When GitHub takes requests again after refusing one over a rate limit, or
+ * null for any other answer. `everything` marks a limit on how fast requests
+ * are sent, which holds for REST and GraphQL alike, unlike a used-up quota.
+ */
+function rateLimited(
+  status: number,
+  headers: Headers,
+  body: string,
+  now: number,
+): { resetAt: number; everything: boolean } | null {
+  const retryAfter = Number(headers.get("retry-after") ?? NaN);
+  const refused =
+    status === 429 ||
+    (status === 403 && (Number.isFinite(retryAfter) || /rate limit/i.test(body))) ||
+    (status === 200 && graphqlRateLimited(body));
+  if (!refused) return null;
+  if (Number.isFinite(retryAfter))
+    return { resetAt: now + Math.max(1, retryAfter) * 1000, everything: true };
+  const reset = Number(headers.get("x-ratelimit-reset") ?? NaN);
+  if (headers.get("x-ratelimit-remaining") === "0" && Number.isFinite(reset))
+    // A second late, so clocks that differ slightly do not cost another refusal.
+    return { resetAt: Math.max(now, reset * 1000) + 1_000, everything: false };
+  // GitHub asks for at least a minute when it does not say how long.
+  return { resetAt: now + 60_000, everything: true };
+}
+
+/** GraphQL reports a used-up quota as an error in an answer with status 200. */
+function graphqlRateLimited(body: string): boolean {
+  if (!/rate.?limit/i.test(body)) return false;
+  try {
+    const { errors } = JSON.parse(body) as { errors?: { type?: string; message?: string }[] };
+    return (
+      Array.isArray(errors) &&
+      errors.some((e) => e.type === "RATE_LIMITED" || /\brate limit\b/i.test(e.message ?? ""))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * How many PRs one GraphQL query reads. GitHub also limits the work a single
+ * query may cause: 50 heads with their checks exceeded that, 25 did not.
+ */
+const CHECKS_PER_QUERY = 10;
+const PULLS_PER_QUERY = 25;
+
+/** GitHub's own App, which runs Actions; its ID is the same everywhere. */
+const ACTIONS_APP_ID = 15368;
+
+/** GraphQL's file changes in REST's words. A rename or copy is read over REST, which has its old path. */
+const FILE_STATUS: Record<string, string> = {
+  ADDED: "added",
+  DELETED: "removed",
+  MODIFIED: "modified",
+  CHANGED: "changed",
+};
+
+export interface RestGitHubOptions {
+  log?: (line: string) => void;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
 export class RestGitHub implements GitHub {
   private readonly api: string;
+  private readonly log: (line: string) => void;
+  private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly quotas: Record<
+    Quota,
+    { requests: number; limitedUntil: number; headers: Headers | null }
+  > = {
+    REST: { requests: 0, limitedUntil: 0, headers: null },
+    GraphQL: { requests: 0, limitedUntil: 0, headers: null },
+  };
+
   constructor(
     private readonly repository: string,
     private readonly token: string,
     private readonly fetchImpl: typeof fetch = fetch,
+    options: RestGitHubOptions = {},
   ) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error("Invalid repository");
     this.api = `https://api.github.com/repos/${repository}`;
+    this.log = options.log ?? ((line) => console.log(line));
+    this.now = options.now ?? Date.now;
+    this.sleep = options.sleep ?? ((ms) => Bun.sleep(ms));
   }
 
-  private async request(method: string, path: string, body?: unknown, okStatuses: number[] = []) {
+  /** How long refused requests have waited in place so far. */
+  private waitedMs = 0;
+
+  /** The requests sent so far and what GitHub last said is left of each quota. */
+  usage(): string {
+    return (["REST", "GraphQL"] as const)
+      .map((name) => {
+        const { requests, headers } = this.quotas[name];
+        const [remaining, limit, reset] = ["remaining", "limit", "reset"].map((key) =>
+          headers?.get(`x-ratelimit-${key}`),
+        );
+        const left =
+          remaining && limit && Number(reset)
+            ? ` (${remaining} of ${limit} left until ${new Date(Number(reset) * 1000).toISOString()})`
+            : "";
+        return `${requests} ${name} requests${left}`;
+      })
+      .join(", ");
+  }
+
+  /**
+   * Send one request. Only a `read` is repeated after a server error; a write
+   * whose outcome is unknown is re-observed next pass. A request refused over
+   * a rate limit was not carried out, so either kind waits, when that is short.
+   */
+  private async request(
+    method: string,
+    path: string,
+    body?: unknown,
+    okStatuses: number[] = [],
+    read = method === "GET",
+  ) {
     const url = path.startsWith("https://") ? path : `${this.api}/${path}`;
-    for (let attempt = 1; ; attempt++) {
+    const quota = this.quotas[url === GRAPHQL ? "GraphQL" : "REST"];
+    let failures = 0;
+    for (;;) {
+      // GitHub may block an App that keeps asking while it is limited.
+      if (quota.limitedUntil > this.now())
+        throw new GitHubRateLimitError(
+          429,
+          path,
+          "not sent: GitHub's rate limit has not reset yet",
+          quota.limitedUntil,
+        );
       let response: Response;
+      quota.requests++;
       try {
         response = await this.fetchImpl(url, {
           method,
@@ -237,14 +397,27 @@ export class RestGitHub implements GitHub {
         // signal's timeout); a write's outcome is then unknown and re-observed.
         throw new GitHubNetworkError(path, error);
       }
-      if (response.ok || okStatuses.includes(response.status)) {
-        const text = await response.text();
-        return { status: response.status, data: text ? (JSON.parse(text) as unknown) : null };
-      }
+      if (response.headers.has("x-ratelimit-limit")) quota.headers = response.headers;
       const text = await response.text();
-      // Only reads are retried; a write with an unknown outcome is re-observed next pass.
-      if (method === "GET" && attempt < 3 && (response.status >= 500 || response.status === 429)) {
-        await Bun.sleep(2_000 * attempt);
+      const limited = rateLimited(response.status, response.headers, text, this.now());
+      if (limited) {
+        const wait = limited.resetAt - this.now();
+        if (wait <= SHORT_WAIT_MS && this.waitedMs + wait <= SHORT_WAITS_MS) {
+          this.waitedMs += wait;
+          this.log(
+            `GitHub's rate limit refused ${path}; trying again in ${Math.ceil(wait / 1000)} s`,
+          );
+          await this.sleep(wait);
+          continue;
+        }
+        for (const each of limited.everything ? Object.values(this.quotas) : [quota])
+          each.limitedUntil = limited.resetAt;
+        throw new GitHubRateLimitError(response.status, path, text, limited.resetAt);
+      }
+      if (response.ok || okStatuses.includes(response.status))
+        return { status: response.status, data: text ? (JSON.parse(text) as unknown) : null };
+      if (read && ++failures < 3 && response.status >= 500) {
+        await this.sleep(2_000 * failures);
         continue;
       }
       throw new GitHubError(response.status, path, text);
@@ -255,15 +428,93 @@ export class RestGitHub implements GitHub {
     return (await this.request("GET", path)).data as T;
   }
 
-  private async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
-    const { data } = await this.request("POST", "https://api.github.com/graphql", {
-      query,
-      variables,
-    });
+  private async graphql<T>(
+    query: string,
+    variables: Record<string, unknown>,
+    kind: "read" | "write" = "read",
+  ): Promise<T> {
+    const { data } = await this.request("POST", GRAPHQL, { query, variables }, [], kind === "read");
     const result = data as { data?: T; errors?: { message: string }[] };
     if (result.errors?.length || !result.data)
       throw new Error(`GraphQL: ${result.errors?.map((e) => e.message).join("; ") ?? "no data"}`);
     return result.data;
+  }
+
+  /**
+   * Read the same thing about many PRs, several per GraphQL query: a request
+   * or more for each uses up the quota as the queue grows. `field(i)` asks for
+   * PR `i` of a query, with aliases and variables that end in `i`, and `parse`
+   * reads the answer by alias. What GraphQL does not answer in full (`parse`
+   * returns undefined) is read by `single` instead, never guessed.
+   */
+  private async readMany<Item, Result>(
+    items: Item[],
+    query: {
+      what: string;
+      perQuery: number;
+      types: Record<string, string>;
+      field: (index: number) => string;
+      variables: (item: Item) => Record<string, unknown>;
+      parse: (node: <T>(alias: string) => T | null, item: Item) => Result | undefined;
+      single: (item: Item) => Promise<Result>;
+    },
+  ): Promise<Map<Item, Result>> {
+    const [owner, name] = this.repository.split("/");
+    const results = new Map<Item, Result>();
+    const left: Item[] = [];
+    for (let start = 0; start < items.length; start += query.perQuery) {
+      const chunk = items.slice(start, start + query.perQuery);
+      const variables: Record<string, unknown> = { owner, name };
+      const types = ["$owner: String!", "$name: String!"];
+      chunk.forEach((item, index) => {
+        for (const [key, value] of Object.entries(query.variables(item))) {
+          variables[`${key}${index}`] = value;
+          types.push(`$${key}${index}: ${query.types[key]}`);
+        }
+      });
+      const nodes = await this.answered(
+        `query(${types.join(", ")}) {
+          repository(owner: $owner, name: $name) { ${chunk.map((_, i) => query.field(i)).join("\n")} }
+        }`,
+        variables,
+      );
+      chunk.forEach((item, index) => {
+        const node = <T>(alias: string) => (nodes[`${alias}${index}`] ?? null) as T | null;
+        const result = query.parse(node, item);
+        if (result === undefined) left.push(item);
+        else results.set(item, result);
+      });
+    }
+    if (left.length) this.log(`Reading the ${query.what} of ${left.length} PRs one at a time`);
+    for (const item of left) results.set(item, await query.single(item));
+    return results;
+  }
+
+  /** The repository fields a query answered in full; one with any error in it is left out. */
+  private async answered(
+    query: string,
+    variables: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    let result: {
+      data?: { repository?: Record<string, unknown> | null } | null;
+      errors?: { message: string; path?: (string | number)[] }[];
+    };
+    try {
+      const { data } = await this.request("POST", GRAPHQL, { query, variables }, [], true);
+      result = data as typeof result;
+    } catch (error) {
+      // GitHub gives up on a query it finds too slow with a 5xx.
+      if (!(error instanceof GitHubError) || error.status < 500) throw error;
+      this.log(`GraphQL answered ${error.status}`);
+      return {};
+    }
+    const nodes = { ...result.data?.repository };
+    for (const { message, path } of result.errors ?? []) {
+      this.log(`GraphQL: ${message} (${path?.join(".") ?? "no path"})`);
+      if (path?.[1] === undefined) return {};
+      delete nodes[path[1]];
+    }
+    return nodes;
   }
 
   async mainSha() {
@@ -341,7 +592,78 @@ export class RestGitHub implements GitHub {
     return pulls;
   }
 
-  async check(headSha: string, name: string) {
+  async checks(headShas: string[], name: string) {
+    type Run = {
+      databaseId: number;
+      status: string;
+      conclusion: string | null;
+      completedAt: string | null;
+      detailsUrl: string | null;
+    };
+    type Suite = {
+      app: { slug: string } | null;
+      workflowRun: { databaseId: number; file: { path: string } | null } | null;
+      checkRuns: { pageInfo: { hasNextPage: boolean }; nodes: (Run | null)[] } | null;
+    };
+    type Head = {
+      oid: string;
+      checkSuites: {
+        pageInfo: { hasNextPage: boolean };
+        nodes: (Suite | null)[];
+      } | null;
+    };
+    return await this.readMany<string, CheckSummary | null>([...new Set(headShas)], {
+      what: "check",
+      perQuery: CHECKS_PER_QUERY,
+      types: { head: "GitObjectID!", check: "String!" },
+      variables: (head) => ({ head, check: name }),
+      field: (i) => `c${i}: object(oid: $head${i}) { ... on Commit {
+        oid
+        checkSuites(first: 20, filterBy: { appId: ${ACTIONS_APP_ID} }) {
+          pageInfo { hasNextPage }
+          nodes {
+            app { slug }
+            workflowRun { databaseId file { path } }
+            checkRuns(first: 5, filterBy: { checkName: $check${i}, checkType: LATEST }) {
+              pageInfo { hasNextPage }
+              nodes { databaseId status conclusion completedAt detailsUrl }
+            }
+          }
+        }
+      } }`,
+      parse: (node, head) => {
+        const commit = node<Head>("c");
+        const suites = commit?.checkSuites;
+        if (commit?.oid !== head || !suites || suites.pageInfo.hasNextPage) return undefined;
+        const found: { run: Run; from: Suite["workflowRun"] }[] = [];
+        for (const suite of suites.nodes) {
+          if (!suite?.checkRuns || suite.checkRuns.pageInfo.hasNextPage) return undefined;
+          for (const run of suite.checkRuns.nodes) {
+            if (!run) return undefined;
+            if (suite.app?.slug === "github-actions") found.push({ run, from: suite.workflowRun });
+          }
+        }
+        // Several runs on one head each leave a check; the newest counts, as in REST's list.
+        const [newest] = found.sort((a, b) => b.run.databaseId - a.run.databaseId);
+        if (!newest) return null;
+        const { run, from } = newest;
+        // The workflow behind the check, so another workflow cannot supply it.
+        const runId = /\/actions\/runs\/(\d+)/.exec(run.detailsUrl ?? "")?.[1];
+        if (!from?.file || runId !== String(from.databaseId)) return undefined;
+        return {
+          status: run.status.toLowerCase(),
+          conclusion: run.conclusion?.toLowerCase() ?? null,
+          completedAt: time(run.completedAt),
+          workflow: from.file.path,
+          runHeadSha: commit.oid,
+        };
+      },
+      single: (head) => this.check(head, name),
+    });
+  }
+
+  /** `checks` for one head over REST. */
+  private async check(headSha: string, name: string): Promise<CheckSummary | null> {
     const data = await this.get<{
       check_runs: {
         status: string;
@@ -371,6 +693,36 @@ export class RestGitHub implements GitHub {
       workflow,
       runHeadSha,
     };
+  }
+
+  async changedFiles(numbers: number[]) {
+    type Pull = {
+      files: {
+        pageInfo: { hasNextPage: boolean };
+        nodes: ({ path: string; changeType: string } | null)[];
+      } | null;
+    };
+    return await this.readMany<number, PullFile[] | null>(numbers, {
+      what: "files",
+      perQuery: PULLS_PER_QUERY,
+      types: { number: "Int!" },
+      variables: (number) => ({ number }),
+      field: (i) => `p${i}: pullRequest(number: $number${i}) {
+        files(first: 100) { pageInfo { hasNextPage } nodes { path changeType } }
+      }`,
+      parse: (node) => {
+        const files = node<Pull>("p")?.files;
+        if (!files || files.pageInfo.hasNextPage) return undefined;
+        const listed: PullFile[] = [];
+        for (const file of files.nodes) {
+          const status = file && FILE_STATUS[file.changeType];
+          if (!status) return undefined;
+          listed.push({ path: file.path, status });
+        }
+        return listed;
+      },
+      single: (number) => this.pullFiles(number),
+    });
   }
 
   async pullFiles(number: number) {
@@ -777,6 +1129,44 @@ export class RestGitHub implements GitHub {
     return bodies;
   }
 
+  async commentsSinceHead(pulls: { number: number; headSha: string }[], skewMs: number) {
+    type Head = { oid: string; committedDate: string };
+    type Pull = {
+      comments: {
+        pageInfo: { hasNextPage: boolean };
+        nodes: ({ body: string; updatedAt: string } | null)[];
+      } | null;
+    };
+    const bodies = await this.readMany<{ number: number; headSha: string }, string[]>(pulls, {
+      what: "comments",
+      perQuery: PULLS_PER_QUERY,
+      types: { head: "GitObjectID!", number: "Int!" },
+      variables: ({ number, headSha }) => ({ head: headSha, number }),
+      field: (i) => `c${i}: object(oid: $head${i}) { ... on Commit { oid committedDate } }
+        p${i}: pullRequest(number: $number${i}) {
+          comments(first: 20, orderBy: { field: UPDATED_AT, direction: DESC }) {
+            pageInfo { hasNextPage } nodes { body updatedAt }
+          }
+        }`,
+      parse: (node, { headSha }) => {
+        const head = node<Head>("c");
+        const comments = node<Pull>("p")?.comments;
+        const date = time(head?.committedDate);
+        if (head?.oid !== headSha || date === null || !comments) return undefined;
+        const listed = comments.nodes.filter((comment) => comment !== null);
+        if (listed.length < comments.nodes.length) return undefined;
+        const recent = listed.filter((c) => (time(c.updatedAt) ?? 0) >= date - skewMs);
+        // All 20 are recent enough, so older ones may be too.
+        if (comments.pageInfo.hasNextPage && recent.length === comments.nodes.length)
+          return undefined;
+        return recent.map((comment) => comment.body);
+      },
+      single: async ({ number, headSha }) =>
+        this.commentBodies(number, (await this.commit(headSha)).date - skewMs),
+    });
+    return new Map([...bodies].map(([{ number }, found]) => [number, found]));
+  }
+
   async removeLabel(number: number, label: string) {
     await this.request(
       "DELETE",
@@ -812,6 +1202,7 @@ export class RestGitHub implements GitHub {
     await this.graphql(
       `mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }`,
       { id: pullId },
+      "write",
     );
   }
 }
