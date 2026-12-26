@@ -505,6 +505,11 @@ Two on-demand tools measure what the metrics cannot:
   the query plan. Measured numbers are in
   [`benchmarks/knowledge-search-scale.md`](benchmarks/knowledge-search-scale.md).
 
+The plan for search at large-company scale (about 4 million chunks in one
+organization: vector candidates from an approximate index, keyword candidates from
+the GIN index, keyword mode matching any word) is the design record
+[`design/knowledge-search-at-scale-2026-12.md`](design/knowledge-search-at-scale-2026-12.md).
+
 Neither is a CI gate.
 
 ## Personal and shared Knowledge

@@ -1,0 +1,42 @@
+diff --git a/packages/db/src/migrate.ts b/packages/db/src/migrate.ts
+index 1ab63d214b..7a753a2987 100644
+--- a/packages/db/src/migrate.ts
++++ b/packages/db/src/migrate.ts
+@@ -419,6 +419,7 @@ export async function executeMigrationFile(
+   }
+
+-  const [priorSettings] = await sql<{ lock_timeout: string }[]>`
+-    select current_setting('lock_timeout') as lock_timeout
++  const [priorSettings] = await sql<{ lock_timeout: string; search_path: string }[]>`
++    select current_setting('lock_timeout') as lock_timeout,
++      current_setting('search_path') as search_path
+   `;
+   // CONCURRENTLY is the online lock strategy. Its virtual-xid waits are part
+@@ -427,4 +428,19 @@ export async function executeMigrationFile(
+   await sql`select set_config('lock_timeout', '0', false)`;
+   try {
++    // The statement names pgvector's types and operator classes, which resolve
++    // only through search_path, and the file cannot know the extension's
++    // schema. Append that schema, last, for this one statement (a
++    // concurrent-index file cannot create a routine, so no
++    // SET search_path FROM CURRENT can capture it); finally restores the path.
++    const [vectorSchema] = await sql<{ quoted: string }[]>`
++      select quote_ident(n.nspname) as quoted
++        from pg_catalog.pg_extension e
++        join pg_catalog.pg_namespace n on n.oid = e.extnamespace
++       where e.extname = 'vector'
++         and n.nspname <> all (pg_catalog.current_schemas(false))
++    `;
++    if (vectorSchema) {
++      await sql`select set_config('search_path', ${`${priorSettings!.search_path}, ${vectorSchema.quoted}`}, false)`;
++    }
+     // A failed build leaves an invalid index in its table's schema, which is
+     // not always the current one (opengeni_private's tables).
+@@ -447,5 +463,6 @@ export async function executeMigrationFile(
+     await sql.unsafe(concurrentIndex.statement);
+   } finally {
+-    await sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false)`;
++    await sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false),
++      set_config('search_path', ${priorSettings!.search_path}, false)`;
+   }
+ }
