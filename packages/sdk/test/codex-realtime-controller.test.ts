@@ -532,6 +532,128 @@ describe("Codex realtime browser controller", () => {
       if (phase !== "begin") expect(browser.calls).toContain("track.stop");
     },
   );
+  describe("a ring whose prepared connection fails", () => {
+    const ring = { callId: "11111111-1111-4111-8111-111111111111", device: "phone" } as const;
+
+    /** The first ring's connection fails when told to, and its end waits for `endAnswers`. */
+    async function failingRing() {
+      const begun: unknown[] = [];
+      let microphones = 0;
+      let connections = 0;
+      let ending = false;
+      let connectionFails!: () => void;
+      const failure = new Promise<never>((_, reject) => {
+        connectionFails = () => reject(new Error("provider failed"));
+      });
+      let endAnswers!: () => void;
+      const ended = new Promise<void>((resolve) => {
+        endAnswers = resolve;
+      });
+      let current = mode({ state: "preparing" });
+      const browser = browserFixture();
+      const controller = createCodexRealtimeController({
+        workspaceId: WORKSPACE_ID,
+        sessionId: SESSION_ID,
+        storage: storageFixture(),
+        remoteAudio: browser.remoteAudio,
+        createPeerConnection: () => browserFixture().peer,
+        getUserMedia: async () => {
+          microphones += 1;
+          const track = { kind: "audio", enabled: true, stop: () => (microphones -= 1) };
+          return {
+            getAudioTracks: () => [track],
+            getTracks: () => [track],
+          } as unknown as MediaStream;
+        },
+        ...noIntervals(),
+        client: {
+          beginSessionRealtime: async (_w, _s, request) => {
+            begun.push(request.incomingCall);
+            current = mode({
+              state:
+                request.incomingCall && !request.incomingCall.answered ? "preparing" : "active",
+              operationId: request.operationId,
+              browserInstanceId: request.browserInstanceId,
+              leaseExpiresAt: new Date(Date.now() + 40_000).toISOString(),
+            });
+            return { mode: current, replay: false };
+          },
+          negotiateCodexRealtimeWebrtc: async () => {
+            connections += 1;
+            if (connections === 1) await failure;
+            return {
+              sdp: ANSWER,
+              version: "v3",
+              model: "gpt-live-1-boulder-alpha",
+              connectionId: CONNECTION_ID,
+              connectionEpoch: 1,
+              startupFenceSequence: 0,
+              modeVersion: 1,
+              replay: false,
+            };
+          },
+          activateCodexRealtimeConnection: async () => ({ mode: current, replay: false }),
+          syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+          heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
+          endSessionRealtime: async () => {
+            const call = current;
+            ending = true;
+            await ended;
+            return { mode: { ...call, state: "ended" }, replay: false };
+          },
+        },
+      });
+      void controller.prepareIncoming!(ring).catch(() => undefined);
+      await eventually(() => connections === 1, "the ring did not connect");
+      return {
+        controller,
+        begun,
+        fails: async () => {
+          connectionFails();
+          await eventually(() => ending, "the failed ring was not ended");
+        },
+        endAnswers: async () => {
+          endAnswers();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        },
+        microphones: () => microphones,
+      };
+    }
+
+    test("starts nothing when the person hangs up after answering", async () => {
+      const call = await failingRing();
+      const answering = call.controller.start();
+      await call.fails();
+      const stopping = call.controller.stop();
+      await call.endAnswers();
+      await Promise.all([answering, stopping]);
+      expect(call.controller.snapshot()).toMatchObject({ status: "idle", mode: null });
+      expect(call.begun).toHaveLength(1);
+      expect(call.microphones()).toBe(0);
+    });
+
+    test("still connects when the person has answered", async () => {
+      const call = await failingRing();
+      const answering = call.controller.start();
+      await call.fails();
+      await call.endAnswers();
+      await answering;
+      expect(call.controller.snapshot().status).toBe("active");
+      expect(call.begun).toHaveLength(2);
+      call.controller.close();
+    });
+
+    test("does not answer the next ring", async () => {
+      const call = await failingRing();
+      await call.fails();
+      const next = { ...ring, callId: "22222222-2222-4222-8222-222222222222" };
+      void call.controller.prepareIncoming!(next).catch(() => undefined);
+      await call.endAnswers();
+      expect(call.begun.at(-1)).toEqual(next);
+      expect(call.controller.snapshot().mode?.state).toBe("preparing");
+      call.controller.close();
+    });
+  });
   test("ring preparation owns only one local peer and survives an empty lifecycle until disposal", async () => {
     const browser = rotatingBrowserFixture();
     const controller = createCodexRealtimeController({

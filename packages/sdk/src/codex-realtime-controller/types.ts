@@ -50,6 +50,7 @@ export type CodexRealtimeControllerStatus =
   | "idle"
   | "starting"
   | "active"
+  /** Not reported any more: a hung-up call is `idle` at once. Custom controllers may. */
   | "stopping"
   | "recovering"
   | "lost_owner"
@@ -367,6 +368,13 @@ export type CodexRealtimeController = {
    * `snapshot().video.available`.
    */
   setVideoSource?(source: RealtimeVideoSource | null): Promise<void>;
+  /**
+   * Hang up. By the time this returns, the microphone is released, the sound
+   * is off and `snapshot()` shows the call ended, whatever the network does;
+   * nothing but a new `start()` brings a call back. The last words and the end
+   * reach the server in the background, with new tries. The promise settles
+   * after the first try and never rejects, so there is no need to wait for it.
+   */
   stop(): Promise<void>;
   /** Close browser resources but retain owner proof for truthful reload recovery. */
   close(): void;
@@ -386,6 +394,8 @@ export type ConnectionRuntime = {
   bridge: CodexRealtimeV3Bridge;
   /** Whether the path is healthy and the session on it is still open. */
   connected(): boolean;
+  /** The session was asked to close and did not confirm it in time. */
+  closeUnconfirmed?: boolean;
   /** Watches the live call for silent audio; absent where stats are unavailable. */
   audioFlow: RealtimeAudioFlowWatch | null;
 };
