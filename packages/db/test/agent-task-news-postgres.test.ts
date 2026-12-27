@@ -10,7 +10,9 @@ import {
   type Database,
   type DbClient,
   listSessionSystemUpdatesForTurn,
+  markSessionAttemptQuiesced,
   searchAndSendAgentTaskNews,
+  settleSessionAttemptInterruptions,
   settleSessionInputWait,
   stopSessionWorkstreamInTransaction,
   submitHumanPromptInTransaction,
@@ -374,6 +376,20 @@ const stop = (sessionId: string, person = world.ada) =>
       operationKey: crypto.randomUUID(),
     }),
   );
+/** The worker sees that its turn was stopped, and ends it. */
+async function interrupted({ sessionId, input }: Turn): Promise<void> {
+  const { attemptId, workflowId, workflowRunId, dispatchId } = input;
+  const { workspaceId } = world.scope;
+  await settleSessionAttemptInterruptions(client.db, workspaceId, sessionId, attemptId);
+  await markSessionAttemptQuiesced(client.db, {
+    ...world.scope,
+    sessionId,
+    attemptId,
+    temporalWorkflowId: workflowId,
+    temporalWorkflowRunId: workflowRunId,
+    temporalActivityId: dispatchId,
+  });
+}
 const ownerOf = async (task: string) =>
   (await shared!.admin`select owner_session_id as owner from agent_tasks where id = ${task}`)[0]!
     .owner;
@@ -477,8 +493,7 @@ test("new work starts a chat whose unread news a Stop holds", async () => {
   await give(asking, [{ title: "The first", owner: worker }]);
   await search();
   await stop(worker);
-  await shared!.admin`update sessions set status = 'idle', active_turn_id = null,
-    updated_at = clock_timestamp() where id = ${worker} and active_turn_id = ${its.id}`;
+  await interrupted(its);
   await search();
   expect(await messages(worker)).toEqual(["pending"]);
   await give(asking, [{ title: "The second", owner: worker }]);
