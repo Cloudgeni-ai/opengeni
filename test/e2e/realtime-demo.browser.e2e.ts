@@ -207,7 +207,13 @@ describe("public realtime React demo browser acceptance", () => {
     expect(contract.every((entry) => entry.optionsLabel === "Choose voice model and options")).toBe(
       true,
     );
-    expect(contract.every((entry) => entry.primaryClass?.includes("rounded-l-og-md"))).toBe(true);
+    // In a call the button follows the call's round frame.
+    for (const entry of contract) {
+      expect(entry.primaryClass?.split(" ")).toContain(
+        entry.primaryLabel === "End call" ? "rounded-full" : "rounded-l-og-md",
+      );
+      expect(entry.primaryClass?.split(" ")).toContain("rounded-r-none");
+    }
     expect(failures).toEqual([]);
     await context.close();
   }, 90_000);
