@@ -86,6 +86,15 @@ const REPLACED = "The calling turn was replaced before the card was saved.";
 /** How many calls at the same moment with one key are waited out. */
 const AT_ONCE = 16;
 
+/**
+ * The card as published, with a priority an agent wrote inside it kept instead
+ * of dropped unseen: `post` counts it when none stands beside the card. What
+ * agents read stays the draft's own schema.
+ */
+const cardInput = DecisionCardDraft.loose()
+  .meta({ additionalProperties: undefined })
+  .transform(({ priority, ...card }) => ({ ...DecisionCardDraft.parse(card), priority }));
+
 const decisionCardInput = {
   action: z.enum(["post", "priority", "withdraw", "list", "answer"]),
   key: z.string().trim().min(1).max(DECISION_CARD_KEY_MAX_CHARS).optional(),
@@ -97,7 +106,7 @@ const decisionCardInput = {
     .describe(
       "Only in a private chat with full access. For list: another workspace's id, or all for every workspace in one order. For priority and answer: as list returned it. Omit for this workspace.",
     ),
-  card: DecisionCardDraft.optional().describe("With post: the whole card."),
+  card: cardInput.optional().describe("With post: the whole card."),
   priority: DecisionCardPriority.optional().describe("Omit to keep what the card has."),
   because: z
     .string()
@@ -375,7 +384,7 @@ export function registerDecisionCardTool(input: {
     key?: string | undefined;
     cardId?: string | undefined;
     workspaceId?: string | undefined;
-    card?: z.infer<typeof DecisionCardDraft> | undefined;
+    card?: z.infer<typeof cardInput> | undefined;
     priority?: DecisionCardPriority | undefined;
     because?: string | undefined;
     chose?: { pick: string; choiceId?: string | undefined } | undefined;
@@ -418,12 +427,22 @@ export function registerDecisionCardTool(input: {
       setDecisionCardPriorityInTransaction(tx, { accountId, workspaceId, cardId, priority }),
     );
 
+  /** The priority inside the card, held to what one beside it must be. */
+  const priorityInside = (inside: unknown): DecisionCardPriority | undefined => {
+    if (inside === undefined) return undefined;
+    const read = DecisionCardPriority.safeParse(inside);
+    if (read.success) return read.data;
+    throw new ToolArgumentError(`card.priority: ${read.error.issues[0]!.message}`);
+  };
+
   /** How many answers the card had when a call first read it. */
   type AnswersRead = { answers?: number };
 
   const post = async (subjectId: string, args: Args, read: AnswersRead) => {
-    const { key, card: draft } = args;
-    if (!key || !draft) throw new ToolArgumentError("post needs key and card");
+    if (!args.key || !args.card) throw new ToolArgumentError("post needs key and card");
+    const { key } = args;
+    const { priority: inside, ...draft } = args.card;
+    const priority = args.priority ?? priorityInside(inside);
     if (draft.assume?.at && Date.parse(draft.assume.at) <= Date.now()) {
       throw new ToolArgumentError(
         "card.assume.at has passed already. Give a time that leaves them a chance to answer, or go on without a card.",
@@ -485,7 +504,7 @@ export function registerDecisionCardTool(input: {
       stableJson(draftOf(previous)) ===
         stableJson(comparable({ ...draft, ...decisionCardContentOf(draft) }));
     if (previous && same) {
-      if (args.priority) await changePriority(subjectId, previous.id, args.priority);
+      if (priority) await changePriority(subjectId, previous.id, priority);
       return {
         ok: true,
         cardId: previous.id,
@@ -515,7 +534,7 @@ export function registerDecisionCardTool(input: {
           key,
           draft,
           deciders,
-          priority: args.priority,
+          priority,
           replaces: previous?.revision ?? null,
           replacesState: previous?.state,
           eventSequence,
