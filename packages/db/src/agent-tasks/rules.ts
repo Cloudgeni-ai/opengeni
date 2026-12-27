@@ -70,18 +70,17 @@ export function assignmentName(task: TaskWords & Pick<TaskFacts, "ownerEpoch">):
 }
 
 /**
- * What a chat that last read `read` knows of a task. `words`: its text, and what
- * was said when it was last opened again. Only a chat that knows them may hand
- * the task on, change it or open it again, because it stands behind all of it.
- * `all`: also that what the task needs was settled anew. Only then does a change
- * the chat makes itself leave its owner with nothing more to be told.
+ * What a chat that last read `read` knows of a task. Null when it doesn't know its
+ * text, or what was said when it was last opened again. Only a chat that knows
+ * them may hand the task on, change it or open it again, because it stands
+ * behind all of it. Otherwise the `needsRevision` it knows: when that is an old
+ * one, a change the chat makes itself still leaves its owner with that to be told.
  */
-export function knowsOf(read: string | null, task: TaskWords): { words: boolean; all: boolean } {
-  if (read === null) return { words: false, all: false };
+export function knowsOf(read: string | null, task: TaskWords): number | null {
+  if (read === null) return null;
   const [text, settled, needs] = read.split(".").map(Number) as [number, number, number];
   const lastOpened = task.settledRevision - (task.settledRevision % 2);
-  const words = text === task.textRevision && settled >= lastOpened;
-  return { words, all: words && needs === task.needsRevision };
+  return text === task.textRevision && settled >= lastOpened ? needs : null;
 }
 
 /** One chat on the way up from a task that stands still: who asked for it, who asked for that. */

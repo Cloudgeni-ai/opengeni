@@ -230,9 +230,9 @@ export class RecordingWorld extends TaskWorld {
       ],
     );
   }
-  override read(chat: Chat, task: Task): void {
+  override read(chat: Chat, task: Task, needsRevision = task.needsRevision): void {
     this.step(
-      () => super.read(chat, task),
+      () => super.read(chat, task, needsRevision),
       () => (chat.turn === null ? [] : [{ do: "read", by: this.actor(chat), task: task.id }]),
     );
   }

@@ -188,24 +188,25 @@ async function log(
 }
 
 /**
- * What a chat did itself in its running turn, it needn't be told. `all` says that
- * it knew the rest of the task before (`knowsOf`): what somebody else did to it
- * meanwhile stays news.
+ * What a chat did itself in its running turn, it needn't be told. `known` is what
+ * it knew of the task before (`knowsOf`): what others did meanwhile stays news.
  */
 async function knows(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   by: AgentTaskActor,
   task: Row,
-  all: boolean,
+  known: number | null,
 ): Promise<void> {
   if (by.sessionId === null || by.turnId === null) return;
   const line = { ...scope, sessionId: by.sessionId, turnId: by.turnId, taskId: task.id };
   const rows: (typeof agentTaskTold.$inferInsert)[] = [];
   // An owner's assignment also says what it has read.
-  if (all && task.owner === by.sessionId) {
+  if (known === task.needsRevision && task.owner === by.sessionId) {
     rows.push({ ...line, kind: "assignment", name: assignmentName(task) });
-  } else if (all) rows.push({ ...line, kind: "read", name: readName(task) });
+  } else if (known !== null) {
+    rows.push({ ...line, kind: "read", name: readName({ ...task, needsRevision: known }) });
+  }
   if (task.state !== "open" && task.asker === by.sessionId) {
     rows.push({
       ...line,
@@ -245,8 +246,8 @@ async function had(
   facts: AgentTaskChatFacts,
   by: AgentTaskActor,
   task: Row,
-): Promise<{ words: boolean; all: boolean }> {
-  if (by.sessionId === null) return { words: true, all: true };
+): Promise<number | null> {
+  if (by.sessionId === null) return task.needsRevision;
   const [row] = await rawRows<{ name: string }>(
     tx,
     sql`select case told.kind when 'read' then told.name
@@ -344,7 +345,7 @@ async function count(
 const settledNow = (state: "done" | "dropped"): SQL =>
   sql`state = ${state}, settled_revision = settled_revision + 1, settled_at = now(), updated_at = now()`;
 
-/** Settles one task. Dropping it drops what is under it, too. `all` as in `knows`. */
+/** Settles one task. Dropping it drops what is under it, too. `known` as in `knows`. */
 async function close(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
@@ -352,7 +353,7 @@ async function close(
   task: Row,
   state: "done" | "dropped",
   say: string,
-  all: boolean,
+  known: number | null,
 ): Promise<void> {
   await tx.execute(sql`update agent_tasks set ${settledNow(state)}
     where workspace_id = ${scope.workspaceId} and id = ${task.id}`);
@@ -378,7 +379,7 @@ async function close(
   }
   await shift.write(tx, scope);
   await log(tx, scope, by, [{ taskId: task.id, kind: state, say }]);
-  await knows(tx, scope, by, { ...task, state, settledRevision: task.settledRevision + 1 }, all);
+  await knows(tx, scope, by, { ...task, state, settledRevision: task.settledRevision + 1 }, known);
 }
 
 /**
@@ -636,8 +637,8 @@ export async function giveAgentTask(
     if (!(await asksFor(tx, scope, task, by.sessionId))) return no("not_allowed");
   }
   if (task.state !== "open") return no("already_settled");
-  const { words, all } = await had(tx, scope, facts, by, task);
-  if (!words) return no("changed");
+  const known = await had(tx, scope, facts, by, task);
+  if (known === null) return no("changed");
   await tx.execute(sql`update agent_tasks set owner_session_id = ${input.owner},
       owner_epoch = owner_epoch + 1, settled_by_answer = false, updated_at = now()
     where workspace_id = ${scope.workspaceId} and id = ${task.id}`);
@@ -653,7 +654,13 @@ export async function giveAgentTask(
       say: input.say ?? null,
     },
   ]);
-  await knows(tx, scope, by, { ...task, owner: input.owner, ownerEpoch: task.ownerEpoch + 1 }, all);
+  await knows(
+    tx,
+    scope,
+    by,
+    { ...task, owner: input.owner, ownerEpoch: task.ownerEpoch + 1 },
+    known,
+  );
   return yes;
 }
 
@@ -676,15 +683,15 @@ export async function changeAgentTaskText(
     return no("not_allowed");
   }
   if (task.state !== "open") return no("already_settled");
-  const { words, all } = await had(tx, scope, facts, by, task);
-  if (!words) return no("changed");
+  const known = await had(tx, scope, facts, by, task);
+  if (known === null) return no("changed");
   await tx.execute(sql`update agent_tasks set
       title = ${input.title === undefined ? sql`title` : clean(input.title)},
       body = ${input.body === undefined ? sql`body` : clean(input.body)},
       text_revision = text_revision + 1, updated_at = now()
     where workspace_id = ${scope.workspaceId} and id = ${task.id}`);
   await log(tx, scope, by, [{ taskId: task.id, kind: "changed" }]);
-  await knows(tx, scope, by, { ...task, textRevision: task.textRevision + 1 }, all);
+  await knows(tx, scope, by, { ...task, textRevision: task.textRevision + 1 }, known);
   return yes;
 }
 
@@ -785,7 +792,7 @@ export async function settleAgentTask(
       return { ok: false, why: "unread_results", unread: items };
     }
   }
-  await close(tx, scope, by, task, input.state, input.say, true);
+  await close(tx, scope, by, task, input.state, input.say, task.needsRevision);
   return yes;
 }
 
@@ -804,8 +811,8 @@ export async function dropAgentTask(
     return no("not_allowed");
   }
   if (task.state !== "open") return no("already_settled");
-  const { all } = await had(tx, scope, facts, by, task);
-  await close(tx, scope, by, task, "dropped", input.say, all);
+  const known = await had(tx, scope, facts, by, task);
+  await close(tx, scope, by, task, "dropped", input.say, known);
   return yes;
 }
 
@@ -825,8 +832,8 @@ export async function reopenAgentTask(
   }
   if (task.state === "open") return no("still_open");
   if (task.aboveState !== null && task.aboveState !== "open") return no("settled_above");
-  const { words, all } = await had(tx, scope, facts, by, task);
-  if (!words) return no("changed");
+  const known = await had(tx, scope, facts, by, task);
+  if (known === null) return no("changed");
   await tx.execute(sql`update agent_tasks set state = 'open', settled_at = null,
       settled_revision = settled_revision + 1, updated_at = now()
     where workspace_id = ${scope.workspaceId} and id = ${task.id}`);
@@ -835,7 +842,7 @@ export async function reopenAgentTask(
   await shift.write(tx, scope);
   await log(tx, scope, by, [{ taskId: task.id, kind: "reopened", say: input.say }]);
   const settledRevision = task.settledRevision + 1;
-  await knows(tx, scope, by, { ...task, state: "open", settledRevision }, all);
+  await knows(tx, scope, by, { ...task, state: "open", settledRevision }, known);
   return yes;
 }
 
