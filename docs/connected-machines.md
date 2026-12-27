@@ -1922,7 +1922,14 @@ is outside the browser API contract-revision fence, like device polling and toke
 exchange. Its install-key, enrollment-generation and revocation checks still apply
 in production.
 
-A NATS authentication refusal suspends dialing for that exact saved connection;
+One agent process holds a machine's connection. If it ends without saying goodbye (a
+crash or a forced close), the server keeps the connection for it until 20 seconds after
+its last heartbeat, and refuses a new process just as it refuses a rejected login. After
+a refusal the agent therefore tries the same credentials once more, 22 to 24 seconds
+later, or at once with renewed ones. A second live agent is refused both times, and the
+first keeps the connection.
+
+A second NATS authentication refusal suspends dialing for that exact saved connection;
 it is not treated as an ordinary network outage. The existing renewal loop checks
 it even when its bearer is not near expiration. A successful renewal clears the
 suspension and the live file reconciler resumes that link. An explicit

@@ -7,14 +7,14 @@ use opengeni_agent_proto::v1;
 use prost::Message as _;
 use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
 use super::lanes::{follow_compute_relay, publish_bulk_lane, ServingControl, BULK_CHANNEL_DEPTH};
 use super::links::WorkspaceLink;
 use super::liveness::server_silent;
 use super::retired::{answer_until, RetiredControl};
 use super::signals::{transport_loss_outcome, TransportLossKind, TransportLossSignal};
-use super::{ConnectionOutcome, Supervisor, SupervisorError, DEFAULT_HEARTBEAT};
+use super::{ConnectionOutcome, Redials, Supervisor, SupervisorError, DEFAULT_HEARTBEAT};
 
 /// NATS reports the remaining lifetime of the user JWT on the connected socket.
 pub(super) const NATS_USER_INFO: &str = "$SYS.REQ.USER.INFO";
@@ -240,12 +240,12 @@ async fn link_silent(link: &WorkspaceLink<impl Platform>, client: &async_nats::C
 
 impl<P: Platform + 'static> Supervisor<P> {
     /// Establishes one connection, sends the hello, then serves RPCs + heartbeats
-    /// until the connection drops or shutdown is requested. Resets the backoff on
-    /// a successful connect so the NEXT blip starts from the base again.
+    /// until the connection drops or shutdown is requested. Resets `redials`
+    /// on a successful connect so the NEXT blip starts from the base again.
     pub(super) async fn serve_one_connection(
         &self,
         link: &WorkspaceLink<P>,
-        backoff: &mut Backoff,
+        redials: &mut Redials,
         reconnect: &mut tokio::sync::watch::Receiver<u64>,
         prepared: Option<Box<PreparedNats>>,
         retired: &tokio::sync::mpsc::UnboundedSender<RetiredControl>,
@@ -312,7 +312,7 @@ impl<P: Platform + 'static> Supervisor<P> {
         let outcome = if let Err(outcome) = greeted {
             outcome
         } else {
-            backoff.reset();
+            redials.reset();
             self.engine
                 .set_link_max_payload(&link.connection_id, client.server_info().max_payload);
             self.serve_connection_generation(
@@ -393,19 +393,7 @@ impl<P: Platform + 'static> Supervisor<P> {
         };
         let control = match connect {
             Ok(connection) => connection,
-            Err(e @ SupervisorError::Authentication(_)) => {
-                // Renewal runs independently and the file watcher adopts fresh
-                // credentials. Explicit reconnect is recovery only when the
-                // existing grant/key cannot authorize automatic renewal.
-                let reconnect_command = rejected_bearer_reconnect_command(
-                    link.api_url.as_deref(),
-                    &link.creds.workspace_id,
-                );
-                error!(
-                    connection_id = %link.connection_id,
-                    error = %e,
-                    "control plane rejected this connection's credentials; transport retries paused pending renewal. Inspect `opengeni-agent connections`; if reconnect is required, use `{reconnect_command}`"
-                );
+            Err(SupervisorError::Authentication(_)) => {
                 return Err(ConnectionOutcome::AuthenticationRejected(bearer));
             }
             Err(e) => return Err(ConnectionOutcome::Disconnected(e.to_string())),
