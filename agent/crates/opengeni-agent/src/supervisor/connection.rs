@@ -748,8 +748,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                 "no enrollment bearer; re-enroll to obtain a control-plane credential".to_string(),
             ));
         }
-        // Repeating a dial is harmless, and the one refused address may not be the
-        // last one tried, whose error the client reports.
+        // Repeating a dial is harmless, whatever its addresses failed on.
         opengeni_agent_tls::redial_untrusted(|| Box::pin(self.dial_once(link, bearer))).await
     }
 
