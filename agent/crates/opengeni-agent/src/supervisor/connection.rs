@@ -27,18 +27,24 @@ pub(super) const NATS_ROTATION_MARGIN: Duration = Duration::from_secs(30);
 /// its agent is restarted. Generous, since a dial may try several addresses.
 pub(super) const DIAL_DEADLINE: Duration = Duration::from_secs(60);
 
-/// Heuristically classify a NATS connect error as an AUTHENTICATION denial (the
-/// callout rejected the bearer) vs a generic transport disconnect. async-nats
-/// surfaces both denials and handshake timeouts using "authorization" or
-/// "authentication". A timeout does not establish a credential rejection, so
-/// exclude it before recognizing denial messages.
-pub(super) fn is_authentication_error(err: &async_nats::ConnectError) -> bool {
-    message_is_authentication_denial(&err.to_string())
+/// Whether the server itself rejected the machine's credentials.
+///
+/// Only the server's own answer counts. What the TLS, DNS or network layer
+/// reports never does: its text can say "authentication" too, as when a
+/// certificate isn't meant for a server or is issued to such a name. Taken for a
+/// rejection, that would stop the machine from dialing.
+pub(super) fn is_authentication_error(error: &async_nats::ConnectError) -> bool {
+    match std::error::Error::source(error).and_then(|source| source.downcast_ref()) {
+        Some(async_nats::ServerError::AuthorizationViolation) => true,
+        Some(async_nats::ServerError::Other(message)) => message_is_authentication_denial(message),
+        _ => false,
+    }
 }
 
-/// The string predicate behind [`is_authentication_error`], split out so it is
-/// unit-testable without constructing an `async_nats::ConnectError`.
-pub(super) fn message_is_authentication_denial(message: &str) -> bool {
+/// Whether a server's error text denies the credentials. NATS has no code for
+/// it, and an authentication timeout, which uses the same words, does not
+/// establish a rejection.
+fn message_is_authentication_denial(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     if lower.contains("timeout") || lower.contains("timed out") {
         return false;

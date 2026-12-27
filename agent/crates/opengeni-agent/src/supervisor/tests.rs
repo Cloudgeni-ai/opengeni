@@ -13,8 +13,8 @@ use super::agent_update::native_update_blockers;
 use super::agent_update::UPDATE_IDLE_RECHECK;
 use super::agent_update::{start_verified_update, update_busy_code, update_unavailable_response};
 use super::connection::{
-    message_is_authentication_denial, message_is_expected_credential_rotation, rpc_messages,
-    ConnectedNats, GenerationEnds, DIAL_DEADLINE,
+    is_authentication_error, message_is_expected_credential_rotation, rpc_messages, ConnectedNats,
+    GenerationEnds, DIAL_DEADLINE,
 };
 #[cfg(unix)]
 use super::handover::hand_over_for_update;
@@ -1893,29 +1893,53 @@ fn update_reservation_is_process_global_and_retry_idempotent() {
 }
 
 #[test]
-fn classifies_auth_denials_vs_transport_blips() {
-    // The callout-deny messages async-nats surfaces are classified as auth
-    // denials (the agent then logs "re-enroll" rather than a generic blip).
-    assert!(message_is_authentication_denial("Authorization Violation"));
-    assert!(message_is_authentication_denial(
-        "user authentication expired"
+fn only_the_servers_own_answer_rejects_the_credentials() {
+    use async_nats::{ConnectError, ConnectErrorKind, ServerError};
+    use rustls::{pki_types::ServerName, CertificateError, ExtendedKeyPurpose};
+
+    let rejected = |kind, answer| is_authentication_error(&ConnectError::with_source(kind, answer));
+    assert!(rejected(
+        ConnectErrorKind::AuthorizationViolation,
+        ServerError::AuthorizationViolation
     ));
-    assert!(message_is_authentication_denial("AUTH VIOLATION"));
-    assert!(message_is_authentication_denial(
-        "nats: authentication error"
-    ));
-    // A plain transport drop is NOT an auth denial.
-    assert!(!message_is_authentication_denial("connection refused"));
-    assert!(!message_is_authentication_denial("broken pipe"));
-    // An unfinished auth handshake does not prove the credentials were rejected.
-    for message in [
-        "IO error: nats: Authentication Timeout",
-        "authentication timed out",
-        "authorization timeout",
-        "authorization timed out",
+    for (message, denied) in [
+        ("User Authentication Expired", true),
+        ("Auth Violation", true),
+        ("Authentication Error", true),
+        // An unfinished handshake does not prove the credentials were rejected.
+        ("Authentication Timeout", false),
+        ("authorization timed out", false),
+        ("maximum connections exceeded", false),
     ] {
-        assert!(!message_is_authentication_denial(message), "{message}");
+        let answer = ServerError::Other(message.to_string());
+        assert_eq!(rejected(ConnectErrorKind::Io, answer), denied, "{message}");
     }
+
+    // A refused certificate, as the client reports it, can use the same words.
+    for reason in [
+        CertificateError::InvalidPurposeContext {
+            required: ExtendedKeyPurpose::ServerAuth,
+            presented: vec![ExtendedKeyPurpose::ClientAuth],
+        },
+        CertificateError::NotValidForNameContext {
+            expected: ServerName::try_from("nats.example.com").unwrap(),
+            presented: vec!["DnsName(\"authentication.example.com\")".to_string()],
+        },
+    ] {
+        let refused = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(reason),
+        );
+        let error = ConnectError::from(refused);
+        assert!(error.to_string().contains("authentication"), "{error}");
+        assert!(!is_authentication_error(&error), "{error}");
+    }
+    assert!(!is_authentication_error(&ConnectError::from(
+        std::io::Error::from(std::io::ErrorKind::ConnectionRefused)
+    )));
+    assert!(!is_authentication_error(&ConnectError::new(
+        ConnectErrorKind::TimedOut
+    )));
 }
 
 #[test]
