@@ -117,6 +117,20 @@ export type CodexRealtimeControllerSnapshot = {
    */
   failureCode?: CodexRealtimeFailureCode | null;
   /**
+   * Set while the voice service refuses the call because it is busy and the
+   * controller keeps trying by itself. It stays set from the first refusal,
+   * through the waits and the tries, until the call connects, is stopped or
+   * gives up (then `status` is `error` with `failureCode: "rate_limited"`). A
+   * host that draws its own call button says so while it is set, and offers
+   * `stop()` as the way to cancel. `reconnecting` is true for a call that was
+   * already under way and lost its connection, false for one that has not
+   * started yet. `retryAt` is when the service said it has room again (epoch
+   * milliseconds), for showing about how long is left; the next try follows
+   * within a few seconds of it. It is null when the service didn't say, and
+   * moves when a later try is refused with a new time. Null or absent otherwise.
+   */
+  busyRetry?: { reconnecting: boolean; retryAt: number | null } | null;
+  /**
    * Live video on the call: whether the caller can share it now (the model
    * takes video and the connection negotiated it) and what they share.
    * `track` is the shared track itself, for a local preview (the controller
@@ -334,7 +348,8 @@ export type CodexRealtimeController = {
   subscribe(listener: (snapshot: CodexRealtimeControllerSnapshot) => void): () => void;
   /**
    * Start a call. Resolves once voice is live, or without connecting when
-   * `stop()` ended the start first: a cancelled start is not a failure.
+   * `stop()` ended the start first (a cancelled start is not a failure) or the
+   * voice service is busy and the call keeps trying (`snapshot().busyRetry`).
    */
   start(): Promise<void>;
   observeLifecycle(lifecycle: SessionRealtimeLifecycleProjection | null): Promise<void>;
@@ -369,6 +384,8 @@ export type ConnectionRuntime = {
   generation: number;
   transport: CodexRealtimeWebrtcSession;
   bridge: CodexRealtimeV3Bridge;
+  /** Whether the path is healthy and the session on it is still open. */
+  connected(): boolean;
   /** Watches the live call for silent audio; absent where stats are unavailable. */
   audioFlow: RealtimeAudioFlowWatch | null;
 };

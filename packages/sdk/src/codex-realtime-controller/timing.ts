@@ -32,6 +32,48 @@ export const ROTATION_QUIET_POLL_MS = 500;
 
 export const DEFAULT_RECONNECT_BACKOFF_MS = [250, 1_000, 2_000, 5_000] as const;
 
+// A call refused because the voice service is busy (`rate_limited`) waits longer
+// than after any other failure: the provider counts call starts per minute, so
+// quick attempts can only be refused again. These waits apply when the server
+// doesn't say how long to wait; the last one repeats.
+export const BUSY_RETRY_WAITS_MS = [10_000, 20_000, 30_000] as const;
+
+// How long a busy call keeps trying before it ends and asks the person to try
+// again. Without a wait from the server: one whole per-minute window, and time
+// for one more try after it. With one, the person sees the time left and every
+// try has a real chance, so the call may wait for a few windows when others
+// take the free places first.
+export const BUSY_RETRY_LIMIT_MS = 90_000;
+export const BUSY_RETRY_SERVER_WAIT_LIMIT_MS = 180_000;
+
+// People who wait for the same place would all try in the same instant, so each
+// adds a random part of this to the server's wait.
+export const BUSY_RETRY_SPREAD_MS = 3_000;
+
+/**
+ * How long to wait before a busy call's next try, or null to give up. A server
+ * wait is kept in full (the caller adds the spread), so one that ends after its
+ * limit gives up at once instead of trying early. Without one, the last try
+ * lands on the limit.
+ */
+export function busyRetryDelayMs(input: {
+  /** How many times in a row the call has been refused, from 1. */
+  refusals: number;
+  /** Time since the first of those refusals. */
+  elapsedMs: number;
+  /** The wait the server asked for, when it did. */
+  retryAfterMs: number | null;
+}): number | null {
+  if (input.retryAfterMs !== null) {
+    const ends = input.elapsedMs + input.retryAfterMs;
+    return ends <= BUSY_RETRY_SERVER_WAIT_LIMIT_MS ? input.retryAfterMs : null;
+  }
+  const remaining = BUSY_RETRY_LIMIT_MS - input.elapsedMs;
+  if (remaining <= 0) return null;
+  const wait = BUSY_RETRY_WAITS_MS[Math.min(input.refusals, BUSY_RETRY_WAITS_MS.length) - 1]!;
+  return Math.min(wait, remaining);
+}
+
 export const MAX_BROWSER_TIMEOUT_MS = 2_147_483_647;
 
 export function positiveDuration(value: number, name: string): number {

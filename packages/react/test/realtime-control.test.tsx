@@ -1195,12 +1195,114 @@ describe("ordinary session Codex realtime control", () => {
     ).not.toContain("max-sm:hidden");
   });
 
+  test.each(["split", "settings-only", "context", "none"] as const)(
+    "a call a busy service makes wait says why, once, and its button cancels it (%s)",
+    async (modelMenu) => {
+      const pressed: string[] = [];
+      const render = (snapshot: SessionRealtimeControllerSnapshot) =>
+        act(async () =>
+          root.render(
+            <TooltipProvider>
+              <RealtimeVoiceControl
+                modelMenu={modelMenu}
+                snapshot={snapshot}
+                canStart={false}
+                modelAvailable
+                selectedModel={settingsModel}
+                models={[settingsModel]}
+                onStart={async () => void pressed.push("start")}
+                onStop={async () => void pressed.push("stop")}
+                onRetry={async () => void pressed.push("retry")}
+                onRetryAudibleOutput={async () => undefined}
+                onSetInputMuted={() => undefined}
+                onSetOutputMuted={() => undefined}
+              />
+            </TooltipProvider>,
+          ),
+        );
+      const busy = (
+        reconnectAttempt: number,
+        reconnecting: boolean,
+        retryAt: number | null = null,
+      ) => ({
+        ...idle,
+        status: "recovering" as const,
+        realtimeId: activeMode.id,
+        mode: activeMode,
+        microphone: "active" as const,
+        reconnectAttempt,
+        error: "Hosted voice connection was rejected",
+        failureCode: "rate_limited" as const,
+        busyRetry: { reconnecting, retryAt },
+        diagnostic: {
+          kind: "negotiation_failure" as const,
+          message: "Hosted voice connection was rejected",
+          recoverable: true,
+          connectionGeneration: 1,
+          attempt: reconnectAttempt,
+        },
+      });
+      const button = () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="realtime-primary-action"]')!;
+      const reason = () =>
+        container
+          .querySelector('[data-testid="realtime-busy"]')
+          ?.textContent?.replaceAll("\u00a0", " ");
+
+      await render(busy(1, false));
+      expect(reason()).toBe("Voice calls are busy. Trying again…");
+      expect(button().getAttribute("aria-label")).toBe("Cancel call");
+      const region = container.querySelector('[role="status"]')!;
+      expect(region.textContent).toBe("Voice calls are busy. Trying again…");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      const read: string[] = [];
+      const observer = new MutationObserver(() => read.push(region.textContent ?? ""));
+      observer.observe(region, { childList: true, characterData: true, subtree: true });
+      await render(busy(2, false));
+      // The time left shows, but changing it isn't read out.
+      await render(busy(3, false, Date.now() + 58_000));
+      expect(reason()).toBe("Voice calls are busy. Trying again in about 60 s");
+      await render(busy(4, false, Date.now() + 5_050));
+      expect(reason()).toBe("Voice calls are busy. Trying again in about 10 s");
+      await act(async () => await new Promise((resolve) => setTimeout(resolve, 120)));
+      expect(reason()).toBe("Voice calls are busy. Trying again in about 5 s");
+      await render(busy(4, false, Date.now() - 1));
+      expect(reason()).toBe("Voice calls are busy. Trying again…");
+      expect(read).toEqual([]);
+      observer.disconnect();
+      expect(document.body.textContent).not.toContain("rejected");
+
+      await act(async () => button().click());
+      expect(pressed).toEqual(["stop"]);
+
+      await render(busy(1, true));
+      expect(reason()).toBe("Voice calls are busy. Reconnecting…");
+      await render(busy(1, true, Date.now() + 29_000));
+      expect(reason()).toBe("Voice calls are busy. Reconnecting in about 30 s");
+      expect(button().getAttribute("aria-label")).toBe("End call");
+
+      await render({ ...idle, status: "error", error: "x", failureCode: "rate_limited" });
+      expect(reason()).toBeUndefined();
+      expect(container.textContent).toContain(
+        "Voice calls are busy right now. Try again in a minute.",
+      );
+    },
+  );
+
   test("a call counts as on (the host hides Stop) only while live or reconnecting", async () => {
     const live = { ...idle, realtimeId: activeMode.id, mode: activeMode };
     expect(realtimeCallLive(idle)).toBe(false);
     expect(realtimeCallLive({ ...idle, status: "starting" })).toBe(false);
     expect(realtimeCallLive({ ...live, status: "active" })).toBe(true);
     expect(realtimeCallLive({ ...live, status: "recovering" })).toBe(true);
+    // Waiting for a busy service: a dropped call is still on, a first one never was.
+    const waiting = { ...live, status: "recovering" as const };
+    expect(realtimeCallLive({ ...waiting, busyRetry: { reconnecting: true, retryAt: null } })).toBe(
+      true,
+    );
+    expect(
+      realtimeCallLive({ ...waiting, busyRetry: { reconnecting: false, retryAt: null } }),
+    ).toBe(false);
     expect(realtimeCallLive({ ...live, status: "stopping" })).toBe(false);
     expect(realtimeCallLive({ ...live, status: "lost_owner" })).toBe(false);
     expect(realtimeCallLive({ ...idle, status: "error" })).toBe(false);

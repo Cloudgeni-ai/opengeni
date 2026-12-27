@@ -100,6 +100,15 @@ export function codexRealtimeFailureCode(error: unknown): CodexRealtimeFailureCo
     : null;
 }
 
+/** The wait the server asked for before another try, or null when it gave none. */
+export function realtimeRetryAfterMs(error: unknown): number | null {
+  const seconds = (error as { details?: Record<string, unknown> } | null)?.details
+    ?.retryAfterSeconds;
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+    ? Math.ceil(seconds * 1_000)
+    : null;
+}
+
 export class CodexRealtimeGenerationError extends Error {
   readonly name = "CodexRealtimeGenerationError";
 }

@@ -222,10 +222,12 @@ export function SessionRealtimeControl(props: {
 
 /**
  * Whether a call is on in this tab: live, or reconnecting after a drop. Not
- * while it is still connecting, ending, failed or owned by another tab.
+ * while it is still connecting (also when a busy service makes a first call
+ * wait), ending, failed or owned by another tab.
  */
 export function realtimeCallLive(snapshot: SessionRealtimeControllerSnapshot): boolean {
   if (snapshot.mode?.state !== "active") return false;
+  if (snapshot.busyRetry && !snapshot.busyRetry.reconnecting) return false;
   return snapshot.status === "active" || snapshot.status === "recovering";
 }
 

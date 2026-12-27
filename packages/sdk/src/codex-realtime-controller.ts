@@ -21,6 +21,7 @@ import {
   codexRealtimeRefusal,
   isAbortError,
   microphoneFailureMessage,
+  realtimeRetryAfterMs,
   safeError,
 } from "./codex-realtime-controller/failures";
 import {
@@ -35,6 +36,8 @@ import {
   readOwnerRecord,
 } from "./codex-realtime-controller/owner-record";
 import {
+  BUSY_RETRY_SPREAD_MS,
+  BUSY_RETRY_WAITS_MS,
   CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS,
   CONNECTION_TICKET_WAIT_MS,
   DEFAULT_CONNECTION_ROTATION_INTERVAL_MS,
@@ -46,6 +49,7 @@ import {
   REALTIME_EVENTS_DATA_CHANNEL_ID,
   ROTATION_QUIET_POLL_MS,
   ROTATION_QUIET_SETTLE_MS,
+  busyRetryDelayMs,
   positiveDuration,
   validateReconnectBackoff,
 } from "./codex-realtime-controller/timing";
@@ -187,6 +191,7 @@ export function createCodexRealtimeController(
     error: null,
     refusal: null,
     failureCode: null,
+    busyRetry: null,
     video: { available: false, source: null, track: null },
   };
   let active: ConnectionRuntime | null = null;
@@ -240,6 +245,9 @@ export function createCodexRealtimeController(
   let generation = 0;
   let reconnectAttempt = 0;
   let recoveryTerminal = false;
+  // The voice service refusing this call as busy: since when, and how many
+  // times in a row. Null whenever the last failure was another one.
+  let busy: { since: number; refusals: number } | null = null;
   // Whether this mode ever reached a live provider connection. A definitive
   // failure before that ends the mode instead of leaving an empty call open.
   let connectedInMode = false;
@@ -318,6 +326,11 @@ export function createCodexRealtimeController(
   };
 
   const publish = (patch: Partial<CodexRealtimeControllerSnapshot>): void => {
+    // Only a call that is still trying to connect can be waiting for a busy service.
+    if (patch.status !== undefined && patch.status !== "recovering") {
+      busy = null;
+      patch = { ...patch, busyRetry: null };
+    }
     state = { ...state, ...patch };
     for (const listener of listeners) listener({ ...state });
   };
@@ -794,7 +807,8 @@ export function createCodexRealtimeController(
   const scheduleRecovery = (
     cause: RecoveryCause,
     replaceMicrophone: boolean,
-    immediate = false,
+    /** Overrides the usual reconnect backoff. */
+    delayMs?: number,
   ): void => {
     if (closed || stopping || recoveryTerminal || !owner || state.mode?.state !== "active") return;
     if (connectionTask || reconnectTimer !== null) return;
@@ -815,9 +829,8 @@ export function createCodexRealtimeController(
       diagnostic: diagnostic(kind, message, true),
       error: cause === "rotation" ? null : message,
     });
-    const delay = immediate
-      ? 0
-      : reconnectBackoff[Math.min(reconnectAttempt, reconnectBackoff.length - 1)]!;
+    const delay =
+      delayMs ?? reconnectBackoff[Math.min(reconnectAttempt, reconnectBackoff.length - 1)]!;
     reconnectTimer = scheduleTimeout(() => {
       reconnectTimer = null;
       const record = owner;
@@ -831,6 +844,8 @@ export function createCodexRealtimeController(
           publish({ reconnectAttempt: 0 });
         })
         .catch(async (error: unknown) => {
+          // A late answer to an attempt the person cancelled is not news.
+          if (owner?.operationId !== record.operationId) return;
           connectionTask = null;
           await handleConnectionFailure(error, cause, replaceMicrophone);
         })
@@ -847,6 +862,11 @@ export function createCodexRealtimeController(
   ): Promise<void> => {
     if (closed || stopping || isAbortError(error)) return;
     const message = safeError(error);
+    const failureCode = codexRealtimeFailureCode(error);
+    if (failureCode !== "rate_limited") {
+      busy = null;
+      if (state.busyRetry) publish({ busyRetry: null });
+    }
     if (error instanceof CodexRealtimeMicrophoneError) {
       if (error.code !== "track_ended" && !connectedInMode) {
         // No conversation exists yet: end the call and say how to fix the
@@ -913,15 +933,64 @@ export function createCodexRealtimeController(
       });
       return;
     }
+    let busyDelay: number | null = null;
+    let retryAt: number | null = null;
+    if (failureCode === "rate_limited") {
+      const retryAfterMs = realtimeRetryAfterMs(error);
+      if (cause !== "microphone" && active?.connected()) {
+        postponeReplacement(retryAfterMs);
+        return;
+      }
+      const at = now().getTime();
+      busy = { since: busy?.since ?? at, refusals: (busy?.refusals ?? 0) + 1 };
+      busyDelay = busyRetryDelayMs({
+        refusals: busy.refusals,
+        elapsedMs: at - busy.since,
+        retryAfterMs,
+      });
+      if (busyDelay === null) {
+        await endAfterFailure(message, { failureCode });
+        return;
+      }
+      if (retryAfterMs !== null) {
+        retryAt = at + retryAfterMs;
+        busyDelay += Math.floor(Math.random() * BUSY_RETRY_SPREAD_MS);
+      }
+    }
     reconnectAttempt += 1;
     publish({
       status: "recovering",
       reconnectAttempt,
       diagnostic: diagnostic("negotiation_failure", message, true),
       error: message,
-      failureCode: codexRealtimeFailureCode(error),
+      failureCode,
+      // A reload finds a call that was already under way.
+      busyRetry: busy ? { reconnecting: connectedInMode || cause === "reload", retryAt } : null,
     });
-    scheduleRecovery(cause === "rotation" ? "reconnect" : cause, replaceMicrophone);
+    scheduleRecovery(
+      cause === "rotation" ? "reconnect" : cause,
+      replaceMicrophone,
+      busyDelay ?? undefined,
+    );
+  };
+
+  // The service was too busy to replace a connection that still works (a due
+  // rotation): the call simply goes on, and the replacement is tried later.
+  const postponeReplacement = (retryAfterMs: number | null): void => {
+    reconnectAttempt = 0;
+    publish({
+      status: "active",
+      reconnectAttempt,
+      diagnostic: null,
+      error: null,
+      failureCode: null,
+    });
+    startTimers(
+      Math.min(
+        retryAfterMs ?? BUSY_RETRY_WAITS_MS.at(-1)!,
+        DEFAULT_CONNECTION_ROTATION_MAX_DEFERRAL_MS,
+      ),
+    );
   };
 
   const onBridgeFatal = (
@@ -942,7 +1011,7 @@ export function createCodexRealtimeController(
       diagnostic: diagnostic("negotiation_failure", fatal.message, true, targetGeneration),
       error: fatal.message,
     });
-    scheduleRecovery("reconnect", false, true);
+    scheduleRecovery("reconnect", false, 0);
   };
 
   const onConnectionHealth = (
@@ -954,8 +1023,23 @@ export function createCodexRealtimeController(
       pendingAbort?.abort(new Error(`Codex realtime replacement ${health} before activation`));
       return;
     }
-    if (active?.generation !== targetGeneration || health === "connected") return;
-    scheduleRecovery("reconnect", false);
+    if (active?.generation !== targetGeneration) return;
+    if (health !== "connected") {
+      scheduleRecovery("reconnect", false);
+      return;
+    }
+    // A short drop healed while a busy service made its replacement wait.
+    if (
+      reconnectTimer !== null &&
+      state.busyRetry &&
+      active.connected() &&
+      codexRealtimeMicrophoneHealthy(microphone)
+    ) {
+      const { retryAt } = state.busyRetry;
+      unscheduleTimeout(reconnectTimer);
+      reconnectTimer = null;
+      postponeReplacement(retryAt === null ? null : Math.max(retryAt - now().getTime(), 0));
+    }
   };
 
   const onMicrophoneEnded = (targetGeneration: number): void => {
@@ -974,16 +1058,16 @@ export function createCodexRealtimeController(
       return;
     }
     if (active?.generation !== targetGeneration) return;
-    scheduleRecovery("microphone", true, true);
+    scheduleRecovery("microphone", true, 0);
   };
 
-  const startTimers = (): void => {
+  const startTimers = (rotateAfterMs = rotationInterval): void => {
     stopTimers();
     startActiveIntervals();
     rotationTimer = scheduleTimeout(() => {
       rotationTimer = null;
       rotateWhenQuiet(now().getTime() + rotationMaxDeferral);
-    }, rotationInterval);
+    }, rotateAfterMs);
   };
 
   // Whether the live connection is at a quiet moment: the voice is not speaking
@@ -1015,7 +1099,7 @@ export function createCodexRealtimeController(
     if (closed || stopping) return;
     const current = active;
     if (!current || now().getTime() >= deadline || connectionQuiet(current)) {
-      scheduleRecovery("rotation", false, true);
+      scheduleRecovery("rotation", false, 0);
       return;
     }
     rotationTimer = scheduleTimeout(() => {
@@ -1322,7 +1406,14 @@ export function createCodexRealtimeController(
         callClockMs: () => callRecorder?.clockMs() ?? null,
       });
       audioFlow = startAudioFlow(targetGeneration, connected);
-      active = { generation: targetGeneration, transport: connected, bridge, audioFlow };
+      active = {
+        generation: targetGeneration,
+        transport: connected,
+        bridge,
+        audioFlow,
+        // A drained session has ended although its path may still look healthy.
+        connected: () => transportHealth === "connected" && connected.events.readyState === "open",
+      };
       connectedInMode = true;
       connected.setOutputMuted(state.outputMuted);
       recoveryTerminal = false;
@@ -1534,7 +1625,7 @@ export function createCodexRealtimeController(
     if (reconnectTimer !== null) unscheduleTimeout(reconnectTimer);
     reconnectTimer = null;
     const replace = !codexRealtimeMicrophoneHealthy(microphone);
-    scheduleRecovery(replace ? "microphone" : "manual", replace, true);
+    scheduleRecovery(replace ? "microphone" : "manual", replace, 0);
   };
 
   const retryAudibleOutput = async (): Promise<boolean> => {
@@ -1629,7 +1720,9 @@ export function createCodexRealtimeController(
             : {}),
         });
       }
-      if (refusal) return;
+      // Refused by a busy service, the call is still starting: it tries again
+      // by itself, and gives up in the snapshot.
+      if (refusal || state.busyRetry) return;
       throw error;
     } finally {
       // A start that ended without connecting must not finish acquiring later.
@@ -1645,6 +1738,10 @@ export function createCodexRealtimeController(
       return;
     }
     stopping = true;
+    // Nobody hears a call that waits for a busy service: let go of the
+    // microphone now, not once the server has ended the call.
+    const waitingForService = Boolean(state.busyRetry);
+    if (waitingForService) releaseMicrophone();
     publish({
       status: "stopping",
       diagnostic: diagnostic("terminal_stop", "Stopping realtime and releasing media", false),
@@ -1700,6 +1797,12 @@ export function createCodexRealtimeController(
       }
       if (response.mode.state === "ended") transitionEnded("Realtime stopped by this browser");
     } catch (error) {
+      if (waitingForService) {
+        // Cancelled for good: there is nothing to go back to, and the lease,
+        // no longer extended, lapses on its own.
+        transitionEnded();
+        return;
+      }
       stopping = false;
       owner = currentOwner;
       startActiveIntervals();
@@ -1769,6 +1872,13 @@ export function createCodexRealtimeController(
       await startCall();
     },
     observeLifecycle: async (lifecycle) => {
+      // A busy call already waits for its next try. Its own events must not
+      // start one early.
+      if (
+        busy &&
+        (!lifecycle || (lifecycle.state === "active" && lifecycle.realtimeId === state.realtimeId))
+      )
+        return;
       if (!lifecycle) {
         if (recoveryTerminal && state.mode?.state === "active") return;
         const record = readOwnerRecord(storage, storageKey, options);

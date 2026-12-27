@@ -113,12 +113,48 @@ export function realtimeFailureText(
   }
 }
 
+/** {@link realtimeBusyRetryText} as its two sentences: the reason, and what the call does. */
+export function realtimeBusyRetryParts(
+  t: OpenGeniText,
+  snapshot: Pick<SessionRealtimeControllerSnapshot, "busyRetry">,
+  secondsLeft: number | null = null,
+): { reason: string; action: string } | null {
+  if (!snapshot.busyRetry) return null;
+  const { reconnecting } = snapshot.busyRetry;
+  return {
+    reason: t("realtime.busyRetry.busy"),
+    action:
+      secondsLeft === null
+        ? t(reconnecting ? "realtime.busyRetry.reconnecting" : "realtime.busyRetry.tryingAgain")
+        : t(
+            reconnecting ? "realtime.busyRetry.reconnectingIn" : "realtime.busyRetry.tryingAgainIn",
+            { seconds: secondsLeft },
+          ),
+  };
+}
+
+/**
+ * What to say while a busy voice service refuses a call that keeps trying by
+ * itself (the snapshot's `busyRetry`), or null when none does. Without
+ * `secondsLeft` (see `useRealtimeBusySecondsLeft`) the words stay the same
+ * through every wait and try, so a screen reader reads them once.
+ */
+export function realtimeBusyRetryText(
+  t: OpenGeniText,
+  snapshot: Pick<SessionRealtimeControllerSnapshot, "busyRetry">,
+  secondsLeft: number | null = null,
+): string | null {
+  const parts = realtimeBusyRetryParts(t, snapshot, secondsLeft);
+  return parts && `${parts.reason} ${parts.action}`;
+}
+
 /**
  * The text for a voice call's `error`, in the host's words: its microphone
  * failure, otherwise its coded `failureCode`, otherwise, for a call that
  * ended in `error` with no code (`failureCode: null`, as the SDK's controller
  * reports it), a generic failure. The server's own text stays in `error` for
- * logs. A live reconnect without a code keeps the SDK's detail, and a host
+ * logs. A call that is still trying says that instead of asking the person to
+ * try again. A live reconnect without a code keeps the SDK's detail, and a host
  * controller that leaves `failureCode` out words its own `error`.
  */
 export function realtimeErrorText(
@@ -126,9 +162,12 @@ export function realtimeErrorText(
   snapshot: Pick<SessionRealtimeControllerSnapshot, "error" | "microphone"> & {
     status?: SessionRealtimeControllerSnapshot["status"] | undefined;
     failureCode?: CodexRealtimeFailureCode | null | undefined;
+    busyRetry?: SessionRealtimeControllerSnapshot["busyRetry"] | undefined;
   },
   surface: MicrophoneFailureSurface,
 ): string | null {
+  const busy = realtimeBusyRetryText(t, { busyRetry: snapshot.busyRetry ?? null });
+  if (busy) return busy;
   if (!snapshot.error) return null;
   const microphone = realtimeMicrophoneFailureCode(snapshot.microphone);
   if (microphone) return realtimeMicrophoneFailureText(t, microphone, surface);

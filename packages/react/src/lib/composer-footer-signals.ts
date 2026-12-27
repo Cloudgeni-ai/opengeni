@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useSt
 /**
  * States of controls inside the composer footer that change how the rest of
  * the footer lays out (voice capture, a saved recording or voice error, a
- * failed live-voice start).
+ * failed live-voice start, a call that waits for a busy service).
  *
  * The footer element carries each active state as a `data-footer-*` attribute, so the
  * stylesheet can react with plain attribute selectors. Using
@@ -13,7 +13,8 @@ import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useSt
 export type ComposerFooterSignal =
   | "transcription-capturing"
   | "transcription-attention"
-  | "realtime-attention";
+  | "realtime-attention"
+  | "realtime-busy";
 
 type Report = (signal: ComposerFooterSignal, active: boolean) => void;
 

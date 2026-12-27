@@ -606,6 +606,7 @@ export const composerMessages = {
   "realtime.realtimeControl.billedToYourElevenlabs": "Billed to your ElevenLabs account",
   "realtime.realtimeControl.billedToYourOpenai": "Billed to your OpenAI account",
   "realtime.realtimeControl.bridgeError": "bridge error",
+  "realtime.realtimeControl.cancelCall": "Cancel call",
   "realtime.realtimeControl.chatgptCodexPlan": "ChatGPT / Codex plan",
   "realtime.realtimeControl.checkingVoice": "Checking voice",
   "realtime.realtimeControl.chooseAnotherVoiceModel": "Choose another voice model.",
@@ -729,6 +730,11 @@ export const composerMessages = {
   "realtime.sessionRealtime.voiceIsAlreadyActiveFor": "Voice is already active for this session.",
   "realtime.sessionRealtime.waitForTheCurrentSession":
     "Wait for the current session transition to finish.",
+  "realtime.busyRetry.busy": "Voice calls are busy.",
+  "realtime.busyRetry.reconnecting": "Reconnecting…",
+  "realtime.busyRetry.reconnectingIn": "Reconnecting in about {seconds} s",
+  "realtime.busyRetry.tryingAgain": "Trying again…",
+  "realtime.busyRetry.tryingAgainIn": "Trying again in about {seconds} s",
   "realtime.startFailure.accountUnavailable":
     "This voice model's account isn't available. Check the connection in settings, or choose another voice model.",
   "realtime.startFailure.alreadyActive":

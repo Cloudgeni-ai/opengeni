@@ -20,7 +20,9 @@ export type {
   RealtimeModelOption,
   SessionRealtimeControllerFactory,
 } from "./realtime/session-realtime";
+export { useRealtimeBusySecondsLeft } from "./realtime/busy-seconds-left";
 export {
+  realtimeBusyRetryText,
   realtimeErrorText,
   realtimeFailureText,
   realtimeMicrophoneFailureCode,
