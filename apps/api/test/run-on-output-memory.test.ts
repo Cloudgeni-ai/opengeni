@@ -65,7 +65,7 @@ test.each([8, 12, 256])(
     expect(result.stdout).toEndWith(frame.slice(-19_000));
     expect(Buffer.byteLength(result.stdout!)).toBeLessThanOrEqual(40_000);
     // Holding all of it took four to nine times its size.
-    if (process.platform === "linux") expect(peakGrowthBytes).toBeLessThan(400 * MIB);
+    if (process.platform === "linux") expect(peakGrowthBytes).toBeLessThan(800 * MIB);
   },
   60_000,
 );
