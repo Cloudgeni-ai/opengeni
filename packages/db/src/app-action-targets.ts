@@ -1854,6 +1854,8 @@ export async function savedAppActionApprovalCard(
     sessionId: string;
     turnId: string;
     approvalId: string;
+    /** The tool that asked: an app action, or a session tool on another workspace. */
+    toolName: string;
   },
 ): Promise<
   | {
@@ -1876,9 +1878,9 @@ export async function savedAppActionApprovalCard(
           eq(schema.connectorActionRequests.sessionId, input.sessionId),
           eq(schema.connectorActionRequests.turnId, input.turnId),
           eq(schema.connectorActionRequests.approvalId, input.approvalId),
-          // Only an app action's own card.
+          // Only that call's own card.
           eq(schema.connectorActionRequests.serverId, "opengeni"),
-          eq(schema.connectorActionRequests.toolName, "admin_action_call"),
+          eq(schema.connectorActionRequests.toolName, input.toolName),
         ),
       )
       .limit(1);

@@ -674,7 +674,7 @@ test("a resumed attempt reads the wording its approval was first saved with", as
         })},
         'pending')`;
   });
-  const scope = { accountId: org.accountId, ...ids };
+  const scope = { accountId: org.accountId, ...ids, toolName: "admin_action_call" };
   expect(await savedAppActionApprovalCard(client.db, { ...scope, approvalId: "call-1" })).toEqual({
     title: "Remove the Gmail connection for bendik@cloudgeni.ai?",
     targetFacts: [{ label: "Added", value: "14 Oct 2026, 07:41 UTC" }],
@@ -701,6 +701,14 @@ test("a resumed attempt reads the wording its approval was first saved with", as
   });
   expect(
     await savedAppActionApprovalCard(client.db, { ...scope, approvalId: "call-3" }),
+  ).toBeUndefined();
+  // Nor is an app action's request another tool's.
+  expect(
+    await savedAppActionApprovalCard(client.db, {
+      ...scope,
+      toolName: "session_get",
+      approvalId: "call-1",
+    }),
   ).toBeUndefined();
   // Another turn's request is another question.
   expect(

@@ -222,6 +222,7 @@ export function withSlackBotSendApproval(
       return decision.kind === "block" ? blocked : await inner(withOutcome(call, decision));
     };
   return {
+    ...(policy.asksForSomeCalls ? { asksForSomeCalls: policy.asksForSomeCalls } : {}),
     ...(policy.preview ? { preview: prepareWith(policy.preview) } : {}),
     prepare: prepareWith(policy.prepare),
     ...(policy.approvedEdits ? { approvedEdits: policy.approvedEdits } : {}),

@@ -1289,6 +1289,11 @@ const DECISION_CARD_QUESTIONS: Readonly<Record<string, string>> = {
   answer: "Record your answer on one of your decision cards",
 };
 
+/** Whether a call of this one of Opengeni's own tools can name another workspace. */
+export function reachesOtherWorkspaces(toolName: string): boolean {
+  return Object.hasOwn(OTHER_WORKSPACE_TOOLS, toolName);
+}
+
 /** What a tool call on another workspace reaches there; null for any other call. */
 export type OtherWorkspaceToolCall = {
   toolName: string;
@@ -1305,9 +1310,7 @@ export function otherWorkspaceToolCall(
   args: unknown,
   hereWorkspaceId: string,
 ): OtherWorkspaceToolCall | null {
-  const what = Object.hasOwn(OTHER_WORKSPACE_TOOLS, toolName)
-    ? OTHER_WORKSPACE_TOOLS[toolName]
-    : undefined;
+  const what = reachesOtherWorkspaces(toolName) ? OTHER_WORKSPACE_TOOLS[toolName] : undefined;
   if (what === undefined) return null;
   const call = parsedArguments(args);
   const workspaceId = call?.["workspaceId"];

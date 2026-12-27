@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ListToolsRequestSchema, type ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
 import { type AccessGrant, FIRST_PARTY_MCP_TOOL_NAMES, Permission } from "@opengeni/contracts";
+import { reachesOtherWorkspaces } from "@opengeni/contracts/app-action-workspace-access";
 import { testSettings } from "@opengeni/testing/settings";
 import * as z4 from "zod/v4";
 import type { ApiRouteDeps } from "@opengeni/core";
@@ -60,6 +61,7 @@ function serverForRequest(session: boolean) {
   return buildOpenGeniMcpServer({ settings, db: {} } as unknown as ApiRouteDeps, grant, {
     requestOrigin: "https://api.example.com",
     slackBotAvailable: true,
+    decisionCards: true,
     appActions: session
       ? { access: {} as SessionAdminAccessDispatch, startedByPerson: true, fullAccess: true }
       : null,
@@ -79,6 +81,25 @@ describe("first-party tool schemas", () => {
       );
     });
   }
+
+  // With full access in its own workspace a chat asks before such a call. A tool
+  // that takes a workspace and isn't known to reach one would be refused unasked.
+  test("every tool that takes another workspace is one that asks first", async () => {
+    const { tools } = await list(serverForRequest(true));
+    const takesWorkspace = tools.filter((tool) => tool.inputSchema.properties?.workspaceId);
+    expect(takesWorkspace.map((tool) => tool.name).sort()).toEqual([
+      "decision_card",
+      "session_events",
+      "session_get",
+      "session_pause",
+      "session_queue_message",
+      "session_resume",
+      "session_steer",
+      "session_wait",
+      "sessions_list",
+    ]);
+    expect(takesWorkspace.filter((tool) => !reachesOtherWorkspaces(tool.name))).toEqual([]);
+  });
 
   // Building the schemas of every tool and converting them took about nine
   // tenths of the CPU of a request. A schema written inside registerTool() is
