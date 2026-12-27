@@ -310,7 +310,7 @@ async function connectionsOpenedBeforeTurnStarted(
 }
 
 // Each of these tables is used by one of the claim's reads (SESSION_LATE_READ
-// also by the claim itself and by its later session check).
+// also by the claim itself and by the session read's rerun).
 /** The shared read that loads the session, trigger event and capabilities. */
 const SESSION_READ = "capability_catalog_items";
 /** A later statement of that same read, for the session only. */
@@ -320,7 +320,7 @@ const PROVIDER_READ = "organization_deployment_model_list_prices";
 /** Admission's first read. */
 const ADMISSION_READ = "promotion_enforcement";
 
-/** The session read, and the session check after it, end before admission starts. */
+/** The session read and its rerun in its own transaction end before admission starts. */
 const sessionReadEndsFirst: ClaimOrder = {
   async before(gates) {
     await gates.hold(SESSION_READ);
@@ -366,8 +366,9 @@ const sessionReadOverlapsAdmission: ClaimOrder = {
     await gates.release(PROVIDER_READ);
     await until("admission is reading", () => gates.reached(ADMISSION_READ));
     await gates.release(ADMISSION_READ);
-    // Ending the session read only now keeps the session check that follows it
-    // out of admission's way.
+    // The session read needs a nested transaction, which a shared read can't open,
+    // so it then reruns in a transaction of its own. Ending it only now keeps that
+    // rerun out of admission's way.
     await until("only the session read is left", () => claim.active() === 1);
     await gates.release(SESSION_LATE_READ);
   },
