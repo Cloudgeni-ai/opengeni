@@ -370,6 +370,9 @@ has to say the same in words; it shows where the HTML can't be drawn or breaks.
 `answer`. It belongs to the `notifications` capability. Sub-sessions don't have
 it: their lead decides what a person is asked.
 
+The `priority` of a `post` belongs beside the card. One written inside `card` counts
+the same when there is none beside it; the published schema doesn't mention it.
+
 `post` and `priority` return the card's priority and where it now stands among the
 person's cards from this workspace; `theySetPriority` says the priority is the
 person's own, and `list` gives the reason another agent changed it for. When a

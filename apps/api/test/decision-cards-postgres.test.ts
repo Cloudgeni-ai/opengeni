@@ -2,7 +2,13 @@
 // agent posts with its tool, the person answers over HTTP, and the answer is
 // one message in the chat, however often a phone sends it.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import type { Permission, SessionAuthorizationPort } from "@opengeni/contracts";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import {
+  DecisionCardDraft,
+  type Permission,
+  type SessionAuthorizationPort,
+} from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
   sessionListsDecisionCards,
@@ -51,6 +57,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import * as z from "zod/v4";
 import { createApp } from "../src/app";
+import { FirstPartyMcpServer } from "../src/mcp/database-tool-failure";
 import { registerDecisionCardTool } from "../src/mcp/decision-card-tool";
 import { createSessionAdminReach } from "../src/mcp/session-admin-access-tools";
 
@@ -1661,6 +1668,95 @@ describe("what the tool returns and refuses", () => {
     } finally {
       await admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
     }
+  });
+
+  test("a priority inside the card counts as one beside it", async () => {
+    const { ada, agent, stack } = await team();
+    await registerPhone(ada);
+    const release = await agent();
+    const { admin } = shared!;
+    const sync = "opengeni_private.sync_decision_card_pushes_v1(uuid)";
+    const post = (key: string, inside: unknown, beside: Record<string, unknown> = {}) =>
+      release.tool({
+        action: "post",
+        key,
+        card: card(`${key}?`, { priority: inside }),
+        ...beside,
+      });
+    const pushes = async () =>
+      await admin`
+      select payload ->> 'title' as title from opengeni_private.native_push_deliveries
+      where payload ->> 'sessionId' = ${release.session.id}`;
+    await admin.unsafe(`grant execute on function ${sync} to opengeni_app`);
+    try {
+      const urgent = await post("urgent", 4);
+      expect(urgent).toMatchObject({ priority: 4, position: 1, phoneAlerted: true });
+      expect([...(await pushes())]).toEqual([{ title: "urgent?" }]);
+      // The one beside the card wins, whatever stands inside it.
+      expect(await post("beside", 5, { priority: 1 })).toMatchObject({
+        priority: 1,
+        phoneAlerted: false,
+      });
+      expect(await post("beside-only", "soon", { priority: 3 })).toMatchObject({ priority: 3 });
+      expect(await post("neither", undefined)).toMatchObject({ priority: 2, phoneAlerted: false });
+      // The same card again, with only its priority changed.
+      expect(await post("neither", 3)).toMatchObject({ unchanged: true, priority: 3 });
+      // One that is none is refused, as it is beside the card, and nothing is saved.
+      for (const none of [6, 0, 2.5, "4", null]) {
+        const wrong = /expected one of 1\|2\|3\|4\|5/u;
+        await expect(post("wrong", none)).rejects.toThrow(wrong);
+        await expect(post("wrong", undefined, { priority: none })).rejects.toThrow(wrong);
+      }
+      expect(await pushes()).toHaveLength(1);
+    } finally {
+      await admin.unsafe(`revoke execute on function ${sync} from opengeni_app`);
+    }
+    expect((await stack()).map((each) => each.title).sort()).toEqual([
+      "beside-only?",
+      "beside?",
+      "neither?",
+      "urgent?",
+    ]);
+    // It places the card and is no part of what the card says.
+    const kept = await admin`
+      select content from decision_cards where session_id = ${release.session.id}`;
+    expect(kept).toHaveLength(4);
+    for (const { content } of kept) expect(content).not.toHaveProperty("priority");
+  });
+
+  test("agents read the card's own schema, without the priority it may hold", async () => {
+    const server = new FirstPartyMcpServer(
+      { name: "cards", version: "1" },
+      undefined,
+      crypto.randomUUID(),
+    );
+    let input: z.ZodRawShape = {};
+    registerDecisionCardTool({
+      server: {
+        registerTool: (name: string, config: { inputSchema: z.ZodRawShape }, run: never) => {
+          input = config.inputSchema;
+          server.registerTool(name, config, run);
+        },
+      },
+      deps,
+      grant: {},
+      sessionId: crypto.randomUUID(),
+    } as never);
+    const plain = {
+      ...input,
+      card: DecisionCardDraft.optional().describe(input.card!.description!),
+    };
+    server.registerTool("plain", { inputSchema: plain }, (() => ({ content: [] })) as never);
+    const [near, far] = InMemoryTransport.createLinkedPair();
+    const reader = new Client({ name: "reader", version: "1" });
+    await server.connect(far);
+    await reader.connect(near);
+    const [published, asDrafted] = (await reader.listTools()).tools;
+    expect(JSON.stringify(published!.inputSchema)).toBe(JSON.stringify(asDrafted!.inputSchema));
+    const properties = published!.inputSchema.properties as Record<string, any>;
+    expect(properties.card.properties).toHaveProperty("title");
+    expect(properties.card.properties).not.toHaveProperty("priority");
+    await reader.close();
   });
 });
 
