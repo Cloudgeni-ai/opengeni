@@ -159,7 +159,7 @@ for (const named of [true, false]) {
     wire.accept(wire.sent[2]!, named);
     await pass(bridge, 6_000);
     expect(wire.contents()).toEqual(["One", "Two", "Three", "Two"]);
-    expect(wire.sent[3]!.event_id).toBe(wire.sent[1]!.event_id);
+    expect(wire.sent[3]!.event_id).not.toBe(wire.sent[1]!.event_id);
     expect(book.delivered()).toEqual([1, 3]);
 
     wire.accept(wire.sent[3]!, named);
@@ -321,11 +321,42 @@ test("an acknowledgment that never comes does not hold up the call for good", as
   const book = ledger(answer(1, "One"));
   const { wire, bridge, end } = connect(book.sync);
   await bridge.flush();
+  wire.emit({ type: "session.output_transcript.delta", delta: "Hi", start_ms: 0, end_ms: 5 });
   await pass(bridge, 29_000);
   expect(bridge.quietForMs()).toBeNull();
   await pass(bridge, 7_000);
   expect(book.delivered()).toEqual([1]);
   expect(wire.contents()).toEqual(["One"]);
+  end();
+});
+
+test("an answer sent before the first wake is not assumed accepted", async () => {
+  // A session can start on standby, which only its first `session.resumed` shows.
+  const book = ledger(answer(1, "One"));
+  const { wire, bridge, end } = connect(book.sync);
+  await bridge.flush();
+  await pass(bridge, 120_000);
+  expect(book.delivered()).toEqual([]);
+  wire.emit({ type: "session.resumed" });
+  await pass(bridge, 29_000);
+  expect(book.delivered()).toEqual([]);
+  wire.accept(wire.sent[0]!);
+  await pass(bridge, 6_000);
+  expect(book.delivered()).toEqual([1]);
+  expect(wire.contents()).toEqual(["One"]);
+  end();
+});
+
+test("a late reply to the first send does not count for the second", async () => {
+  const book = ledger(answer(1, "One"));
+  const { wire, bridge, end } = connect(book.sync);
+  await bridge.flush();
+  wire.refuse(wire.sent[0]!);
+  await pass(bridge, 2_000);
+  expect(wire.sent).toHaveLength(2);
+  wire.accept(wire.sent[0]!);
+  await pass(bridge, 10_000);
+  expect(book.delivered()).toEqual([]);
   end();
 });
 

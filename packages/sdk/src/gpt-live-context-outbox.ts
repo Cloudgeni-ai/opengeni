@@ -4,10 +4,14 @@ type AppendType = "session.commentary.append" | "session.thinking.append";
 const MAX_ATTEMPTS = 3;
 /** Pause before a refused append is sent again, per attempt. */
 const RETRY_DELAY_MS = 1_000;
-/** An append neither accepted nor refused for this long counts as accepted. */
+/**
+ * An append neither accepted nor refused for this long counts as accepted, once
+ * the session is known to run.
+ */
 const ACKNOWLEDGMENT_WAIT_MS = 30_000;
 
 type Append = {
+  /** Of the latest send, so a late reply to an earlier one cannot count for it. */
   eventId: string;
   type: AppendType;
   content: string;
@@ -43,11 +47,15 @@ export interface RealtimeContextDeliveryChannel {
  * names the append in both; Azure names it in errors only, so an
  * acknowledgment without a name goes to the oldest open append of its type. A
  * refused append is sent again a limited number of times. While the session is
- * on standby its timeline stands still, so appends wait until it resumes.
+ * on standby its timeline stands still, so appends wait until it resumes. A
+ * session can also start on standby without saying so; it then takes appends but
+ * answers none before the first wake.
  */
 export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
   private readonly appends: Append[] = [];
   private paused = false;
+  /** The provider gave a sign that the session's timeline runs. */
+  private started = false;
   private stopped = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -56,7 +64,7 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
   /** Throws when the append could not be sent; it is then not taken. */
   add(type: AppendType, content: string, delegationId: string | null): void {
     const append: Append = {
-      eventId: `context_${crypto.randomUUID()}`,
+      eventId: "",
       type,
       content,
       delegationId,
@@ -93,13 +101,20 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
 
   resume(): void {
     this.paused = false;
-    // The provider can only answer while its timeline runs.
-    const now = Date.now();
-    for (const append of this.appends) if (append.state === "sent") append.sentAt = now;
+    this.started = true;
+    this.restartWaits();
     this.sendWaiting();
   }
 
+  /** Speech, a delegation or an acknowledgment shows that the timeline runs. */
+  timelineRuns(): void {
+    if (this.started) return;
+    this.started = true;
+    this.restartWaits();
+  }
+
   acknowledged(type: string, clientEventId: string | null): void {
+    this.timelineRuns();
     const append =
       clientEventId === null
         ? this.appends.find((open) => open.state === "sent" && `${open.type}ed` === type)
@@ -151,6 +166,12 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
     this.clearTimer();
   }
 
+  /** The provider can only answer while its timeline runs. */
+  private restartWaits(): void {
+    const now = Date.now();
+    for (const append of this.appends) if (append.state === "sent") append.sentAt = now;
+  }
+
   private find(eventId: string): Append | undefined {
     return this.appends.find((append) => append.eventId === eventId);
   }
@@ -159,6 +180,7 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
     return (
       append.state === "sent" &&
       !append.doubted &&
+      this.started &&
       !this.paused &&
       !this.stopped &&
       Date.now() - append.sentAt >= ACKNOWLEDGMENT_WAIT_MS
@@ -171,14 +193,16 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
   }
 
   private sendNow(append: Append): void {
+    const eventId = `context_${crypto.randomUUID()}`;
     this.transmit({
       type: append.type,
-      event_id: append.eventId,
+      event_id: eventId,
       content: append.content,
       // A delegation the provider does not know is refused every time, so the
       // last attempt goes out as general context.
       delegation_id: append.attempts === MAX_ATTEMPTS - 1 ? null : append.delegationId,
     });
+    append.eventId = eventId;
     append.state = "sent";
     append.attempts += 1;
     append.sentAt = Date.now();

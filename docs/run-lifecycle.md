@@ -938,7 +938,9 @@ for `session.resumed`. A row counts as delivered five seconds after the
 provider was seen to have accepted all of it; a row refused for good or still
 open when the connection ends reaches the next one. An append neither accepted
 nor refused for 30 seconds counts as accepted, unless an error that names no
-append came meanwhile. Azure names the append only in errors, so its
+append came meanwhile. That time only runs once the session has shown that its
+timeline runs, since it can start on standby and answers nothing until the
+first wake. Azure names the append only in errors, so its
 acknowledgments are matched in order. Canonical:
 `packages/sdk/src/gpt-live-context-outbox.ts`.
 

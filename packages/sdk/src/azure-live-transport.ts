@@ -167,6 +167,7 @@ export class AzureLiveDataChannel
         typeof value.end_ms !== "number"
       )
         return;
+      this.context.timelineRuns();
       const role = value.type === "session.input_transcript.delta" ? "user" : "assistant";
       if (role === "user")
         this.userSinceDelegation = takeUtf8Tail(this.userSinceDelegation + value.delta);
@@ -195,6 +196,7 @@ export class AzureLiveDataChannel
       return;
     }
     if (value.type === "session.delegation.created") {
+      this.context.timelineRuns();
       const delegation = value.delegation as Envelope | undefined;
       if (delegation?.target !== "client" || typeof delegation.id !== "string") return;
       if (this.heldDelegation?.id === delegation.id) return;
