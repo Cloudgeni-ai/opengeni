@@ -298,10 +298,6 @@ const retiredDeadWebComponentMethods = [
 // list through listWorkspaces(). Remove it when a browser consumer lands.
 const workspacePageMethods = ["listWorkspacesPage"];
 
-// Lets a call drop a replacement connection it never used. The voice controller
-// doesn't make such replacements yet. Remove the entry when it does.
-const pendingRealtimeReleaseMethods = ["releaseSessionRealtimeConnection"];
-
 // The settings rail can show "needs you" counts, but none are placed yet (a
 // product decision). Remove the entry when a browser consumer lands.
 const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
@@ -408,7 +404,6 @@ describe("browser client runtime surface", () => {
         ...retiredDeadWebComponentMethods,
         ...workspacePageMethods,
         ...pendingAttentionCountMethods,
-        ...pendingRealtimeReleaseMethods,
         ...retiredDecisionCardMethods,
         ...agentUsageMethods,
         ...organizationInstructionHistoryMethods,

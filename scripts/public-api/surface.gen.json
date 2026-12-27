@@ -50782,7 +50782,8 @@
       "drain",
       "readyState",
       "removeEventListener",
-      "send"
+      "send",
+      "transcriptPending"
     ],
     "BrowserAccountsApiError": [
       "name"

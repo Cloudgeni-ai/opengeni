@@ -71,6 +71,7 @@ export class AzureLiveDataChannel
   private closed = false;
   private closeSent = false;
   private providerClosed = false;
+  private closeReported = false;
   private readonly delegations = new Set<string>();
   // Azure delegations carry no content, so the user's words since the previous
   // delegation become the delegation input.
@@ -100,7 +101,7 @@ export class AzureLiveDataChannel
     this.releaseDelegation();
     this.flush();
     this.finishDrain?.();
-    this.emit("close");
+    this.reportClose();
   };
   private readonly onError = () => this.emit("error");
   private readonly onMessage = (event: MessageEvent) => {
@@ -137,6 +138,11 @@ export class AzureLiveDataChannel
   }
   private message(value: Envelope): void {
     if (!this.closed) this.emit("message", JSON.stringify(value));
+  }
+  private reportClose(): void {
+    if (this.closeReported) return;
+    this.closeReported = true;
+    this.emit("close");
   }
   private flush(): void {
     if (this.timer) clearTimeout(this.timer);
@@ -222,6 +228,9 @@ export class AzureLiveDataChannel
       this.releaseDelegation();
       this.flush();
       this.finishDrain?.();
+      // Ended by the provider itself: nobody is on this channel any more, even
+      // if the channel stays open for a while.
+      if (!this.closeSent) this.reportClose();
       return;
     }
     if (value.type === "session.paused") {
@@ -305,6 +314,10 @@ export class AzureLiveDataChannel
         ? value.delegation_item_id
         : null,
     );
+  }
+  /** Words have been heard or said that are not passed on as a message yet. */
+  transcriptPending(): boolean {
+    return this.pending !== null;
   }
   contextMark(): number {
     return this.context.contextMark();
@@ -413,6 +426,7 @@ export function createGptLiveTransportStarter(
 ): RealtimeControllerTransportStarter {
   return async (input) => {
     let channel: AzureLiveDataChannel | undefined;
+    let stopped = false;
     const { model, video, ...transportOptions } = options;
     try {
       const transport = await startCodexRealtimeWebrtc({
@@ -423,6 +437,10 @@ export function createGptLiveTransportStarter(
         ...(video ? { video: true } : {}),
         onEventsCreated(raw) {
           channel = new AzureLiveDataChannel(raw);
+          channel.addEventListener("close", () => {
+            // The channel of a session that has ended may stay open.
+            if (!stopped && raw.readyState === "open") input.onConnectionHealth?.("failed");
+          });
           input.onEventsCreated(channel.asRtcDataChannel());
         },
         negotiate: (request, requestOptions) =>
@@ -442,11 +460,13 @@ export function createGptLiveTransportStarter(
           ? { announceVideo: (source: "camera" | "screen" | null) => events.announceVideo(source) }
           : {}),
         stop() {
+          stopped = true;
           events.close();
           transport.stop();
         },
       };
     } catch (error) {
+      stopped = true;
       channel?.close();
       throw error;
     }

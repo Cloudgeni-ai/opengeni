@@ -28,6 +28,7 @@ import type {
   PrepareSessionRealtimeConnectionRequest,
   PrepareSessionRealtimeConnectionResponse,
   RealtimeVoiceSettings,
+  ReleaseSessionRealtimeConnectionRequest,
   RenewSessionRealtimeRequest,
   SessionRealtimeMode,
   SessionRealtimeModel,
@@ -209,6 +210,17 @@ export type CodexRealtimeControllerClient = {
     request: ActivateCodexRealtimeConnectionRequest,
     options?: { signal?: AbortSignal | undefined },
   ): Promise<SessionRealtimeMutationResponse>;
+  /**
+   * Close a planned replacement that was accepted but never used. Optional:
+   * without it, the server closes it at the next connection or the end.
+   */
+  releaseSessionRealtimeConnection?(
+    workspaceId: string,
+    sessionId: string,
+    realtimeId: string,
+    connectionId: string,
+    request: ReleaseSessionRealtimeConnectionRequest,
+  ): Promise<SessionRealtimeMutationResponse>;
   syncSessionRealtimeLedger(
     workspaceId: string,
     sessionId: string,
@@ -321,6 +333,12 @@ export type RealtimeControllerTransportStarter = (input: {
   voiceSettings?: RealtimeVoiceSettings | undefined;
   signal: AbortSignal;
   media: MediaStream;
+  /**
+   * Connect without sending `media` until the controller calls the session's
+   * `setMicrophoneTrack`. Only asked of a transport whose sessions have both
+   * `drain` and `setMicrophoneTrack`, for a planned replacement.
+   */
+  holdMicrophone?: boolean | undefined;
   onEventsCreated(events: RTCDataChannel): void;
   onAudibleOutputState(state: CodexRealtimeAudibleOutputState): void;
   onMicrophoneEnded(): void;
@@ -392,6 +410,11 @@ export type ConnectionRuntime = {
   generation: number;
   transport: CodexRealtimeWebrtcSession;
   bridge: CodexRealtimeV3Bridge;
+  /**
+   * When a planned replacement no longer waits for a quiet moment (ms, `now`);
+   * null until the first one is due.
+   */
+  replaceBy: number | null;
   /** Whether the path is healthy and the session on it is still open. */
   connected(): boolean;
   /** The session was asked to close and did not confirm it in time. */

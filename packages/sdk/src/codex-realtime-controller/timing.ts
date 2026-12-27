@@ -16,10 +16,11 @@ export const REALTIME_EVENTS_DATA_CHANNEL_ID = 4;
 export const CONNECTION_TICKET_WAIT_MS = 1_500;
 
 // Opengeni policy: rotate conservatively without asserting an upstream lifetime.
-// The shortest documented provider session lifetime is Azure OpenAI Realtime's
-// 30 minutes (OpenAI Realtime allows 60; GPT-Live documents an "expired" close
-// without publishing a figure), so rotation is due at 15 minutes and is forced
-// at the latest 5 minutes later, still 10 minutes inside that limit.
+// The shortest documented session lifetime is 30 minutes, for GPT-Live in a
+// Microsoft Foundry voice agent (OpenAI and Azure allow 60 for Realtime, and
+// document an "expired" close for GPT-Live itself without publishing a figure),
+// so rotation is due at 15 minutes and is forced at the latest 5 minutes later,
+// still 10 minutes inside that limit.
 export const DEFAULT_CONNECTION_ROTATION_INTERVAL_MS = 15 * 60_000;
 
 export const DEFAULT_CONNECTION_ROTATION_MAX_DEFERRAL_MS = 5 * 60_000;
@@ -29,6 +30,17 @@ export const DEFAULT_CONNECTION_ROTATION_MAX_DEFERRAL_MS = 5 * 60_000;
 export const ROTATION_QUIET_SETTLE_MS = 3_000;
 
 export const ROTATION_QUIET_POLL_MS = 500;
+
+// A replacement that was accepted while the old session is still in use waits at
+// most this long for a quiet moment to take over, then it is dropped. It gets no
+// sound meanwhile, and GPT-Live has been seen to end a session that never got
+// any after 30 seconds.
+export const REPLACEMENT_STANDBY_MS = 15_000;
+
+// How long after a planned replacement failed (without a wait from the service),
+// or found no quiet moment, the next one is tried. Every try uses one of the few
+// call starts a minute that all callers share.
+export const REPLACEMENT_RETRY_MS = 60_000;
 
 export const DEFAULT_RECONNECT_BACKOFF_MS = [250, 1_000, 2_000, 5_000] as const;
 

@@ -164,6 +164,8 @@ export function call(...answers: Answer[]) {
   const held: Array<() => void> = [];
   const tracks: Track[] = [];
   const ended: string[] = [];
+  /** Which connections the server was told are not used, by request. */
+  const released: number[] = [];
   const stored: SessionRealtimeInboundEntry[] = [];
   const rows: SessionRealtimeLedgerEntry[] = [];
   /** The server ends a call whose owner hasn't renewed it for this long. */
@@ -177,7 +179,7 @@ export function call(...answers: Answer[]) {
   let mode = null as unknown as SessionRealtimeMode;
   let calls = 0;
   /** Our server: reached, refusing connections, or never answering. */
-  const voice = { drains: true };
+  const voice = { drains: true, heedsAbort: true };
   const network: { api: "up" | "down" | "silent" } = { api: "up" };
   const reach = async (): Promise<void> => {
     if (network.api === "down") throw new TypeError("Failed to fetch");
@@ -217,7 +219,7 @@ export function call(...answers: Answer[]) {
           play: async () => undefined,
           pause: () => undefined,
         } as unknown as HTMLAudioElement,
-      })(input);
+      })(voice.heedsAbort ? input : { ...input, signal: new AbortController().signal });
       const mute = session.setOutputMuted;
       if (!voice.drains) delete session.drain;
       return {
@@ -281,6 +283,11 @@ export function call(...answers: Answer[]) {
         mode = { ...mode, version: mode.version + 1, connectionEpoch: request.connectionEpoch };
         return { mode, replay: false };
       },
+      releaseSessionRealtimeConnection: async (_w, _s, _r, connectionId) => {
+        await reach();
+        released.push(Number(connectionId.slice(-12)));
+        return { mode, replay: false };
+      },
       heartbeatSessionRealtime: async (_w, _s, _r, request) => {
         await reach();
         await hooks.heartbeat?.();
@@ -330,10 +337,14 @@ export function call(...answers: Answer[]) {
     held,
     tracks,
     ended,
+    released,
     rows,
     hooks,
     network,
-    /** Whether the voice is asked to close and confirms it, as only GPT-Live is. */
+    /**
+     * Whether the voice is asked to close and confirms it, as only GPT-Live is,
+     * and whether it closes when its connection is aborted, as ours do.
+     */
     voice,
     statuses,
     /** The server's side of the latest call. */
