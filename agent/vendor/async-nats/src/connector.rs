@@ -615,8 +615,8 @@ mod tests {
         .unwrap()
     }
 
-    /// Dials a server whose certificate nobody trusts and an address where
-    /// nothing listens, in both orders.
+    /// Dials a server whose certificate nobody trusts and one that hangs up, in
+    /// both orders.
     async fn assert_reports_the_refused_certificate(scheme: &str) {
         let certs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/configs/certs");
         let config = rustls::ServerConfig::builder()
@@ -634,15 +634,14 @@ mod tests {
                 let _ = acceptor.accept(stream).await;
             }
         });
-        // Bound but not listening, so a dial is refused and nobody takes the port.
-        let closed = tokio::net::TcpSocket::new_v4().unwrap();
-        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let closed_addr = closed.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hangs_up = listener.local_addr().unwrap();
+        tokio::spawn(async move { while listener.accept().await.is_ok() {} });
         let client = rustls::ClientConfig::builder()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
 
-        for order in [[untrusted, closed_addr], [closed_addr, untrusted]] {
+        for order in [[untrusted, hangs_up], [hangs_up, untrusted]] {
             let servers = order
                 .iter()
                 .map(|addr| format!("{scheme}://{addr}").parse().unwrap())
