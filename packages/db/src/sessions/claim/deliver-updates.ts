@@ -5,7 +5,9 @@ import {
   SessionSystemUpdatePayload,
   sessionSystemUpdateBatchHistoryItem,
 } from "@opengeni/contracts";
-import { and, asc, desc, eq, exists, inArray, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, lte, ne, not, sql } from "drizzle-orm";
+import { isAgentTaskNewsSql } from "../../agent-tasks/deliver";
+import { type AgentTaskNews, tellAgentTaskNews } from "../../agent-tasks/news";
 import { withLosslessContentWriteVersion } from "../../lossless-json";
 import {
   markScheduledTaskRunAuthorityRejectedInTransaction,
@@ -54,6 +56,8 @@ export async function deliverPendingUpdates(
     receivingTurn?: typeof schema.sessionTurns.$inferSelect;
     /** The automation run that interrupts the chat, read before older input. */
     firstUpdateId?: string | null;
+    /** What each pending message of task news tells (`refreshAgentTaskNews`). */
+    taskNews?: ReadonlyMap<string, AgentTaskNews>;
   } = {},
 ): Promise<{
   receiverContext: typeof schema.sessionTurns.$inferSelect | null;
@@ -188,6 +192,8 @@ export async function deliverPendingUpdates(
               eq(schema.sessionSystemUpdates.state, "pending"),
               ne(schema.sessionSystemUpdates.kind, "agent_steer_instruction"),
               withinPendingUpdateBoundary,
+              // Task news is worked out as a turn starts, so it never joins one that runs.
+              turnAlreadyRuns ? not(isAgentTaskNewsSql) : undefined,
             ),
           )
           .orderBy(
@@ -522,6 +528,11 @@ export async function deliverPendingUpdates(
         new Error("Video generation terminal update lost its delivery lease"),
       );
     }
+  }
+  const taskScope = { accountId, workspaceId };
+  for (const { id } of deliverable) {
+    const news = options.taskNews?.get(id);
+    if (news) await tellAgentTaskNews(tx, taskScope, { sessionId, turnId }, news, occurredAt);
   }
   const eventId = triggerEventId ?? crypto.randomUUID();
   let sequence = nextSequence - 1;

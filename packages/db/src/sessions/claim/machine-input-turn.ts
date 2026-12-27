@@ -1,4 +1,5 @@
 import * as schema from "../../schema";
+import { refreshAgentTaskNews } from "../../agent-tasks/deliver";
 import {
   type ConnectionAccountIntent,
   type FirstPartyMcpToolName,
@@ -1074,26 +1075,30 @@ export async function claimMachineInputTurn(
         eq(schema.sessionTurns.sessionId, sessionId),
       ),
     );
+  const refreshed = await refreshAgentTaskNews(tx, session, true, session.lastSequence + 1);
   const delivered = await deliverPendingUpdates(
     scope,
     session.accountId,
     turnId,
     1,
-    session.lastSequence + 1,
+    session.lastSequence + refreshed.events + 1,
     now,
     triggerEventId,
     {
       commandOnlyMayRun: commandWait.disposition === "held",
       firstUpdateId: claimed.interruptingRunUpdateId,
+      taskNews: refreshed.news,
     },
   );
   if (delivered.count === 0) {
-    if (delivered.events.length > 0) {
-      await tx
-        .insert(schema.sessionEvents)
-        .values(
-          withLosslessContentWriteVersion(delivered.events, "payload", "payloadCodecVersion"),
-        );
+    if (delivered.events.length + refreshed.events > 0) {
+      if (delivered.events.length > 0) {
+        await tx
+          .insert(schema.sessionEvents)
+          .values(
+            withLosslessContentWriteVersion(delivered.events, "payload", "payloadCodecVersion"),
+          );
+      }
       await tx
         .update(schema.sessions)
         .set({

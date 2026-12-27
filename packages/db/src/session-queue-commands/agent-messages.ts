@@ -1,3 +1,4 @@
+import type { SessionSystemUpdatePayload } from "@opengeni/contracts";
 import { and, eq } from "drizzle-orm";
 import * as schema from "../schema";
 import {
@@ -22,7 +23,7 @@ import {
   updateSessionCommandReceiptResult,
 } from "../session-control/command-receipts";
 import { evaluateSessionControl } from "../session-control/effective-control";
-import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { lockSessionEventWriteRows, type SequencedSessionRow } from "../session-control/write-lock";
 import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { lockWorkspaceInferenceControlForAdmission } from "../session-control/admission-lock";
 import {
@@ -97,6 +98,194 @@ export type AgentInternalUpdateCommandResult<
   workspaceControlEventId: string | null;
   replay: boolean;
 };
+
+export type AgentMessageAuthority = Pick<
+  typeof schema.sessionSystemUpdates.$inferInsert,
+  | "lineage"
+  | "personalConnectionDelegations"
+  | "mcpAccountBindings"
+  | "xaiProviderAccountAuthoritySnapshot"
+  | "claudeProviderAccountAuthoritySnapshot"
+  | "subscriptionAuthority"
+>;
+
+/**
+ * Whom a message to this chat runs for, and with which accounts: those of the
+ * turn that wrote it. Without an actor it speaks for nobody. Call it with the
+ * receiving chat locked.
+ */
+export async function agentMessageAuthorityInTransaction(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    targetSessionId: string;
+    actor: Extract<SessionCommandActor, { type: "agent_attempt" }> | null;
+  },
+): Promise<AgentMessageAuthority> {
+  const { actor, workspaceId } = input;
+  const connections = actor
+    ? await personalConnectionDelegationsForAgentActor(db, workspaceId, actor)
+    : null;
+  const human = actor ? await subscriptionCausalHumanForAgentActor(db, workspaceId, actor) : null;
+  const initiator = actor ? await frozenInitiatorForCommandActor(db, workspaceId, actor) : null;
+  // The pool belongs to the receiving session's accepted work, not the sender.
+  const receiver = { workspaceId, sessionId: input.targetSessionId, causalHumanSubjectId: human };
+  const pools = await receiverSubscriptionAuthorityInTransaction(db, receiver);
+  return {
+    lineage: {
+      ...(actor
+        ? {
+            callerSessionId: actor.sessionId,
+            callerTurnId: actor.turnId,
+            callerAttemptId: actor.attemptId,
+            callerExecutionGeneration: actor.executionGeneration,
+          }
+        : {}),
+      ...(initiator?.context.credentialRestriction === "developer_setup"
+        ? { credentialRestriction: "developer_setup" }
+        : {}),
+      ...(connections?.connectionAuthoritySubjectId
+        ? { connectionAuthoritySubjectId: connections.connectionAuthoritySubjectId }
+        : {}),
+      ...(human ? { xaiAuthoritySubjectId: human, claudeAuthoritySubjectId: human } : {}),
+    },
+    personalConnectionDelegations: connections?.delegations ?? [],
+    mcpAccountBindings: connections?.mcpAccountBindings ?? null,
+    xaiProviderAccountAuthoritySnapshot: pools.xai.snapshot,
+    claudeProviderAccountAuthoritySnapshot: pools.claude.snapshot,
+    // Codex v2 (M3 PR 3b): the same receiving source, copied (EP-T14).
+    subscriptionAuthority: await receiverSubscriptionAuthorityV2InTransaction(db, {
+      accountId: input.accountId,
+      ...receiver,
+    }),
+  };
+}
+
+/** Writes one pending message for a chat. The caller announces it. */
+export async function insertAgentMessageInTransaction(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    targetSessionId: string;
+    sourceId: string;
+    dedupeKey: string;
+    summary: string;
+    payload: Extract<SessionSystemUpdatePayload, { type: "agent_message" }>;
+    authority: AgentMessageAuthority;
+  },
+): Promise<string> {
+  const [update] = await db
+    .insert(schema.sessionSystemUpdates)
+    .values(
+      withLosslessContentWriteVersion(
+        withLosslessContentWriteVersion(
+          {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.targetSessionId,
+            kind: "agent_message",
+            classification: "info",
+            sourceId: input.sourceId,
+            dedupeKey: input.dedupeKey,
+            summary: input.summary,
+            payload: input.payload,
+            ...input.authority,
+            state: "pending",
+          },
+          "summary",
+          "summaryCodecVersion",
+        ),
+        "payload",
+        "payloadCodecVersion",
+      ),
+    )
+    .returning({ id: schema.sessionSystemUpdates.id });
+  if (!update) throw new SessionControlInvariantError("Agent message was not inserted");
+  await copySubscriptionAuthorityCompatInTransaction(db, [
+    { kind: "session_system_update", workspaceId: input.workspaceId, id: update.id },
+  ]);
+  return update.id;
+}
+
+/** Tells a locked chat of new pending messages, and wakes it if it can start a turn now. */
+export async function announceAgentMessagesInTransaction(
+  db: SessionActivityDatabase,
+  input: {
+    session: SequencedSessionRow;
+    updates: [{ id: string; sourceId: string }, ...{ id: string; sourceId: string }[]];
+    /** Neither the chat nor anything above it is paused. */
+    active: boolean;
+  },
+): Promise<{
+  eventIds: string[];
+  wake: { wakeRevision: number } | null;
+  workflowId: string;
+}> {
+  const { session, updates } = input;
+  const { accountId, workspaceId } = session;
+  const scope = { accountId, workspaceId, sessionId: session.id };
+  const realtimeActive = await sessionRealtimeIsActiveInTransaction(db, workspaceId, session.id);
+  const now = new Date();
+  // An Agent message is external input for the target's goal. A goal paused
+  // only by its continuation ceiling (`max_auto_continuations`, pacing rather
+  // than intent) resumes in this same commit; any other pause stays. Goal row
+  // FOR UPDATE follows the session lock above, the goal tools' order.
+  const goalAutoResumed = await autoResumeGoalPausedByCapInTransaction(db, {
+    workspaceId,
+    sessionId: session.id,
+    cause: { kind: "agent_message", updateId: updates[0].id },
+    now,
+  });
+  const eventValues: SessionEventInsertWithPayload[] = [
+    ...updates.map(({ id, sourceId }, index) => ({
+      ...scope,
+      sequence: session.lastSequence + 1 + index,
+      type: "system.update.pending" as const,
+      payload: { updateId: id, kind: "agent_message", sourceSessionId: sourceId },
+      occurredAt: now,
+    })),
+    ...(goalAutoResumed
+      ? [
+          {
+            ...scope,
+            sequence: session.lastSequence + 1 + updates.length,
+            type: "goal.resumed" as const,
+            payload: goalAutoResumed.payload,
+            occurredAt: now,
+          },
+        ]
+      : []),
+  ];
+  const insertedEvents = await db
+    .insert(schema.sessionEvents)
+    .values(
+      withLosslessContentWriteVersion(
+        withBoundSessionEventPayloads(eventValues),
+        "payload",
+        "payloadCodecVersion",
+      ),
+    )
+    .returning({ id: schema.sessionEvents.id });
+  if (insertedEvents.length !== eventValues.length) {
+    throw new SessionControlInvariantError("Agent message event was not inserted");
+  }
+  const workflowId = session.temporalWorkflowId ?? `session-${session.id}`;
+  const runnable =
+    !session.admissionBlock && !realtimeActive && session.activeTurnId === null && input.active;
+  const wake = runnable
+    ? await registerInternalUpdateWakeInTransaction(db, {
+        ...scope,
+        temporalWorkflowId: workflowId,
+      })
+    : null;
+  await db
+    .update(schema.sessions)
+    .set({ ...(runnable ? { status: "queued" as const } : {}), updatedAt: now })
+    .where(eq(schema.sessions.id, session.id));
+  return { eventIds: insertedEvents.map((event) => event.id), wake, workflowId };
+}
 
 export async function sendAgentMessageInTransaction(
   db: SessionActivityDatabase,
@@ -188,22 +377,6 @@ export async function sendAgentMessageInTransaction(
     action: "message",
   });
   await input.assertFreshAdmission?.(db);
-  const inheritedConnectionAuthority = await personalConnectionDelegationsForAgentActor(
-    db,
-    input.workspaceId,
-    input.actor,
-  );
-  const personalConnectionDelegations = inheritedConnectionAuthority.delegations;
-  const subscriptionCausalHuman = await subscriptionCausalHumanForAgentActor(
-    db,
-    input.workspaceId,
-    input.actor,
-  );
-  const sourceInitiator = await frozenInitiatorForCommandActor(
-    db as Database,
-    input.workspaceId,
-    input.actor,
-  );
   const session = await lockSession(db, input.workspaceId, input.targetSessionId);
   if (session.importedArchiveImportId)
     throw new ArchivedSessionImportError("SESSION_IMPORTED_READ_ONLY");
@@ -215,169 +388,32 @@ export async function sendAgentMessageInTransaction(
       { queueVersion: session.queueVersion },
     );
   }
-  // The pool belongs to the receiving session's accepted work, not the sender.
-  const receiverAuthority = await receiverSubscriptionAuthorityInTransaction(db, {
-    workspaceId: input.workspaceId,
-    sessionId: input.targetSessionId,
-    causalHumanSubjectId: subscriptionCausalHuman,
-  });
-  // Codex v2 (M3 PR 3b): the same receiving source, copied (EP-T14).
-  const receiverAuthorityV2 = await receiverSubscriptionAuthorityV2InTransaction(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.targetSessionId,
-    causalHumanSubjectId: subscriptionCausalHuman,
-  });
+  const authority = await agentMessageAuthorityInTransaction(db, input);
   const effective = await evaluateSessionControl(db, input.workspaceId, input.targetSessionId, {
     workspaceControl,
   });
-  const realtimeActive = await sessionRealtimeIsActiveInTransaction(
-    db,
-    input.workspaceId,
-    input.targetSessionId,
-  );
-  const now = new Date();
-  const [update] = await db
-    .insert(schema.sessionSystemUpdates)
-    .values(
-      withLosslessContentWriteVersion(
-        withLosslessContentWriteVersion(
-          {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.targetSessionId,
-            kind: "agent_message",
-            classification: "info",
-            sourceId: input.actor.sessionId,
-            dedupeKey: `agent-message:${reserved.receipt.id}`,
-            summary: input.text,
-            payload: {
-              type: "agent_message",
-              text: input.text,
-              operationId: reserved.receipt.id,
-            },
-            lineage: {
-              callerSessionId: input.actor.sessionId,
-              callerTurnId: input.actor.turnId,
-              callerAttemptId: input.actor.attemptId,
-              callerExecutionGeneration: input.actor.executionGeneration,
-              ...(sourceInitiator.context.credentialRestriction === "developer_setup"
-                ? { credentialRestriction: "developer_setup" }
-                : {}),
-              ...(inheritedConnectionAuthority.connectionAuthoritySubjectId
-                ? {
-                    connectionAuthoritySubjectId:
-                      inheritedConnectionAuthority.connectionAuthoritySubjectId,
-                  }
-                : {}),
-              ...(subscriptionCausalHuman
-                ? {
-                    xaiAuthoritySubjectId: subscriptionCausalHuman,
-                    claudeAuthoritySubjectId: subscriptionCausalHuman,
-                  }
-                : {}),
-            },
-            personalConnectionDelegations,
-            mcpAccountBindings: inheritedConnectionAuthority.mcpAccountBindings,
-            xaiProviderAccountAuthoritySnapshot: receiverAuthority.xai.snapshot,
-            claudeProviderAccountAuthoritySnapshot: receiverAuthority.claude.snapshot,
-            subscriptionAuthority: receiverAuthorityV2,
-            state: "pending",
-          },
-          "summary",
-          "summaryCodecVersion",
-        ),
-        "payload",
-        "payloadCodecVersion",
-      ),
-    )
-    .returning({ id: schema.sessionSystemUpdates.id });
-  if (!update) throw new SessionControlInvariantError("Agent message was not inserted");
-  await copySubscriptionAuthorityCompatInTransaction(db, [
-    { kind: "session_system_update", workspaceId: input.workspaceId, id: update.id },
-  ]);
-  // An Agent message is external input for the target's goal. A goal paused
-  // only by its continuation ceiling (`max_auto_continuations`, pacing rather
-  // than intent) resumes in this same commit; any other pause stays. Goal row
-  // FOR UPDATE follows the session lock above, the goal tools' order.
-  const goalAutoResumed = await autoResumeGoalPausedByCapInTransaction(db, {
-    workspaceId: input.workspaceId,
-    sessionId: input.targetSessionId,
-    cause: { kind: "agent_message", updateId: update.id },
-    now,
+  const updateId = await insertAgentMessageInTransaction(db, {
+    ...input,
+    sourceId: input.actor.sessionId,
+    dedupeKey: `agent-message:${reserved.receipt.id}`,
+    summary: input.text,
+    payload: { type: "agent_message", text: input.text, operationId: reserved.receipt.id },
+    authority,
   });
-  const eventValues: SessionEventInsertWithPayload[] = [
-    {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      sessionId: input.targetSessionId,
-      sequence: session.lastSequence + 1,
-      type: "system.update.pending",
-      payload: {
-        updateId: update.id,
-        kind: "agent_message",
-        sourceSessionId: input.actor.sessionId,
-      },
-      occurredAt: now,
-    },
-    ...(goalAutoResumed
-      ? [
-          {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.targetSessionId,
-            sequence: session.lastSequence + 2,
-            type: "goal.resumed" as const,
-            payload: goalAutoResumed.payload,
-            occurredAt: now,
-          },
-        ]
-      : []),
-  ];
-  const insertedEvents = await db
-    .insert(schema.sessionEvents)
-    .values(
-      withLosslessContentWriteVersion(
-        withBoundSessionEventPayloads(eventValues),
-        "payload",
-        "payloadCodecVersion",
-      ),
-    )
-    .returning({ id: schema.sessionEvents.id });
-  if (insertedEvents.length !== eventValues.length) {
-    throw new SessionControlInvariantError("Agent message event was not inserted");
-  }
-  const eventIds = insertedEvents.map((event) => event.id);
-  const workflowId = session.temporalWorkflowId ?? `session-${session.id}`;
-  const runnable =
-    !session.admissionBlock &&
-    !realtimeActive &&
-    session.activeTurnId === null &&
-    effective.state === "active";
+  const { eventIds, wake, workflowId } = await announceAgentMessagesInTransaction(db, {
+    session,
+    updates: [{ id: updateId, sourceId: input.actor.sessionId }],
+    active: effective.state === "active",
+  });
   // Queue: an idle target wakes for this message; a busy one reads it with
   // the next turn it claims, never inside the turn already running.
-  const readAt: AgentMessageReadAt = runnable
+  const readAt: AgentMessageReadAt = wake
     ? "starts_next_turn"
     : effective.state === "paused"
       ? "after_resume"
       : session.activeTurnId !== null && session.status !== "waiting_capacity"
         ? "after_current_turn"
         : "when_next_turn_starts";
-  const wake = runnable
-    ? await registerInternalUpdateWakeInTransaction(db, {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sessionId: input.targetSessionId,
-        temporalWorkflowId: workflowId,
-      })
-    : null;
-  await db
-    .update(schema.sessions)
-    .set({
-      ...(runnable ? { status: "queued" as const } : {}),
-      updatedAt: now,
-    })
-    .where(eq(schema.sessions.id, input.targetSessionId));
   await db.insert(schema.auditEvents).values(
     withLosslessContentWriteVersion(
       {
@@ -401,7 +437,7 @@ export async function sendAgentMessageInTransaction(
   );
   const receipt = await updateSessionCommandReceiptResult(db, reserved.receipt.id, {
     result: {
-      updateId: update.id,
+      updateId,
       eventIds,
       wakeRevision: wake?.wakeRevision ?? null,
       workflowId,
@@ -411,7 +447,7 @@ export async function sendAgentMessageInTransaction(
   });
   return {
     receipt,
-    updateId: update.id,
+    updateId,
     readAt,
     eventIds,
     wakeRevision: wake?.wakeRevision ?? null,

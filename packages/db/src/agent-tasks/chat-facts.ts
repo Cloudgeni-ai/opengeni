@@ -64,7 +64,8 @@ const decidesWait = sessionInputWaitDecidingTurnSql(
 );
 
 /** The turn in which chat `s` chose to wait, while it still does. */
-const wait = sql`case when s.input_wait_turn_id is not null
+const wait = (over: string | null) => sql`case when s.input_wait_turn_id is not null
+  ${over === null ? sql`` : sql`and s.id <> ${over}`}
   and not exists (select 1 from session_turns t
     where t.workspace_id = s.workspace_id and t.id = s.active_turn_id and ${decidesWait})
   and s.input_wait_turn_id = (select t.id from session_turns t
@@ -78,7 +79,7 @@ const WAITING_CARD = sql`(card.workspace_id = s.workspace_id and card.session_id
   and card.state = 'waiting' and card.kind = 'decision')`;
 const asksPerson = sql`exists (select 1 from decision_cards card where ${WAITING_CARD})`;
 
-const chats = sql`(
+const chats = (waitOver: string | null) => sql`(
   select s.workspace_id, s.id, stop.stopped, s.active_turn_id as turn_id,
     array(
       select wait.turn where wait.turn is not null
@@ -102,7 +103,7 @@ const chats = sql`(
     where t.workspace_id = s.workspace_id and t.session_id = s.id and t.finished_at is not null
     order by t.finished_at desc, t.position desc, t.created_at desc limit 1) last on true
   cross join lateral (select ${pause} as pause offset 0) held
-  cross join lateral (select ${wait} as turn offset 0) wait
+  cross join lateral (select ${wait(waitOver)} as turn offset 0) wait
   cross join lateral (select case
     when s.status = 'cancelled' then 'cancelled'
     when s.archived_at is not null then 'archived:' || extract(epoch from s.archived_at)
@@ -150,4 +151,10 @@ const turns = sql`(
   from session_turns t)`;
 
 /** The facts as the chats keep them, for every query of agent tasks. */
-export const AGENT_TASK_CHAT_FACTS: AgentTaskChatFacts = { chats, turns };
+export const AGENT_TASK_CHAT_FACTS: AgentTaskChatFacts = { chats: chats(null), turns };
+
+/** The same when a turn is about to start in this chat that ends the wait it chose. */
+export const agentTaskChatFactsAsWaitEnds = (chatId: string): AgentTaskChatFacts => ({
+  chats: chats(chatId),
+  turns,
+});

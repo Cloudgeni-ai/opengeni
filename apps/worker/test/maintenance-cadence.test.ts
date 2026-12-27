@@ -222,6 +222,7 @@ describe("internal maintenance jobs", () => {
       "insights-usage-charge-fold": 5_000,
       "insights-activity-hours": 15_000,
       "decision-card-assumptions": 10_000,
+      "agent-task-news": 1_000,
       "automation-run-counter-compaction": 60_000,
       "billing-credit-alerts": 60_000,
       "subscription-pool-notices": 60_000,

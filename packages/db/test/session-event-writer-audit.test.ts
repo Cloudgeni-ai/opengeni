@@ -229,6 +229,10 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "owned_suffix",
   },
+  "packages/db/src/agent-tasks/deliver.ts#refreshAgentTaskNews": {
+    inserts: 1,
+    contract: "owned_suffix",
+  },
   "packages/db/src/sessions/claim/compaction-turn.ts#claimCompactionTurn": {
     inserts: 1,
     contract: "owned_suffix",
@@ -416,9 +420,9 @@ const expectedWriters: Record<string, ExpectedWriter> = {
       inserts: 1,
       contract: "canonical",
     },
-  "packages/db/src/session-queue-commands/agent-messages.ts#sendAgentMessageInTransaction": {
+  "packages/db/src/session-queue-commands/agent-messages.ts#announceAgentMessagesInTransaction": {
     inserts: 1,
-    contract: "canonical",
+    contract: "owned_suffix",
   },
   "packages/db/src/session-queue-commands/agent-messages.ts#steerAgentSessionInTransaction": {
     inserts: 1,

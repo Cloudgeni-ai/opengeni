@@ -3,7 +3,9 @@
  * so a pattern would let it publish an arbitrary file name. */
 export const DATABASE_SOURCE_FILES = [
   "packages/db/src/agent-tasks/chat-facts.ts",
+  "packages/db/src/agent-tasks/deliver.ts",
   "packages/db/src/agent-tasks/facts.ts",
+  "packages/db/src/agent-tasks/news-text.ts",
   "packages/db/src/agent-tasks/news.ts",
   "packages/db/src/agent-tasks/rules.ts",
   "packages/db/src/agent-tasks/search.ts",

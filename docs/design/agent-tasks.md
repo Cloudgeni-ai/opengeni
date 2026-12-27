@@ -316,9 +316,11 @@ task that a person made without a chat, the person is the asker and sees every r
 - **What a chat did itself is not news to it.** It counts as told in that turn.
 - **What is untold comes along.** Either kind of news brings everything in the group the
   chat hasn't heard.
-- **One message per person and limits.** News with the same authority is put together when
-  the turn starts, and recorded as told in the same transaction. News with another
-  authority gets a turn of its own afterwards. They are never mixed.
+- **One message for each turn whose words it is.** Messages with the same person, limits and
+  accounts come in the same turn, like any messages. Others get a turn of their own afterwards.
+  They are never mixed.
+- **A person's Stop holds what the chat asked for.** Results and problems don't start a chat after
+  it, but come along with its next turn. A new task from another chat starts it, as a message does.
 - **One call, one group.** A lead with four separate jobs makes four calls and hears
   about each. A lead with 1,000 of the same makes one, and hears once when all is well.
 - **A dropped need** no longer holds the task that waited for it. The news to the
@@ -447,9 +449,9 @@ starts:
 | Results and problems | The one the asker works for: for a top task the person whose turn created it, and otherwise the one its task above was last delivered for |
 | Only that it must go on (a continuation) | The one the tasks it names were delivered for. It never names tasks of two |
 
-- The person, the turn's limits, and the accounts and connections come from what was frozen
-  with that text, reopening or handover. They are never read from the chat's settings of
-  today.
+- The log says which turn wrote that text, reopening or handover, and that turn has the person, the
+  limits, and the accounts and connections, as for a message it had sent. They are never read from
+  the chat's settings of today.
 - **When the person has left the workspace, no turn starts for them.** This is checked when the
   turn starts, as for messages. The task then stands still because its person has left, and by the
   rule the nearest asker who hasn't left is told. Whoever changes the text or hands the task on
@@ -499,10 +501,18 @@ only by its own work.
 - Pacing, limits, budgets, pause and failures work as for any goal. A chat they
   stop is a chat that can't go on, and the rule finds the next one.
 
-News is one new kind of system update, `task_news`. The search adds an empty one to a chat that
-has news, and today's machinery for undelivered updates wakes the chat, also after a lost wake.
-What it says is worked out when the turn starts, and written down as told in the same transaction.
-If nothing is news any more by then, no turn is started for it.
+News is a message from the chat whose words it is, of the kind `agent_message` that chats already send
+each other, so waking, limits, a wait that ends and a person who has left work as they do for messages.
+A mark in it says that it is news of tasks:
+
+- **It is worked out again when a turn starts,** in the transaction that starts it. A message that still
+  says the same is kept. One that doesn't is withdrawn, and what is news now is added. Only then
+  is it written down as told, so a message may wait for days without being wrong.
+- **If nothing is news any more by then,** no turn starts for it.
+- **A chat with unread news gets no more.** The turn that reads it brings everything there is by then.
+- **What has no room stays news.** A turn reads at most 32,000 characters of it, about 8,000 tokens,
+  and at least one task. More tasks to work on come with a turn of their own. A result is cut after 2,000
+  characters, and those left out are counted, with the call that reads them.
 
 ### The search
 
@@ -553,6 +563,7 @@ Opus 5.6.
 | After compaction (example 4) | 234 | 306 | Once per compaction |
 | Continuation (example 5) | 49 | 63 | When the chat stops too early |
 
+The news was counted before it was built and is counted again with the final texts.
 For GPT the count is of the tool written as JSON. For Claude it is what the tool
 adds to a request. No system prompt text is added.
 
@@ -695,7 +706,6 @@ The schema, exactly as sent, together with `task_read`:
 ### Example 1: a task is given
 
 ```text
-[Tasks, Monday 2027-01-04 14:02 UTC]
 #128 is yours. Asked for by #120 (chat 3f0a7c51-0d2b-4e86-a1f4-8c95e27b6d30).
 Review the parser change
 Review pull request 4821 at commit 9f2c1ab. Look first for input that makes it loop. Done when you have said whether it can be merged, with each fault and where it is.
@@ -703,24 +713,21 @@ Review pull request 4821 at commit 9f2c1ab. Look first for input that makes it l
 
 ### Example 2: a group is finished
 
-What was dropped comes first and in full. Results follow while there is room, 8,000
-tokens in all, and the last line says how to read the rest.
+What was dropped comes first. Results follow while there is room, and the last line says how to
+read the rest. One of the 435 is shown here.
 
 ```text
-[Tasks, Sunday 2027-01-10 11:40 UTC]
 The 1,000 tasks under #120 are settled: 998 done, 2 dropped.
-You have already heard of #514 and #733, which were dropped.
 #871 done: Convert the 2022 archive. "All 212 files converted, checksums in out/SUMS."
-Read the other results with task_read {"under":"120","settled":true}.
+563 more didn't fit. Read them with task_read {"under":"120","settled":true}.
 ```
 
 ### Example 3: something needs the asker early
 
 ```text
-[Tasks, Monday 2027-01-04 14:20 UTC]
-2 of the 1,000 tasks under #2400 need you; 21 are done and the rest go on.
+2 of the tasks under #2400 need you. Of 1,000, 22 are settled.
 #2407 dropped: Convert the 1998 archive. "The new format has no field for the old checksum, so every file would lose it."
-#2411 stands still: Convert the 2002 archive. Its owner (chat 90b4d7e2-51c6-4f3a-8e07-b2a9c61f5d84) has no model capacity until 2027-01-10 08:00 UTC. Its latest note: "Half converted, saved in out/2002.partial."
+#2411 stands still: Convert the 2002 archive. Its owner (chat 90b4d7e2-51c6-4f3a-8e07-b2a9c61f5d84) has no model capacity.
 Give #2411 to another chat, drop it, or call wait_for_input to let it wait. Otherwise it goes to whoever asked for #2400.
 ```
 
@@ -776,8 +783,8 @@ starts again for another reason and waits for a build doesn't change that.
 **It dies again.** The asker gave the task back to the same chat, and that chat fails once
 more. This is another failure and so another standstill, and the asker is told again.
 
-**An owner waits six days for capacity.** The same news, with the time the
-capacity returns. The asker may let it wait with `wait_for_input`, move the chat to another
+**An owner waits six days for capacity.** The same news.
+The asker may let it wait with `wait_for_input`, move the chat to another
 model, or give the task away. When its wait is over and the task still stands still, it is
 told again. If it does nothing, whoever asked the asker is told, and in the
 end the task is shown to the person. When the owner returns, it goes on, or finds in its
@@ -842,7 +849,8 @@ the nearest on the way up, and is told of the task below.
 - **Turning it off** keeps the records readable for people and wakes nobody any
   more. Chats that owned tasks are told once, with the list, so nothing disappears
   quietly.
-- It can be turned on only when every worker knows `task_news`.
+- It can be turned on only when every worker has the version that writes down what was told. An
+  older one would start the turn without that, and the chat would be told again.
 
 ## For people
 
