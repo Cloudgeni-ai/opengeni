@@ -370,8 +370,10 @@ has to say the same in words; it shows where the HTML can't be drawn or breaks.
 `answer`. It belongs to the `notifications` capability. Sub-sessions don't have
 it: their lead decides what a person is asked.
 
-The `priority` of a `post` belongs beside the card. One written inside `card` counts
-the same when there is none beside it; the published schema doesn't mention it.
+The `priority` and `deciders` of a `post` belong beside the card. Written inside
+`card` they count the same when there are none beside it; the published schema
+doesn't mention it. Any other name the card doesn't have is ignored, and the
+result says which, such as `card.key` or `card.suggestion.risk`.
 
 `post` and `priority` return the card's priority and where it now stands among the
 person's cards from this workspace; `theySetPriority` says the priority is the
