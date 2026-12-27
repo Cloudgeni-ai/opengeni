@@ -5,6 +5,7 @@ import {
   parseCodexRealtimeV3Event,
 } from "@opengeni/contracts/codex-realtime-v3";
 import type { CodexRealtimeV3Event } from "@opengeni/contracts/codex-realtime-v3";
+import type { RealtimeContextDeliveryChannel } from "./gpt-live-context-outbox";
 import type {
   SessionRealtimeInboundEntry,
   SessionRealtimeLedgerEntry,
@@ -80,7 +81,8 @@ const HELD_INPUT_TRANSCRIPT_MAX_CHARACTERS = 16_384;
  * Pinned V3 sends no per-append receipt, so this is the delivery evidence: a
  * broken path is normally reported (ICE disconnect, channel close) within a few
  * seconds, and an entry sent into such a path is never marked delivered and
- * reaches the next connection instead.
+ * reaches the next connection instead. A channel that hears from its provider
+ * what became of each append must also report the entry accepted.
  */
 export const CODEX_REALTIME_V3_DELIVERY_CONFIRMATION_MS = 5_000;
 /** The ledger accepts at most this many provider delivery records per sync. */
@@ -256,10 +258,12 @@ export function createCodexRealtimeV3Bridge(
   const deliveryConfirmationMs =
     options.deliveryConfirmationMs ?? CODEX_REALTIME_V3_DELIVERY_CONFIRMATION_MS;
   // Outbound sequences handed to this provider channel, with when they were
-  // sent. They become delivered once the channel stayed healthy for the
-  // confirmation window, and are then recorded durably so no later connection
-  // of this mode is sent them again.
-  const awaitingDelivery = new Map<number, number>();
+  // sent and which of its messages carry them. They become delivered once the
+  // channel stayed healthy for the confirmation window, and are then recorded
+  // durably so no later connection of this mode is sent them again.
+  const awaitingDelivery = new Map<number, { sentAt: number; from: number; to: number }>();
+  const deliveryChannel = options.events as Partial<RealtimeContextDeliveryChannel>;
+  const contextMark = (): number => deliveryChannel.contextMark?.() ?? 0;
   let providerDelivered: number[] = [];
   let lastActivityAt: number | null = null;
   const finalizedTurnIds = new Set<string>();
@@ -366,16 +370,27 @@ export function createCodexRealtimeV3Bridge(
   const confirmDeliveries = (): void => {
     if (awaitingDelivery.size === 0 || !deliveryHealthy()) return;
     const confirmedBefore = now() - deliveryConfirmationMs;
-    for (const [sequence, sentAt] of awaitingDelivery) {
-      if (sentAt > confirmedBefore) continue;
+    for (const [sequence, sent] of awaitingDelivery) {
+      const delivery = deliveryChannel.contextDelivery?.(sent.from, sent.to) ?? "accepted";
+      if (delivery === "pending") {
+        // The window starts when the provider has it, not when it was held.
+        sent.sentAt = now();
+        continue;
+      }
+      if (delivery === "refused") {
+        // Stays undelivered in the ledger, for the next connection.
+        awaitingDelivery.delete(sequence);
+        continue;
+      }
+      if (sent.sentAt > confirmedBefore) continue;
       awaitingDelivery.delete(sequence);
       providerDelivered.push(sequence);
     }
   };
 
-  const markSent = (sequence: number): void => {
+  const markSent = (sequence: number, from: number): void => {
     sentSequences.add(sequence);
-    awaitingDelivery.set(sequence, now());
+    awaitingDelivery.set(sequence, { sentAt: now(), from, to: contextMark() });
   };
 
   const triggerFatalCode = (code: CodexRealtimeV3BridgeFatal["code"], message: string): void => {
@@ -692,6 +707,7 @@ export function createCodexRealtimeV3Bridge(
           index += 1;
           continue;
         }
+        const from = contextMark();
         if (entry.kind === "delegation_progress" && entry.delegationItemId) {
           const progress: SessionRealtimeLedgerEntry[] = [];
           while (index < result.outbound.length) {
@@ -711,7 +727,7 @@ export function createCodexRealtimeV3Bridge(
             progress,
             connectionDelegationItemIds.has(entry.delegationItemId),
           );
-          for (const candidate of progress) markSent(candidate.sequence);
+          for (const candidate of progress) markSent(candidate.sequence, from);
           continue;
         }
         sendOutbound(
@@ -720,7 +736,7 @@ export function createCodexRealtimeV3Bridge(
           entry.delegationItemId !== null &&
             connectionDelegationItemIds.has(entry.delegationItemId),
         );
-        markSent(entry.sequence);
+        markSent(entry.sequence, from);
         if (
           entry.kind === "session_update" &&
           entry.payload.source === "human_input" &&

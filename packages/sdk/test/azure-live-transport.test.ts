@@ -130,8 +130,18 @@ test("quiet and speakable context preserve the exact delegation identity", () =>
     }),
   );
   expect(raw.sent).toEqual([
-    { type: "session.thinking.append", content: "context", delegation_id: null },
-    { type: "session.commentary.append", content: "Done", delegation_id: "task-1" },
+    {
+      type: "session.thinking.append",
+      event_id: expect.stringMatching(/^context_/),
+      content: "context",
+      delegation_id: null,
+    },
+    {
+      type: "session.commentary.append",
+      event_id: expect.stringMatching(/^context_/),
+      content: "Done",
+      delegation_id: "task-1",
+    },
   ]);
   channel.close();
 });
@@ -176,6 +186,7 @@ test("replayed delegation IDs from another provider session become general conte
   );
   expect(raw.sent[0]).toEqual({
     type: "session.thinking.append",
+    event_id: expect.stringMatching(/^context_/),
     content: "Previous task finished",
     delegation_id: null,
   });

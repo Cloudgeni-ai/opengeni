@@ -50750,6 +50750,8 @@
       "announceVideo",
       "asRtcDataChannel",
       "close",
+      "contextDelivery",
+      "contextMark",
       "dispatchEvent",
       "drain",
       "readyState",
@@ -50919,6 +50921,17 @@
       "code",
       "freshness",
       "retryAfterMs"
+    ],
+    "GptLiveContextOutbox": [
+      "acknowledged",
+      "add",
+      "contextDelivery",
+      "contextMark",
+      "failed",
+      "pause",
+      "resume",
+      "stop",
+      "timelineRuns"
     ],
     "IndexedDbEditableArtifactStorage": [
       "appendCommitted",

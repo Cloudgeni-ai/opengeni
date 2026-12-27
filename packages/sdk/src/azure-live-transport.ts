@@ -1,6 +1,11 @@
 import { startCodexRealtimeWebrtc, type StartCodexRealtimeWebrtcOptions } from "./codex-realtime";
 import type { RealtimeControllerTransportStarter } from "./codex-realtime-controller";
 import { ChannelEventTarget } from "./dom-compat";
+import {
+  GptLiveContextOutbox,
+  type RealtimeContextDelivery,
+  type RealtimeContextDeliveryChannel,
+} from "./gpt-live-context-outbox";
 import type { CodexRealtimeWebrtcResponse } from "./types";
 
 type Envelope = Record<string, unknown>;
@@ -50,7 +55,10 @@ function takeUtf8Tail(text: string, maxBytes = MAX_FRAGMENT_BYTES): string {
  * The GPT-Live (`/v1/live/sessions`) data channel, on the OpenAI API or Azure:
  * timed transcript fragments, not provider-finalized turns.
  */
-export class AzureLiveDataChannel extends ChannelEventTarget {
+export class AzureLiveDataChannel
+  extends ChannelEventTarget
+  implements RealtimeContextDeliveryChannel
+{
   private pending: {
     role: "user" | "assistant";
     text: string;
@@ -79,12 +87,16 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
   private finishDrain: ((error?: Error) => void) | null = null;
   // Standby: the provider paused inference until the caller speaks again.
   private paused = false;
+  private readonly context = new GptLiveContextOutbox((message) =>
+    this.raw.send(JSON.stringify(message)),
+  );
   // The share state the model was last told, and the one it should know.
   private announcedVideo: "camera" | "screen" | "none" = "none";
   private videoState: "camera" | "screen" | "none" = "none";
   private readonly onOpen = () => this.emit("open");
   private readonly onClose = () => {
     this.providerClosed = true;
+    this.context.stop();
     this.releaseDelegation();
     this.flush();
     this.finishDrain?.();
@@ -155,6 +167,7 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
         typeof value.end_ms !== "number"
       )
         return;
+      this.context.timelineRuns();
       const role = value.type === "session.input_transcript.delta" ? "user" : "assistant";
       if (role === "user")
         this.userSinceDelegation = takeUtf8Tail(this.userSinceDelegation + value.delta);
@@ -183,6 +196,7 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
       return;
     }
     if (value.type === "session.delegation.created") {
+      this.context.timelineRuns();
       const delegation = value.delegation as Envelope | undefined;
       if (delegation?.target !== "client" || typeof delegation.id !== "string") return;
       if (this.heldDelegation?.id === delegation.id) return;
@@ -204,6 +218,7 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
     }
     if (value.type === "session.closed") {
       this.providerClosed = true;
+      this.context.stop();
       this.releaseDelegation();
       this.flush();
       this.finishDrain?.();
@@ -211,13 +226,29 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
     }
     if (value.type === "session.paused") {
       this.paused = true;
+      this.context.pause();
       return;
     }
     if (value.type === "session.resumed") {
       this.paused = false;
       // A change made during standby reaches the model once it listens again.
       this.sendVideoState();
+      this.context.resume();
       return;
+    }
+    if (
+      value.type === "session.commentary.appended" ||
+      value.type === "session.thinking.appended"
+    ) {
+      this.context.acknowledged(
+        value.type,
+        typeof value.client_event_id === "string" ? value.client_event_id : null,
+      );
+      return;
+    }
+    if (value.type === "error") {
+      const refused = (value.error as Envelope | null | undefined)?.client_event_id;
+      if (this.context.failed(typeof refused === "string" ? refused : null)) return;
     }
     if (
       value.type === "session.started" ||
@@ -264,20 +295,22 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
       ? value.content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("")
       : "";
     // Existing bridge chunks are <=500 UTF-8 bytes, below Live's 500-token bound.
-    this.raw.send(
-      JSON.stringify({
-        type:
-          value.channel === "speakable" ? "session.commentary.append" : "session.thinking.append",
-        content,
-        // Replayed tasks from an earlier provider session are general context.
-        delegation_id:
-          value.type === "delegation.context.append" &&
-          typeof value.delegation_item_id === "string" &&
-          this.delegations.has(value.delegation_item_id)
-            ? value.delegation_item_id
-            : null,
-      }),
+    this.context.add(
+      value.channel === "speakable" ? "session.commentary.append" : "session.thinking.append",
+      content,
+      // Replayed tasks from an earlier provider session are general context.
+      value.type === "delegation.context.append" &&
+        typeof value.delegation_item_id === "string" &&
+        this.delegations.has(value.delegation_item_id)
+        ? value.delegation_item_id
+        : null,
     );
+  }
+  contextMark(): number {
+    return this.context.contextMark();
+  }
+  contextDelivery(from: number, to: number): RealtimeContextDelivery {
+    return this.context.contextDelivery(from, to);
   }
   /** Record what the caller shares now and tell the model when it listens. */
   announceVideo(source: "camera" | "screen" | null): void {
@@ -325,6 +358,7 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
       };
       if (!this.closeSent) {
         this.closeSent = true;
+        this.context.stop();
         try {
           this.raw.send(JSON.stringify({ type: "session.close" }));
         } catch {
@@ -346,6 +380,7 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
   }
   close(): void {
     if (this.closed) return;
+    this.context.stop();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.pending = null;
