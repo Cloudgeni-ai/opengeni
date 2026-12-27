@@ -1,7 +1,9 @@
 import type { RemoteOperationObservation } from "../../op-correlation";
+import type { BoundedOutput } from "../../output-truncation";
 import type { ControlRpc } from "../control-rpc";
 import type { SelfhostedOpObserver } from "../op-observer";
 import type {
+  OpStreamBoundedOutput,
   OpStreamJournal,
   OpStreamOutputFrame,
   OpStreamOutputReceipt,
@@ -309,6 +311,9 @@ export interface SelfhostedExecResult {
   /** gh was blocked for this command: it carried the person's Your GitHub,
    *  but the runner has no gh proxy to act as them. */
   ghWithoutProxy?: boolean;
+  /** Set only for a caller that asked for a bounded output, instead of
+   *  `output`, `stdout` and `stderr`, which are then empty. */
+  boundedOutput?: OpStreamBoundedOutput;
 }
 
 /** The `exec` args the structural surface accepts (mirrors ChannelAExecArgs). */
@@ -335,8 +340,10 @@ export interface SelfhostedSessionState {
 /** Output observed for a foreground command an earlier attempt left running,
  *  and the last frame sequence kept per stream. */
 export type RetainedOpStreamOutput = {
-  stdout: string[];
-  stderr: string[];
+  /** Whole, unless the call shows a shortened output (`maxOutputTokens`). */
+  stdout: BoundedOutput;
+  stderr: BoundedOutput;
+  maxOutputTokens?: number | undefined;
   applied: { stdout: bigint; stderr: bigint };
   completed?: RemoteOperationObservation;
 };

@@ -153,8 +153,9 @@ export class OpStreamExecClient {
     exec: ExecRequest,
     deadlineMs: number,
     wallMs: number,
+    keepOutputUnits?: number,
   ): Promise<OpStreamExecOutcome> {
-    const result = await this.execWithYield(opId, exec, deadlineMs, wallMs, null);
+    const result = await this.execWithYield(opId, exec, deadlineMs, wallMs, null, keepOutputUnits);
     if (result.status !== "completed") {
       throw protocolError("op-stream terminal exec unexpectedly yielded");
     }
@@ -164,13 +165,16 @@ export class OpStreamExecClient {
   /** Run an exec that may transfer to durable session ownership after one
    * bounded model-facing wait. Adoption is inside the live consumer boundary:
    * a failure cancels the exact op and waits for terminal proof before throwing,
-   * so an outcome-unknown command is never forgotten or replayed. */
+   * so an outcome-unknown command is never forgotten or replayed.
+   * With `keepOutputUnits` the result carries a `boundedOutput` that holds that
+   * much of each end of the output, instead of all its bytes. */
   async execWithYield(
     opId: string,
     exec: ExecRequest,
     deadlineMs: number,
     wallMs: number,
     yieldOptions: OpStreamYieldOptions | null,
+    keepOutputUnits?: number,
   ): Promise<OpStreamExecResult> {
     if (this.inFlight.has(opId)) {
       throw new SelfhostedControlError({
@@ -189,6 +193,7 @@ export class OpStreamExecClient {
         this.generation(),
         undefined,
         this.acknowledgement(opId),
+        keepOutputUnits,
       );
       try {
         const result = await consumer.run(exec, deadlineMs, wallMs, yieldOptions);
