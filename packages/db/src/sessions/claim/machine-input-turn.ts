@@ -79,6 +79,7 @@ import { namingRefusedUpdate, whileAdmitting } from "../update-refusal";
 import { metadataWithTurnDispatchAttempt } from "../turn-metadata";
 import { latestStartedSessionTurnRow, mapSessionTurnForExecution } from "../turns";
 import { pendingSystemUpdateWakeClassesTx } from "../work-peek";
+import type { SessionEventInsertWithPayload } from "../row-types";
 import type { ClaimScope } from "./scope";
 import type { ClaimSessionWorkForAttemptResult } from "./contract";
 import { deliverPendingUpdates, persistDeliveredUpdateBatch } from "./deliver-updates";
@@ -1076,6 +1077,23 @@ export async function claimMachineInputTurn(
       ),
     );
   const refreshed = await refreshAgentTaskNews(tx, session, true, session.lastSequence + 1);
+  const startNone = async (events: SessionEventInsertWithPayload[]) => {
+    if (events.length > 0) {
+      await tx
+        .insert(schema.sessionEvents)
+        .values(withLosslessContentWriteVersion(events, "payload", "payloadCodecVersion"));
+    }
+    if (events.length + refreshed.events > 0) {
+      await tx
+        .update(schema.sessions)
+        .set({ status: "idle", updatedAt: now })
+        .where(
+          and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)),
+        );
+    }
+    return { action: "unclaimed", reason: "no-work" } as const;
+  };
+  if (refreshed.held) return await startNone([]);
   const delivered = await deliverPendingUpdates(
     scope,
     session.accountId,
@@ -1090,27 +1108,7 @@ export async function claimMachineInputTurn(
       taskNews: refreshed.news,
     },
   );
-  if (delivered.count === 0) {
-    if (delivered.events.length + refreshed.events > 0) {
-      if (delivered.events.length > 0) {
-        await tx
-          .insert(schema.sessionEvents)
-          .values(
-            withLosslessContentWriteVersion(delivered.events, "payload", "payloadCodecVersion"),
-          );
-      }
-      await tx
-        .update(schema.sessions)
-        .set({
-          status: "idle",
-          updatedAt: now,
-        })
-        .where(
-          and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)),
-        );
-    }
-    return { action: "unclaimed", reason: "no-work" };
-  }
+  if (delivered.count === 0) return await startNone(delivered.events);
   const goalUpdate = delivered.updates.find(
     (update) => update.payload.type === "goal_continuation",
   );

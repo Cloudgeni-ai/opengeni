@@ -477,7 +477,7 @@ test("results reach a chat that was made private after somebody else's turn aske
   await settle((await claim(worker))!, task!, "Fixed.");
   await search();
   const told = (await claim(lead))!;
-  expect(told.person).toBeNull();
+  expect(told.person).toBe(world.ada);
   expect(told.news.join("\n")).toContain("#1 done: Fix it.");
 });
 

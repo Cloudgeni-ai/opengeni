@@ -285,10 +285,10 @@ async function readHeldWork(
   workspaceId: string,
   chat: string,
   unread: readonly { starts: boolean; work: string[] }[],
-  news: AgentTaskNews,
+  assignments: AgentTaskNews["assignments"],
 ): Promise<Set<string>> {
   const { agentTaskTold: told } = schema;
-  const ids = news.assignments.map((item) => item.taskId);
+  const ids = assignments.map((item) => item.taskId);
   const rows = ids.length
     ? await tx
         .select({ taskId: told.taskId, name: told.name })
@@ -409,7 +409,9 @@ async function sendTo(
   // along with the next turn, and new work starts one, as a message does.
   const stopped = hold?.kind === "stop";
   const its = stopped ? { ...news, groups: [] } : news;
-  const held = stopped ? await readHeldWork(tx, workspaceId, chatId, unread, its) : null;
+  const held = stopped
+    ? await readHeldWork(tx, workspaceId, chatId, unread, its.assignments)
+    : null;
   const written = await writeMessages(tx, session, AGENT_TASK_CHAT_FACTS, its);
   const updates = [];
   const back = [...written.refused];
@@ -504,11 +506,16 @@ export async function refreshAgentTaskNews(
   /** The turn ends the wait the chat chose, so it hears again what it waited with. */
   waitEnds: boolean,
   firstSequence: number,
-): Promise<{ events: number; news: Map<string, AgentTaskNews> }> {
+): Promise<{
+  events: number;
+  news: Map<string, AgentTaskNews>;
+  /** A person's Stop holds all that is unread, so no turn starts. */
+  held: boolean;
+}> {
   const news = new Map<string, AgentTaskNews>();
   const scope = { accountId: session.accountId, workspaceId: session.workspaceId };
   const { on, unread: any } = await hasTasks(tx, session);
-  if (!on && !any) return { events: 0, news };
+  if (!on && !any) return { events: 0, news, held: false };
   const hold = waitEnds ? await sessionInputHoldTx(tx, scope.workspaceId, session.id) : null;
   const { unread, refused } = await readUnread(tx, scope.workspaceId, session.id, hold);
   const facts = waitEnds ? agentTaskChatFactsAsWaitEnds(session.id) : AGENT_TASK_CHAT_FACTS;
@@ -519,10 +526,14 @@ export async function refreshAgentTaskNews(
   // What the chat refuses stays news, and the next search takes the task back.
   let messages = its ? (await writeMessages(tx, session, facts, its)).messages : [];
   let old = unread;
-  if (its && hold?.kind === "stop") {
-    const held = await readHeldWork(tx, scope.workspaceId, session.id, unread, its);
-    const work = messages.flatMap((message) => workOf(message.news));
-    if (work.every((one) => held.has(one)) && !(await othersStart(tx, session, hold))) {
+  let held = false;
+  if (hold?.kind === "stop") {
+    const work = messages.flatMap((message) => message.news.assignments);
+    const heard = await readHeldWork(tx, scope.workspaceId, session.id, unread, work);
+    held =
+      workOf({ assignments: work }).every((one) => heard.has(one)) &&
+      !(await othersStart(tx, session, hold));
+    if (held) {
       // The new work that was to start it after a person's Stop is gone again. What
       // the Stop holds stays unread.
       messages = [];
@@ -571,5 +582,5 @@ export async function refreshAgentTaskNews(
         ),
       );
   }
-  return { events: events.length, news };
+  return { events: events.length, news, held };
 }
