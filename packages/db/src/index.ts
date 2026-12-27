@@ -603,6 +603,13 @@ export * from "./workspace-cloud-identities";
 export * from "./native-push";
 export * from "./agent-calls";
 export * from "./decision-cards";
+export {
+  type AgentTaskCall,
+  type AgentTaskCallAnswer,
+  type AgentTaskItem,
+  type AgentTaskReach,
+  callAgentTasks,
+} from "./agent-tasks/call";
 export { searchAndSendAgentTaskNews } from "./agent-tasks/deliver";
 export type { AgentTaskScope } from "./agent-tasks/facts";
 export { agentTaskSearchesAvailable, listAgentTaskSearches } from "./agent-tasks/search";
