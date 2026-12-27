@@ -508,7 +508,7 @@ test("PR runs Agent CI's PR subset at the exact head when agent paths change", (
   const agent = workflow("agent-ci");
   expect(agent.on.workflow_call.inputs.ref.required).toBe(true);
   expect(agent.on.workflow_call.inputs.pr.default).toBe(false);
-  // The PR subset: fmt + clippy, Rust 1.82, and Linux and Windows test + build.
+  // The PR subset: fmt + clippy, Rust 1.82, and test + build on every OS.
   for (const name of ["lint", "msrv", "test"]) {
     expect(agent.jobs[name].if ?? "").not.toContain("inputs.pr");
     const checkout = agent.jobs[name].steps.find((s: any) =>
@@ -516,7 +516,11 @@ test("PR runs Agent CI's PR subset at the exact head when agent paths change", (
     );
     expect(checkout.with.ref).toBe("${{ inputs.ref }}");
   }
-  expect(agent.jobs.test.strategy.matrix.os).toContain('"ubuntu-24.04","windows-latest"');
+  expect(agent.jobs.test.strategy.matrix.os).toEqual([
+    "ubuntu-24.04",
+    "macos-26",
+    "windows-latest",
+  ]);
   for (const name of ["cua-linux", "cua-windows", "native-command-supervisor", "install-smoke"])
     expect(agent.jobs[name].if).toStartWith("${{ !inputs.pr && ");
 });

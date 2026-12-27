@@ -391,8 +391,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Agent CI's PR subset (fmt + clippy, Rust 1.82, Linux and Windows test +
-  # build) whenever the PR changes a path that triggers Agent CI on main.
+  # Agent CI's PR subset (fmt + clippy, Rust 1.82, and test + build on every
+  # OS) whenever the PR changes a path that triggers Agent CI on main.
   agent:
     name: PR Agent CI
     needs: plan
