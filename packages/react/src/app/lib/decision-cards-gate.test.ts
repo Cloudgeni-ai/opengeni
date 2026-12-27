@@ -195,7 +195,10 @@ test("the stack is of the workspace the person is in, until they choose all of t
   // Another one is only for now.
   first.gate.pick("fixture-club");
   expect(only()).toBe("fixture-club");
+  // Said again by another part of the app: they haven't moved.
   first.gate.enter("fixture");
+  expect(only()).toBe("fixture-club");
+  first.gate.back();
   expect(only()).toBe("fixture");
 
   first.gate.pick(null);

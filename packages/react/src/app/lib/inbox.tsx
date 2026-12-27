@@ -648,14 +648,14 @@ export function useInboxOfWorkspace(
   useLayoutEffect(() => {
     if (!cards) return;
     cards.enter(workspaceId);
-    return page ? () => cards.enter(workspaceId) : undefined;
+    return page ? cards.back : undefined;
   }, [cards, page, workspaceId]);
   return useMemo(
     () => ({
       pick: (picked) => cards?.pick(picked),
-      open: () => cards?.enter(workspaceId),
+      open: () => cards?.back(),
     }),
-    [cards, workspaceId],
+    [cards],
   );
 }
 

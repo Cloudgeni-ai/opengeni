@@ -72,12 +72,17 @@ export class DecisionCardsGate {
 
   /**
    * The person is in this workspace: its cards are the ones they see, unless
-   * they chose all of them. Whatever else they looked at for now ends.
+   * they chose all of them. Said again without them having moved, it changes
+   * nothing, so what they look at for now stays.
    */
   enter = (workspaceId: string): void => {
+    if (this.workspaceId === workspaceId) return;
     this.workspaceId = workspaceId;
-    this.store?.settleIn(this.home());
+    this.back();
   };
+
+  /** Whatever else they looked at for now ends. */
+  back = (): void => this.store?.settleIn(this.home());
 
   /**
    * They picked a workspace, or all of them (null). All of them is kept until
@@ -89,7 +94,7 @@ export class DecisionCardsGate {
     }
     this.all = workspaceId === null;
     rememberAllWorkspaces(this.options.storage, this.options.subjectId, this.all);
-    this.store?.settleIn(this.home());
+    this.back();
   };
 
   private home(): string | null {

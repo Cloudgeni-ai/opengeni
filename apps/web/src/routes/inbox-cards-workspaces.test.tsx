@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { DecisionCard } from "@opengeni/sdk";
 import type { AppContextValue } from "@opengeni/react/app/app-context";
+import { useState } from "react";
 import { pressCardsAtOnce } from "../../../../packages/react/test/decision-cards-in-place";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 
@@ -13,7 +14,8 @@ pressCardsAtOnce();
 const { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");
-const { inboxRailBadge, inboxStoreFor } = await import("@opengeni/react/app/lib/inbox");
+const { inboxRailBadge, inboxStoreFor, useInboxOfWorkspace } =
+  await import("@opengeni/react/app/lib/inbox");
 await import("../navigation-host");
 const { InboxRoute } = await import("./inbox");
 
@@ -36,6 +38,22 @@ afterEach(async () => {
   if (width) Object.defineProperty(HTMLElement.prototype, "clientWidth", width);
   else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
 });
+
+/** Beside the page on a narrow screen: its Inbox entry is only there while the menu is open. */
+let openMenu = (_open: boolean) => {};
+function Menu() {
+  const [shown, setShown] = useState(false);
+  openMenu = setShown;
+  return shown ? <MenuInbox /> : null;
+}
+function MenuInbox() {
+  const { open: press } = useInboxOfWorkspace("harbor");
+  return (
+    <button type="button" onClick={press}>
+      Inbox in the menu
+    </button>
+  );
+}
 
 let view: Awaited<ReturnType<typeof renderComponent>> | null = null;
 /** Closes the app. */
@@ -153,6 +171,7 @@ async function open(
   view = await renderComponent(
     // oxlint-disable-next-line react/jsx-no-constructed-context-values -- one stable fixture created outside React rendering
     <AppContext.Provider value={context}>
+      <Menu />
       <RouterProvider router={router} />
     </AppContext.Provider>,
   );
@@ -264,6 +283,19 @@ test("a card from another workspace shows by its address, and nothing the person
   expect(button("Open chat, Chat n2, North")).toBeDefined();
   await press("Now · North");
   expect(current()).toBe("Question n1");
+  expect(page.stack().only).toBe("harbor");
+});
+
+test("opening the menu changes nothing on the page; its Inbox entry goes back", async () => {
+  const page = await open({ path: "/workspaces/harbor/inbox?card=n2" });
+  await until(() => current() === "Question n2");
+  await actRun(() => openMenu(true));
+  expect(current()).toBe("Question n2");
+  await actRun(() => openMenu(false));
+  await pick("North");
+  await actRun(() => openMenu(true));
+  expect(page.stack().only).toBe("north");
+  await press("Inbox in the menu");
   expect(page.stack().only).toBe("harbor");
 });
 
