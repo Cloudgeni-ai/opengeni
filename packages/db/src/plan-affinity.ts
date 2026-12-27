@@ -26,6 +26,8 @@ export type PlanFamily =
   | "agent-step"
   /** Reads of a chat, its access or its running turn, every row found by id. */
   | "session-read"
+  /** What chats hear of their agent tasks: few rows by id, under dear policies. */
+  | "agent-tasks"
   /** The integrations installed in a workspace: a dozen tables, dear to plan. */
   | "integration-list";
 

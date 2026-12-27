@@ -1,4 +1,6 @@
 import { and, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
+import { AGENT_TASK_CHAT_FACTS } from "../agent-tasks/chat-facts";
+import { dropTasksOfDeletedChats } from "../agent-tasks/write";
 import * as schema from "../schema";
 import {
   type Database,
@@ -260,6 +262,7 @@ export async function deleteSessionTreeIfQuiescent(
           const [root] = await tx
             .select({
               id: schema.sessions.id,
+              accountId: schema.sessions.accountId,
               parentSessionId: schema.sessions.parentSessionId,
             })
             .from(schema.sessions)
@@ -560,6 +563,16 @@ export async function deleteSessionTreeIfQuiescent(
             await tx.delete(schema.sandboxLeases).where(inArray(schema.sandboxLeases.id, leaseIds));
           }
 
+          // Agent tasks lose these chats by the rules, also tasks this person can't see.
+          await withCompleteSandboxGroupScope(tx, () =>
+            dropTasksOfDeletedChats(
+              tx,
+              { accountId: root.accountId, workspaceId: input.workspaceId },
+              AGENT_TASK_CHAT_FACTS,
+              sessionIds,
+            ),
+          );
+
           // The Skill sets the tree names leave with it unless another chat
           // still names them.
           const skillSets = await tx
@@ -637,7 +650,7 @@ export async function deleteSessionTreeIfQuiescent(
           : undefined;
       // A bounded control-prefix wait surfaces as `WorkspaceControlBusyError`
       // (code WORKSPACE_CONTROL_BUSY) with no `cause`, so the only 55P03 that
-      // reaches this chain is the NOWAIT tree lock below: live sandbox activity.
+      // reaches this chain is a NOWAIT lock: live sandbox activity, or a write of agent tasks.
       if (code === "55P03") return { status: "live_sandboxes" };
       if (code === "23503" || code === "42501" || code === "55000") {
         return { status: "externally_referenced" };
