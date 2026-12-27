@@ -6,6 +6,10 @@ import {
 } from "@opengeni/observability";
 import type { AgentToolCallTimingEvent } from "@opengeni/runtime";
 
+/** Every bound is one more series per tool family and phase, so the per-call
+ * metric keeps fewer than the step metric. */
+const AGENT_TOOL_CALL_PHASE_BUCKETS = [0.005, 0.025, 0.1, 0.5, 2.5, 10, 60];
+
 /**
  * Where one agent step goes, from a model response's end to the next model
  * request's dispatch, measured on the producer side of one stream with one
@@ -260,7 +264,7 @@ export class AgentStepTiming {
     this.observability.observeHistogram({
       name: "opengeni_agent_tool_call_phase_seconds",
       help: "Seconds of one agent tool call by phase: wait, run, the routed sandbox phases inside the run (sandbox_*, summed per operation), wrapper (run minus the time routed operations were running), sibling_wait and output_persistence.",
-      buckets: AGENT_STEP_PHASE_BUCKETS,
+      buckets: AGENT_TOOL_CALL_PHASE_BUCKETS,
       labels: { family, phase },
       value: Math.max(0, ms) / 1_000,
     });
