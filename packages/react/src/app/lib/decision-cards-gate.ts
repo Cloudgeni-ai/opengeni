@@ -5,7 +5,9 @@ import { OpenGeniApiError } from "@opengeni/sdk";
 import {
   DECISION_CARDS_OFF_RECHECK_MS,
   DECISION_CARDS_UNSENT_PREFIX,
+  rememberAllWorkspaces,
   rememberDecisionCards,
+  rememberedAllWorkspaces,
   rememberedDecisionCards,
 } from "../../decision-cards-enabled";
 import type {
@@ -29,6 +31,10 @@ export class DecisionCardsGate {
   /** Something changed while it was being asked, so that answer may be from before. */
   private askAgain = false;
   private listeners = new Set<() => void>();
+  /** The workspace the person is in; null while no page has said. */
+  private workspaceId: string | null = null;
+  /** They chose every workspace. Kept on the device, and here where that can't be done. */
+  private all: boolean | null = null;
 
   constructor(
     private readonly options: DecisionStackOptions,
@@ -56,11 +62,44 @@ export class DecisionCardsGate {
   open(Store: DecisionStackStoreClass): DecisionStackStore {
     if (!this.store) {
       this.store = new Store(this.options);
+      this.store.settleIn(this.home());
       this.store.subscribe(() => {
         for (const listener of [...this.listeners]) listener();
       });
     }
     return this.store;
+  }
+
+  /**
+   * The person is in this workspace: its cards are the ones they see, unless
+   * they chose all of them. Said again without them having moved, it changes
+   * nothing, so what they look at for now stays.
+   */
+  enter = (workspaceId: string): void => {
+    if (this.workspaceId === workspaceId) return;
+    this.workspaceId = workspaceId;
+    this.back();
+  };
+
+  /** Whatever else they looked at for now ends. */
+  back = (): void => this.store?.settleIn(this.home());
+
+  /**
+   * They picked a workspace, or all of them (null). All of them is kept until
+   * they pick the workspace they are in; any other is only for now.
+   */
+  pick = (workspaceId: string | null): void => {
+    if (workspaceId !== null && workspaceId !== this.workspaceId) {
+      return this.store?.only(workspaceId);
+    }
+    this.all = workspaceId === null;
+    rememberAllWorkspaces(this.options.storage, this.options.subjectId, this.all);
+    this.back();
+  };
+
+  private home(): string | null {
+    this.all ??= rememberedAllWorkspaces(this.options.storage, this.options.subjectId);
+    return this.all ? null : this.workspaceId;
   }
 
   /** Read the cards; `hinted` when something says they may have changed. */

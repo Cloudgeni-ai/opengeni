@@ -294,11 +294,36 @@ The web Inbox is the same stack
 `apps/web/src/routes/inbox.tsx`), with the list beside the cards where there is
 room. It takes keys as well, to look through the cards, pick a choice, speak, put
 a card away and undo, but none while the person is writing or a dialog is open. A
-finger can swipe, a mouse can't, so text can be selected. The sidebar's Inbox
-count and the desktop app's Dock count are the decisions that wait, requests
-included, plus what isn't a card. The desktop app notifies on the same terms as a
-phone; a click on the notification opens the card. The ui-kit's "Decision
-cards" page shows every state over fixture data.
+finger can swipe, a mouse can't, so text can be selected. The desktop app notifies
+on the same terms as a phone; a click on the notification opens the card. The
+ui-kit's "Decision cards" page shows every state over fixture data.
+
+The phone app's Inbox opens on every workspace. The web Inbox, and so the desktop
+app's, opens on the workspace the person is in, and follows them to the next one:
+
+- One menu beside the title picks that workspace, another, or all of them. It is
+  there whenever cards are on, or something waits, in more than one of the
+  person's workspaces, also when none wait in this one.
+- "All workspaces" is remembered on that device, for that person, until they pick
+  the workspace they are in again. Any other pick is only for now: it ends when
+  they leave the page, go to another workspace, or press Inbox in the sidebar.
+- A quiet line says how many wait in the other workspaces and leads to them, for
+  now. A card there at priority 4 or 5 is shown by its title and its workspace,
+  and opens at once. An empty workspace says that nothing waits in it, and how
+  many do elsewhere. Where the page is narrow, the pressing card takes the place
+  of the quiet line.
+- A card opened by its address (a notification, a link, its line in a chat)
+  always shows, among the workspace's own and with its workspace's name. The
+  choice stays as it was.
+- What isn't a card follows the same choice. An urgent note from another workspace
+  still shows its title, with the workspace's name. Billing belongs to the
+  organization and shows in all of them.
+- The list, its count, the keys and the sidebar's Inbox count are all about what
+  the page shows. The sidebar counts the decisions that wait, requests included,
+  plus what isn't a card and needs the person; a card that is only good to know is
+  in the list but not in that count. Where only something pressing in another
+  workspace waits, the sidebar shows a dot. The desktop app's Dock count is for
+  every workspace, as on a phone.
 
 A chat says in its own timeline what its agent asked and what the person
 answered (`packages/react/src/timeline/projection/decision-cards.ts`), on web and

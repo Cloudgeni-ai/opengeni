@@ -16,6 +16,9 @@ export const DECISION_CARDS_UNSENT_PREFIX = "opengeni:decision-cards:unsent:";
 /** Whether the person had decision cards last time, so an app opens on the right screen. */
 const ENABLED_PREFIX = "opengeni:decision-cards:enabled:";
 
+/** Whether they want every workspace's cards on this device, where an app else shows one at a time. */
+const EVERYWHERE_PREFIX = "opengeni:decision-cards:all-workspaces:";
+
 /** How often someone without decision cards is asked about again when nothing hints at a change. */
 export const DECISION_CARDS_OFF_RECHECK_MS = 5 * 60_000;
 
@@ -44,11 +47,48 @@ export function rememberDecisionCards(
   }
 }
 
+/** Whether the person chose to see every workspace's cards on this device. */
+export function rememberedAllWorkspaces(
+  storage: DecisionCardStorage | null | undefined,
+  subjectId: string,
+): boolean {
+  try {
+    return Boolean(storage?.getItem(`${EVERYWHERE_PREFIX}${subjectId}`));
+  } catch {
+    return false;
+  }
+}
+
+export function rememberAllWorkspaces(
+  storage: DecisionCardStorage | null | undefined,
+  subjectId: string,
+  all: boolean,
+): void {
+  try {
+    if (all) storage?.setItem(`${EVERYWHERE_PREFIX}${subjectId}`, "1");
+    else storage?.removeItem(`${EVERYWHERE_PREFIX}${subjectId}`);
+  } catch {
+    // It holds until the page is closed.
+  }
+}
+
 /** How many cards wait on the person: what an app's badge counts. Things to know don't. */
 export function decisionCardsNeedingYou(
   stack: Pick<DecisionStackSnapshot, "enabled" | "needsYou"> | null,
 ): number {
   return stack?.enabled ? stack.needsYou : 0;
+}
+
+/**
+ * The entries of the workspace the person looks at alone in the stack; all of
+ * them without cards, or while they look at every workspace.
+ */
+export function entriesInScope<Entry extends { workspaceId: string }>(
+  entries: readonly Entry[],
+  stack: Pick<DecisionStackSnapshot, "enabled" | "here"> | null,
+): readonly Entry[] {
+  const only = stack?.enabled ? stack.here.workspaceId : null;
+  return only ? entries.filter((entry) => entry.workspaceId === only) : entries;
 }
 
 /**

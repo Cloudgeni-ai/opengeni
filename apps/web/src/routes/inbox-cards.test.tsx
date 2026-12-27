@@ -32,6 +32,11 @@ let pageWidth = 1200;
 beforeEach(() => {
   pageWidth = 1200;
   localStorage.clear();
+  // The cards are from other workspaces than the page's: inbox-cards-workspaces.test.tsx has that.
+  localStorage.setItem(
+    `opengeni:decision-cards:all-workspaces:${DECISION_CARDS_FIXTURE_SUBJECT}`,
+    "1",
+  );
   Object.defineProperty(HTMLElement.prototype, "clientWidth", {
     configurable: true,
     get: () => pageWidth,

@@ -181,3 +181,47 @@ test("a session that ended while the code was on its way opens nothing", async (
   await cards.read(false);
   expect(cards.store).toBeNull();
 });
+
+test("the stack is of the workspace the person is in, until they choose all of them", async () => {
+  const ALL = "opengeni:decision-cards:all-workspaces:user:a";
+  const first = gate(async () => true);
+  // Said before the stack's code is there.
+  first.gate.enter("fixture-home");
+  await first.gate.read(false);
+  const only = () => first.gate.getSnapshot()?.only;
+  expect(only()).toBe("fixture-home");
+  first.gate.enter("fixture");
+  expect(only()).toBe("fixture");
+  // Another one is only for now.
+  first.gate.pick("fixture-club");
+  expect(only()).toBe("fixture-club");
+  // Said again by another part of the app: they haven't moved.
+  first.gate.enter("fixture");
+  expect(only()).toBe("fixture-club");
+  first.gate.back();
+  expect(only()).toBe("fixture");
+
+  first.gate.pick(null);
+  expect(first.storage.kept[ALL]).toBe("1");
+  first.gate.pick("fixture-club");
+  first.gate.enter("fixture-home");
+  expect(only()).toBeNull();
+  first.gate.stop();
+
+  // The same person on the same device, after a reload.
+  const later = gate(async () => true, first.storage);
+  later.gate.enter("fixture");
+  await later.gate.read(false);
+  expect(later.gate.getSnapshot()?.only).toBeNull();
+  later.gate.pick("fixture");
+  expect(later.gate.getSnapshot()?.only).toBe("fixture");
+  expect(later.storage.kept[ALL]).toBeUndefined();
+  later.gate.stop();
+});
+
+test("an app that never says where the person is shows every workspace", async () => {
+  const { gate: cards } = gate(async () => true);
+  await cards.read(false);
+  expect(cards.getSnapshot()?.only).toBeNull();
+  cards.stop();
+});

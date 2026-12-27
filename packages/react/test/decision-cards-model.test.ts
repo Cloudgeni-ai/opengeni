@@ -2634,6 +2634,71 @@ describe("the order, one workspace, and news", () => {
     expect(store.getSnapshot()).toMatchObject({ only: null, current: { id: "a" } });
   });
 
+  describe("at home in one workspace", () => {
+    const both = () =>
+      server([
+        card("now", { workspaceId: "v", priority: 5 }),
+        card("a"),
+        card("b"),
+        card("c", { workspaceId: "v" }),
+        card("d", { workspaceId: "v", kind: "fyi" }),
+      ]);
+    const home = async (api = both()) => {
+      const store = await open(api);
+      store.settleIn("w");
+      return store;
+    };
+
+    test("its cards show and count, and what can't wait elsewhere is told", async () => {
+      const store = await home();
+      const stack = store.getSnapshot();
+      expect(ids(stack.waiting)).toEqual(["a", "b"]);
+      expect(stack).toMatchObject({ only: "w", elsewhere: 3, needsYou: 4, current: { id: "a" } });
+      expect(stack.here).toMatchObject({ workspaceId: "w", needsYou: 2 });
+      expect(ids(stack.here.pressing)).toEqual(["now"]);
+      // The count in the menu stays about the workspace while they look at one chat.
+      store.enterChat("nowhere");
+      expect(store.getSnapshot().here).toMatchObject({ workspaceId: "w", needsYou: 2 });
+    });
+
+    test("a card opened from outside stands among them until it is answered", async () => {
+      const api = both();
+      const store = await home(api);
+      store.show("b");
+      store.open("now");
+      expect(store.getSnapshot()).toMatchObject({
+        only: "w",
+        elsewhere: 2,
+        current: { id: "now" },
+        here: { needsYou: 3, pressing: [] },
+      });
+      expect(ids(store.getSnapshot().waiting)).toEqual(["now", "a", "b"]);
+      store.move(store.getSnapshot().current!, yes);
+      expect(store.getSnapshot()).toMatchObject({ only: "w", here: { needsYou: 2 } });
+      // Taken back, it is on screen again.
+      store.undo();
+      expect(store.getSnapshot()).toMatchObject({ only: "w", current: { id: "now" } });
+      store.settleIn("w");
+      expect(ids(store.getSnapshot().waiting)).toEqual(["a", "b"]);
+    });
+
+    test("a look at another workspace, or at all of them, is for now", async () => {
+      const store = await home();
+      store.only("v");
+      expect(ids(store.getSnapshot().waiting)).toEqual(["now", "c", "d"]);
+      // One from home while they look elsewhere doesn't end the look.
+      store.open("b");
+      expect(store.getSnapshot()).toMatchObject({ only: "v", current: { id: "b" } });
+      store.only(null);
+      expect(store.getSnapshot()).toMatchObject({ only: null, elsewhere: 0 });
+      store.settleIn("w");
+      expect(store.getSnapshot()).toMatchObject({ only: "w" });
+      // They go to the other workspace.
+      store.settleIn("v");
+      expect(store.getSnapshot()).toMatchObject({ only: "v", current: { id: "now" } });
+    });
+  });
+
   test("something pressing that lands is told about without taking the screen", async () => {
     const api = server([card("a", at(2)), card("b", at(2))]);
     const store = await open(api);

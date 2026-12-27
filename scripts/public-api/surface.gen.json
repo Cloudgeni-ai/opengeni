@@ -48350,6 +48350,7 @@
       "DecisionStackSnapshot": "type",
       "DecisionStackStore": "value",
       "entriesBesideCards": "value",
+      "entriesInScope": "value",
       "nextDecisionCard": "value",
       "readDecisionCardControls": "value",
       "toldWithDecisionCards": "value",

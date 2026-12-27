@@ -42,6 +42,11 @@ const MERGE = "Merge the fix for messages that vanish when a phone loses signal?
 
 beforeEach(() => {
   localStorage.clear();
+  // The cards are from other workspaces than the page's: inbox-cards-workspaces.test.tsx has that.
+  localStorage.setItem(
+    `opengeni:decision-cards:all-workspaces:${DECISION_CARDS_FIXTURE_SUBJECT}`,
+    "1",
+  );
   Element.prototype.animate = function () {
     const play = { onfinish: null as null | (() => void), cancel: () => undefined };
     queueMicrotask(() => play.onfinish?.());
