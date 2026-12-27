@@ -41,7 +41,16 @@ import { type AgentServiceStatus, parseAgentServiceStatus } from "./agent-servic
 import { computerName } from "./computer-name";
 import { type AgentChild, HostedAgent } from "./hosted-agent";
 import { browserExtensionIdsEnv } from "./this-computer/browser-extension";
-import { HOST_ENV, type RunResult, killTree, run } from "./this-computer/command";
+import {
+  HOST_ENV,
+  type RunResult,
+  WINDOWS_GOODBYE_MS,
+  askWindowsAgentToStop,
+  killTree,
+  run,
+  waitForExit,
+  windowsConfigDir,
+} from "./this-computer/command";
 import {
   type ComputerState,
   type ListedMachine,
@@ -1511,7 +1520,8 @@ export class ThisComputer {
   }
 
   /**
-   * The app is ending now: tell a still-running agent to stop, without waiting.
+   * The app is ending now: tell a still-running agent to stop, without waiting
+   * (on Windows for two seconds at most, since it is ended there after that).
    * Otherwise it would outlive the app and hold this computer's single agent.
    */
   shutdownNow(): void {
@@ -1519,7 +1529,10 @@ export class ThisComputer {
     this.stopWatchingForGrants();
     for (const check of this.folderChecks) check.kill("SIGKILL");
     const pid = this.childPid;
-    if (pid !== null) killTree(pid, this.deps.platform, false, true);
+    if (pid !== null) {
+      const gone = this.askToStop() && waitForExit(pid, WINDOWS_GOODBYE_MS);
+      if (!gone) killTree(pid, this.deps.platform, false, true);
+    }
     const binary = this.state.hostedService;
     if (!this.handsBackOnQuit || binary === null || this.state.paused || !existsSync(binary)) {
       return;
@@ -1806,6 +1819,8 @@ export class ThisComputer {
     return new Promise((resolve) => {
       const pid = child.pid;
       if (pid === undefined) return resolve();
+      const asked = this.askToStop();
+      const graceMs = asked ? WINDOWS_GOODBYE_MS : STOP_GRACE_MS;
       let done = false;
       const finish = () => {
         if (done) return;
@@ -1817,9 +1832,15 @@ export class ThisComputer {
       const force = setTimeout(() => {
         killTree(pid, this.deps.platform, true);
         setTimeout(finish, 1_000);
-      }, STOP_GRACE_MS);
-      killTree(pid, this.deps.platform, false);
+      }, graceMs);
+      if (!asked) killTree(pid, this.deps.platform, false);
     });
+  }
+
+  /** On Windows, where a signal can't: asks the agent to stop by itself. */
+  private askToStop(): boolean {
+    if (this.deps.platform !== "win32") return false;
+    return askWindowsAgentToStop(windowsConfigDir({ ...process.env, ...this.agentEnv }));
   }
 
   // --- Reading where it stands ------------------------------------------------------------------

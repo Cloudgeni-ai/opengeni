@@ -131,6 +131,16 @@ mod tests {
         assert_eq!(upper.len(), r"\\.\pipe\opengeni-agent-stop-".len() + 16);
     }
 
+    /// A desktop app that runs the agent asks it to stop on the same pipe, so
+    /// it computes this name too (`windowsStopPipe` in `packages/agent-host`).
+    #[test]
+    fn the_stop_pipe_name_is_the_one_desktop_apps_compute() {
+        assert_eq!(
+            stop_pipe_name(Path::new(r"C:\Users\Åsa\.config\opengeni\agent")),
+            r"\\.\pipe\opengeni-agent-stop-50e7a14f3128756c"
+        );
+    }
+
     #[test]
     fn the_recorded_pid_round_trips() {
         let dir = tempfile::tempdir().expect("tempdir");
