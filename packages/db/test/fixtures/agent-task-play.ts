@@ -1,25 +1,39 @@
-// Plays chats that work through a random graph of agent tasks, without models:
-// they split work, take it, finish it, stop, come back, wait for a person,
-// answer twice or too late, and change what is wanted while others work.
-// Everything follows from the seed, so a failing run can be repeated.
-import { TaskWorld, type Group, type Task, type TaskFault } from "./agent-task-world";
+// Plays chats that work through a random graph of agent tasks, without models.
+// They split work, finish it, hand it on or back, stop, come back, are deleted,
+// wait for a person or for something outside, are cut off right after they were
+// told something, are told something and do nothing, answer twice or too late,
+// and change what is wanted while others work. Everything follows from the seed.
+//
+// After every step StandstillCheck looks at it from outside. What each chat has
+// been told, and whether it had to be told then, is counted here as well, never
+// by the rules under test.
+import { StandstillCheck } from "./agent-task-check";
+import { TaskWorld, type Chat, type Group, type Task, type TaskFault } from "./agent-task-world";
 
 export type PlayInput = { seed: number; tasks: number; fault?: TaskFault | null };
 
 export type PlayCounts = {
   tasks: number;
   groups: number;
-  /** Times a task was given to a chat. */
-  given: number;
-  /** Stops, returns, waits for a person, changes and tasks opened again. */
-  happened: number;
-  /** Messages about problems sent before their group had come to rest. */
-  early: number;
+  standstills: number;
+  /** Turns started by news of tasks. */
   wakes: number;
+  /** What those turns were told: tasks given, groups finished, times problems were told. */
+  given: number;
+  finished: number;
+  problemsTold: number;
+  /** Turns started so that an owner goes on with a task. */
+  continued: number;
+  /** Standing tasks a person had to move because no chat was left. */
+  byPerson: number;
   refused: Record<string, number>;
 };
 
 export type PlayResult = { problems: string[]; counts: PlayCounts };
+
+const HOUR = 60 * 60_000;
+/** A step is 20 seconds, so an hour is 180 of them. */
+const STEP = 20_000;
 
 function random(seed: number) {
   let state = (seed * 2654435761) >>> 0;
@@ -39,123 +53,215 @@ function random(seed: number) {
 
 type Turn = {
   steps: number;
-  /** Groups whose news this turn was given, until it has acted on them. */
-  groups: Group[];
-  /** The owner epoch and text of each task as this chat last read them. */
-  seen: Map<Task, { epoch: number; text: number }>;
+  /** News it still has to act on: a standing task, or a settled one. */
+  todo: Task[];
+  waitsUntil: number | null;
+  /** It has a task it could work on and does nothing. */
+  lazy: boolean;
+  /** What it was told in this turn, to take back if it is cut off. */
+  heard: string[];
+  pace: Map<string, { problems: number; last: number }>;
 };
 
 export function playAgentTasks(input: PlayInput): PlayResult {
   const rng = random(input.seed);
   const chatCount = Math.max(6, Math.ceil(input.tasks / 12));
   const world = new TaskWorld(chatCount, input.fault ?? null);
-  const problems: string[] = [];
+  const check = new StandstillCheck();
+  const problems = new Set<string>();
   const refused: Record<string, number> = {};
-  let given = 0;
-  let happened = 0;
-  let early = 0;
-  let wakes = 0;
-  const turns = new Map<number, Turn>();
-  const gone = new Set<number>();
+  const counts = { wakes: 0, given: 0, finished: 0, problemsTold: 0, continued: 0, byPerson: 0 };
+  const turns = new Map<Chat, Turn>();
   const split = new Set<Task>();
   const reopened = new Map<Task, number>();
-  /** Per group and asker, since a new asker hears everything again. */
-  const earlyByGroup = new Map<string, { messages: number; problems: number }>();
-  /**
-   * Which results each owner has been given, by the player's own count, so that
-   * a mistake in the rules can't hide itself.
-   */
-  const resultsRead = new Set<string>();
-  const volunteers: { chat: number; parent: Task }[] = [];
-  const late: { chat: number; task: Task; epoch: number; text: number }[] = [];
+  /** What an owner knew of each of its tasks when it last heard of it. */
+  const known = new Map<Task, { chat: Chat; name: string }>();
+  /** Everything told in a turn that wasn't cut off, by asker. */
+  const heard = new Set<string>();
+  const pace = new Map<string, { problems: number; last: number }>();
+  const late: { chat: Chat; task: Task; name: string }[] = [];
 
-  const goes = (chat: number) => world.chats[chat]!.can === "goes";
-  const goingChat = () => rng.pick(world.chats.filter((chat) => chat.can === "goes"))?.id ?? null;
-  const see = (turn: Turn, task: Task) => {
-    world.tellOwner(task);
-    turn.seen.set(task, { epoch: task.ownerEpoch, text: task.textRevision });
-  };
-  const reading = (parent: Task, under: Task) =>
-    `${parent.id}/${parent.ownerEpoch}/${under.id}/${under.settledRevision}`;
-  const read = (parent: Task | null, items: { taskId: string }[]) => {
-    if (!parent) return;
-    for (const item of items) resultsRead.add(reading(parent, world.tasks[Number(item.taskId)]!));
-  };
-  const give = (task: Task, chat: number) => {
-    world.give(task, chat);
-    given += 1;
-    happened += 1;
+  const living = () => world.chats.filter((chat) => chat.now === "goes");
+  const alive = () => world.chats.filter((chat) => chat.now !== "deleted");
+  const place = (group: Group) =>
+    group.above ? `#${group.above.id}/${group.above.ownerEpoch}` : `group ${group.id}`;
+  const resultRead = (chat: Chat, task: Task) =>
+    `${chat.id} at ${place(task.group)}: #${task.id} settled ${task.settledRevision}`;
+
+  const learn = (chat: Chat, task: Task) => {
+    known.set(task, { chat, name: world.assignment(task) });
   };
 
-  const create = (chat: number, parent: Task | null, count: number) => {
-    const free = count >= 4 && rng.chance(0.4);
-    const items = Array.from({ length: count }, (_, index) => {
-      const needs = new Set<number>();
-      for (let link = 0; link < 2; link += 1) {
-        if (index > 0 && rng.chance(0.25)) needs.add(rng.below(index));
-      }
-      const owner = free ? null : rng.chance(0.9) ? rng.below(chatCount) : null;
-      if (owner !== null) given += 1;
-      return { owner, needs: [...needs] };
-    });
-    const group = world.create(chat, parent, items);
-    if (free && parent) {
-      for (let index = 0; index < 1 + rng.below(3); index += 1) {
-        volunteers.push({ chat: rng.below(chatCount), parent });
-      }
+  const create = (chat: Chat, above: Task | null, count: number) => {
+    const group = world.create(
+      chat,
+      above,
+      Array.from({ length: count }, (_, index) => {
+        const needs = new Set<number>();
+        for (let link = 0; link < 2; link += 1) {
+          if (index > 0 && rng.chance(0.25)) needs.add(rng.below(index));
+        }
+        return { owner: rng.pick(alive())!, needs: [...needs] };
+      }),
+    );
+    for (const task of group.tasks) if (task.owner === chat) learn(chat, task);
+  };
+
+  /** Drops along with a task what is under it, but never what an open task still needs. */
+  const dropping = (dropped: Task | null, change: () => void) => {
+    const open = world.tasks.filter((task) => task.state === "open" && task !== dropped);
+    change();
+    for (const task of open) {
+      if (task.state === "open") continue;
+      const waiting = [...task.neededBy].find((other) => other.state === "open");
+      if (waiting) problems.add(`#${task.id} was dropped along, but #${waiting.id} needs it`);
     }
-    return group;
   };
 
-  const settle = (
-    chat: number,
-    task: Task,
-    seen: { epoch: number; text: number },
-    state: "done" | "dropped",
-  ) => {
+  /** An asker that settles a task itself knows the result. */
+  const did = (chat: Chat, task: Task) => {
+    if (chat.turn !== null && world.asker(task.group) === chat) hear(chat, resultRead(chat, task));
+  };
+
+  const settle = (chat: Chat, task: Task, name: string, state: "done" | "dropped") => {
     const allowed =
-      task.owner === chat && task.ownerEpoch === seen.epoch && task.textRevision === seen.text;
-    const unread = world.groupsUnder(task).flatMap((group) => world.untold(group));
-    const answer = world.settle(chat, task, seen.epoch, seen.text, state);
-    if (answer === "unread_results") read(task, unread);
-    if (answer === "settled" && state === "done") {
-      for (const under of task.under) {
-        if (resultsRead.has(reading(task, under))) continue;
-        problems.push(`#${task.id} was finished before its owner read the result of #${under.id}`);
-      }
+      task.owner === chat && world.assignment(task) === name && task.state === "open";
+    const unread = world
+      .groupsUnder(task)
+      .flatMap((group) => [...group.tasks].filter((under) => under.state !== "open"))
+      .filter((under) => !heard.has(resultRead(chat, under)));
+    const kept = [...task.under, ...task.needs].filter((other) => other.state === "open");
+    let answer!: ReturnType<typeof world.settle>;
+    dropping(task, () => {
+      answer = world.settle(chat, task, name, state);
+    });
+    if (answer === "unread_results") {
+      for (const under of unread) hear(chat, resultRead(chat, under));
     }
     if (answer !== "settled") {
       refused[answer] = (refused[answer] ?? 0) + 1;
-    } else if (!allowed) {
-      problems.push(`#${task.id} was settled by a chat that no longer had it, or for an old text`);
+      return answer;
+    }
+    if (!allowed) {
+      problems.add(`#${task.id} was settled by a chat that didn't have it, or didn't know its state`);
+    }
+    did(chat, task);
+    if (state === "done") {
+      for (const under of unread) {
+        problems.add(`#${task.id} was finished before its owner read the result of #${under.id}`);
+      }
+      for (const under of kept) problems.add(`#${task.id} was finished with #${under.id} open`);
     }
     return answer;
   };
 
-  const actOnNews = (chat: number, group: Group) => {
-    for (const task of [...group.tasks]) {
-      const facts = world.facts(task);
-      if (task.state === "open") {
-        if (facts.waitsForNeed) continue;
-        if (facts.owner === "stopped" || (facts.owner === null && !facts.waitsForUnder)) {
-          give(task, goingChat() ?? chat);
-        }
-      } else if ((reopened.get(task) ?? 0) < 2 && rng.chance(0.1) && world.reopen(task)) {
-        reopened.set(task, (reopened.get(task) ?? 0) + 1);
-        happened += 1;
+  const hear = (chat: Chat, what: string) => {
+    if (heard.has(what)) problems.add(`told twice: ${what}`);
+    heard.add(what);
+    turns.get(chat)?.heard.push(what);
+  };
+
+  const begin = (chat: Chat) => {
+    const seen = world.seen();
+    const ownWork = world.workable(chat).length > 0;
+    const { turn, tasks, groups } = world.begin(chat);
+    const now: Turn = {
+      steps: 1 + rng.below(4),
+      todo: [],
+      waitsUntil: null,
+      lazy: rng.chance(0.06),
+      heard: [],
+      pace: new Map(),
+    };
+    turns.set(chat, now);
+    if (tasks.length + groups.length > 0) counts.wakes += 1;
+    else if (ownWork) counts.continued += 1;
+    counts.given += tasks.length;
+    for (const task of tasks) {
+      const name = world.assignment(task);
+      hear(chat, `${chat.id}: assignment ${name} of #${task.id}`);
+      learn(chat, task);
+    }
+    for (const { group, items } of groups) {
+      const standing = items.filter((item) => item.stands).map((item) => item.task);
+      for (const problem of check.told(seen, chat.id, turn, standing.map((task) => task.id))) {
+        problems.add(problem);
+      }
+      const settled = items.filter((item) => !item.stands).map((item) => item.task);
+      for (const task of settled) hear(chat, resultRead(chat, task));
+      now.todo.push(...items.map((item) => item.task));
+      // Was it due, by this program's own count?
+      const key = `${chat.id} at ${place(group)}, group ${group.id}`;
+      const before = pace.get(key) ?? { problems: 0, last: -Infinity };
+      const bad = standing.length + settled.filter((task) => task.state === "dropped").length;
+      const finished = [...group.tasks].every((task) => task.state !== "open");
+      const due = bad > 0 && (bad >= before.problems || world.now - before.last >= HOUR);
+      if (finished) counts.finished += 1;
+      else if (due) counts.problemsTold += 1;
+      if (!finished && !due) problems.add(`${key} was told too early`);
+      if (items.length === 0) problems.add(`${key} was woken for nothing`);
+      now.pace.set(key, before);
+      pace.set(key, { problems: before.problems + bad, last: world.now });
+    }
+  };
+
+  const end = (chat: Chat, normally: boolean) => {
+    const turn = turns.get(chat);
+    if (!turn) return;
+    turns.delete(chat);
+    check.turnEnded(chat.turn!, normally);
+    if (normally) return;
+    for (const what of turn.heard) heard.delete(what);
+    for (const [key, before] of turn.pace) pace.set(key, before);
+  };
+
+  const act = (chat: Chat, turn: Turn, task: Task) => {
+    if (task.state === "open") {
+      if (!world.standstill(task)) return;
+      const roll = rng.below(100);
+      if (roll < 65) world.give(task, rng.pick(living()) ?? chat, chat);
+      else if (roll < 75) {
+        world.give(task, chat, chat);
+        learn(chat, task);
+      } else if (roll < 80) {
+        dropping(task, () => world.drop(task, chat));
+        did(chat, task);
+      } else if (roll < 88) turn.waitsUntil = world.now + STEP * (1 + rng.below(400));
+      // Otherwise it does nothing, and the next chat up is responsible.
+    } else if ((reopened.get(task) ?? 0) < 2 && rng.chance(0.1) && world.reopen(task, chat)) {
+      reopened.set(task, (reopened.get(task) ?? 0) + 1);
+      // An old "done" may still be on its way.
+      const last = known.get(task);
+      if (last && rng.chance(0.5) && last.chat.now === "goes") {
+        settle(last.chat, task, last.name, "done");
       }
     }
   };
 
-  const work = (chat: number, turn: Turn) => {
-    // Between two steps a running chat is told what changed in its own tasks.
-    for (const task of world.tasks) {
-      if (task.owner === chat && task.state === "open" && turn.seen.has(task)) see(turn, task);
+  const work = (chat: Chat) => {
+    if (rng.chance(0.03)) {
+      // It drops something of its own, whatever is still open under it.
+      const mine = rng.pick(
+        world.tasks.filter((task) => task.owner === chat && task.under.size > 0),
+      );
+      const last = mine && known.get(mine);
+      if (mine && last?.chat === chat) {
+        settle(chat, mine, last.name, "dropped");
+        return;
+      }
     }
-    const task = rng.pick(world.workable(chat));
+    const task = rng.pick(
+      world.workable(chat).filter((mine) => known.get(mine)?.chat === chat),
+    );
     if (!task) return;
-    if (!turn.seen.has(task)) see(turn, task);
-    const seen = turn.seen.get(task)!;
+    if (rng.chance(0.03)) {
+      // It says done although the task still waits for others.
+      const waiting = rng.pick(
+        world.tasks.filter((mine) => known.get(mine)?.chat === chat && world.waits(mine)),
+      );
+      if (waiting) settle(chat, waiting, known.get(waiting)!.name, "done");
+    }
+    const { name } = known.get(task)!;
     const room = input.tasks - world.tasks.length;
     if (!split.has(task) && room > 0 && rng.chance(world.tasks.length < 30 ? 0.9 : 0.35)) {
       split.add(task);
@@ -165,184 +271,148 @@ export function playAgentTasks(input: PlayInput): PlayResult {
       create(chat, task, Math.min(room, count));
       return;
     }
-    if (rng.chance(0.05)) {
+    if (rng.chance(0.08)) {
       const other = rng.pick(world.tasks)!;
       if (other !== task && other.state === "open") {
         if (world.addNeed(task, other)) return;
         refused.circle = (refused.circle ?? 0) + 1;
       }
     }
-    const state = rng.chance(0.04) ? "dropped" : "done";
-    // The text may change between the last thing the chat read and its answer.
-    if (rng.chance(0.03)) {
-      world.changeText(task);
-      happened += 1;
+    if (rng.chance(0.04)) {
+      world.give(task, rng.chance(0.5) ? null : (rng.pick(living()) ?? null));
+      late.push({ chat, task, name });
+      return;
     }
-    const answer = settle(chat, task, seen, state);
-    if (rng.chance(0.15)) settle(chat, task, seen, state);
-    if (answer === "text_changed") see(turn, task);
-    if (answer === "settled" && task.group.underTask && rng.chance(0.9)) {
-      const next = world.takeNext(task.group.underTask, chat);
-      if (next) see(turn, next);
-    }
+    // The text may change between what the chat last read and its answer.
+    if (rng.chance(0.03)) world.changeText(task);
+    const state = rng.chance(0.06) ? "dropped" : "done";
+    settle(chat, task, name, state);
+    if (rng.chance(0.15) && task.owner === chat) settle(chat, task, name, state);
   };
 
-  const begin = (chat: number, reason: "work" | "volunteer") => {
-    const news = world.chatNews(chat);
-    const turn: Turn = { steps: 1 + rng.below(4), groups: news.groups, seen: new Map() };
-    if (reason === "work" && news.tasks.length + news.groups.length > 0) wakes += 1;
-    else turn.groups.push(...world.leftToAct(chat));
-    for (const task of news.tasks) see(turn, task);
-    for (const group of news.groups) {
-      const told = world.news(group);
-      // An earlier group of the same turn may have changed this one.
-      if (!told) continue;
-      const count = told.items.filter((item) => item.problem).length;
-      const heard = `${group.id}/${world.askerEpoch(group)}`;
-      const soFar = earlyByGroup.get(heard) ?? { messages: 0, problems: 0 };
-      soFar.problems += count;
-      if (told.reason === "problems") {
-        early += 1;
-        soFar.messages += 1;
-        if (soFar.messages > 1 + Math.floor(Math.log2(soFar.problems))) {
-          problems.push(`group ${group.id} sent too many messages about its problems`);
-        }
-      }
-      earlyByGroup.set(heard, soFar);
-      read(group.underTask, told.items);
-      world.markTold(group, told.items);
+  const step = (chat: Chat, turn: Turn) => {
+    // Cut off before it has done anything about what it was told.
+    if (turn.todo.length > 0 && rng.chance(0.04) && world.now < quietAfter) {
+      end(chat, false);
+      world.end(chat, false);
+      return;
     }
-    world.chats[chat]!.running = true;
-    turns.set(chat, turn);
-  };
-
-  const end = (chat: number) => {
-    world.chats[chat]!.running = false;
-    turns.delete(chat);
-  };
-
-  const hasWork = (chat: number) => {
-    if (!goes(chat)) return false;
-    if (world.workable(chat).length > 0) return true;
-    const news = world.chatNews(chat);
-    if (news.tasks.length + news.groups.length > 0) return true;
-    return world.leftToAct(chat).length > 0;
+    const task = turn.todo.shift();
+    if (task) act(chat, turn, task);
+    else if (!turn.lazy) work(chat);
+    turn.steps -= 1;
+    if (turn.steps > 0 || turn.todo.length > 0) return;
+    const gaveUp = turn.lazy && turn.waitsUntil === null && world.workable(chat).length > 0;
+    end(chat, true);
+    if (gaveUp) world.giveUp(chat);
+    else world.end(chat, true, turn.waitsUntil);
   };
 
   const disturb = () => {
-    if (rng.chance(0.03)) {
-      const chat = rng.pick(world.chats)!;
-      if (chat.can === "goes") {
-        for (const task of world.tasks) {
-          if (task.owner === chat.id && task.state === "open") {
-            late.push({ chat: chat.id, task, epoch: task.ownerEpoch, text: task.textRevision });
-          }
-        }
-        end(chat.id);
-        chat.can = "stopped";
-        happened += 1;
-        if (rng.chance(0.3)) gone.add(chat.id);
+    const chat = rng.pick(world.chats)!;
+    if (rng.chance(0.03) && chat.now === "goes") {
+      for (const task of world.tasks) {
+        const last = known.get(task);
+        if (task.owner === chat && last?.chat === chat) late.push({ chat, task, name: last.name });
       }
+      end(chat, false);
+      world.stop(chat);
+    } else if (rng.chance(0.02) && chat.now === "goes") {
+      end(chat, true);
+      world.askPerson(chat);
+    } else if (rng.chance(0.004) && alive().length > 3) {
+      end(chat, false);
+      dropping(null, () => world.delete(chat));
     }
-    if (rng.chance(0.02)) {
-      const chat = rng.pick(world.chats)!;
-      if (chat.can === "goes") {
-        end(chat.id);
-        chat.can = "person";
-        happened += 1;
-      }
-    }
-    if (rng.chance(0.03)) {
-      const task = rng.pick(world.tasks)!;
-      if (task.state === "open") {
-        world.changeText(task);
-        happened += 1;
-      }
-    }
+    if (rng.chance(0.03)) world.changeText(rng.pick(world.tasks)!);
   };
 
-  const comeBack = () => {
+  const recover = () => {
     for (const chat of world.chats) {
-      if (chat.can === "goes" || gone.has(chat.id) || !rng.chance(0.03)) continue;
-      chat.can = "goes";
-      happened += 1;
-    }
-    // Not every chat can be lost: a person starts one again.
-    if (gone.size === chatCount) gone.clear();
-    const answer = late.length > 0 && rng.chance(0.1) ? late.splice(rng.below(late.length), 1) : [];
-    for (const { chat, task, epoch, text } of answer) {
-      if (task.owner !== chat || task.ownerEpoch !== epoch) {
-        settle(chat, task, { epoch, text }, "done");
+      if ((chat.now === "stopped" || chat.now === "person") && rng.chance(0.015)) {
+        world.comeBack(chat);
+      }
+      // What it waited for has come, or its time is up: a turn starts.
+      if (chat.now === "goes" && chat.turn === null && (chat.waitsUntil ?? Infinity) <= world.now) {
+        begin(chat);
       }
     }
-    // The last step: a top task whose owner can't go on stands with a person.
-    const top = world.tasks[0]!;
-    if (
-      input.fault !== "nobody_at_the_top" &&
-      top.state === "open" &&
-      top.owner !== null &&
-      world.chats[top.owner]!.can === "stopped"
-    ) {
-      const chat = goingChat();
-      if (chat !== null) give(top, chat);
+    if (late.length > 0 && rng.chance(0.1)) {
+      const [answer] = late.splice(rng.below(late.length), 1);
+      // It says done after the task went to somebody else.
+      if (answer!.chat.now === "goes" && known.get(answer!.task)?.name !== answer!.name) {
+        settle(answer!.chat, answer!.task, answer!.name, "done");
+      }
+    }
+    // Only a person can move what no chat is left for.
+    const shown = rng.pick(world.shown());
+    if (shown && rng.chance(0.05)) {
+      const chat = rng.pick(living());
+      if (chat) {
+        world.give(shown, chat);
+        counts.byPerson += 1;
+      }
     }
   };
 
-  create(0, null, 1);
-  if (world.tasks[0]!.owner !== 0) {
-    world.give(world.tasks[0]!, 0);
-    given += 1;
+  // One task its asker owns itself, and a few asked by chats that own nothing.
+  create(world.chats[0]!, null, 1);
+  for (let index = rng.below(4); index > 0; index -= 1) {
+    create(rng.pick(world.chats)!, null, 1 + rng.below(4));
   }
-  const limit = input.tasks * 200 + 2000;
-  let tick = 0;
-  for (; tick < limit; tick += 1) {
-    if (tick < input.tasks * 15) disturb();
-    comeBack();
+
+  const quietAfter = STEP * input.tasks * 25;
+  const limit = STEP * (input.tasks * 400 + 6000);
+  const done = () =>
+    turns.size === 0 &&
+    world.tasks.every((task) => task.state !== "open") &&
+    world.chats.every((chat) => chat.now === "goes" || chat.now === "deleted") &&
+    world.chats.every((chat) => {
+      const news = world.news(chat);
+      return news.tasks.length + news.groups.length === 0;
+    });
+  for (; world.now < limit && problems.size === 0; world.now += STEP) {
+    if (world.now < quietAfter) disturb();
+    recover();
     const running = rng.pick([...turns.keys()]);
-    if (running !== undefined && rng.chance(0.7)) {
-      const turn = turns.get(running)!;
-      if (turn.groups.length > 0) actOnNews(running, turn.groups.shift()!);
-      else work(running, turn);
-      turn.steps -= 1;
-      if (turn.steps <= 0 && turn.groups.length === 0) end(running);
-      continue;
+    if (running && rng.chance(0.75)) {
+      step(running, turns.get(running)!);
+    } else {
+      const next = rng.pick(
+        living().filter((chat) => {
+          if (chat.turn !== null) return false;
+          const news = world.news(chat);
+          if (news.tasks.length + news.groups.length > 0) return true;
+          // The engine continues a chat that has work, unless it gave up or waits.
+          return !chat.hasGivenUp && !world.isWaiting(chat) && world.workable(chat).length > 0;
+        }),
+      );
+      if (next) begin(next);
+      else if (done()) break;
     }
-    const volunteer = volunteers.shift();
-    if (volunteer && goes(volunteer.chat) && !turns.has(volunteer.chat)) {
-      begin(volunteer.chat, "volunteer");
-      const task = world.takeNext(volunteer.parent, volunteer.chat);
-      if (task) see(turns.get(volunteer.chat)!, task);
-      continue;
-    }
-    const waiting = world.chats.filter((chat) => !turns.has(chat.id) && hasWork(chat.id));
-    const next = rng.pick(waiting);
-    if (next) {
-      begin(next.id, "work");
-    } else if (
-      turns.size === 0 &&
-      volunteers.length === 0 &&
-      world.chats.every((chat) => chat.can === "goes" || gone.has(chat.id)) &&
-      (world.tasks[0]!.state !== "open" ||
-        input.fault === "nobody_at_the_top" ||
-        goes(world.tasks[0]!.owner!))
-    ) {
-      break;
-    }
+    const seen = world.seen();
+    check.observe(seen);
+    for (const problem of check.check(seen)) problems.add(problem);
   }
 
   const open = world.tasks.filter((task) => task.state === "open").length;
-  if (open > 0) problems.push(`${open} of ${world.tasks.length} tasks never ended`);
-  const allowed = given + world.groups.length + happened + early;
-  if (wakes > allowed) problems.push(`${wakes} wakes, and at most ${allowed} are allowed`);
+  if (problems.size === 0 && open > 0) problems.add(`${open} of ${world.tasks.length} never ended`);
+  for (const group of world.groups) {
+    const asker = world.asker(group);
+    if (problems.size > 0 || !asker || group.above) continue;
+    for (const task of group.tasks) {
+      if (!heard.has(resultRead(asker, task))) problems.add(`nobody read the result of #${task.id}`);
+    }
+  }
+  const reasons = counts.given + counts.finished + counts.problemsTold;
+  if (counts.wakes > reasons) problems.add(`${counts.wakes} wakes for ${reasons} reasons`);
   return {
-    problems,
+    problems: [...problems],
     counts: {
       tasks: world.tasks.length,
       groups: world.groups.length,
-      given,
-      happened,
-      early,
-      wakes,
+      standstills: check.stands.size,
+      ...counts,
       refused,
     },
   };

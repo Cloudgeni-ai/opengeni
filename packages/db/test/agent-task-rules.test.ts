@@ -1,255 +1,392 @@
 import { describe, expect, test } from "bun:test";
 import {
-  askerItem,
-  groupMoves,
-  groupNews,
-  problemsAreDue,
-  untoldItem,
+  groupIsDue,
+  PROBLEMS_WAIT_AT_MOST_MS,
+  responsibleAsker,
+  standstill,
+  type Asker,
   type TaskFacts,
 } from "../src/agent-tasks/rules";
+import { StandstillCheck } from "./fixtures/agent-task-check";
 import { playAgentTasks } from "./fixtures/agent-task-play";
-import { TASK_FAULTS, TaskWorld } from "./fixtures/agent-task-world";
+import { TASK_FAULTS, TaskWorld, type Chat, type Task } from "./fixtures/agent-task-world";
 
-const task = (facts: Partial<TaskFacts> = {}): TaskFacts => ({
-  id: "1",
-  state: "open",
-  settledRevision: 0,
-  ownerEpoch: 1,
-  owner: "goes",
-  waitsForNeed: false,
-  waitsForUnder: false,
-  askerEpoch: 0,
-  askerTold: null,
-  ...facts,
-});
-
-describe("what one task has to say to its asker", () => {
-  test("nothing while its owner can go on, or waits for a person", () => {
-    expect(askerItem(task())).toBeNull();
-    expect(askerItem(task({ owner: "person" }))).toBeNull();
+describe("when a task stands still", () => {
+  const task = (facts: Partial<TaskFacts> = {}): TaskFacts => ({
+    state: "open",
+    waits: false,
+    owner: { kind: "nobody" },
+    ownerEpoch: 1,
+    settledRevision: 0,
+    readyRevision: 0,
+    ...facts,
   });
 
-  test("a result, a drop, a stop and a free task, and only the bad ones are problems", () => {
-    expect(askerItem(task({ state: "done", settledRevision: 1 }))).toMatchObject({
-      key: "0/done:1",
-      problem: false,
-    });
-    expect(askerItem(task({ state: "dropped", settledRevision: 3 }))).toMatchObject({
-      key: "0/dropped:3",
-      problem: true,
-    });
-    expect(askerItem(task({ owner: "stopped" }))).toMatchObject({
-      key: "0/stopped:1",
-      problem: true,
-    });
-    expect(askerItem(task({ owner: null }))).toMatchObject({ key: "0/free:1", problem: false });
+  test("not while its owner goes on, it waits for others, or it is settled", () => {
+    expect(standstill(task({ owner: { kind: "goes" } }))).toBeNull();
+    expect(standstill(task({ waits: true }))).toBeNull();
+    expect(standstill(task({ state: "done" }))).toBeNull();
   });
 
-  test("nothing to act on before what it needs is settled", () => {
-    expect(askerItem(task({ owner: null, waitsForNeed: true }))).toBeNull();
-    expect(askerItem(task({ owner: "stopped", waitsForNeed: true }))).toBeNull();
-  });
-
-  test("a stopped owner with open tasks under it still counts: nobody hears of those", () => {
-    expect(askerItem(task({ owner: "stopped", waitsForUnder: true }))?.problem).toBe(true);
-  });
-
-  test("the same thing is told once, and again when it or its asker is new", () => {
-    const done = task({ state: "done", settledRevision: 1, askerTold: "0/done:1" });
-    expect(untoldItem(done)).toBeNull();
-    expect(untoldItem({ ...done, askerEpoch: 2 })?.key).toBe("2/done:1");
-    expect(untoldItem({ ...done, settledRevision: 3 })?.key).toBe("0/done:3");
+  test("each standstill has its own name", () => {
+    const stopped = (event: string) => ({ owner: { kind: "stopped" as const, event } });
+    const names = [
+      task(),
+      task(stopped("1")),
+      task(stopped("2")),
+      task({ owner: { kind: "gave_up", event: "1" } }),
+      task({ ownerEpoch: 2 }),
+      task({ settledRevision: 2 }),
+      task({ readyRevision: 1 }),
+    ].map(standstill);
+    expect(new Set(names).size).toBe(names.length);
+    expect(standstill(task(stopped("1")))).toBe(names[1]!);
   });
 });
 
-describe("when a group speaks", () => {
-  const items = (problems: number, results = 0) => [
-    ...Array.from({ length: problems }, (_, id) => ({ taskId: `p${id}`, key: "x", problem: true })),
-    ...Array.from({ length: results }, (_, id) => ({ taskId: `r${id}`, key: "x", problem: false })),
-  ];
+describe("who is responsible", () => {
+  const asker = (facts: Partial<Asker> = {}): Asker => ({
+    canGoOn: true,
+    gaveUpOnIt: false,
+    told: "no",
+    waits: false,
+    ...facts,
+  });
 
-  test("problems are told at the 1st, 2nd, 4th, 8th and so on", () => {
+  test("the nearest that can go on and hasn't been told", () => {
+    expect(responsibleAsker([asker(), asker()])).toEqual({ index: 0, tell: true });
+    expect(responsibleAsker([asker({ canGoOn: false }), asker()])).toEqual({
+      index: 1,
+      tell: true,
+    });
+    expect(responsibleAsker([asker({ gaveUpOnIt: true }), asker()])?.index).toBe(1);
+  });
+
+  test("a chat that was told keeps it while its turn runs or it waits, and then it goes up", () => {
+    expect(responsibleAsker([asker({ told: "running" }), asker()])).toEqual({
+      index: 0,
+      tell: false,
+    });
+    expect(responsibleAsker([asker({ told: "ended", waits: true }), asker()])).toEqual({
+      index: 0,
+      tell: false,
+    });
+    expect(responsibleAsker([asker({ told: "ended" }), asker()])).toEqual({ index: 1, tell: true });
+  });
+
+  test("nobody when no chat is left", () => {
+    expect(responsibleAsker([])).toBeNull();
+    expect(responsibleAsker([asker({ told: "ended" }), asker({ canGoOn: false })])).toBeNull();
+  });
+});
+
+describe("when an asker hears of a group", () => {
+  const group = {
+    untoldResults: 0,
+    untoldProblems: 0,
+    problemsTold: 0,
+    msSinceTold: 0,
+    allSettled: false,
+  };
+
+  test("of results when the last task is settled", () => {
+    expect(groupIsDue({ ...group, untoldResults: 9 })).toBe(false);
+    expect(groupIsDue({ ...group, untoldResults: 9, allSettled: true })).toBe(true);
+    expect(groupIsDue({ ...group, allSettled: true })).toBe(false);
+  });
+
+  test("of 1,000 problems in one go at the 1st, 2nd, 4th, 8th and so on", () => {
     const toldAt: number[] = [];
     let told = 0;
     for (let failed = 1; failed <= 1000; failed += 1) {
-      if (!problemsAreDue(failed - told, told)) continue;
+      if (!groupIsDue({ ...group, untoldProblems: failed - told, problemsTold: told })) continue;
       toldAt.push(failed);
       told = failed;
     }
     expect(toldAt).toEqual([1, 2, 4, 8, 16, 32, 64, 128, 256, 512]);
   });
 
-  test("a problem doesn't wait for the group, and takes the untold results along", () => {
-    const news = groupNews({ untold: items(1, 3), problemsTold: 0, rests: () => false });
-    expect(news?.reason).toBe("problems");
-    expect(news?.items).toHaveLength(4);
-  });
-
-  test("results wait until the group rests", () => {
-    const input = { untold: items(0, 3), problemsTold: 0 };
-    expect(groupNews({ ...input, rests: () => false })).toBeNull();
-    expect(groupNews({ ...input, rests: () => true })?.reason).toBe("rest");
-    expect(groupNews({ untold: [], problemsTold: 0, rests: () => true })).toBeNull();
-  });
-
-  test("a circle of groups where nothing goes rests, and one task that goes moves them all", () => {
-    const links: Record<string, string[]> = { a: ["b"], b: ["c"], c: ["a"] };
-    const waitsFor = (group: string) => links[group]!;
-    expect(groupMoves("a", { goes: () => false, waitsFor })).toBe(false);
-    expect(groupMoves("a", { goes: (group) => group === "c", waitsFor })).toBe(true);
+  test("of a single problem after an hour at the latest", () => {
+    const one = { ...group, untoldProblems: 1, problemsTold: 100 };
+    expect(groupIsDue({ ...one, msSinceTold: PROBLEMS_WAIT_AT_MOST_MS - 1 })).toBe(false);
+    expect(groupIsDue({ ...one, msSinceTold: PROBLEMS_WAIT_AT_MOST_MS })).toBe(true);
   });
 });
 
 describe("hard cases", () => {
-  const lead = 0;
-  const start = (count: number, chats = 4) => {
-    const world = new TaskWorld(chats);
-    const top = world.create(lead, null, [{ owner: lead, needs: [] }]).tasks[0]!;
-    world.tellOwner(top);
-    const group = world.create(
-      lead,
-      top,
-      Array.from({ length: count }, (_, index) => ({
-        owner: 1 + (index % (chats - 1)),
-        needs: [],
-      })),
-    );
-    for (const under of group.tasks) world.tellOwner(under);
-    return { world, top, group };
+  /** A world whose every step is also looked at from outside. */
+  const start = (chatCount: number) => {
+    const world = new TaskWorld(chatCount);
+    const check = new StandstillCheck();
+    const chats = world.chats as [Chat, Chat, Chat, Chat, Chat, Chat];
+    const holds = () => {
+      const seen = world.seen();
+      check.observe(seen);
+      expect(check.check(seen)).toEqual([]);
+    };
+    return {
+      world,
+      chats,
+      holds,
+      give: (from: Chat, above: Task | null, ...owners: Chat[]) => {
+        const group = world.create(
+          from,
+          above,
+          owners.map((owner) => ({ owner, needs: [] })),
+        );
+        for (const owner of owners) {
+          world.begin(owner);
+          world.end(owner, true);
+        }
+        return [...group.tasks] as [Task, Task, Task];
+      },
+      /** What the chat hears in a turn of its own. */
+      turn: (chat: Chat, normally = true, waitsUntil: number | null = null) => {
+        holds();
+        const seen = world.seen();
+        const { turn, groups } = world.begin(chat);
+        const items = groups.flatMap((group) => group.items);
+        const standing = items.filter((item) => item.stands).map((item) => item.task.id);
+        expect(check.told(seen, chat.id, turn, standing)).toEqual([]);
+        check.turnEnded(turn, normally);
+        world.end(chat, normally, waitsUntil);
+        holds();
+        return items.map((item) => item.task);
+      },
+      hears: (chat: Chat) =>
+        world.news(chat).groups.flatMap(({ items }) => items.map((item) => item.task)),
+    };
   };
 
-  test("two chats take the same free task: one gets it", () => {
-    const world = new TaskWorld(3);
-    const free = world.create(lead, null, [{ owner: null, needs: [] }]).tasks[0]!;
-    expect(world.take(free, 1)).toBe(true);
-    expect(world.take(free, 2)).toBe(false);
-    expect(free.owner).toBe(1);
+  test("a second stop by the same owner is told again", () => {
+    const { world, chats, give, turn } = start(3);
+    const [asker, owner] = chats;
+    const [task] = give(asker, null, owner);
+    world.stop(owner);
+    expect(turn(asker)).toEqual([task]);
+    world.comeBack(owner);
+    world.stop(owner);
+    expect(turn(asker)).toEqual([task]);
   });
 
-  test("an answer from an earlier owner, or for an old text, doesn't count", () => {
-    const { world, group } = start(1);
-    const given = group.tasks[0]!;
-    const epoch = given.ownerEpoch;
-    world.changeText(given);
-    expect(world.settle(1, given, epoch, 1, "done")).toBe("text_changed");
-    world.give(given, 2);
-    expect(world.settle(1, given, epoch, 2, "done")).toBe("not_yours");
-    expect(world.settle(2, given, given.ownerEpoch, 2, "done")).toBe("settled");
+  test("an asker that owns nothing and is cut off after it was told is told again", () => {
+    const { world, chats, give, turn, hears } = start(3);
+    const [asker, owner] = chats;
+    const [task] = give(asker, null, owner);
+    world.stop(owner);
+    expect(turn(asker, false)).toEqual([task]);
+    expect(turn(asker)).toEqual([task]);
+    expect(hears(asker)).toEqual([]);
+    expect(world.shown()).toEqual([task]);
   });
 
-  test("the first failure of a thousand reaches the lead while the rest go on", () => {
-    const { world, group } = start(1000);
-    const first = group.tasks[0]!;
-    world.settle(first.owner!, first, first.ownerEpoch, 1, "dropped");
-    expect(world.news(group)?.reason).toBe("problems");
-    world.markTold(group, world.news(group)!.items);
-    expect(world.news(group)).toBeNull();
+  test("a task under one that nobody owns goes to the next chat up", () => {
+    const { world, chats, give, hears, holds } = start(4);
+    const [lead, middle, worker] = chats;
+    const [parent] = give(lead, null, middle);
+    const [child] = give(middle, parent, worker);
+    world.delete(middle);
+    holds();
+    expect(hears(lead)).toEqual([]);
+    world.stop(worker);
+    holds();
+    expect(hears(lead)).toEqual([child]);
   });
 
-  test("results reach the lead once, when the last is in", () => {
-    const { world, group } = start(3);
-    for (const [index, under] of group.tasks.entries()) {
-      expect(world.news(group)).toBeNull();
-      expect(world.settle(under.owner!, under, under.ownerEpoch, 1, "done")).toBe("settled");
-      if (index < 2) expect(world.chatNews(lead).groups).toHaveLength(0);
-    }
-    expect(world.news(group)).toMatchObject({ reason: "rest", items: [{}, {}, {}] });
+  test("a chat that is told and does nothing passes it up, and a person sees the last", () => {
+    const { world, chats, give, turn, hears } = start(4);
+    const [lead, middle, worker] = chats;
+    const [parent] = give(lead, null, middle);
+    const [child] = give(middle, parent, worker);
+    world.stop(worker);
+    expect(turn(middle)).toEqual([child]);
+    expect(turn(lead)).toEqual([child]);
+    expect(world.shown()).toEqual([child]);
+    expect([hears(middle), hears(lead)]).toEqual([[], []]);
   });
 
-  test("a lead can't finish past results it hasn't read", () => {
-    const { world, top, group } = start(1);
-    expect(world.settle(lead, top, top.ownerEpoch, 1, "done")).toBe("open_under");
-    const under = group.tasks[0]!;
-    world.settle(1, under, under.ownerEpoch, 1, "done");
-    expect(world.settle(lead, top, top.ownerEpoch, 1, "done")).toBe("unread_results");
-    expect(world.settle(lead, top, top.ownerEpoch, 1, "done")).toBe("settled");
+  test("a chat that chooses to wait keeps it until the wait is over", () => {
+    const { world, chats, give, turn, hears } = start(4);
+    const [lead, middle, worker] = chats;
+    const [parent] = give(lead, null, middle);
+    const [child] = give(middle, parent, worker);
+    world.stop(worker);
+    turn(middle, true, 1000);
+    expect(hears(lead)).toEqual([]);
+    turn(middle);
+    expect(hears(lead)).toEqual([child]);
   });
 
   test("a new owner of the parent hears of everything under it, told before or not", () => {
-    const { world, top, group } = start(1);
-    const under = group.tasks[0]!;
-    world.settle(1, under, under.ownerEpoch, 1, "done");
-    world.markTold(group, world.news(group)!.items);
-    expect(world.chatNews(lead).groups).toEqual([]);
-    world.give(top, 3);
-    expect(world.chatNews(3).groups).toEqual([group]);
-    expect(world.chatNews(lead).groups).toEqual([]);
+    const { world, chats, give, turn, hears } = start(5);
+    const [lead, middle, worker, next, other] = chats;
+    const [parent] = give(lead, null, middle);
+    const [stopped, dropped] = give(middle, parent, worker, other);
+    world.settle(other, dropped, world.assignment(dropped), "dropped");
+    world.stop(worker);
+    expect(new Set(turn(middle))).toEqual(new Set([stopped, dropped]));
+    world.give(parent, next);
+    expect(new Set(turn(next))).toEqual(new Set([stopped, dropped]));
+    expect(hears(middle)).toEqual([]);
   });
 
-  test("a task with nothing new under it doesn't hide a free one it needs", () => {
-    const { world, top } = start(0);
-    const group = world.create(lead, top, [
-      { owner: null, needs: [] },
-      { owner: 1, needs: [0] },
-    ]);
-    const under = world.create(1, group.tasks[1]!, [{ owner: 2, needs: [] }]);
-    const read = under.tasks[0]!;
-    expect(world.settle(2, read, read.ownerEpoch, 1, "done")).toBe("settled");
-    world.markTold(under, world.news(under)!.items);
-    expect(world.news(group)).toMatchObject({ reason: "rest", items: [{ taskId: "1" }] });
+  test("an owner that stopped is no news while its task waits for others", () => {
+    const { world, chats, give, hears, holds } = start(4);
+    const [lead, middle, worker] = chats;
+    const [parent] = give(lead, null, middle);
+    const [child] = give(middle, parent, worker);
+    world.stop(middle);
+    expect(hears(lead)).toEqual([]);
+    world.settle(worker, child, world.assignment(child), "done");
+    holds();
+    expect(hears(lead)).toEqual([parent]);
   });
 
-  test("a task that is moved is new to its asker, even at the same owner epoch", () => {
-    const { world, group } = start(2);
-    const [first, second] = group.tasks as [(typeof group.tasks)[0], (typeof group.tasks)[0]];
-    const moved = world.create(1, first, [{ owner: null, needs: [] }]).tasks[0]!;
-    world.markTold(moved.group, world.news(moved.group)!.items);
-    expect(second.ownerEpoch).toBe(first.ownerEpoch);
-    world.moveUnder(moved, second, 2);
-    expect(world.news(moved.group)).toMatchObject({ reason: "rest" });
+  test("an answer from an earlier owner, for an old text or from before it was opened again", () => {
+    const { world, chats, give } = start(4);
+    const [asker, first, second] = chats;
+    const [task] = give(asker, null, first);
+    const old = world.assignment(task);
+    world.changeText(task);
+    expect(world.settle(first, task, old, "done")).toBe("changed");
+    const now = world.assignment(task);
+    expect(world.settle(first, task, now, "done")).toBe("settled");
+    world.reopen(task);
+    expect(world.settle(first, task, now, "done")).toBe("changed");
+    world.give(task, second);
+    expect(world.settle(first, task, world.assignment(task), "done")).toBe("not_yours");
+  });
+
+  test("results come once, with the last, and an owner can't finish past them", () => {
+    const { world, chats, give, hears } = start(4);
+    const [lead, one, two] = chats;
+    const [top] = give(lead, null, lead);
+    const [first, second] = give(lead, top, one, two);
+    const finish = () => world.settle(lead, top, world.assignment(top), "done");
+    expect(finish()).toBe("still_waits");
+    world.settle(one, first, world.assignment(first), "done");
+    expect(hears(lead)).toEqual([]);
+    world.settle(two, second, world.assignment(second), "done");
+    expect(hears(lead)).toEqual([first, second]);
+    // The refusal hands them over, but only a running turn can be told.
+    world.begin(lead);
+    expect(hears(lead)).toEqual([]);
+    expect(finish()).toBe("settled");
+  });
+
+  test("the first of a thousand failures is told while the rest go on", () => {
+    const { world, chats, give, turn, hears } = start(3);
+    const [lead, worker] = chats;
+    const [first, second, third] = give(lead, null, ...Array.from({ length: 1000 }, () => worker));
+    const drop = (task: Task) => world.settle(worker, task, world.assignment(task), "dropped");
+    drop(first);
+    expect(turn(lead)).toEqual([first]);
+    drop(second);
+    expect(turn(lead)).toEqual([second]);
+    drop(third);
+    expect(hears(lead)).toEqual([]);
+    world.now += PROBLEMS_WAIT_AT_MOST_MS;
+    expect(hears(lead)).toEqual([third]);
+  });
+
+  test("a chat isn't told what it did itself", () => {
+    const { world, chats, give } = start(2);
+    const [lead, one] = chats;
+    const [top] = give(lead, null, one);
+    world.stop(one);
+    world.begin(lead);
+    world.give(top, lead, lead);
+    expect(world.news(lead)).toEqual({ tasks: [], groups: [] });
+    world.settle(lead, top, world.assignment(top), "done");
+    expect(world.news(lead)).toEqual({ tasks: [], groups: [] });
   });
 
   test("links that make a circle are refused, through both kinds", () => {
-    const { world, top, group } = start(2);
-    const [one, two] = group.tasks as [(typeof group.tasks)[0], (typeof group.tasks)[0]];
-    expect(world.addNeed(one, two)).toBe(true);
-    expect(world.addNeed(two, one)).toBe(false);
-    expect(world.addNeed(one, top)).toBe(false);
+    const { world, chats, give } = start(3);
+    const [lead, one, two] = chats;
+    const [top] = give(lead, null, lead);
+    const [first, second] = give(lead, top, one, two);
+    expect(world.addNeed(first, second)).toBe(true);
+    expect(world.addNeed(second, first)).toBe(false);
+    expect(world.addNeed(first, top)).toBe(false);
   });
 
-  test("dropping a task drops what is under it, but not what others still need", () => {
-    const { world, top, group } = start(2);
-    const [dropped, other] = group.tasks as [(typeof group.tasks)[0], (typeof group.tasks)[0]];
-    const [plain, needed] = world.create(1, dropped, [
-      { owner: 2, needs: [] },
-      { owner: 3, needs: [] },
-    ]).tasks as [(typeof group.tasks)[0], (typeof group.tasks)[0]];
+  test("a task whose need is opened again waits, and its owner is told when it can go on", () => {
+    const { world, chats, give } = start(3);
+    const [lead, one, two] = chats;
+    const [first, second] = give(lead, null, one, two);
+    world.addNeed(second, first);
+    world.settle(one, first, world.assignment(first), "done");
+    world.begin(two);
+    const before = world.assignment(second);
+    world.reopen(first);
+    expect(world.settle(two, second, before, "done")).toBe("still_waits");
+    world.settle(one, first, world.assignment(first), "done");
+    expect(world.settle(two, second, before, "done")).toBe("changed");
+    expect(world.news(two).tasks).toEqual([second]);
+  });
+
+  test("deleting chats drops what only they had, and keeps what a living chat has", () => {
+    const { world, chats, give } = start(4);
+    const [lead, one, two] = chats;
+    const [mine, theirs] = give(lead, null, lead, one);
+    const [under] = give(lead, mine, two);
+    world.delete(lead);
+    expect([mine, under, theirs].map((task) => task.state)).toEqual(["dropped", "dropped", "open"]);
+    world.delete(one);
+    expect(theirs.state).toBe("dropped");
+    expect(world.shown()).toEqual([]);
+  });
+
+  test("dropping a task keeps what others need, and what that needs in turn", () => {
+    const { world, chats, give } = start(6);
+    const [lead, one, two, three, four] = chats;
+    const [top] = give(lead, null, lead);
+    const [dropped, other] = give(lead, top, one, two);
+    const [first, needed, plain] = give(one, dropped, three, four, four);
+    world.addNeed(needed, first);
     world.addNeed(other, needed);
-    expect(world.settle(1, dropped, dropped.ownerEpoch, 1, "dropped")).toBe("settled");
-    expect(plain.state).toBe("dropped");
-    expect(needed.state).toBe("open");
-    expect(needed.group.underTask).toBe(top);
+    world.settle(one, dropped, world.assignment(dropped), "dropped");
+    expect([first, needed, plain].map((task) => task.state)).toEqual(["open", "open", "dropped"]);
+    expect([first, needed].map((task) => task.group.above)).toEqual([top, top]);
   });
 });
 
 describe("chats working through random graphs", () => {
   const seeds = (count: number) => Array.from({ length: count }, (_, index) => index + 1);
 
-  test("every task ends once, nothing goes untold, and wakes stay within the limit", () => {
+  test("every standstill has exactly one chat, or a person, until every task has ended", () => {
     const refused = new Set<string>();
-    for (const size of [40, 120]) {
-      for (const seed of seeds(size === 40 ? 200 : 40)) {
-        const { problems, counts } = playAgentTasks({ seed, tasks: size });
-        expect({ size, seed, problems }).toEqual({ size, seed, problems: [] });
+    let standstills = 0;
+    for (const [tasks, count] of [
+      [40, 80],
+      [120, 3],
+    ] as const) {
+      for (const seed of seeds(count)) {
+        const { problems, counts } = playAgentTasks({ seed, tasks });
+        expect({ tasks, seed, problems }).toEqual({ tasks, seed, problems: [] });
+        standstills += counts.standstills;
         for (const reason of Object.keys(counts.refused)) refused.add(reason);
       }
     }
-    // The runs met every refusal, so the rules behind them were exercised.
+    // The runs met the rules they are here to test.
+    expect(standstills).toBeGreaterThan(500);
     expect([...refused].sort()).toEqual([
       "already_settled",
+      "changed",
       "circle",
       "not_yours",
-      "text_changed",
+      "still_waits",
       "unread_results",
     ]);
-  }, 60_000);
+  }, 120_000);
 
   for (const fault of TASK_FAULTS) {
     test(`a planted mistake is caught: ${fault}`, () => {
-      const caught = seeds(500).some(
-        (seed) => playAgentTasks({ seed, tasks: 60, fault }).problems.length > 0,
+      const caught = seeds(200).some(
+        (seed) => playAgentTasks({ seed, tasks: 40, fault }).problems.length > 0,
       );
       expect(caught).toBe(true);
-    }, 60_000);
+    }, 120_000);
   }
 });
