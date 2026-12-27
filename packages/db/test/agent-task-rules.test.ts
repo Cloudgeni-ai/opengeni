@@ -152,6 +152,24 @@ describe("hard cases", () => {
         holds();
         return items.map((item) => item.task);
       },
+      /** Told in a turn that ends with a question to a person. */
+      ask: (chat: Chat) => {
+        const seen = world.seen();
+        const { turn, groups } = world.begin(chat);
+        const tasks = groups.flatMap((group) => group.items.map((item) => item.task));
+        expect(
+          check.told(
+            seen,
+            chat.id,
+            turn,
+            tasks.map((task) => task.id),
+          ),
+        ).toEqual([]);
+        check.turnEnded(turn, "waited");
+        world.askPerson(chat);
+        holds();
+        return tasks;
+      },
       hears: (chat: Chat) =>
         world.news(chat).groups.flatMap(({ items }) => items.map((item) => item.task)),
     };
@@ -212,10 +230,23 @@ describe("hard cases", () => {
     world.stop(worker);
     turn(middle, true, 1000);
     expect([hears(middle), hears(lead)]).toEqual([[], []]);
-    // Something else starts it, and that ends the wait.
-    turn(middle);
-    world.now += NEWS_WAITS_AT_MOST_MS;
-    expect(hears(lead)).toEqual([]);
+    // Any turn ends the wait, and brings again what it waited with.
+    expect(turn(middle)).toEqual([child]);
+    expect(hears(lead)).toEqual([child]);
+  });
+
+  test("a chat that asks a person keeps it until the answer, and is then told again", () => {
+    const { world, chats, give, turn, hears, holds, ask } = start(4);
+    const [lead, middle, worker] = chats;
+    const [parent] = give(lead, null, middle);
+    const [child] = give(middle, parent, worker);
+    world.stop(worker);
+    expect(ask(middle)).toEqual([child]);
+    // Other turns don't end that.
+    expect(turn(middle)).toEqual([]);
+    expect([hears(middle), hears(lead), world.shown()]).toEqual([[], [], []]);
+    world.answer(middle);
+    holds();
     expect(turn(middle)).toEqual([child]);
     expect(hears(lead)).toEqual([child]);
   });
@@ -242,6 +273,34 @@ describe("hard cases", () => {
     world.now += NEWS_WAITS_AT_MOST_MS;
     holds();
     expect(turn(lead)).toEqual([other]);
+  });
+
+  test("nor for one further down or in another group that holds up the rest", () => {
+    for (const where of ["under", "elsewhere"]) {
+      const { world, chats, give, turn, hears, holds } = start(6);
+      const [lead, one, two, worker, other] = chats;
+      const [ended, held] = give(lead, null, one, two);
+      const [stopped] = where === "under" ? give(two, held, worker) : give(other, null, worker);
+      if (where === "elsewhere") world.addNeed(held, stopped);
+      world.settle(one, ended, world.assignment(ended), "done");
+      world.now += NEWS_WAITS_AT_MOST_MS;
+      expect(hears(lead)).toEqual([]);
+      world.stop(worker);
+      holds();
+      expect(turn(lead)).toEqual([ended]);
+    }
+  });
+
+  test("a person isn't shown a result that a deleted chat had read", () => {
+    const { world, chats, give, turn } = start(4);
+    const [lead, one, two] = chats;
+    const [read] = give(lead, null, one);
+    const [unread] = give(lead, null, two);
+    world.settle(one, read, world.assignment(read), "done");
+    expect(turn(lead)).toEqual([read]);
+    world.settle(two, unread, world.assignment(unread), "done");
+    world.delete(lead);
+    expect(world.shownResults()).toEqual([unread]);
   });
 
   test("a person sees the result while the chat that asked can't be told", () => {
@@ -334,10 +393,47 @@ describe("hard cases", () => {
     const [top] = give(lead, null, one);
     world.stop(one);
     world.begin(lead);
-    world.give(top, lead, lead);
+    world.read(lead, top);
+    expect(world.give(top, lead, lead)).toBe(true);
     expect(world.news(lead)).toEqual({ tasks: [], groups: [] });
     world.settle(lead, top, world.assignment(top), "done");
     expect(world.news(lead)).toEqual({ tasks: [], groups: [] });
+  });
+
+  test("nobody hands on, changes or opens again what they haven't read", () => {
+    const { world, chats, give } = start(4);
+    const [lead, one, two] = chats;
+    const [task] = give(lead, null, one);
+    world.begin(lead);
+    world.read(lead, task);
+    world.changeText(task);
+    expect(world.give(task, two, lead)).toBe(false);
+    expect(world.changeText(task, lead)).toBe(false);
+    world.read(lead, task);
+    expect(world.changeText(task, lead)).toBe(true);
+    expect(world.give(task, two, lead)).toBe(true);
+    // What was said when it was opened again counts too, but not that it was settled.
+    world.settle(two, task, world.assignment(task), "done");
+    expect(world.reopen(task, lead)).toBe(true);
+    world.settle(two, task, world.assignment(task), "done");
+    world.reopen(task);
+    expect(world.give(task, one, lead)).toBe(false);
+  });
+
+  test("an owner's own change doesn't hide that its task was opened again", () => {
+    const { world, chats, give } = start(3);
+    const [lead, other] = chats;
+    const [top] = give(lead, null, lead);
+    const [part] = give(lead, top, other);
+    world.begin(lead);
+    world.read(lead, part);
+    world.give(part, lead, lead);
+    world.addNeed(part, give(lead, top, other)[0]);
+    const need = [...part.needs][0]!;
+    world.settle(other, need, world.assignment(need), "done");
+    // Its need ended while the turn ran, and it changes the text without knowing.
+    world.changeText(part, lead);
+    expect(world.news(lead).tasks).toEqual([part]);
   });
 
   test("links that make a circle are refused, through both kinds", () => {
@@ -375,6 +471,20 @@ describe("hard cases", () => {
     world.delete(one);
     expect(theirs.state).toBe("dropped");
     expect(world.shown()).toEqual([]);
+  });
+
+  test("a deletion leaves alone what others asked for, and what already waited for a person", () => {
+    const { world, chats, give, holds } = start(5);
+    const [lead, one, two, unrelated] = chats;
+    const [handedBack] = give(lead, null, one);
+    const own = [...world.create(null, null, [{ owner: two, needs: [] }]).tasks][0]!;
+    world.delete(lead);
+    world.give(handedBack, null);
+    world.delete(unrelated);
+    world.delete(two);
+    holds();
+    expect([handedBack, own].map((task) => task.state)).toEqual(["open", "open"]);
+    expect(world.shown()).toEqual([handedBack, own]);
   });
 
   test("dropping a task keeps what others need, and what that needs in turn", () => {
@@ -416,6 +526,7 @@ describe("chats working through random graphs", () => {
       "circle",
       "not_yours",
       "still_waits",
+      "unread",
       "unread_results",
     ]);
   }, 120_000);

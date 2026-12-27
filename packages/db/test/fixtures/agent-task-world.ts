@@ -4,7 +4,9 @@
 import {
   assignmentName,
   groupIsDue,
+  knowsOf,
   NEWS_WAITS_AT_MOST_MS,
+  readName,
   responsibleAsker,
   resultName,
   standstill,
@@ -20,8 +22,10 @@ export const TASK_FAULTS = [
   "told_counts_when_cut_off",
   "told_and_idle_stays",
   "any_wait_holds",
+  "asking_a_person_passes_it_up",
   "nobody_hears_when_a_wait_is_over",
   "free_task_is_silent",
+  "gives_up_unheard",
   "earlier_owner_heard_it",
   "everyone_is_told",
   "nobody_sees_the_last",
@@ -29,7 +33,9 @@ export const TASK_FAULTS = [
   "every_problem_wakes",
   "every_result_wakes",
   "results_wait_for_what_stands",
+  "results_wait_for_other_groups",
   "results_vanish_with_the_asker",
+  "read_results_are_shown",
   "own_doing_is_news",
   "late_answers_count",
   "old_text_counts",
@@ -39,6 +45,9 @@ export const TASK_FAULTS = [
   "done_while_waiting",
   "needs_settled_again_is_old",
   "drop_forgets_needs",
+  "deletion_drops_what_others_asked",
+  "unread_words_are_passed_on",
+  "own_change_hides_a_reopening",
 ] as const;
 export type TaskFault = (typeof TASK_FAULTS)[number];
 
@@ -53,23 +62,27 @@ export type Task = {
   owner: Chat | null;
   ownerEpoch: number;
   ownerTold: { name: string; turn: number } | null;
+  /** What each chat has read of it, the newest last. */
+  readBy: Map<Chat, { name: string; turn: number }[]>;
   needs: Set<Task>;
   neededBy: Set<Task>;
   under: Set<Task>;
 };
 
-/** The tasks one call created under one task. */
-export type Group = { id: number; above: Task | null; askedBy: Chat; tasks: Set<Task> };
+/** The tasks one call created under one task. A person can ask without a chat. */
+export type Group = { id: number; above: Task | null; askedBy: Chat | null; tasks: Set<Task> };
 
 export type Chat = {
   id: number;
-  now: "goes" | "person" | "stopped" | "deleted";
+  now: "goes" | "stopped" | "deleted";
   stops: number;
   gaveUp: number;
   hasGivenUp: boolean;
   turn: number | null;
   /** The turn in which it chose to wait, and until when. Any new turn ends the wait. */
   wait: { turn: number; until: number } | null;
+  /** The turn in which it asked a person something. Only the answer ends that. */
+  asked: number | null;
 };
 
 type Told = {
@@ -120,6 +133,7 @@ export class TaskWorld {
       hasGivenUp: false,
       turn: null,
       wait: null,
+      asked: null,
     }));
   }
 
@@ -137,9 +151,20 @@ export class TaskWorld {
     this.changed();
   }
 
+  /** Ends the turn with a question. Other things may still start turns meanwhile. */
   askPerson(chat: Chat): void {
+    const turn = chat.turn!;
     this.end(chat, true);
-    chat.now = "person";
+    if (this.fault !== "asking_a_person_passes_it_up") {
+      chat.asked = turn;
+      this.waited.add(turn);
+    }
+    this.changed();
+  }
+
+  /** The answer starts a turn. */
+  answer(chat: Chat): void {
+    chat.asked = null;
     this.changed();
   }
 
@@ -151,14 +176,15 @@ export class TaskWorld {
   delete(chat: Chat): void {
     this.end(chat, false);
     chat.now = "deleted";
-    for (const task of this.tasks) if (task.owner === chat) task.owner = null;
-    // What deleted chats asked for, and no living chat owns, is dropped with them.
-    const orphans = this.tasks.filter(
+    // What it asked for, or owned when the chat that asked is gone, is dropped
+    // with it, unless a living chat owns it. Earlier ones wait for a person.
+    const left = ({ group }: Task) => !group.askedBy || group.askedBy.now !== "deleted";
+    const its = this.tasks.filter((task) => task.owner === chat || task.group.askedBy === chat);
+    for (const task of its) if (task.owner === chat) task.owner = null;
+    const others = this.fault === "deletion_drops_what_others_asked";
+    const orphans = (others ? this.tasks : its).filter(
       (task) =>
-        task.state === "open" &&
-        !task.owner &&
-        !task.group.above &&
-        task.group.askedBy.now === "deleted",
+        task.state === "open" && !task.owner && !task.group.above && (others || !left(task)),
     );
     this.settling(() => this.dropUnneeded(orphans));
     this.changed();
@@ -166,11 +192,16 @@ export class TaskWorld {
 
   /** Starts a turn and hands over what the chat would be told now. */
   begin(chat: Chat): { turn: number; tasks: Task[]; groups: GroupNews[] } {
+    // The wait ends first, so this turn brings again what it waited with.
+    chat.wait = null;
+    this.changed();
     const news = { turn: (this.turns += 1), ...this.news(chat) };
     chat.turn = news.turn;
-    chat.wait = null;
     chat.hasGivenUp = false;
-    for (const task of news.tasks) task.ownerTold = { name: this.assignment(task), turn: news.turn };
+    for (const task of news.tasks) {
+      task.ownerTold = { name: this.assignment(task), turn: news.turn };
+      this.read(chat, task);
+    }
     for (const group of news.groups) this.markTold(chat, group);
     this.changed();
     return news;
@@ -197,7 +228,7 @@ export class TaskWorld {
 
   // Tasks
 
-  create(askedBy: Chat, above: Task | null, items: { owner: Chat; needs: number[] }[]): Group {
+  create(askedBy: Chat | null, above: Task | null, items: { owner: Chat; needs: number[] }[]): Group {
     const group: Group = { id: this.groups.length, above, askedBy, tasks: new Set() };
     this.groups.push(group);
     const created: Task[] = [];
@@ -213,6 +244,7 @@ export class TaskWorld {
         owner: item.owner,
         ownerEpoch: 1,
         ownerTold: null,
+        readBy: new Map(),
         needs: new Set(),
         neededBy: new Set(),
         under: new Set(),
@@ -223,31 +255,65 @@ export class TaskWorld {
       above?.under.add(task);
       // Needs name earlier tasks of the same call by their place in it.
       for (const index of item.needs) this.addNeed(task, created[index]!);
-      this.knows(askedBy, task);
+      if (askedBy) this.read(askedBy, task);
+      this.knows(askedBy, task, true);
     }
     this.changed();
     return group;
   }
 
   /** `by` is the chat that does it, if it isn't a person. */
-  give(task: Task, owner: Chat | null, by: Chat | null = null): void {
+  give(task: Task, owner: Chat | null, by: Chat | null = null): boolean {
+    if (by && task.owner !== by && !this.asksFor(by, task)) return false;
+    const had = this.had(by, task);
+    if (!had.words) return false;
     task.owner = owner;
     task.ownerEpoch += 1;
-    this.knows(by, task);
+    this.knows(by, task, had.all);
     this.changed();
+    return true;
   }
 
-  /** What a chat did itself in its running turn, it needn't be told. */
-  private knows(by: Chat | null, task: Task): void {
+  /** Notes that a chat reads a task as it is now. */
+  read(chat: Chat, task: Task): void {
+    if (chat.turn === null) return;
+    const rows = task.readBy.get(chat) ?? [];
+    rows.push({ name: readName(task), turn: chat.turn });
+    task.readBy.set(chat, rows);
+  }
+
+  /** What a chat that is about to change a task knows of it. A person sees it. */
+  private had(by: Chat | null, task: Task): { words: boolean; all: boolean } {
+    if (!by) return { words: true, all: true };
+    const rows = task.readBy.get(by) ?? [];
+    const had = knowsOf(rows.findLast(({ turn }) => !this.cutOff.has(turn))?.name ?? null, task);
+    return this.fault === "unread_words_are_passed_on" ? { ...had, words: true } : had;
+  }
+
+  /** Whether the chat asked for this task, or for any it is part of. */
+  private asksFor(chat: Chat, task: Task): boolean {
+    return this.wayUp(task).some((group) => this.asker(group) === chat);
+  }
+
+  /** What a chat did itself in its running turn, it needn't be told, if it knew the rest. */
+  private knows(by: Chat | null, task: Task, all: boolean): void {
     if (!by || by.turn === null || this.fault === "own_doing_is_news") return;
-    if (task.owner === by) task.ownerTold = { name: this.assignment(task), turn: by.turn };
+    if (all || this.fault === "own_change_hides_a_reopening") {
+      this.read(by, task);
+      if (task.owner === by) task.ownerTold = { name: this.assignment(task), turn: by.turn };
+    }
     if (task.state === "open" || this.asker(task.group) !== by) return;
     this.record(by, task, resultName(task), task.group, null, false);
   }
 
-  changeText(task: Task): void {
-    if (task.state === "open") task.textRevision += 1;
+  changeText(task: Task, by: Chat | null = null): boolean {
+    if (task.state !== "open" || (by && !this.asksFor(by, task))) return false;
+    const had = this.had(by, task);
+    if (!had.words) return false;
+    task.textRevision += 1;
+    this.knows(by, task, had.all);
     this.changed();
+    return true;
   }
 
   /** False when the link would make a circle, counting both "part of" and "needs". */
@@ -284,15 +350,17 @@ export class TaskWorld {
       }
     }
     this.close(task, state);
-    this.knows(chat, task);
+    this.knows(chat, task, true);
     return "settled";
   }
 
   /** An asker takes back what it asked for, whoever owns it. */
-  drop(task: Task, by: Chat | null = null): void {
-    if (task.state !== "open") return;
+  drop(task: Task, by: Chat | null = null): boolean {
+    if (task.state !== "open" || (by && !this.asksFor(by, task))) return false;
+    const had = this.had(by, task);
     this.close(task, "dropped");
-    this.knows(by, task);
+    this.knows(by, task, had.all);
+    return true;
   }
 
   private close(task: Task, state: "done" | "dropped"): void {
@@ -368,11 +436,13 @@ export class TaskWorld {
   }
 
   reopen(task: Task, by: Chat | null = null): boolean {
-    if (task.state === "open") return false;
+    if (task.state === "open" || (by && !this.asksFor(by, task))) return false;
     if (task.group.above && task.group.above.state !== "open") return false;
+    const had = this.had(by, task);
+    if (!had.words) return false;
     task.state = "open";
     task.settledRevision += 1;
-    this.knows(by, task);
+    this.knows(by, task, had.all);
     this.changed();
     return true;
   }
@@ -412,10 +482,17 @@ export class TaskWorld {
         event: this.fault === "second_stop_is_old" ? "0" : String(owner.stops),
       };
     }
-    if (owner.hasGivenUp && owner.turn === null && !this.isWaiting(owner)) {
+    // What it hasn't heard of yet starts it, so it can't have given that up.
+    const heard = !this.unheard(task) || this.fault === "gives_up_unheard";
+    if (owner.hasGivenUp && owner.turn === null && !this.isWaiting(owner) && heard) {
       return { kind: "gave_up", event: String(owner.gaveUp) };
     }
     return { kind: "goes" };
+  }
+
+  /** Its owner still has to be told of the task as it is now. */
+  private unheard({ ownerTold, ...task }: Task): boolean {
+    return ownerTold?.name !== assignmentName(task) || this.cutOff.has(ownerTold.turn);
   }
 
   standstill(task: Task): string | null {
@@ -423,7 +500,12 @@ export class TaskWorld {
   }
 
   isWaiting(chat: Chat): boolean {
-    return chat.wait !== null;
+    return this.waitTurns(chat).length > 0;
+  }
+
+  /** The turns in which it chose to wait or asked a person, while it still waits for that. */
+  waitTurns(chat: Chat): number[] {
+    return [chat.wait?.turn ?? null, chat.asked].filter((turn) => turn !== null);
   }
 
   asker(group: Group): Chat | null {
@@ -459,12 +541,12 @@ export class TaskWorld {
   private heard(task: Task, name: string, chat: Chat, places: string[]): Asker["heard"] {
     let heard: Asker["heard"] = "untold";
     for (const { turn } of this.toldRows(task, name, chat, places)) {
-      if (turn === chat.turn || turn === chat.wait?.turn) return "acting";
+      if (turn === chat.turn || this.waitTurns(chat).includes(turn)) return "acting";
       if (this.waited.has(turn) && this.fault !== "nobody_hears_when_a_wait_is_over") continue;
       heard = "passed";
     }
     if (heard === "passed" && this.fault === "told_and_idle_stays") return "acting";
-    if (heard === "passed" && this.fault === "any_wait_holds" && chat.wait) return "acting";
+    if (heard === "passed" && this.fault === "any_wait_holds" && this.isWaiting(chat)) return "acting";
     return heard;
   }
 
@@ -510,21 +592,29 @@ export class TaskWorld {
     return this.fault === "nobody_sees_the_last" ? [] : this.left;
   }
 
-  /** Results of top tasks while the chat that asked can't be told. A person sees them. */
+  /** Results of top tasks that the chat that asked hasn't been told and can't be. A person sees them. */
   shownResults(): Task[] {
     if (this.fault === "results_vanish_with_the_asker") return [];
     return this.tasks.filter((task) => {
       if (task.state === "open" || task.group.above) return false;
       const chat = task.group.askedBy;
-      if (chat.now === "deleted") return true;
+      if (!chat || (chat.now === "deleted" && this.fault === "read_results_are_shown")) return true;
       const told = this.toldRows(task, resultName(task), chat, [this.place(task.group)]);
-      return chat.now === "stopped" && told.length === 0;
+      return chat.now !== "goes" && told.length === 0;
     });
   }
 
+  /** Nothing that its open tasks wait for, wherever it is, can be worked on. */
   private atRest(group: Group): boolean {
-    const open = [...group.tasks].filter((task) => task.state === "open" && !this.waits(task));
-    return open.length > 0 && open.every((task) => this.standstill(task) !== null);
+    const isOpen = (task: Task) => task.state === "open";
+    const waitedFor = new Set([...group.tasks].filter(isOpen));
+    if (this.fault !== "results_wait_for_other_groups") {
+      for (const task of waitedFor) {
+        for (const other of [...task.needs, ...task.under]) if (isOpen(other)) waitedFor.add(other);
+      }
+    }
+    const ready = [...waitedFor].filter((task) => !this.waits(task));
+    return ready.length > 0 && ready.every((task) => this.standstill(task) !== null);
   }
 
   untoldResults(group: Group): Item[] {
@@ -543,6 +633,7 @@ export class TaskWorld {
     const chat = this.asker(group);
     if (!chat) return null;
     const items = [...(this.route().get(group) ?? []), ...this.untoldResults(group)];
+    if (items.length === 0) return null;
     const heard = this.told.filter(
       (told) =>
         told.group === group &&
@@ -575,7 +666,7 @@ export class TaskWorld {
           task.state === "open" &&
           task.owner === chat &&
           !this.waits(task) &&
-          (task.ownerTold?.name !== this.assignment(task) || this.cutOff.has(task.ownerTold.turn)),
+          this.unheard(task),
       ),
       groups: this.groups.flatMap((group) =>
         this.asker(group) === chat ? (this.groupNews(group) ?? []) : [],
@@ -637,7 +728,7 @@ export class TaskWorld {
           .filter((chat) => chat.now !== "deleted")
           .map((chat) => [
             chat.id,
-            { ...chat, stopped: chat.now === "stopped", waitTurn: chat.wait?.turn ?? null },
+            { ...chat, stopped: chat.now === "stopped", waitTurns: this.waitTurns(chat) },
           ]),
       ),
       tasks: new Map(
@@ -648,10 +739,11 @@ export class TaskWorld {
             open: task.state === "open",
             settled: task.settledRevision,
             owner: task.owner?.id ?? null,
+            ownerHeard: task.owner !== null && !this.news(task.owner).tasks.includes(task),
             epoch: task.ownerEpoch,
             waitsFor: [...task.needs, ...task.under].map((other) => other.id),
             above: task.group.above?.id ?? null,
-            askedBy: task.group.askedBy.now === "deleted" ? null : task.group.askedBy.id,
+            askedBy: task.group.askedBy?.now === "deleted" ? null : (task.group.askedBy?.id ?? null),
           },
         ]),
       ),

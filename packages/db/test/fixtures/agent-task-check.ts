@@ -21,8 +21,8 @@ export type SeenChat = {
   hasGivenUp: boolean;
   /** Its running turn. */
   turn: number | null;
-  /** The turn in which it chose to wait, while it still does. A new turn ends the wait. */
-  waitTurn: number | null;
+  /** The turns in which it chose to wait or asked a person, while it still waits for that. */
+  waitTurns: number[];
 };
 
 export type SeenTask = {
@@ -31,6 +31,8 @@ export type SeenTask = {
   /** Rises each time it is settled or opened again. */
   settled: number;
   owner: number | null;
+  /** Its owner has nothing more to be told about it, which would start it. */
+  ownerHeard: boolean;
   /** Rises with every change of owner. */
   epoch: number;
   /** What it needs and what is under it. */
@@ -76,8 +78,9 @@ export class StandstillCheck {
     let why: string;
     if (!owner) why = "nobody";
     else if (owner.stopped) why = `stop ${owner.stops}`;
-    else if (owner.hasGivenUp && owner.turn === null && owner.waitTurn === null) why = `gave up ${owner.gaveUp}`;
-    else return null;
+    else if (owner.hasGivenUp && task.ownerHeard && owner.turn === null && owner.waitTurns.length === 0) {
+      why = `gave up ${owner.gaveUp}`;
+    } else return null;
     const waits = this.waited.get(task.id) ?? 0;
     return `#${task.id}: ${why}, owner ${task.epoch}, opened ${task.settled}, waited ${waits}`;
   }
@@ -156,20 +159,20 @@ export class StandstillCheck {
         (hearing) => hearing.stand === stand && hearing.chat === id && this.holds(seen, task, hearing),
       );
       // Told and did nothing. A wait it made then is over, or still holds.
-      if (heard.some(({ turn }) => turn === chat.waitTurn)) return chat;
+      if (heard.some(({ turn }) => chat.waitTurns.includes(turn))) return chat;
       if (!heard.some(({ turn }) => this.ended.get(turn) === "done")) return chat;
     }
     return null;
   }
 
-  /** It was told in the running turn, or chose to wait in the turn it was told. */
+  /** It was told in the running turn, or waits since the turn it was told. */
   private isActing(chat: SeenChat, stand: string): boolean {
     const heard = this.hearings.filter(
       (hearing) => hearing.stand === stand && hearing.chat === chat.id,
     );
     return heard.some(
       (hearing) =>
-        hearing.turn === chat.turn || hearing.turn === chat.waitTurn,
+        hearing.turn === chat.turn || chat.waitTurns.includes(hearing.turn),
     );
   }
 
