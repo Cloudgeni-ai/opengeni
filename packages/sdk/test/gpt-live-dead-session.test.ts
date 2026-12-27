@@ -187,6 +187,45 @@ describe("a service that accepts every start and then goes silent", () => {
     live.expectReleased();
   });
 
+  // The three minutes run from the first loss. A session that works meanwhile
+  // must not be cut off at its first short drop, before or after they are over.
+  test.each([15, 20, 25, 40, 55])(
+    "a drop %i seconds after a long wait for a busy service doesn't end the call",
+    async (worked) => {
+      for (const drop of ["heals", "is lost"]) {
+        const busy = refused(429, "rate_limited", 50);
+        const live = await talking("accept", busy, busy, busy, "accept");
+        live.lives[0]!.dies();
+        while (live.status() !== "active" || live.requests.length < 5) await pass(1_000);
+        await pass(worked * 1_000);
+        expect(live.status()).toBe("active");
+        if (drop === "heals") live.lives.at(-1)!.breaks();
+        else live.lives.at(-1)!.dies();
+        await pass(1_000);
+        if (drop === "heals") live.lives.at(-1)!.heals();
+        await pass(MINUTE);
+        expect(live.status()).toBe("active");
+        await live.controller.stop();
+        live.expectReleased();
+      }
+    },
+  );
+
+  test("a call that loses its path every 50 seconds goes on", async () => {
+    const live = await talking();
+    for (let loss = 0; loss < 20; loss += 1) {
+      live.lives.at(-1)!.dies();
+      const before = live.lives.length;
+      for (let second = 0; second < 60 && live.lives.length === before; second += 1)
+        await pass(1_000);
+      expect(live.lives.length).toBe(before + 1);
+      await pass(50_000);
+      expect(live.status()).toBe("active");
+    }
+    await live.controller.stop();
+    live.expectReleased();
+  });
+
   test("the same when the path itself breaks each time", async () => {
     const live = call("accept");
     live.voice.after = { ms: 6_000, happens: (one) => one.dies() };
