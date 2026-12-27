@@ -56,6 +56,7 @@ import {
   ROTATION_QUIET_SETTLE_MS,
   NO_SESSION_LIMIT_MS,
   SESSION_LASTED_MS,
+  SESSION_WORKED_MS,
   busyRetryDelayMs,
   diedSessionDelayMs,
   positiveDuration,
@@ -273,10 +274,11 @@ export function createCodexRealtimeController(
   // The voice service refusing this call as busy: since when, and how many
   // times in a row. Null whenever the last failure was another one.
   let busy: { since: number; refusals: number } | null = null;
-  // The call lacks a session that lasts: since when, how many have died in a
-  // row, and the microphone failure that holds it up now, if any.
+  // The call lacks a session that lasts: when it ends unless one works, how
+  // many have died in a row, and the microphone failure that holds it up now,
+  // if any.
   let trouble: {
-    since: number;
+    endsAt: number;
     deaths: number;
     microphone: CodexRealtimeMicrophoneError | null;
   } | null = null;
@@ -634,13 +636,19 @@ export function createCodexRealtimeController(
   /** The call has no working session now. It ends if that goes on too long. */
   const inTrouble = (): NonNullable<typeof trouble> => {
     const at = now().getTime();
-    const current = (trouble ??= { since: at, deaths: 0, microphone: null });
+    const current = (trouble ??= {
+      endsAt: at + NO_SESSION_LIMIT_MS,
+      deaths: 0,
+      microphone: null,
+    });
     if (troubleTimer === null) {
       troubleTimer = scheduleTimeout(
         () => {
           troubleTimer = null;
           const why = trouble?.microphone;
-          if (closed || recoveryTerminal || !trouble || !owner || active?.connected()) return;
+          if (closed || recoveryTerminal || !trouble || !owner) return;
+          // The loss of the session in use starts this again.
+          if (active && (!active.lost || active.connected())) return;
           // A busy service has its own limit, and says how long to wait.
           if (state.busyRetry) return;
           void endAfterFailure(
@@ -648,7 +656,7 @@ export function createCodexRealtimeController(
             why ? { microphone: why.code } : { failureCode: "provider_error" },
           );
         },
-        Math.max(current.since + NO_SESSION_LIMIT_MS - at, 0),
+        Math.max(current.endsAt - at, 0),
       );
     }
     return current;
@@ -657,12 +665,33 @@ export function createCodexRealtimeController(
   const lasted = (runtime: ConnectionRuntime): boolean =>
     now().getTime() - runtime.activatedAt >= SESSION_LASTED_MS;
 
-  /** The session in use no longer works. If it had lasted, earlier trouble is over. */
+  /**
+   * The session in use worked until now. If it had lasted, earlier trouble is
+   * over. Otherwise its time doesn't count towards the limit, and the call has
+   * at least as long again, so a short drop doesn't end a call that worked.
+   */
+  const worked = (runtime: ConnectionRuntime): void => {
+    if (lasted(runtime)) return clearTrouble();
+    const at = now().getTime();
+    const time = at - runtime.worksSince;
+    if (!trouble || time < SESSION_WORKED_MS) return;
+    if (troubleTimer !== null) unscheduleTimeout(troubleTimer);
+    troubleTimer = null;
+    trouble.endsAt = Math.max(trouble.endsAt, at) + time;
+  };
+
+  /** The session in use no longer works. */
   const markLost = (runtime: ConnectionRuntime): boolean => {
     if (runtime.lost) return false;
     runtime.lost = true;
-    if (lasted(runtime)) clearTrouble();
+    worked(runtime);
     return true;
+  };
+
+  const healed = (runtime: ConnectionRuntime): void => {
+    if (!runtime.lost) return;
+    runtime.lost = false;
+    runtime.worksSince = now().getTime();
   };
 
   /** It broke or died. Returns how long to wait before the next, if longer than usual. */
@@ -1187,7 +1216,7 @@ export function createCodexRealtimeController(
           error: message,
         });
       } else {
-        active.lost = false;
+        healed(active);
         if (state.status === "recovering")
           publish({ status: "active", diagnostic: null, error: null });
       }
@@ -1210,7 +1239,7 @@ export function createCodexRealtimeController(
       const busyRetry = state.busyRetry;
       unscheduleTimeout(reconnectTimer);
       reconnectTimer = null;
-      active.lost = false;
+      healed(active);
       if (!busyRetry) goOnInSession();
       else
         postponeReplacement(
@@ -1759,10 +1788,11 @@ export function createCodexRealtimeController(
         transportHealth = "failed";
         onConnectionHealth(targetGeneration, "failed");
       });
-      if (previous && !previous.lost && lasted(previous)) clearTrouble();
+      if (previous && !previous.lost) worked(previous);
       active = {
         generation: targetGeneration,
         activatedAt: now().getTime(),
+        worksSince: now().getTime(),
         lost: false,
         transport: connected,
         bridge,

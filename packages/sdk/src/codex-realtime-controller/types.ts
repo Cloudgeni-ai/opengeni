@@ -409,6 +409,8 @@ export type Preparation = {
 export type ConnectionRuntime = {
   /** When it became the session in use. */
   activatedAt: number;
+  /** Since when it has worked without a break: when it came into use, or healed. */
+  worksSince: number;
   /** It has broken or died, and is counted as such. */
   lost: boolean;
   generation: number;
