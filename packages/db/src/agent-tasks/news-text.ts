@@ -262,8 +262,8 @@ export async function lostAgentTasks(
     taskId: id,
     name: dropped ? "dropped" : "given",
     line: dropped
-      ? `#${number} was dropped, so stop working on it.`
-      : `#${number} isn't yours any more, so stop working on it. ${owner ? `Chat ${owner} has it.` : "Nobody has it."}`,
+      ? `Task #${number} was dropped, so stop working on it.`
+      : `Task #${number} isn't yours any more, so stop working on it. ${owner ? `Chat ${owner} has it.` : "Nobody has it."}`,
   }));
 }
 

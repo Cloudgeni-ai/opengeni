@@ -286,7 +286,7 @@ test("a chat hears in its next turn that it lost a task, and no turn starts for 
   expect(await claim(worker)).toBeNull();
   const next = await begin(worker);
   expect(next.news).toEqual([
-    `#1 isn't yours any more, so stop working on it. Chat ${other} has it.\n#2 was dropped, so stop working on it.`,
+    `Task #1 isn't yours any more, so stop working on it. Chat ${other} has it.\nTask #2 was dropped, so stop working on it.`,
   ]);
   await end(next);
   expect((await begin(worker)).news).toEqual([]);
@@ -305,7 +305,7 @@ const dropIt = (turn: Turn, taskId: string) =>
   run((tx) =>
     dropAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by(turn), { taskId, say: "No." }),
   );
-const LOST = "#1 was dropped, so stop working on it.";
+const LOST = "Task #1 was dropped, so stop working on it.";
 
 test("a chat whose turns were all cut off hears that it lost a task, until a turn has read it", async () => {
   for (const [number, how] of [
@@ -315,7 +315,7 @@ test("a chat whose turns were all cut off hears that it lost a task, until a tur
     const [boss, owner] = [await chat(), await chat()];
     const asking = await begin(boss);
     const [task] = await give(asking, [{ title: how, owner }]);
-    const line = `#${number} was dropped, so stop working on it.`;
+    const line = `Task #${number} was dropped, so stop working on it.`;
     const cutOff = async (turn: Turn) => {
       if (how === "failed") return await end(turn, "failed");
       await stop(turn.sessionId);
