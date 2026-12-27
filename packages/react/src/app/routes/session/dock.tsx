@@ -360,16 +360,22 @@ function SessionDockPanel(props: SessionDockProps) {
       requestId: ++tabRequestSeq.current,
     });
   }, [artifactTabRequestId, props.sessionId]);
-  // The artifacts view is mounted anew for each visit to a chat. A link it has
-  // followed is not passed again: the artifact picked since then is the one to show.
-  const followedArtifactRequest = useRef<number | null>(null);
+  // The artifacts view is mounted anew for each visit to a chat, and within one
+  // when the panel becomes an overlay. It then starts from the last selection: a
+  // link it has followed is not passed again.
+  const [followedArtifactRequest, setFollowedArtifactRequest] = useState<number | null>(null);
+  const [selectedArtifact, setSelectedArtifact] = useState<{
+    sessionId: string;
+    artifactId: string | null;
+  } | null>(null);
   const selectArtifact = useCallback(
     (artifactId: string | null) => {
-      // Another chat's own picks leave this mark alone.
-      if (artifactTabRequestId !== null) followedArtifactRequest.current = artifactTabRequestId;
+      // Another chat's own picks leave the followed link alone.
+      if (artifactTabRequestId !== null) setFollowedArtifactRequest(artifactTabRequestId);
+      setSelectedArtifact({ sessionId: props.sessionId, artifactId });
       rememberArtifact(artifactId);
     },
-    [artifactTabRequestId, rememberArtifact],
+    [artifactTabRequestId, props.sessionId, rememberArtifact],
   );
   const artifactSummaries = [...artifactState.artifacts];
   // A just-published artifact may be linked before discovery refresh completes, or
@@ -551,9 +557,13 @@ function SessionDockPanel(props: SessionDockProps) {
           artifacts={artifactSummaries}
           status={artifactState.status}
           onRetry={artifactState.retry}
-          initialSelectedArtifactId={dockNavigation.artifactId}
+          initialSelectedArtifactId={
+            selectedArtifact?.sessionId === props.sessionId
+              ? selectedArtifact.artifactId
+              : dockNavigation.artifactId
+          }
           openArtifactRequest={
-            followedArtifactRequest.current === artifactTabRequestId ? null : currentArtifactRequest
+            followedArtifactRequest === artifactTabRequestId ? null : currentArtifactRequest
           }
           onSelectedArtifactIdChange={selectArtifact}
           onPin={

@@ -160,6 +160,23 @@ async function clickArtifact(container: HTMLElement) {
   await flush(20);
 }
 
+const shown = (container: HTMLElement) =>
+  container.querySelector("[data-og-artifact-header] p")?.textContent;
+
+async function click(find: () => Element | null | undefined) {
+  await actRun(() => (find() as HTMLElement).click());
+  await flush(20);
+}
+
+async function pickBudget(container: HTMLElement) {
+  await click(() => container.querySelector('[aria-label="Back to session artifacts"]'));
+  await click(() =>
+    [...container.querySelectorAll("button, a:not(#artifact-link)")].find((row) =>
+      row.textContent?.includes("Budget"),
+    ),
+  );
+}
+
 describe("a chat panel the person closed", () => {
   test("stays closed on return, after an artifact link had opened it", async () => {
     const view = await renderComponent(<Page sessionId={FIRST} />);
@@ -224,34 +241,65 @@ describe("a chat panel the person closed", () => {
 
   test("shows the artifact picked last on return, not the one a link had opened", async () => {
     const view = await renderComponent(<Page sessionId={FIRST} />);
-    const shown = () => view.container.querySelector("[data-og-artifact-header] p")?.textContent;
-    const click = async (find: () => Element | null | undefined) => {
-      await actRun(() => (find() as HTMLElement).click());
-      await flush(20);
-    };
     try {
       await flush(20);
       await clickArtifact(view.container);
-      expect(shown()).toBe("Report");
-      await click(() => view.container.querySelector('[aria-label="Back to session artifacts"]'));
-      await click(() =>
-        [...view.container.querySelectorAll("#dock button, #dock a")].find((row) =>
-          row.textContent?.includes("Budget"),
-        ),
-      );
-      expect(shown()).toBe("Budget");
+      expect(shown(view.container)).toBe("Report");
+      await pickBudget(view.container);
+      expect(shown(view.container)).toBe("Budget");
 
       await view.rerender(<Page sessionId={SECOND} />);
       await flush(20);
       await view.rerender(<Page sessionId={FIRST} />);
       await flush(20);
-      expect(shown()).toBe("Budget");
+      expect(shown(view.container)).toBe("Budget");
 
       // The link still leads to its own artifact.
       await clickArtifact(view.container);
-      expect(shown()).toBe("Report");
+      expect(shown(view.container)).toBe("Report");
     } finally {
       await view.unmount();
+    }
+  });
+
+  test("keeps the open artifact when the window becomes narrow, and wide again", async () => {
+    const original = window.matchMedia;
+    let narrow = false;
+    const listeners = new Set<() => void>();
+    window.matchMedia = ((query: string) => ({
+      get matches() {
+        return query.includes("max-width") ? narrow : !narrow;
+      },
+      media: query,
+      addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    })) as unknown as typeof window.matchMedia;
+    const view = await renderComponent(<Page sessionId={FIRST} />);
+    const setNarrow = async (next: boolean) => {
+      const before = view.container.querySelector("[data-og-artifact-header]");
+      narrow = next;
+      await actRun(() => {
+        for (const listener of listeners) listener();
+      });
+      await flush(20);
+      // The panel was built anew, so the test covers what it says.
+      expect(view.container.querySelector("[data-og-artifact-header]")).not.toBe(before);
+    };
+    try {
+      await flush(20);
+      await clickArtifact(view.container);
+      await setNarrow(true);
+      expect(shown(view.container)).toBe("Report");
+      await setNarrow(false);
+      expect(shown(view.container)).toBe("Report");
+      await pickBudget(view.container);
+      await setNarrow(true);
+      expect(shown(view.container)).toBe("Budget");
+      await setNarrow(false);
+      expect(shown(view.container)).toBe("Budget");
+    } finally {
+      await view.unmount();
+      window.matchMedia = original;
     }
   });
 });
