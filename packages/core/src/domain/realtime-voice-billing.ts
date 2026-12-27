@@ -35,12 +35,14 @@ import {
   getWorkspaceOpenAiLiveConnection,
   isWorkspaceEuOnly,
   loadSessionRealtimeBillingFacts,
+  recordSessionRealtimeUnbilledCosts,
   recordUsageEvent,
   sumUsageQuantity,
   VOICE_CREDIT_USAGE,
   withRlsContext,
   type CreditDebitAttribution,
   type Database,
+  type SessionRealtimeBillingFacts,
 } from "@opengeni/db";
 import {
   ACCOUNT_DENIED_CODE,
@@ -143,6 +145,15 @@ export function deploymentRealtimeVoice(
     };
   }
   return null;
+}
+
+/** Whether any voice the deployment pays for has a configured price. */
+function realtimeVoicePriced(settings: Settings): boolean {
+  return Boolean(
+    settings.azureLivePricingJson?.trim() ||
+    settings.openaiLivePricingJson?.trim() ||
+    settings.aiGatewayRealtimePricingJson?.trim(),
+  );
 }
 
 /**
@@ -320,6 +331,40 @@ export function realtimeVoiceMinuteSharedVideo(
   );
 }
 
+/** Every started minute of each issued connection, and those that shared video. */
+function realtimeVoiceMinutes(facts: SessionRealtimeBillingFacts) {
+  return facts.connections.flatMap((connection) =>
+    Array.from(
+      { length: realtimeVoiceStartedMinutes(connection.startedAt, connection.observedUntil) },
+      (_, index) => {
+        const minute = {
+          connectionId: connection.id,
+          minute: index + 1,
+          startsAt: new Date(connection.startedAt.getTime() + index * 60_000),
+        };
+        return {
+          ...minute,
+          sharedVideo: realtimeVoiceMinuteSharedVideo(
+            minute,
+            facts.connections,
+            facts.videoIntervals,
+          ),
+        };
+      },
+    ),
+  );
+}
+
+/** The video price on top of a voice minute, for a model that takes video. */
+function videoUpliftPricing(
+  model: SessionRealtimeModel,
+  pricing: RealtimeVoicePricing,
+): RealtimeVoicePricing | null {
+  return realtimeModelCapabilities(model).videoInput
+    ? realtimeVoiceVideoUpliftPricing(pricing)
+    : null;
+}
+
 function initiatingHuman(attribution: CreditDebitAttribution): string | null {
   return attribution.kind === "human" || attribution.kind === "turn"
     ? attribution.initiatingHumanSubjectId
@@ -343,6 +388,11 @@ export type RealtimeVoiceSettlement = {
  * measured only from server-observed facts (connection claim time, owner
  * heartbeats, owner-proven end). Each (connection, minute) is one idempotent
  * usage receipt plus one post-use debit.
+ *
+ * Without credit billing nothing is charged, but the same minutes of a priced
+ * voice count toward usage allowances that count unbilled usage, at the
+ * configured price without margin: a used-up allowance refuses a new call and
+ * stops a running one.
  */
 export function createRealtimeVoiceBilling(deps: {
   db: Database;
@@ -351,6 +401,69 @@ export function createRealtimeVoiceBilling(deps: {
   isEuOnly?: typeof isWorkspaceEuOnly;
 }) {
   const billingActive = () => voiceInputCreditBillingActive(deps.settings);
+
+  async function allowanceRefusal(input: {
+    accountId: string;
+    workspaceId: string;
+    subjectId: string | null;
+    fundedWithoutCredits?: boolean;
+  }): Promise<TranscriptionBillingRefusedError | null> {
+    const allowance = await checkWorkspaceAllowance(deps.db, input);
+    if (!allowance) return null;
+    return new TranscriptionBillingRefusedError({
+      code: allowance.code,
+      message: allowance.message,
+      details: {
+        scope: allowance.scope,
+        resetsAt: allowance.resetsAt,
+        ...(allowance.subjectId ? { subjectId: allowance.subjectId } : {}),
+      },
+    });
+  }
+
+  /**
+   * Settlement without credit billing: the list price of every started minute
+   * so far, stored per connection. The stored price only grows, and only its
+   * growth counts, so a minute counts once however settlements overlap.
+   */
+  async function settleUnbilled(
+    facts: SessionRealtimeBillingFacts,
+    pricing: RealtimeVoicePricing,
+  ): Promise<RealtimeVoiceSettlement> {
+    const videoMicros = videoUpliftPricing(facts.model, pricing)?.microsPerMinute ?? 0;
+    const costs = new Map<string, number>();
+    for (const minute of realtimeVoiceMinutes(facts)) {
+      costs.set(
+        minute.connectionId,
+        (costs.get(minute.connectionId) ?? 0) +
+          pricing.microsPerMinute +
+          (minute.sharedVideo ? videoMicros : 0),
+      );
+    }
+    const grown = facts.connections.flatMap((connection) => {
+      const costMicros = costs.get(connection.id) ?? 0;
+      return costMicros > connection.unbilledCostMicros
+        ? [{ connectionId: connection.id, costMicros }]
+        : [];
+    });
+    if (grown.length > 0) {
+      await recordSessionRealtimeUnbilledCosts(deps.db, {
+        workspaceId: facts.workspaceId,
+        realtimeId: facts.realtimeId,
+        costs: grown,
+      });
+    }
+    const stop =
+      facts.state === "active"
+        ? await allowanceRefusal({
+            accountId: facts.accountId,
+            workspaceId: facts.workspaceId,
+            subjectId: facts.ownerSubjectId,
+            fundedWithoutCredits: true,
+          })
+        : null;
+    return { debitedMicros: 0, stop };
+  }
 
   async function refusal(input: {
     accountId: string;
@@ -385,22 +498,12 @@ export function createRealtimeVoiceBilling(deps: {
             : voiceInsufficientCreditsMessage("Live voice", voiceCreditStanding(balance)),
       });
     }
-    const allowance = await checkWorkspaceAllowance(deps.db, {
+    const allowance = await allowanceRefusal({
       accountId: input.accountId,
       workspaceId: input.workspaceId,
       subjectId: initiatingHuman(input.attribution),
     });
-    if (allowance) {
-      return new TranscriptionBillingRefusedError({
-        code: allowance.code,
-        message: allowance.message,
-        details: {
-          scope: allowance.scope,
-          resetsAt: allowance.resetsAt,
-          ...(allowance.subjectId ? { subjectId: allowance.subjectId } : {}),
-        },
-      });
-    }
+    if (allowance) return allowance;
     if (deps.settings.usageLimitsMode === "static" || deps.settings.usageLimitsMode === "managed") {
       const cap = configuredStaticUsageLimits(deps.settings).maxMonthlyCostMicrosPerAccount;
       if (cap) {
@@ -480,7 +583,18 @@ export function createRealtimeVoiceBilling(deps: {
       if (!voice) return;
       const problem = realtimeVoiceOfferProblem(deps.settings, voice);
       if (problem) throw problem;
-      if (!billingActive()) return;
+      if (!billingActive()) {
+        // Unpriced minutes never count, so no allowance can refuse them.
+        if (!voice.pricing) return;
+        const exhausted = await allowanceRefusal({
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          subjectId: initiatingHuman(input.attribution),
+          fundedWithoutCredits: true,
+        });
+        if (exhausted) throw exhausted;
+        return;
+      }
       const refused = await refusal({ ...input, now: input.now ?? new Date() });
       if (refused) throw refused;
     },
@@ -511,6 +625,7 @@ export function createRealtimeVoiceBilling(deps: {
      * Settle every started minute observed so far for one live-voice mode and
      * report whether the call must stop. Safe to call repeatedly and
      * concurrently: receipts and debits are idempotent per (connection, minute).
+     * Without credit billing the minutes only count toward usage allowances.
      */
     async settle(input: {
       workspaceId: string;
@@ -522,11 +637,19 @@ export function createRealtimeVoiceBilling(deps: {
       now?: Date;
     }): Promise<RealtimeVoiceSettlement> {
       const now = input.now ?? new Date();
-      if (!billingActive()) return { debitedMicros: 0, stop: null };
+      // Without credit billing or any priced voice there is nothing to count.
+      if (!billingActive() && !realtimeVoicePriced(deps.settings)) {
+        return { debitedMicros: 0, stop: null };
+      }
       const facts = await loadSessionRealtimeBillingFacts(deps.db, { ...input, now });
       if (!facts) return { debitedMicros: 0, stop: null };
       const voice = deploymentRealtimeVoice(deps.settings, facts.model);
       if (!voice) return { debitedMicros: 0, stop: null };
+      if (!billingActive()) {
+        return voice.pricing
+          ? await settleUnbilled(facts, voice.pricing)
+          : { debitedMicros: 0, stop: null };
+      }
       if (!voice.pricing) {
         // Pricing was removed after admission: nothing to bill against, so the
         // call must end rather than continue unpriced.
@@ -544,30 +667,19 @@ export function createRealtimeVoiceBilling(deps: {
         voice.pricing,
         deps.settings.creditMarginBpsOverride,
       );
-      const minutes = facts.connections.flatMap((connection) =>
-        Array.from(
-          { length: realtimeVoiceStartedMinutes(connection.startedAt, connection.observedUntil) },
-          (_, index) => ({
-            connectionId: connection.id,
-            minute: index + 1,
-            startsAt: new Date(connection.startedAt.getTime() + index * 60_000),
-            key: `voice.realtime_cost:${connection.id}:${index + 1}`,
-          }),
-        ),
-      );
+      const minutes = realtimeVoiceMinutes(facts).map((minute) => ({
+        ...minute,
+        key: `voice.realtime_cost:${minute.connectionId}:${minute.minute}`,
+      }));
       // Started minutes in which the caller shared video add the video
       // uplift as their own receipts, so voice minutes keep their keys.
-      const videoPricing = realtimeModelCapabilities(facts.model).videoInput
-        ? realtimeVoiceVideoUpliftPricing(voice.pricing)
-        : null;
+      const videoPricing = videoUpliftPricing(facts.model, voice.pricing);
       const videoCost = videoPricing
         ? realtimeVoiceMinuteCreditMicros(videoPricing, deps.settings.creditMarginBpsOverride)
         : null;
       const videoMinutes = videoCost
         ? minutes
-            .filter((minute) =>
-              realtimeVoiceMinuteSharedVideo(minute, facts.connections, facts.videoIntervals),
-            )
+            .filter((minute) => minute.sharedVideo)
             .map((minute) => ({
               ...minute,
               key: `voice.realtime_video:${minute.connectionId}:${minute.minute}`,

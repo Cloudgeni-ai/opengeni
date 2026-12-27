@@ -776,6 +776,18 @@ minute negative. The server cannot cut the provider media itself: a client that
 stops heartbeating keeps its provider connection open unbilled until the
 provider's own session limit.
 
+Without credit billing nothing is charged: no credit check, receipt or debit.
+The same started minutes of a priced deployment-funded model instead count
+toward usage allowances that count unbilled usage (`unbilledUsage:
+"list_price"`, or the organization's rule for a Personal workspace), for the
+workspace and the call's owner, at the configured price without margin and
+with the video uplift. Settlement stores each connection's list price so far
+(`session_realtime_connections.unbilled_cost_usd_micros`), which only grows; a
+trigger counts the growth, so overlapping or repeated settlements count a
+minute once. A used-up allowance refuses begin and every connection mint with
+`allowance_exhausted` and stops a running call at its next heartbeat. A model
+without a configured price is offered but never counted, refused or stopped.
+
 Live video is the one client-reported input. On a model that takes video, the
 heartbeat carries `videoActive`; the server stamps when it first heard video
 on and off (`video_intervals` on the connection) and adds one idempotent video

@@ -1,7 +1,8 @@
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
 import type { SessionRealtimeEndReason, SessionRealtimeModel } from "@opengeni/contracts";
 import { withRlsContext, withWorkspaceRls, type Database } from "./database";
+import { withWorkspaceSessionActivityRls } from "./database/session-activity-rls";
 import * as schema from "./schema";
 
 /** One provider connection of a live-voice mode, bounded by server observation. */
@@ -9,6 +10,8 @@ export type SessionRealtimeBillableConnection = {
   id: string;
   startedAt: Date;
   observedUntil: Date;
+  /** List price of its minutes counted without a credit charge so far (0 when none). */
+  unbilledCostMicros: number;
 };
 
 export type SessionRealtimeBillingFacts = {
@@ -80,6 +83,7 @@ export async function loadSessionRealtimeBillingFacts(
         id: schema.sessionRealtimeConnections.id,
         createdAt: schema.sessionRealtimeConnections.createdAt,
         closedAt: schema.sessionRealtimeConnections.closedAt,
+        unbilledCostMicros: schema.sessionRealtimeConnections.unbilledCostUsdMicros,
       })
       .from(schema.sessionRealtimeConnections)
       .where(
@@ -116,10 +120,47 @@ export async function loadSessionRealtimeBillingFacts(
                 Math.min(closed.getTime(), observedUntil.getTime()),
               ),
             ),
+            unbilledCostMicros: row.unbilledCostMicros ?? 0,
           };
         })
         .sort((left, right) => left.startedAt.getTime() - right.startedAt.getTime()),
     };
+  });
+}
+
+/**
+ * Store the list price of the minutes each connection has used without a
+ * credit charge. A stored price only grows: a settlement that saw less, or the
+ * same, changes nothing. The trigger session_realtime_unbilled_allowance_usage
+ * counts each growth toward the workspace's and the call owner's allowance in
+ * the same transaction.
+ */
+export async function recordSessionRealtimeUnbilledCosts(
+  db: Database,
+  input: {
+    workspaceId: string;
+    realtimeId: string;
+    costs: readonly { connectionId: string; costMicros: number }[];
+  },
+): Promise<void> {
+  await withWorkspaceSessionActivityRls(db, input.workspaceId, async (scopedDb) => {
+    const connections = schema.sessionRealtimeConnections;
+    // One order for every settlement, so overlapping ones cannot deadlock.
+    for (const cost of [...input.costs].sort((left, right) =>
+      left.connectionId < right.connectionId ? -1 : 1,
+    )) {
+      await scopedDb
+        .update(connections)
+        .set({ unbilledCostUsdMicros: cost.costMicros })
+        .where(
+          and(
+            eq(connections.workspaceId, input.workspaceId),
+            eq(connections.realtimeId, input.realtimeId),
+            eq(connections.id, cost.connectionId),
+            sql`coalesce(${connections.unbilledCostUsdMicros}, 0) < ${cost.costMicros}`,
+          ),
+        );
+    }
   });
 }
 

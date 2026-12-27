@@ -5,6 +5,7 @@ import type {
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   check,
   foreignKey,
   index,
@@ -183,6 +184,9 @@ export const sessionRealtimeConnections = pgTable(
     }),
     negotiatedAt: timestamp("negotiated_at", { withTimezone: true }),
     closedAt: timestamp("closed_at", { withTimezone: true }),
+    // Migration 2286. List price of the minutes used without a credit charge
+    // so far; it only grows, and each growth counts toward usage allowances.
+    unbilledCostUsdMicros: bigint("unbilled_cost_usd_micros", { mode: "number" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
