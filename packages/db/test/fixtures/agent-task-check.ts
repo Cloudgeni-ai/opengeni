@@ -60,7 +60,8 @@ type Hearing = Place & { turn: number; stand: string; task: number; when: number
 export class StandstillCheck {
   private readonly waited = new Map<number, number>();
   private readonly waiting = new Set<number>();
-  private readonly hearings: Hearing[] = [];
+  /** By the standstill they were about. */
+  private readonly hearings = new Map<string, Hearing[]>();
   private readonly ended = new Map<number, "cut off" | "waited" | "done">();
   /** Since when a responsible chat has been neither told nor offered to be. */
   private keptBack = new Map<string, number>();
@@ -106,7 +107,8 @@ export class StandstillCheck {
         problems.push(`chat ${chat} was told that #${id} stands still, which isn't its concern`);
         continue;
       }
-      this.hearings.push({ ...place, turn, stand, task: id, when: seen.now });
+      const heard = this.hearings.get(stand) ?? [];
+      this.hearings.set(stand, [...heard, { ...place, turn, stand, task: id, when: seen.now }]);
     }
     return problems;
   }
@@ -155,8 +157,8 @@ export class StandstillCheck {
       if (!chat || chat.stopped) continue;
       // It gave up on this very task, so it knows.
       if (id === task.owner) continue;
-      const heard = this.hearings.filter(
-        (hearing) => hearing.stand === stand && hearing.chat === id && this.holds(seen, task, hearing),
+      const heard = (this.hearings.get(stand) ?? []).filter(
+        (hearing) => hearing.chat === id && this.holds(seen, task, hearing),
       );
       // Told and did nothing. A wait it made then is over, or still holds.
       if (heard.some(({ turn }) => chat.waitTurns.includes(turn))) return chat;
@@ -167,9 +169,7 @@ export class StandstillCheck {
 
   /** It was told in the running turn, or waits since the turn it was told. */
   private isActing(chat: SeenChat, stand: string): boolean {
-    const heard = this.hearings.filter(
-      (hearing) => hearing.stand === stand && hearing.chat === chat.id,
-    );
+    const heard = (this.hearings.get(stand) ?? []).filter((hearing) => hearing.chat === chat.id);
     return heard.some(
       (hearing) =>
         hearing.turn === chat.turn || chat.waitTurns.includes(hearing.turn),

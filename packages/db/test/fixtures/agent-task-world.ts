@@ -1,6 +1,6 @@
 // Agent tasks in memory, written the plain way: every answer is worked out from
-// all tasks each time. It is the measure the database version is held to, so it
-// must stay simple rather than fast.
+// all tasks after each change. It is the measure the database version is held to,
+// so it must stay simple rather than fast.
 import {
   assignmentName,
   groupIsDue,
@@ -99,6 +99,7 @@ type Told = {
 
 export type Item = { task: Task; name: string; problem: boolean; stands: boolean };
 export type GroupNews = { group: Group; items: Item[] };
+export type ChatNews = { tasks: Task[]; groups: GroupNews[] };
 
 export type SettleAnswer =
   | "settled"
@@ -113,13 +114,17 @@ export class TaskWorld {
   readonly groups: Group[] = [];
   readonly chats: Chat[];
   now = 0;
-  private readonly told: Told[] = [];
   private readonly toldOf = new Map<Task, Told[]>();
   private readonly cutOff = new Set<number>();
   private readonly waited = new Set<number>();
   private turns = 0;
   private routes: Map<Group, Item[]> | null = null;
   private left: Task[] = [];
+  private readonly toldIn = new Map<Group, Told[]>();
+  /** Answers worked out since the last change, and who has what. */
+  private readonly answers = new Map<Chat, ChatNews>();
+  private answersAt = 0;
+  private has: { owned: Map<Chat, Task[]>; asked: Map<Chat, Group[]> } | null = null;
 
   constructor(
     chatCount: number,
@@ -139,6 +144,25 @@ export class TaskWorld {
 
   private changed(): void {
     this.routes = null;
+    this.has = null;
+    this.answers.clear();
+  }
+
+  /** The tasks each chat owns and the groups it is the asker of, in order. */
+  private who() {
+    if (this.has) return this.has;
+    const owned = new Map<Chat, Task[]>();
+    const asked = new Map<Chat, Group[]>();
+    const put = <Thing>(lists: Map<Chat, Thing[]>, chat: Chat | null, item: Thing) => {
+      if (!chat) return;
+      const list = lists.get(chat);
+      if (list) list.push(item);
+      else lists.set(chat, [item]);
+    };
+    for (const task of this.tasks) put(owned, task.owner, task);
+    for (const group of this.groups) put(asked, this.asker(group), group);
+    this.has = { owned, asked };
+    return this.has;
   }
 
   // Chats
@@ -256,7 +280,7 @@ export class TaskWorld {
       // Needs name earlier tasks of the same call by their place in it.
       for (const index of item.needs) this.addNeed(task, created[index]!);
       if (askedBy) this.read(askedBy, task);
-      this.knows(askedBy, task, true);
+      this.knows(askedBy, task, task.needsRevision);
     }
     this.changed();
     return group;
@@ -265,29 +289,29 @@ export class TaskWorld {
   /** `by` is the chat that does it, if it isn't a person. */
   give(task: Task, owner: Chat | null, by: Chat | null = null): boolean {
     if (by && task.owner !== by && !this.asksFor(by, task)) return false;
-    const had = this.had(by, task);
-    if (!had.words) return false;
+    const known = this.had(by, task);
+    if (known === null) return false;
     task.owner = owner;
     task.ownerEpoch += 1;
-    this.knows(by, task, had.all);
+    this.knows(by, task, known);
     this.changed();
     return true;
   }
 
-  /** Notes that a chat reads a task as it is now. */
-  read(chat: Chat, task: Task): void {
+  /** Notes that a chat reads a task as it is now, or knows an older state of its needs. */
+  read(chat: Chat, task: Task, needsRevision = task.needsRevision): void {
     if (chat.turn === null) return;
     const rows = task.readBy.get(chat) ?? [];
-    rows.push({ name: readName(task), turn: chat.turn });
+    rows.push({ name: readName({ ...task, needsRevision }), turn: chat.turn });
     task.readBy.set(chat, rows);
   }
 
   /** What a chat that is about to change a task knows of it. A person sees it. */
-  private had(by: Chat | null, task: Task): { words: boolean; all: boolean } {
-    if (!by) return { words: true, all: true };
+  private had(by: Chat | null, task: Task): number | null {
+    if (!by) return task.needsRevision;
     const rows = (task.readBy.get(by) ?? []).filter(({ turn }) => !this.cutOff.has(turn));
-    const had = knowsOf(rows.at(-1)?.name ?? null, task);
-    return this.fault === "unread_words_are_passed_on" ? { ...had, words: true } : had;
+    const known = knowsOf(rows.at(-1)?.name ?? null, task);
+    return this.fault === "unread_words_are_passed_on" ? (known ?? -1) : known;
   }
 
   /** Whether the chat asked for this task, or for any it is part of. */
@@ -296,11 +320,12 @@ export class TaskWorld {
   }
 
   /** What a chat did itself in its running turn, it needn't be told, if it knew the rest. */
-  private knows(by: Chat | null, task: Task, all: boolean): void {
+  private knows(by: Chat | null, task: Task, before: number | null): void {
     if (!by || by.turn === null || this.fault === "own_doing_is_news") return;
-    if (all || this.fault === "own_change_hides_a_reopening") {
-      this.read(by, task);
-      if (task.owner === by) task.ownerTold = { name: this.assignment(task), turn: by.turn };
+    const known = this.fault === "own_change_hides_a_reopening" ? task.needsRevision : before;
+    if (known !== null) this.read(by, task, known);
+    if (known === task.needsRevision && task.owner === by) {
+      task.ownerTold = { name: this.assignment(task), turn: by.turn };
     }
     if (task.state === "open" || this.asker(task.group) !== by) return;
     this.record(by, task, resultName(task), task.group, null, false);
@@ -308,10 +333,10 @@ export class TaskWorld {
 
   changeText(task: Task, by: Chat | null = null): boolean {
     if (task.state !== "open" || (by && !this.asksFor(by, task))) return false;
-    const had = this.had(by, task);
-    if (!had.words) return false;
+    const known = this.had(by, task);
+    if (known === null) return false;
     task.textRevision += 1;
-    this.knows(by, task, had.all);
+    this.knows(by, task, known);
     this.changed();
     return true;
   }
@@ -350,16 +375,16 @@ export class TaskWorld {
       }
     }
     this.close(task, state);
-    this.knows(chat, task, true);
+    this.knows(chat, task, task.needsRevision);
     return "settled";
   }
 
   /** An asker takes back what it asked for, whoever owns it. */
   drop(task: Task, by: Chat | null = null): boolean {
     if (task.state !== "open" || (by && !this.asksFor(by, task))) return false;
-    const had = this.had(by, task);
+    const known = this.had(by, task);
     this.close(task, "dropped");
-    this.knows(by, task, had.all);
+    this.knows(by, task, known);
     return true;
   }
 
@@ -438,11 +463,11 @@ export class TaskWorld {
   reopen(task: Task, by: Chat | null = null): boolean {
     if (task.state === "open" || (by && !this.asksFor(by, task))) return false;
     if (task.group.above && task.group.above.state !== "open") return false;
-    const had = this.had(by, task);
-    if (!had.words) return false;
+    const known = this.had(by, task);
+    if (known === null) return false;
     task.state = "open";
     task.settledRevision += 1;
-    this.knows(by, task, had.all);
+    this.knows(by, task, known);
     this.changed();
     return true;
   }
@@ -634,9 +659,8 @@ export class TaskWorld {
     if (!chat) return null;
     const items = [...(this.route().get(group) ?? []), ...this.untoldResults(group)];
     if (items.length === 0) return null;
-    const heard = this.told.filter(
+    const heard = (this.toldIn.get(group) ?? []).filter(
       (told) =>
-        told.group === group &&
         told.chat === chat &&
         told.place === this.place(group) &&
         !this.cutOff.has(told.turn),
@@ -658,19 +682,19 @@ export class TaskWorld {
   }
 
   /** What a chat would be told if its turn started now. */
-  news(chat: Chat): { tasks: Task[]; groups: GroupNews[] } {
+  news(chat: Chat): ChatNews {
+    if (this.answersAt !== this.now) this.answers.clear();
+    this.answersAt = this.now;
+    const news = this.answers.get(chat) ?? this.newsNow(chat);
+    this.answers.set(chat, news);
+    return news;
+  }
+
+  private newsNow(chat: Chat): ChatNews {
     if (chat.now === "stopped" || chat.now === "deleted") return { tasks: [], groups: [] };
     return {
-      tasks: this.tasks.filter(
-        (task) =>
-          task.state === "open" &&
-          task.owner === chat &&
-          !this.waits(task) &&
-          this.unheard(task),
-      ),
-      groups: this.groups.flatMap((group) =>
-        this.asker(group) === chat ? (this.groupNews(group) ?? []) : [],
-      ),
+      tasks: this.workable(chat).filter((task) => this.unheard(task)),
+      groups: (this.who().asked.get(chat) ?? []).flatMap((group) => this.groupNews(group) ?? []),
     };
   }
 
@@ -691,15 +715,15 @@ export class TaskWorld {
   ): void {
     const place = this.place(at);
     const told = { task, name, chat, place, group, turn: chat.turn!, at: this.now, problem };
-    this.told.push(told);
     this.toldOf.set(task, [...(this.toldOf.get(task) ?? []), told]);
+    if (group) this.toldIn.set(group, [...(this.toldIn.get(group) ?? []), told]);
+    this.changed();
   }
 
   /** Tasks the chat can work on now. */
   workable(chat: Chat): Task[] {
-    return this.tasks.filter(
-      (task) => task.state === "open" && task.owner === chat && !this.waits(task),
-    );
+    const owned = this.who().owned.get(chat) ?? [];
+    return owned.filter((task) => task.state === "open" && !this.waits(task));
   }
 
   /** Whether `from` can only be finished after `to`, following both kinds of links. */
