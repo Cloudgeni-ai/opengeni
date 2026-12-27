@@ -190,7 +190,13 @@ export function LostLine(props: { lost: DecisionCardLost; onClose: () => void })
 }
 
 /** Something pressing that came while the person read another card. It stays until it is seen or closed. */
-export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClose: () => void }) {
+export function NewsLine(props: {
+  card: DecisionCard;
+  /** Where it is from, when that isn't the workspace on the page. */
+  workspace?: string | null | undefined;
+  onShow: () => void;
+  onClose: () => void;
+}) {
   const t = useOpenGeniText();
   const onceItStood = useOnceItStood();
   const now = decisionCardPriority(props.card) === 5;
@@ -204,11 +210,19 @@ export function NewsLine(props: { card: DecisionCard; onShow: () => void; onClos
         <span className="min-w-0 flex-1">
           <span
             className={cn(
-              "block text-[12px] leading-4 font-medium",
+              "flex min-w-0 text-[12px] leading-4 font-medium",
               now ? "text-og-danger" : "text-og-fg-muted",
             )}
           >
-            {t(now ? "decisionCards.newsNow" : "decisionCards.newsToday")}
+            <span className="shrink-0">
+              {t(now ? "decisionCards.newsNow" : "decisionCards.newsToday")}
+            </span>
+            {props.workspace ? (
+              <span className="truncate whitespace-pre text-og-fg-muted">
+                {" · "}
+                {props.workspace}
+              </span>
+            ) : null}
           </span>
           <span className="block truncate font-medium">{props.card.title}</span>
         </span>

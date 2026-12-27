@@ -9821,6 +9821,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "releaseSessionRealtimeConnection",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/connections/:connectionId/release",
+    "request": [
+      "ReleaseSessionRealtimeConnectionRequest"
+    ],
+    "response": [
+      "SessionRealtimeMutationResponse"
+    ],
+    "permission": "sessions:control"
+  },
+  {
     "id": "removeCapabilityInstallation",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/capabilities/:capabilityId/installation",

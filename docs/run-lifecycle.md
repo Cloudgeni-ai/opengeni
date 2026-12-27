@@ -734,7 +734,10 @@ minutes after it fell due (twenty minutes into the connection by default),
 which stays well inside the shortest documented provider session lifetime
 (thirty minutes, for GPT-Live in a Microsoft Foundry voice agent; OpenAI and
 Azure publish no figure for GPT-Live itself). Recovery from a dead or
-disconnected peer is never deferred.
+disconnected peer is never deferred. It asks a GPT-Live session to close first,
+for its last words. Over a path that is gone the session can't confirm that, so
+recovery waits for it once, at most five seconds.
+
 A GPT-Live session gives its last words only when it is closed, so it is closed
 once its planned replacement is accepted, not before. The replacement connects
 without the microphone while the call goes on in the old session, and waits up
@@ -744,11 +747,22 @@ still owns the ledger, and the replacement is activated and silently told what
 was said since it was requested. If the voice was still speaking at the
 twenty-minute deadline, it is heard until it has finished. A replacement that is
 refused, late, failed or without a quiet moment is dropped without a word and
-tried again after the service's `Retry-After`, otherwise after a minute. If the
+tried again after the service's `Retry-After`, otherwise after a minute; the
+server is told, so its connection is closed there and then. If the
 old session ends by itself meanwhile, the call says it is recovering and the
 replacement takes over as soon as it is accepted. A host whose transport can't
 hold the microphone back (no `RTCRtpSender.replaceTrack`) still closes the old
 session first.
+
+Hanging up is over in the browser at once, also in the middle of a switch, and
+does not wait for the provider or the API: the old connection, muted and without
+a microphone, is drained, flushed and ended in the background, tried again every
+second for 40 seconds, and never renewed. If the API can't be reached, the
+30-second lease ends the call. The expired row is settled by the next begin,
+renewal, end or turn claim, and its voice minutes stop at the last renewal. A new
+call waits for the old one's first end attempt, since a session has one voice
+owner, and says so if the API can't be reached.
+
 The same-browser owner record also carries a versioned, bounded delegation
 replay journal. A delegation snapshot is written before it enters the bridge
 queue; successful sync advances the journal from the exact pending entry to its
@@ -793,7 +807,12 @@ refusal codes as voice input (`insufficient_credits`, `allowance_exhausted`,
 `realtime_voice_unavailable`. Metering uses only server-observed time: each
 issued connection is billed per started minute from its claim until it closed,
 bounded by the owner's last heartbeat (an expired lease is never billed past
-it) or the owner-proven end. Each (connection, minute) is one idempotent
+it) or the owner-proven end. Time in which connections of one call overlap
+counts once: a connection claimed while an earlier one was still open adds only
+the minutes that start after those already counted. So a replacement that is
+dropped costs nothing and a switch starts no extra minute, while a connection
+claimed after the earlier one closed counts its own minutes. This follows the
+stored claim and close times, never what the client reports. Each (connection, minute) is one idempotent
 `model.cost` receipt plus one post-use debit, so Insights shows it. Settlement
 runs at mint, every heartbeat, and end. When the balance is no longer positive
 at a heartbeat, the server stops extending the lease and returns a `stop`
@@ -814,6 +833,15 @@ trigger counts the growth, so overlapping or repeated settlements count a
 minute once. A used-up allowance refuses begin and every connection mint with
 `allowance_exhausted` and stops a running call at its next heartbeat. A model
 without a configured price is offered but never counted, refused or stopped.
+
+What the provider bills is kept apart, with or without credit billing: every
+started minute of every connection at list price, overlaps included, in
+`session_realtime_connections.provider_cost_usd_micros`. Nothing is charged or
+counted from it. An owner that drops a negotiated replacement releases it
+(`POST …/connections/:connectionId/release`), which closes that connection at
+once; the connection in use is never closed this way. If the release is lost,
+the caller still pays nothing for it, and it stays open in the record until the
+next claim or the end of the call.
 
 Live video is the one client-reported input. On a model that takes video, the
 heartbeat carries `videoActive`; the server stamps when it first heard video

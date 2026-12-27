@@ -1,340 +1,10 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
-import { createAzureLiveTransportStarter } from "../src/azure-live-transport";
-import { createCodexRealtimeController } from "../src/codex-realtime-controller";
 import { handoverContext } from "../src/codex-realtime-controller/handover";
 import {
   REPLACEMENT_RETRY_MS,
   REPLACEMENT_STANDBY_MS,
 } from "../src/codex-realtime-controller/timing";
-import { OpenGeniApiError } from "../src/errors";
-import type {
-  SessionRealtimeInboundEntry,
-  SessionRealtimeLedgerEntry,
-  SessionRealtimeMode,
-} from "../src/types";
-import { SESSION_ID, WORKSPACE_ID } from "./helpers";
-
-const SDP = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
-const REALTIME_ID = "33333333-3333-4333-8333-333333333333";
-const MODEL = "opengeni-azure/gpt-live-1";
-const MINUTE = 60_000;
-
-function refused(status: number, reason: string, retryAfterSeconds?: number): OpenGeniApiError {
-  return new OpenGeniApiError(
-    status,
-    JSON.stringify({
-      error: {
-        status,
-        code: status === 429 ? "limit_exceeded" : "upstream_unavailable",
-        message: "Hosted voice connection was rejected",
-        retryable: status !== 400,
-        details: { reason, ...(retryAfterSeconds ? { retryAfterSeconds } : {}) },
-      },
-    }),
-  );
-}
-
-async function settle(): Promise<void> {
-  for (let turn = 0; turn < 150; turn += 1) await Promise.resolve();
-}
-
-/** Let `ms` pass, a quarter of a second at a time. */
-async function pass(ms: number): Promise<void> {
-  for (let left = ms; left > 0; left -= 250) {
-    jest.advanceTimersByTime(Math.min(250, left));
-    await settle();
-  }
-}
-
-type Track = EventTarget & { readyState: string; enabled: boolean };
-type Sent = { type: string; content?: string; event_id?: string };
-
-/** The provider's end of one GPT-Live session, and what the browser gives it. */
-class Live {
-  readonly sent: Sent[] = [];
-  /** The microphone track it is being sent, if any. */
-  microphone: Track | null = null;
-  closed = false;
-  /** Said between the request to close and its confirmation. */
-  lastWords: Array<["user" | "assistant", string]> = [];
-  confirmsClose = true;
-  attachFails = false;
-  /** Nothing is played from it. */
-  muted = true;
-  readonly events: EventTarget & { readyState: string };
-  readonly peer: RTCPeerConnection;
-  private at = 0;
-  private readonly target: EventTarget & { connectionState: string; iceConnectionState: string };
-
-  constructor() {
-    this.events = Object.assign(new EventTarget(), {
-      label: "oai-events",
-      readyState: "open",
-      send: (data: string) => {
-        const event = JSON.parse(data) as Sent;
-        this.sent.push(event);
-        if (event.type === "session.close") {
-          if (this.confirmsClose) queueMicrotask(() => this.end());
-        } else if (event.type.endsWith(".append")) {
-          queueMicrotask(() =>
-            this.emit({ type: `${event.type}ed`, client_event_id: event.event_id }),
-          );
-        }
-      },
-      close: () => undefined,
-    });
-    const sender = {
-      replaceTrack: async (track: Track | null) => {
-        if (track && this.attachFails) throw new Error("no");
-        this.microphone = track;
-      },
-    };
-    this.target = Object.assign(new EventTarget(), {
-      connectionState: "connected",
-      iceConnectionState: "connected",
-      localDescription: null as unknown,
-      createDataChannel: () => this.events,
-      addTrack: (track: Track) => {
-        this.microphone = track;
-        return sender;
-      },
-      addTransceiver: () => ({ sender }),
-      createOffer: async () => ({ type: "offer", sdp: SDP }),
-      setLocalDescription: async (description: unknown) => {
-        (this.target as unknown as { localDescription: unknown }).localDescription = description;
-      },
-      setRemoteDescription: async () => undefined,
-      close: () => (this.closed = true),
-    });
-    this.peer = this.target as unknown as RTCPeerConnection;
-  }
-
-  emit(value: unknown): void {
-    this.events.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(value) }));
-  }
-  hears(text: string): void {
-    this.say("input", text);
-  }
-  says(text: string): void {
-    this.say("output", text);
-  }
-  private say(side: "input" | "output", delta: string): void {
-    this.at += 100;
-    this.emit({
-      type: `session.${side}_transcript.delta`,
-      delta,
-      start_ms: this.at,
-      end_ms: this.at + 50,
-    });
-  }
-  end(): void {
-    for (const [role, text] of this.lastWords) this.say(role === "user" ? "input" : "output", text);
-    this.emit({ type: "session.closed" });
-  }
-  breaks(): void {
-    this.target.connectionState = this.target.iceConnectionState = "failed";
-    this.target.dispatchEvent(new Event("connectionstatechange"));
-  }
-  /** What it was asked to say aloud, and what it was only told. */
-  told(type: "session.commentary.append" | "session.thinking.append"): string[] {
-    return this.sent.filter((event) => event.type === type).map((event) => event.content!);
-  }
-  get askedToClose(): boolean {
-    return this.sent.some((event) => event.type === "session.close");
-  }
-}
-
-type Answer = "accept" | "hold" | Error;
-
-/** A GPT-Live call whose connection requests get `answers`; the last repeats. */
-function call(...answers: Answer[]) {
-  const started = Date.now();
-  const lives: Live[] = [];
-  const requests: number[] = [];
-  const held: Array<() => void> = [];
-  const tracks: Track[] = [];
-  const ended: string[] = [];
-  const stored: SessionRealtimeInboundEntry[] = [];
-  const rows: SessionRealtimeLedgerEntry[] = [];
-  /** The server ends a call whose owner hasn't renewed it for this long. */
-  const LEASE_MS = 30_000;
-  let renewedAt = 0;
-  const hooks: { activate: (() => Promise<void>) | null } = { activate: null };
-  let heartbeats = 0;
-  let mode = null as unknown as SessionRealtimeMode;
-  const owners = new Map<string, string>();
-  const controller = createCodexRealtimeController({
-    workspaceId: WORKSPACE_ID,
-    sessionId: SESSION_ID,
-    model: MODEL,
-    storage: {
-      getItem: (key) => owners.get(key) ?? null,
-      setItem: (key, value) => void owners.set(key, value),
-      removeItem: (key) => void owners.delete(key),
-    },
-    getUserMedia: async () => {
-      const track = Object.assign(new EventTarget(), {
-        kind: "audio",
-        enabled: true,
-        readyState: "live",
-        stop: () => (track.readyState = "ended"),
-      });
-      tracks.push(track);
-      return { getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream;
-    },
-    startTransport: async (input) => {
-      const live = new Live();
-      lives.push(live);
-      const session = await createAzureLiveTransportStarter({
-        createPeerConnection: () => live.peer,
-        remoteAudio: {
-          play: async () => undefined,
-          pause: () => undefined,
-        } as unknown as HTMLAudioElement,
-      })(input);
-      const mute = session.setOutputMuted;
-      return {
-        ...session,
-        setOutputMuted: (muted: boolean) => {
-          live.muted = muted;
-          mute(muted);
-        },
-      };
-    },
-    client: {
-      beginSessionRealtime: async (_w, _s, request) => {
-        // Asked again after a refusal, it answers with the call as it is.
-        if (mode?.state === "active") return { mode, replay: true };
-        renewedAt = Date.now();
-        mode = {
-          id: REALTIME_ID,
-          sessionId: SESSION_ID,
-          operationId: request.operationId,
-          browserInstanceId: request.browserInstanceId,
-          model: MODEL,
-          state: "active",
-          version: 1,
-          connectionEpoch: 1,
-          leaseExpiresAt: "2026-07-29T09:00:00.000Z",
-          lastHeartbeatAt: "2026-07-29T07:00:00.000Z",
-          startedAt: "2026-07-29T07:00:00.000Z",
-          endedAt: null,
-          endReason: null,
-        };
-        return { mode, replay: false };
-      },
-      negotiateCodexRealtimeWebrtc: async (_w, _s, request) => {
-        requests.push(Date.now() - started);
-        const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
-        if (answer instanceof Error) throw answer;
-        const connection = requests.length;
-        // Ignores its abort, as an answer already on its way does.
-        if (answer === "hold") await new Promise<void>((resolve) => held.push(resolve));
-        return {
-          sdp: SDP,
-          version: "v3",
-          model: MODEL,
-          connectionId: `30000000-0000-4000-8000-${String(connection).padStart(12, "0")}`,
-          connectionEpoch: request.rotate ? mode.connectionEpoch + 1 : mode.connectionEpoch,
-          startupFenceSequence: 0,
-          modeVersion: mode.version,
-          replay: false,
-        };
-      },
-      activateCodexRealtimeConnection: async (_w, _s, _r, _c, request) => {
-        await hooks.activate?.();
-        if (Date.now() - renewedAt >= LEASE_MS) throw refused(409, "lease_expired");
-        if (request.expectedVersion !== mode.version) throw refused(409, "stale_version");
-        mode = { ...mode, version: mode.version + 1, connectionEpoch: request.connectionEpoch };
-        return { mode, replay: false };
-      },
-      heartbeatSessionRealtime: async (_w, _s, _r, request) => {
-        heartbeats += 1;
-        if (Date.now() - renewedAt >= LEASE_MS) mode = { ...mode, state: "ended" };
-        if (mode.state === "ended") return { mode, replay: false };
-        if (request.expectedVersion !== mode.version) throw refused(409, "stale_version");
-        renewedAt = Date.now();
-        mode = { ...mode, version: mode.version + 1 };
-        return { mode, replay: false };
-      },
-      syncSessionRealtimeLedger: async (_w, _s, _r, request) => {
-        // Only the connection in use may write.
-        if (request.connectionEpoch !== mode.connectionEpoch) throw refused(409, "stale_epoch");
-        for (const entry of request.entries ?? [])
-          if (!stored.some((known) => known.operationId === entry.operationId)) stored.push(entry);
-        for (const row of rows)
-          if (request.providerAckSequences?.includes(row.sequence)) row.providerAckedAt = "now";
-        return {
-          accepted: [],
-          outbound: rows.filter((row) => row.providerAckedAt === null).map((row) => ({ ...row })),
-        };
-      },
-      endSessionRealtime: async (_w, _s, _r, request) => {
-        if (request.expectedVersion !== mode.version) throw refused(409, "stale_version");
-        ended.push(request.reason);
-        mode = { ...mode, state: "ended", version: mode.version + 1 };
-        return { mode, replay: false };
-      },
-    },
-  });
-  const statuses: string[] = [];
-  controller.subscribe(({ status }) => {
-    if (statuses.at(-1) !== status) statuses.push(status);
-  });
-  return {
-    controller,
-    lives,
-    requests,
-    held,
-    tracks,
-    ended,
-    rows,
-    hooks,
-    statuses,
-    heartbeats: () => heartbeats,
-    status: () => controller.snapshot().status,
-    /** The stored transcript, in order. */
-    transcript: () =>
-      stored
-        .filter((entry) => entry.kind.endsWith("_transcript"))
-        .map((entry) => `${entry.kind.replace("_transcript", "")}: ${entry.text}`),
-    /** The agent's work gives the call something to say, or only to know. */
-    update(text: string, channel: "speakable" | "commentary") {
-      const sequence = rows.length + 1;
-      rows.push({
-        id: `11111111-1111-4111-8111-${String(sequence).padStart(12, "0")}`,
-        operationId: `33333333-3333-4333-8333-${String(sequence).padStart(12, "0")}`,
-        sequence,
-        direction: "outbound",
-        kind: "session_update",
-        delegationItemId: null,
-        text,
-        payload: { channel },
-        clientAckedAt: null,
-        providerAckedAt: null,
-      } as unknown as SessionRealtimeLedgerEntry);
-    },
-    /** The person hears and is heard by this session, and by no other. */
-    expectOnlyIn(index: number) {
-      lives.forEach((live, at) => {
-        expect({ at, microphone: !live.closed && live.microphone === tracks.at(-1) }).toEqual({
-          at,
-          microphone: at === index,
-        });
-        expect({ at, muted: live.closed || live.muted }).toEqual({ at, muted: at !== index });
-      });
-    },
-    expectReleased() {
-      expect(lives.map((live) => live.closed)).toEqual(lives.map(() => true));
-      expect(tracks.map((track) => track.readyState)).toEqual(tracks.map(() => "ended"));
-    },
-    /** Until the replacement is requested, with the call quiet or not. */
-    async untilDue() {
-      await controller.start();
-      await pass(15 * MINUTE + 250);
-    },
-  };
-}
+import { type Live, MINUTE, type Track, call, pass, refused, settle } from "./gpt-live-call";
 
 /** Speech that never leaves the three quiet seconds a switch waits for. */
 async function talkFor(live: Live, ms: number): Promise<void> {
@@ -476,6 +146,89 @@ describe("a replacement that can't be had leaves the call alone", () => {
   });
 });
 
+test("a dropped replacement the server can't be told about changes nothing", async () => {
+  const live = call("accept", "hold", "accept");
+  await live.untilDue();
+  live.lives[1]!.attachFails = true;
+  live.network.api = "down";
+  live.held[0]!();
+  await pass(2_000);
+  expect(live.released).toEqual([]);
+  live.network.api = "up";
+  await pass(REPLACEMENT_RETRY_MS + 1_000);
+  live.expectOnlyIn(2);
+  expect(live.statuses).toEqual(["idle", "starting", "active"]);
+  await live.controller.stop();
+});
+
+test("a replacement that is used, and a hang-up, release nothing", async () => {
+  const live = call("accept");
+  await live.untilDue();
+  await pass(5_000);
+  live.expectOnlyIn(1);
+  await live.controller.stop();
+  await pass(10_000);
+  expect(live.released).toEqual([]);
+});
+
+// Seen at the provider: a new session that got no sound for 30 seconds expired.
+describe("a new session that closes itself", () => {
+  test("while it waits for a quiet moment leaves the call alone", async () => {
+    const live = call("accept", "hold", "accept");
+    await live.untilDue();
+    live.lives[0]!.hears("Well,");
+    live.held[0]!();
+    await pass(1_000);
+    live.lives[1]!.end();
+    await pass(6_000);
+    // Never switched to, although the person has been quiet since.
+    live.expectOnlyIn(0);
+    expect(live.lives[0]!.askedToClose).toBe(false);
+    expect(live.lives[1]!.closed).toBe(true);
+    expect(live.released).toEqual([2]);
+    await pass(REPLACEMENT_RETRY_MS);
+    live.expectOnlyIn(2);
+    expect(live.transcript()).toEqual(["user: Well,"]);
+    expect(live.statuses).toEqual(["idle", "starting", "active"]);
+    await live.controller.stop();
+    live.expectReleased();
+  });
+
+  for (const [when, reach] of [
+    [
+      "while the old session closes",
+      async (live: ReturnType<typeof call>) => {
+        live.lives[0]!.confirmsClose = false;
+        live.held[0]!();
+        await pass(1_000);
+        live.lives[1]!.end();
+        await pass(1_000);
+        live.lives[0]!.end();
+      },
+    ],
+    [
+      "just after the switch",
+      async (live: ReturnType<typeof call>) => {
+        live.held[0]!();
+        await pass(1_000);
+        live.expectOnlyIn(1);
+        live.lives[1]!.end();
+      },
+    ],
+  ] as const)
+    test(`${when} is followed by an ordinary reconnect`, async () => {
+      const live = call("accept", "hold", "accept");
+      await live.untilDue();
+      await reach(live);
+      await pass(5_000);
+      expect(live.requests).toHaveLength(3);
+      expect(live.status()).toBe("active");
+      live.expectOnlyIn(2);
+      await live.controller.stop();
+      live.expectReleased();
+    });
+});
+
 describe("a person who speaks during the change", () => {
   test("is heard by the old session, and the new one is told once they pause", async () => {
     const live = call("accept", "hold");
@@ -510,6 +263,8 @@ describe("a person who speaks during the change", () => {
     live.lives[0]!.hears("So ");
     await talkFor(live.lives[0]!, REPLACEMENT_STANDBY_MS + 2_000);
     expect(live.lives[1]!.closed).toBe(true);
+    // The server can close it now, and stops counting it.
+    expect(live.released).toEqual([2]);
     live.expectOnlyIn(0);
     expect(live.lives[0]!.askedToClose).toBe(false);
     expect(live.statuses).toEqual(["idle", "starting", "active"]);
@@ -711,10 +466,13 @@ describe("a choice made during the change", () => {
       const live = call("accept", "hold");
       await live.untilDue();
       await reach(live);
-      const switching = live.lives[0]!.askedToClose;
       const stopping = live.controller.stop();
-      // Nothing is left to hear them, so it doesn't wait for the old session.
-      if (switching) expect(live.tracks[0]!.readyState).toBe("ended");
+      // Over at once, whichever session was heard.
+      expect(live.status()).toBe("idle");
+      expect(live.tracks[0]!.readyState).toBe("ended");
+      expect(live.lives.map((one) => one.closed || one.muted)).toEqual([true, true]);
+      await settle();
+      expect(live.lives[1]!.closed).toBe(true);
       for (const answer of live.held) answer();
       await pass(8_000);
       await stopping;
@@ -723,6 +481,23 @@ describe("a choice made during the change", () => {
       expect(live.status()).toBe("idle");
       await pass(30 * MINUTE);
       expect(live.requests).toHaveLength(2);
+    });
+
+    test(`${when}: a new call right after hanging up is its own call`, async () => {
+      const live = call("accept", "hold", "accept");
+      await live.untilDue();
+      await reach(live);
+      live.hooks.activate = null;
+      void live.controller.stop();
+      void live.controller.start();
+      for (const answer of live.held) answer();
+      await pass(10_000);
+      expect(live.status()).toBe("active");
+      expect(live.ended).toEqual(["user_stop"]);
+      expect(live.calls()).toBe(2);
+      live.expectOnlyIn(2);
+      await live.controller.stop();
+      live.expectReleased();
     });
 
     test(`${when}: muting holds in both`, async () => {
@@ -743,6 +518,33 @@ describe("a choice made during the change", () => {
       await live.controller.stop();
     });
   }
+
+  test("hanging up silences a host's own transport too", async () => {
+    const live = call("accept", "hold");
+    live.voice.heedsAbort = false;
+    await live.untilDue();
+    live.lives[0]!.confirmsClose = false;
+    live.held[0]!();
+    await pass(1_000);
+    live.expectOnlyIn(1);
+    void live.controller.stop();
+    expect(live.lives.map((one) => one.closed || one.muted)).toEqual([true, true]);
+    await settle();
+    expect(live.lives[1]!.closed).toBe(true);
+    await pass(10_000);
+    live.expectReleased();
+  });
+
+  test("a host's own transport that answers after a hang-up is closed", async () => {
+    const live = call("accept", "hold");
+    live.voice.heedsAbort = false;
+    await live.untilDue();
+    void live.controller.stop();
+    live.held[0]!();
+    await pass(1_000);
+    expect(live.lives[1]!.closed).toBe(true);
+    live.expectReleased();
+  });
 
   test("a new session that can't be put in use is followed by an ordinary reconnect", async () => {
     const live = call("accept", "accept");

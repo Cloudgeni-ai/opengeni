@@ -46,6 +46,7 @@ export type {
   AccessContext,
   AccessCredential,
   ActivateCodexRealtimeConnectionRequest,
+  ReleaseSessionRealtimeConnectionRequest,
   AccessGrant,
   AccountGrant,
   AccountRole,

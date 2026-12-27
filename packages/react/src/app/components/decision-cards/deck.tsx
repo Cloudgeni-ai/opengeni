@@ -2,7 +2,7 @@
 // key, a tap, a swipe or a few words, with five seconds to undo. With room for
 // it, every card is listed beside the stack; otherwise the list opens over it.
 import type { DecisionCard, DecisionCardPriority } from "@opengeni/sdk";
-import { ChevronDownIcon, InboxIcon, LayersIcon, LoaderCircleIcon, XIcon } from "lucide-react";
+import { InboxIcon, LayersIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -41,13 +41,6 @@ import { useOpenGeniText } from "../../../messages";
 import { LightboxProvider } from "../../../timeline/screenshot-lightbox";
 import { Button } from "../../../ui/button";
 import { DialogTitle } from "../../../ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "../../../ui/dropdown-menu";
 import { Sheet, SheetClose, SheetContent, SheetTitle } from "../../../ui/sheet";
 import { dismissUnsentToolReview, useUnsentToolReviews } from "../../../tool-review-unsent-model";
 import { useWindowBarTitle } from "../../../ui/window-bar-title";
@@ -70,6 +63,12 @@ import {
   UnsentEmail,
 } from "./notice";
 import { useDecisionCardVoice } from "./voice";
+import {
+  ElsewhereLine,
+  InboxWorkspaceMenu,
+  PressingElsewhere,
+  waitingElsewhere,
+} from "./workspaces";
 
 export type DecisionDeckProps = {
   store: DecisionStackStore;
@@ -91,6 +90,19 @@ export type DecisionDeckProps = {
   also?: ReactNode;
   /** Beside the title. */
   actions?: ReactNode;
+  /**
+   * Where the page is about the workspace the person is in: what the menu offers
+   * besides every workspace where a card waits, and what a pick there does.
+   * Without it the menu is there while cards from several wait.
+   */
+  scope?:
+    | {
+        workspaces: readonly string[];
+        /** What waits in the workspaces that aren't shown and isn't a card. */
+        elsewhere: number;
+        onPick: (workspaceId: string | null) => void;
+      }
+    | undefined;
   /**
    * In a dialog over a chat, with that chat's cards alone (`store.enterChat`): it
    * has its own title and a button that closes it, and it closes by itself once
@@ -564,7 +576,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
   // Only for its few seconds; everything else is told beside the controls.
   const busy = Boolean(undoCard);
 
-  const mixed = stack.only === null && stack.workspaces.length > 1;
+  const { only } = stack;
+  const mixed = only === null && stack.workspaces.length > 1;
   const workspaceName = useCallback(
     (id: string) => workspaces.find((each) => each.id === id)?.name ?? null,
     [workspaces],
@@ -574,14 +587,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
     () => ({
       subjectId,
       wide,
-      mixed,
-      workspaceName,
+      fromWorkspace: (card: DecisionCard) =>
+        !chat && (mixed || (only !== null && card.workspaceId !== only))
+          ? workspaceName(card.workspaceId)
+          : null,
       onPriority: (card: DecisionCard, priority: DecisionCardPriority) =>
         void store.setPriority(card, priority),
       accessGiven: (card: DecisionCard) => chatGivenAccess({ accessGiven }, card),
       onStale: () => void store.refresh(),
     }),
-    [accessGiven, mixed, store, subjectId, wide, workspaceName],
+    [accessGiven, chat, mixed, only, store, subjectId, wide, workspaceName],
   );
   // While they write on a small screen there is no room for all of it: then only
   // what happened to this card is told, in a line.
@@ -638,7 +653,15 @@ export function DecisionDeck(props: DecisionDeckProps) {
   const told = lostHere ? (
     <LostLine key={lostHere.id} lost={lostHere} onClose={() => store.dismissLost(lostHere.id)} />
   ) : news ? (
-    <NewsLine key={news.id} card={news} onShow={() => show(news.id)} onClose={store.heard} />
+    <NewsLine
+      key={news.id}
+      card={news}
+      workspace={
+        only !== null && news.workspaceId !== only ? workspaceName(news.workspaceId) : null
+      }
+      onShow={() => show(news.id)}
+      onClose={store.heard}
+    />
   ) : notice ? (
     <NoticeLine
       key={notice.key}
@@ -647,54 +670,52 @@ export function DecisionDeck(props: DecisionDeckProps) {
       onTakeBack={takeBack}
     />
   ) : null;
+  /** For now, or from the page's menu for good. */
+  const look = (pick: (workspaceId: string | null) => void) => (workspaceId: string | null) => {
+    setOpened(null);
+    setEntering(null);
+    pick(workspaceId);
+  };
+  const waitsIn = new Map(stack.workspaces.map((each) => [each.id, each.waiting]));
+  const offered = [...new Set([...(props.scope?.workspaces ?? []), ...waitsIn.keys()])];
   const filter =
-    stack.workspaces.length > 1 || stack.only !== null ? (
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          aria-label={[
-            t("decisionCards.workspace"),
-            stack.only === null ? t("decisionCards.allWorkspaces") : workspaceName(stack.only),
-          ]
-            .filter(Boolean)
-            .join(": ")}
-          className="flex h-11 min-w-0 shrink cursor-pointer items-center gap-1 rounded-[10px] px-2.5 text-[14px] leading-5 text-og-fg-muted transition-colors duration-[120ms] hover:bg-og-hover hover:text-og-fg data-[state=open]:bg-og-hover data-[state=open]:text-og-fg"
-        >
-          <span className="truncate">
-            {(stack.only && workspaceName(stack.only)) ?? t("decisionCards.allWorkspaces")}
-          </span>
-          <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-56">
-          <DropdownMenuRadioGroup
-            value={stack.only ?? ""}
-            onValueChange={(value) => {
-              setOpened(null);
-              setEntering(null);
-              store.only(value || null);
-            }}
-          >
-            <DropdownMenuRadioItem value="" className="min-h-10 pointer-coarse:min-h-11">
-              <span className="flex-1">{t("decisionCards.allWorkspaces")}</span>
-              <span className="text-og-fg-muted tabular-nums">
-                {stack.workspaces.reduce((sum, each) => sum + each.waiting, 0)}
-              </span>
-            </DropdownMenuRadioItem>
-            {stack.workspaces.map((each) => (
-              <DropdownMenuRadioItem
-                key={each.id}
-                value={each.id}
-                className="min-h-10 pointer-coarse:min-h-11"
-              >
-                <span className="min-w-0 flex-1 truncate">
-                  {workspaceName(each.id) ?? t("decisionCards.workspace")}
-                </span>
-                <span className="text-og-fg-muted tabular-nums">{each.waiting}</span>
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
+    !chat && (offered.length > 1 || (only !== null && !props.scope)) ? (
+      <InboxWorkspaceMenu
+        only={only}
+        workspaces={offered.map((id) => ({ id, waiting: waitsIn.get(id) ?? 0 }))}
+        workspaceName={workspaceName}
+        onPick={look(props.scope?.onPick ?? store.only)}
+      />
     ) : null;
+  const others = waitingElsewhere(stack, props.scope?.elsewhere ?? 0);
+  const othersIn = others?.workspaceId ? workspaceName(others.workspaceId) : null;
+  const othersWords =
+    others &&
+    (othersIn
+      ? t("decisionCards.waitingInWorkspace", { count: others.count, workspace: othersIn })
+      : t("decisionCards.waitingInOthers", { count: others.count }));
+  const showOthers = () => look(store.only)(others?.workspaceId ?? null);
+  const empty = stack.loaded && !current;
+  // One that has just come is told above the cards.
+  const pressing = others ? stack.here.pressing.filter((card) => card.id !== news?.id) : [];
+  const elsewhere =
+    pressing.length > 0 || (othersWords && !empty) ? (
+      <div className={cn("flex flex-col gap-0.5", wide ? "pb-3" : "pb-2")}>
+        {pressing.length > 0 ? (
+          <PressingElsewhere
+            cards={pressing}
+            workspaceName={workspaceName}
+            onShow={(card) => show(card.id)}
+          />
+        ) : null}
+        {/* An empty page says it itself, and a small one keeps its room for the card. */}
+        {othersWords && !empty && (wide || pressing.length === 0) ? (
+          <ElsewhereLine words={othersWords} onShow={showOthers} />
+        ) : null}
+      </div>
+    ) : null;
+  /** The workspace an empty page is about, where there are others. */
+  const emptyIn = filter && only ? workspaceName(only) : null;
   const list = (
     <DecisionCardList
       stack={stack}
@@ -708,7 +729,6 @@ export function DecisionDeck(props: DecisionDeckProps) {
         setListOpen(false);
         store.change(card);
       }}
-      onAll={() => store.only(null)}
     />
   );
   const foot = props.also ? (
@@ -719,7 +739,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
       {t("decisionCards.inThisChat")}
     </DialogTitle>
   ) : (
-    <div className="min-w-0 flex-1">
+    // A long workspace name beside it is cut, never the title.
+    <div className="flex-[1_0_auto]">
       <h1
         className={cn(
           "truncate text-xl leading-7 font-semibold tracking-[-0.01em] text-og-fg",
@@ -753,6 +774,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 {props.actions}
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-3 pb-6">
+                {elsewhere}
                 {props.above}
                 {stack.loaded ? list : null}
               </div>
@@ -766,7 +788,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 : undefined
             }
             className={cn(
-              "mx-auto grid h-full min-h-0 w-full max-w-[688px] min-w-0",
+              "mx-auto grid h-full min-h-0 w-full max-w-[688px] min-w-0 grid-cols-[minmax(0,1fr)]",
               wide
                 ? "content-start px-6 pt-5 pb-3"
                 : "grid-rows-[auto_auto_minmax(0,1fr)_auto] px-3 pt-2.5 pb-[max(4px,env(safe-area-inset-bottom))]",
@@ -832,6 +854,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
             </div>
             {wide ? null : (
               <div>
+                {elsewhere}
                 {props.above}
                 <LineSlot>{told}</LineSlot>
               </div>
@@ -907,14 +930,24 @@ export function DecisionDeck(props: DecisionDeckProps) {
                     </Empty>
                   ) : (
                     <Empty
-                      title={t(
-                        chat
-                          ? "decisionCards.nothingMoreInChat"
-                          : props.moreWaiting
-                            ? "decisionCards.noCardsWaiting"
-                            : "decisionCards.nothingIsWaiting",
-                      )}
+                      title={
+                        emptyIn
+                          ? t(
+                              props.moreWaiting
+                                ? "decisionCards.noCardsWaitIn"
+                                : "decisionCards.nothingWaitsIn",
+                              { workspace: emptyIn },
+                            )
+                          : t(
+                              chat
+                                ? "decisionCards.nothingMoreInChat"
+                                : props.moreWaiting
+                                  ? "decisionCards.noCardsWaiting"
+                                  : "decisionCards.nothingIsWaiting",
+                            )
+                      }
                       detail={[
+                        othersWords,
                         stack.withAgents.length > 0 &&
                           t("decisionCards.withAgentsCount", { count: stack.withAgents.length }),
                         stack.away.length > 0 &&
@@ -930,6 +963,16 @@ export function DecisionDeck(props: DecisionDeckProps) {
                           onClick={chat.onClose}
                         >
                           {t("decisionCards.backToChat")}
+                        </Button>
+                      ) : null}
+                      {others ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="pointer-coarse:h-11 pointer-coarse:rounded-[12px]"
+                          onClick={showOthers}
+                        >
+                          {t("decisionCards.showThem")}
                         </Button>
                       ) : null}
                       {!wide &&

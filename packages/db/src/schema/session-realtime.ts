@@ -187,6 +187,9 @@ export const sessionRealtimeConnections = pgTable(
     // Migration 2286. List price of the minutes used without a credit charge
     // so far; it only grows, and each growth counts toward usage allowances.
     unbilledCostUsdMicros: bigint("unbilled_cost_usd_micros", { mode: "number" }),
+    // Migration 2287. List price of every started minute of this connection,
+    // charged to the caller or not; it only grows and nothing charges from it.
+    providerCostUsdMicros: bigint("provider_cost_usd_micros", { mode: "number" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

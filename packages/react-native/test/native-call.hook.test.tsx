@@ -378,6 +378,18 @@ describe("native realtime call", () => {
     expect(hook.result.current.phase).toBe("idle");
   });
 
+  test("ending closes the call at once, however long the server takes to hear of it", async () => {
+    const { voice, system, hook, status } = await setup();
+    await act(async () => await hook.result.current.start());
+    await status("active");
+    voice.realtime.stop = () => new Promise<void>(() => void voice.log.push("realtime.stop"));
+    await hook.rerender({ ...voice.realtime, snapshot: snapshot("active") });
+    await act(async () => await hook.result.current.end());
+    expect(voice.log).toContain("realtime.stop");
+    expect(system.log).toContain("call.end:ended");
+    expect(hook.result.current.phase).toBe("idle");
+  });
+
   describe("ending a call while it is still starting", () => {
     // React Native has no DOMException: its abort errors are plain errors.
     const saved = Object.getOwnPropertyDescriptor(globalThis, "DOMException");

@@ -414,8 +414,9 @@ export function playAgentTasks(input: PlayInput): PlayResult {
   };
 
   const step = (chat: Chat, turn: Turn) => {
-    // Cut off before it has done anything about what it was told.
-    if (turn.todo.length > 0 && rng.chance(0.04) && world.now < quietAfter) {
+    // Cut off soon after it was told something. Only then: it hears it all again, so a
+    // chat with a thousand things to look at would never get through them.
+    if (turn.todo.length > 0 && turn.steps > 0 && rng.chance(0.04) && world.now < quietAfter) {
       end(chat, false);
       world.end(chat, false);
       return;

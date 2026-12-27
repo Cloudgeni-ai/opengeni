@@ -3,9 +3,12 @@ import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import { createRealtimeVoiceBilling, settleVoiceInputUsage } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
 import {
+  activateSessionRealtimeConnectionInTransaction,
   applyCreditDebitAfterUse,
   applyCreditLedgerEntry,
   bootstrapWorkspace,
+  claimSessionRealtimeConnectionInTransaction,
+  completeSessionRealtimeConnectionInTransaction,
   createDb,
   createSession,
   getBillingBalance,
@@ -1484,6 +1487,214 @@ describe("live voice without credit billing counts toward usage allowances (real
     expect((await used(value)).workspace).toBe(0);
     // The same workspace may not start a priced voice.
     expect((await begin(appFor(unbilledSettings), value, AZURE_MODEL)).response.status).toBe(402);
+  });
+
+  describe("a replacement never makes a call dearer", () => {
+    const SECOND = 1_000;
+    type Replacement = { connectionId: string; operationId: string; connectionEpoch: number };
+
+    /** A call whose first connection was claimed at `start`, on the test's own clock. */
+    async function timedCall(value: Value, settings: Settings) {
+      const app = appFor(settings);
+      const call = await startCall(app, value);
+      // As every current client connects: a staged connection can be replaced in use.
+      const [row] = await shared.admin`update session_realtime_connections
+        set promotion_mode = 'staged' where realtime_id = ${call.mode.id}::uuid
+        returning created_at`;
+      const start = new Date(row!.created_at as string).getTime();
+      let beat = start;
+      const owner = {
+        workspaceId: value.workspaceId,
+        sessionId: value.sessionId,
+        realtimeId: call.mode.id,
+        ownerSubjectId: value.subjectId,
+        browserInstanceId: call.proof.browserInstanceId,
+        ownerKey: call.proof.ownerKey,
+      };
+      /** Heartbeats up to this second of the call. */
+      const until = async (seconds: number) => {
+        const end = start + seconds * SECOND;
+        const beats: { now: number }[] = [];
+        while (beat < end) beats.push({ now: (beat = Math.min(beat + 20 * SECOND, end)) });
+        await renew(value, call, beats);
+        return new Date(end);
+      };
+      const claim = async (seconds: number): Promise<Replacement> => {
+        const now = await until(seconds);
+        const operationId = crypto.randomUUID();
+        return await withWorkspaceSessionActivityRls(client.db, value.workspaceId, async (db) => {
+          const { connection } = await claimSessionRealtimeConnectionInTransaction(db, {
+            ...owner,
+            operationId,
+            expectedVersion: call.mode.version,
+            expectedConnectionEpoch: call.mode.connectionEpoch,
+            rotate: true,
+            promotionMode: "staged",
+            now,
+          });
+          await completeSessionRealtimeConnectionInTransaction(db, {
+            ...owner,
+            connectionId: connection.id,
+            operationId,
+            connectionEpoch: connection.connectionEpoch,
+            sdpAnswer: "v=0\r\na=answer:replacement\r\n",
+            now,
+          });
+          return {
+            connectionId: connection.id,
+            operationId,
+            connectionEpoch: connection.connectionEpoch,
+          };
+        });
+      };
+      const activate = async (replacement: Replacement, seconds: number) => {
+        const now = await until(seconds);
+        const { mode } = await withWorkspaceSessionActivityRls(client.db, value.workspaceId, (db) =>
+          activateSessionRealtimeConnectionInTransaction(db, {
+            ...owner,
+            ...replacement,
+            expectedVersion: call.mode.version,
+            expectedConnectionEpoch: call.mode.connectionEpoch,
+            now,
+          }),
+        );
+        call.mode = mode;
+      };
+      const settleAt = async (seconds: number) =>
+        await settle(value, call, (await until(seconds)).getTime(), settings);
+      const release = (replacement: Replacement, ownerKey = owner.ownerKey) =>
+        app.request(
+          `${value.base}/${call.mode.id}/connections/${replacement.connectionId}/release`,
+          {
+            method: "POST",
+            headers: value.headers,
+            body: JSON.stringify({
+              operationId: replacement.operationId,
+              browserInstanceId: owner.browserInstanceId,
+              ownerKey,
+            }),
+          },
+        );
+      const providerCosts = async () =>
+        (
+          await shared.admin`select provider_cost_usd_micros as cost
+            from session_realtime_connections where realtime_id = ${call.mode.id}::uuid
+            order by connection_epoch`
+        ).map((connection) => Number(connection.cost));
+      return { call, start, claim, activate, settleAt, release, providerCosts };
+    }
+
+    test("credits: dropped replacements cost nothing, and the provider's bill is kept in full", async () => {
+      const value = await memberFixture();
+      await applyCreditLedgerEntry(client.db, {
+        accountId: value.accountId,
+        amountMicros: 100 * MINUTE,
+        type: "grant",
+        idempotencyKey: `grant:${value.accountId}`,
+      });
+      const timed = await timedCall(value, pricedSettings);
+      await timed.settleAt(65);
+      expect(await costEvents(value)).toHaveLength(2);
+      // One is dropped at once each time the next is claimed; the last stays open.
+      for (const second of [70, 90, 110, 130]) {
+        await timed.claim(second);
+        await timed.settleAt(second + 1);
+      }
+      await Promise.all([timed.settleAt(170), timed.settleAt(170)]);
+      expect(await costEvents(value)).toHaveLength(3);
+      expect((await getBillingBalance(client.db, value.accountId)).balanceMicros).toBe(97 * MINUTE);
+      expect(await timed.providerCosts()).toEqual([3 * LIST, LIST, LIST, LIST, LIST]);
+      expect(await storedCosts(timed.call)).toEqual([null, null, null, null, null]);
+    });
+
+    test("credits: a switch in the middle of a minute starts no extra minute", async () => {
+      const value = await memberFixture();
+      await applyCreditLedgerEntry(client.db, {
+        accountId: value.accountId,
+        amountMicros: 100 * MINUTE,
+        type: "grant",
+        idempotencyKey: `grant:${value.accountId}`,
+      });
+      const timed = await timedCall(value, pricedSettings);
+      const replacement = await timed.claim(80);
+      await timed.settleAt(85);
+      await timed.activate(replacement, 90);
+      await timed.settleAt(119);
+      expect(await costEvents(value)).toHaveLength(2);
+      // The new connection carries on from the minute the old one started.
+      await timed.settleAt(121);
+      await timed.settleAt(185);
+      const events = await costEvents(value);
+      expect(events.map((event) => event.quantity)).toEqual([MINUTE, MINUTE, MINUTE, MINUTE]);
+      expect(
+        events
+          .map((event) => new Date(event.occurredAt).getTime() - timed.start)
+          .sort((a, b) => a - b),
+      ).toEqual([0, 60, 120, 180].map((second) => second * SECOND));
+      expect(await timed.providerCosts()).toEqual([2 * LIST, 2 * LIST]);
+    });
+
+    test("allowances: a dropped replacement and a switch count nothing extra", async () => {
+      const value = await memberFixture({ minutes: 100 });
+      const timed = await timedCall(value, unbilledSettings);
+      await timed.claim(70);
+      await timed.settleAt(80);
+      await timed.activate(await timed.claim(95), 100);
+      await timed.settleAt(170);
+      expect(await used(value)).toEqual({ workspace: 3 * LIST, member: 3 * LIST });
+      expect(await storedCosts(timed.call)).toEqual([2 * LIST, null, LIST]);
+      expect(await timed.providerCosts()).toEqual([2 * LIST, LIST, 2 * LIST]);
+      await expectNoCharge(value);
+    });
+
+    test.each([
+      { lastSeen: 40, claimed: 50, minutes: 1 },
+      // A new minute started in between, and was already settled.
+      { lastSeen: 59, claimed: 61, minutes: 2 },
+    ])(
+      "a call that ends by an expired lease right after a replacement was claimed: %o",
+      async ({ lastSeen, claimed, minutes }) => {
+        const value = await memberFixture({ minutes: 100 });
+        const timed = await timedCall(value, unbilledSettings);
+        await timed.claim(claimed);
+        await timed.settleAt(claimed);
+        // No more heartbeats: the call is observed only until its last one.
+        await shared.admin`update session_realtime_modes
+        set state = 'ended', end_reason = 'lease_expired', ended_at = ${new Date(timed.start + 90 * SECOND)},
+          last_heartbeat_at = ${new Date(timed.start + lastSeen * SECOND)}
+        where id = ${timed.call.mode.id}::uuid`;
+        await shared.admin`update session_realtime_connections
+        set state = 'closed', closed_at = ${new Date(timed.start + 90 * SECOND)}
+        where realtime_id = ${timed.call.mode.id}::uuid`;
+        await settle(value, timed.call, timed.start + 600 * SECOND);
+        expect(await used(value)).toEqual({
+          workspace: minutes * LIST,
+          member: minutes * LIST,
+        });
+      },
+    );
+
+    test("only the owner can release a replacement, and never the connection in use", async () => {
+      const value = await memberFixture({ minutes: 100 });
+      const timed = await timedCall(value, unbilledSettings);
+      const replacement = await timed.claim(10);
+      const states = async () =>
+        (
+          await shared.admin`select state from session_realtime_connections
+            where realtime_id = ${timed.call.mode.id}::uuid order by connection_epoch`
+        ).map((row) => row.state);
+      await expect(
+        timed.release(replacement, "another-owner-key-that-is-long-enough-to-be-valid"),
+      ).rejects.toMatchObject({ details: { reason: "realtime_owner_mismatch" } });
+      expect(await states()).toEqual(["active", "ready"]);
+      expect((await timed.release(replacement)).status).toBe(200);
+      expect(await states()).toEqual(["active", "closed"]);
+      expect(await (await timed.release(replacement)).json()).toMatchObject({ replay: true });
+      const next = await timed.claim(20);
+      await timed.activate(next, 25);
+      await expect(timed.release(next)).rejects.toThrow("Only an unused replacement");
+      expect(await states()).toEqual(["closed", "closed", "active"]);
+    });
   });
 
   test("with credit billing on, minutes are charged and never counted as unbilled", async () => {

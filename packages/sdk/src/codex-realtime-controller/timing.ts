@@ -86,6 +86,14 @@ export function busyRetryDelayMs(input: {
   return Math.min(wait, remaining);
 }
 
+// A call the person has hung up is over for them at once; this is how its end
+// reaches the server while the network is gone. The server ends the call by
+// itself when its 30-second lease runs out, so there is no use in going on much
+// longer than that.
+export const HUNG_UP_TRY_MS = 8_000;
+export const HUNG_UP_RETRY_MS = 1_000;
+export const HUNG_UP_GIVE_UP_MS = 40_000;
+
 export const MAX_BROWSER_TIMEOUT_MS = 2_147_483_647;
 
 export function positiveDuration(value: number, name: string): number {

@@ -102,8 +102,9 @@ function truncateMeasured(
 
 /** Units kept beyond the shown size, for a leading truncation notice. */
 const BOUNDED_OUTPUT_MARGIN_UNITS = 4_096;
-/** The tail is cut back once it is this much longer than what must be kept,
- *  so a long output of small pieces is not copied for each of them. */
+/** The tail is cut back once it is this much longer than what must be kept, or
+ *  as much again when more is kept, so a long output is not copied for each
+ *  of its pieces. */
 const BOUNDED_OUTPUT_TAIL_SLACK_UNITS = 64 * 1024;
 
 /**
@@ -156,7 +157,8 @@ export class BoundedOutput {
 
   private appendTail(piece: string): void {
     this.tail += piece;
-    if (this.tail.length <= this.keepUnits + BOUNDED_OUTPUT_TAIL_SLACK_UNITS) return;
+    const slack = Math.max(this.keepUnits, BOUNDED_OUTPUT_TAIL_SLACK_UNITS);
+    if (this.tail.length <= this.keepUnits + slack) return;
     this.tail = this.tail.slice(this.tail.length - this.keepUnits);
     this.leftOut = true;
   }
