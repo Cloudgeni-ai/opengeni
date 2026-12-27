@@ -5,7 +5,10 @@ export const OP_STREAM_DEFAULT_WINDOW_BYTES = 4 * 1024 * 1024;
 /** Decoded output (UTF-16 code units) a read of a known op holds before it
  *  stores the batch through its capture. No credit is granted while a batch
  *  is being stored, so the runner pauses and the read holds about one batch
- *  plus one window, however much output the runner retained. */
+ *  plus one window, however much output the runner retained. A new command
+ *  keeps its first batch in case it yields, to store with its adoption: what
+ *  it printed after that stays in the runner's retention and is stored by the
+ *  command's next read or its collector, like what it prints after the yield. */
 export const OP_STREAM_CAPTURE_BATCH_UNITS = 2 * 1024 * 1024;
 
 /** What one decoded frame costs beyond its text, in UTF-16 units, so a flood

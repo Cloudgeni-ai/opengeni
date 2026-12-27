@@ -1,4 +1,5 @@
 import type { ExecResponse, OpExit, OperationResourcePolicy } from "@opengeni/agent-proto";
+import type { BoundedOutput } from "../../output-truncation";
 import type { ConnectionCurrent } from "../control-replay";
 import type { ControlRpc } from "../control-rpc";
 import type { OpStreamTransport } from "../op-transport";
@@ -74,10 +75,17 @@ export interface OpStreamExecClientDeps {
   connectionGeneration?: string;
 }
 
+/** A command's output as its consumer holds it when its caller shows only a
+ *  shortened text: the size of this does not grow with what is printed. */
+export type OpStreamBoundedOutput = { stdout: BoundedOutput; stderr: BoundedOutput };
+
 /** A completed op-stream exec: the SDK-facing response plus the healing
  *  telemetry the session folds into its op observation. */
 export interface OpStreamExecOutcome {
   response: ExecResponse;
+  /** Set for an exec with a bounded output, instead of the response's stdout
+   *  and stderr, which are then empty. */
+  boundedOutput?: OpStreamBoundedOutput;
   /** Verified retained exit, for collectors; never projected into shell output. */
   terminalExit?: OpExit;
   /** Runner transport failure is independent of the process exit code. */
@@ -98,6 +106,8 @@ export type OpStreamExecResult =
       opId: string;
       stdout: Uint8Array;
       stderr: Uint8Array;
+      /** As in `OpStreamExecOutcome`. */
+      boundedOutput?: OpStreamBoundedOutput;
       heals: number;
       startRetries: number;
       replyBytes: number;

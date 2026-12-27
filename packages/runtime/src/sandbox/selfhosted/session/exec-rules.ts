@@ -9,6 +9,7 @@ import {
 import { SelfhostedControlError, execDeadlineHint } from "../control-rpc";
 import { selfhostedFaultClass } from "../fault-rendering";
 import { isOpTombstone } from "../op-stream/errors";
+import type { OpStreamBoundedOutput } from "../op-stream/types";
 import type { OpStreamUnavailableError } from "../op-transport";
 import { decoder } from "./constants";
 import type { SelfhostedExecResult } from "./types";
@@ -76,6 +77,7 @@ export function isZeroFrameTerminalOperation(status: OpStatus, opId: string): bo
 export function execResultToChannelA(
   res: ExecResponse,
   execDeadlineMs: number,
+  boundedOutput?: OpStreamBoundedOutput,
 ): SelfhostedExecResult {
   const stdout = decoder.decode(res.stdout);
   let stderr = decoder.decode(res.stderr);
@@ -85,7 +87,12 @@ export function execResultToChannelA(
     // surface parses command stdout (find/stat/git listings); a hint injected there
     // would corrupt those parsers.
     const hint = execDeadlineHint(Math.round(execDeadlineMs / 1000));
-    stderr = stderr ? `${stderr}\n${hint}` : hint;
+    if (boundedOutput) {
+      if (boundedOutput.stderr.length > 0) boundedOutput.stderr.append("\n");
+      boundedOutput.stderr.append(hint);
+    } else {
+      stderr = stderr ? `${stderr}\n${hint}` : hint;
+    }
   }
   return {
     output: stdout,
@@ -94,6 +101,7 @@ export function execResultToChannelA(
     exitCode: res.exitCode,
     timedOut: res.timedOut,
     ...(res.backgroundChildrenStopped ? { backgroundChildrenStopped: true } : {}),
+    ...(boundedOutput ? { boundedOutput } : {}),
   };
 }
 

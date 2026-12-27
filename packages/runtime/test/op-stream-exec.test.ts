@@ -8,6 +8,7 @@ import { describe, expect, setSystemTime, test } from "bun:test";
 import type { Tool } from "@openai/agents";
 import { shell } from "@openai/agents/sandbox";
 import { ErrorCode, ExecRequest, OpChannel, type ControlRequest } from "@opengeni/agent-proto";
+import { BoundedOutput, truncateOutput } from "../src/sandbox/output-truncation";
 import type { ControlRpc } from "../src/sandbox/selfhosted/control-rpc";
 import type { SelfhostedOpObservation } from "../src/sandbox/selfhosted/op-observer";
 import { FakeOpRunner, InMemoryOpStreamTransport } from "../src/sandbox/selfhosted/op-testing";
@@ -15,6 +16,7 @@ import { SelfhostedSession } from "../src/sandbox/selfhosted/session";
 import { OpStreamExecClient } from "../src/sandbox/selfhosted/op-stream";
 import {
   OP_START_RESEND_HORIZON_MS,
+  OP_STREAM_CAPTURE_BATCH_UNITS,
   OP_STREAM_DEFAULT_WINDOW_BYTES,
 } from "../src/sandbox/selfhosted/op-stream/constants";
 import {
@@ -2406,8 +2408,8 @@ test("observing a retained command after a failed read keeps each chunk once", a
     batchedReader(runner, transport, 64 * 1024),
   );
   internals.inFlightOpStreamOutput.set("observed_read:0", {
-    stdout: [],
-    stderr: [],
+    stdout: new BoundedOutput(Number.POSITIVE_INFINITY),
+    stderr: new BoundedOutput(Number.POSITIVE_INFINITY),
     applied: { stdout: 0n, stderr: 0n },
   });
   const exit = runner.runs.get("observed_read:0")!.exit;
@@ -2441,8 +2443,8 @@ test("observing after a rejected read returns the verified output, not the rejec
     batchedReader(runner, transport, 64 * 1024),
   );
   internals.inFlightOpStreamOutput.set("rejected_read:0", {
-    stdout: [],
-    stderr: [],
+    stdout: new BoundedOutput(Number.POSITIVE_INFINITY),
+    stderr: new BoundedOutput(Number.POSITIVE_INFINITY),
     applied: { stdout: 0n, stderr: 0n },
   });
   // The first frame arrives corrupted: it is stored in an early batch, then
@@ -2456,6 +2458,155 @@ test("observing after a rejected read returns the verified output, not the rejec
   const observed = await session.observeExecCommand("rejected_read:0");
   expect(observed.status).toBe("completed");
   expect(observed.status === "completed" && observed.result.stdout).toBe(frames.join(""));
+});
+
+describe("a command that prints more than its worker holds", () => {
+  const frameUnits = 128 * 1024;
+  const largeFrames = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      channel: "stdout" as const,
+      bytes: `${String(index).padStart(6, "0")}${"x".repeat(frameUnits - 7)}\n`,
+    }));
+  const textOf = (frames: Array<{ bytes: string }>) => frames.map(({ bytes }) => bytes).join("");
+  const shownOutput = (result: string) => result.slice(result.indexOf("Output:\n") + 8);
+
+  function storingRig() {
+    const stored = new Map<string, string>();
+    const settlements: Array<{ outputReceipt?: unknown }> = [];
+    const adopting: { hook?: () => Promise<void> } = {};
+    const rig = buildRig({
+      adoptBackgroundCommand: async () => {
+        await adopting.hook?.();
+        return { commandId: "large-output" };
+      },
+      captureBackgroundCommandOutput: async (_id, frames) => {
+        for (const frame of frames) stored.set(frame.sequence, frame.chunk);
+      },
+      settleBackgroundCommand: async (value) => {
+        settlements.push(value);
+      },
+    });
+    return {
+      ...rig,
+      stored,
+      settlements,
+      adopting,
+      storedText: () => [...stored.values()].join(""),
+    };
+  }
+
+  test("stores the start when it yields and the rest with the next read, and shows both ends", async () => {
+    const { runner, session, stored, settlements, storedText } = storingRig();
+    const before = largeFrames(40);
+    const after = [...before, { channel: "stdout" as const, bytes: "the end" }];
+    runner.script("large_yield:0", { frames: before, runningRetained: true });
+    const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+    const result = await runWithToolCallCorrelation("large_yield", () =>
+      session.execCommand({ cmd: "print", yieldTimeMs: 300, maxOutputTokens: 100 }),
+    );
+    expect(result).toContain("running in background");
+    expect(shownOutput(result)).toBe(truncateOutput(textOf(before), 100).text);
+    // The first batch, without a gap; the runner still retains the rest.
+    const first = stored.size;
+    expect(first).toBe(OP_STREAM_CAPTURE_BATCH_UNITS / frameUnits);
+    expect(storedText()).toBe(textOf(before.slice(0, first)));
+    expect(settlements).toEqual([]);
+
+    runner.advance("large_yield:0", { frames: after });
+    expect(await session.refreshOwnedCommand("large-output")).toBe(true);
+    expect(storedText()).toBe(textOf(after));
+    expect(settlements).toHaveLength(1);
+    expect(settlements[0]!.outputReceipt).toMatchObject({ exitSeq: String(after.length + 1) });
+  });
+
+  for (const { name, count, receipt } of [
+    { name: "large", count: 40, receipt: false },
+    { name: "small", count: 4, receipt: true },
+  ]) {
+    test(`an exit while a ${name} output is adopted ${receipt ? "proves" : "does not claim"} that all of it is stored`, async () => {
+      const { runner, transport, session, storedText, settlements, adopting } = storingRig();
+      const frames = largeFrames(count);
+      const opId = `${name}_race:0`;
+      runner.script(opId, { frames, live: true, holdUntilCancel: true });
+      adopting.hook = async () => {
+        await runner.request(
+          `agent.${WORKSPACE}.${AGENT}.connection.${CONNECTION_INSTANCE}.rpc`,
+          {
+            requestId: crypto.randomUUID(),
+            epoch: 0,
+            op: { $case: "opCancel", opCancel: { opId } },
+          },
+          { timeoutMs: 1000 },
+        );
+        await Bun.sleep(20);
+      };
+      const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+      const result = await runWithToolCallCorrelation(`${name}_race`, () =>
+        session.execCommand({ cmd: "print", yieldTimeMs: 1, maxOutputTokens: 100 }),
+      );
+      expect(shownOutput(result)).toBe(truncateOutput(textOf(frames), 100).text);
+      expect(settlements).toHaveLength(1);
+      expect(settlements[0]!.outputReceipt !== undefined).toBe(receipt);
+      expect(storedText() === textOf(frames)).toBe(receipt);
+      // The runner still has all of it, for the command's collector.
+      const collected: string[] = [];
+      const read = await batchedReader(
+        runner,
+        transport,
+        OP_STREAM_CAPTURE_BATCH_UNITS,
+      ).readExisting(opId, 5_000, async (batch) => {
+        for (const frame of batch) collected.push(frame.chunk);
+      });
+      expect(read.outputReceipt).toMatchObject({ exitSeq: String(count + 1) });
+      expect(collected.join("")).toBe(textOf(frames));
+    });
+  }
+
+  test("shows what the whole output would, with split characters, both streams and a time limit", async () => {
+    const { runner, session } = buildRig();
+    const bytes = new TextEncoder().encode("🙂é中\r\n".repeat(60_000));
+    const frames = [];
+    // An odd size, so that frames cut characters and line breaks apart.
+    for (let at = 0; at < bytes.length; at += 4_099) {
+      const piece = bytes.slice(at, at + 4_099);
+      frames.push({ channel: "stdout" as const, bytes: piece });
+      frames.push({ channel: "stderr" as const, bytes: piece });
+    }
+    // Ends inside a character.
+    frames.push({ channel: "stdout" as const, bytes: bytes.slice(0, 2) });
+    const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+    const run = async (name: string, maxOutputTokens?: number) => {
+      runner.script(`${name}:0`, { frames, exit: { exitCode: 124, timedOut: true } });
+      return shownOutput(
+        await runWithToolCallCorrelation(name, () =>
+          session.execCommand({
+            cmd: "print",
+            ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+          }),
+        ),
+      );
+    };
+    const whole = await run("shown_whole");
+    expect(whole.length).toBeGreaterThan(600_000);
+    expect(whole).toContain("\ufffd");
+    for (const tokens of [0, 40, 1_000, 20_000]) {
+      expect(await run(`shown_${tokens}`, tokens)).toBe(truncateOutput(whole, tokens).text);
+    }
+  });
+
+  test("a digest mismatch still fails the command", async () => {
+    const { runner, session } = buildRig();
+    runner.script("large_mismatch:0", {
+      frames: largeFrames(4),
+      exit: { digests: { stdout: "invalid", stderr: "invalid" } },
+    });
+    const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+    await expect(
+      runWithToolCallCorrelation("large_mismatch", () =>
+        session.execCommand({ cmd: "print", maxOutputTokens: 100 }),
+      ),
+    ).rejects.toThrow("digest mismatch");
+  });
 });
 
 test("a failed read returns only once no batch of it is still being stored", async () => {
