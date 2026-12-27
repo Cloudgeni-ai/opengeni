@@ -733,7 +733,16 @@ is confirmed delivered, and neither side has said anything for three seconds. It
 minutes after it fell due (twenty minutes into the connection by default),
 which stays well inside the shortest documented provider session lifetime
 (Azure OpenAI Realtime's thirty minutes). Recovery from a dead or disconnected
-peer is never deferred.
+peer is never deferred. A GPT-Live session is asked to close first, for its last
+words. Over a path that is gone it can't confirm that, so recovery waits for it
+once, at most five seconds. Hanging up is over in the browser at once and does
+not wait for the provider or the API: the old connection, muted and without a
+microphone, is drained, flushed and ended in the background, tried again every
+second for 40 seconds, and never renewed. If the API can't be reached, the
+30-second lease ends the call. The expired row is settled by the next begin,
+renewal, end or turn claim, and its voice minutes stop at the last renewal. A new
+call waits for the old one's first end attempt, since a session has one voice
+owner, and says so if the API can't be reached.
 The same-browser owner record also carries a versioned, bounded delegation
 replay journal. A delegation snapshot is written before it enters the bridge
 queue; successful sync advances the journal from the exact pending entry to its
@@ -778,7 +787,12 @@ refusal codes as voice input (`insufficient_credits`, `allowance_exhausted`,
 `realtime_voice_unavailable`. Metering uses only server-observed time: each
 issued connection is billed per started minute from its claim until it closed,
 bounded by the owner's last heartbeat (an expired lease is never billed past
-it) or the owner-proven end. Each (connection, minute) is one idempotent
+it) or the owner-proven end. Time in which connections of one call overlap
+counts once: a connection claimed while an earlier one was still open adds only
+the minutes that start after those already counted. So a replacement that is
+dropped costs nothing and a switch starts no extra minute, while a connection
+claimed after the earlier one closed counts its own minutes. This follows the
+stored claim and close times, never what the client reports. Each (connection, minute) is one idempotent
 `model.cost` receipt plus one post-use debit, so Insights shows it. Settlement
 runs at mint, every heartbeat, and end. When the balance is no longer positive
 at a heartbeat, the server stops extending the lease and returns a `stop`
@@ -799,6 +813,15 @@ trigger counts the growth, so overlapping or repeated settlements count a
 minute once. A used-up allowance refuses begin and every connection mint with
 `allowance_exhausted` and stops a running call at its next heartbeat. A model
 without a configured price is offered but never counted, refused or stopped.
+
+What the provider bills is kept apart, with or without credit billing: every
+started minute of every connection at list price, overlaps included, in
+`session_realtime_connections.provider_cost_usd_micros`. Nothing is charged or
+counted from it. An owner that drops a negotiated replacement releases it
+(`POST …/connections/:connectionId/release`), which closes that connection at
+once; the connection in use is never closed this way. If the release is lost,
+the caller still pays nothing for it, and it stays open in the record until the
+next claim or the end of the call.
 
 Live video is the one client-reported input. On a model that takes video, the
 heartbeat carries `videoActive`; the server stamps when it first heard video
@@ -930,6 +953,19 @@ cancelled follow the same rule, and causes that read the same
 count as one wait. The choice and every text live in
 `packages/db/src/session-realtime-work-wording.ts`. Notices have numbered
 operation ids, so a sync finds the last one by index and never reads the ledger.
+
+GPT-Live, on OpenAI and Azure, answers each append with `.appended` or an
+error. A refused append is sent again, three times in all, and later ones wait
+for that retry. While the session is on standby (`session.paused`) appends wait
+for `session.resumed`. A row counts as delivered five seconds after the
+provider was seen to have accepted all of it; a row refused for good or still
+open when the connection ends reaches the next one. An append neither accepted
+nor refused for 30 seconds counts as accepted, unless an error that names no
+append came meanwhile. That time only runs once the session has shown that its
+timeline runs, since it can start on standby and answers nothing until the
+first wake. Azure names the append only in errors, so its
+acknowledgments are matched in order. Canonical:
+`packages/sdk/src/gpt-live-context-outbox.ts`.
 
 Pinned V3 exposes no provider receipt for either append event, so
 the bridge records provider delivery (`providerAckedAt`) itself: a row fully

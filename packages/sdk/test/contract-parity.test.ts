@@ -3,6 +3,7 @@ import {
   AcknowledgeStreamRequest as ContractAcknowledgeStreamRequest,
   AgentTopologyPageResponse as ContractAgentTopologyPageResponse,
   ActivateCodexRealtimeConnectionRequest as ContractActivateCodexRealtimeConnectionRequest,
+  ReleaseSessionRealtimeConnectionRequest as ContractReleaseSessionRealtimeConnectionRequest,
   AcknowledgeStreamResponse as ContractAcknowledgeStreamResponse,
   PutOrganizationWorkspaceMemberRequest as ContractPutOrganizationWorkspaceMemberRequest,
   AddWorkspaceMemberRequest as ContractAddWorkspaceMemberRequest,
@@ -173,6 +174,7 @@ import type {
   ListCustomApiOAuthAppsResponse,
   SaveCustomApiOAuthAppRequest,
   ActivateCodexRealtimeConnectionRequest,
+  ReleaseSessionRealtimeConnectionRequest,
   AcknowledgeStreamResponse,
   PutOrganizationWorkspaceMemberRequest,
   AddWorkspaceMemberRequest,
@@ -561,6 +563,9 @@ describe("SDK / contracts parity", () => {
     const acceptActivation = (
       value: ActivateCodexRealtimeConnectionRequest,
     ): z.input<typeof ContractActivateCodexRealtimeConnectionRequest> => value;
+    const acceptRelease = (
+      value: ReleaseSessionRealtimeConnectionRequest,
+    ): z.input<typeof ContractReleaseSessionRealtimeConnectionRequest> => value;
     const acceptBegin = (
       value: BeginSessionRealtimeRequest,
     ): z.input<typeof ContractBeginSessionRealtimeRequest> => value;
@@ -594,6 +599,7 @@ describe("SDK / contracts parity", () => {
         acceptResponse,
         acceptRequest,
         acceptActivation,
+        acceptRelease,
         acceptBegin,
         acceptRenew,
         acceptEnd,

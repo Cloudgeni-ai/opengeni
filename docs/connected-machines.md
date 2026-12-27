@@ -1410,6 +1410,10 @@ session-command ledger hooks as attached exec (`agent-background-commands.ts`
 in core, shared by the API and worker). A still-running command returns
 `state: "running"`, a `commandId`, and output so far only after the ledger accepts
 custody; use `command_read` or `command_wait` rather than repeating the command.
+The API process holds at most 4 MiB at each end of a stream and as much again
+while it reads, however much a command prints (`run-on-output.ts` in core). A
+result over the 8 MiB its caller can receive keeps the start and end of each
+stream, cut as `exec_command` cuts them, and a file that large is refused.
 The observation wait is not a process deadline. HTTP loss is not cancellation.
 Failed adoption stops the unowned operation through the existing native cleanup
 path; ambiguous machine loss records an exact-connection stop request for the

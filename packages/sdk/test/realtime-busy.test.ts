@@ -411,7 +411,7 @@ describe("cancelling a busy call", () => {
     expect(busy.attempts).toEqual([0, 10]);
     expect(busy.snapshot()).toMatchObject({ status: "idle", busyRetry: null, error: null });
     expect(busy.microphoneLive()).toBe(false);
-    expect(busy.statuses).toEqual(["idle", "starting", "recovering", "stopping", "idle"]);
+    expect(busy.statuses).toEqual(["idle", "starting", "recovering", "idle"]);
   });
 
   test("holds when the server can't be told", async () => {

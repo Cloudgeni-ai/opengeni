@@ -301,6 +301,7 @@ export const WORKSPACE_ACCESS_RUNS: ReadonlySet<string> = new Set([
   "rejectGoalRevision",
   "rejectPreferenceRegistryProposal",
   "rejectWorkspaceSkill",
+  "releaseSessionRealtimeConnection",
   "removeCapabilityInstallation",
   "removeIntegrationFacet",
   "removeSessionLink",

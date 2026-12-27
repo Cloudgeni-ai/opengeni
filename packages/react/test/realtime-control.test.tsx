@@ -531,6 +531,79 @@ describe("ordinary session Codex realtime control", () => {
     expect(capturedContext?.()).toBe("second");
   });
 
+  test("a new call can start right after hanging up, before the server's end arrives", async () => {
+    const realtimeId = "33333333-3333-4333-8333-333333333333";
+    const started: SessionEvent = {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      sessionId: "22222222-2222-4222-8222-222222222222",
+      sequence: 10,
+      type: "session.realtime.started",
+      payload: {
+        realtimeId,
+        operationId: "44444444-4444-4444-8444-444444444444",
+        model: "gpt-live-1-boulder-alpha",
+        version: 1,
+        connectionEpoch: 1,
+        leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      occurredAt: "2026-07-29T07:00:00.000Z",
+    };
+    const events = [started];
+    const client = {} as OpenGeniClient;
+    const factory: SessionRealtimeControllerFactory = () => {
+      let current = { ...idle, status: "active" as const, realtimeId } as typeof idle;
+      const listeners = new Set<(snapshot: typeof idle) => void>();
+      return {
+        snapshot: () => current,
+        subscribe(listener) {
+          listeners.add(listener);
+          listener(current);
+          return () => listeners.delete(listener);
+        },
+        start: async () => undefined,
+        observeLifecycle: async () => undefined,
+        heartbeat: async () => undefined,
+        flush: async () => undefined,
+        ingestProviderEvent: async () => undefined,
+        retry: async () => undefined,
+        retryAudibleOutput: async () => true,
+        setInputMuted: () => undefined,
+        setOutputMuted: () => undefined,
+        // Ended for the person at once; the server is never told.
+        stop: () => {
+          current = idle;
+          for (const listener of listeners) listener(current);
+          return new Promise<void>(() => undefined);
+        },
+        close: () => undefined,
+      };
+    };
+    let realtime!: ReturnType<typeof useSessionRealtime>;
+    function Harness() {
+      realtime = useSessionRealtime({
+        client,
+        workspaceId: "11111111-1111-4111-8111-111111111111",
+        sessionId: "22222222-2222-4222-8222-222222222222",
+        sessionStatus: "idle",
+        effectiveControl,
+        events,
+        eventsReady: true,
+        codexConnected: true,
+        controllerFactory: factory,
+      });
+      return null;
+    }
+    await act(async () => root.render(<Harness />));
+    for (let attempt = 0; attempt < 20 && realtime.snapshot.status !== "active"; attempt += 1) {
+      await act(async () => await new Promise((resolve) => setTimeout(resolve, 0)));
+    }
+    expect(realtime.lifecycleActive).toBe(true);
+    await act(async () => void realtime.stop());
+    expect(realtime.lifecycleActive).toBe(false);
+    expect(realtime.canStart).toBe(true);
+  });
+
   test("a shared camera shows live in a floating tile whose X stops sharing like the call bar's button", async () => {
     const mediaDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
     Object.defineProperty(navigator, "mediaDevices", {

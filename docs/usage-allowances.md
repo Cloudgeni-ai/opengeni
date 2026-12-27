@@ -199,6 +199,7 @@ pays for the call.
 On a deployment without credit billing, live voice the deployment pays for
 counts the same way: every started minute at the voice model's configured price
 per minute, without margin, for the workspace and the person who owns the call.
+Time in which two connections of one call overlap counts once.
 Once either allowance is used up, new calls are refused and a running one ends.
 A voice model without a configured price is not counted.
 

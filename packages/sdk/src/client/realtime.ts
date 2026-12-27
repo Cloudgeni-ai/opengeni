@@ -1,6 +1,7 @@
 import { OpenGeniApiError } from "../errors";
 import type {
   ActivateCodexRealtimeConnectionRequest,
+  ReleaseSessionRealtimeConnectionRequest,
   BeginSessionRealtimeRequest,
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
@@ -207,6 +208,24 @@ export class RealtimeApi extends PreferenceRegistryApi {
     return await this.requestJson<SessionRealtimeMutationResponse>(
       "POST",
       `${sessionPath(workspaceId, sessionId)}/realtime/${realtimeId}/connections/${connectionId}/activate`,
+      request,
+      {},
+      { signal: options.signal },
+    );
+  }
+
+  /** Close a negotiated replacement connection that will not be activated. */
+  async releaseSessionRealtimeConnection(
+    workspaceId: string,
+    sessionId: string,
+    realtimeId: string,
+    connectionId: string,
+    request: ReleaseSessionRealtimeConnectionRequest,
+    options: { signal?: AbortSignal | undefined } = {},
+  ): Promise<SessionRealtimeMutationResponse> {
+    return await this.requestJson<SessionRealtimeMutationResponse>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/realtime/${realtimeId}/connections/${connectionId}/release`,
       request,
       {},
       { signal: options.signal },

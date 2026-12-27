@@ -5,6 +5,7 @@ import {
 } from "@opengeni/config";
 import {
   ActivateCodexRealtimeConnectionRequest,
+  ReleaseSessionRealtimeConnectionRequest,
   BeginSessionRealtimeRequest,
   CodexRealtimeWebrtcRequest,
   EndSessionRealtimeRequest,
@@ -33,6 +34,7 @@ import {
   type Database,
   SessionRealtimeConflictError,
   activateSessionRealtimeConnectionInTransaction,
+  releaseSessionRealtimeConnectionInTransaction,
   beginSessionRealtimeInTransaction,
   claimSessionRealtimeConnectionInTransaction,
   completeSessionRealtimeConnectionInTransaction,
@@ -941,6 +943,52 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
         const result = await withWorkspaceRls(db, workspaceId, async (scopedDb) =>
           scopedDb.transaction(async (tx) =>
             activateSessionRealtimeConnectionInTransaction(tx as unknown as Database, {
+              workspaceId,
+              sessionId,
+              realtimeId,
+              connectionId,
+              ownerSubjectId: grant.subjectId,
+              ...parsed,
+            }),
+          ),
+        );
+        c.header("cache-control", "private, no-store");
+        return c.json({ mode: result.mode, replay: result.replay });
+      } catch (error) {
+        throw sessionRealtimeHttpError(error);
+      }
+    },
+  );
+
+  /**
+   * The owner dropped a negotiated replacement without using it. Closing its
+   * connection at once keeps the provider cost recorded for it accurate; the
+   * caller pays nothing for the overlap whether or not this arrives.
+   */
+  app.post(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/connections/:connectionId/release",
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const sessionId = c.req.param("sessionId");
+      const realtimeId = c.req.param("realtimeId");
+      const connectionId = c.req.param("connectionId");
+      const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+      if (
+        ![sessionId, realtimeId, connectionId].every(
+          (id) => z.string().uuid().safeParse(id).success,
+        )
+      ) {
+        throw new HTTPException(400, { message: "invalid realtime connection id" });
+      }
+      const parsed = parseRequestBody(
+        ReleaseSessionRealtimeConnectionRequest,
+        await c.req.json().catch(() => null),
+        { status: 422, message: "invalid realtime connection release" },
+      );
+      try {
+        const result = await withWorkspaceRls(db, workspaceId, async (scopedDb) =>
+          scopedDb.transaction(async (tx) =>
+            releaseSessionRealtimeConnectionInTransaction(tx as unknown as Database, {
               workspaceId,
               sessionId,
               realtimeId,
