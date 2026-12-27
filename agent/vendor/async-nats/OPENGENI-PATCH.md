@@ -34,6 +34,9 @@ The local changes are confined to four source files and synthetic tests:
   host again and always dials its first answer, so an unreachable first address
   failed every attempt and later addresses were never tried. TLS and the HTTP
   upgrade still use the host name. Its test dials a host that cannot resolve.
+  When every address fails, it also reports a refused certificate rather than
+  what a later address failed on. Upstream reports the last error, so a name
+  with a second address where nothing listens hid the certificate error.
 - `flush_custody_tests.rs` exercises the actual handler and client with paused
   sequential and vectored streams, cancellation, validation, and a real TCP
   replacement connection after a partial write.
