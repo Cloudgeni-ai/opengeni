@@ -1063,9 +1063,10 @@ differs a good deal from time to time.
   being sent a message.
 - **One stop at a time, 20 s apart, at 10,000 tasks:** nine of ten were found and sent within 1.8 s. The tenth took
   5.3 s, more than the 2 s in the limits: a stop that comes while a search rests waits for the rest to end.
-  **So the limit was changed after the measurement:** nine of ten within 2 s, and never more than 10 s, at
-  10,000 tasks. A shorter rest would let the searches take more of the database that everyone shares. With
-  1,000 tasks every stop that concerned a task was sent within 2 s.
+  The rest is 19 times what finding out took: about 9 s at the slowest measured, and longer if the database is
+  slower than that. **So the limit was changed after the measurement** to nine of ten within 2 s at 10,000 tasks.
+  A shorter rest would let the searches take more of the database that everyone shares, just when it is
+  slow. With 1,000 tasks every stop that concerned a task was sent within 2 s.
 
 **With tasks off, nothing runs** except one lookup when a chat is deleted: 0.2 ms, the same as
 an empty query.
