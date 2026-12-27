@@ -169,9 +169,25 @@ export function call(...answers: Answer[]) {
   /** The server ends a call whose owner hasn't renewed it for this long. */
   const LEASE_MS = 30_000;
   let renewedAt = 0;
-  const hooks: { activate: (() => Promise<void>) | null } = { activate: null };
+  const hooks: Record<"activate" | "heartbeat", (() => Promise<void>) | null> = {
+    activate: null,
+    heartbeat: null,
+  };
   let heartbeats = 0;
   let mode = null as unknown as SessionRealtimeMode;
+  let calls = 0;
+  /** Our server: reached, refusing connections, or never answering. */
+  const voice = { drains: true };
+  const network: { api: "up" | "down" | "silent" } = { api: "up" };
+  const reach = async (): Promise<void> => {
+    if (network.api === "down") throw new TypeError("Failed to fetch");
+    if (network.api === "silent") await new Promise<never>(() => undefined);
+  };
+  const expire = (): void => {
+    if (mode?.state !== "active" || Date.now() - renewedAt < LEASE_MS) return;
+    ended.push("lease_expired");
+    mode = { ...mode, state: "ended" };
+  };
   const owners = new Map<string, string>();
   const controller = createCodexRealtimeController({
     workspaceId: WORKSPACE_ID,
@@ -203,6 +219,7 @@ export function call(...answers: Answer[]) {
         } as unknown as HTMLAudioElement,
       })(input);
       const mute = session.setOutputMuted;
+      if (!voice.drains) delete session.drain;
       return {
         ...session,
         setOutputMuted: (muted: boolean) => {
@@ -213,11 +230,15 @@ export function call(...answers: Answer[]) {
     },
     client: {
       beginSessionRealtime: async (_w, _s, request) => {
+        await reach();
+        expire();
         // Asked again after a refusal, it answers with the call as it is.
-        if (mode?.state === "active") return { mode, replay: true };
+        if (mode?.operationId === request.operationId) return { mode, replay: true };
+        if (mode?.state === "active") throw refused(409, "realtime_active");
         renewedAt = Date.now();
+        calls += 1;
         mode = {
-          id: REALTIME_ID,
+          id: REALTIME_ID.replace(/.$/, String(calls)),
           sessionId: SESSION_ID,
           operationId: request.operationId,
           browserInstanceId: request.browserInstanceId,
@@ -234,6 +255,7 @@ export function call(...answers: Answer[]) {
         return { mode, replay: false };
       },
       negotiateCodexRealtimeWebrtc: async (_w, _s, request) => {
+        await reach();
         requests.push(Date.now() - started);
         const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
         if (answer instanceof Error) throw answer;
@@ -252,6 +274,7 @@ export function call(...answers: Answer[]) {
         };
       },
       activateCodexRealtimeConnection: async (_w, _s, _r, _c, request) => {
+        await reach();
         await hooks.activate?.();
         if (Date.now() - renewedAt >= LEASE_MS) throw refused(409, "lease_expired");
         if (request.expectedVersion !== mode.version) throw refused(409, "stale_version");
@@ -259,8 +282,10 @@ export function call(...answers: Answer[]) {
         return { mode, replay: false };
       },
       heartbeatSessionRealtime: async (_w, _s, _r, request) => {
+        await reach();
+        await hooks.heartbeat?.();
         heartbeats += 1;
-        if (Date.now() - renewedAt >= LEASE_MS) mode = { ...mode, state: "ended" };
+        expire();
         if (mode.state === "ended") return { mode, replay: false };
         if (request.expectedVersion !== mode.version) throw refused(409, "stale_version");
         renewedAt = Date.now();
@@ -268,6 +293,9 @@ export function call(...answers: Answer[]) {
         return { mode, replay: false };
       },
       syncSessionRealtimeLedger: async (_w, _s, _r, request) => {
+        await reach();
+        expire();
+        if (mode.state === "ended") throw refused(409, "realtime_not_active");
         // Only the connection in use may write.
         if (request.connectionEpoch !== mode.connectionEpoch) throw refused(409, "stale_epoch");
         for (const entry of request.entries ?? [])
@@ -279,7 +307,11 @@ export function call(...answers: Answer[]) {
           outbound: rows.filter((row) => row.providerAckedAt === null).map((row) => ({ ...row })),
         };
       },
-      endSessionRealtime: async (_w, _s, _r, request) => {
+      endSessionRealtime: async (_w, _s, realtimeId, request) => {
+        await reach();
+        expire();
+        if (realtimeId !== mode.id) throw refused(400, "unknown_call");
+        if (mode.state === "ended") return { mode, replay: true };
         if (request.expectedVersion !== mode.version) throw refused(409, "stale_version");
         ended.push(request.reason);
         mode = { ...mode, state: "ended", version: mode.version + 1 };
@@ -300,7 +332,14 @@ export function call(...answers: Answer[]) {
     ended,
     rows,
     hooks,
+    network,
+    /** Whether the voice is asked to close and confirms it, as only GPT-Live is. */
+    voice,
     statuses,
+    /** The server's side of the latest call. */
+    mode: () => mode,
+    /** How many calls the server has begun. */
+    calls: () => calls,
     heartbeats: () => heartbeats,
     status: () => controller.snapshot().status,
     /** The stored transcript, in order. */
