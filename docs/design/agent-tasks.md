@@ -125,7 +125,8 @@ Six tables in one migration, all under workspace row-level security.
 
 **`agent_task_groups`**: `under_task_id` (the task they are all part of),
 `asked_by_session_id`, `asked_by_subject_id` (the chat that asked, and the person
-its turn ran for) and `scope_subject_id`.
+its turn ran for), `asker_session_id` (the chat that is the asker now, see below) and
+`scope_subject_id`.
 
 **`agent_task_needs`** (`task_id`, `needs_task_id`): this one can start when that one
 is settled, which means done or dropped.
@@ -138,7 +139,8 @@ connections it could use.
 
 **`agent_task_told`**: one row each time a chat is told something about a task: which chat,
 in which turn, what (the names below), and in which place, which is the task above and its
-owner epoch. **A row counts only if its turn wasn't cut off.**
+owner epoch. **A row counts only if its turn wasn't cut off.** It also says whether the turn
+ended with `wait_for_input`. The same table holds which text of a task a chat has read.
 
 **`agent_task_counters`**: one row per workspace. It gives the numbers, and every write to
 tasks locks it.
@@ -155,9 +157,10 @@ below follows without a word to anyone.
 nothing, so it gets all results and problems under #120, also those the earlier owner has
 read.
 
-**The two counts and the two revisions are the only things stored that could be worked
-out.** They change in the same transaction as the task that is settled, opened again,
-created or linked. The test program compares them with the links after every step.
+**The two counts, the two revisions and a group's present asker are the only things stored that
+could be worked out.** They change in the same transaction as the task that is settled, opened
+again, handed on, created or linked. The asker is stored so that the database can decide who may
+see a task without following the tasks above it. The test program compares them with the links after every step.
 
 ### Writes
 
@@ -172,7 +175,12 @@ created or linked. The test program compares them with the links after every ste
   needs revision. If the task has another name now, the call is refused. That covers an
   earlier owner, an old text, a "done" from before the task was opened again, and work
   that built on something since redone.
-- The refusal says only which of these it was. A changed text isn't shown in it, because it
+- **Handing a task on and opening it again are refused if the text has changed since the caller
+  last read it**: when it was told, with `task_read`, or by writing it. The answer says to read it
+  first.
+  A person's request carries the text revision their page showed. Otherwise the words of one
+  could start a turn with the access of another who never saw them.
+- The refusal of a settle says only which of these it was. A changed text isn't shown in it, because it
   may come from another person or a turn with other limits. It comes with the owner's
   next turn.
 - **Done is refused while the task waits**: for tasks under it or tasks it needs. The refusal
@@ -205,7 +213,7 @@ changes, and in a regular check that repairs whatever a crash or a lost wake lef
 An open task stands still when nothing is in its way and
 
 - nobody owns it,
-- or its owner has stopped,
+- or its owner has stopped, or the person it runs for has left the workspace,
 - or its owner has given up on it.
 
 A task that waits for others doesn't stand still. At the end of what it waits for there is
@@ -236,22 +244,27 @@ passed over when it
 - can't go on or is deleted,
 - owns the task itself and gave up on it, since it knows,
 - or was told of this standstill, as the owner of the same task above, in a turn that
-  ended normally.
+  ended normally and without a wait.
 
 The first one left is responsible. What follows from this without further rules:
 
 - **Cut off means not told.** A chat that was stopped right after it got the news gets it
   again when it can go on. Until then the next one up is responsible.
 - **Told and did nothing passes it one level up**, when that turn ends.
-- **A chat that wants to let it wait says so with `wait_for_input`.** It then stays
-  responsible until that wait is over.
+- **A chat that wants to let it wait says so with `wait_for_input`, in the turn it was told.** It
+  then stays responsible until that wait is over, which is when its next turn starts, whatever
+  starts it. If the task still stands still, it is told again. A wait it makes in another
+  turn is for something else and changes nothing.
 - **A new owner above has been told nothing**, so it is responsible again.
 - **Any chat on the way up can act**, whether or not it is its turn: hand the task on, drop
   it, or take it. The next look at the records finds that nothing stands still.
 
 When no chat is left, the task is shown to the person the first request ran for: in the card
 stack where decision cards are on, and otherwise as one line in their Inbox. It is
-shown, not sent, so nothing is lost if they look a week later.
+shown, not sent, so nothing is lost if they look a week later. If that person has left the
+workspace, it is on the page for whoever may see the chats. The same goes for the result of a top
+task while the chat that asked for it can't go on or is deleted: the person sees it, and the
+chat is told if it comes back.
 
 ### What is shown
 
@@ -267,7 +280,7 @@ shown, not sent, so nothing is lost if they look a week later.
 | What | Who is told | When |
 | --- | --- | --- |
 | A task to work on: given, changed, opened again, or free to go on after what it needs was settled | The owner | When nothing is in the task's way |
-| Results | The asker | Once, when the last task in the group is settled |
+| Results | The asker | Once, when the last task in the group is settled. If what is left of the group stands still, at the latest an hour after the asker last heard of the group |
 | Problems: a task was dropped, or stands still and this chat is responsible | The asker, or the chat the rule finds | At the 1st, 2nd, 4th, 8th… in the group, and at the latest an hour after the chat last heard of the group |
 | A task was handed on or dropped by somebody else | The earlier owner | With its next turn, whatever starts it |
 | A note | Nobody | It shows in the task |
@@ -275,6 +288,11 @@ shown, not sent, so nothing is lost if they look a week later.
 - **Problems don't wait for the group.** If the instructions are wrong, the asker hears it
   after the first failure and not after a thousand. When 1,000 fail in quick succession it
   is told ten times. The hour keeps a lone problem from being forgotten.
+- **Results don't wait for what stands still.** When no open task in the group can be worked on,
+  and at least one stands still, the results so far are told within the hour. In a group where work goes on
+  they wait.
+- **Today's notice to a parent counts as told.** When a child with a task pauses or runs out
+  of capacity, the parent that asked for the task gets today's notice and not the task's news as well.
 - **What a chat did itself is not news to it.** It counts as told in that turn.
 - **What is untold comes along.** Either kind of news brings everything in the group the
   chat hasn't heard.
@@ -294,11 +312,14 @@ shown, not sent, so nothing is lost if they look a week later.
 ### At most this many wakes
 
 > wakes ≤ times a task was given to an owner + groups finished + times problems were told
+> + times results were told of a group where the rest stands still
 
 "Given" includes changed, opened again and free to go on. Problems are told at most
-1 + log2(problems) times per group and asker, plus once an hour while new ones come. For N
+1 + log2(problems) times per group and asker, plus once an hour while new ones come or a
+wait for one ends. The last kind also comes at most once an hour per group. For N
 tasks given in one call that all go well, the sum is N + 1, where child results give 2N
-today. Nothing is told twice to the same chat unless the turn was cut off. A continuation
+today. Nothing is told twice to the same chat, unless the turn was cut off or its own wait
+for that task is over. A continuation
 of an owner is not a wake in this sense. The goal engine paces it as it does today.
 
 ### A task for every started chat
@@ -313,14 +334,22 @@ makes the task itself, with no extra call for either chat:
 - **The child's final answer settles it**, in the transaction that already freezes that
   answer for the parent. The parent gets the same message as today, once, and the result
   counts as told by it.
-- **Only the answer settles it.** `task_set` from the child with `done` or `dropped` on this
-  task is refused, and the refusal says so. Otherwise the parent would hear twice, from the task and from the
-  answer.
+- **`done` comes only from the answer.** `task_set` from the child with `done` on this task is
+  refused, and the refusal says so. Otherwise the parent would hear twice, from the task and
+  from the answer.
+- **A child that can't do it drops the task** with `task_set` and the reason. It finds the number with
+  `task_read`. Then tasks that need
+  it don't start as if it had gone well. While that turn runs the parent isn't told by the task. The
+  answer that ends the turn tells it, as today, and counts as told. If the turn is cut off, the
+  parent hears as of any dropped task.
 - **Every answer that is delivered today is still delivered**, unchanged and at the same time.
-- **A child started on a task that already existed** (`task` on `session_create`) settles it with
-  its final answer too, by the same rules. Here the result is told with the group, and the answer that
-  settles the task isn't sent on its own. So a lead can make 20 tasks in one call, start
-  20 workers on them, and hear once. An answer that leaves the task open is sent as today.
+- **A child started on a task that already existed** (`task` on `session_create`) settles or drops
+  it by the same rules. When the parent is the chat that gets the task's news, the result is
+  told with the group, and an answer that settles the task, or comes in the turn that
+  dropped it, isn't sent on its own. So a lead can
+  make 20 tasks in one call, start 20 workers on them, and hear once, but of a dropped one early.
+  When somebody else asked for the task, that chat gets its news, and the parent also gets the answer
+  as today. An answer that leaves the task open is always sent.
 - When its task is settled and the parent writes to the child again, later answers
   arrive as they do today. To have a new round counted, the parent opens the task again.
 - A final answer that is really a question also settles the task. The parent reads it, as
@@ -378,7 +407,8 @@ it narrows chats.
 
 What someone can't see is not named. When a chat becomes responsible for a task further down
 that it can't see, it is told instead that the nearest task above it that it can see is held
-up. It can hand that one to another chat, which starts with everything under it untold.
+up. It can hand that one to another chat, which starts with everything under it untold. The same
+goes for a person who is shown a task.
 
 Two things do show that other tasks exist. Numbers are given per workspace, so a gap says that
 somebody else makes tasks. And a task that waits for one the reader can't see says "a task
@@ -399,8 +429,12 @@ starts:
 - The person, the turn's limits, and the accounts and connections come from what was frozen
   with that text, reopening or handover. They are never read from the chat's settings of
   today.
-- Whoever hands on a task stands behind its text, as with a message that is forwarded. If
-  somebody else wrote the text, the answer to the call says who.
+- **When the person has left the workspace, no turn starts for them.** This is checked when the
+  turn starts, as for messages. The task then stands still because its person has left, and by the
+  rule the nearest asker who hasn't left is told. Whoever changes the text or hands the task on
+  stands behind it from then on.
+- Whoever hands on a task stands behind its text, as with a message that is forwarded. That is
+  safe only because it is refused when they haven't read that text (see "Writes").
 - If the turn that wrote it is gone, the new turn runs as Opengeni and not as the person, as
   for a message today.
 - If both chats belong to one person, the owner's chat uses its own settings and accounts. If
@@ -412,12 +446,12 @@ starts:
 Chats are deleted as whole trees. What happens to their tasks is part of the same
 transaction, and uses the same code as a drop:
 
-- **A task the deleted chats asked for, and that no living chat owns,** is dropped, with what is
-  under it. What others need is kept, as in any drop.
-- **A task that a living chat asked for** loses its owner. It stands still, so by the rule the
-  nearest chat is told.
-- **A task that a living chat owns** goes on. If it was a top task, the asker is now the
-  person, who gets the result shown.
+- **A top task that the deleted chats asked for, and that no living chat owns,** is dropped as if its
+  asker had dropped it. So the open tasks under it go too, also those that living chats own, and
+  those chats are told. What others need is kept.
+- **A top task that a living chat owns** goes on. The person who asked is shown the result.
+- **A task under another** that loses its owner is not dropped, whoever created it, as long as the
+  task above it is open. It stands still, so by the rule the nearest living chat is told.
 - **A settled task** whose chats are both gone is deleted with its log, once no open task needs
   it or is part of it.
 - Deleting an account or a workspace deletes its tasks.
@@ -680,12 +714,22 @@ It gives the task to another chat, which gets the text and the notes. The epoch
 has risen. If the first chat comes back and says done, it is refused and told who
 has the task.
 
+**A worker says it couldn't.** It was started on #871 and finds that the archive is
+encrypted. It drops the task with that reason and ends its turn. The lead is told as of any problem,
+early, and what needs #871 is told that it was dropped. If the worker only says so in its
+final answer, the task counts as done, as with any wrong "done".
+
+**The lead is told, and then waits for something else.** It was told that #871 stands still
+and ended its turn without doing anything. Now whoever asked the lead is responsible. That the lead
+starts again for another reason and waits for a build doesn't change that.
+
 **It dies again.** The asker gave the task back to the same chat, and that chat fails once
 more. This is another failure and so another standstill, and the asker is told again.
 
 **An owner waits six days for capacity.** The same news, with the time the
 capacity returns. The asker may let it wait with `wait_for_input`, move the chat to another
-model, or give the task away. If it does nothing, whoever asked the asker is told, and in the
+model, or give the task away. When its wait is over and the task still stands still, it is
+told again. If it does nothing, whoever asked the asker is told, and in the
 end the task is shown to the person. When the owner returns, it goes on, or finds in its
 first turn that the task has moved.
 
@@ -772,7 +816,7 @@ The rules are pure functions over records, so a program can play the chats:
   for something outside, hand tasks on or back, answer twice, and answer after the task was handed on or
   opened again;
 - chats that are cut off right after they were told something, and chats that are told
-  something and do nothing;
+  something and do nothing, or wait for something else;
 - the database version with real transactions running at once, and wakes thrown away
   at random.
 
@@ -786,19 +830,23 @@ The player checks, by its own count:
 1. every task is settled in the end;
 2. no task was settled by a chat that didn't have it, or didn't know its present state;
 3. every result was read by the present asker before it finished its own task;
-4. nothing was told twice in turns that weren't cut off, and nothing before it was due;
-5. wakes stay within the limit above. Continuations are counted beside them.
+4. no result or handover was told twice in turns that weren't cut off, and nothing before it was due;
+5. no result waited more than an hour for a task that stands still, and the person sees those that no
+   chat can be told;
+6. wakes stay within the limit above. Continuations are counted beside them.
 
 A test only counts if it can fail, so each rule is also broken on purpose.
 
-**First result, in memory.** 5,000 random graphs of 40 tasks and 40 of 200, with about 103,000 standstills in all: every task ended, and no step broke the rule. Nineteen mistakes
+**First result, in memory.** 5,000 random graphs of 40 tasks and 40 of 200, with about 104,000 standstills in all: every task ended, and no step broke the rule. Twenty-three mistakes
 planted on purpose were all caught:
 
 - about standing still: a second stop taken for the first, a turn that was cut off counted as
-  told, a chat that was told and did nothing keeping the task, a task without an owner passed
+  told, a chat that was told and did nothing keeping the task, a wait for something else that
+  takes a task back, nobody told when a wait is over, a task without an owner passed
   over in silence, a new owner taken to know what the earlier one had heard, two chats told at
   once, and the person at the end left out;
-- about when: problems waiting for the group, every problem waking, every result waking, a chat
+- about when: problems waiting for the group, every problem waking, every result waking, results
+  waiting for what stands still, a result lost with the chat that asked, a chat
   told what it did itself;
 - about settling: an answer accepted from an earlier owner, for an old text, from before the
   task was opened again, or built on a need that was settled anew; a task finished with
@@ -813,19 +861,25 @@ didn't test real transactions at once, access or a database.
 ## Speed
 
 One chat that stops may own tasks in a graph of thousands, so this is measured before the
-rest is built. Reading all open tasks and working everything out took 93 ms (p95) at 10,000
-open tasks in PostgreSQL on a busy shared machine. That is why the two counts are stored. With
-them, a chat that stops asks three things, each with an index:
+rest is built. Reading all open tasks and working everything out in the program took 93 ms (p95) at
+10,000 open tasks in PostgreSQL on a busy shared machine. That is why the two counts are stored. With
+them, one query finds the tasks that stand still and goes up from each until a chat is
+responsible. It writes nothing on any task.
 
-1. which of its own tasks have nothing in their way;
-2. for each of those, the way up, and what was told there about this standstill;
-3. for each group reached, how many problems and results are untold.
+First trial of that query on made-up tables, on the same busy machine, p95 at 10,000 open tasks:
 
-It writes nothing on any task. The work follows the number of its own tasks and how deep they
-lie, and not the size of the graph. The target is a p95 under 50 ms at 10,000 tasks, also when
-everything waits for the same task, when 10,000 groups lie under one parent, and when the tasks
-form one chain. Step 1 ends when that is shown, or with a stated limit. Workspaces with tasks off
-run none of these queries.
+| Graph | One chat has stopped | 5% of the chats | 90% of the chats |
+| --- | ---: | ---: | ---: |
+| Mixed, twelve under each | 10 ms | 65 ms | 196 ms |
+| Every task waits for the same one | 12 ms | 6 ms | 12 ms |
+| 10,000 groups of one task under the same parent | 7 ms | 94 ms | 724 ms |
+| Each task under the one before | 1 ms | 1 ms | 3 ms |
+
+So the time follows how many tasks stand still, and not how many there are. The trial looked at
+every standing task in the workspace each time. The stop of a chat that has asked for nothing
+concerns only its own tasks, so the real query starts there. The target is a p95 under 50 ms at
+10,000 tasks. Step 1 ends when that is shown on the real tables, or with a stated limit.
+Workspaces with tasks off run none of these queries.
 
 ## The bar, written before anything is measured
 
