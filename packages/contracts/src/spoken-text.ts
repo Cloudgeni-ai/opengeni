@@ -1,0 +1,112 @@
+/**
+ * Markdown links and bare addresses as a voice can say them.
+ *
+ * A realtime voice reads the text it is given aloud, so an address in an
+ * answer is spelled out character by character. The label is what the writer
+ * meant the reader to see; an address without one becomes a short word. Only
+ * the copy a voice gets changes: what the chat stores keeps its links.
+ *
+ * The result depends on the text alone, so a replayed entry reads the same.
+ */
+
+const LINK = "(link)";
+const FILE = "(file)";
+const IMAGE = "(image)";
+const CHAT = "(chat)";
+
+// The bounds keep an unclosed bracket in a long text from costing a scan of
+// the rest of it for every bracket.
+const LABEL = String.raw`((?:[^\[\]]|\[[^\[\]]{0,200}\]){0,400})`;
+const BRACKETED_ADDRESS = String.raw`(?:<[^<>\n]{0,4000}>|&lt;(?:(?!&[lg]t;)[^\n]){0,4000}&gt;)`;
+const PLAIN_ADDRESS = String.raw`(?:[^\s()<>]|\([^\s()<>]{0,2000}\)){1,8000}`;
+const TITLE = String.raw`(?:\s+(?:"[^"\n]{0,400}"|'[^'\n]{0,400}'))?`;
+const MARKDOWN_LINK = String.raw`\[${LABEL}\]\(\s{0,4}(${BRACKETED_ADDRESS}|${PLAIN_ADDRESS})${TITLE}\s{0,4}\)`;
+
+const MARKDOWN_IMAGE_PATTERN = new RegExp(`!${MARKDOWN_LINK}`, "g");
+const MARKDOWN_LINK_PATTERN = new RegExp(MARKDOWN_LINK, "g");
+
+// An address ends at white space, a quote, a backslash (text quoted as JSON)
+// or an escaped angle bracket or quote (text inside XML).
+const ADDRESS_END = String.raw`(?:(?!&(?:lt|gt|quot|#39);)[^\s<>"'\x60\\|])+`;
+const BARE_ADDRESS_PATTERN = new RegExp(
+  String.raw`(<|&lt;)?(?<![\w.+-])(?:(?:https?|wss?|ftp|file|sandbox|data):|www\.(?=[\w-]+\.)|(?:artifact|session):(?=[0-9a-f]{8}-))${ADDRESS_END}(>|&gt;)?`,
+  "gi",
+);
+const MAIL_ADDRESS_PATTERN =
+  /(?:<|&lt;)?\bmailto:([^\s<>"'&?]+@[^\s<>"'&?]+)(?:\?[^\s<>"']*)?(?:>|&gt;)?/gi;
+
+/** Whether a parenthesis after a bracket holds an address, not a call or a remark. */
+function isAddress(target: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:|[./#]/i.test(target);
+}
+
+/** A label that is itself an address without a scheme, such as `example.com/a/b`. */
+function isAddressLabel(label: string): boolean {
+  return /^(?:[a-z0-9-]+\.)+[a-z]{2,}\/\S*$/i.test(label);
+}
+
+function addressWord(address: string): string {
+  if (/^data:image\//i.test(address)) return IMAGE;
+  if (/^(?:artifact|file|sandbox|data):/i.test(address)) return FILE;
+  if (/^session:/i.test(address)) return CHAT;
+  return LINK;
+}
+
+/** The site's own front page is a name people say, so it stays: `https://example.com/`. */
+function siteName(address: string): string | null {
+  const host = /^(?:https?:\/\/)?(?:www\.)?((?:[a-z][a-z-]*\.){1,2}[a-z]{2,})\/?$/i.exec(
+    address,
+  )?.[1];
+  return host && host.length <= 40 ? host : null;
+}
+
+function linkText(match: string, label: string, target: string): string {
+  const address = target.replace(/^(?:<|&lt;)|(?:>|&gt;)$/g, "");
+  if (!isAddress(address)) return match;
+  const text = label.trim();
+  if (text === "" || isAddressLabel(text)) return addressWord(address);
+  return text;
+}
+
+function imageText(match: string, label: string, target: string): string {
+  const text = linkText(match, label, target);
+  return label.trim() === "" && text !== match ? IMAGE : text;
+}
+
+function bareAddress(match: string, open: string | undefined, close: string | undefined): string {
+  const start = open?.length ?? 0;
+  const end = match.length - (close?.length ?? 0);
+  let address = match.slice(start, end);
+  let rest = "";
+  if (!close) {
+    // Punctuation after an address belongs to the sentence, and so does a
+    // closing parenthesis the address never opened.
+    for (;;) {
+      const last = address.at(-1) ?? "";
+      const unopened = last === ")" && address.split(")").length > address.split("(").length;
+      if (!unopened && !/[.,;:!?*_~\]}…]/.test(last)) break;
+      address = address.slice(0, -1);
+      rest = last + rest;
+    }
+  }
+  // A word before a colon, such as `data: 5`, is not an address.
+  if (/^[a-z]*:?$/i.test(address)) return match;
+  if (
+    /^(?:file|data|https?|wss?|ftp):(?!\/\/)/i.test(address) &&
+    !/^data:[\w.+-]+\//i.test(address)
+  ) {
+    return match;
+  }
+  const word = siteName(address) ?? addressWord(address);
+  return `${open && !close ? open : ""}${word}${close && !open ? close : ""}${rest}`;
+}
+
+/** Text for a realtime voice, with no address left to read aloud. */
+export function spokenLinkText(text: string): string {
+  if (!/[:.]|\]\(/.test(text)) return text;
+  return text
+    .replace(MARKDOWN_IMAGE_PATTERN, imageText)
+    .replace(MARKDOWN_LINK_PATTERN, linkText)
+    .replace(MAIL_ADDRESS_PATTERN, "$1")
+    .replace(BARE_ADDRESS_PATTERN, bareAddress);
+}

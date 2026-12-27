@@ -1,3 +1,4 @@
+import { spokenLinkText } from "@opengeni/contracts/spoken-text";
 import type * as schema from "../schema";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "../lossless-json";
 import { SessionRealtimeConflictError } from "../session-realtime";
@@ -37,6 +38,16 @@ export function mapEntry(row: EntryRow): SessionRealtimeLedgerEntry {
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+/**
+ * An entry as the realtime voice gets it. Everything a voice hears during a
+ * call leaves the ledger here: results, progress, questions, approvals and
+ * messages. The stored row keeps its links.
+ */
+export function mapVoiceEntry(row: EntryRow): SessionRealtimeLedgerEntry {
+  const entry = mapEntry(row);
+  return entry.text === null ? entry : { ...entry, text: spokenLinkText(entry.text) };
 }
 
 export function assertConnectionEpoch(value: number): void {

@@ -354,6 +354,11 @@ describe("session Codex realtime broker", () => {
     expect(captured?.instructions).toContain(
       "Never say you can't do something you pass on; you may say you are passing it on.",
     );
+    // Addresses are taken out of the text a voice gets; the voice knows what
+    // the words standing in for them mean.
+    expect(captured?.instructions).toContain(
+      'Where a text has "(link)", "(file)", "(image)" or "(chat)", an address was left out for you',
+    );
     // A transcript that turns the agent's name into a similar one still
     // addresses the agent.
     expect(captured?.instructions).toContain(
