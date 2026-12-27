@@ -6,6 +6,7 @@ import { sql } from "drizzle-orm";
 import { createDb, type Database, type DbClient, withWorkspaceRls } from "../src";
 import { rawRows } from "../src/database";
 import { AGENT_TASK_CHAT_FACTS } from "../src/agent-tasks/chat-facts";
+import { CODEX_CAPACITY_RECOVERY_KEY } from "../src/codex-capacity-recovery";
 import { evaluateSessionControls } from "../src/session-control/effective-control";
 import { decisionCardFixture } from "./fixtures/decision-cards";
 
@@ -189,6 +190,14 @@ describe("a chat goes on", () => {
       turns: [done],
       waitOf: 0,
     },
+    "that waits with wait_for_input, though a person's turn failed meanwhile": {
+      turns: [done, failed],
+      waitOf: 0,
+    },
+    "that waits for the answer to a card, though a turn failed meanwhile": {
+      turns: [done, failed],
+      card: "waiting",
+    },
     "that waits a few minutes for model capacity": {
       session: { status: "waiting_capacity" },
       turns: [{ status: "waiting_capacity" }],
@@ -239,6 +248,22 @@ describe("a chat has stopped", () => {
       {
         session: { status: "waiting_capacity" },
         turns: [{ status: "waiting_capacity", metadata: { capacityWaitNoticeV1: { key: "x" } } }],
+      },
+      () => "capacity:x.3",
+    ],
+    [
+      "without its API key for long, however often it is checked",
+      {
+        session: { status: "waiting_capacity" },
+        turns: [
+          {
+            status: "waiting_capacity",
+            metadata: {
+              capacityWaitNoticeV1: { key: "x" },
+              [CODEX_CAPACITY_RECOVERY_KEY]: { apiKeyRecheck: true },
+            },
+          },
+        ],
       },
       () => "capacity:x",
     ],

@@ -6,6 +6,7 @@ import {
   CAPACITY_WAIT_NOTICE_KEY,
   CAPACITY_WAIT_PARENT_NOTICE_KEY,
 } from "../capacity-wait-attention";
+import { CODEX_CAPACITY_RECOVERY_KEY } from "../codex-capacity-recovery";
 import { SESSION_ANCESTRY_LIMIT } from "../session-control/types";
 import { sessionInputWaitDecidingTurnSql } from "../sessions/input-wait-state";
 import type { AgentTaskChatFacts } from "./facts";
@@ -75,6 +76,7 @@ const wait = sql`case when s.input_wait_turn_id is not null
 /** A person hasn't answered this chat yet. */
 const WAITING_CARD = sql`(card.workspace_id = s.workspace_id and card.session_id = s.id
   and card.state = 'waiting' and card.kind = 'decision')`;
+const asksPerson = sql`exists (select 1 from decision_cards card where ${WAITING_CARD})`;
 
 const chats = sql`(
   select s.workspace_id, s.id, stop.stopped, s.active_turn_id as turn_id,
@@ -89,7 +91,7 @@ const chats = sql`(
           goal.continuation_suppressed_turn_id = last.id
           or last.status = 'failed' and ${lastEvent(sql`e.type = 'turn.failed'
             and e.payload ->> 'code' = 'context_compaction_failed'`)}))
-        and not exists (select 1 from decision_cards card where ${WAITING_CARD})
+        and not ${asksPerson}
       then case when goal.status = 'paused' then concat_ws('.', 'goal:' || goal.version, last.id)
         else 'held:' || last.id end
       end as gave_up
@@ -109,17 +111,22 @@ const chats = sql`(
     when s.admission_block is not null then 'blocked:' || (s.admission_block ->> 'attemptId')
     when s.status = 'failed' then concat('failed:', last.id)
     when s.status = 'waiting_capacity' then (
-      -- The notice keeps its key while the same shortage is checked again.
+      -- The notice keeps its key while the same shortage is checked again. At the top it is
+      -- also the same for the turn's next shortage, but the generation rises in between.
+      -- With an API key each check raises it, so there it says nothing.
       select 'capacity:' || coalesce(t.metadata -> ${CAPACITY_WAIT_PARENT_NOTICE_KEY}::text ->> 'key',
-        t.metadata -> ${CAPACITY_WAIT_NOTICE_KEY}::text ->> 'key') from session_turns t
+        t.metadata -> ${CAPACITY_WAIT_NOTICE_KEY}::text ->> 'key'
+          || case when t.metadata -> ${CODEX_CAPACITY_RECOVERY_KEY}::text ->> 'apiKeyRecheck' = 'true'
+            then '' else '.' || t.execution_generation end) from session_turns t
       where t.workspace_id = s.workspace_id and t.id = s.active_turn_id)
     when s.status = 'idle' and goal.status is distinct from 'active' then case
       -- A turn that worked since shows that the limit is gone, though its goal is still paused.
       when goal.status = 'paused' and goal.paused_reason in ${REFUSED_GOAL}
         and (last.status = 'completed' and last.finished_at > goal.updated_at) is not true
         then 'limit:' || goal.version
-      -- Nothing starts it again but a message, and the next turn may fail the same way.
-      when last.status = 'failed' and s.awaiting_connection_since is null then 'failed:' || last.id
+      -- Only a message starts it again, and that turn may fail the same way.
+      when last.status = 'failed' and wait.turn is null and s.awaiting_connection_since is null
+        and not ${asksPerson} then 'failed:' || last.id
       when last.status = 'completed'
         and ${lastEvent(sql`${AT_LIMIT} and e.payload ->> 'segmentLimit' <> 'max_turns'`)}
         then 'limit:' || last.id end
