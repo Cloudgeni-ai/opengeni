@@ -726,6 +726,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "agent_task_counters",
   "agent_task_groups",
   "agent_task_needs",
+  "agent_task_told",
   "agent_tasks",
   "agent_workspace_access",
   "agents",
@@ -1219,9 +1220,8 @@ export const RUNTIME_UPDATE_COLUMNS: Readonly<Record<string, readonly string[]>>
 export const RUNTIME_READ_INSERT_TABLES = [
   // 1243_agents: immutable agent revisions.
   "agent_revisions",
-  // 2285_agent_tasks: what happened to a task, and what chats were told.
+  // 2285_agent_tasks: what happened to a task.
   "agent_task_log",
-  "agent_task_told",
   // 1543_app_webhooks_and_notifications: app notifications, delivered by an owner trigger.
   "app_notifications",
   // 2088_app_data_audience_and_server_grants: server code granted to the app's principal.

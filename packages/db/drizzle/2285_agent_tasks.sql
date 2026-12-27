@@ -33,6 +33,9 @@ CREATE TABLE agent_task_groups (
   -- The chat that made the call, and the person its turn ran for.
   asked_by_session_id uuid,
   asked_by_subject_id text,
+  -- Stays when that chat is deleted: tasks a person made without a chat are
+  -- never dropped with one.
+  asked_by_chat boolean NOT NULL,
   -- Who hears of the group now: the chat that owns the task it is under, or for
   -- a top group the chat that asked. NULL while nobody owns that task, and once
   -- the chat is deleted.
@@ -163,8 +166,10 @@ CREATE TABLE agent_task_log (
 );
 COMMENT ON TABLE agent_task_log IS 'What happened to an agent task, with its notes and results.';
 
--- What chats were told, and which text of a task they read. Only added to. A row
--- counts only if its turn wasn't cut off, which session_turns says.
+-- What chats were told, and which text and notes of a task they read. A row
+-- counts only if its turn wasn't cut off, which session_turns says. No keys to
+-- the chat and its turn: what a deleted chat had heard is not shown again. The
+-- code that deletes a chat removes the rows of its turns that were cut off.
 CREATE TABLE agent_task_told (
   id bigint GENERATED ALWAYS AS IDENTITY,
   account_id uuid NOT NULL,
@@ -173,7 +178,8 @@ CREATE TABLE agent_task_told (
   session_id uuid NOT NULL,
   turn_id uuid NOT NULL,
   kind text NOT NULL,
-  -- The assignment, result, standstill or text revision (agent-tasks/rules.ts).
+  -- The assignment, result, standstill, or for read the text it read
+  -- (agent-tasks/rules.ts). For note, the last line of the log it read.
   name text NOT NULL,
   -- For results and standstills: the task above whose owner was told, with its
   -- owner epoch then. NULL for the chat that asked for a top task.
@@ -185,20 +191,18 @@ CREATE TABLE agent_task_told (
   told_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT agent_task_told_pkey PRIMARY KEY (id),
   CONSTRAINT agent_task_told_values_check CHECK (
-    kind IN ('assignment', 'result', 'standstill', 'text')
+    kind IN ('assignment', 'result', 'standstill', 'read', 'note')
     AND (place_task_id IS NULL) = (place_epoch IS NULL)
   ),
   CONSTRAINT agent_task_told_workspace_account_fk FOREIGN KEY (workspace_id, account_id)
     REFERENCES workspaces(id, account_id) ON DELETE CASCADE,
-  CONSTRAINT agent_task_told_session_fk FOREIGN KEY (workspace_id, session_id)
-    REFERENCES sessions(workspace_id, id) ON DELETE CASCADE,
   CONSTRAINT agent_task_told_task_fk FOREIGN KEY (workspace_id, task_id)
     REFERENCES agent_tasks(workspace_id, id) ON DELETE CASCADE
 );
 COMMENT ON TABLE agent_task_told IS 'What a chat was told about an agent task, and in which turn.';
 
 CREATE UNIQUE INDEX agent_tasks_key_idx
-  ON agent_tasks (workspace_id, key_session_id, key) WHERE key IS NOT NULL;
+  ON agent_tasks (workspace_id, key_session_id, key) WHERE key_session_id IS NOT NULL;
 CREATE INDEX agent_tasks_group_idx ON agent_tasks (workspace_id, group_id, number);
 CREATE INDEX agent_tasks_owner_idx ON agent_tasks (workspace_id, owner_session_id, group_id);
 -- The tasks that can be worked on, or stand still, by owner.
@@ -231,8 +235,9 @@ CREATE POLICY session_visibility_isolation ON agent_task_groups AS RESTRICTIVE
   USING (
     (SELECT nullif(current_setting('opengeni.subject_id', true), '')) IS NULL
     OR asked_by_subject_id = (SELECT current_setting('opengeni.subject_id', true))
-    OR (asker_session_id IS NOT NULL
-      AND session_reference_visible(account_id, workspace_id, asker_session_id))
+    OR EXISTS (SELECT 1 FROM sessions seen
+      WHERE seen.workspace_id = (SELECT opengeni_private.current_workspace_id())
+        AND seen.id = agent_task_groups.asker_session_id)
   );
 
 ALTER TABLE agent_tasks ENABLE ROW LEVEL SECURITY;
@@ -243,10 +248,12 @@ CREATE POLICY workspace_isolation ON agent_tasks
 CREATE POLICY session_visibility_isolation ON agent_tasks AS RESTRICTIVE
   USING (
     (SELECT nullif(current_setting('opengeni.subject_id', true), '')) IS NULL
-    OR (owner_session_id IS NOT NULL
-      AND session_reference_visible(account_id, workspace_id, owner_session_id))
+    OR EXISTS (SELECT 1 FROM sessions seen
+      WHERE seen.workspace_id = (SELECT opengeni_private.current_workspace_id())
+        AND seen.id = agent_tasks.owner_session_id)
     OR EXISTS (SELECT 1 FROM agent_task_groups asked
-      WHERE asked.workspace_id = agent_tasks.workspace_id AND asked.id = agent_tasks.group_id)
+      WHERE asked.workspace_id = (SELECT opengeni_private.current_workspace_id())
+        AND asked.id = agent_tasks.group_id)
   );
 
 ALTER TABLE agent_task_needs ENABLE ROW LEVEL SECURITY;
@@ -258,7 +265,7 @@ CREATE POLICY session_visibility_isolation ON agent_task_needs AS RESTRICTIVE
   USING (
     (SELECT nullif(current_setting('opengeni.subject_id', true), '')) IS NULL
     OR EXISTS (SELECT 1 FROM agent_tasks seen
-      WHERE seen.workspace_id = agent_task_needs.workspace_id
+      WHERE seen.workspace_id = (SELECT opengeni_private.current_workspace_id())
         AND seen.id = agent_task_needs.task_id)
   );
 
@@ -271,7 +278,7 @@ CREATE POLICY session_visibility_isolation ON agent_task_log AS RESTRICTIVE
   USING (
     (SELECT nullif(current_setting('opengeni.subject_id', true), '')) IS NULL
     OR EXISTS (SELECT 1 FROM agent_tasks seen
-      WHERE seen.workspace_id = agent_task_log.workspace_id
+      WHERE seen.workspace_id = (SELECT opengeni_private.current_workspace_id())
         AND seen.id = agent_task_log.task_id)
   );
 
@@ -284,7 +291,7 @@ CREATE POLICY session_visibility_isolation ON agent_task_told AS RESTRICTIVE
   USING (
     (SELECT nullif(current_setting('opengeni.subject_id', true), '')) IS NULL
     OR EXISTS (SELECT 1 FROM agent_tasks seen
-      WHERE seen.workspace_id = agent_task_told.workspace_id
+      WHERE seen.workspace_id = (SELECT opengeni_private.current_workspace_id())
         AND seen.id = agent_task_told.task_id)
   );
 
@@ -299,7 +306,7 @@ BEGIN
       ('agent_task_groups', 'SELECT, INSERT, UPDATE, DELETE'),
       ('agent_tasks', 'SELECT, INSERT, UPDATE, DELETE'),
       ('agent_task_needs', 'SELECT, INSERT, UPDATE, DELETE'),
-      ('agent_task_told', 'SELECT, INSERT'),
+      ('agent_task_told', 'SELECT, INSERT, UPDATE, DELETE'),
       ('agent_task_log', 'SELECT, INSERT')
     ) rights(tenant_table, privileges)
   LOOP

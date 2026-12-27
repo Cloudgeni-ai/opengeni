@@ -3,7 +3,13 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { eq } from "drizzle-orm";
-import { createDb, type DbClient, withWorkspaceRls, withWorkspaceSubjectRls } from "../src";
+import {
+  createDb,
+  type Database,
+  type DbClient,
+  withWorkspaceRls,
+  withWorkspaceSubjectRls,
+} from "../src";
 import * as schema from "../src/schema";
 import { decisionCardFixture } from "./fixtures/decision-cards";
 
@@ -38,6 +44,7 @@ async function setup(visibility: { asker: Visibility; owner: Visibility }, asked
         ...scope,
         askedBySessionId: asker.id,
         askerSessionId: asker.id,
+        askedByChat: true,
         askedBySubjectId: askedBy === "ada" ? people.ada : people.bea,
       })
       .returning();
@@ -119,23 +126,27 @@ describe("the rows", () => {
     await expect(again).rejects.toThrow();
   });
 
-  test("the log and what was told can't be changed or removed", async () => {
+  test("the log can't be changed or removed", async () => {
     const { scope } = await setup({ asker: "workspace_shared", owner: "workspace_shared" });
-    for (const table of [schema.agentTaskLog, schema.agentTaskTold]) {
-      const remove = withWorkspaceRls(client.db, scope.workspaceId, (tx) => tx.delete(table));
-      await expect(remove).rejects.toThrow();
+    for (const write of [
+      (tx: Database) => tx.delete(schema.agentTaskLog),
+      (tx: Database) => tx.update(schema.agentTaskLog).set({ say: "Something else" }),
+    ]) {
+      await expect(withWorkspaceRls(client.db, scope.workspaceId, write)).rejects.toThrow();
     }
   });
 
-  test("a task outlives its chats, and its key then names nothing", async () => {
+  test("a task and what its chats heard outlive them, and its key then names nothing", async () => {
     const { scope, task, asker, owner } = await setup({
       asker: "workspace_shared",
       owner: "workspace_shared",
     });
     await shared!.admin`delete from sessions where id in (${asker.id}, ${owner.id})`;
-    const [left] = await withWorkspaceRls(client.db, scope.workspaceId, (tx) =>
-      tx.select().from(schema.agentTasks).where(eq(schema.agentTasks.id, task.id)),
-    );
+    const [[left], told] = await withWorkspaceRls(client.db, scope.workspaceId, async (tx) => [
+      await tx.select().from(schema.agentTasks).where(eq(schema.agentTasks.id, task.id)),
+      await tx.select().from(schema.agentTaskTold),
+    ]);
+    expect(told).toHaveLength(1);
     expect(left).toMatchObject({ ownerSessionId: null, keySessionId: null });
     expect(left!.title).toBe("Task 1");
   });
