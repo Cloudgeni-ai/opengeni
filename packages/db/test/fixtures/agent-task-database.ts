@@ -296,14 +296,20 @@ export async function takeSteps(
         same("the news", [...news.chats].flatMap(([chat, own]) => lines(chat, own)).sort(), step.news);
         const stands = (lines_: string[]) => lines_.filter((line) => line.includes(" stands "));
         const heardAfter = [...after.chats].flatMap(([chat, own]) => lines(chat, own));
-        // What is new because of these chats is found without reading everything.
+        // What is new because of these chats is found without reading everything. News that
+        // only got shorter isn't new: another chat has come back and has the rest now.
+        const hadAll = (line: string) =>
+          before?.news.some((old) => {
+            const parts = new Set(old.split("; "));
+            return line.split("; ").every((part) => parts.has(part));
+          });
         same(
           "news after a chat changed",
           stands(step.news).filter(
             (line) =>
               onlyChats &&
               before?.now === step.now &&
-              !before.news.includes(line) &&
+              !hadAll(line) &&
               !heardAfter.includes(line),
           ),
           [],
