@@ -12,6 +12,7 @@ import {
   appActionNewChatWorkspace,
   type OtherWorkspaceToolCall,
   otherWorkspaceToolCall,
+  otherWorkspaceToolNamedArguments,
   otherWorkspaceToolTarget,
   otherWorkspaceToolTitle,
   reachesOtherWorkspaces,
@@ -64,6 +65,8 @@ export type AppActionApprovalCard = {
   before?: ToolReviewBefore | undefined;
   /** What the computed fields read as after it (see ToolReviewContext.after). */
   after?: ToolReviewAfter | undefined;
+  /** Arguments the title already names (see ToolReviewContext.detailsOnly). */
+  detailsOnly?: string[] | undefined;
   /** Full access in the chat's workspace would have let the change run. */
   coveredByWorkspaceAccess?: true | undefined;
 };
@@ -262,6 +265,7 @@ export function withAppActionConfirmation(
         targetFacts: _earlier,
         before: read,
         after: readAfter,
+        detailsOnly: _named,
         ...context
       } = call.reviewContext ?? {};
       // Values the runtime read with the action's paired read, for a card
@@ -284,6 +288,7 @@ export function withAppActionConfirmation(
           ...(card.targetFacts.length > 0 ? { targetFacts: card.targetFacts } : {}),
           ...(card.before ? { before: card.before } : {}),
           ...(card.before && card.after ? { after: card.after } : {}),
+          ...(card.detailsOnly?.length ? { detailsOnly: card.detailsOnly } : {}),
         },
       };
     }
@@ -350,7 +355,16 @@ export function withAppActionConfirmation(
             .targets(otherWorkspaceToolTarget(call), { subjectId: authority.subjectId })
             .catch(() => undefined)
         : undefined;
-    return { title: titleWithinLimit(otherWorkspaceToolTitle(call, targets)), targetFacts: [] };
+    const question = otherWorkspaceToolTitle(call, targets);
+    const title = titleWithinLimit(question);
+    return {
+      title,
+      targetFacts: [],
+      // A name the title had to cut isn't one the person can read.
+      ...(title === question
+        ? { detailsOnly: otherWorkspaceToolNamedArguments(call, targets) }
+        : {}),
+    };
   };
   const cardFor = async (
     approvalId: string,

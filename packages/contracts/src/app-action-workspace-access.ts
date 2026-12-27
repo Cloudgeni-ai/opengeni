@@ -1299,8 +1299,9 @@ export type OtherWorkspaceToolCall = {
   toolName: string;
   /** The other workspace's id, or "all" for every workspace the person can use. */
   workspaceId: string;
-  /** The one chat it names, if it names just one. */
+  /** The one chat it names, if it names just one, and the argument that names it. */
   sessionId?: string;
+  sessionArgument?: "sessionId" | "targets";
   /** What the call does, for the card's question. */
   what: string;
 };
@@ -1326,7 +1327,12 @@ export function otherWorkspaceToolCall(
   return {
     toolName,
     workspaceId,
-    ...(typeof sessionId === "string" ? { sessionId } : {}),
+    ...(typeof sessionId === "string"
+      ? {
+          sessionId,
+          sessionArgument: typeof call["sessionId"] === "string" ? "sessionId" : "targets",
+        }
+      : {}),
     what:
       toolName === "decision_card" && typeof action === "string"
         ? (DECISION_CARD_QUESTIONS[action] ?? what)
@@ -1351,6 +1357,32 @@ export function otherWorkspaceToolTarget(call: OtherWorkspaceToolCall): {
   };
 }
 
+/** These ask about a workspace, not one of its chats. */
+const asksOfWorkspace = (call: OtherWorkspaceToolCall) =>
+  call.toolName === "sessions_list" || call.toolName === "decision_card";
+
+/**
+ * Paths of the ids that question already names, so its card needn't list them.
+ * An id stays listed when its name wasn't read, or is only what a chat without
+ * a title is called.
+ */
+export function otherWorkspaceToolNamedArguments(
+  call: OtherWorkspaceToolCall,
+  targets?: AppActionTargets,
+): string[] {
+  if (call.workspaceId === "all") return ["/workspaceId"];
+  const named = (parameter: string) =>
+    targets !== undefined &&
+    !targets[parameter]?.unnamed &&
+    appActionTargetLabel(targets, parameter) !== undefined;
+  return [
+    ...(call.sessionArgument && !asksOfWorkspace(call) && named("sessionId")
+      ? [`/${call.sessionArgument}`]
+      : []),
+    ...(named("workspaceId") ? ["/workspaceId"] : []),
+  ];
+}
+
 /** The question a card asks before such a call runs, naming the workspace as the server read it. */
 export function otherWorkspaceToolTitle(
   call: OtherWorkspaceToolCall,
@@ -1363,8 +1395,7 @@ export function otherWorkspaceToolTitle(
   if (call.workspaceId === "all") return `${call.what} in all your workspaces?`;
   const name = quoted("workspaceId");
   const where = name ? `workspace ${name}` : "another workspace";
-  if (call.toolName === "sessions_list" || call.toolName === "decision_card")
-    return `${call.what} in ${where}?`;
+  if (asksOfWorkspace(call)) return `${call.what} in ${where}?`;
   const chat = quoted("sessionId");
   const which = call.sessionId ? (chat ? `chat ${chat}` : "a chat") : "chats";
   return `${call.what} ${which} in ${where}?`;

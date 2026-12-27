@@ -3,6 +3,7 @@ import {
   appActionCallShowsSecret,
   changesInsideAWorkspace,
   otherWorkspaceToolCall,
+  otherWorkspaceToolNamedArguments,
   otherWorkspaceToolTarget,
   otherWorkspaceToolTitle,
   settledWorkspaceAccess,
@@ -592,6 +593,41 @@ describe("Opengeni's own tools on another workspace", () => {
     expect(title("decision_card", { action: "list", workspaceId: "all" })).toBe(
       "Read your decision cards in all your workspaces?",
     );
+  });
+
+  test("an id counts as named only when the question says the name the server read", () => {
+    const workspaceId = { kind: "workspace", name: "Sales" };
+    const sessionId = { kind: "chat", name: "Q3 plan" };
+    const named = (toolName: string, args: object, targets?: object) =>
+      otherWorkspaceToolNamedArguments(
+        call(toolName, { workspaceId: ELSEWHERE, ...args })!,
+        targets as never,
+      );
+    const both = { workspaceId, sessionId };
+    const one = { sessionId: CHAT };
+    expect(named("session_queue_message", one, both)).toEqual(["/sessionId", "/workspaceId"]);
+    expect(named("session_wait", { targets: [one] }, both)).toEqual(["/targets", "/workspaceId"]);
+    // Several chats are only "chats", and one that wasn't read is only "a chat".
+    expect(named("session_wait", { targets: [one, { sessionId: HERE }] }, both)).toEqual([
+      "/workspaceId",
+    ]);
+    expect(named("session_get", one, { workspaceId })).toEqual(["/workspaceId"]);
+    expect(named("session_get", one, { workspaceId, sessionId: { kind: "chat" } })).toEqual([
+      "/workspaceId",
+    ]);
+    expect(named("session_get", one, { sessionId })).toEqual(["/sessionId"]);
+    expect(named("session_get", one)).toEqual([]);
+    // "New conversation" may be any of several.
+    expect(
+      named("session_get", one, {
+        workspaceId,
+        sessionId: { kind: "chat", name: "New conversation", unnamed: true },
+      }),
+    ).toEqual(["/workspaceId"]);
+    // These questions never name a chat, so one the call names stays listed.
+    for (const tool of ["sessions_list", "decision_card"])
+      expect(named(tool, one, both)).toEqual(["/workspaceId"]);
+    expect(named("sessions_list", { workspaceId: "all" })).toEqual(["/workspaceId"]);
   });
 
   test("the names are read through an action on the same chat or workspace", () => {

@@ -5,6 +5,7 @@ import {
   bootstrapWorkspace,
   createDb,
   createSession,
+  getToolActionReview,
   grantSessionAdminAccess,
   initializeSessionStartAtomically,
   listConfirmedAppActionChanges,
@@ -88,6 +89,7 @@ beforeAll(async () => {
             sessionId: z.string().optional(),
             targets: z.array(z.object({ sessionId: z.string() })).optional(),
             text: z.string().optional(),
+            idempotencyKey: z.string().optional(),
             action: z.string().optional(),
           },
         },
@@ -368,6 +370,74 @@ for (const how of ["direct", "tool_invoke"] as const) {
     }
   });
 }
+
+for (const [which, sessionTitle, question, rows] of [
+  ["a chat with a title", "Weekly report", "chat “Weekly report”", ["/text", "/idempotencyKey"]],
+  [
+    "a chat without a title yet",
+    null,
+    "chat “New conversation”",
+    ["/sessionId", "/text", "/idempotencyKey"],
+  ],
+  ["a chat that can't be read", undefined, "a chat", ["/sessionId", "/text", "/idempotencyKey"]],
+] as const)
+  test(`the request leaves out only the ids its question names (${which})`, async () => {
+    ran = [];
+    const ctx = await startChat("workspace");
+    const { accountId, subjectId } = ctx;
+    const [sales] = await shared.admin<Array<{ id: string }>>`
+      insert into workspaces (account_id, name) values (${accountId}, 'Sales') returning id`;
+    const workspaceId = sales!.id;
+    await shared.admin`
+      insert into workspace_memberships (account_id, workspace_id, subject_id, permissions)
+      values (${accountId}, ${workspaceId}, ${subjectId},
+        ${shared.admin.json(["workspace:read", "sessions:read"])})`;
+    await shared.admin`
+      insert into workspace_inference_controls (workspace_id, account_id)
+      values (${workspaceId}, ${accountId})`;
+    let sessionId = CHAT;
+    if (sessionTitle !== undefined) {
+      const report = await createSession(app.db, {
+        accountId,
+        workspaceId,
+        createdBy: { kind: "subject", subjectId },
+        initialMessage: "Report",
+        resources: [],
+        tools: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      });
+      sessionId = report.id;
+      if (sessionTitle)
+        await shared.admin`
+          update sessions set title = ${sessionTitle}, title_source = 'user'
+          where id = ${sessionId}`;
+    }
+    const args = { workspaceId, sessionId, text: "Hello", idempotencyKey: crypto.randomUUID() };
+    const callId = `call-${ctx.sessionId}`;
+    const scripted = script("session_queue_message", args, "direct", callId);
+    expect((await runTurn(ctx, scripted)).status).toBe("requires_action");
+    const review = async () =>
+      (await getToolActionReview(app.db, {
+        accountId,
+        workspaceId: ctx.workspaceId,
+        sessionId: ctx.sessionId,
+        approvalId: callId,
+        viewerSubjectId: subjectId,
+      }))!;
+    const request = await review();
+    expect(request.title).toBe(`Send a message to ${question} in workspace “Sales”?`);
+    expect(request.fields.map((field) => field.path)).toEqual([...rows]);
+
+    // It runs with every id, and the settled card still leaves out the same.
+    const triggerEventId = await answer(ctx, callId, "approve");
+    expect((await runTurn(ctx, scripted, { triggerEventId })).status).toBe("idle");
+    expect(ran).toEqual([{ tool: "session_queue_message", args, confirmed: true }]);
+    expect((await review()).fields).toEqual(request.fields);
+  });
 
 test("access given in the middle of a turn asks from the next call on", async () => {
   ran = [];
