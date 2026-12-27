@@ -148,9 +148,6 @@ export function useRouteDock({
     line?: number | undefined;
     requestId: number;
   } | null>(null);
-  useEffect(() => {
-    setSandboxFileRequest(null);
-  }, [sessionId]);
   const setInspectorOpen = context.setInspectorOpen;
   // Composer + > Chat settings opens the dock's Settings tab at its Agent learning;
   // the header menu and the usage limit notice open it at Usage limit.
@@ -160,6 +157,11 @@ export function useRouteDock({
     requestId: number;
     target: "learning" | "usage-limit";
   } | null>(null);
+  // A request belongs to the visit it was made in, not to the next one.
+  useEffect(() => {
+    setSandboxFileRequest(null);
+    setAgentSettingsRequest(null);
+  }, [sessionId]);
   const openAgentSettings = useCallback(() => {
     setAgentSettingsRequest({
       sessionId,
@@ -358,6 +360,17 @@ function SessionDockPanel(props: SessionDockProps) {
       requestId: ++tabRequestSeq.current,
     });
   }, [artifactTabRequestId, props.sessionId]);
+  // The artifacts view is mounted anew for each visit to a chat. A link it has
+  // followed is not passed again: the artifact picked since then is the one to show.
+  const followedArtifactRequest = useRef<number | null>(null);
+  const selectArtifact = useCallback(
+    (artifactId: string | null) => {
+      // Another chat's own picks leave this mark alone.
+      if (artifactTabRequestId !== null) followedArtifactRequest.current = artifactTabRequestId;
+      rememberArtifact(artifactId);
+    },
+    [artifactTabRequestId, rememberArtifact],
+  );
   const artifactSummaries = [...artifactState.artifacts];
   // A just-published artifact may be linked before discovery refresh completes, or
   // belong to another session in this workspace. The viewer still authorizes its read.
@@ -539,8 +552,10 @@ function SessionDockPanel(props: SessionDockProps) {
           status={artifactState.status}
           onRetry={artifactState.retry}
           initialSelectedArtifactId={dockNavigation.artifactId}
-          openArtifactRequest={currentArtifactRequest}
-          onSelectedArtifactIdChange={rememberArtifact}
+          openArtifactRequest={
+            followedArtifactRequest.current === artifactTabRequestId ? null : currentArtifactRequest
+          }
+          onSelectedArtifactIdChange={selectArtifact}
           onPin={
             hasWorkspacePermission(context.accessContext, props.workspaceId, "artifacts:publish")
               ? async (item, pinned) => {

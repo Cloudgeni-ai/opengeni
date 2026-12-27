@@ -37,6 +37,7 @@ configurePageAppHost({
 const FIRST = "11111111-1111-4111-8111-111111111111";
 const SECOND = "22222222-2222-4222-8222-222222222222";
 const ARTIFACT = "44444444-4444-4444-8444-444444444444";
+const OTHER_ARTIFACT = "55555555-5555-4555-8555-555555555555";
 const ACCOUNT_ID = "33333333-3333-4333-8333-333333333333";
 
 const accessContext = {
@@ -55,7 +56,20 @@ const accessContext = {
   ],
 } as unknown as AccessContext;
 
+const app = (id: string, title: string) => ({
+  id,
+  kind: "site",
+  title,
+  status: "active",
+  createdAt: "2026-12-01T10:00:00.000Z",
+  updatedAt: "2026-12-01T10:00:00.000Z",
+});
 const base = fakeClient({
+  listArtifactCatalog: async (_workspaceId: string, options: { status?: string } = {}) => ({
+    items:
+      options.status === "archived" ? [] : [app(ARTIFACT, "Report"), app(OTHER_ARTIFACT, "Budget")],
+    nextCursor: null,
+  }),
   listSessionLinks: async () => ({ links: [] }),
 } as never) as unknown as Record<string, unknown>;
 // Every read the fake lacks fails, as an API without that feature would.
@@ -203,6 +217,39 @@ describe("a chat panel the person closed", () => {
       );
       await flush(20);
       expect(open).toBe(true);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("shows the artifact picked last on return, not the one a link had opened", async () => {
+    const view = await renderComponent(<Page sessionId={FIRST} />);
+    const shown = () => view.container.querySelector("[data-og-artifact-header] p")?.textContent;
+    const click = async (find: () => Element | null | undefined) => {
+      await actRun(() => (find() as HTMLElement).click());
+      await flush(20);
+    };
+    try {
+      await flush(20);
+      await clickArtifact(view.container);
+      expect(shown()).toBe("Report");
+      await click(() => view.container.querySelector('[aria-label="Back to session artifacts"]'));
+      await click(() =>
+        [...view.container.querySelectorAll("#dock button, #dock a")].find((row) =>
+          row.textContent?.includes("Budget"),
+        ),
+      );
+      expect(shown()).toBe("Budget");
+
+      await view.rerender(<Page sessionId={SECOND} />);
+      await flush(20);
+      await view.rerender(<Page sessionId={FIRST} />);
+      await flush(20);
+      expect(shown()).toBe("Budget");
+
+      // The link still leads to its own artifact.
+      await clickArtifact(view.container);
+      expect(shown()).toBe("Report");
     } finally {
       await view.unmount();
     }
