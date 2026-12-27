@@ -1735,8 +1735,8 @@ export function createCodexRealtimeController(
       const refusal = codexRealtimeRefusal(error);
       const failedMode = state.mode as SessionRealtimeMode | null;
       if (failedMode?.state === "preparing") {
-        await stopRealtime().catch(() => undefined);
-        incoming = null;
+        // Waits for the server, and another call may ring meanwhile.
+        await stopRealtime();
       } else if (failedMode?.state === "active") {
         await handleConnectionFailure(error, "reconnect", false);
       } else {
@@ -1914,11 +1914,14 @@ export function createCodexRealtimeController(
     },
     start: async () => {
       if (incoming) {
+        const cancellation = cancellations;
         incoming.answered = true;
         incoming.accept();
         try {
           await incoming.task;
         } catch (error) {
+          // Hung up while the failed connection was being ended.
+          if (cancellations !== cancellation) return;
           // A failed speculative connection does not consume the accepted call.
           // Starting normally claims it with the existing answer path.
           if (incoming || closed) throw error;
