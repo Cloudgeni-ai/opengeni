@@ -175,8 +175,10 @@ export class AzureLiveDataChannel
         return;
       this.context.timelineRuns();
       const role = value.type === "session.input_transcript.delta" ? "user" : "assistant";
-      if (role === "user")
+      if (role === "user") {
         this.userSinceDelegation = takeUtf8Tail(this.userSinceDelegation + value.delta);
+        if (value.delta.trim()) this.context.personSpeaks();
+      }
       if (
         this.pending &&
         (this.pending.role !== role ||
