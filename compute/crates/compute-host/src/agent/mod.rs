@@ -82,10 +82,6 @@ pub use {going_down::GoingDownSaves, owners::Going};
 /// state root.
 const HANDOVER: Duration = Duration::from_secs(10);
 
-/// How often the room below the VMs' wall is read for each sample while
-/// the host is short of memory (ADR 24).
-const LOOKS: u32 = 4;
-
 /// Longest pause between attempts to release what a dead VM left.
 const TEARDOWN_RETRY: Duration = Duration::from_secs(30);
 
@@ -1286,8 +1282,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     async fn run(mut self) {
         let mut sample = tokio::time::interval(self.sample_every);
         sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut look = tokio::time::interval(self.sample_every / LOOKS);
-        look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut look = sample::looks(self.sample_every);
         #[cfg(target_os = "linux")]
         let trimming = tokio::spawn(crate::logs::keep_trimmed(
             self.root.clone(),
@@ -1314,10 +1309,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                     let _turn = busy::Turn::of("a sample");
                     self.sample().await;
                 }
-                _ = look.tick(), if acting && self.near_the_wall() => {
-                    let _turn = busy::Turn::of("a look at the VMs' wall");
-                    self.look_at_the_wall();
-                }
+                _ = look.tick(), if acting && self.near_the_wall() => self.look_at_the_wall(),
                 Some(event) = self.events.recv() => {
                     let _turn = busy::Turn::of("an event");
                     self.on_event(event);

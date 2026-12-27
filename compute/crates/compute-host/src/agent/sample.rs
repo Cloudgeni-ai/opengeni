@@ -21,6 +21,17 @@ use super::{BusyRule, HostAgent};
 /// that start holding processes take their share from then on.
 const SHARE_EVERY: Duration = Duration::from_secs(5);
 
+/// How often the room below the VMs' wall is read for each sample while
+/// the host is short of memory (ADR 24).
+const LOOKS: u32 = 4;
+
+/// When to read that room, on an agent that samples `every` so often.
+pub(super) fn looks(every: Duration) -> tokio::time::Interval {
+    let mut looks = tokio::time::interval(every / LOOKS);
+    looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    looks
+}
+
 /// The VMs' processor share and the processor time the host last told
 /// its core it guarantees with it (see [`crate::cpu_share`]).
 #[derive(Debug)]
@@ -331,6 +342,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
 
     /// Reads that room alone, between two samples.
     pub(super) fn look_at_the_wall(&mut self) {
+        let _turn = super::busy::Turn::of("a look at the VMs' wall");
         let wall = self.memory_wall();
         self.input(wall);
     }
