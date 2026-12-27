@@ -116,14 +116,14 @@ Four tables in one migration, all under workspace row-level security.
 | `settled_revision` | Rises each time the task is settled or opened again |
 | `owner_session_id`, `owner_epoch` | One owner or none. The epoch rises with every change of owner |
 | `owner_told_epoch`, `owner_told_text_revision` | What the owner was last told |
-| `asker_told` | What the asker was last told about this task: which result, stop or free state |
+| `asker_told` | What the asker was last told about this task: which result, stop or free state, and which owner of the task above it was told |
 | `blockers` | How many open tasks are in its way: those it needs and those under it |
 | `settled_by_answer` | The task was made by `session_create`, and the child's final answer settles it |
 | `group_id` | The call that created it |
 
 **`task_groups`**: `id`, `under_task_id` (the task they are all part of),
 `asked_by_session_id`, `asked_by_subject_id` (the chat that asked, and the person
-its turn ran for), `scope_subject_id` and `problems_told`.
+its turn ran for), `scope_subject_id`, and `problems_told` with the asker's owner epoch.
 
 **`task_needs`** (`task_id`, `needs_task_id`): this one can start when that one
 is settled, which means done or dropped.
@@ -140,6 +140,10 @@ becomes a group of its own.
 **Who asked is a task, not a chat, whenever there is one.** For a task under
 #120 the asker is whoever owns #120 now. When #120 gets a new owner, everything
 below follows without a word to anyone.
+
+**What has been told counts for one asker.** A new owner of #120 has heard nothing, so
+it gets all results and problems under #120 again, also those the earlier owner has read.
+The same goes for a task that is moved to another place.
 
 **`blockers` is the only thing stored that could be worked out.** It changes in the
 same transaction as the task that is settled, opened again, created or linked. It
@@ -244,9 +248,12 @@ For any amount of work:
 
 > wakes ≤ tasks given + groups + things that happened + early messages about problems
 
+A continuation of a chat that already knows its news is not a wake in this sense. The goal
+engine paces it as it does today.
+
 "Things that happened" are stops, returns, waits for a person, changes, tasks
 opened again and new owners. Each counts once. The early messages are at most
-1 + log2(problems) per group. For N tasks given in one call that all go well, the sum
+1 + log2(problems) per group and asker. For N tasks given in one call that all go well, the sum
 is N + 1, where child results give 2N today. A chat that takes tasks itself is not
 woken for them.
 
@@ -334,8 +341,8 @@ starts in that chat is theirs.
 **When a chat is deleted.** Chats are deleted as whole trees, so this concerns tasks
 between trees.
 
-- *The owner's chat:* the task becomes free, its epoch rises, and the asker is told as for
-  a stop. Notes and results already written stay, as a message it had sent would.
+- *The owner's chat:* the task becomes free, and the asker is told when the rest of the group has
+  come to rest, as for any free task. Notes and results already written stay, as a message it had sent would.
 - *The asker's chat:* the task goes on. For a task under another, the asker is that
   task's owner anyway. For a top task it is then the person the asker's turn ran for,
   by the last step under "Who is responsible".
@@ -347,6 +354,10 @@ between trees.
 A chat keeps going when it has an active goal, or owns an open task that can move
 only by its own work.
 
+- **Being told is not the same as having acted.** A chat that got its news and was stopped
+  before it did anything is continued, because nobody else will hear of it. If it
+  chooses to let a stopped task wait, it says so with `wait_for_input`, as in any
+  other wait.
 - A chat without a goal that gets a task gets a goal made by the server, like
   the one an unattended request gets today, marked as made for tasks. The server
   ends it when the chat owns no open task.
@@ -640,8 +651,9 @@ running owner gets it between two steps. If the lead does nothing, it hears agai
 2nd, 4th, 8th and so on.
 
 **An owner is replaced on purpose.** The new chat gets #120. Everything under it
-now answers to the new chat, and the old one gets a line in its next turn. Nobody
-else is told, because nothing changed for them.
+now answers to the new chat, and the old one gets a line in its next turn. When the
+groups under it have come to rest, or at once for problems, the new chat hears of everything
+in them, also what the old one had read. Nobody else is told, because nothing changed for them.
 
 ## Turning it on and off
 
@@ -690,18 +702,29 @@ After each run:
 2. no task was settled by two owners;
 3. in every step each open task has someone responsible;
 4. wakes stay within the limit above;
-5. every news text was delivered once.
+5. every result reached the present asker before it finished its own task, by the test's own
+   count and not by the rules'.
 
 A test only counts if it can fail, so each rule is also broken on purpose.
 
-**Trial, in memory, without models or a database.** The rules as they stand here were run on
-3,000 random graphs of up to 200 tasks and five of 1,000. Every task was settled once,
-no result was left untold, and no run passed the wake limit. Seven mistakes planted on purpose
-were all caught: counting a group as moving when what it waits for stands still, counting it
-as about to give news when only blocked tasks are left, accepting an answer from an earlier
-owner, allowing circles, leaving out the person at the top, letting an owner finish with
-unread results, and telling the asker about every single problem. It didn't test
-real concurrency, changed texts, access or a database. The real program does.
+**First result, in memory.** 5,000 random graphs of 40 tasks, 300 of 200 and five of 1,000:
+every task was settled once, no result was left unread and no run passed the wake limit.
+Nine mistakes planted on purpose were all caught:
+
+- counting a group as moving when what it waits for stands still;
+- counting it as about to give news when there is none;
+- accepting an answer from an earlier owner;
+- accepting an answer for an old text;
+- allowing circles;
+- letting an owner finish with unread results;
+- telling the asker about every single problem;
+- leaving out the person at the top;
+- treating what an earlier owner heard as told to the new one.
+
+The program also found three holes in earlier versions of these rules: finishing past unread
+results, a new owner who was never told what the earlier one had heard, and a chat that
+was told, stopped, and was never continued. This run didn't test real transactions at once,
+access or a database.
 
 ## Speed
 
