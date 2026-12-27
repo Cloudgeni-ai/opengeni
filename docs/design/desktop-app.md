@@ -266,7 +266,14 @@ enrollment the server doesn't list yet is still turning on, not removed. A
 running agent never counts as on by itself: while the server sees it offline,
 doesn't list it yet or can't be asked, it is still connecting
 (`waitingOn: "server"`), and after a minute the setup dialog, the offer and the
-settings panel say so with Try again. Only
+settings panel say so with Try again. When the server can't be asked they say
+why at once (`serverUnread`), and Try again only asks again, leaving the
+running agent alone. A computer the server has listed online stays on through
+failed reads for a minute from the first one, so waking up before the network is
+back doesn't show it as off. While it waits, `useThisComputer` reads every five
+seconds, but only while a screen showing it is mounted
+(`useWatchThisComputer`, which the package's own screens call) and the page is
+visible; back in view, it reads at once. Only
 the view of the account that owns the enrollment (the one that made it, or the
 first whose view listed it) can say it was removed: enrollments are the
 person's own, so another account signed in to the same workspace doesn't see

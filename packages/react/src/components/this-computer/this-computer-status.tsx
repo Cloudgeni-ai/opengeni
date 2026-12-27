@@ -6,8 +6,16 @@ import {
 import { LaptopIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useOpenGeniText } from "../../messages/runtime";
-import { defaultThisComputerLabels, type ThisComputerLabels } from "./labels";
-import { useReadWhileUnknown, type UseThisComputerResult } from "./use-this-computer";
+import {
+  defaultThisComputerLabels,
+  thisComputerStalledLabels,
+  type ThisComputerLabels,
+} from "./labels";
+import {
+  useReadWhileUnknown,
+  useWatchThisComputer,
+  type UseThisComputerResult,
+} from "./use-this-computer";
 
 /** What the status pieces show for a computer, in order of what matters. */
 export type ThisComputerView =
@@ -46,6 +54,14 @@ export function thisComputerError(
   return actionError !== null || status?.error
     ? labels.error(status?.errorCode ?? null, status?.error || actionError || null)
     : null;
+}
+
+/** Why it isn't back, to show with Try again; null while an action is trying. */
+function reconnectError(
+  computer: UseThisComputerResult,
+  labels: ThisComputerLabels,
+): string | null {
+  return computer.acting || computer.pending ? null : thisComputerError(computer, labels);
 }
 
 function percent(status: ThisComputerStatus | null): string {
@@ -123,13 +139,20 @@ export function ThisComputerOffer({
   const machineName = status?.machineName ?? "";
   const mark = icon ?? <LaptopIcon aria-hidden />;
   const classes = ["og-tc-offer", className].filter(Boolean).join(" ");
+  useWatchThisComputer(computer);
+  // Something is wrong, or it has taken too long: say what, with Try again.
+  const error = view === "reconnecting" ? reconnectError(computer, labels) : null;
 
-  if (view === "reconnecting" && computer.stalled) {
+  if (view === "reconnecting" && (error || computer.stalled)) {
     return (
       <div className={classes} data-view={view} role="status">
         <span className="og-tc-offer-mark">{mark}</span>
         <span className="og-tc-offer-line">
-          {labels.stalled(status?.waitingOn ?? null, machineName)}
+          {error ??
+            thisComputerStalledLabels(labels, catalogText).stalled(
+              status?.waitingOn ?? null,
+              machineName,
+            )}
         </span>
         <button
           type="button"
@@ -143,10 +166,8 @@ export function ThisComputerOffer({
     );
   }
   if (view === "setting_up" || view === "resuming" || view === "reconnecting") {
-    // A connection the app can't verify says why, like the settings panel does.
-    const error = view === "reconnecting" ? thisComputerError(computer, labels) : null;
     return (
-      <div className={classes} data-view={view} role="status" title={error ?? undefined}>
+      <div className={classes} data-view={view} role="status">
         <span className="og-tc-spinner" aria-hidden />
         <span className="og-tc-offer-line">
           {view === "resuming"
@@ -258,6 +279,7 @@ export function ThisComputerPanel({
       setConfirmingOff(false);
   }, [view]);
   useReadWhileUnknown(computer);
+  useWatchThisComputer(computer);
   if (view === "hidden") {
     if (status !== null) return null;
     // Before the app's first reading of this computer (the hook keeps reading
@@ -282,6 +304,7 @@ export function ThisComputerPanel({
   const machineName = status?.machineName ?? "";
   const error = thisComputerError(computer, labels);
   const stalled = view === "reconnecting" && computer.stalled === true;
+  const retry = stalled || (view === "reconnecting" && reconnectError(computer, labels) !== null);
 
   let line: string;
   let actions: ReactNode;
@@ -292,11 +315,14 @@ export function ThisComputerPanel({
         view === "ready"
           ? labels.ready(machineName)
           : stalled
-            ? labels.stalled(status?.waitingOn ?? null, machineName)
+            ? thisComputerStalledLabels(labels, catalogText).stalled(
+                status?.waitingOn ?? null,
+                machineName,
+              )
             : labels.reconnecting(machineName);
       actions = (
         <>
-          {stalled ? (
+          {retry ? (
             <button
               type="button"
               className="og-tc-button og-tc-primary og-tc-small"

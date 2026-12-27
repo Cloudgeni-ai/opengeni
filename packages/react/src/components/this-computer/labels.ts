@@ -77,10 +77,13 @@ export interface ThisComputerLabels {
   ready(machineName: string): string;
   /** Connected, while the app starts its agent again. */
   reconnecting(machineName: string): string;
-  /** Connecting has taken too long: the setup's title, what it waits for, and what to do. */
-  stalledTitle(machineName: string): string;
-  stalled(waitingOn: ThisComputerWaitingOn | null, machineName: string): string;
-  stalledNext: string;
+  /**
+   * Connecting has taken too long: the setup's title, what it waits for, and
+   * what to do when the network may be why. Without them, the default words.
+   */
+  stalledTitle?(machineName: string): string;
+  stalled?(waitingOn: ThisComputerWaitingOn | null, machineName: string): string;
+  stalledNext?: string;
   paused(machineName: string): string;
   resume: string;
   pause: string;
@@ -116,6 +119,24 @@ export interface ThisComputerLabels {
   };
 }
 
+type ThisComputerStalledLabels = Required<
+  Pick<ThisComputerLabels, "stalledTitle" | "stalled" | "stalledNext">
+>;
+
+/** The words for connecting that takes too long: the host's, or the default where it has none. */
+export function thisComputerStalledLabels(
+  labels: ThisComputerLabels,
+  t: OpenGeniText,
+): ThisComputerStalledLabels {
+  return {
+    stalledTitle: (machineName) =>
+      labels.stalledTitle?.(machineName) ?? t("thisComputer.stalledTitle", { machineName }),
+    stalled: (waitingOn, machineName) =>
+      labels.stalled?.(waitingOn, machineName) ?? computerUseStalledText(waitingOn, machineName, t),
+    stalledNext: labels.stalledNext ?? t("thisComputer.stalledNext"),
+  };
+}
+
 /**
  * The words, from the message catalog (`thisComputer.*` keys), so a host
  * translates them with the rest of its text. `t` is the catalog's text
@@ -123,7 +144,7 @@ export interface ThisComputerLabels {
  */
 export function defaultThisComputerLabels(
   t: OpenGeniText = createOpenGeniText(),
-): ThisComputerLabels {
+): ThisComputerLabels & ThisComputerStalledLabels {
   const tray = (platform: ThisComputerPlatform) =>
     platform === "macos" ? t("thisComputer.menuBar") : t("thisComputer.tray");
   const permission = (

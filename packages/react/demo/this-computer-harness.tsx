@@ -100,6 +100,12 @@ function statusFor(name: string): ThisComputerStatus {
         ...base,
         state: "connected",
         reconnecting: true,
+        ...(params.get("error")
+          ? {
+              error: "API 503: unavailable",
+              errorCode: params.get("error") as NonNullable<ThisComputerStatus["errorCode"]>,
+            }
+          : {}),
         waitingOn: (params.get("waiting") ?? "server") as NonNullable<
           ThisComputerStatus["waitingOn"]
         >,

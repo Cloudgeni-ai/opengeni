@@ -1,11 +1,15 @@
 import { expect, jest, setSystemTime, test } from "bun:test";
 import type { ThisComputerHost, ThisComputerStatus } from "@opengeni/sdk/this-computer";
+import { useState } from "react";
 import { useThisComputer } from "../src/components/this-computer/use-this-computer";
 import { actRun, flush, registerDom, renderHook, renderComponent } from "./render-hook";
 import { ThisComputerCard } from "../src/components/this-computer/this-computer-card";
 import { defaultThisComputerLabels } from "../src/components/this-computer/labels";
 import { ThisComputerSetup } from "../src/components/this-computer/this-computer-setup";
-import { ThisComputerPanel } from "../src/components/this-computer/this-computer-status";
+import {
+  ThisComputerOffer,
+  ThisComputerPanel,
+} from "../src/components/this-computer/this-computer-status";
 import type { UseThisComputerResult } from "../src/components/this-computer/use-this-computer";
 
 registerDom();
@@ -381,6 +385,9 @@ test("turning computer use on does what it needs: resume, register afresh, or no
   // On but failing: start it again.
   const failing = { ...connected, reconnecting: true, errorCode: "offline" as const, error: "x" };
   expect((await run([failing, connected])).calls).toEqual(["resume"]);
+  // Only asking the server failed: it is asked again, and the running agent left alone.
+  const unread = { ...failing, waitingOn: "server" as const, serverUnread: true };
+  expect((await run([unread, connected])).calls).toEqual([]);
   // Still connecting, within the limit: left to finish (Try again after a stall restarts it).
   const stuck = { ...connected, reconnecting: true, waitingOn: "sign_in" as const };
   expect((await run([stuck, connected])).calls).toEqual([]);
@@ -522,6 +529,286 @@ test("setup finishes when the server sees the computer online, without the host 
   } finally {
     await view.unmount();
     jest.useRealTimers();
+  }
+});
+
+/** Makes the page hidden or visible, as switching away from the app does. */
+function pageVisibility() {
+  const previous = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  return {
+    set: (value: "hidden" | "visible") => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+    restore: () => {
+      if (previous) Object.defineProperty(document, "visibilityState", previous);
+      else Reflect.deleteProperty(document, "visibilityState");
+    },
+  };
+}
+
+test("waiting is read only while a screen shows it and the page is visible", async () => {
+  jest.useFakeTimers();
+  const page = pageVisibility();
+  let reading: ThisComputerStatus = { ...connected, reconnecting: true, waitingOn: "server" };
+  let reads = 0;
+  const { host } = fakeHost([connected]);
+  host.status = async () => {
+    reads += 1;
+    return { ...reading };
+  };
+  let show!: (open: boolean) => void;
+  function App() {
+    const computer = useThisComputer(host, "workspace");
+    const [open, setOpen] = useState(false);
+    show = setOpen;
+    return (
+      <ThisComputerSetup
+        open={open}
+        onOpenChange={setOpen}
+        computer={computer}
+        platform="windows"
+        productName="Acme"
+      />
+    );
+  }
+  const view = await renderComponent(<App />);
+  const readsIn = async (ms: number) => {
+    const before = reads;
+    for (let passed = 0; passed < ms; passed += 5_000) {
+      await actRun(() => jest.advanceTimersByTime(5_000));
+      await flush();
+    }
+    return reads - before;
+  };
+  try {
+    await flush();
+    // Closed: nobody is waiting for it.
+    expect(await readsIn(600_000)).toBe(0);
+    // Opening it reads at once, then every five seconds.
+    let before = reads;
+    await actRun(() => show(true));
+    await flush();
+    expect(reads - before).toBe(1);
+    expect(await readsIn(30_000)).toBe(6);
+    // Hidden: it stops. Back in view: one read at once, and on it goes.
+    await actRun(() => page.set("hidden"));
+    expect(await readsIn(600_000)).toBe(0);
+    before = reads;
+    await actRun(() => page.set("visible"));
+    await flush();
+    expect(reads - before).toBe(1);
+    expect(await readsIn(10_000)).toBe(2);
+    await actRun(() => show(false));
+    expect(await readsIn(60_000)).toBe(0);
+    // Online: open or not, there is nothing left to wait for.
+    await actRun(() => show(true));
+    reading = { ...connected };
+    await readsIn(5_000);
+    expect(await readsIn(60_000)).toBe(0);
+  } finally {
+    await view.unmount();
+    page.restore();
+    jest.useRealTimers();
+  }
+});
+
+test("setup says what is wrong at once, when it opens and when it comes up while connecting", async () => {
+  const noop = async () => undefined;
+  const waiting: ThisComputerStatus = { ...connected, reconnecting: true, waitingOn: "server" };
+  const render = (status: ThisComputerStatus, more: Partial<UseThisComputerResult> = {}) => (
+    <ThisComputerSetup
+      open
+      onOpenChange={() => undefined}
+      computer={{
+        status,
+        acting: false,
+        actionError: null,
+        canDisconnect: true,
+        pending: null,
+        asking: null,
+        allowPermissions: () => undefined,
+        refresh: () => undefined,
+        connect: async () => status,
+        turnOn: async () => status,
+        turnOff: noop,
+        pause: noop,
+        resume: noop,
+        disconnect: noop,
+        requestPermission: noop,
+        ...more,
+      }}
+      platform="windows"
+      productName="Acme"
+    />
+  );
+  const dialog = () => document.querySelector('[role="dialog"]')!;
+  const expectProblem = (text: string) => {
+    expect(dialog().querySelector('[role="progressbar"]')).toBeNull();
+    expect(dialog().textContent).not.toContain("all set");
+    expect(dialog().textContent).toContain(text);
+    expect(dialog().textContent).toContain("Try again");
+  };
+  const failures: [ThisComputerStatus, string][] = [
+    [
+      { ...waiting, waitingOn: "agent", errorCode: "unknown", error: "The agent crashed." },
+      "The agent crashed.",
+    ],
+    [
+      { ...waiting, management: "service", errorCode: "offline", error: "fetch failed" },
+      "Couldn't reach the server.",
+    ],
+    [
+      { ...waiting, management: "service", errorCode: "signed_out", error: "API 401" },
+      "Sign in again",
+    ],
+    [{ ...connected, errorCode: "reconnect_required", error: "x" }, "no longer accepts"],
+  ];
+  for (const [status, text] of failures) {
+    const view = await renderComponent(render(status));
+    try {
+      expectProblem(text);
+      // Trying again waits afresh, whatever the last reading said.
+      await view.rerender(render(status, { acting: true, pending: "on" }));
+      expect(dialog().querySelector('[role="progressbar"]')).not.toBeNull();
+    } finally {
+      await view.unmount();
+    }
+    const later = await renderComponent(render(waiting));
+    try {
+      expect(dialog().querySelector('[role="progressbar"]')).not.toBeNull();
+      await later.rerender(render(status));
+      expectProblem(text);
+      // Gone again by itself: back to waiting.
+      await later.rerender(render(waiting));
+      expect(dialog().querySelector('[role="progressbar"]')).not.toBeNull();
+    } finally {
+      await later.unmount();
+    }
+  }
+  // The internet is worth checking only where it can be why.
+  for (const [waitingOn, advised] of [
+    ["server", true],
+    ["agent", false],
+    ["another_agent", false],
+    ["handover", false],
+    ["sign_in", false],
+  ] as const) {
+    const view = await renderComponent(render({ ...waiting, waitingOn }, { stalled: true }));
+    try {
+      expectProblem("Couldn't connect studio yet");
+      expect(dialog().textContent?.includes("internet connection")).toBe(advised);
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+test("a host whose words don't cover waiting too long gets the default ones", async () => {
+  const noop = async () => undefined;
+  const {
+    stalledTitle: _title,
+    stalled: _stalled,
+    stalledNext: _next,
+    ...labels
+  } = defaultThisComputerLabels();
+  const status: ThisComputerStatus = { ...connected, reconnecting: true, waitingOn: "server" };
+  const computer: UseThisComputerResult = {
+    status,
+    acting: false,
+    actionError: null,
+    canDisconnect: true,
+    pending: null,
+    asking: null,
+    stalled: true,
+    allowPermissions: () => undefined,
+    refresh: () => undefined,
+    connect: async () => status,
+    turnOn: async () => status,
+    turnOff: noop,
+    pause: noop,
+    resume: noop,
+    disconnect: noop,
+    requestPermission: noop,
+  };
+  const props = { computer, labels, onSetup: () => undefined };
+  const view = await renderComponent(
+    <>
+      <ThisComputerOffer {...props} />
+      <ThisComputerPanel {...props} platform="windows" />
+      <ThisComputerSetup
+        open
+        onOpenChange={() => undefined}
+        computer={computer}
+        labels={labels}
+        platform="windows"
+        productName="Acme"
+      />
+    </>,
+  );
+  try {
+    const words = "The server can't reach studio yet.";
+    expect(view.container.querySelector(".og-tc-offer")?.textContent).toContain(words);
+    expect(view.container.querySelector(".og-tc-panel")?.textContent).toContain(words);
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("Couldn't connect studio yet");
+    expect(dialog.textContent).toContain(words);
+    expect(dialog.textContent).toContain("internet connection");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the offer and the settings panel say why it isn't back, with Try again", async () => {
+  const noop = async () => undefined;
+  let tried = 0;
+  const status: ThisComputerStatus = {
+    ...connected,
+    reconnecting: true,
+    waitingOn: "server",
+    errorCode: "offline",
+    error: "fetch failed",
+    serverUnread: true,
+  };
+  const computer: UseThisComputerResult = {
+    status,
+    acting: false,
+    actionError: null,
+    canDisconnect: true,
+    pending: null,
+    asking: null,
+    allowPermissions: () => undefined,
+    refresh: () => undefined,
+    connect: async () => status,
+    turnOn: async () => {
+      tried += 1;
+      return status;
+    },
+    turnOff: noop,
+    pause: noop,
+    resume: noop,
+    disconnect: noop,
+    requestPermission: noop,
+  };
+  const view = await renderComponent(
+    <>
+      <ThisComputerOffer computer={computer} onSetup={() => undefined} />
+      <ThisComputerPanel computer={computer} platform="windows" onSetup={() => undefined} />
+    </>,
+  );
+  try {
+    for (const name of [".og-tc-offer", ".og-tc-panel"]) {
+      const piece = view.container.querySelector(name)!;
+      expect(piece.textContent).toContain("Couldn't reach the server.");
+      expect(piece.querySelector(".og-tc-spinner")).toBeNull();
+      const again = [...piece.querySelectorAll("button")].find(
+        (button) => button.textContent === "Try again",
+      );
+      await actRun(() => again!.click());
+    }
+    expect(tried).toBe(2);
+  } finally {
+    await view.unmount();
   }
 });
 

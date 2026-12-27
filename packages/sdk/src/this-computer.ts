@@ -219,6 +219,12 @@ export interface ThisComputerStatus {
   /** With `waitingOn`: the agent's own words, when it gave some. */
   waitingDetail?: string;
   /**
+   * With `error` and `waitingOn: "server"`: the agent runs, and only asking the
+   * server about this computer failed. Trying again asks again; restarting the
+   * agent would only end what it is running. Absent from older apps.
+   */
+  serverUnread?: boolean;
+  /**
    * Where the system asks for permissions, what it calls the lists and
    * buttons the person looks for, in its own language. Absent elsewhere and
    * from older apps.
