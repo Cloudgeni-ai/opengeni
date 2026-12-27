@@ -432,9 +432,10 @@ pub enum Input {
         /// seconds of a busy host's time.
         bringing_down: bool,
     },
-    /// How far sandboxes together are from the wall, read just before the
-    /// [`Input::Memory`] it belongs to. Without it that reading knows of no
-    /// wall and no kept cache.
+    /// How far sandboxes together are from the wall, read with every
+    /// [`Input::Memory`], and between them a few times a second while the
+    /// host is short: it bounds nobody, but tells how long the room left
+    /// lasts. Never given, the host knows of no wall and no kept cache.
     MemoryWall {
         /// Bytes they may still take before the kernel ends one of them,
         /// page cache it drops by itself left out; `None` where nothing
@@ -1063,7 +1064,7 @@ impl Host {
             Input::BalloonSet { sandbox, request } => self.balloon_set(sandbox, request),
             Input::Unsavable { sandbox } => self.unsavable_if_running(sandbox, out),
             Input::Unsynced { sandbox } => self.unsynced(sandbox),
-            Input::MemoryWall { room, kept_cache } => self.wall_read(room, kept_cache),
+            Input::MemoryWall { room, kept_cache } => self.wall_read(now, room, kept_cache),
             Input::Memory { available } => self.memory_read(now, available),
             Input::Disk { available } => self.disk_read(available),
             Input::CpuBudget { millis } => self.set_cpu_budget(millis),

@@ -213,34 +213,35 @@ samples once a second.
   and the wall outlasts them. Measured with a borrower whose memory does
   not compress and a neighbour that grew 100 MiB a second within its
   request, it did not: the guest was not asked in time, and the kernel
-  ended both VMs. So the agent also reads each second what the
-  VMs may still take before the wall (their `memory.max` less what they
-  hold; what is available says 0 from their `memory.high` on), and how
-  fast that goes: what the room shrank by over the last three seconds, or
-  what sandboxes took within their requests if that is more. The second
-  is there because what the kernel still squeezes out of a borrower hides
-  how fast its neighbours grow, until it can take no more. While less than
+  ended both VMs. So the agent also reads what the VMs may still take
+  before the wall (their `memory.max` less what they hold; what is
+  available says 0 from their `memory.high` on), and how fast that went
+  over the last two seconds. From twice the low watermark down it reads
+  that alone four times a second: the later the host may look again, the
+  earlier it has to act, and the more often for growth that then stops by
+  itself. In the lab and in CI a neighbour that took 1 GiB at about
+  100 MiB a second stopped with 300 MiB still available. While less than
   the low watermark is available:
-  - When the room will not last 5 s, the guest of a VM the kernel does not
-    hold to its bound is asked at once. One the host is still bringing down
-    is asked early only when nothing is available any more, or when the room
-    will not last 3.5 s, so that the next reading may be the last to act
-    on: until the VMs are past their `memory.high` together the kernel has
-    not slowed them, and it mostly still takes enough. Its high is then
-    lifted by 64 MiB instead of 256, which would be room taken from the
-    others.
-  - When it will not last 2.5 s, the VM whose guest was asked is ended on
-    the next reading. If its guest has answered that it freed at least
-    256 MiB, a reading at least a second after the answer decides instead,
-    since what a guest frees takes that long to show. A VM of 18 GiB gave
-    nothing back for 0.16 s after it was killed, 1 GiB after 0.23 s and all
-    of it after 1.15 s, and the next reading comes a second later.
+  - When the room will not last 5 s, the guest of a VM the kernel cannot
+    bring down to its bound is asked at once. One the host is still
+    bringing down is asked only when the room will not last 2.5 s: memory
+    that compresses can take the kernel ten seconds to start on, and
+    borrowing it should cost a sandbox speed, not programs. Its high is
+    then lifted by 64 MiB instead of 256, which would be room taken from
+    the others.
+  - When it will not last 2 s, the VM whose guest was asked is ended on
+    the next reading. A VM of 18 GiB gave nothing back for 0.16 s after it
+    was killed, 1 GiB after 0.23 s and all of it after 1.15 s.
+  - If its guest has answered that it freed at least 256 MiB, that is due
+    2.5 s after the answer: a guest's kernel hands back what it freed in
+    steps two seconds apart. Its VM is ended before then only if the room
+    will not last until then.
 - **Cache goes before programs** (amended 2026-12-27). Before a guest is
   shrunk or its VM ended, the agent drops the page cache VMs keep under
   their `memory.min`, the borrower's first and then the others'
   ([44](0044-a-request-the-kernel-may-compress-is-kept-by-memory-min.md)),
-  when there is at least 256 MiB of it, and looks again on the next
-  reading. It does so at most once a minute: a sandbox that reads the same
+  when there is at least 256 MiB of it, and looks again half a second
+  later. It does so at most once a minute: a sandbox that reads the same
   files again at once would otherwise drop and read them in turn while
   nothing else gave.
 - **The kernel's wall, if the agent cannot act in time.** The VMs' parent

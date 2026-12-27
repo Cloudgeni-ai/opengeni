@@ -9,26 +9,31 @@
 //! has been going lately it will not last: whoever grows, a borrower the
 //! kernel cannot hold is the one that pays.
 //!
-//! That rate is what the room shrank by, or what sandboxes took within
-//! their requests if that is more: what the kernel still squeezes out of a
-//! borrower hides for a while how fast its neighbours grow, and ends the
-//! sooner the less of it compresses.
+//! The rate is that of the last two seconds: long enough that one burst
+//! between two readings does not count as if it went on, short enough that
+//! a sandbox that stops growing soon counts for nothing. The later the host
+//! may look again, the earlier it would have to act, and the more often for
+//! growth that stops by itself; so the agent reads the wall more often than
+//! the rest while a host is short ([`crate::Input::MemoryWall`]).
 
 use std::time::Duration;
 
 use crate::policy::Outgrowth;
 use crate::time::At;
 
-/// Readings kept to tell a rate from. With a reading a second it is that
-/// of the last three seconds: one burst between two readings counts by a
-/// third.
-const KEPT: usize = 4;
+/// Readings kept to tell a rate from: more than [`WINDOW`] has at four a
+/// second and the ones taken with the rest.
+const KEPT: usize = 16;
+
+/// How far back the rate goes: two seconds, and a late reading.
+const WINDOW: Duration = Duration::from_millis(2250);
 
 /// Readings closer together than this say nothing of a rate.
 const APART: Duration = Duration::from_millis(500);
 
-/// About how far apart readings are.
-pub(crate) const READING: Duration = Duration::from_secs(1);
+/// How long before ending a VM its guest is asked at the latest, so that
+/// the last call always finds one that was.
+const BEFORE_LAST: Duration = Duration::from_millis(500);
 
 /// How little time is left before the wall.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,8 +44,8 @@ pub(crate) enum Rush {
     /// Less than a guest asked now needs to answer and free memory
     /// ([`Outgrowth::soon`]).
     Soon,
-    /// The next reading may be the last at which ending a VM still helps:
-    /// a guest not asked now has no time to answer.
+    /// The last call is next: whoever is to be ended then has to be asked
+    /// now.
     Close,
     /// Less than ending a VM needs for its memory to come back
     /// ([`Outgrowth::last_call`]).
@@ -53,8 +58,6 @@ struct Reading {
     at: At,
     /// The room left below the wall.
     room: u64,
-    /// What sandboxes took within their requests since the reading before.
-    grown: u64,
 }
 
 /// The room below the wall, at the last few readings.
@@ -67,67 +70,54 @@ pub(crate) struct Wall {
 impl Wall {
     /// Takes in a reading of the room left at `now`; `None` where nothing
     /// limits the sandboxes together, or it could not be read, which
-    /// forgets those before it. Since the reading before, sandboxes took
-    /// `grown` bytes more within their requests.
-    pub fn read(&mut self, now: At, room: Option<u64>, grown: u64) {
+    /// forgets those before it.
+    pub fn read(&mut self, now: At, room: Option<u64>) {
         let Some(room) = room else {
             *self = Self::default();
             return;
         };
         self.readings.rotate_right(1);
-        self.readings[0] = Some(Reading {
-            at: now,
-            room,
-            grown,
-        });
+        self.readings[0] = Some(Reading { at: now, room });
     }
 
-    /// The room left and how fast it goes: the bytes it shrank by lately,
-    /// or that sandboxes took within their requests if that is more, and
-    /// over how long. `None` with too few readings, or when it does not
-    /// shrink.
-    fn shrinking(&self) -> Option<(u64, u64, Duration)> {
-        let mut readings = self.readings.iter().flatten();
-        let newest = readings.next()?;
-        let (mut oldest, mut grown) = (newest, 0_u64);
-        for reading in readings {
-            // What one says was grown came before it.
-            grown = grown.saturating_add(oldest.grown);
-            oldest = reading;
-        }
+    /// When the latest reading was taken.
+    pub fn read_at(&self) -> Option<At> {
+        self.readings[0].map(|reading| reading.at)
+    }
+
+    /// Whether the room left, with `more` bytes, lasts `time` from the
+    /// latest reading at the rate of the last ones. Also when there are too
+    /// few to tell.
+    pub fn lasts(&self, time: Duration, more: u64) -> bool {
+        let Some(newest) = self.readings[0] else {
+            return true;
+        };
+        let oldest = self
+            .readings
+            .iter()
+            .flatten()
+            .take_while(|reading| newest.at.saturating_since(reading.at) <= WINDOW)
+            .last()
+            .unwrap_or(&newest);
         let over = newest.at.saturating_since(oldest.at);
-        let went = oldest.room.saturating_sub(newest.room).max(grown);
-        (went > 0 && over >= APART).then_some((newest.room, went, over))
+        let went = oldest.room.saturating_sub(newest.room);
+        // `room / (went / over) >= time`, without dividing.
+        over < APART
+            || u128::from(newest.room.saturating_add(more)) * over.as_millis()
+                >= u128::from(went) * time.as_millis()
     }
 
-    /// How little time is left before the wall at the rate of the last
-    /// readings.
+    /// How little time is left before the wall.
     pub fn rush(&self, rule: Outgrowth) -> Rush {
-        let Some((room, shrank, over)) = self.shrinking() else {
-            return Rush::None;
-        };
-        // `room / (shrank / over) < limit`, without dividing.
-        let within = |limit: Duration| {
-            u128::from(room) * over.as_millis() < u128::from(shrank) * limit.as_millis()
-        };
-        if within(rule.last_call) {
+        if !self.lasts(rule.last_call, 0) {
             Rush::Last
-        } else if within(rule.last_call + READING) {
+        } else if !self.lasts(rule.last_call + BEFORE_LAST, 0) {
             Rush::Close
-        } else if within(rule.soon) {
+        } else if !self.lasts(rule.soon, 0) {
             Rush::Soon
         } else {
             Rush::None
         }
-    }
-
-    /// Whether the room would last with `bytes` more until the next reading,
-    /// about a second from now, and a second more to still act on it.
-    pub fn lasts_a_reading_with(&self, bytes: u64) -> bool {
-        self.shrinking().is_none_or(|(room, shrank, over)| {
-            u128::from(room.saturating_add(bytes)) * over.as_millis()
-                > u128::from(shrank) * 2 * READING.as_millis()
-        })
     }
 }
 
@@ -137,14 +127,14 @@ mod tests {
 
     const MIB: u64 = 1 << 20;
 
-    /// The rush after a reading a second of `rooms`, in MiB.
-    fn rush(rooms: &[u64]) -> Rush {
+    /// The rush after readings of `rooms`, in MiB, `apart` milliseconds
+    /// apart.
+    fn rush(apart: u64, rooms: &[u64]) -> Rush {
         let mut wall = Wall::default();
-        for (second, room) in (0..).zip(rooms) {
+        for (n, room) in (0..).zip(rooms) {
             wall.read(
-                At::from_duration(Duration::from_secs(second)),
+                At::from_duration(Duration::from_millis(n * apart)),
                 Some(room * MIB),
-                0,
             );
         }
         wall.rush(Outgrowth::default())
@@ -152,53 +142,63 @@ mod tests {
 
     #[test]
     fn room_that_lasts_is_no_rush() {
-        assert_eq!(rush(&[]), Rush::None);
-        assert_eq!(rush(&[100]), Rush::None, "one reading has no rate");
-        assert_eq!(rush(&[100, 100]), Rush::None);
-        assert_eq!(rush(&[100, 900]), Rush::None, "it grows");
+        assert_eq!(rush(1000, &[]), Rush::None);
+        assert_eq!(rush(1000, &[100]), Rush::None, "one reading has no rate");
+        assert_eq!(rush(1000, &[100, 100]), Rush::None);
+        assert_eq!(rush(1000, &[100, 900]), Rush::None, "it grows");
         // 100 MiB/s with 600 left: six seconds.
-        assert_eq!(rush(&[900, 800, 700, 600]), Rush::None);
+        assert_eq!(rush(1000, &[800, 700, 600]), Rush::None);
     }
 
     #[test]
     fn room_that_does_not_last_is_a_rush_by_how_long_it_lasts() {
-        // 100 MiB/s with 400 left, then with 300 and 200.
-        assert_eq!(rush(&[700, 600, 500, 400]), Rush::Soon);
-        assert_eq!(rush(&[600, 500, 400, 300]), Rush::Close);
-        assert_eq!(rush(&[500, 400, 300, 200]), Rush::Last);
-        assert_eq!(rush(&[300, 0]), Rush::Last);
+        // 100 MiB/s with 400 left, then with 240 and 180.
+        assert_eq!(rush(1000, &[600, 500, 400]), Rush::Soon);
+        assert_eq!(rush(1000, &[440, 340, 240]), Rush::Close);
+        assert_eq!(rush(1000, &[380, 280, 180]), Rush::Last);
+        assert_eq!(rush(1000, &[300, 0]), Rush::Last);
+        // The same, read four times a second.
+        assert_eq!(rush(250, &[475, 450, 425, 400]), Rush::Soon);
+        assert_eq!(rush(250, &[255, 230, 205, 180]), Rush::Last);
     }
 
     #[test]
-    fn a_burst_counts_by_its_share_of_the_last_readings() {
-        // 300 MiB in one second alone would last under three; over three
-        // seconds it lasts nine.
-        assert_eq!(rush(&[1200, 1200, 1200, 900]), Rush::None);
-        // What came before the last four readings is forgotten.
-        assert_eq!(rush(&[9000, 600, 600, 600, 600]), Rush::None);
+    fn a_burst_counts_by_its_share_of_the_last_two_seconds() {
+        // 400 MiB in one second alone would last three; over two seconds it
+        // lasts six.
+        assert_eq!(rush(1000, &[1600, 1600, 1200]), Rush::None);
+        assert_eq!(rush(1000, &[1600, 1200]), Rush::Soon);
+        // What came before is forgotten.
+        assert_eq!(rush(1000, &[9000, 600, 600, 600]), Rush::None);
+        let still = [&[2000, 1500, 1000, 500][..], &[400; 9]].concat();
+        assert_eq!(rush(250, &still), Rush::None);
     }
 
     #[test]
-    fn what_sandboxes_take_within_their_requests_counts_where_it_is_more() {
-        // The room stays as it is, since a borrower gives back as much.
+    fn readings_too_close_together_say_nothing() {
+        assert_eq!(rush(100, &[400, 300, 200, 100]), Rush::None);
+        assert_eq!(rush(100, &[600, 500, 400, 300, 200, 100]), Rush::Last);
+    }
+
+    #[test]
+    fn more_room_makes_it_last_longer() {
         let mut wall = Wall::default();
-        let mut rushes = Vec::new();
-        for second in 0..4 {
+        for (second, room) in [(0, 300), (1, 200), (2, 100)] {
             let at = At::from_duration(Duration::from_secs(second));
-            wall.read(at, Some(400 * MIB), 100 * MIB);
-            rushes.push(wall.rush(Outgrowth::default()));
+            wall.read(at, Some(room * MIB));
         }
-        // The first says what was taken before it, over a time not known.
-        assert_eq!(rushes, [Rush::None, Rush::Soon, Rush::Soon, Rush::Soon]);
+        assert!(!wall.lasts(Duration::from_secs(2), 0));
+        assert!(wall.lasts(Duration::from_secs(2), 100 * MIB));
     }
 
     #[test]
     fn a_reading_that_is_missing_forgets_the_rate() {
         let mut wall = Wall::default();
         let at = |secs| At::from_duration(Duration::from_secs(secs));
-        wall.read(at(0), Some(900 * MIB), 0);
-        wall.read(at(1), None, 0);
-        wall.read(at(2), Some(100 * MIB), 900 * MIB);
+        wall.read(at(0), Some(900 * MIB));
+        wall.read(at(1), None);
+        wall.read(at(2), Some(100 * MIB));
         assert_eq!(wall.rush(Outgrowth::default()), Rush::None);
+        assert_eq!(wall.read_at(), Some(at(2)));
     }
 }

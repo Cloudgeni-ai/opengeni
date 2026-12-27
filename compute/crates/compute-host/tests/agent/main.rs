@@ -205,6 +205,8 @@ struct World {
     memory_room: Mutex<Option<u64>>,
     /// What `memory_wall` answers.
     memory_wall: Mutex<Option<compute_engine::MemoryWall>>,
+    /// How often `memory_room` was read, once a sample, and `memory_wall`.
+    memory_reads: [AtomicUsize; 2],
     /// The VM named first and the reserve of every `drop_kept_cache`.
     kept_cache_drops: Mutex<Vec<(String, u64)>>,
     /// Each VM started: its name and the memory limit it started under.
@@ -1171,10 +1173,12 @@ impl Engine for Fake {
     }
 
     fn memory_room(&self) -> Result<Option<u64>, EngineError> {
+        self.world.memory_reads[0].fetch_add(1, Ordering::Relaxed);
         Ok(*self.world.memory_room.lock().unwrap())
     }
 
     fn memory_wall(&self) -> Result<Option<compute_engine::MemoryWall>, EngineError> {
+        self.world.memory_reads[1].fetch_add(1, Ordering::Relaxed);
         Ok(*self.world.memory_wall.lock().unwrap())
     }
 

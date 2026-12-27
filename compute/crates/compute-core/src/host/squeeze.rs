@@ -275,7 +275,8 @@ impl Host {
         self.available_memory = Some(available);
         self.settled_relief = 0;
         self.unread_claims = 0;
-        self.outgrowth_read(now);
+        self.outgrown.read_at = Some(now);
+        self.outgrown.fresh = true;
         self.measured_returns();
     }
 

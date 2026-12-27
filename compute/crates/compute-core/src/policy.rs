@@ -553,17 +553,18 @@ pub struct Outgrowth {
     pub settle: Duration,
     /// When the room below the wall, the most memory sandboxes may hold
     /// together before the kernel ends one of them, lasts less than this at
-    /// the rate it went lately, a sandbox the kernel does not hold to its
-    /// bound has its guest asked at once, without the `hold`, and without
-    /// the `descent` where the kernel's slowing of every sandbox is spent
-    /// too, or the room does not last a reading longer than `last_call`.
+    /// the rate it went lately, a sandbox the kernel cannot bring down to
+    /// its bound has its guest asked without the `hold`; one it still
+    /// brings down only once the room lasts hardly longer than `last_call`.
     pub soon: Duration,
     /// When that room lasts less than this, a VM whose guest was asked is
-    /// ended without waiting out its `answer`, or on the reading after the
-    /// one that follows an answer that freed enough: the memory of a VM that
-    /// ends takes over a second to come back, and the next reading comes a
-    /// second later.
+    /// ended without waiting out its `answer`: the memory of a VM that ends
+    /// takes over a second to come back.
     pub last_call: Duration,
+    /// How long after a guest answered that it freed at least `least` that
+    /// is due on the host, which its kernel hands back in steps two seconds
+    /// apart: its VM is not ended before, if the room lasts until then.
+    pub returns: Duration,
     /// How long after dropping the page cache kept for sandboxes within
     /// their request it may be dropped again: a sandbox that reads it
     /// back at once gains nobody anything, so meanwhile the host goes on as
@@ -586,7 +587,8 @@ impl Default for Outgrowth {
             answer: Duration::from_secs(15),
             settle: Duration::from_secs(10),
             soon: Duration::from_secs(5),
-            last_call: Duration::from_millis(2500),
+            last_call: Duration::from_secs(2),
+            returns: Duration::from_millis(2500),
             cache_rest: Duration::from_secs(60),
             least: 256 << 20,
             step: 64 << 20,

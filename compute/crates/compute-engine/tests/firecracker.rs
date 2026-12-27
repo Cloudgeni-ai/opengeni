@@ -1045,6 +1045,17 @@ async fn cache_a_vm_keeps_is_dropped_only_when_asked_for() {
     .unwrap();
     std::fs::write(parent.join("memory.min"), (4096 * MIB).to_string()).unwrap();
     let group = Cgroup::at(parent.clone());
+    // Booting the VM read a gigabyte of images on some machines, which
+    // nobody keeps: gone first, or dropping it would free the reserve alone.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let unkept = || {
+        let kept = neighbour.droppable_cache().unwrap();
+        group.droppable_cache().unwrap().saturating_sub(kept)
+    };
+    while unkept() > 64 * MIB && Instant::now() < deadline {
+        let _ = group.drop_cache(unkept());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let before = group.memory_current().unwrap();
     // 128 MiB of the reserve free under the high, and the wall 256 above.
     let high = before + 128 * MIB;

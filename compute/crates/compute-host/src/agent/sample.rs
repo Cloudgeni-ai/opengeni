@@ -319,6 +319,22 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
 }
 
 impl<E: Engine, S: Store> HostAgent<E, S> {
+    /// Whether the host is short enough of memory for the room below the
+    /// VMs' wall to be read more often than it samples (ADR 24): from
+    /// twice the low watermark down, so that a rate is known once the
+    /// watermark is reached.
+    pub(super) fn near_the_wall(&self) -> bool {
+        self.memory_policy
+            .zip(self.available_memory)
+            .is_some_and(|(memory, available)| available < 2 * memory.low_watermark)
+    }
+
+    /// Reads that room alone, between two samples.
+    pub(super) fn look_at_the_wall(&mut self) {
+        let wall = self.memory_wall();
+        self.input(wall);
+    }
+
     /// How far the VMs together are from the most the kernel lets them
     /// hold, and the page cache they keep, for the host's memory rule.
     fn memory_wall(&self) -> Input {

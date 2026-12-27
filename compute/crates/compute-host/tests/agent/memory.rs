@@ -5,6 +5,7 @@
 //! A sandbox in use is never paused for any of it.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use compute_core::{HostPolicy, MemoryPolicy, Outgrowth};
@@ -222,6 +223,37 @@ async fn cache_vms_keep_is_dropped_before_a_guest_is_shrunk() {
     assert_eq!(dropped.len(), 1, "{dropped:?}");
     assert_eq!(dropped[0].1, 512 * MIB, "until the low watermark is free");
 
+    *lab.world.memory_room.lock().unwrap() = None;
+    lab.assert_clean();
+}
+
+/// The room left below the wall is read with every sample, and between
+/// samples only while the host is close to short of memory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_wall_is_read_between_samples_only_near_the_low_watermark() {
+    let (lab, _observer) = lab().await;
+    // Of the room, once a sample, and of the wall, after it: read here in
+    // the other order, the wall is never ahead by a sample alone.
+    let reads = || {
+        let [samples, walls] = &lab.world.memory_reads;
+        let walls = walls.load(Ordering::Relaxed);
+        (samples.load(Ordering::Relaxed), walls)
+    };
+    let until = Instant::now() + Duration::from_secs(20);
+    // Twice the low watermark is 1 GiB.
+    *lab.world.memory_room.lock().unwrap() = Some(1024 * MIB);
+    while reads().0 < 10 {
+        assert!(Instant::now() < until, "timed out waiting for ten samples");
+        sleep(Duration::from_millis(10)).await;
+    }
+    let (samples, walls) = reads();
+    assert!(walls <= samples, "{walls} walls read in {samples} samples");
+
+    *lab.world.memory_room.lock().unwrap() = Some(1023 * MIB);
+    while reads().1 < reads().0 + 10 {
+        assert!(Instant::now() < until, "not read between samples");
+        sleep(Duration::from_millis(10)).await;
+    }
     *lab.world.memory_room.lock().unwrap() = None;
     lab.assert_clean();
 }
