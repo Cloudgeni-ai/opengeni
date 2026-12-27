@@ -152,14 +152,14 @@ mod tests {
 
     #[test]
     fn room_that_does_not_last_is_a_rush_by_how_long_it_lasts() {
-        // 100 MiB/s with 400 left, then with 240 and 180.
-        assert_eq!(rush(1000, &[600, 500, 400]), Rush::Soon);
-        assert_eq!(rush(1000, &[440, 340, 240]), Rush::Close);
-        assert_eq!(rush(1000, &[380, 280, 180]), Rush::Last);
+        // 100 MiB/s with 200 left, then with 150 and 100.
+        assert_eq!(rush(1000, &[400, 300, 200]), Rush::Soon);
+        assert_eq!(rush(1000, &[350, 250, 150]), Rush::Close);
+        assert_eq!(rush(1000, &[300, 200, 100]), Rush::Last);
         assert_eq!(rush(1000, &[300, 0]), Rush::Last);
         // The same, read four times a second.
         assert_eq!(rush(250, &[475, 450, 425, 400]), Rush::Soon);
-        assert_eq!(rush(250, &[255, 230, 205, 180]), Rush::Last);
+        assert_eq!(rush(250, &[195, 170, 145, 120]), Rush::Last);
     }
 
     #[test]

@@ -558,8 +558,9 @@ pub struct Outgrowth {
     /// brings down only once the room lasts hardly longer than `last_call`.
     pub soon: Duration,
     /// When that room lasts less than this, a VM whose guest was asked is
-    /// ended without waiting out its `answer`: the memory of a VM that ends
-    /// takes over a second to come back.
+    /// ended without waiting out its `answer`: the first gigabyte of a VM
+    /// that ends takes a quarter of a second to come back, and the reading
+    /// that finds it due may be a little late.
     pub last_call: Duration,
     /// How long after a guest answered that it freed at least `least` that
     /// is due on the host, which its kernel hands back in steps two seconds
@@ -587,7 +588,7 @@ impl Default for Outgrowth {
             answer: Duration::from_secs(15),
             settle: Duration::from_secs(10),
             soon: Duration::from_secs(5),
-            last_call: Duration::from_secs(2),
+            last_call: Duration::from_millis(1250),
             returns: Duration::from_millis(2500),
             cache_rest: Duration::from_secs(60),
             least: 256 << 20,

@@ -224,14 +224,15 @@ samples once a second.
   the low watermark is available:
   - When the room will not last 5 s, the guest of a VM the kernel cannot
     bring down to its bound is asked at once. One the host is still
-    bringing down is asked only when the room will not last 2.5 s: memory
+    bringing down is asked only when the room will not last 1.75 s: memory
     that compresses can take the kernel ten seconds to start on, and
     borrowing it should cost a sandbox speed, not programs. Its high is
     then lifted by 64 MiB instead of 256, which would be room taken from
     the others.
-  - When it will not last 2 s, the VM whose guest was asked is ended on
-    the next reading. A VM of 18 GiB gave nothing back for 0.16 s after it
-    was killed, 1 GiB after 0.23 s and all of it after 1.15 s.
+  - When it will not last 1.25 s, the VM whose guest was asked is ended
+    on the next reading. A VM of 18 GiB gave nothing back for 0.16 s after
+    it was killed, 1 GiB after 0.23 s and all of it after 1.15 s; the
+    rest is for a reading that comes late.
   - If its guest has answered that it freed at least 256 MiB, that is due
     2.5 s after the answer: a guest's kernel hands back what it freed in
     steps two seconds apart. Its VM is ended before then only if the room
