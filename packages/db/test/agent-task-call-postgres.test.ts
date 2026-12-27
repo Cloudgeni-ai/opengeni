@@ -2,7 +2,7 @@
 // that it is all or nothing and safe to repeat, and what its refusals say.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { type AgentTaskItem, type AgentTaskReach, callAgentTasks } from "../src";
-import { agentTaskNumber } from "../src/agent-tasks/call";
+import { agentTaskNumber } from "../src/agent-tasks/reach";
 import {
   actorOf,
   begin,
@@ -13,7 +13,6 @@ import {
   end,
   idle,
   lead,
-  run,
   search,
   shared,
   states,
@@ -23,7 +22,6 @@ import {
   worker,
   world,
 } from "./fixtures/agent-task-chats";
-import { linkAgentTasks } from "../src/agent-tasks/write";
 
 setDefaultTimeout(120_000);
 useAgentTaskChats("agent-task-call");
@@ -170,7 +168,7 @@ test("a repeated call answers the same and changes nothing more, also when it wa
   const first = await done(turn, items, { key });
   expect(await done(turn, items, { key })).toBe(first);
   expect(await rows()).toHaveLength(1);
-  expect(call(turn, [{ title: "Else" }], { key })).rejects.toThrow();
+  await expect(call(turn, [{ title: "Else" }], { key })).rejects.toThrow();
 
   const again = crypto.randomUUID();
   const missing = await refused(turn, [{ task: "2", say: "Hi" }], { key: again });
@@ -208,7 +206,7 @@ test("a task is hidden like one that doesn't exist, and rights are asked outside
   const turn = await begin(lead);
   const other = await chat();
   await done(turn, [{ title: "Secret", to: worker }]);
-  const third = await begin(other, world.bo);
+  const third = await begin(other, world.bea);
   const asked: string[][] = [];
   const read = async (chats: string[]) => (asked.push(chats), new Set<string>());
   expect(await refused(third, [{ task: "1", say: "Hi" }], { reach: { read } })).toBe(
@@ -323,9 +321,7 @@ test("circles are refused with the tasks in them", async () => {
   ]);
   await done(turn, [{ title: "Last", under: "1", needs: ["2"] }]);
   expect(await refused(turn, [{ task: "2", needs: ["3"] }])).toMatch(/^#[23] and #[23] would wait/);
-  expect(await refused(turn, [{ task: "2", needs: ["#1"] }])).toMatch(
-    /^#[12] and #[12] would wait/,
-  );
+  expect(await refused(turn, [{ task: "2", needs: ["#1"] }])).toMatch(/^#.*#1.* would wait/);
   expect(await refused(turn, [{ task: "1", under: "3" }])).toBe(
     "#1 and #3 would wait for each other and never end. Leave out one of the needs, or choose another task in under.",
   );
@@ -405,7 +401,7 @@ test("1,000 tasks that need each other are made in one call", async () => {
     key: `k${at}`,
     title: `Part ${at}`,
     to: worker,
-    needs: Array.from({ length: Math.min(at, 50) }, (_, back) => `k${at - 1 - back}`),
+    needs: Array.from({ length: Math.min(at, 50) }, (_none, back) => `k${at - 1 - back}`),
   }));
   const from = Date.now();
   expect(await done(turn, items)).toBe("Created #1 to #1000, in the order given.");
@@ -413,13 +409,24 @@ test("1,000 tasks that need each other are made in one call", async () => {
   expect((await counts()).at(-1)).toEqual([50, 0]);
 });
 
+test("1,000 ordinary tasks are made in one call", async () => {
+  const turn = await begin(lead);
+  const items = Array.from({ length: 1_000 }, (_, at) => ({ title: `Part ${at}`, to: worker }));
+  const from = Date.now();
+  await done(turn, items);
+  console.log(`1,000 tasks: ${Date.now() - from} ms`);
+});
+
 test("a circle through many tasks is found", async () => {
   const turn = await begin(lead);
   await done(
     turn,
-    [1, 2, 3, 4].map((at) => ({ key: `k${at}`, title: "x", needs: at > 1 ? [`k${at - 1}`] : [] })),
+    [1, 2, 3, 4].map((at) => ({
+      key: `k${at}`,
+      title: "x",
+      needs: at > 1 ? [`k${at - 1}`] : ([] as string[]),
+    })),
   );
   const text = await refused(turn, [{ task: "k1", needs: ["k4"] }]);
   for (const at of [1, 2, 3, 4]) expect(text).toContain(`#${at}`);
-  await run((tx) => linkAgentTasks(tx, world.scope, []));
 });

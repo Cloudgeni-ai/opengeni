@@ -139,6 +139,23 @@ async function readStanding(
   return await whichStand(tx, scope, facts, chats, ready);
 }
 
+/** Those of these tasks that stand still, by id, with the name of the standstill. */
+export async function standingAgentTasks(
+  tx: AgentTaskTx,
+  scope: AgentTaskScope,
+  facts: AgentTaskChatFacts,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  const ready = await rawRows<ReadyTask>(
+    tx,
+    sql`select ${readyColumns} from ${idList(ids)} asked (id)
+      join agent_tasks t on t.workspace_id = ${scope.workspaceId} and t.id = asked.id
+      where ${readySql}`,
+  );
+  const standing = await whichStand(tx, scope, facts, new Chats(tx, scope, facts), ready);
+  return new Map(standing.map((task) => [task.id, task.name]));
+}
+
 async function whichStand(
   tx: AgentTaskTx,
   scope: AgentTaskScope,

@@ -607,9 +607,10 @@ export {
   type AgentTaskCall,
   type AgentTaskCallAnswer,
   type AgentTaskItem,
-  type AgentTaskReach,
   callAgentTasks,
 } from "./agent-tasks/call";
+export type { AgentTaskReach } from "./agent-tasks/reach";
+export { type AgentTaskQuery, readAgentTasks } from "./agent-tasks/read";
 export { searchAndSendAgentTaskNews } from "./agent-tasks/deliver";
 export type { AgentTaskScope } from "./agent-tasks/facts";
 export { agentTaskSearchesAvailable, listAgentTaskSearches } from "./agent-tasks/search";

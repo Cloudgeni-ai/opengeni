@@ -21,6 +21,13 @@ import type { AgentTaskScope } from "./facts";
 import { tellAgentTaskNews } from "./news";
 import { AGENT_TASK_NEWS_ROOM, agentTaskNewsText } from "./news-text";
 import {
+  type AgentTaskReach,
+  agentTaskNumber,
+  askingWhoMayRead,
+  type MayRead,
+  seenAgentTasks,
+} from "./reach";
+import {
   type AgentTaskActor,
   type AgentTaskAnswer,
   agentTaskAssignmentKnownTo,
@@ -54,12 +61,6 @@ export type AgentTaskItem = {
   say?: string | undefined;
 };
 
-/** Which of these chats the caller may read, and which it may send a message. */
-export type AgentTaskReach = Record<
-  "read" | "message",
-  (chats: string[]) => Promise<ReadonlySet<string>>
->;
-
 export type AgentTaskCall = AgentTaskScope & {
   actor: Extract<SessionCommandActor, { type: "agent_attempt" }>;
   /** The same for a repeated call, which then gets the same answer. */
@@ -81,21 +82,7 @@ class Refused extends Error {
   }
 }
 
-/** Chats whose rights haven't been asked. The call is taken back, and made again with the answer. */
-class MustAsk extends Error {
-  constructor(readonly chats: string[]) {
-    super("An agent task names chats whose access is not known yet");
-  }
-}
-
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const NUMBER = /^#?0*([1-9]\d{0,8})$/;
-
-/** A task's number, given as `120` or `#120`. Anything else names it by its key. */
-export function agentTaskNumber(ref: string): number | null {
-  const [, digits] = NUMBER.exec(ref.trim()) ?? [];
-  return digits === undefined ? null : Number(digits);
-}
 
 export async function callAgentTasks(
   db: Database,
@@ -106,25 +93,16 @@ export async function callAgentTasks(
   ].filter((id) => id !== input.actor.sessionId);
   const mayMessage =
     receivers.length > 0 ? await input.reach.message(receivers) : new Set<string>();
-  const mayRead = new Map<string, boolean>();
-  for (;;) {
-    try {
-      return await runIdempotentPersistenceTransaction(
-        { stage: "agent_tasks.call", eventTypes: [] },
-        () =>
-          // Without a person: rights are checked here, and a hidden task would not be counted.
-          withWorkspaceRls(db, input.workspaceId, async (scoped) =>
-            scoped.transaction((tx) =>
-              answerOnce(tx as unknown as Database, input, receivers, mayMessage, mayRead),
-            ),
-          ),
-      );
-    } catch (error) {
-      if (!(error instanceof MustAsk)) throw error;
-      const allowed = await input.reach.read(error.chats);
-      for (const id of error.chats) mayRead.set(id, allowed.has(id));
-    }
-  }
+  return await askingWhoMayRead(input.reach, (mayRead) =>
+    runIdempotentPersistenceTransaction({ stage: "agent_tasks.call", eventTypes: [] }, () =>
+      // Without a person: rights are checked here, and a hidden task would not be counted.
+      withWorkspaceRls(db, input.workspaceId, async (scoped) =>
+        scoped.transaction((tx) =>
+          answerOnce(tx as unknown as Database, input, receivers, mayMessage, mayRead),
+        ),
+      ),
+    ),
+  );
 }
 
 async function answerOnce(
@@ -132,7 +110,7 @@ async function answerOnce(
   input: AgentTaskCall,
   receivers: string[],
   mayMessage: ReadonlySet<string>,
-  mayRead: ReadonlyMap<string, boolean>,
+  mayRead: MayRead,
 ): Promise<AgentTaskCallAnswer | "replaced"> {
   const { accountId, workspaceId, actor, items } = input;
   const scope = { accountId, workspaceId };
@@ -177,7 +155,8 @@ async function answerOnce(
     if (error.unread.length > 0) {
       const news = { assignments: [], groups: error.unread };
       const words = await agentTaskNewsText(tx, scope, person, news, AGENT_TASK_NEWS_ROOM);
-      if (!words) throw new Error("Unread results of an agent task have no words");
+      if (!words)
+        throw new Error("Unread results of an agent task have no words", { cause: error });
       // Said by this answer, though the call itself was taken back.
       await tellAgentTaskNews(tx, scope, { sessionId, turnId }, words.news, new Date());
       text = `${text}\n\n${words.text}`;
@@ -211,7 +190,7 @@ class Call {
     private readonly scope: AgentTaskScope,
     private readonly by: AgentTaskActor & { sessionId: string; turnId: string },
     private readonly mayMessage: ReadonlySet<string>,
-    private readonly mayRead: ReadonlyMap<string, boolean>,
+    private readonly mayRead: MayRead,
   ) {}
 
   async make(items: readonly AgentTaskItem[]): Promise<string> {
@@ -279,13 +258,16 @@ class Call {
         (ref): ref is string => ref !== undefined && agentTaskNumber(ref) === null,
       ),
     );
-    if (keys.length === 0) return;
-    const rows = await rawRows<{ key: string; id: string; number: number; state: string }>(
-      this.tx,
-      sql`select key, id, number, state from agent_tasks
-        where workspace_id = ${this.scope.workspaceId} and key_session_id = ${this.by.sessionId}
-          and ${anyOf(sql`key`, [...new Set(keys)], "text")}`,
-    );
+    const rows =
+      keys.length === 0
+        ? []
+        : await rawRows<{ key: string; id: string; number: number; state: string }>(
+            this.tx,
+            sql`select key, id, number, state from agent_tasks
+              where workspace_id = ${this.scope.workspaceId}
+                and key_session_id = ${this.by.sessionId}
+                and ${anyOf(sql`key`, [...new Set(keys)], "text")}`,
+          );
     for (const { key, ...task } of rows) this.byKey.set(key, task);
     for (const [place, { task, key }] of items.entries()) {
       if (task !== undefined || key === undefined || this.byKey.has(key)) continue;
@@ -613,15 +595,7 @@ class Call {
     return task;
   }
 
-  /** Whoever can see the chat that asked or the one that owns it sees a task, and the person who asked. */
   private sees(task: AgentTaskRow): boolean {
-    const { sessionId, subjectId } = this.by;
-    if (task.owner === sessionId || task.asker === sessionId) return true;
-    if (subjectId !== null && task.askedBy === subjectId) return true;
-    const chats = [task.owner, task.asker].filter((id) => id !== null);
-    if (chats.some((id) => this.mayRead.get(id))) return true;
-    const unknown = chats.filter((id) => !this.mayRead.has(id));
-    if (unknown.length > 0) throw new MustAsk(unknown);
-    return false;
+    return seenAgentTasks(this.by, this.mayRead, [task]).length > 0;
   }
 }

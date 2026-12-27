@@ -127,7 +127,7 @@ function assignmentText(task: Task): string {
 }
 
 /** Why it stands still, from the name of the standstill (`standstill` in rules.ts). */
-function why(name: string, owner: string | null): string {
+export function whyItStands(name: string, owner: string | null): string {
   const reason = name.slice(name.indexOf("/") + 1);
   if (reason === "nobody" || owner === null) return "Nobody owns it.";
   const event = reason.slice(reason.indexOf(":") + 1).split(":")[0]!;
@@ -190,7 +190,7 @@ function groupText(
     if (!shown) continue;
     const line =
       shown === task
-        ? `#${task.number} stands still: ${task.title}. ${why(item.name, task.owner)}`
+        ? `#${task.number} stands still: ${task.title}. ${whyItStands(item.name, task.owner)}`
         : `#${shown.number} is held up by a task below it that you can't open: ${shown.title}.`;
     if (say(line)) standing.add(shown.number);
     else cutOff += 1;
