@@ -322,11 +322,12 @@
     display: none;
   }
 
-  /* As on the narrowest screens: the words take the voice menu's room, and
-     for a refused camera the mutes' too. */
+  /* As on the narrowest screens: the words take the room of the voice
+     menu's arrow, unless its menu is open, and for a refused camera the mutes'
+     too. */
   [data-og-responsive-basis="container"]
     .og-composer-footer
-    .og-realtime-control[data-live-notice]
+    .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
     .og-realtime-model-trigger,
   [data-og-responsive-basis="container"]
     .og-composer-footer
@@ -337,7 +338,7 @@
 
   [data-og-responsive-basis="container"]
     .og-composer-footer
-    .og-realtime-control[data-live-notice]
+    .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
     .og-realtime-primary {
     border-radius: var(--og-radius-full);
   }

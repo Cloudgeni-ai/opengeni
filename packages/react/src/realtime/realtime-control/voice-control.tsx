@@ -359,6 +359,7 @@ export function RealtimeVoiceControl(props: {
       data-call-open={modeOwned ? "" : undefined}
       data-reconnecting={showReconnecting ? "" : undefined}
       data-live-notice={liveNotice}
+      data-voice-menu-open={pickerOpen ? "" : undefined}
       data-long-end-label={endsCall && mainLabel.length > LONG_END_LABEL ? "" : undefined}
       className={cn(
         "og-realtime-control inline-flex shrink-0 items-center",

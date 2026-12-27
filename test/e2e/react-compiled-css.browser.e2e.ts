@@ -414,6 +414,12 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
         longEndLabel: read(395, "sound", true),
         camera: read(395, "camera"),
         narrow: read(300, "sound"),
+        narrowMenuOpen: (() => {
+          control.setAttribute("data-voice-menu-open", "");
+          const visible = read(300, "sound");
+          control.removeAttribute("data-voice-menu-open");
+          return visible;
+        })(),
         narrowCamera: read(300, "camera"),
         wide: read(700, "camera", true),
       };
@@ -423,6 +429,8 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
       longEndLabel: ["mute-microphone", "end-call", "arrow"],
       camera: ["mute-microphone", "end-call", "arrow"],
       narrow: ["mute-microphone", "end-call"],
+      // The menu hangs from its arrow.
+      narrowMenuOpen: ["mute-microphone", "end-call", "arrow"],
       narrowCamera: ["end-call"],
       wide: ["mute-microphone", "mute-output", "end-call", "end-label", "arrow"],
     });

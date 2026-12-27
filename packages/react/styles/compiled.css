@@ -15322,10 +15322,10 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   }
 }
 @media (max-width: 359.98px) {
-  :where(.og-root).og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-model-trigger,:where(.og-root) .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-model-trigger,:where(.og-root) .og-composer-footer .og-realtime-control[data-live-notice="camera"] .og-realtime-mutes,:where(.og-root)  .og-composer-footer .og-realtime-control[data-live-notice="camera"] .og-realtime-mutes {
+  :where(.og-root).og-composer-footer .og-realtime-control[data-live-notice]:not([data-voice-menu-open]) .og-realtime-model-trigger,:where(.og-root) .og-composer-footer .og-realtime-control[data-live-notice]:not([data-voice-menu-open]) .og-realtime-model-trigger,:where(.og-root) .og-composer-footer .og-realtime-control[data-live-notice="camera"] .og-realtime-mutes,:where(.og-root)  .og-composer-footer .og-realtime-control[data-live-notice="camera"] .og-realtime-mutes {
     display: none;
   }
-  :where(.og-root).og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-primary,:where(.og-root) .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-primary {
+  :where(.og-root).og-composer-footer .og-realtime-control[data-live-notice]:not([data-voice-menu-open]) .og-realtime-primary,:where(.og-root) .og-composer-footer .og-realtime-control[data-live-notice]:not([data-voice-menu-open]) .og-realtime-primary {
     border-radius: var(--og-radius-full);
   }
 }
@@ -15841,10 +15841,10 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   :where(.og-root)[data-og-responsive-basis="container"] .og-realtime-end-label,:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-end-label {
     display: none;
   }
-  :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-model-trigger,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-model-trigger,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice="camera"] .og-realtime-mutes,:where(.og-root)  [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice="camera"] .og-realtime-mutes {
+  :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice]:not([data-voice-menu-open]) .og-realtime-model-trigger,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice]:not([data-voice-menu-open]) .og-realtime-model-trigger,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice="camera"] .og-realtime-mutes,:where(.og-root)  [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice="camera"] .og-realtime-mutes {
     display: none;
   }
-  :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-primary,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-primary {
+  :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice]:not([data-voice-menu-open]) .og-realtime-primary,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice]:not([data-voice-menu-open]) .og-realtime-primary {
     border-radius: var(--og-radius-full);
   }
 }

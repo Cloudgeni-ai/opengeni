@@ -936,15 +936,20 @@
   }
 }
 
-/* The narrowest rows: the voice menu waits until the words are gone, and so do
-   both mutes for the few seconds that a call says the camera isn't allowed. */
+/* The narrowest rows: the voice menu's arrow waits until the words are gone,
+   unless its menu is open and hangs from it. So do both mutes, for the few
+   seconds that a call says the camera isn't allowed. */
 @media (max-width: 359.98px) {
-  .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-model-trigger,
+  .og-composer-footer
+    .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
+    .og-realtime-model-trigger,
   .og-composer-footer .og-realtime-control[data-live-notice="camera"] .og-realtime-mutes {
     display: none;
   }
 
-  .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-primary {
+  .og-composer-footer
+    .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
+    .og-realtime-primary {
     border-radius: var(--og-radius-full);
   }
 }
