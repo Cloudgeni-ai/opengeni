@@ -71,13 +71,16 @@ export function toldCounts(facts: AgentTaskChatFacts): SQL {
     where heard_in.id = told.turn_id and heard_in.ended = 'cut_off')`;
 }
 
-/** The owner of row `t` has been told of it as it is now. */
+/**
+ * The owner of row `t` has been told of it as it is now. `is not distinct from`
+ * keeps PostgreSQL to the task's index: the chat's holds all it was ever told.
+ */
 export function ownerHeard(facts: AgentTaskChatFacts): SQL {
-  return sql`exists (
+  return sql`(t.owner_session_id is not null and exists (
     select 1 from agent_task_told told
     where told.workspace_id = t.workspace_id and told.task_id = t.id
-      and told.session_id = t.owner_session_id and told.kind = 'assignment'
-      and told.name = ${assignmentNameSql} and ${toldCounts(facts)})`;
+      and told.session_id is not distinct from t.owner_session_id and told.kind = 'assignment'
+      and told.name = ${assignmentNameSql} and ${toldCounts(facts)}))`;
 }
 
 /** Row `t` can be worked on: open, and nothing it waits for is. */
