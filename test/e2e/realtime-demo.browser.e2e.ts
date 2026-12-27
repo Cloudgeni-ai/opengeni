@@ -138,10 +138,12 @@ describe("public realtime React demo browser acceptance", () => {
     await page.keyboard.press("Escape");
 
     await page.getByRole("button", { name: "Simulate reconnect" }).click();
-    await expectLabel(primary, "Retry voice connection");
     await expectPhase(primary, "reconnecting");
+    await expectLabel(primary, "End call");
     await capture(page, "07-reconnecting-desktop.png");
-    await primary.click();
+    await openPicker(existing);
+    await page.getByRole("menuitem", { name: "Retry connection" }).click();
+    await expectPhase(primary, "listening");
     await expectLabel(primary, "End call");
 
     await primary.click();

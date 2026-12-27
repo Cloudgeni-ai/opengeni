@@ -250,7 +250,11 @@ export function RealtimeActionGlyph(props: {
   endsCall: boolean;
   reduceMotion: boolean;
 }) {
-  if (["connecting", "reconnecting", "stopping"].includes(props.phase)) {
+  // While reconnecting the button hangs up, and looks like it.
+  if (
+    ["connecting", "stopping"].includes(props.phase) ||
+    (props.phase === "reconnecting" && !props.endsCall)
+  ) {
     return <LoaderCircleIcon className="size-3.5 animate-og-spin" aria-hidden />;
   }
   if (props.endsCall) return <PhoneOffIcon className="size-3.5" aria-hidden />;

@@ -1406,6 +1406,94 @@ describe("ordinary session Codex realtime control", () => {
     expect(text()).toBeUndefined();
   });
 
+  test.each(["split", "context", "settings-only", "none"] as const)(
+    "while a call reconnects its button hangs up, and trying again is in the menu (%s)",
+    async (modelMenu) => {
+      const pressed: string[] = [];
+      const render = async (microphone: SessionRealtimeControllerSnapshot["microphone"]) =>
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <RealtimeVoiceControl
+                modelMenu={modelMenu}
+                snapshot={{
+                  ...idle,
+                  status: "recovering",
+                  realtimeId: activeMode.id,
+                  mode: activeMode,
+                  microphone,
+                  reconnectAttempt: 1,
+                  diagnostic: {
+                    kind: "reconnect",
+                    message: "The connection was lost",
+                    recoverable: true,
+                    connectionGeneration: 1,
+                    attempt: 1,
+                  },
+                }}
+                canStart
+                modelAvailable
+                selectedModel={settingsModel}
+                models={[settingsModel]}
+                onStart={async () => void pressed.push("start")}
+                onStop={async () => void pressed.push("stop")}
+                onRetry={async () => void pressed.push("retry")}
+                onRetryAudibleOutput={async () => undefined}
+                onSetInputMuted={() => undefined}
+                onSetOutputMuted={() => undefined}
+              />
+            </TooltipProvider>,
+          ),
+        );
+      const button = () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="realtime-primary-action"]')!;
+
+      // `track_ended`: the call looks for another microphone by itself.
+      for (const microphone of ["active", "acquiring", "track_ended"] as const) {
+        await render(microphone);
+        expect(button().getAttribute("aria-label")).toBe("End call");
+        expect(button().hasAttribute("data-ends-call")).toBe(true);
+        // A phone, not a spinner: it must look like what it does.
+        expect(button().querySelector(".lucide-phone-off")).not.toBeNull();
+        expect(button().querySelector(".animate-og-spin")).toBeNull();
+        await act(async () => button().click());
+        expect(pressed.splice(0)).toEqual(["stop"]);
+      }
+
+      // The call waits until the person allows or plugs in a microphone.
+      for (const microphone of [
+        "permission_denied",
+        "device_not_found",
+        "device_unavailable",
+        "acquisition_failed",
+      ] as const) {
+        await render(microphone);
+        expect(button().getAttribute("aria-label")).toBe("Retry voice connection");
+        expect(button().hasAttribute("data-ends-call")).toBe(false);
+        await act(async () => button().click());
+        expect(pressed.splice(0)).toEqual(["retry"]);
+      }
+
+      if (modelMenu === "none") return;
+      await render("active");
+      await act(async () => {
+        if (modelMenu === "context")
+          button().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+        else
+          container
+            .querySelector('[aria-haspopup="menu"]')!
+            .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+      const item = (label: string) =>
+        [...document.body.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-item"]')].find(
+          (node) => node.textContent === label,
+        );
+      expect(item("End call")).toBeDefined();
+      await act(async () => item("Retry connection")!.click());
+      expect(pressed).toEqual(["retry"]);
+    },
+  );
+
   test("a call counts as on (the host hides Stop) only while live or reconnecting", async () => {
     const live = { ...idle, realtimeId: activeMode.id, mode: activeMode };
     expect(realtimeCallLive(idle)).toBe(false);

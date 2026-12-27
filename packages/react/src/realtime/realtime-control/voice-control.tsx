@@ -59,6 +59,10 @@ import {
 /** How long a call reconnects before it says so in words. */
 const RECONNECTING_TEXT_DELAY_MS = 2_000;
 
+/** Microphone failures a call doesn't retry by itself. */
+const MICROPHONE_WAITS_FOR_PERSON: ReadonlySet<SessionRealtimeControllerSnapshot["microphone"]> =
+  new Set(["permission_denied", "device_not_found", "device_unavailable", "acquisition_failed"]);
+
 export function RealtimeVoiceControl(props: {
   snapshot: SessionRealtimeControllerSnapshot;
   canStart: boolean;
@@ -199,6 +203,10 @@ export function RealtimeVoiceControl(props: {
     props.snapshot.status !== "stopping" &&
     props.snapshot.status !== "active" &&
     props.snapshot.diagnostic?.recoverable === true;
+  // A lost connection is retried by itself, so the main action still hangs up
+  // and another try is in the menu. Only a microphone the person has to allow
+  // or plug in waits for them: then trying again is the main action.
+  const retryIsMain = retryConnection && MICROPHONE_WAITS_FOR_PERSON.has(props.snapshot.microphone);
   const audioBlocked =
     !busy && props.snapshot.audibleOutput === "blocked" && !props.snapshot.outputMuted;
   // A call that ended in a failure keeps its reason on screen, not only in a
@@ -218,7 +226,7 @@ export function RealtimeVoiceControl(props: {
   const cancelsStart = busy && !props.snapshot.busyRetry?.reconnecting;
   const mainLabel = audioBlocked
     ? t("realtime.realtimeControl.resumeVoiceAudio")
-    : retryConnection
+    : retryIsMain
       ? t("realtime.realtimeControl.retryVoiceConnection")
       : modeOwned
         ? cancelsStart
@@ -233,7 +241,7 @@ export function RealtimeVoiceControl(props: {
             : t("realtime.realtimeControl.startVoice");
   const runMainAction = audioBlocked
     ? props.onRetryAudibleOutput
-    : retryConnection
+    : retryIsMain
       ? props.onRetry
       : modeOwned
         ? props.onStop
@@ -246,7 +254,7 @@ export function RealtimeVoiceControl(props: {
   // While a call is open the main action hangs up. It reads as hanging up (a
   // red, labelled phone), never as a square beside the agent's Stop: ending
   // a call must not look like stopping the work.
-  const endsCall = modeOwned && !audioBlocked && !retryConnection;
+  const endsCall = modeOwned && !audioBlocked && !retryIsMain;
   const diagnosticsVisible = !settingsOnly && props.showDiagnostics;
   // `context`: no caret. Right-click (or Shift+F10) and a long press on the
   // button open the same voice menu, so the bar keeps one round button.
