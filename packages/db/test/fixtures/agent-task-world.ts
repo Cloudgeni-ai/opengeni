@@ -122,7 +122,7 @@ export class TaskWorld {
   private left: Task[] = [];
   private readonly toldIn = new Map<Group, Told[]>();
   /** Answers worked out since the last change, and who has what. */
-  private answers = new Map<Chat, ChatNews>();
+  private readonly answers = new Map<Chat, ChatNews>();
   private answersAt = 0;
   private has: { owned: Map<Chat, Task[]>; asked: Map<Chat, Group[]> } | null = null;
 
@@ -153,7 +153,7 @@ export class TaskWorld {
     if (this.has) return this.has;
     const owned = new Map<Chat, Task[]>();
     const asked = new Map<Chat, Group[]>();
-    const put = <Item>(lists: Map<Chat, Item[]>, chat: Chat | null, item: Item) => {
+    const put = <Thing>(lists: Map<Chat, Thing[]>, chat: Chat | null, item: Thing) => {
       if (!chat) return;
       const list = lists.get(chat);
       if (list) list.push(item);
@@ -161,7 +161,8 @@ export class TaskWorld {
     };
     for (const task of this.tasks) put(owned, task.owner, task);
     for (const group of this.groups) put(asked, this.asker(group), group);
-    return (this.has = { owned, asked });
+    this.has = { owned, asked };
+    return this.has;
   }
 
   // Chats
