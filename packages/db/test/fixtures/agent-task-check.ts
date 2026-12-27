@@ -21,8 +21,8 @@ export type SeenChat = {
   hasGivenUp: boolean;
   /** Its running turn. */
   turn: number | null;
-  /** It waits for something outside, and will be started again. */
-  waits: boolean;
+  /** The turn in which it chose to wait, while it still does. A new turn ends the wait. */
+  waitTurn: number | null;
 };
 
 export type SeenTask = {
@@ -59,14 +59,14 @@ export class StandstillCheck {
   private readonly waited = new Map<number, number>();
   private readonly waiting = new Set<number>();
   private readonly hearings: Hearing[] = [];
-  private readonly ended = new Map<number, boolean>();
+  private readonly ended = new Map<number, "cut off" | "waited" | "done">();
   /** Since when a responsible chat has been neither told nor offered to be. */
   private keptBack = new Map<string, number>();
   /** Standstills seen so far, for those who want to know that a run met some. */
   readonly stands = new Set<string>();
 
-  turnEnded(turn: number, normally: boolean): void {
-    this.ended.set(turn, normally);
+  turnEnded(turn: number, how: "cut off" | "waited" | "done"): void {
+    this.ended.set(turn, how);
   }
 
   /** Names this exact standstill of a task, or null while it can move or waits. */
@@ -76,7 +76,7 @@ export class StandstillCheck {
     let why: string;
     if (!owner) why = "nobody";
     else if (owner.stopped) why = `stop ${owner.stops}`;
-    else if (owner.hasGivenUp && owner.turn === null && !owner.waits) why = `gave up ${owner.gaveUp}`;
+    else if (owner.hasGivenUp && owner.turn === null && owner.waitTurn === null) why = `gave up ${owner.gaveUp}`;
     else return null;
     const waits = this.waited.get(task.id) ?? 0;
     return `#${task.id}: ${why}, owner ${task.epoch}, opened ${task.settled}, waited ${waits}`;
@@ -155,20 +155,21 @@ export class StandstillCheck {
       const heard = this.hearings.filter(
         (hearing) => hearing.stand === stand && hearing.chat === id && this.holds(seen, task, hearing),
       );
-      const endedNormally = heard.some((hearing) => this.ended.get(hearing.turn) === true);
-      if (!endedNormally || chat.waits) return chat;
+      // Told and did nothing. A wait it made then is over, or still holds.
+      if (heard.some(({ turn }) => turn === chat.waitTurn)) return chat;
+      if (!heard.some(({ turn }) => this.ended.get(turn) === "done")) return chat;
     }
     return null;
   }
 
-  /** It was told in the running turn, or was told and chose to wait. */
+  /** It was told in the running turn, or chose to wait in the turn it was told. */
   private isActing(chat: SeenChat, stand: string): boolean {
     const heard = this.hearings.filter(
       (hearing) => hearing.stand === stand && hearing.chat === chat.id,
     );
     return heard.some(
       (hearing) =>
-        hearing.turn === chat.turn || (chat.waits && this.ended.get(hearing.turn) === true),
+        hearing.turn === chat.turn || hearing.turn === chat.waitTurn,
     );
   }
 

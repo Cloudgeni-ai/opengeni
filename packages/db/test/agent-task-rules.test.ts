@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   groupIsDue,
-  PROBLEMS_WAIT_AT_MOST_MS,
+  NEWS_WAITS_AT_MOST_MS,
   responsibleAsker,
   standstill,
   type Asker,
@@ -48,8 +48,7 @@ describe("who is responsible", () => {
   const asker = (facts: Partial<Asker> = {}): Asker => ({
     canGoOn: true,
     gaveUpOnIt: false,
-    told: "no",
-    waits: false,
+    heard: "untold",
     ...facts,
   });
 
@@ -63,20 +62,19 @@ describe("who is responsible", () => {
   });
 
   test("a chat that was told keeps it while its turn runs or it waits, and then it goes up", () => {
-    expect(responsibleAsker([asker({ told: "running" }), asker()])).toEqual({
+    expect(responsibleAsker([asker({ heard: "acting" }), asker()])).toEqual({
       index: 0,
       tell: false,
     });
-    expect(responsibleAsker([asker({ told: "ended", waits: true }), asker()])).toEqual({
-      index: 0,
-      tell: false,
+    expect(responsibleAsker([asker({ heard: "passed" }), asker()])).toEqual({
+      index: 1,
+      tell: true,
     });
-    expect(responsibleAsker([asker({ told: "ended" }), asker()])).toEqual({ index: 1, tell: true });
   });
 
   test("nobody when no chat is left", () => {
     expect(responsibleAsker([])).toBeNull();
-    expect(responsibleAsker([asker({ told: "ended" }), asker({ canGoOn: false })])).toBeNull();
+    expect(responsibleAsker([asker({ heard: "passed" }), asker({ canGoOn: false })])).toBeNull();
   });
 });
 
@@ -87,6 +85,7 @@ describe("when an asker hears of a group", () => {
     problemsTold: 0,
     msSinceTold: 0,
     allSettled: false,
+    atRest: false,
   };
 
   test("of results when the last task is settled", () => {
@@ -108,8 +107,8 @@ describe("when an asker hears of a group", () => {
 
   test("of a single problem after an hour at the latest", () => {
     const one = { ...group, untoldProblems: 1, problemsTold: 100 };
-    expect(groupIsDue({ ...one, msSinceTold: PROBLEMS_WAIT_AT_MOST_MS - 1 })).toBe(false);
-    expect(groupIsDue({ ...one, msSinceTold: PROBLEMS_WAIT_AT_MOST_MS })).toBe(true);
+    expect(groupIsDue({ ...one, msSinceTold: NEWS_WAITS_AT_MOST_MS - 1 })).toBe(false);
+    expect(groupIsDue({ ...one, msSinceTold: NEWS_WAITS_AT_MOST_MS })).toBe(true);
   });
 });
 
@@ -148,7 +147,7 @@ describe("hard cases", () => {
         const items = groups.flatMap((group) => group.items);
         const standing = items.filter((item) => item.stands).map((item) => item.task.id);
         expect(check.told(seen, chat.id, turn, standing)).toEqual([]);
-        check.turnEnded(turn, normally);
+        check.turnEnded(turn, !normally ? "cut off" : waitsUntil !== null ? "waited" : "done");
         world.end(chat, normally, waitsUntil);
         holds();
         return items.map((item) => item.task);
@@ -205,16 +204,56 @@ describe("hard cases", () => {
     expect([hears(middle), hears(lead)]).toEqual([[], []]);
   });
 
-  test("a chat that chooses to wait keeps it until the wait is over", () => {
+  test("a chat that chooses to wait keeps it, and is told again when the wait is over", () => {
     const { world, chats, give, turn, hears } = start(4);
     const [lead, middle, worker] = chats;
     const [parent] = give(lead, null, middle);
     const [child] = give(middle, parent, worker);
     world.stop(worker);
     turn(middle, true, 1000);
-    expect(hears(lead)).toEqual([]);
+    expect([hears(middle), hears(lead)]).toEqual([[], []]);
+    // Something else starts it, and that ends the wait.
     turn(middle);
+    world.now += NEWS_WAITS_AT_MOST_MS;
+    expect(hears(lead)).toEqual([]);
+    expect(turn(middle)).toEqual([child]);
     expect(hears(lead)).toEqual([child]);
+  });
+
+  test("a wait for something else doesn't take a task back", () => {
+    const { world, chats, give, turn, hears } = start(4);
+    const [lead, middle, worker] = chats;
+    const [parent] = give(lead, null, middle);
+    const [child] = give(middle, parent, worker);
+    world.stop(worker);
+    expect(turn(middle)).toEqual([child]);
+    turn(middle, true, 1000);
+    expect(hears(lead)).toEqual([child]);
+  });
+
+  test("a result doesn't wait for a task that stands still", () => {
+    const { world, chats, give, turn, hears, holds } = start(4);
+    const [lead, one, two] = chats;
+    const [stopped, other] = give(lead, null, one, two);
+    world.stop(one);
+    expect(turn(lead)).toEqual([stopped]);
+    world.settle(two, other, world.assignment(other), "done");
+    expect(hears(lead)).toEqual([]);
+    world.now += NEWS_WAITS_AT_MOST_MS;
+    holds();
+    expect(turn(lead)).toEqual([other]);
+  });
+
+  test("a person sees the result while the chat that asked can't be told", () => {
+    const { world, chats, give, turn } = start(3);
+    const [lead, one] = chats;
+    const [task] = give(lead, null, one);
+    world.stop(lead);
+    world.settle(one, task, world.assignment(task), "done");
+    expect(world.shownResults()).toEqual([task]);
+    world.comeBack(lead);
+    expect(world.shownResults()).toEqual([]);
+    expect(turn(lead)).toEqual([task]);
   });
 
   test("a new owner of the parent hears of everything under it, told before or not", () => {
@@ -285,7 +324,7 @@ describe("hard cases", () => {
     expect(turn(lead)).toEqual([second]);
     drop(third);
     expect(hears(lead)).toEqual([]);
-    world.now += PROBLEMS_WAIT_AT_MOST_MS;
+    world.now += NEWS_WAITS_AT_MOST_MS;
     expect(hears(lead)).toEqual([third]);
   });
 

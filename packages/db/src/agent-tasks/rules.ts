@@ -69,13 +69,12 @@ export type Asker = {
   /** It owns the task and gave up on it, so there is nothing to tell. */
   gaveUpOnIt: boolean;
   /**
-   * Whether it was told of this standstill, in the place it still has: in the
-   * turn that runs now, or in one that ended normally. A turn that was cut off
-   * doesn't count.
+   * What it did about this standstill, in the place it still has. `acting`: it
+   * was told in the turn that runs now, or chose in that very turn to wait and
+   * still does. `passed`: it was told, and its turn ended normally without a
+   * wait. A turn that was cut off, or a wait that is over, counts as `untold`.
    */
-  told: "no" | "running" | "ended";
-  /** It chose to wait and will be started again. */
-  waits: boolean;
+  heard: "untold" | "acting" | "passed";
 };
 
 /**
@@ -86,22 +85,22 @@ export function responsibleAsker(
   askers: readonly Asker[],
 ): { index: number; tell: boolean } | null {
   for (const [index, asker] of askers.entries()) {
-    if (!asker.canGoOn || asker.gaveUpOnIt) continue;
-    if (asker.told === "ended" && !asker.waits) continue;
-    return { index, tell: asker.told === "no" };
+    if (!asker.canGoOn || asker.gaveUpOnIt || asker.heard === "passed") continue;
+    return { index, tell: asker.heard === "untold" };
   }
   return null;
 }
 
-/** A problem never waits longer than this to be told together with others. */
-export const PROBLEMS_WAIT_AT_MOST_MS = 60 * 60_000;
+/** News that is ready never waits longer than this to be told together with other news. */
+export const NEWS_WAITS_AT_MOST_MS = 60 * 60_000;
 
 /**
  * What an asker hears of one group of tasks, now or not yet. Results come
  * together, when the last task of the group is settled. Problems, which are
  * dropped tasks and those that stand still, don't wait for that: they are told
  * at the 1st, 2nd, 4th, 8th and so on, and at the latest an hour after the last
- * ones. What is untold comes along with either.
+ * ones. When what is left of the group stands still, results don't wait for it
+ * longer than that hour either. What is untold comes along with any of these.
  */
 export function groupIsDue(group: {
   untoldResults: number;
@@ -111,10 +110,13 @@ export function groupIsDue(group: {
   /** Since the asker last heard of the group, or null. */
   msSinceTold: number | null;
   allSettled: boolean;
+  /** A task in it stands still, and no other open one can be worked on. */
+  atRest: boolean;
 }): boolean {
-  if (group.untoldProblems > 0) {
-    if (group.untoldProblems >= group.problemsTold) return true;
-    if (group.msSinceTold === null || group.msSinceTold >= PROBLEMS_WAIT_AT_MOST_MS) return true;
-  }
-  return group.allSettled && group.untoldResults + group.untoldProblems > 0;
+  const untold = group.untoldResults + group.untoldProblems;
+  if (untold === 0) return false;
+  if (group.allSettled) return true;
+  if (group.untoldProblems > 0 && group.untoldProblems >= group.problemsTold) return true;
+  const waitedLong = group.msSinceTold === null || group.msSinceTold >= NEWS_WAITS_AT_MOST_MS;
+  return waitedLong && (group.untoldProblems > 0 || group.atRest);
 }

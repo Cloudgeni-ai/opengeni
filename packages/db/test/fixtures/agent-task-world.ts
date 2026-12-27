@@ -4,10 +4,11 @@
 import {
   assignmentName,
   groupIsDue,
-  PROBLEMS_WAIT_AT_MOST_MS,
+  NEWS_WAITS_AT_MOST_MS,
   responsibleAsker,
   resultName,
   standstill,
+  type Asker,
   type OwnerNow,
   type TaskState,
 } from "../../src/agent-tasks/rules";
@@ -18,6 +19,8 @@ export const TASK_FAULTS = [
   "second_stop_is_old",
   "told_counts_when_cut_off",
   "told_and_idle_stays",
+  "any_wait_holds",
+  "nobody_hears_when_a_wait_is_over",
   "free_task_is_silent",
   "earlier_owner_heard_it",
   "everyone_is_told",
@@ -25,6 +28,8 @@ export const TASK_FAULTS = [
   "problems_wait_for_the_group",
   "every_problem_wakes",
   "every_result_wakes",
+  "results_wait_for_what_stands",
+  "results_vanish_with_the_asker",
   "own_doing_is_news",
   "late_answers_count",
   "old_text_counts",
@@ -63,8 +68,8 @@ export type Chat = {
   gaveUp: number;
   hasGivenUp: boolean;
   turn: number | null;
-  /** Until when it waits. Kept through the turn that ends the wait. */
-  waitsUntil: number | null;
+  /** The turn in which it chose to wait, and until when. Any new turn ends the wait. */
+  wait: { turn: number; until: number } | null;
 };
 
 type Told = {
@@ -98,6 +103,7 @@ export class TaskWorld {
   private readonly told: Told[] = [];
   private readonly toldOf = new Map<Task, Told[]>();
   private readonly cutOff = new Set<number>();
+  private readonly waited = new Set<number>();
   private turns = 0;
   private routes: Map<Group, Item[]> | null = null;
   private left: Task[] = [];
@@ -113,7 +119,7 @@ export class TaskWorld {
       gaveUp: 0,
       hasGivenUp: false,
       turn: null,
-      waitsUntil: null,
+      wait: null,
     }));
   }
 
@@ -162,6 +168,7 @@ export class TaskWorld {
   begin(chat: Chat): { turn: number; tasks: Task[]; groups: GroupNews[] } {
     const news = { turn: (this.turns += 1), ...this.news(chat) };
     chat.turn = news.turn;
+    chat.wait = null;
     chat.hasGivenUp = false;
     for (const task of news.tasks) task.ownerTold = { name: this.assignment(task), turn: news.turn };
     for (const group of news.groups) this.markTold(chat, group);
@@ -173,7 +180,10 @@ export class TaskWorld {
   end(chat: Chat, normally: boolean, waitsUntil: number | null = null): void {
     if (chat.turn === null) return;
     if (!normally) this.cutOff.add(chat.turn);
-    else chat.waitsUntil = waitsUntil;
+    else if (waitsUntil !== null) {
+      chat.wait = { turn: chat.turn, until: waitsUntil };
+      this.waited.add(chat.turn);
+    }
     chat.turn = null;
     this.changed();
   }
@@ -413,7 +423,7 @@ export class TaskWorld {
   }
 
   isWaiting(chat: Chat): boolean {
-    return chat.waitsUntil !== null;
+    return chat.wait !== null;
   }
 
   asker(group: Group): Chat | null {
@@ -435,15 +445,26 @@ export class TaskWorld {
     return groups;
   }
 
-  private hearing(task: Task, name: string, chat: Chat, places: string[]): "no" | "running" | "ended" {
-    let heard: "no" | "running" | "ended" = "no";
-    for (const told of this.toldOf.get(task) ?? []) {
-      if (told.name !== name || !places.includes(told.place)) continue;
-      if (told.chat !== chat && this.fault !== "earlier_owner_heard_it") continue;
-      if (this.cutOff.has(told.turn) && this.fault !== "told_counts_when_cut_off") continue;
-      if (told.turn !== told.chat.turn) return "ended";
-      heard = "running";
+  /** Each time a chat was told this in one of these places, in a turn that wasn't cut off. */
+  private toldRows(task: Task, name: string, chat: Chat, places: string[]): Told[] {
+    return (this.toldOf.get(task) ?? []).filter(
+      (told) =>
+        told.name === name &&
+        places.includes(told.place) &&
+        (told.chat === chat || this.fault === "earlier_owner_heard_it") &&
+        (!this.cutOff.has(told.turn) || this.fault === "told_counts_when_cut_off"),
+    );
+  }
+
+  private heard(task: Task, name: string, chat: Chat, places: string[]): Asker["heard"] {
+    let heard: Asker["heard"] = "untold";
+    for (const { turn } of this.toldRows(task, name, chat, places)) {
+      if (turn === chat.turn || turn === chat.wait?.turn) return "acting";
+      if (this.waited.has(turn) && this.fault !== "nobody_hears_when_a_wait_is_over") continue;
+      heard = "passed";
     }
+    if (heard === "passed" && this.fault === "told_and_idle_stays") return "acting";
+    if (heard === "passed" && this.fault === "any_wait_holds" && chat.wait) return "acting";
     return heard;
   }
 
@@ -458,14 +479,12 @@ export class TaskWorld {
       const way = this.wayUp(task);
       const askers = way.map((group) => {
         const chat = this.asker(group);
-        if (!chat) return { canGoOn: false, gaveUpOnIt: false, told: "no" as const, waits: false };
+        if (!chat) return { canGoOn: false, gaveUpOnIt: false, heard: "untold" as const };
         const places = way.filter((other) => this.asker(other) === chat).map((g) => this.place(g));
-        const told = this.hearing(task, name, chat, places);
         return {
           canGoOn: chat.now !== "stopped",
           gaveUpOnIt: chat === task.owner,
-          told: told === "ended" && this.fault === "told_and_idle_stays" ? "running" : told,
-          waits: this.isWaiting(chat),
+          heard: this.heard(task, name, chat, places),
         };
       });
       const item = { task, name, problem: true, stands: true };
@@ -491,13 +510,30 @@ export class TaskWorld {
     return this.fault === "nobody_sees_the_last" ? [] : this.left;
   }
 
+  /** Results of top tasks while the chat that asked can't be told. A person sees them. */
+  shownResults(): Task[] {
+    if (this.fault === "results_vanish_with_the_asker") return [];
+    return this.tasks.filter((task) => {
+      if (task.state === "open" || task.group.above) return false;
+      const chat = task.group.askedBy;
+      if (chat.now === "deleted") return true;
+      const told = this.toldRows(task, resultName(task), chat, [this.place(task.group)]);
+      return chat.now === "stopped" && told.length === 0;
+    });
+  }
+
+  private atRest(group: Group): boolean {
+    const open = [...group.tasks].filter((task) => task.state === "open" && !this.waits(task));
+    return open.length > 0 && open.every((task) => this.standstill(task) !== null);
+  }
+
   untoldResults(group: Group): Item[] {
     const chat = this.asker(group);
     if (!chat) return [];
     return [...group.tasks].flatMap((task) => {
       if (task.state === "open") return [];
       const name = resultName(task);
-      if (this.hearing(task, name, chat, [this.place(group)]) !== "no") return [];
+      if (this.toldRows(task, name, chat, [this.place(group)]).length > 0) return [];
       return [{ task, name, problem: task.state === "dropped", stands: false }];
     });
   }
@@ -525,6 +561,7 @@ export class TaskWorld {
       allSettled:
         this.fault === "every_result_wakes" ||
         [...group.tasks].every((task) => task.state !== "open"),
+      atRest: this.fault !== "results_wait_for_what_stands" && this.atRest(group),
     });
     return due ? { group, items } : null;
   }
@@ -594,13 +631,13 @@ export class TaskWorld {
   seen(): Seen {
     return {
       now: this.now,
-      longestHold: PROBLEMS_WAIT_AT_MOST_MS,
+      longestHold: NEWS_WAITS_AT_MOST_MS,
       chats: new Map(
         this.chats
           .filter((chat) => chat.now !== "deleted")
           .map((chat) => [
             chat.id,
-            { ...chat, stopped: chat.now === "stopped", waits: chat.waitsUntil !== null },
+            { ...chat, stopped: chat.now === "stopped", waitTurn: chat.wait?.turn ?? null },
           ]),
       ),
       tasks: new Map(

@@ -7,7 +7,7 @@
 // After every step StandstillCheck looks at it from outside. What each chat has
 // been told, and whether it had to be told then, is counted here as well, never
 // by the rules under test.
-import { StandstillCheck } from "./agent-task-check";
+import { type Seen, StandstillCheck } from "./agent-task-check";
 import { TaskWorld, type Chat, type Group, type Task, type TaskFault } from "./agent-task-world";
 
 export type PlayInput = { seed: number; tasks: number; fault?: TaskFault | null };
@@ -22,6 +22,8 @@ export type PlayCounts = {
   given: number;
   finished: number;
   problemsTold: number;
+  /** Times results were told of a group whose other tasks stand still. */
+  atRest: number;
   /** Turns started so that an owner goes on with a task. */
   continued: number;
   /** Standing tasks a person had to move because no chat was left. */
@@ -70,7 +72,7 @@ export function playAgentTasks(input: PlayInput): PlayResult {
   const check = new StandstillCheck();
   const problems = new Set<string>();
   const refused: Record<string, number> = {};
-  const counts = { wakes: 0, given: 0, finished: 0, problemsTold: 0, continued: 0, byPerson: 0 };
+  const counts = { wakes: 0, given: 0, finished: 0, problemsTold: 0, atRest: 0, continued: 0, byPerson: 0 };
   const turns = new Map<Chat, Turn>();
   const split = new Set<Task>();
   const reopened = new Map<Task, number>();
@@ -79,6 +81,7 @@ export function playAgentTasks(input: PlayInput): PlayResult {
   /** Everything told in a turn that wasn't cut off, by asker. */
   const heard = new Set<string>();
   const pace = new Map<string, { problems: number; last: number }>();
+  const heldSince = new Map<Group, number>();
   const late: { chat: Chat; task: Task; name: string }[] = [];
 
   const living = () => world.chats.filter((chat) => chat.now === "goes");
@@ -161,6 +164,41 @@ export function playAgentTasks(input: PlayInput): PlayResult {
     turns.get(chat)?.heard.push(what);
   };
 
+  /** By the checker's own word: one of its tasks stands still, and nothing else in it can go on. */
+  const rests = (seen: Seen, group: Group) => {
+    const left = [...group.tasks]
+      .map((task) => seen.tasks.get(task.id)!)
+      .filter((task) => task.open && !task.waitsFor.some((id) => seen.tasks.get(id)!.open));
+    return left.length > 0 && left.every((task) => check.standstill(seen, task) !== null);
+  };
+
+  /** Results somebody ought to know of by now. */
+  const checkResults = (seen: Seen) => {
+    const shown = new Set(world.shownResults());
+    for (const group of world.groups) {
+      if (group.above && group.above.state !== "open") continue;
+      const asker = world.asker(group);
+      const untold = [...group.tasks].filter(
+        (task) => task.state !== "open" && (!asker || !heard.has(resultRead(asker, task))),
+      );
+      if (!asker || asker.now === "stopped") {
+        const lost = group.above ? undefined : untold.find((task) => !shown.has(task));
+        if (lost) problems.add(`nobody can be told the result of #${lost.id}, or sees it`);
+        heldSince.delete(group);
+        continue;
+      }
+      if (untold.length === 0 || !rests(seen, group)) {
+        heldSince.delete(group);
+        continue;
+      }
+      const since = heldSince.get(group) ?? world.now;
+      heldSince.set(group, since);
+      if (world.now - since <= HOUR) continue;
+      const offered = world.news(asker).groups.some((news) => news.group === group);
+      if (!offered) problems.add(`the result of #${untold[0]!.id} waits for what stands still`);
+    }
+  };
+
   const begin = (chat: Chat) => {
     const seen = world.seen();
     const ownWork = world.workable(chat).length > 0;
@@ -198,7 +236,10 @@ export function playAgentTasks(input: PlayInput): PlayResult {
       const due = bad > 0 && (bad >= before.problems || world.now - before.last >= HOUR);
       if (finished) counts.finished += 1;
       else if (due) counts.problemsTold += 1;
-      if (!finished && !due) problems.add(`${key} was told too early`);
+      const rested =
+        settled.length > 0 && rests(seen, group) && world.now - before.last >= HOUR;
+      if (!finished && !due && rested) counts.atRest += 1;
+      if (!finished && !due && !rested) problems.add(`${key} was told too early`);
       if (items.length === 0) problems.add(`${key} was woken for nothing`);
       now.pace.set(key, before);
       pace.set(key, { problems: before.problems + bad, last: world.now });
@@ -209,7 +250,7 @@ export function playAgentTasks(input: PlayInput): PlayResult {
     const turn = turns.get(chat);
     if (!turn) return;
     turns.delete(chat);
-    check.turnEnded(chat.turn!, normally);
+    check.turnEnded(chat.turn!, !normally ? "cut off" : turn.waitsUntil !== null ? "waited" : "done");
     if (normally) return;
     for (const what of turn.heard) heard.delete(what);
     for (const [key, before] of turn.pace) pace.set(key, before);
@@ -302,6 +343,8 @@ export function playAgentTasks(input: PlayInput): PlayResult {
     else if (!turn.lazy) work(chat);
     turn.steps -= 1;
     if (turn.steps > 0 || turn.todo.length > 0) return;
+    // It may wait for a build, whatever it was told.
+    if (rng.chance(0.05)) turn.waitsUntil ??= world.now + STEP * (1 + rng.below(1000));
     const gaveUp = turn.lazy && turn.waitsUntil === null && world.workable(chat).length > 0;
     end(chat, true);
     if (gaveUp) world.giveUp(chat);
@@ -318,6 +361,8 @@ export function playAgentTasks(input: PlayInput): PlayResult {
       end(chat, false);
       world.stop(chat);
     } else if (rng.chance(0.02) && chat.now === "goes") {
+      const turn = turns.get(chat);
+      if (turn) turn.waitsUntil = null;
       end(chat, true);
       world.askPerson(chat);
     } else if (rng.chance(0.004) && alive().length > 3) {
@@ -333,7 +378,7 @@ export function playAgentTasks(input: PlayInput): PlayResult {
         world.comeBack(chat);
       }
       // What it waited for has come, or its time is up: a turn starts.
-      if (chat.now === "goes" && chat.turn === null && (chat.waitsUntil ?? Infinity) <= world.now) {
+      if (chat.now === "goes" && chat.turn === null && (chat.wait?.until ?? Infinity) <= world.now) {
         begin(chat);
       }
     }
@@ -346,7 +391,7 @@ export function playAgentTasks(input: PlayInput): PlayResult {
     }
     // Only a person can move what no chat is left for.
     const shown = rng.pick(world.shown());
-    if (shown && rng.chance(0.05)) {
+    if (shown && rng.chance(0.01)) {
       const chat = rng.pick(living());
       if (chat) {
         world.give(shown, chat);
@@ -393,6 +438,7 @@ export function playAgentTasks(input: PlayInput): PlayResult {
     const seen = world.seen();
     check.observe(seen);
     for (const problem of check.check(seen)) problems.add(problem);
+    checkResults(seen);
   }
 
   const open = world.tasks.filter((task) => task.state === "open").length;
@@ -404,7 +450,7 @@ export function playAgentTasks(input: PlayInput): PlayResult {
       if (!heard.has(resultRead(asker, task))) problems.add(`nobody read the result of #${task.id}`);
     }
   }
-  const reasons = counts.given + counts.finished + counts.problemsTold;
+  const reasons = counts.given + counts.finished + counts.problemsTold + counts.atRest;
   if (counts.wakes > reasons) problems.add(`${counts.wakes} wakes for ${reasons} reasons`);
   return {
     problems: [...problems],
