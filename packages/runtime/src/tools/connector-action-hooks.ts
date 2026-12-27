@@ -99,6 +99,13 @@ export type ConnectorActionExecutionAdmission =
 
 /** Secret-free persistence boundary supplied by the worker for one attempt. */
 export type ConnectorActionPolicyHooks = {
+  /**
+   * One of Opengeni's own tools whose calls run without asking, except some
+   * that depend on their arguments: `prepare` is asked about each call, and a
+   * call it leaves unmanaged runs as if nothing had checked it. Read when an
+   * attempt lists its tools, so the answer holds for the whole attempt.
+   */
+  asksForSomeCalls?: (serverId: string, toolName: string) => boolean;
   /** Side-effect-free policy projection for callers that cannot resume approval. */
   preview?: (call: ConnectorActionToolCall) => Promise<ConnectorActionPolicyPreparation>;
   prepare: (call: ConnectorActionToolCall) => Promise<ConnectorActionPolicyPreparation>;

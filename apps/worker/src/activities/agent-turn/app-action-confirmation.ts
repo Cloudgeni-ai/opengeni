@@ -12,8 +12,10 @@ import {
   appActionNewChatWorkspace,
   type OtherWorkspaceToolCall,
   otherWorkspaceToolCall,
+  otherWorkspaceToolNamedArguments,
   otherWorkspaceToolTarget,
   otherWorkspaceToolTitle,
+  reachesOtherWorkspaces,
   settledWorkspaceAccess,
   type WorkspaceAccessCheck,
   workspaceAccessCallDecision,
@@ -63,6 +65,8 @@ export type AppActionApprovalCard = {
   before?: ToolReviewBefore | undefined;
   /** What the computed fields read as after it (see ToolReviewContext.after). */
   after?: ToolReviewAfter | undefined;
+  /** Arguments the title already names (see ToolReviewContext.detailsOnly). */
+  detailsOnly?: string[] | undefined;
   /** Full access in the chat's workspace would have let the change run. */
   coveredByWorkspaceAccess?: true | undefined;
 };
@@ -148,9 +152,12 @@ export function withAppActionApprovalTitle(
  * A chat with full access in its own workspace asks only for what that doesn't
  * cover (`workspaceAccessDecision`, which the API applies again): a call that
  * reaches further, reads in another workspace included, gives access or handles
- * a secret. There Opengeni's own session tools ask too when they name another
- * workspace. Where nobody can answer no card is shown, and the API refuses.
- * Every other call passes through untouched.
+ * a secret. Where nobody can answer no card is shown, and the API refuses.
+ *
+ * There Opengeni's own session tools ask too when they name another workspace
+ * (`asksForSomeCalls`): each other call of theirs is left unmanaged, so it runs
+ * as in any chat, without a saved request. Every other call passes through
+ * untouched.
  *
  * One call keeps its first decision and wording within an attempt, so its
  * preparation, execution and pending event always agree; `cards` receives
@@ -172,7 +179,7 @@ export function withAppActionConfirmation(
      * The card a previous attempt saved for this call, so a resumed attempt
      * asks with the same words instead of reading its targets again.
      */
-    saved?: (approvalId: string) => Promise<AppActionApprovalCard | undefined>;
+    saved?: (approvalId: string, toolName: string) => Promise<AppActionApprovalCard | undefined>;
     cards?: Map<string, AppActionApprovalCard>;
   },
 ): ConnectorActionPolicyHooks {
@@ -234,7 +241,7 @@ export function withAppActionConfirmation(
               ((await chat.interactive?.().catch(() => true)) ?? true);
         if (!asks) return null;
         const worded =
-          (await chat.saved?.(call.approvalId).catch(() => undefined)) ??
+          (await chat.saved?.(call.approvalId, call.toolName).catch(() => undefined)) ??
           (elsewhere
             ? await elsewhereCard(elsewhere, authority)
             : await cardFor(call.approvalId, call.arguments, authority));
@@ -258,6 +265,7 @@ export function withAppActionConfirmation(
         targetFacts: _earlier,
         before: read,
         after: readAfter,
+        detailsOnly: _named,
         ...context
       } = call.reviewContext ?? {};
       // Values the runtime read with the action's paired read, for a card
@@ -280,6 +288,7 @@ export function withAppActionConfirmation(
           ...(card.targetFacts.length > 0 ? { targetFacts: card.targetFacts } : {}),
           ...(card.before ? { before: card.before } : {}),
           ...(card.before && card.after ? { after: card.after } : {}),
+          ...(card.detailsOnly?.length ? { detailsOnly: card.detailsOnly } : {}),
         },
       };
     }
@@ -346,7 +355,16 @@ export function withAppActionConfirmation(
             .targets(otherWorkspaceToolTarget(call), { subjectId: authority.subjectId })
             .catch(() => undefined)
         : undefined;
-    return { title: titleWithinLimit(otherWorkspaceToolTitle(call, targets)), targetFacts: [] };
+    const question = otherWorkspaceToolTitle(call, targets);
+    const title = titleWithinLimit(question);
+    return {
+      title,
+      targetFacts: [],
+      // A name the title had to cut isn't one the person can read.
+      ...(title === question
+        ? { detailsOnly: otherWorkspaceToolNamedArguments(call, targets) }
+        : {}),
+    };
   };
   const cardFor = async (
     approvalId: string,
@@ -377,13 +395,40 @@ export function withAppActionConfirmation(
       ...(before ? { before } : {}),
     };
   };
+  /**
+   * A session tool's call that asks nobody has nothing to save. One an earlier
+   * attempt asked about still settles its request, whatever the access is now.
+   */
+  const unmanaged = async (call: ConnectorActionToolCall, decision: ConnectorActionToolCall) =>
+    call.serverId === "opengeni" &&
+    reachesOtherWorkspaces(call.toolName) &&
+    decision.defaultDecision !== "ask" &&
+    (otherWorkspaceToolCall(call.toolName, call.arguments, chat.workspaceId) === null ||
+      !chat.saved ||
+      (await chat.saved(call.approvalId, call.toolName).then(
+        (card) => card === undefined,
+        () => false,
+      )));
+  const preparing =
+    (prepare: ConnectorActionPolicyHooks["prepare"]) => async (call: ConnectorActionToolCall) => {
+      const decision = await decide(call);
+      return (await unmanaged(call, decision))
+        ? ({ managed: false, decision: "unmanaged" } as const)
+        : await prepare(decision);
+    };
   return {
-    ...(policy.preview
-      ? { preview: async (call) => await policy.preview!(await decide(call)) }
-      : {}),
-    prepare: async (call) => await policy.prepare(await decide(call)),
+    // In every chat, since access can be given in the middle of a turn.
+    asksForSomeCalls: (serverId, toolName) =>
+      serverId === "opengeni" && reachesOtherWorkspaces(toolName),
+    ...(policy.preview ? { preview: preparing(policy.preview) } : {}),
+    prepare: preparing(policy.prepare),
     ...(policy.approvedEdits ? { approvedEdits: policy.approvedEdits } : {}),
-    begin: async (call) => await policy.begin(await decide(call)),
+    begin: async (call) => {
+      const decision = await decide(call);
+      return (await unmanaged(call, decision))
+        ? { allowed: true, managed: false }
+        : await policy.begin(decision);
+    },
     complete: policy.complete,
   };
 }

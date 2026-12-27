@@ -49660,7 +49660,8 @@
       "useThisComputer": "value",
       "useThisComputerOfferDismissed": "value",
       "UseThisComputerResult": "type",
-      "useThisComputerSetupOpen": "value"
+      "useThisComputerSetupOpen": "value",
+      "useWatchThisComputer": "value"
     },
     "@opengeni/react/this-computer.css": {},
     "@opengeni/react/time-format": {

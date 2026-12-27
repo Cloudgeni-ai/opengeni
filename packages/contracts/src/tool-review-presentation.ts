@@ -282,6 +282,32 @@ const fieldPointer = (key: string, index: number, parent = "") =>
     ? `/~2${index}`
     : pointer(key);
 
+/** "idempotencyKey", "idempotency_key", "Idempotency-Key", "X-Idempotency-Key". */
+const IDEMPOTENCY_KEY = /^x?idempotencykey$/i;
+
+/**
+ * Paths of a call's idempotency keys, at the top or inside its own objects (an
+ * API request's `header`). Such a key only keeps a repeated call from running
+ * twice: it says nothing about what a person approves. A value that reads as
+ * more than a key (a sentence, a long text) isn't taken for one.
+ */
+export function toolReviewIdempotencyKeys(argumentsValue: unknown): string[] {
+  const found = (value: unknown, parent: string, depth: number): string[] =>
+    plainObject(value)
+      ? Object.entries(value).flatMap(([key, entry], index) => {
+          const path = `${parent}${fieldPointer(key, index, parent)}`;
+          return IDEMPOTENCY_KEY.test(key.replace(/[-_\s]/g, ""))
+            ? (typeof entry === "string" && /^\S{0,256}$/.test(entry)) || typeof entry === "number"
+              ? [path]
+              : []
+            : depth < 2
+              ? found(entry, path, depth + 1)
+              : [];
+        })
+      : [];
+  return found(decodeReviewArguments(argumentsValue), "", 0);
+}
+
 /** At most this many plain values of a nested argument object show on the card. */
 const INLINE_OBJECT_LEAVES = 4;
 
@@ -422,9 +448,10 @@ export function toolReviewFields(
     const named = /\s/.test(value) ? `“${value}”` : value;
     return title === `Update ${named}` || title.startsWith(`Update ${named} in `);
   };
+  const detailsOnly = new Set(context?.detailsOnly);
   entries.forEach(([key, value], index) => {
-    if (namedInTitle(key, value)) return;
     const path = fieldPointer(key, index);
+    if (detailsOnly.has(path) || namedInTitle(key, value)) return;
     const label = labelFor(key);
     const leaves = plainObject(value) ? Object.entries(value) : [];
     if (
@@ -435,15 +462,17 @@ export function toolReviewFields(
         ([, leaf]) => leaf === null || ["string", "number", "boolean"].includes(typeof leaf),
       )
     ) {
-      leaves.forEach(([leafKey, leaf], position) =>
+      leaves.forEach(([leafKey, leaf], position) => {
+        const leafPath = `${path}${fieldPointer(leafKey, position, path)}`;
+        if (detailsOnly.has(leafPath)) return;
         rows.push({
           key: leafKey,
           value: leaf,
-          path: `${path}${fieldPointer(leafKey, position, path)}`,
+          path: leafPath,
           label: `${label} · ${toolReviewFieldLabel(leafKey)}`,
           nested: true,
-        }),
-      );
+        });
+      });
       return;
     }
     rows.push({ key, value, path, label });
@@ -1454,7 +1483,7 @@ function apiEnvelopeReviewFields(
     (Array.isArray(value) && value.length === 0) ||
     (plainObject(value) && Object.keys(value).length === 0);
   const ordered = entries
-    .filter((entry) => !empty(entry.value))
+    .filter((entry) => !empty(entry.value) && !context.detailsOnly?.includes(entry.path))
     .map((entry, index) => ({ entry, index }))
     .sort((a, b) => rank(a.entry) - rank(b.entry) || a.index - b.index)
     .map(({ entry }) => entry);

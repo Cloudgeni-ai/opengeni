@@ -188,7 +188,7 @@ test("turning on that has waited too long says why, with the agent's words and o
   expect(stalled.match(/<button/gu)).toHaveLength(2);
 
   const reasons: [Partial<ThisComputerStatus>, string][] = [
-    [{ waitingOn: "server" }, "The agent is running, but the server can't see Kari's Mac yet."],
+    [{ waitingOn: "server" }, "The server can't reach Kari's Mac yet."],
     [{ waitingOn: "agent" }, "The agent on this computer isn't starting."],
     [{ waitingOn: "another_agent" }, "Another copy of the agent on this computer is in the way."],
     [{ waitingOn: "handover" }, "Moving the agent into the app is taking too long."],

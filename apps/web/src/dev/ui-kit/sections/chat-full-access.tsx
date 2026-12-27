@@ -213,6 +213,9 @@ export default function ChatFullAccessSection() {
           <StateCell label="On">
             <GiveAccess state={HERE_ON} label="Change full access…" />
           </StateCell>
+          <StateCell label="Just ended">
+            <GiveAccess state={ended("everywhere")} label="Give it again…" />
+          </StateCell>
         </StatesGrid>
       ) : null}
       {showPart("default") ? (

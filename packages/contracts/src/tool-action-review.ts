@@ -59,6 +59,11 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
       accountLabel: z.string().max(256).optional(),
       fieldLabels: z.record(primitives.string, z.string().max(256)).optional(),
       protectedFields: z.array(primitives.string).optional(),
+      /**
+       * Paths of arguments the card leaves out because its title already names
+       * what they identify ("/sessionId"). Details still lists them.
+       */
+      detailsOnly: z.array(z.string().max(1024)).max(32).optional(),
       email: z
         .object({
           from: z.string().max(4096),
@@ -582,6 +587,7 @@ export {
   toolReviewDetails,
   toolReviewFieldLabel,
   toolReviewFields,
+  toolReviewIdempotencyKeys,
 } from "./tool-review-presentation";
 export * from "./tool-review-text";
 export * from "./tool-review-edits";

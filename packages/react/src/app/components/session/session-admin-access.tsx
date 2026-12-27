@@ -353,6 +353,10 @@ export function SessionAdminAccessMenuItems({
   );
 }
 
+/** Shown until the person has chosen how far it reaches: nothing is chosen for them. */
+const ACCESS_REACH_QUESTION =
+  "Choose one. With “This workspace”, its agent still asks you before it reads or changes anything outside it. With “Everywhere”, it doesn't ask.";
+
 /** Gives this session full access, or changes how far it reaches and how long it lasts. */
 export function GrantSessionAdminAccessDialog({
   control,
@@ -363,27 +367,35 @@ export function GrantSessionAdminAccessDialog({
   control: SessionAdminAccessControl;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Chosen first; otherwise what is on now, or this workspace. */
+  /** Chosen first; otherwise what is on now or just ended. With neither, the person chooses. */
   initialReach?: SessionAccessReach | undefined;
 }) {
   const access = activeSessionAccess(control.state);
   const choosesReach = offersWorkspaceAccess(control.state);
-  const firstReach = choosesReach ? (initialReach ?? access?.reach ?? "workspace") : "everywhere";
-  const [reach, setReach] = useState<SessionAccessReach>(firstReach);
-  const [duration, setDuration] = useState<AdminAccessDuration>(defaultAccessDuration(firstReach));
+  const firstReach = choosesReach
+    ? (initialReach ?? access?.reach ?? control.state.ended?.reach ?? null)
+    : "everywhere";
+  const firstDuration = firstReach && defaultAccessDuration(firstReach);
+  const [reach, setReach] = useState<SessionAccessReach | null>(firstReach);
+  const [duration, setDuration] = useState<AdminAccessDuration | null>(firstDuration);
   useEffect(() => {
     if (!open) return;
     setReach(firstReach);
-    setDuration(defaultAccessDuration(firstReach));
+    setDuration(firstDuration);
     // Only as it opens: a change meanwhile never undoes what the person chose.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   const chooseReach = (next: SessionAccessReach) => {
     setReach(next);
-    setDuration(defaultAccessDuration(next));
+    // A time limit picked before where is kept.
+    setDuration(reach === null && duration !== null ? duration : defaultAccessDuration(next));
   };
   const meaning =
-    reach === "workspace" ? WORKSPACE_ACCESS_GRANT_DESCRIPTION : ADMIN_ACCESS_GRANT_DESCRIPTION;
+    reach === null
+      ? ACCESS_REACH_QUESTION
+      : reach === "workspace"
+        ? WORKSPACE_ACCESS_GRANT_DESCRIPTION
+        : ADMIN_ACCESS_GRANT_DESCRIPTION;
   const turnOff = "You can turn it off at any time from the shield beside the title.";
   return (
     <FormDialog
@@ -405,8 +417,11 @@ export function GrantSessionAdminAccessDialog({
       submitLabel={access ? "Save" : "Give full access"}
       pendingLabel={access ? "Saving…" : "Giving access…"}
       initialFocus="cancel"
+      submitDisabled={reach === null || duration === null}
       onSubmit={async () => {
+        if (reach === null || duration === null) return false;
         await control.grant(reach, duration);
+        return true;
       }}
       onSubmitted={() => onOpenChange(false)}
     >
@@ -434,7 +449,8 @@ export function GrantSessionAdminAccessDialog({
   );
 }
 
-function durationHint(duration: AdminAccessDuration): string {
+function durationHint(duration: AdminAccessDuration | null): string {
+  if (duration === null) return "You can change it later.";
   if (duration === "none") return "It stays on until you turn it off.";
   const hours = durationHours(duration)!;
   return `${endsText(new Date(Date.now() + hours * 3_600_000).toISOString())}.`;

@@ -69,7 +69,16 @@ export function installAttemptConnectorActionGatewayLifecycle(
     const workspaceConnectorPolicy = Boolean(
       connectorActionPolicy && config && connectorPolicyGoverns(config.id),
     );
-    if (!binding && !config?.connectionRef && !legacyMcpApproval && !workspaceConnectorPolicy) {
+    const governed =
+      Boolean(binding) ||
+      Boolean(config?.connectionRef) ||
+      legacyMcpApproval ||
+      workspaceConnectorPolicy;
+    const asksForSomeCalls =
+      !governed &&
+      Boolean(config) &&
+      connectorActionPolicy?.asksForSomeCalls?.(identity.serverId, identity.toolName) === true;
+    if (!governed && !asksForSomeCalls) {
       // No ledger checks it: it runs unless it asks a person itself.
       if (approval === "none") direct(identity, () => "runs");
       return definition;
@@ -117,10 +126,12 @@ export function installAttemptConnectorActionGatewayLifecycle(
     return {
       ...definition,
       // Argument-sensitive preparation decides approval for every attempt transport.
-      approval: connectorActionPolicy ? "policy" : approval,
+      // A tool that asks for some calls only is listed as what most of them do: run.
+      approval: connectorActionPolicy && !asksForSomeCalls ? "policy" : approval,
       lifecycle: connectorActionGatewayLifecycle({
         modelName,
         saysOnlyReads: onlyReadsFromAnnotations(definition),
+        asksForSomeCalls,
         ...(reviewReaders?.get(identity.serverId)
           ? {
               readReview: reviewReaders.get(identity.serverId)!,
@@ -209,6 +220,8 @@ function connectorActionGatewayLifecycle(input: {
   modelName: string;
   /** The server lists the tool as only reading, so running it twice changes nothing. */
   saysOnlyReads: boolean;
+  /** A call the policy leaves unmanaged runs as if this layer weren't there. */
+  asksForSomeCalls: boolean;
   readReview?: ToolReviewReader;
   readCall?: (
     approvalId: string,
@@ -264,6 +277,7 @@ function connectorActionGatewayLifecycle(input: {
               input.readReview,
               input.readCall,
             ));
+      if (input.asksForSomeCalls && !preparation.managed) return {};
       if (preparation.managed && preparation.decision === "block") {
         throw new ConnectorActionExecutionError(
           connectorActionBlockedMessage(preparation.agentRule),

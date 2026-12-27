@@ -72,6 +72,7 @@ describe("session full access model", () => {
     const text = adminAccessGrantedByText(state(here));
     expect(text).toContain("in this workspace without asking, as Ada");
     expect(text).toContain("still asks before it gives anyone more access, handles a secret");
+    expect(text).toContain("or reads or changes anything outside it");
   });
 
   test("keeps access in the workspace that an older server's answer can't mention", () => {

@@ -34,6 +34,7 @@ export {
 export {
   hostErrorText,
   useThisComputer,
+  useWatchThisComputer,
   type UseThisComputerResult,
 } from "./components/this-computer/use-this-computer";
 export {

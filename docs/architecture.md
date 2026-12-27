@@ -3404,7 +3404,8 @@ seeing it online, a sign-in the server turned down, or a move into the app),
 read from the agent's service state and the authentication line under each
 connection in `opengeni-agent connections`. `useThisComputer` marks such a
 wait `stalled` after a minute, and the switch then shows that reason with
-**Try again**, which restarts an agent that is already running. A connection
+**Try again**, which restarts an agent that is already running (when only
+asking the server failed, `serverUnread`, it asks again instead). A connection
 the agent has stopped retrying (`Reconnect required`) is
 `errorCode: "reconnect_required"` at once, and turning on enrolls it again.
 When the refused connection was made in another workspace and this one uses

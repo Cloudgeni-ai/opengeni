@@ -1,6 +1,8 @@
 // "Use this computer" reference: every state of the setup, offer, settings
 // panel and conversation card against a simulated desktop host.
 //   ?theme=light|dark  ?view=board|setup|web  ?state=<preset>  ?grant=auto|manual
+//   ?limit=<ms before connecting counts as stalled>  ?waiting=server|agent|…
+//   ?online=<ms after which a "waiting" computer comes online>
 //   view=web: the conversation card outside the desktop app, as an embedding
 //   host shows it, including a ready computer next to the host's connect path.
 //   ?device=windows: the web cards as a Windows browser sees them.
@@ -28,6 +30,7 @@ const view = params.get("view") ?? "board";
 const preset = params.get("state") ?? "off";
 const autoGrant = params.get("grant") !== "manual";
 const platform = (params.get("platform") ?? "macos") as "macos" | "linux" | "windows";
+const turnOnLimit = params.has("limit") ? { turnOnLimitMs: Number(params.get("limit")) } : {};
 if (params.get("device") === "windows") {
   Object.defineProperty(navigator, "userAgent", {
     get: () =>
@@ -92,6 +95,21 @@ function statusFor(name: string): ThisComputerStatus {
       return platform === "macos"
         ? { ...base, state: "connected", permissions: perms(3), reconnecting: true }
         : { ...base, state: "connected", reconnecting: true };
+    case "waiting":
+      return {
+        ...base,
+        state: "connected",
+        reconnecting: true,
+        ...(params.get("error")
+          ? {
+              error: "API 503: unavailable",
+              errorCode: params.get("error") as NonNullable<ThisComputerStatus["errorCode"]>,
+            }
+          : {}),
+        waitingOn: (params.get("waiting") ?? "server") as NonNullable<
+          ThisComputerStatus["waitingOn"]
+        >,
+      };
     case "error":
       return {
         ...base,
@@ -110,6 +128,10 @@ class FakeHost implements ThisComputerHost {
   private listeners = new Set<() => void>();
   constructor(initial: string) {
     this.current = statusFor(initial);
+    // The server sees it later; the host itself isn't told, as in an app.
+    const online = Number(params.get("online"));
+    if (initial === "waiting" && online > 0)
+      setTimeout(() => (this.current = statusFor("ready")), online);
   }
   private set(next: ThisComputerStatus) {
     this.current = next;
@@ -191,7 +213,7 @@ function Tile({ title, children }: { title: string; children: React.ReactNode })
 
 function HostedPieces({ state }: { state: string }) {
   const [host] = useState(() => new FakeHost(state));
-  const computer = useThisComputer(host, "ws");
+  const computer = useThisComputer(host, "ws", turnOnLimit);
   const [open, setOpen] = useState(false);
   return (
     <Tile title={state}>
@@ -234,6 +256,7 @@ function Board() {
           "perm1",
           "ready",
           "reconnecting",
+          "waiting",
           "paused",
           "resuming",
           "error",
@@ -287,7 +310,7 @@ function Board() {
 
 function SetupOnly() {
   const [host] = useState(() => new FakeHost(preset));
-  const computer = useThisComputer(host, "ws");
+  const computer = useThisComputer(host, "ws", turnOnLimit);
   const [open, setOpen] = useState(true);
   return (
     <div style={{ padding: 24 }}>

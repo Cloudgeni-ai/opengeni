@@ -1289,13 +1289,19 @@ const DECISION_CARD_QUESTIONS: Readonly<Record<string, string>> = {
   answer: "Record your answer on one of your decision cards",
 };
 
+/** Whether a call of this one of Opengeni's own tools can name another workspace. */
+export function reachesOtherWorkspaces(toolName: string): boolean {
+  return Object.hasOwn(OTHER_WORKSPACE_TOOLS, toolName);
+}
+
 /** What a tool call on another workspace reaches there; null for any other call. */
 export type OtherWorkspaceToolCall = {
   toolName: string;
   /** The other workspace's id, or "all" for every workspace the person can use. */
   workspaceId: string;
-  /** The one chat it names, if it names just one. */
+  /** The one chat it names, if it names just one, and the argument that names it. */
   sessionId?: string;
+  sessionArgument?: "sessionId" | "targets";
   /** What the call does, for the card's question. */
   what: string;
 };
@@ -1305,9 +1311,7 @@ export function otherWorkspaceToolCall(
   args: unknown,
   hereWorkspaceId: string,
 ): OtherWorkspaceToolCall | null {
-  const what = Object.hasOwn(OTHER_WORKSPACE_TOOLS, toolName)
-    ? OTHER_WORKSPACE_TOOLS[toolName]
-    : undefined;
+  const what = reachesOtherWorkspaces(toolName) ? OTHER_WORKSPACE_TOOLS[toolName] : undefined;
   if (what === undefined) return null;
   const call = parsedArguments(args);
   const workspaceId = call?.["workspaceId"];
@@ -1323,7 +1327,12 @@ export function otherWorkspaceToolCall(
   return {
     toolName,
     workspaceId,
-    ...(typeof sessionId === "string" ? { sessionId } : {}),
+    ...(typeof sessionId === "string"
+      ? {
+          sessionId,
+          sessionArgument: typeof call["sessionId"] === "string" ? "sessionId" : "targets",
+        }
+      : {}),
     what:
       toolName === "decision_card" && typeof action === "string"
         ? (DECISION_CARD_QUESTIONS[action] ?? what)
@@ -1348,6 +1357,34 @@ export function otherWorkspaceToolTarget(call: OtherWorkspaceToolCall): {
   };
 }
 
+/** These ask about a workspace, not one of its chats. */
+const asksOfWorkspace = (call: OtherWorkspaceToolCall) =>
+  call.toolName === "sessions_list" || call.toolName === "decision_card";
+
+/**
+ * Paths of the ids that question already names, so its card needn't list them.
+ * An id stays listed when its name wasn't read, is only what a chat without a
+ * title is called, or was too long to quote whole.
+ */
+export function otherWorkspaceToolNamedArguments(
+  call: OtherWorkspaceToolCall,
+  targets?: AppActionTargets,
+): string[] {
+  if (call.workspaceId === "all") return ["/workspaceId"];
+  const named = (parameter: string) => {
+    if (!targets || targets[parameter]?.unnamed) return false;
+    const label = appActionTargetLabel(targets, parameter);
+    // Two long names may differ only in what was cut off.
+    return label !== undefined && !label.endsWith("…");
+  };
+  return [
+    ...(call.sessionArgument && !asksOfWorkspace(call) && named("sessionId")
+      ? [`/${call.sessionArgument}`]
+      : []),
+    ...(named("workspaceId") ? ["/workspaceId"] : []),
+  ];
+}
+
 /** The question a card asks before such a call runs, naming the workspace as the server read it. */
 export function otherWorkspaceToolTitle(
   call: OtherWorkspaceToolCall,
@@ -1360,8 +1397,7 @@ export function otherWorkspaceToolTitle(
   if (call.workspaceId === "all") return `${call.what} in all your workspaces?`;
   const name = quoted("workspaceId");
   const where = name ? `workspace ${name}` : "another workspace";
-  if (call.toolName === "sessions_list" || call.toolName === "decision_card")
-    return `${call.what} in ${where}?`;
+  if (asksOfWorkspace(call)) return `${call.what} in ${where}?`;
   const chat = quoted("sessionId");
   const which = call.sessionId ? (chat ? `chat ${chat}` : "a chat") : "chats";
   return `${call.what} ${which} in ${where}?`;
