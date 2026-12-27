@@ -184,6 +184,13 @@
     border-radius: var(--og-radius-md);
   }
 
+  /* In a call it ends the round capsule. */
+  [data-og-responsive-basis="container"]
+    .og-realtime-control[data-model-menu="split-desktop"][data-call-open]
+    .og-realtime-primary {
+    border-radius: var(--og-radius-full);
+  }
+
   [data-og-responsive-basis="container"]
     .og-realtime-control[data-model-menu="split-desktop"]
     .og-realtime-model-trigger {
@@ -244,6 +251,14 @@
     .og-composer-actions
     > :not(.og-realtime-control) {
     flex-shrink: 0;
+  }
+
+  /* As on a small screen: a call's capsule is as wide as what it holds. */
+  [data-og-responsive-basis="container"]
+    .og-composer-footer[data-footer-realtime-attention]
+    .og-realtime-control[data-call-open] {
+    flex-grow: 0;
+    margin-left: auto;
   }
 
   /* As on a small screen: mute and idle dictation make room for the words. */

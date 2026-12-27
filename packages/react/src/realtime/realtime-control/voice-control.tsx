@@ -507,7 +507,7 @@ export function RealtimeVoiceControl(props: {
         <span
           data-realtime-attention=""
           data-testid="realtime-reconnecting"
-          className="mr-1 inline-flex min-w-0 items-center justify-end pl-1.5 text-right text-og-xs font-medium leading-tight text-og-status-waiting"
+          className="inline-flex min-w-0 items-center justify-end px-2.5 text-right text-og-xs font-medium leading-tight text-og-status-waiting"
         >
           <span className="truncate">{status.label}</span>
         </span>
@@ -629,14 +629,19 @@ export function RealtimeVoiceControl(props: {
               endsCall
                 ? "h-8 gap-1.5 px-3 text-og-sm font-medium pointer-coarse:h-11 pointer-coarse:px-4"
                 : "size-8 pointer-coarse:size-11",
-              showAttachedModelMenu ? "rounded-og-md" : "rounded-full",
+              // In a call the button ends the round capsule and follows its curve.
+              showAttachedModelMenu && !modeOwned ? "rounded-og-md" : "rounded-full",
               "transition-[background-color,border-color,color,box-shadow] duration-200 ease-og-out",
               "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
               "disabled:cursor-not-allowed disabled:opacity-45",
               showAttachedModelMenu &&
                 (desktopOnlyModelMenu
-                  ? "sm:rounded-l-og-md sm:rounded-r-none"
-                  : "rounded-l-og-md rounded-r-none"),
+                  ? modeOwned
+                    ? "sm:rounded-r-none"
+                    : "sm:rounded-l-og-md sm:rounded-r-none"
+                  : modeOwned
+                    ? "rounded-r-none"
+                    : "rounded-l-og-md rounded-r-none"),
               endsCall
                 ? END_CALL_TONE
                 : props.primary === true && status.phase === "idle"
@@ -684,7 +689,8 @@ export function RealtimeVoiceControl(props: {
                   className={cn(
                     // Keep the split trigger compact on desktop while preserving a
                     // full 44px mobile target independent of pointer-media support.
-                    "og-realtime-model-trigger inline-flex h-11 w-11 items-center justify-center rounded-r-og-md outline-hidden sm:h-8 sm:w-6",
+                    "og-realtime-model-trigger inline-flex h-11 w-11 items-center justify-center outline-hidden sm:h-8 sm:w-6",
+                    modeOwned ? "rounded-r-full" : "rounded-r-og-md",
                     "transition-[background-color,border-color,color] duration-200 ease-og-out",
                     "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
                     desktopOnlyModelMenu && "hidden sm:inline-flex",

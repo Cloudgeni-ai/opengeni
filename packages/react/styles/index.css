@@ -878,6 +878,12 @@
     flex-shrink: 0;
   }
 
+  /* A call's capsule is as wide as what it holds, beside Send. */
+  .og-composer-footer[data-footer-realtime-attention] .og-realtime-control[data-call-open] {
+    flex-grow: 0;
+    margin-left: auto;
+  }
+
   .og-composer-footer [data-realtime-attention] .og-realtime-failure-label {
     max-width: none;
     -webkit-line-clamp: 3;

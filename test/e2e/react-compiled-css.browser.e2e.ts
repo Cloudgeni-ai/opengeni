@@ -95,6 +95,26 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
           <button class="og-realtime-primary" data-ends-call id="wide-end-call">End call</button>
         </div>
       </div>
+      <div class="og-root">
+        <div class="og-composer" data-og-responsive-basis="container" style="width: 395px">
+          <div class="og-composer-footer flex" data-footer-realtime-attention id="call-footer">
+            <div class="og-composer-actions ml-auto flex">
+              <div
+                class="og-realtime-control inline-flex"
+                data-model-menu="split-desktop"
+                data-call-open
+                id="call-capsule"
+              >
+                <span data-realtime-attention id="call-words">Reconnecting…</span>
+                <button class="og-realtime-primary rounded-full" data-ends-call id="compact-end-call">
+                  End call
+                </button>
+              </div>
+              <button id="call-send" style="width: 44px">Send</button>
+            </div>
+          </div>
+        </div>
+      </div>
       <div class="border backdrop-blur shadow-og-tw-lg" id="outside"></div>
     `);
   });
@@ -328,6 +348,26 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
     }));
     expect(widths.voice).toBe(32);
     expect(widths.endCall).not.toBe("32px");
+  });
+
+  test("in a narrow composer a call's round capsule is as wide as what it holds", async () => {
+    const call = await page.evaluate(() => {
+      const box = (id: string) => document.getElementById(id)!.getBoundingClientRect();
+      const end = document.getElementById("compact-end-call")!;
+      return {
+        footer: box("call-footer").width,
+        capsule: box("call-capsule").width,
+        held: box("call-words").width + box("compact-end-call").width,
+        beforeSend: box("call-send").left - box("call-capsule").right,
+        halfHeight: end.offsetHeight / 2,
+        radius: Number.parseFloat(getComputedStyle(end).borderTopRightRadius),
+      };
+    });
+    expect(call.capsule).toBeCloseTo(call.held, 0);
+    expect(call.capsule).toBeLessThan(call.footer - 100);
+    // Beside Send, with the empty room before it.
+    expect(call.beforeSend).toBeLessThan(10);
+    expect(call.radius).toBeGreaterThanOrEqual(call.halfHeight);
   });
 });
 
