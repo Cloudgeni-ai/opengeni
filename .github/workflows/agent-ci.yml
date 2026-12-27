@@ -462,8 +462,8 @@ jobs:
           bun test --max-concurrency=1 --timeout 140000 \
             ./packages/runtime/test/selfhosted-rotation.integration.test.ts
 
-      - name: Verify publication receipts, websocket dialing and platform roots across reconnects
-        run: cargo test --manifest-path vendor/async-nats/Cargo.toml --locked --lib --no-default-features --features ring,websockets -- flush_custody connector::tests platform_certs_tests
+      - name: Verify publication receipts and websocket dialing across reconnects
+        run: cargo test --manifest-path vendor/async-nats/Cargo.toml --locked --lib --no-default-features --features ring,websockets -- flush_custody connector::tests
 
       - name: Prove embedded helper selection with synthetic payloads
         if: runner.os == 'Linux'

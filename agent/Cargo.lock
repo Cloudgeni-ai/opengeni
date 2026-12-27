@@ -222,7 +222,6 @@ dependencies = [
  "tracing",
  "tryhard",
  "url",
- "webpki-roots 1.0.10",
 ]
 
 [[package]]
@@ -1989,6 +1988,7 @@ dependencies = [
  "opengeni-agent-platform",
  "opengeni-agent-proto",
  "opengeni-agent-stream",
+ "opengeni-agent-tls",
  "opengeni-agent-update",
  "opengeni-agent-windows-ffi",
  "prost",
@@ -2004,6 +2004,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -2096,6 +2097,7 @@ dependencies = [
  "opengeni-agent-linux-ffi",
  "opengeni-agent-macos-ffi",
  "opengeni-agent-proto",
+ "opengeni-agent-tls",
  "opengeni-agent-windows-ffi",
  "portable-pty",
  "prost",
@@ -2131,12 +2133,24 @@ dependencies = [
  "futures-util",
  "opengeni-agent-platform",
  "opengeni-agent-proto",
+ "opengeni-agent-tls",
  "prost",
  "rand 0.8.7",
  "thiserror 2.0.20",
  "tokio",
  "tokio-tungstenite",
  "tracing",
+]
+
+[[package]]
+name = "opengeni-agent-tls"
+version = "0.1.182"
+dependencies = [
+ "rustls",
+ "rustls-native-certs",
+ "tokio",
+ "tracing",
+ "webpki-roots 1.0.10",
 ]
 
 [[package]]
@@ -2147,6 +2161,7 @@ dependencies = [
  "hex",
  "minisign-verify",
  "opengeni-agent-proto",
+ "opengeni-agent-tls",
  "reqwest",
  "rustix 1.1.4",
  "self-replace",

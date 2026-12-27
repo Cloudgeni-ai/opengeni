@@ -143,6 +143,7 @@ impl ProxyState {
                     .no_gzip()
                     .no_brotli()
                     .no_deflate()
+                    .use_preconfigured_tls(opengeni_agent_tls::http_client_config())
                     .build()
                     .ok()
             })

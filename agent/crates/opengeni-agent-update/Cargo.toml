@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 opengeni-agent-proto = { path = "../opengeni-agent-proto" }
+opengeni-agent-tls = { path = "../opengeni-agent-tls" }
 
 # Verify: the SAME pinned minisign key the install scripts embed (one key, one
 # routine) + the sha256 gate + semantic version monotonicity.
@@ -43,6 +44,7 @@ tempfile = { workspace = true }
 rustix = { version = "=1.1.4", features = ["fs", "process"] }
 
 [dev-dependencies]
+opengeni-agent-tls = { path = "../opengeni-agent-tls", features = ["test-support"] }
 tempfile = { workspace = true }
 
 # The app transaction and cleanup logic is platform-neutral and its tests run

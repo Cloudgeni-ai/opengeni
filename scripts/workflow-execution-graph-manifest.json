@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "3eaf62a7dfb7b21f3de72d7f8f00a2cd89f79a4fdab81f6865e3b8e99cd82cc1"
+      "sha256": "bf3e85eef0d52473ee0a16f6656f5ec988e3fb50d1220c01f457c7974565cfe2"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "5d441e19a717973b52112c7addff52e63f845e867a846758a6b2ec51014f5cfd"
+      "sha256": "306bd46bd22e454012e0b351819b2db51b6fcbd0540870f3b94663ac85c4983b"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -418,8 +418,8 @@
     {
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "test",
-      "step": "Verify publication receipts, websocket dialing and platform roots across reconnects",
-      "sha256": "c8fe3aab234f6ba2f14d13759574da16ffb5f3ad32d6e13227934419c53c3654"
+      "step": "Verify publication receipts and websocket dialing across reconnects",
+      "sha256": "f309a8dac50527f85a66747d1694f8c8fcb67cdd51d59cff45e6581826bdb3bd"
     },
     {
       "workflow": ".github/workflows/agent-release.yml",

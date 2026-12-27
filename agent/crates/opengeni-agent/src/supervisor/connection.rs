@@ -748,6 +748,16 @@ impl<P: Platform + 'static> Supervisor<P> {
                 "no enrollment bearer; re-enroll to obtain a control-plane credential".to_string(),
             ));
         }
+        // Repeating a dial is harmless, and the one refused address may not be the
+        // last one tried, whose error the client reports.
+        opengeni_agent_tls::redial_untrusted(|| Box::pin(self.dial_once(link, bearer))).await
+    }
+
+    async fn dial_once(
+        &self,
+        link: &WorkspaceLink<P>,
+        bearer: &str,
+    ) -> Result<ConnectedNats, SupervisorError> {
         let connection_id = link.connection_id.clone();
         let transport_lost = TransportLossSignal::default();
         let event_transport_lost = transport_lost.clone();
@@ -761,6 +771,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                 "opengeni-agent/connection/{}",
                 link.connection_instance_id
             ))
+            .tls_client_config(opengeni_agent_tls::client_config())
             // See the note above: Some(1), NOT 0 (which means unlimited).
             .max_reconnects(Some(1))
             // A clustered NATS advertises its servers' internal addresses as bare

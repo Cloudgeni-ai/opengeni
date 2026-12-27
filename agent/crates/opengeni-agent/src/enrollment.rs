@@ -329,6 +329,11 @@ fn correlation_id(response: &reqwest::Response) -> Option<String> {
     .then(|| value.to_owned())
 }
 
+/// A client builder for the control plane, trusting the agent's shared roots.
+fn http_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().use_preconfigured_tls(opengeni_agent_tls::http_client_config())
+}
+
 /// Refresh only this approved enrollment. The install key proves possession even
 /// when the machine was offline longer than the transport credential lifetime.
 pub(crate) async fn renew_connection(
@@ -338,18 +343,17 @@ pub(crate) async fn renew_connection(
 ) -> Result<crate::config::StoredConnection, EnrollmentError> {
     let bearer = &connection.credentials.nats_bearer;
     let proof = format!("opengeni:enrollment-renew:v1\n{now}\n{bearer}");
-    let client = reqwest::Client::builder()
+    let client = http_client()
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let mut response = client
-        .post(join_url(&connection.api_url, "/v1/enrollments/renew"))
-        .json(&serde_json::json!({
-            "bearer": bearer, "signedAt": now,
-            "signature": identity.sign_base64(proof.as_bytes()),
-        }))
-        .send()
-        .await?;
+    let url = join_url(&connection.api_url, "/v1/enrollments/renew");
+    let body = serde_json::json!({
+        "bearer": bearer, "signedAt": now,
+        "signature": identity.sign_base64(proof.as_bytes()),
+    });
+    let mut response =
+        opengeni_agent_tls::retry_untrusted(|| client.post(&url).json(&body).send()).await?;
     // Do not include an untrusted response body (potential credential echo) in logs.
     if !response.status().is_success() {
         let status = response.status().as_u16();
@@ -435,18 +439,17 @@ pub(crate) async fn remove_own_enrollment(
 ) -> Result<OwnRemoval, EnrollmentError> {
     let bearer = &connection.credentials.nats_bearer;
     let proof = format!("opengeni:enrollment-remove:v1\n{now}\n{bearer}");
-    let client = reqwest::Client::builder()
+    let client = http_client()
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let response = client
-        .post(join_url(&connection.api_url, REMOVE_PATH))
-        .json(&serde_json::json!({
-            "bearer": bearer, "signedAt": now,
-            "signature": identity.sign_base64(proof.as_bytes()),
-        }))
-        .send()
-        .await?;
+    let url = join_url(&connection.api_url, REMOVE_PATH);
+    let body = serde_json::json!({
+        "bearer": bearer, "signedAt": now,
+        "signature": identity.sign_base64(proof.as_bytes()),
+    });
+    let response =
+        opengeni_agent_tls::retry_untrusted(|| client.post(&url).json(&body).send()).await?;
     let status = response.status().as_u16();
     if !response.status().is_success() {
         let correlation = correlation_id(&response);
@@ -549,7 +552,7 @@ pub async fn enroll(
     identity: &InstallIdentity,
     mut on_prompt: impl FnMut(&PendingAuthorization),
 ) -> Result<EnrollmentCredentials, EnrollmentError> {
-    let client = reqwest::Client::builder()
+    let client = http_client()
         .user_agent(concat!("opengeni-agent/", env!("CARGO_PKG_VERSION")))
         .timeout(REQUEST_TIMEOUT)
         .build()?;
@@ -583,7 +586,7 @@ async fn start_device_auth(
         can_offer_display: req.offer.offers_display,
         requests_screen_control: req.offer.requests_screen_control,
     };
-    let resp = client.post(&url).json(&body).send().await?;
+    let resp = opengeni_agent_tls::retry_untrusted(|| client.post(&url).json(&body).send()).await?;
     parse_json::<wire::StartResponse>(resp, START_PATH).await
 }
 
@@ -618,7 +621,8 @@ async fn poll_until_resolved(
             device_code: start.device_code.clone(),
         };
         let answer = async {
-            let resp = client.post(&url).json(&body).send().await?;
+            let resp = opengeni_agent_tls::retry_untrusted(|| client.post(&url).json(&body).send())
+                .await?;
             parse_json::<wire::PollResponse>(resp, POLL_PATH).await
         };
         let poll = match answer.await {
@@ -670,7 +674,7 @@ pub async fn exchange_token(
     identity: &InstallIdentity,
     token: &str,
 ) -> Result<EnrollmentCredentials, EnrollmentError> {
-    let client = reqwest::Client::builder()
+    let client = http_client()
         .user_agent(concat!("opengeni-agent/", env!("CARGO_PKG_VERSION")))
         .timeout(REQUEST_TIMEOUT)
         .build()?;
@@ -685,7 +689,7 @@ pub async fn exchange_token(
         can_offer_display: req.offer.offers_display,
         requests_screen_control: req.offer.requests_screen_control,
     };
-    let resp = client.post(&url).json(&body).send().await?;
+    let resp = opengeni_agent_tls::retry_untrusted(|| client.post(&url).json(&body).send()).await?;
     let exchange = parse_json::<wire::ExchangeResponse>(resp, EXCHANGE_PATH).await?;
     prove_new_enrollment(
         &req.api_base_url,
@@ -731,16 +735,15 @@ async fn prove_once(
         .as_secs();
     let bearer = &credentials.nats_credentials;
     let proof = format!("opengeni:enrollment-renew:v1\n{now}\n{bearer}");
-    let client = reqwest::Client::builder()
+    let client = http_client()
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let response = client
-        .post(join_url(api_url, "/v1/enrollments/renew"))
-        .json(&serde_json::json!({"bearer": bearer, "signedAt": now,
-            "signature": identity.sign_base64(proof.as_bytes())}))
-        .send()
-        .await?;
+    let url = join_url(api_url, "/v1/enrollments/renew");
+    let body = serde_json::json!({"bearer": bearer, "signedAt": now,
+            "signature": identity.sign_base64(proof.as_bytes())});
+    let response =
+        opengeni_agent_tls::retry_untrusted(|| client.post(&url).json(&body).send()).await?;
     if matches!(response.status().as_u16(), 404 | 405) {
         return Ok(credentials);
     }
@@ -1013,6 +1016,58 @@ mod wire {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_machine_enrolls_with_a_server_whose_root_only_the_system_trusts() {
+        use opengeni_agent_tls::testing;
+
+        let Some(trusted) = testing::in_processes_with_and_without_the_root(concat!(
+            "enrollment::tests::",
+            "a_machine_enrolls_with_a_server_whose_root_only_the_system_trusts"
+        )) else {
+            return;
+        };
+        let request = EnrollmentRequest {
+            api_base_url: testing::serve_https(|path, _| {
+                let granted = serde_json::json!({
+                    "agentId":"a","workspaceId":"w","bearer":"b","natsUrls":[],
+                    "relayUrl":"","relayToken":"","updatePublicKey":"",
+                    "consentedWholeMachine":true,"consentedScreenControl":false
+                });
+                let answer = match path {
+                    START_PATH => serde_json::json!({
+                        "deviceCode": "d", "userCode": "u", "verificationUri": "v",
+                        "intervalSeconds": 1, "expiresInSeconds": 600
+                    }),
+                    POLL_PATH => {
+                        serde_json::json!({"state": "authorized", "credentials": granted})
+                    }
+                    _ => serde_json::json!({ "credentials": granted }),
+                };
+                (200, answer.to_string().into_bytes())
+            }),
+            workspace_id: "w".into(),
+            machine_name: "m".into(),
+            offer: EnrollmentOffer {
+                os: Os::Linux,
+                arch: Arch::X8664,
+                offers_display: false,
+                requests_screen_control: false,
+            },
+        };
+        let identity = InstallIdentity::generate();
+        let approved = enroll(&request, &identity, |_| {}).await;
+        let exchanged = exchange_token(&request, &identity, "t").await;
+        for enrolled in [approved, exchanged] {
+            if trusted {
+                let credentials = enrolled.expect("the system trusts this root");
+                assert_eq!(credentials.agent_id, "a");
+            } else {
+                let error = enrolled.expect_err("nobody trusts this root");
+                assert!(matches!(error, EnrollmentError::Transport(_)), "{error:?}");
+            }
+        }
+    }
 
     // The person is approving on the page while the network or the server has a
     // bad moment; neither may cancel the installation.

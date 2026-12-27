@@ -22,6 +22,7 @@ macos-desktop = ["dep:opengeni-agent-macos-ffi"]
 [dependencies]
 opengeni-agent-engine = { path = "../opengeni-agent-engine" }
 opengeni-agent-proto = { path = "../opengeni-agent-proto" }
+opengeni-agent-tls = { path = "../opengeni-agent-tls" }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["fs", "process", "io-util", "time", "rt", "macros", "net", "rt-multi-thread", "signal", "sync"] }
@@ -79,6 +80,7 @@ opengeni-agent-macos-ffi = { path = "../opengeni-agent-macos-ffi", optional = tr
 opengeni-agent-files-ffi = { path = "../opengeni-agent-files-ffi" }
 
 [dev-dependencies]
+opengeni-agent-tls = { path = "../opengeni-agent-tls", features = ["test-support"] }
 # The fake relay registrar the run-as PTY test opens a terminal through.
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "fs", "process", "io-util", "time", "net", "sync"] }
