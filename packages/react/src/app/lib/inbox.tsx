@@ -5,6 +5,7 @@ import {
   accessContextHasInbox,
   inboxBadgeCount,
   inboxResponseAttention,
+  inboxUrgentNote,
 } from "@opengeni/contracts";
 import type { ChatClient } from "@opengeni/sdk";
 import type {
@@ -14,7 +15,15 @@ import type {
   ListInboxResponse,
   OpenGeniClient,
 } from "@opengeni/sdk";
-import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "./toast";
 
 import { useAppContext, type AppContextValue } from "../app-context";
@@ -22,6 +31,7 @@ import {
   decisionCardsInChat,
   decisionCardsNeedingYou,
   entriesBesideCards,
+  entriesInScope,
   requestsAreCardsInChat,
 } from "../../decision-cards-enabled";
 import type { DecisionStackSnapshot, DecisionStackStore } from "../../decision-cards-model";
@@ -618,6 +628,56 @@ export function useDecisionCards(Store?: DecisionStackStoreClass): {
 }
 
 /**
+ * The Inbox of the workspace the person is in: its stack shows that workspace's
+ * cards, unless they chose to see all of them on this device. The Inbox page and
+ * the sidebar's count both say it, so they always agree. `page` is the Inbox
+ * itself: leaving it ends whatever else the person looked at for now.
+ */
+export function useInboxOfWorkspace(
+  workspaceId: string,
+  options: { page?: boolean } = {},
+): {
+  /** Look at one workspace's cards, or at all of them (null), from the page's own menu. */
+  pick: (workspaceId: string | null) => void;
+  /** Back to what the Inbox opens on. */
+  open: () => void;
+} {
+  const { cards } = inboxStoreFor(useAppContext());
+  const page = options.page === true;
+  // Before the page's own effects: one of them may open a card from another workspace.
+  useLayoutEffect(() => {
+    if (!cards) return;
+    cards.enter(workspaceId);
+    return page ? () => cards.enter(workspaceId) : undefined;
+  }, [cards, page, workspaceId]);
+  return useMemo(
+    () => ({
+      pick: (picked) => cards?.pick(picked),
+      open: () => cards?.enter(workspaceId),
+    }),
+    [cards, workspaceId],
+  );
+}
+
+/**
+ * The workspaces a person's Inbox may have something from, the one they are in
+ * first: those with decision cards on, and those with `items` waiting or new.
+ * More than one is what makes a choice between them worth showing.
+ */
+export function inboxWorkspaces(
+  workspaceId: string,
+  workspaces: AppContextValue["workspaces"],
+  items: readonly Pick<InboxEntry, "workspaceId">[],
+): string[] {
+  const listed = new Set(items.map((item) => item.workspaceId));
+  const others = workspaces.filter(
+    ({ id, settings }) =>
+      id !== workspaceId && (settings?.decisionCardsEnabled === true || listed.has(id)),
+  );
+  return [workspaceId, ...others.map(({ id }) => id)];
+}
+
+/**
  * {@link useDecisionCards}, kept up to date by whoever shows it: on a phone the
  * rail, and the inbox entry in it, is only there while it is open. Someone
  * without cards costs nothing more, and a stack another reader has just read
@@ -714,12 +774,21 @@ export function inboxLinkAppPath(url: string, origin: string): string | null {
   }
 }
 
-/** An inbox without what is a card in the person's stack. */
+/** An inbox without what is a card in the person's stack, in every workspace. */
 export function inboxBesideCards<Data extends InboxView | ListInboxResponse>(
   data: Data,
   stack: Pick<DecisionStackSnapshot, "enabled" | "requestIds"> | null,
 ): Data {
   const items = entriesBesideCards<InboxEntry>(data.items, stack);
+  return items === data.items ? data : { ...data, items: [...items] };
+}
+
+/** The part of an inbox that is from the workspace the person's stack shows. */
+export function inboxInScope<Data extends InboxView | ListInboxResponse>(
+  data: Data,
+  stack: Pick<DecisionStackSnapshot, "enabled" | "here"> | null,
+): Data {
+  const items = entriesInScope<InboxEntry>(data.items, stack);
   return items === data.items ? data : { ...data, items: [...items] };
 }
 
@@ -734,7 +803,9 @@ export function inboxBesideCards<Data extends InboxView | ListInboxResponse>(
  * - `updates`: unread notes, replies and notices, and unread billing rows that
  *   don't need the person. They show as a dot, never as a number.
  *
- * - Decision cards that wait on the person count like any other question.
+ * - Decision cards that wait on the person count like any other question. With
+ *   them, all of it is about what the Inbox shows: one workspace, or every one.
+ *   Something in another that can't wait is a dot here.
  *
  * API chat counts keep their historical meaning.
  */
@@ -743,16 +814,32 @@ export function inboxRailBadge(
   billingNeedsYou: (group: BillingNoticeGroup) => boolean = (group) => group.blocking,
   stack: DecisionStackSnapshot | null = null,
 ): { count: number; updates: number } {
-  const cards = decisionCardsNeedingYou(stack);
-  if (!data) return { count: cards, updates: 0 };
-  const attention = inboxResponseAttention(inboxBesideCards(data, stack));
-  let count = inboxBadgeCount(attention) + cards;
-  let updates = attention.updates;
+  const cards = stack?.enabled ? stack.here : { needsYou: 0, pressing: [] };
+  if (!data) return { count: cards.needsYou, updates: cards.pressing.length };
+  const beside = inboxBesideCards(data, stack);
+  const here = inboxInScope(beside, stack);
+  const attention = inboxResponseAttention(here);
+  let count = inboxBadgeCount(attention) + cards.needsYou;
+  let updates = attention.updates + cards.pressing.length;
+  if (here !== beside && inboxUrgentNote(beside.items) && !inboxUrgentNote(here.items)) {
+    updates += 1;
+  }
   for (const group of groupBillingNotices(data.billingNotifications ?? [])) {
     if (billingNeedsYou(group)) count += 1;
     else if (group.unread) updates += 1;
   }
   return { count, updates };
+}
+
+/** Whether something in any workspace waits on the person, wherever the Inbox looks. */
+export function inboxNeedsYouAnywhere(
+  data: InboxView | ListInboxResponse | null,
+  stack: DecisionStackSnapshot | null,
+): boolean {
+  if (decisionCardsNeedingYou(stack) > 0) return true;
+  return (
+    data !== null && inboxBadgeCount(inboxResponseAttention(inboxBesideCards(data, stack))) > 0
+  );
 }
 
 /**

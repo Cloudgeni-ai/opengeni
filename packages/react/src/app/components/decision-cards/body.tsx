@@ -116,8 +116,7 @@ export const CARD_TITLE =
 export function DecisionCardWho({ card }: { card: DecisionCard }) {
   const t = useOpenGeniText();
   const asker = useDecisionCardAsker(card);
-  const { mixed, workspaceName } = useDecisionDeckHost();
-  const workspace = mixed ? workspaceName(card.workspaceId) : null;
+  const workspace = useDecisionDeckHost().fromWorkspace(card);
   return (
     <Link
       {...decisionCardChat(card)}

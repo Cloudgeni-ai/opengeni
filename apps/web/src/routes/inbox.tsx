@@ -69,13 +69,24 @@ import { DecisionDeck } from "@opengeni/react/app/components/decision-cards/deck
 import {
   hasInbox,
   inboxBesideCards,
+  inboxInScope,
   inboxItemSessionId,
   inboxLinkAppPath,
   inboxRailBadge,
+  inboxWorkspaces,
   useDecisionCards,
   useInbox,
+  useInboxOfWorkspace,
 } from "@opengeni/react/app/lib/inbox";
-import { DecisionStackStore, entriesBesideCards } from "@opengeni/react/decision-cards-model";
+import {
+  ElsewhereLine,
+  InboxWorkspaceMenu,
+} from "@opengeni/react/app/components/decision-cards/workspaces";
+import {
+  DecisionStackStore,
+  entriesBesideCards,
+  entriesInScope,
+} from "@opengeni/react/decision-cards-model";
 import { inboxEntryNeedsYou } from "@opengeni/sdk";
 import { groupInboxNotes } from "@opengeni/react/app/lib/inbox-groups";
 import {
@@ -260,10 +271,16 @@ export type InboxSearch = {
 export function InboxRoute({ workspaceId, card, view }: InboxSearch & { workspaceId: string }) {
   const { stack, store } = useDecisionCards(DecisionStackStore);
   const cards = store !== null && stack?.enabled === true;
+  const { pick } = useInboxOfWorkspace(workspaceId, { page: true });
   return cards && view !== "more" ? (
-    <CardsInbox workspaceId={workspaceId} store={store} askedCardId={card} />
+    <CardsInbox workspaceId={workspaceId} store={store} askedCardId={card} onPick={pick} />
   ) : (
-    <RowsInbox workspaceId={workspaceId} besideCards={cards ? stack : null} />
+    <RowsInbox
+      workspaceId={workspaceId}
+      besideCards={cards ? stack : null}
+      onPick={pick}
+      onAll={() => store?.only(null)}
+    />
   );
 }
 
@@ -271,17 +288,23 @@ function CardsInbox(props: {
   workspaceId: string;
   store: NonNullable<ReturnType<typeof useDecisionCards>["store"]>;
   askedCardId: string | undefined;
+  onPick: (workspaceId: string | null) => void;
 }) {
   const { workspaceId } = props;
   const { accessContext, workspaces } = useAppContext();
   const inbox = useInbox({ pollMs: 10_000, workspaceId });
   const { stack } = useDecisionCards();
-  const data = inbox.data && inboxBesideCards(inbox.data, stack);
+  // What isn't a card follows the same choice of workspace as the cards.
+  const beside = inbox.data && inboxBesideCards(inbox.data, stack);
+  const data = beside && inboxInScope(beside, stack);
   const showPurchasePrompts = useShowPurchasePrompts();
   const navigate = useNavigate();
-  const { count, updates } = inboxRailBadge(data, (group) =>
-    billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
-  );
+  const needsYou = (group: BillingNoticeGroup) =>
+    billingGroupNeedsYou(group, { showPurchasePrompts, workspaces });
+  const { count, updates } = inboxRailBadge(data, needsYou);
+  // A note that can't wait is told wherever it is from.
+  const urgent = beside && inboxUrgentNote(beside.items);
+  const away = urgent && !data?.items.includes(urgent) ? urgent.workspaceId : null;
   return (
     <DecisionDeck
       store={props.store}
@@ -301,9 +324,16 @@ function CardsInbox(props: {
           workspaceId={workspaceId}
           count={count}
           updates={updates}
-          urgent={(data && inboxUrgentNote(data.items)?.title) ?? null}
+          urgent={urgent?.title ?? null}
+          from={away && (workspaces.find((each) => each.id === away)?.name ?? null)}
+          onOpen={away ? () => props.store.only(away) : undefined}
         />
       }
+      scope={{
+        workspaces: inboxWorkspaces(workspaceId, workspaces, beside?.items ?? []),
+        elsewhere: inboxRailBadge(beside, needsYou).count - count,
+        onPick: props.onPick,
+      }}
       moreWaiting={count > 0}
       also={
         data && data.items.length + (data.billingNotifications?.length ?? 0) > 0 ? (
@@ -321,9 +351,13 @@ function MoreInInbox(props: {
   updates: number;
   /** An unread note that can't wait: its title stands here instead of "New updates". */
   urgent: string | null;
+  /** The note's workspace, when the page shows another. */
+  from: string | null;
+  /** Before the way there is taken. */
+  onOpen: (() => void) | undefined;
 }) {
-  const { count, updates, urgent } = props;
-  if (count === 0 && updates === 0) return null;
+  const { count, from, updates, urgent } = props;
+  if (count === 0 && updates === 0 && !urgent) return null;
   const more =
     count === 0 ? null : count === 1 ? "1 more thing needs you" : `${count} more things need you`;
   const Bell = urgent ? BellRingIcon : BellIcon;
@@ -332,6 +366,7 @@ function MoreInInbox(props: {
       to="/workspaces/$workspaceId/inbox"
       params={{ workspaceId: props.workspaceId }}
       search={{ view: "more" }}
+      onClick={props.onOpen}
       className={cn(
         "mb-2.5 flex min-h-11 items-center gap-2.5 rounded-[14px] bg-surface-2 px-3.5 py-2 text-[14px] leading-[19px] no-underline transition-colors duration-[120ms] hover:bg-surface-3",
         urgent || count > 0 ? "font-medium text-fg" : "text-fg-muted",
@@ -339,6 +374,9 @@ function MoreInInbox(props: {
     >
       <Bell aria-hidden="true" className={cn("size-4 shrink-0", urgent && "text-status-waiting")} />
       <span className="min-w-0 flex-1">
+        {from ? (
+          <span className="block truncate text-[12px] leading-4 text-fg-muted">{from}</span>
+        ) : null}
         <span className="line-clamp-2 break-words">{urgent ?? more ?? "New updates"}</span>
         {urgent && more ? (
           <span className="block text-[13px] leading-[18px] font-normal text-fg-muted">{more}</span>
@@ -375,15 +413,23 @@ function InboxSettingsButton({ workspaceId }: { workspaceId: string }) {
 function RowsInbox({
   workspaceId,
   besideCards,
+  onPick,
+  onAll,
 }: {
   workspaceId: string;
   /** The person's stack of cards, when this shows what isn't in it. */
   besideCards: ReturnType<typeof useDecisionCards>["stack"];
+  onPick: (workspaceId: string | null) => void;
+  /** Look at every workspace for now. */
+  onAll: () => void;
 }) {
   const context = useAppContext();
   const navigate = useNavigate();
   const inbox = useInbox({ pollMs: 10_000, workspaceId });
-  const [scope, setScope] = useState<"all" | "workspace">("all");
+  const [ownScope, setScope] = useState<"all" | "workspace">("all");
+  // Beside the cards, the page shows the workspace they are from, picked in the same menu.
+  const only = besideCards ? besideCards.here.workspaceId : null;
+  const scope = besideCards ? (only ? "workspace" : "all") : ownScope;
   const [busy, setBusy] = useState<Record<string, string>>({});
   const [answering, setAnswering] = useState<InboxEntry | null>(null);
   // Unread items keep their dot for this visit; the server learns they were seen.
@@ -407,9 +453,20 @@ function RowsInbox({
   // Billing belongs to the organization, not this workspace. Keep the way
   // back to the all-workspaces view even when the last chat item disappears.
   const showScope =
-    allBillingNotifications.length > 0 ||
-    (items.length > 0 && (workspacesWithItems.size > 1 || !workspacesWithItems.has(workspaceId)));
-  const scoped = items.filter((item) => scope === "all" || item.workspaceId === workspaceId);
+    !besideCards &&
+    (allBillingNotifications.length > 0 ||
+      (items.length > 0 &&
+        (workspacesWithItems.size > 1 || !workspacesWithItems.has(workspaceId))));
+  const scoped = useMemo(
+    () =>
+      besideCards
+        ? entriesInScope(items, besideCards)
+        : items.filter((item) => scope === "all" || item.workspaceId === workspaceId),
+    [besideCards, items, scope, workspaceId],
+  );
+  // What is never on screen isn't read either.
+  const shown = besideCards ? scoped : items;
+  const offered = besideCards ? inboxWorkspaces(workspaceId, context.workspaces, items) : [];
   const awake = scoped.filter((item) => !isSnoozed(item, now));
   // Most important first: what waits on the person, then what agents wanted
   // them to know, then replies.
@@ -428,8 +485,9 @@ function RowsInbox({
   // when they come back at different times.
   const snoozedRows = groupInboxNotes(snoozed, { apart: (item) => item.snoozedUntil ?? "" });
   const billingNotifications = useMemo(
-    () => (scope === "all" ? allBillingNotifications : []),
-    [scope, allBillingNotifications],
+    // The organization's own; beside the cards they stand whichever workspace is shown.
+    () => (besideCards || scope === "all" ? allBillingNotifications : []),
+    [besideCards, scope, allBillingNotifications],
   );
   // Repeats of a notice are one row. Only what blocks work (a failed top-up,
   // used-up credits) and the person can act on here joins what needs them;
@@ -458,7 +516,7 @@ function RowsInbox({
     // An agent's note is read once its row is shown: its title and first lines
     // say what it is, and a row of repeats stands for all of its notes. A reply
     // is read once opened: in full here (More) or in its session.
-    const unseen = items.filter((item) => item.unread && item.kind !== "reply");
+    const unseen = shown.filter((item) => item.unread && item.kind !== "reply");
     if (unseen.length === 0) return;
     for (const item of unseen) unreadThisVisit.current.add(item.id);
     const timer = window.setTimeout(() => {
@@ -472,7 +530,7 @@ function RowsInbox({
       );
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [items, context.client, patchItems]);
+  }, [shown, context.client, patchItems]);
 
   // Opens on the moment the item was raised, not just the latest message.
   const markSeen = (item: InboxEntry) => {
@@ -1030,7 +1088,23 @@ function RowsInbox({
               />
             </Toolbar>
           ) : null}
+          {offered.length > 1 ? (
+            <div className="-mx-2.5 -mt-3 flex min-w-0">
+              <InboxWorkspaceMenu
+                align="start"
+                only={only}
+                workspaces={offered.map((id) => ({ id }))}
+                workspaceName={(id) => workspaceNames.get(id) ?? null}
+                onPick={onPick}
+              />
+            </div>
+          ) : null}
           {body}
+          {shown.length < items.length ? (
+            <div className="-mx-2">
+              <ElsewhereLine words="More in your other workspaces" onShow={onAll} />
+            </div>
+          ) : null}
         </div>
       </div>
       <AnswerDialog

@@ -116,8 +116,6 @@ export function DecisionCardList(props: {
   onTakeBack: (card: DecisionCard) => Promise<void>;
   /** Answer a card after all that its agent went on without. */
   onChange: (card: DecisionCard) => void;
-  /** Look at every workspace again. */
-  onAll: () => void;
 }) {
   const { stack } = props;
   const levels = DECISION_CARD_PRIORITIES.flatMap((priority) => {
@@ -125,7 +123,7 @@ export function DecisionCardList(props: {
     return cards.length > 0 ? [{ priority, cards }] : [];
   });
   const t = useOpenGeniText();
-  const { subjectId } = useDecisionDeckHost();
+  const { fromWorkspace, subjectId } = useDecisionDeckHost();
   /** The card on its way back into the stack. */
   const [returning, setReturning] = useState<{ id: string; error?: unknown } | null>(null);
   const comes = (card: DecisionCard) => returning?.id === card.id && !("error" in returning);
@@ -163,6 +161,8 @@ export function DecisionCardList(props: {
                         card={card}
                         current={card.id === stack.current?.id}
                         line={decisionCardListLine(card)}
+                        // One opened from outside the workspace the list is of.
+                        extra={stack.only === null ? null : fromWorkspace(card)}
                         onShow={() => props.onShow(card)}
                       />
                     ))}
@@ -173,15 +173,6 @@ export function DecisionCardList(props: {
           )}
         </section>
       )}
-      {stack.elsewhere > 0 ? (
-        <button
-          type="button"
-          onClick={props.onAll}
-          className="-mt-3 min-h-9 cursor-pointer rounded-[10px] px-2 text-left text-[13px] leading-5 text-og-fg-muted transition-colors duration-[120ms] hover:bg-og-hover hover:text-og-fg pointer-coarse:min-h-11"
-        >
-          {t("decisionCards.elsewhere", { count: stack.elsewhere })}
-        </button>
-      ) : null}
       {stack.forYou.length > 0 ? (
         <Section title={t("decisionCards.answeredForYou")} count={stack.forYou.length}>
           {stack.forYou.map((card) => (
