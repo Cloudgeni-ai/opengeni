@@ -1,5 +1,5 @@
 import type { Observability } from "@opengeni/observability";
-import { TURN_STARTUP_PHASE_BUCKETS } from "./turn-startup";
+import { TURN_STARTUP_DURATION_BUCKETS } from "./turn-startup";
 
 export type TurnSandboxEstablishPolicy = "eager" | "on-demand";
 
@@ -92,7 +92,7 @@ export function recordSandboxProvisionAttempt(
     observability.observeHistogram({
       name: "opengeni_sandbox_provision_attempt_duration_seconds",
       help: "Internal sandbox provision attempt duration by bounded structural outcome.",
-      buckets: TURN_STARTUP_PHASE_BUCKETS,
+      buckets: TURN_STARTUP_DURATION_BUCKETS,
       labels,
       value: Math.max(0, input.durationSeconds),
     });
@@ -138,7 +138,7 @@ export function recordSandboxLogicalProvision(
     observability.observeHistogram({
       name: "opengeni_sandbox_provision_duration_seconds",
       help: "Logical sandbox provision duration including internal safe retries.",
-      buckets: TURN_STARTUP_PHASE_BUCKETS,
+      buckets: TURN_STARTUP_DURATION_BUCKETS,
       labels,
       value: Math.max(0, input.durationSeconds),
     });

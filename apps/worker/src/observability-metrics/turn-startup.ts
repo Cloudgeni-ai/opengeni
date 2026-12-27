@@ -126,12 +126,17 @@ export type TurnStartupCache = "hit" | "miss" | "disabled" | "none";
 
 export type TurnStartupCountBucket = "0" | "1" | "2-5" | "6-20" | "21+" | "unknown";
 
-export const TURN_STARTUP_PHASE_BUCKETS = [
+export const TURN_STARTUP_DURATION_BUCKETS = [
   0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120,
 ];
 
+/** The phase metric has far more label sets than the other startup metrics, and
+ * every bound is one more series for each. Six keep a slow phase apart from a
+ * normal one, up to the 60 seconds of the critical startup alert. */
+const TURN_STARTUP_PHASE_BUCKETS = [0.025, 0.1, 0.5, 2, 10, 60];
+
 const TURN_STARTUP_MILESTONE_BUCKETS = [
-  ...TURN_STARTUP_PHASE_BUCKETS,
+  ...TURN_STARTUP_DURATION_BUCKETS,
   300,
   600,
   1_800,
@@ -260,7 +265,7 @@ export function recordTurnWorkerPreparationTotal(
   observability.observeHistogram({
     name: "opengeni_turn_worker_preparation_duration_seconds",
     help: "Worker preparation from the durable turn-start boundary until entering the runtime; lazy SDK request preparation and model-request audit are separate phases.",
-    buckets: TURN_STARTUP_PHASE_BUCKETS,
+    buckets: TURN_STARTUP_DURATION_BUCKETS,
     labels: {
       provider: input.provider,
       backend: input.backend,

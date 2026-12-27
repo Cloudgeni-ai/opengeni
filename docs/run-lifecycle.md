@@ -6850,11 +6850,14 @@ queue, provider-dispatch, and first-byte SLO samples from the durable turn queue
 timestamp. Their labels are limited to the closed provider/backend/outcome and,
 where applicable, phase/count/cache vocabularies; session, turn, request,
 credential, and content values remain only in authenticated durable events.
-Operation durations can nest and overlap; summing them does not produce a
-critical path. The cumulative queue milestone includes time queued behind an
-active turn and session holds, not just worker dispatch delay. Likewise,
-acceptance-to-provider-dispatch excludes only this turn's own provider think
-time: earlier turns' provider and tool work can occur while this turn waits.
+The phase metric has only six finite buckets (25 ms, 100 ms, 500 ms, 2 s, 10 s
+and 60 s) because it has the most label sets: its quantiles tell a slow phase
+from a normal one, not milliseconds apart. Operation durations can nest and
+overlap; summing them does not produce a critical path. The cumulative queue
+milestone includes time queued behind an active turn and session holds, not just
+worker dispatch delay. Likewise, acceptance-to-provider-dispatch excludes only
+this turn's own provider think time: earlier turns' provider and tool work can
+occur while this turn waits.
 Correlate a slow turn's start with its predecessor's completion and historical
 queue-hold evidence before attributing these samples to platform saturation.
 The per-request pre-dispatch metric has a different boundary and does not

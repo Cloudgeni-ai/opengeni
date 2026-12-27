@@ -4,7 +4,7 @@ import {
   turnTelemetryKey,
 } from "@opengeni/observability";
 import type { McpToolListFailure, ToolPreparationPhaseMeasurement } from "@opengeni/runtime";
-import { TURN_STARTUP_PHASE_BUCKETS, recordTurnStartupPhase } from "./turn-startup";
+import { TURN_STARTUP_DURATION_BUCKETS, recordTurnStartupPhase } from "./turn-startup";
 import { completedOperationSpan } from "./values";
 
 /** One remote MCP server's cross-turn tool list lookup. */
@@ -67,7 +67,7 @@ export function recordToolPreparationPhase(
   observability.observeHistogram({
     name: "opengeni_tool_background_preparation_duration_seconds",
     help: "Nonblocking MCP preparation operations; may overlap startup and later execution.",
-    buckets: TURN_STARTUP_PHASE_BUCKETS,
+    buckets: TURN_STARTUP_DURATION_BUCKETS,
     labels: {
       phase: input.phase,
       provider: input.provider,
