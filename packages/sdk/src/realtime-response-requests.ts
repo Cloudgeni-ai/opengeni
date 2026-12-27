@@ -8,6 +8,11 @@ const RESPONSE_QUIET_MAX_MS = 15_000;
 const REQUEST_START_WAIT_MS = 10_000;
 /** Pause before asking again after a requested response failed, per attempt. */
 const RETRY_DELAY_MS = 1_000;
+/**
+ * A request this old when the person stops speaking was dropped without a
+ * refusal; the next response is the provider's reply to them.
+ */
+const DROPPED_REQUEST_AGE_MS = 1_000;
 /** Requests in a row without a completed response before waiting for a new event. */
 const MAX_ATTEMPTS = 3;
 
@@ -97,8 +102,12 @@ export class RealtimeResponseRequests {
 
   speechStopped(): void {
     if (this.speakingSince === null) return;
+    const now = Date.now();
     this.speakingSince = null;
-    this.replyExpectedSince = Date.now();
+    this.replyExpectedSince = now;
+    if (this.requestedAt !== null && now - this.requestedAt >= DROPPED_REQUEST_AGE_MS) {
+      this.requestedAt = null;
+    }
     this.advance();
   }
 
@@ -132,6 +141,7 @@ export class RealtimeResponseRequests {
     const response = id === null ? undefined : this.running.get(id);
     if (id === null) this.running.clear();
     else this.running.delete(id);
+    const unseen = this.unseenResponse;
     this.unseenResponse = false;
     const completed = status !== "cancelled" && status !== "canceled" && status !== "failed";
     if (response?.requested && !(completed && !response.cut)) {
@@ -143,7 +153,10 @@ export class RealtimeResponseRequests {
         this.owed = "nothing";
         this.attempts = 0;
       }
-    } else if (!response?.requested) {
+    } else if (response ? !response.requested : unseen) {
+      // An end that matches nothing must not renew the attempts: it could be
+      // that of a requested response, and the answer would be asked for again
+      // without end.
       this.attempts = 0;
     }
     this.advance();

@@ -439,6 +439,38 @@ for (const protocol of ["openai", "ai-gateway"] as const) {
       connection.stop();
     });
 
+    test("a dropped request is not settled by the reply to the person", async () => {
+      const { provider, answer, undelivered, connection } = await call();
+      provider.silent = true;
+      await answer("A");
+      provider.silent = false;
+      jest.advanceTimersByTime(500);
+      provider.speechStarted();
+      jest.advanceTimersByTime(2_000);
+      provider.speechStopped();
+      provider.start();
+      provider.say();
+      expect(undelivered()).toBe(true);
+      expect(provider.asked).toEqual([[result("A")]]);
+      provider.say();
+      jest.advanceTimersByTime(120_000);
+      expect([provider.requests(), undelivered()]).toEqual([2, false]);
+      connection.stop();
+    });
+
+    test("ends that match no start do not renew the attempts", async () => {
+      const { provider, answer, connection } = await call();
+      provider.silent = true;
+      await answer("A");
+      for (let index = 0; index < 20; index += 1) {
+        provider.active = `resp_unannounced_${index}`;
+        provider.end();
+        jest.advanceTimersByTime(11_000);
+      }
+      expect(provider.requests()).toBe(3);
+      connection.stop();
+    });
+
     test("responses that keep failing are asked for a few times, not for ever", async () => {
       const { provider, answer, connection } = await call();
       await answer("A");
