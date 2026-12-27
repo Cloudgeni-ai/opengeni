@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { createAzureLiveTransportStarter } from "../src/azure-live-transport";
 import { createCodexRealtimeController } from "../src/codex-realtime-controller";
 import {
   BUSY_RETRY_LIMIT_MS,
@@ -80,7 +81,7 @@ function call(...answers: Answer[]) {
   const clock = clockFixture();
   const attempts: number[] = [];
   const ended: string[] = [];
-  const peers: Array<{ peer: RTCPeerConnection; fail(): void }> = [];
+  const peers: Array<{ peer: RTCPeerConnection; fail(): void; heal(): void }> = [];
   const tracks: Array<{ readyState: string }> = [];
   const held: Array<(error: Error) => void> = [];
   const script = { answers, failEnd: false };
@@ -118,7 +119,15 @@ function call(...answers: Answer[]) {
       const events = Object.assign(new EventTarget(), {
         label: "oai-events",
         readyState: "open",
-        send: () => undefined,
+        // GPT-Live confirms a close and may leave the channel itself open.
+        send: (data: string) => {
+          if (JSON.parse(data).type !== "session.close") return;
+          queueMicrotask(() =>
+            events.dispatchEvent(
+              new MessageEvent("message", { data: JSON.stringify({ type: "session.closed" }) }),
+            ),
+          );
+        },
         close: () => undefined,
       });
       const peer = Object.assign(new EventTarget(), {
@@ -134,13 +143,15 @@ function call(...answers: Answer[]) {
         setRemoteDescription: async () => undefined,
         close: () => undefined,
       });
+      const change = (state: string) => {
+        peer.connectionState = state;
+        peer.iceConnectionState = state;
+        peer.dispatchEvent(new Event("connectionstatechange"));
+      };
       peers.push({
         peer: peer as unknown as RTCPeerConnection,
-        fail: () => {
-          peer.connectionState = "failed";
-          peer.iceConnectionState = "failed";
-          peer.dispatchEvent(new Event("connectionstatechange"));
-        },
+        fail: () => change("failed"),
+        heal: () => change("connected"),
       });
       return peer as unknown as RTCPeerConnection;
     },
@@ -151,7 +162,7 @@ function call(...answers: Answer[]) {
           sessionId: SESSION_ID,
           operationId: request.operationId,
           browserInstanceId: request.browserInstanceId,
-          model: "gpt-live-1-boulder-alpha",
+          model: (options.model ?? "gpt-live-1-boulder-alpha") as "gpt-live-1-boulder-alpha",
           state: "active",
           version: 1,
           connectionEpoch: 1,
@@ -174,7 +185,7 @@ function call(...answers: Answer[]) {
         return {
           sdp: SDP,
           version: "v3",
-          model: "gpt-live-1-boulder-alpha",
+          model: (options.model ?? "gpt-live-1-boulder-alpha") as "gpt-live-1-boulder-alpha",
           connectionId: `30000000-0000-4000-8000-${String(attempts.length).padStart(12, "0")}`,
           connectionEpoch: request.rotate ? current.connectionEpoch + 1 : current.connectionEpoch,
           startupFenceSequence: 0,
@@ -463,6 +474,54 @@ describe("a call that was already under way", () => {
     expect(live.snapshot()).toMatchObject({ status: "active", busyRetry: null });
     expect(live.statuses).not.toContain("error");
     expect(live.ended).toEqual([]);
+    await live.controller.stop();
+  });
+
+  test("a planned replacement on GPT-Live, which ends the old session first, reconnects", async () => {
+    random.mockReturnValue(0);
+    const live = call("connect", busyError(59), "connect");
+    const model = (live.options.model = "opengeni-azure/gpt-live-1");
+    const controller = createCodexRealtimeController({
+      ...live.options,
+      model,
+      startTransport: createAzureLiveTransportStarter({
+        createPeerConnection: live.options.createPeerConnection!,
+        remoteAudio: live.options.remoteAudio!,
+      }),
+    });
+    await controller.start();
+    await live.clock.advance(920_000);
+    expect(live.attempts).toHaveLength(2);
+    // The session is over, so the call must not look alive meanwhile.
+    expect(controller.snapshot()).toMatchObject({
+      status: "recovering",
+      busyRetry: {
+        reconnecting: true,
+        retryAt: live.clock.start + live.attempts[1]! * 1_000 + 59_000,
+      },
+    });
+    await live.clock.advance(59_000);
+    expect(live.attempts).toHaveLength(3);
+    expect(controller.snapshot()).toMatchObject({ status: "active", busyRetry: null });
+    await controller.stop();
+  });
+
+  test("a short drop that heals during the wait goes on, and is replaced later", async () => {
+    random.mockReturnValue(0);
+    const live = call("connect", busyError(59), "connect");
+    await live.controller.start();
+    live.peers[0]!.fail();
+    await live.clock.advance(1_000);
+    expect(live.snapshot().busyRetry).toMatchObject({ reconnecting: true });
+    live.peers[0]!.heal();
+    await settle();
+    expect(live.snapshot()).toMatchObject({ status: "active", error: null, busyRetry: null });
+    expect(live.microphoneLive()).toBe(true);
+    await live.clock.advance(50_000);
+    expect(live.attempts).toHaveLength(2);
+    await live.clock.advance(30_000);
+    expect(live.attempts).toHaveLength(3);
+    expect(live.snapshot().status).toBe("active");
     await live.controller.stop();
   });
 

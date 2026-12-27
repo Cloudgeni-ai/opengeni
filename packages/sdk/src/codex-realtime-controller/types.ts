@@ -384,7 +384,7 @@ export type ConnectionRuntime = {
   generation: number;
   transport: CodexRealtimeWebrtcSession;
   bridge: CodexRealtimeV3Bridge;
-  /** Whether the transport last reported a healthy path. */
+  /** Whether the path is healthy and the session on it is still open. */
   connected(): boolean;
   /** Watches the live call for silent audio; absent where stats are unavailable. */
   audioFlow: RealtimeAudioFlowWatch | null;

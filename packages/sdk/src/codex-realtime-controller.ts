@@ -1023,8 +1023,23 @@ export function createCodexRealtimeController(
       pendingAbort?.abort(new Error(`Codex realtime replacement ${health} before activation`));
       return;
     }
-    if (active?.generation !== targetGeneration || health === "connected") return;
-    scheduleRecovery("reconnect", false);
+    if (active?.generation !== targetGeneration) return;
+    if (health !== "connected") {
+      scheduleRecovery("reconnect", false);
+      return;
+    }
+    // A short drop healed while a busy service made its replacement wait.
+    if (
+      reconnectTimer !== null &&
+      state.busyRetry &&
+      active.connected() &&
+      codexRealtimeMicrophoneHealthy(microphone)
+    ) {
+      const { retryAt } = state.busyRetry;
+      unscheduleTimeout(reconnectTimer);
+      reconnectTimer = null;
+      postponeReplacement(retryAt === null ? null : Math.max(retryAt - now().getTime(), 0));
+    }
   };
 
   const onMicrophoneEnded = (targetGeneration: number): void => {
@@ -1396,7 +1411,8 @@ export function createCodexRealtimeController(
         transport: connected,
         bridge,
         audioFlow,
-        connected: () => transportHealth === "connected",
+        // A drained session has ended although its path may still look healthy.
+        connected: () => transportHealth === "connected" && connected.events.readyState === "open",
       };
       connectedInMode = true;
       connected.setOutputMuted(state.outputMuted);
