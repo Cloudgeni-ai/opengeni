@@ -7,6 +7,7 @@ import {
   MODEL_CONTEXT_LABEL,
   SESSION_GOAL_CONTEXT_LABEL,
 } from "@opengeni/contracts";
+import { spokenLinkText } from "@opengeni/contracts/spoken-text";
 import {
   getActiveSessionHistoryItems,
   getSessionRealtimeAgentText,
@@ -147,6 +148,8 @@ export function realtimeInstructionsWithPriorConversation(
  * byte/4 token estimate and hard 8,192-token limit; at most three items stay
  * far below its 128-item limit.
  *
+ * Links become their label, as in everything else a voice reads.
+ *
  * When the person stopped the work the history ends with, a developer note
  * after the chat says so. It is a new trailing item; nothing before it
  * changes.
@@ -166,7 +169,7 @@ export function projectSessionRealtimeInitialItems(
   }
   const continuity = transcriptItem(
     REALTIME_CONTINUITY_PROMPT,
-    continuityEntries,
+    continuityEntries.map((entry) => ({ ...entry, text: spokenLinkText(entry.text) })),
     CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS * BYTES_PER_ESTIMATED_TOKEN,
   );
   if (continuity) trailing.push(continuity);
@@ -262,7 +265,7 @@ function projectHistoryMessage(item: Record<string, unknown>): CodexRealtimeInit
   if (item[COMPACTION_SUMMARY_MARKER] === true) return null;
   if (item.status !== undefined && item.status !== "completed") return null;
   const text = messageText(item.content, role === "assistant" ? "" : "\n", role === "user");
-  return text ? { role, text } : null;
+  return text ? { role, text: spokenLinkText(text) } : null;
 }
 
 // User and developer parts are separate blocks, so each keeps its own line.
