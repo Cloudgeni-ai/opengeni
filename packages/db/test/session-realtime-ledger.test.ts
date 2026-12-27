@@ -1159,6 +1159,58 @@ describe("session realtime ledger", () => {
     ).toHaveLength(1);
   });
 
+  test("gives the voice a link's label, and keeps the link in the stored entry", async () => {
+    const value = await fixture();
+    const first = await claimInitial(value);
+    await complete(value, first.claimed.connection);
+    const text = "Read [the offer](https://example.com/offers/12?view=full&page=2).";
+    const added = await addSessionSystemUpdate(client.db, {
+      accountId: value.grant.accountId,
+      workspaceId: value.grant.workspaceId!,
+      sessionId: value.session.id,
+      kind: "agent_message",
+      classification: "info",
+      sourceId: "another-session",
+      dedupeKey: `voice-link-${crypto.randomUUID()}`,
+      summary: text,
+      payload: { type: "agent_message", text, operationId: crypto.randomUUID() },
+    });
+    if (!("update" in added)) throw new Error("Realtime update was not accepted");
+
+    const synced = await transaction(value.owner.workspaceId, (tx) =>
+      syncSessionRealtimeLedgerInTransaction(tx, {
+        ...ownerProof(value),
+        connectionId: first.claimed.connection.id,
+        connectionEpoch: 1,
+      }),
+    );
+    const sent = synced.outbound.find((entry) => entry.sourceUpdateId === added.update.id)!;
+    expect(sent.text).toContain("Read the offer.");
+    expect(sent.text).not.toContain("example.com");
+
+    const operationId = crypto.randomUUID();
+    const rotate = () =>
+      transaction(value.owner.workspaceId, (tx) =>
+        claimSessionRealtimeConnectionInTransaction(tx, {
+          ...ownerProof(value),
+          operationId,
+          expectedConnectionEpoch: 1,
+          rotate: true,
+        }),
+      );
+    for (const claim of [await rotate(), await rotate()]) {
+      expect(claim.startupEntries.find((entry) => entry.id === sent.id)?.text).toBe(sent.text);
+    }
+
+    const [stored] = await transaction(value.owner.workspaceId, (tx) =>
+      tx
+        .select({ text: schema.sessionRealtimeEntries.text })
+        .from(schema.sessionRealtimeEntries)
+        .where(eq(schema.sessionRealtimeEntries.id, sent.id)),
+    );
+    expect(stored?.text).toContain("https://example.com/offers/12");
+  });
+
   test("a rotation starts from and sends only updates no earlier connection delivered", async () => {
     const value = await fixture();
     const first = await claimInitial(value);

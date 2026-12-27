@@ -122,6 +122,35 @@ describe("ordinary-session realtime context projection", () => {
     expect(chatTranscript(projected)).toBe("USER: Price is $& and $1, ok?");
   });
 
+  test("replays a link as its label, in the chat and in earlier voice turns", () => {
+    const projected = projectSessionRealtimeInitialItems(
+      [
+        {
+          position: 0,
+          item: {
+            type: "message",
+            role: "assistant",
+            content: "Read [the offer](https://example.com/offers/12) or https://example.com/a/b.",
+          },
+        },
+      ],
+      [{ role: "assistant", text: "It is at https://example.com/offers/12." }],
+    );
+    expect(chatTranscript(projected)).toBe("ASSISTANT: Read the offer or (link).");
+    expect(projected[1]?.text).toContain("ASSISTANT: It is at (link).");
+  });
+
+  test("links do not use up the startup budget", () => {
+    const address = `https://example.com/${"a".repeat(3_000)}`;
+    const projected = projectSessionRealtimeInitialItems(
+      Array.from({ length: 20 }, (_, position) => ({
+        position,
+        item: { type: "message", role: "assistant", content: `[Offer ${position}](${address})` },
+      })),
+    );
+    expect(chatTranscript(projected).split("\n")).toHaveLength(20);
+  });
+
   test("excludes non-text media, tool protocol, system, and unfinished messages", () => {
     expect(
       chatTranscript(
