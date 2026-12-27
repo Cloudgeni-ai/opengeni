@@ -18564,6 +18564,7 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   animation: og-tc-spin 0.8s linear infinite;
 }
 :where(.og-root).og-tc-panel,:where(.og-root) .og-tc-panel {
+  container: og-tc-panel / inline-size;
   padding: 16px;
   border: 1px solid var(--og-color-border);
   border-radius: 12px;
@@ -18595,12 +18596,27 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   flex-shrink: 0;
   margin-left: auto;
 }
+@container og-tc-panel (max-width: 24rem) {
+  :where(.og-root).og-tc-panel-actions:has(button),:where(.og-root) .og-tc-panel-actions:has(button) {
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+}
 :where(.og-root).og-tc-dot,:where(.og-root) .og-tc-dot {
   flex-shrink: 0;
   width: 7px;
   height: 7px;
   border-radius: 999px;
   background: var(--og-color-fg-subtle, var(--og-color-border-strong));
+}
+:where(.og-root).og-tc-panel-text > .og-tc-offer-title,:where(.og-root) .og-tc-panel-text > .og-tc-offer-title {
+  display: block;
+  padding-right: 15px;
+}
+:where(.og-root).og-tc-panel-text .og-tc-dot,:where(.og-root) .og-tc-panel-text .og-tc-dot {
+  display: inline-block;
+  margin: 0 -15px 0 8px;
+  vertical-align: middle;
 }
 :where(.og-root).og-tc-dot[data-view="ready"],:where(.og-root) .og-tc-dot[data-view="ready"] {
   background: var(--og-color-status-idle);

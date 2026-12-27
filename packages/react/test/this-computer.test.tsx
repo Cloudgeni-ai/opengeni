@@ -429,7 +429,7 @@ test("a connection the app can't verify says why, and only a network failure say
       onSetup={() => undefined}
     />,
   );
-  expect(signedOut).toContain("Turning on Kari&#x27;s Mac");
+  expect(signedOut).toContain("Connecting Kari&#x27;s Mac");
   expect(signedOut).toContain("Sign in again");
   expect(signedOut).not.toContain("Couldn&#x27;t reach");
 });

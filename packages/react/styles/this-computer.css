@@ -750,6 +750,7 @@
   animation: og-tc-spin 0.8s linear infinite;
 }
 .og-tc-panel {
+  container: og-tc-panel / inline-size;
   padding: 16px;
   border: 1px solid var(--og-color-border);
   border-radius: 12px;
@@ -782,12 +783,31 @@
   flex-shrink: 0;
   margin-left: auto;
 }
+/* In a narrow panel every button goes below the text, also a single one, so the text keeps its
+   width. A spinner stays beside it. */
+@container og-tc-panel (max-width: 24rem) {
+  .og-tc-panel-actions:has(button) {
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+}
 .og-tc-dot {
   flex-shrink: 0;
   width: 7px;
   height: 7px;
   border-radius: 999px;
   background: var(--og-color-fg-subtle, var(--og-color-border-strong));
+}
+/* The dot follows the title's last word when the title wraps. It takes no width of its own, so it
+   never ends up alone on a line. */
+.og-tc-panel-text > .og-tc-offer-title {
+  display: block;
+  padding-right: 15px;
+}
+.og-tc-panel-text .og-tc-dot {
+  display: inline-block;
+  margin: 0 -15px 0 8px;
+  vertical-align: middle;
 }
 .og-tc-dot[data-view="ready"] {
   background: var(--og-color-status-idle);

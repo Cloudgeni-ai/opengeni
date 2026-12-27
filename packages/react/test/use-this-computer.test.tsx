@@ -296,7 +296,7 @@ test("turning it on shows one state at a time and follows the computer back when
     await actRun(() => turnOn!.click());
     await flush();
     await view.rerender(render(waiting));
-    expect(text()).toContain("Turning on studio…");
+    expect(text()).toContain("Connecting studio…");
     expect(text()).toContain("Waiting for the Opengeni agent on this computer to come online.");
     expect(text()).not.toContain("You're all set");
 
@@ -307,7 +307,7 @@ test("turning it on shows one state at a time and follows the computer back when
 
     // The agent stopped reporting: not all set any more.
     await view.rerender(render(waiting));
-    expect(text()).toContain("Turning on studio…");
+    expect(text()).toContain("Connecting studio…");
     expect(text()).not.toContain("You're all set");
 
     // Removed elsewhere meanwhile: back to the start, as if never set up.
