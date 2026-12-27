@@ -675,6 +675,58 @@ test("full access in the workspace: Opengeni's own tools ask for another workspa
   expect(here.checks()).toBe(0);
 });
 
+test("full access in the workspace: ids the question names wait in Details", async () => {
+  const targets = {
+    workspaceId: { kind: "workspace", name: "Sales" },
+    sessionId: { kind: "chat", name: "Weekly report" },
+  };
+  const read = sessionTool("session_get", { sessionId: "chat-9", workspaceId: "ws-2" });
+  const card = async (found: object) => {
+    const { seen, hooks, cards } = inWorkspace({ targets: found });
+    await hooks.prepare(read);
+    return { context: seen[0]!.call.reviewContext!, saved: cards.get("call-1") };
+  };
+  const named = await card(targets);
+  expect(named.context.detailsOnly).toEqual(["/sessionId", "/workspaceId"]);
+  // What couldn't be read stays on the card.
+  expect((await card({ workspaceId: targets.workspaceId })).context.detailsOnly).toEqual([
+    "/workspaceId",
+  ]);
+  expect((await card({})).context).not.toHaveProperty("detailsOnly");
+  // So does one whose name was too long to quote whole.
+  const long = await card({ ...targets, sessionId: { kind: "chat", name: "Report ".repeat(28) } });
+  expect(long.context.title).toContain("…”");
+  expect(long.context.detailsOnly).toEqual(["/workspaceId"]);
+  // So does every id when the title itself had to be cut.
+  const emoji = "🙂".repeat(80);
+  const cut = await card({
+    workspaceId: { kind: "workspace", name: emoji },
+    sessionId: { kind: "chat", name: emoji },
+  });
+  expect(cut.context.title).toEndWith("…");
+  expect(cut.context).not.toHaveProperty("detailsOnly");
+
+  // A later attempt asks with the card first saved, and leaves out the same.
+  const { seen, policy } = recording();
+  const resumed = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({
+      kind: "workspace_access",
+      subjectId: "user:anna",
+      canConfirm: true,
+    }),
+    interactive: async () => true,
+    saved: async () => ({
+      title: named.context.title!,
+      targetFacts: [],
+      detailsOnly: named.context.detailsOnly!,
+    }),
+  });
+  await resumed.prepare(read);
+  expect(seen[0]!.call.reviewContext).toEqual(named.context);
+});
+
 test("only full access in the workspace asks for Opengeni's own tools", async () => {
   const elsewhere = sessionTool("session_get", { sessionId: "c", workspaceId: "ws-2" });
   // Everywhere: they run. Without full access: the API refuses, as today.

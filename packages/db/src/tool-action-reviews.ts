@@ -7,6 +7,7 @@ import {
   McpConnectionAccountBindings,
   ToolActionReview,
   toolReviewContextForViewer,
+  toolReviewIdempotencyKeys,
   resolveWorkspaceDecisionCardsEnabled,
   type ToolReviewAccessNeeded,
   toolReviewContextFromSchema,
@@ -372,6 +373,22 @@ async function shownReviewContext(
     : context;
 }
 
+/**
+ * The card leaves out a call's idempotency keys where the workspace has
+ * decision cards; elsewhere it lists them as it did. Details keeps them.
+ */
+async function withoutIdempotencyKeys(
+  context: ToolReviewContext | undefined,
+  keys: readonly string[],
+  cardsOn: () => Promise<boolean>,
+): Promise<ToolReviewContext | undefined> {
+  if (keys.length === 0 || !(await cardsOn())) return context;
+  return {
+    ...(context ?? { kind: "generic" }),
+    detailsOnly: [...(context?.detailsOnly ?? []), ...keys],
+  };
+}
+
 async function decisionCardsOn(db: Database, scope: ReviewScope): Promise<boolean> {
   return await withRlsContext(db, scope, async (scoped) => {
     const [workspace] = await scoped
@@ -552,7 +569,11 @@ export async function getToolActionReview(
     toolReviewChangedSinceRequested(body, before, waiting ? live?.revision : undefined);
   // Names of affected people and events follow the same rule: anyone else, and
   // a view without a person, gets the shared wording ("3 guests").
-  const viewerContext = toolReviewContextForViewer(context, readsAsConnection);
+  const viewerContext = await withoutIdempotencyKeys(
+    toolReviewContextForViewer(context, readsAsConnection),
+    toolReviewIdempotencyKeys(parsed),
+    () => decisionCardsOn(db, scope),
+  );
   const reviewFields = toolReviewFields(args, viewerContext, request.toolName);
   // Read from the whole call: the inbox and a notification see only its rows.
   const approveOnCard =
