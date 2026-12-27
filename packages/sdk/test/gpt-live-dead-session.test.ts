@@ -55,6 +55,40 @@ describe("a GPT-Live session that dies behind a connection that looks healthy", 
     live.expectReleased();
   });
 
+  test("leaves an answer that waited for the person to pause to the next session, once", async () => {
+    // Either the session is dead, or it is there, still hears the person, and
+    // doesn't answer when it is asked to close.
+    for (const dead of [true, false]) {
+      const live = await talking("accept", "hold");
+      const [first] = live.lives;
+      first!.confirmsClose = false;
+      first!.hears("So what I was thinking");
+      live.update("The report is ready.", "speakable");
+      await pass(500);
+      if (dead) first!.fallsSilent();
+      else first!.streams = false;
+      for (let spoken = 0; spoken < 14; spoken += 1) {
+        if (!dead) first!.hears(" and then");
+        await pass(500);
+      }
+      expect(live.requests).toHaveLength(2);
+      // The person has paused long before the next session is there.
+      await pass(5_000);
+      live.held[0]!();
+      await pass(1_000);
+      live.expectOnlyIn(1);
+      await pass(MINUTE);
+      expect(live.requests).toHaveLength(2);
+      expect(live.lives.map((one) => one.told("session.commentary.append"))).toEqual([
+        [],
+        ["The report is ready."],
+      ]);
+      expect(live.rows.map((row) => row.providerAckedAt)).toEqual(["now"]);
+      await live.controller.stop();
+      live.expectReleased();
+    }
+  });
+
   test("can be hung up before and after it is noticed", async () => {
     for (const after of [2_000, 7_000]) {
       const live = await talking("accept", "hold");
