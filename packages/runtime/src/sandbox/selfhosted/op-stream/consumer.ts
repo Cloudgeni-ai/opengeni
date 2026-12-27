@@ -12,6 +12,7 @@ import {
   type OpStatus,
 } from "@opengeni/agent-proto";
 import { CONTROL_REPLY_RECOVERY_MS } from "../control-replay";
+import { BoundedOutput } from "../../output-truncation";
 import {
   AGENT_UNRESPONSIVE_DETAIL_KEY,
   NEVER_SENT_DETAIL_KEY,
@@ -54,6 +55,7 @@ import {
 import type { OpReadCheckpoint } from "./read-checkpoints";
 import {
   OP_STREAM_EARLY_YIELD_GRACE_MS,
+  type OpStreamBoundedOutput,
   type OpStreamExecClientDeps,
   type OpStreamExecOutcome,
   type OpStreamExecResult,
@@ -94,8 +96,16 @@ export class OpConsumer {
     stderr: [],
   };
   private readonly outputFrames: OpStreamOutputFrame[] = [];
+  /** Set when the caller shows a shortened output: only that much is held,
+   *  and `chunks` stays empty. */
+  private readonly bounded: OpStreamBoundedOutput | undefined;
+  private readonly boundedDecoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
+  private boundedFinished = false;
   /** Decoded frames are kept only when a capture can receive them. */
   private keepOutputFrames = false;
+  /** A new command printed more than its adoption stores: `outputFrames` is
+   *  only the start of its output, so it proves nothing about the rest. */
+  private outputFramesCut = false;
   /** UTF-16 code units in `outputFrames`. */
   private pendingOutputUnits = 0;
   /** A read of a known op stores its output in batches as it reads. */
@@ -151,6 +161,8 @@ export class OpConsumer {
     generation: string,
     checkpoint?: OpReadCheckpoint,
     acknowledgement?: OpAcknowledgement,
+    /** Hold only this many UTF-16 units at each end of the output. */
+    keepOutputUnits?: number,
   ) {
     this.deps = deps;
     this.opId = opId;
@@ -159,6 +171,12 @@ export class OpConsumer {
     this.startConfirmed = acknowledgement?.known ?? false;
     this.windowBytes = deps.windowBytes ?? OP_STREAM_DEFAULT_WINDOW_BYTES;
     this.lastFrameAt = Date.now();
+    if (keepOutputUnits !== undefined) {
+      this.bounded = {
+        stdout: new BoundedOutput(keepOutputUnits),
+        stderr: new BoundedOutput(keepOutputUnits),
+      };
+    }
     if (checkpoint) {
       this.lastApplied = checkpoint.lastApplied;
       this.hashes = checkpoint.hashes;
@@ -299,7 +317,7 @@ export class OpConsumer {
     this.keepOutputFrames = yieldOptions?.captureOutput !== undefined;
     // A read of a known op owns its output from the first frame, so it stores
     // it in bounded batches as it reads. A new command's output can be stored
-    // only once the command is adopted, so it is kept until then.
+    // only once the command is adopted, so its start is kept until then.
     this.captureSink = exec === null ? yieldOptions?.captureOutput : undefined;
     // Reading a known op: it may exist, so no failure proves it never started.
     if (exec === null) this.startMaybeDelivered = true;
@@ -456,9 +474,10 @@ export class OpConsumer {
               opId: this.opId,
               stdout: partial.stdout,
               stderr: partial.stderr,
+              ...this.finishBoundedOutput(),
               heals: this.heals,
               startRetries,
-              replyBytes: partial.stdout.byteLength + partial.stderr.byteLength,
+              replyBytes: this.replyBytes(partial),
             };
           }
         }
@@ -496,9 +515,10 @@ export class OpConsumer {
         durationMs: exit.durationMs,
         backgroundChildrenStopped: exit.backgroundChildrenStopped,
       },
+      ...this.finishBoundedOutput(),
       heals: this.heals,
       startRetries,
-      replyBytes: stdout.byteLength + stderr.byteLength,
+      replyBytes: this.replyBytes({ stdout, stderr }),
     };
     if (adopted) {
       return {
@@ -506,18 +526,30 @@ export class OpConsumer {
         opId: this.opId,
         stdout,
         stderr,
+        ...(outcome.boundedOutput ? { boundedOutput: outcome.boundedOutput } : {}),
         heals: this.heals,
         startRetries,
         replyBytes: outcome.replyBytes,
-        terminal: {
-          outcome,
-          exitSeq: exitSeq.toString(),
-          ...(yieldOptions?.captureOutput
-            ? {
-                outputReceipt: { exitSeq: exitSeq.toString(), attachGeneration: this.generation },
-              }
-            : {}),
-        },
+        // With only the start of the output captured the command is not
+        // reported ended: a reader would take that for all of it. As for an
+        // exit just after the yield, its next read or its collector stores the
+        // output to the end and settles it.
+        ...(this.outputFramesCut
+          ? {}
+          : {
+              terminal: {
+                outcome,
+                exitSeq: exitSeq.toString(),
+                ...(yieldOptions?.captureOutput
+                  ? {
+                      outputReceipt: {
+                        exitSeq: exitSeq.toString(),
+                        attachGeneration: this.generation,
+                      },
+                    }
+                  : {}),
+              },
+            }),
       };
     }
     return {
@@ -592,6 +624,36 @@ export class OpConsumer {
       stdout: concatChunks(this.chunks.stdout),
       stderr: concatChunks(this.chunks.stderr),
     };
+  }
+
+  /** The bounded output so far, ended as decoding all its bytes at once would. */
+  private finishBoundedOutput(): { boundedOutput?: OpStreamBoundedOutput } {
+    if (!this.bounded) return {};
+    if (!this.boundedFinished) {
+      this.boundedFinished = true;
+      for (const stream of ["stdout", "stderr"] as const) {
+        this.bounded[stream].append(this.boundedDecoders[stream].decode());
+      }
+    }
+    return { boundedOutput: this.bounded };
+  }
+
+  private replyBytes(output: { stdout: Uint8Array; stderr: Uint8Array }): number {
+    return this.bounded
+      ? Number(this.totals.stdout + this.totals.stderr)
+      : output.stdout.byteLength + output.stderr.byteLength;
+  }
+
+  /** Keep one decoded frame for the capture. A new command keeps only its
+   *  first ones, without a gap; a read stores and empties them as it goes. */
+  private keepOutputFrame(frame: OpStreamOutputFrame): void {
+    if (!frame.chunk || this.outputFramesCut) return;
+    if (!this.captureSink && this.pendingOutputUnits >= this.captureBatchUnits) {
+      this.outputFramesCut = true;
+      return;
+    }
+    this.outputFrames.push(frame);
+    this.pendingOutputUnits += frame.chunk.length + OP_STREAM_FRAME_OVERHEAD_UNITS;
   }
 
   /** OpStart with the patient DRAINING budget and a small blip budget. OpStart
@@ -932,18 +994,20 @@ export class OpConsumer {
       case "data": {
         const channel = OP_CHANNEL_NAMES[body.data.channel];
         if (channel) {
-          if (this.captureOnly) {
+          if (this.captureOnly || this.bounded) {
             this.hashes[channel].update(body.data.bytes);
             this.totals[channel] += BigInt(body.data.bytes.byteLength);
           } else {
             this.chunks[channel].push(body.data.bytes);
           }
-          if (this.keepOutputFrames) {
+          if (this.bounded && !this.boundedFinished) {
+            this.bounded[channel].append(
+              this.boundedDecoders[channel].decode(body.data.bytes, { stream: true }),
+            );
+          }
+          if (this.keepOutputFrames && !this.outputFramesCut) {
             const chunk = this.outputDecoders[channel].decode(body.data.bytes, { stream: true });
-            if (chunk) {
-              this.outputFrames.push({ sequence: frame.seq, stream: channel, chunk });
-              this.pendingOutputUnits += chunk.length + OP_STREAM_FRAME_OVERHEAD_UNITS;
-            }
+            this.keepOutputFrame({ sequence: frame.seq, stream: channel, chunk });
           }
         }
         this.receivedPayloadBytes += BigInt(body.data.bytes.byteLength);
@@ -963,7 +1027,7 @@ export class OpConsumer {
         if (this.keepOutputFrames) {
           for (const stream of ["stdout", "stderr"] as const) {
             const chunk = this.outputDecoders[stream].decode();
-            if (chunk) this.outputFrames.push({ sequence: frame.seq, stream, chunk });
+            this.keepOutputFrame({ sequence: frame.seq, stream, chunk });
           }
         }
         this.exit = body.exit;
@@ -1204,7 +1268,8 @@ export class OpConsumer {
       if (typeof declaredTotal !== "string" || !/^[0-9]+$/.test(declaredTotal)) {
         throw protocolError(`op-stream reassembly: ${channel} total missing or invalid`);
       }
-      const total = this.captureOnly ? this.totals[channel] : BigInt(bytes.byteLength);
+      const streamed = this.captureOnly || this.bounded !== undefined;
+      const total = streamed ? this.totals[channel] : BigInt(bytes.byteLength);
       if (BigInt(declaredTotal) !== total) {
         throw protocolError(
           `op-stream reassembly: ${channel} total mismatch (got ${total}, ` +
@@ -1215,9 +1280,7 @@ export class OpConsumer {
       if (typeof declaredDigest !== "string" || declaredDigest.length === 0) {
         throw protocolError(`op-stream reassembly: ${channel} digest missing`);
       }
-      const digest = bytesToHex(
-        this.captureOnly ? this.hashes[channel].clone().digest() : blake3(bytes),
-      );
+      const digest = bytesToHex(streamed ? this.hashes[channel].clone().digest() : blake3(bytes));
       if (digest !== declaredDigest) {
         throw protocolError(
           `op-stream reassembly: ${channel} digest mismatch (got ${digest}, ` +

@@ -196,6 +196,12 @@ pays for the call.
   sells usage to its own customers while the model calls run on your own
   subscription or keys.
 
+On a deployment without credit billing, live voice the deployment pays for
+counts the same way: every started minute at the voice model's configured price
+per minute, without margin, for the workspace and the person who owns the call.
+Once either allowance is used up, new calls are refused and a running one ends.
+A voice model without a configured price is not counted.
+
 A call without a configured list price for its model is not counted; check
 that every model your workspace can select has list pricing before relying on
 the ceiling. An organization owner or admin can price a model the deployment
