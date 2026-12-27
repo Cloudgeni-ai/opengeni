@@ -564,6 +564,7 @@ export async function deleteSessionTreeIfQuiescent(
           }
 
           // Agent tasks lose these chats by the rules, also tasks this person can't see.
+          // A write of tasks that takes long surfaces as `WorkspaceControlBusyError` too.
           await withCompleteSandboxGroupScope(tx, () =>
             dropTasksOfDeletedChats(
               tx,
@@ -650,7 +651,7 @@ export async function deleteSessionTreeIfQuiescent(
           : undefined;
       // A bounded control-prefix wait surfaces as `WorkspaceControlBusyError`
       // (code WORKSPACE_CONTROL_BUSY) with no `cause`, so the only 55P03 that
-      // reaches this chain is a NOWAIT lock: live sandbox activity, or a write of agent tasks.
+      // reaches this chain is the NOWAIT tree lock below: live sandbox activity.
       if (code === "55P03") return { status: "live_sandboxes" };
       if (code === "23503" || code === "42501" || code === "55000") {
         return { status: "externally_referenced" };

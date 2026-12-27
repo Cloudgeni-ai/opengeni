@@ -32,6 +32,7 @@ const run = <T>(act: (tx: Database) => Promise<T>) =>
 
 type Turn = {
   status: string;
+  source?: string;
   events?: Record<string, Record<string, unknown>>;
   metadata?: Record<string, unknown>;
 };
@@ -59,10 +60,10 @@ async function records({ turns = [], session = {}, goal, waitOf, card, cardOf }:
       const over = OVER.includes(turn.status);
       await tx`insert into session_turns (id, account_id, workspace_id, session_id, trigger_event_id,
           temporal_workflow_id, status, position, prompt, model, reasoning_effort, sandbox_backend,
-          metadata, execution_generation, finished_at, billing_origin)
+          source, metadata, execution_generation, finished_at, billing_origin)
         values (${ids[index]!}, ${world.scope.accountId}, ${world.scope.workspaceId}, ${id}, ${crypto.randomUUID()},
           'test', ${turn.status}, ${index}, '', 'scripted-model', 'low', 'none',
-          ${tx.json((turn.metadata ?? {}) as never)}, 3, ${over ? at(index) : null}, 'app')`;
+          ${turn.source ?? "user"}, ${tx.json((turn.metadata ?? {}) as never)}, 3, ${over ? at(index) : null}, 'app')`;
     }
     await tx`set local session_replication_role = replica`;
     for (const [index, turn] of turns.entries()) {
@@ -166,6 +167,8 @@ describe("a chat goes on", () => {
     "with a turn waiting": { session: { status: "queued" }, goal: paused, turns: [done] },
     "between two turns, with a goal": { goal: { status: "active" }, turns: [done] },
     "between two turns, without one": { turns: [done] },
+    "whose turn failed, with a goal": { goal: { status: "active" }, turns: [failed] },
+    "whose turn has worked since one failed": { turns: [failed, done] },
     "after its goal is done": { goal: { status: "completed" }, turns: [done] },
     "that waits for an approval": {
       session: { status: "requires_action" },
@@ -229,7 +232,7 @@ describe("a chat has stopped", () => {
         session: { status: "waiting_capacity" },
         turns: [{ status: "waiting_capacity", metadata: notice }],
       },
-      (turns) => `capacity:${turns[0]}.3`,
+      () => "capacity:x",
     ],
     [
       "without model capacity for long, at the top",
@@ -237,7 +240,7 @@ describe("a chat has stopped", () => {
         session: { status: "waiting_capacity" },
         turns: [{ status: "waiting_capacity", metadata: { capacityWaitNoticeV1: { key: "x" } } }],
       },
-      (turns) => `capacity:${turns[0]}.3`,
+      () => "capacity:x",
     ],
     [
       "out of budget",
@@ -253,6 +256,16 @@ describe("a chat has stopped", () => {
       "with a goal that ran out of credits",
       { goal: { ...paused, paused_reason: "credits" }, turns: [done] },
       () => "limit:4",
+    ],
+    [
+      "with a last turn that failed and no goal that would start another",
+      { turns: [done, failed] },
+      (turns) => `failed:${turns[1]}`,
+    ],
+    [
+      "with a last turn that failed and its goal paused",
+      { goal: paused, turns: [failed] },
+      (turns) => `failed:${turns[0]}`,
     ],
   ];
   for (const [name, input, event] of cases) {
@@ -271,13 +284,29 @@ describe("a chat has stopped", () => {
 describe("a chat has given up", () => {
   test("when its goal is paused, once for each time", async () => {
     const chat = await records({ goal: paused, turns: [done], card: "withdrawn" });
-    expect(await factsOf(chat.id)).toMatchObject({ stopped: null, gave_up: "goal:4" });
+    const [turn] = chat.turns;
+    expect(await factsOf(chat.id)).toMatchObject({ stopped: null, gave_up: `goal:4.${turn}` });
     await shared!.admin`update session_goals set version = 6 where session_id = ${chat.id}`;
-    expect((await factsOf(chat.id)).gave_up).toBe("goal:6");
+    expect((await factsOf(chat.id)).gave_up).toBe(`goal:6.${turn}`);
+  });
+  test("again when it has worked and left its goal paused", async () => {
+    const chat = await records({ goal: paused, turns: [done, done] });
+    expect((await factsOf(chat.id)).gave_up).toBe(`goal:4.${chat.turns[1]}`);
+  });
+  test("once a turn has worked after the limit that paused its goal", async () => {
+    const goal = { ...paused, paused_reason: "credits", updated_at: at(1) };
+    // The turn that ended when the goal was paused shows nothing.
+    const before = await records({ goal, turns: [done, done] });
+    expect(await factsOf(before.id)).toMatchObject({ stopped: "limit:4", gave_up: null });
+    const after = await records({ goal, turns: [done, done, done] });
+    expect(await factsOf(after.id)).toMatchObject({
+      stopped: null,
+      gave_up: `goal:4.${after.turns[2]}`,
+    });
   });
   test("also with a card that asks for nothing", async () => {
     const chat = await records({ goal: paused, turns: [done], card: "fyi" });
-    expect((await factsOf(chat.id)).gave_up).toBe("goal:4");
+    expect((await factsOf(chat.id)).gave_up).toBe(`goal:4.${chat.turns[0]}`);
   });
   test("when the engine doesn't continue its goal after this turn, until another turn has ended", async () => {
     const chat = await records({ goal: { status: "active" }, turns: [done, done] });
@@ -301,20 +330,40 @@ describe("a chat has given up", () => {
 });
 
 test("a chat's turn and its wait", async () => {
-  const works = await records({
-    session: { status: "running" },
-    turns: [done, running],
-    waitOf: 0,
-  });
-  expect(await factsOf(works.id)).toMatchObject({ turn_id: works.turns[1]!, wait_turn_ids: [] });
   const waits = await records({ turns: [done, done], waitOf: 1 });
   expect(await factsOf(waits.id)).toMatchObject({
     turn_id: null,
     wait_turn_ids: [waits.turns[1]!],
   });
-  // Another turn has run since, so it is told again what still stands still.
-  const later = await records({ turns: [done, done], waitOf: 0 });
-  expect(await factsOf(later.id)).toMatchObject({ gave_up: null, wait_turn_ids: [] });
+  // A turn that something else started ends the wait, from its beginning.
+  const works = await records({
+    session: { status: "running" },
+    turns: [done, { ...running, source: "system" }],
+    waitOf: 0,
+  });
+  expect(await factsOf(works.id)).toMatchObject({ turn_id: works.turns[1]!, wait_turn_ids: [] });
+  const later = await records({
+    goal: paused,
+    turns: [done, { ...done, source: "system" }],
+    waitOf: 0,
+  });
+  expect(await factsOf(later.id)).toMatchObject({
+    gave_up: `goal:4.${later.turns[1]}`,
+    wait_turn_ids: [],
+  });
+  // A person who asks how it goes doesn't, neither while the chat answers nor after.
+  for (const answer of [running, done]) {
+    const asked = await records({
+      session: { status: answer === running ? "running" : "idle" },
+      goal: paused,
+      turns: [done, answer],
+      waitOf: 0,
+    });
+    expect(await factsOf(asked.id)).toMatchObject({
+      gave_up: null,
+      wait_turn_ids: [asked.turns[0]!],
+    });
+  }
 });
 
 test("a turn that asked a person counts as a wait until the answer, also while the chat works", async () => {

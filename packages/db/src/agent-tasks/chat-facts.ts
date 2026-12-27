@@ -7,6 +7,7 @@ import {
   CAPACITY_WAIT_PARENT_NOTICE_KEY,
 } from "../capacity-wait-attention";
 import { SESSION_ANCESTRY_LIMIT } from "../session-control/types";
+import { sessionInputWaitDecidingTurnSql } from "../sessions/input-wait-state";
 import type { AgentTaskChatFacts } from "./facts";
 
 /** A goal the engine paused because the work may not be paid for, or its model used. */
@@ -48,6 +49,29 @@ const pause = sql`case
     order by up.depth limit 1)
   end`;
 
+/** Turn `t` ends the wait of chat `s`, by the engine's own rule: a person's message doesn't. */
+const decidesWait = sessionInputWaitDecidingTurnSql(
+  {
+    id: sql`t.id`,
+    source: sql`t.source`,
+    workspaceId: sql`t.workspace_id`,
+    sessionId: sql`t.session_id`,
+    finishedAt: sql`t.finished_at`,
+    metadata: sql`t.metadata`,
+  },
+  sql`s.input_wait_turn_id`,
+);
+
+/** The turn in which chat `s` chose to wait, while it still does. */
+const wait = sql`case when s.input_wait_turn_id is not null
+  and not exists (select 1 from session_turns t
+    where t.workspace_id = s.workspace_id and t.id = s.active_turn_id and ${decidesWait})
+  and s.input_wait_turn_id = (select t.id from session_turns t
+    where t.workspace_id = s.workspace_id and t.session_id = s.id and t.finished_at is not null
+      and ${decidesWait}
+    order by t.finished_at desc, t.position desc, t.created_at desc limit 1)
+  then s.input_wait_turn_id end`;
+
 /** A person hasn't answered this chat yet. */
 const WAITING_CARD = sql`(card.workspace_id = s.workspace_id and card.session_id = s.id
   and card.state = 'waiting' and card.kind = 'decision')`;
@@ -55,26 +79,28 @@ const WAITING_CARD = sql`(card.workspace_id = s.workspace_id and card.session_id
 const chats = sql`(
   select s.workspace_id, s.id, stop.stopped, s.active_turn_id as turn_id,
     array(
-      select s.input_wait_turn_id where s.active_turn_id is null and s.input_wait_turn_id = last.id
+      select wait.turn where wait.turn is not null
       union all
       select card.posted_turn_id from decision_cards card
         where ${WAITING_CARD} and card.posted_turn_id is not null) as wait_turn_ids,
     case when stop.stopped is null and s.status = 'idle' and s.active_turn_id is null
-        and s.input_wait_turn_id is null and s.awaiting_connection_since is null
+        and wait.turn is null and s.awaiting_connection_since is null
         and (goal.status = 'paused' or goal.status = 'active' and (
           goal.continuation_suppressed_turn_id = last.id
           or last.status = 'failed' and ${lastEvent(sql`e.type = 'turn.failed'
             and e.payload ->> 'code' = 'context_compaction_failed'`)}))
         and not exists (select 1 from decision_cards card where ${WAITING_CARD})
-      then case when goal.status = 'paused' then 'goal:' || goal.version else 'held:' || last.id end
+      then case when goal.status = 'paused' then concat_ws('.', 'goal:' || goal.version, last.id)
+        else 'held:' || last.id end
       end as gave_up
   from sessions s
   left join session_goals goal on goal.workspace_id = s.workspace_id and goal.session_id = s.id
   left join lateral (
-    select t.workspace_id, t.id, t.status from session_turns t
+    select t.workspace_id, t.id, t.status, t.finished_at from session_turns t
     where t.workspace_id = s.workspace_id and t.session_id = s.id and t.finished_at is not null
     order by t.finished_at desc, t.position desc, t.created_at desc limit 1) last on true
   cross join lateral (select ${pause} as pause offset 0) held
+  cross join lateral (select ${wait} as turn offset 0) wait
   cross join lateral (select case
     when s.status = 'cancelled' then 'cancelled'
     when s.archived_at is not null then 'archived:' || extract(epoch from s.archived_at)
@@ -83,11 +109,17 @@ const chats = sql`(
     when s.admission_block is not null then 'blocked:' || (s.admission_block ->> 'attemptId')
     when s.status = 'failed' then concat('failed:', last.id)
     when s.status = 'waiting_capacity' then (
-      select 'capacity:' || t.id || '.' || t.execution_generation from session_turns t
-      where t.workspace_id = s.workspace_id and t.id = s.active_turn_id
-        and t.metadata ?| array[${CAPACITY_WAIT_NOTICE_KEY}, ${CAPACITY_WAIT_PARENT_NOTICE_KEY}]::text[])
+      -- The notice keeps its key while the same shortage is checked again.
+      select 'capacity:' || coalesce(t.metadata -> ${CAPACITY_WAIT_PARENT_NOTICE_KEY}::text ->> 'key',
+        t.metadata -> ${CAPACITY_WAIT_NOTICE_KEY}::text ->> 'key') from session_turns t
+      where t.workspace_id = s.workspace_id and t.id = s.active_turn_id)
     when s.status = 'idle' and goal.status is distinct from 'active' then case
-      when goal.status = 'paused' and goal.paused_reason in ${REFUSED_GOAL} then 'limit:' || goal.version
+      -- A turn that worked since shows that the limit is gone, though its goal is still paused.
+      when goal.status = 'paused' and goal.paused_reason in ${REFUSED_GOAL}
+        and (last.status = 'completed' and last.finished_at > goal.updated_at) is not true
+        then 'limit:' || goal.version
+      -- Nothing starts it again but a message, and the next turn may fail the same way.
+      when last.status = 'failed' and s.awaiting_connection_since is null then 'failed:' || last.id
       when last.status = 'completed'
         and ${lastEvent(sql`${AT_LIMIT} and e.payload ->> 'segmentLimit' <> 'max_turns'`)}
         then 'limit:' || last.id end

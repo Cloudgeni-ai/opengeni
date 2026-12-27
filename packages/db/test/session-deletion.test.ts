@@ -19,6 +19,7 @@ import {
   withWorkspaceRls,
 } from "../src/index";
 import { createAgentTasks } from "../src/agent-tasks/write";
+import { WorkspaceControlBusyError } from "../src/session-control";
 import { sql } from "drizzle-orm";
 import { createSessionStateActivities } from "../../../apps/worker/src/activities/session-state";
 import { createGoalActivities } from "../../../apps/worker/src/activities/goals";
@@ -317,7 +318,10 @@ test("deleting a chat takes it out of its agent tasks, also those the person can
   await writing.promise;
   const remove = (sessionId: string) =>
     deleteSessionTreeIfQuiescent(client.db, { workspaceId, subjectId: grant.subjectId, sessionId });
-  expect(await remove(session.id)).toEqual({ status: "live_sandboxes" });
+  await expect(remove(session.id)).rejects.toThrow(WorkspaceControlBusyError);
+  // A chat that no task names doesn't wait for it.
+  const unrelated = await chat(grant.subjectId);
+  expect(await remove(unrelated.id)).toMatchObject({ status: "deleted" });
   release();
   await held;
 
