@@ -323,12 +323,16 @@ function howHeard(
   return heard;
 }
 
-/** Task `t` of group `g` under `above` is settled, and the group's present asker doesn't know. */
+/**
+ * Task `t` of group `g` under `above` is settled, and the group's present asker
+ * doesn't know. `is not distinct from` keeps PostgreSQL to the task's index: by
+ * the chat's, it would read all that chat was ever told, again for every group.
+ */
 const isUntoldResult = (facts: AgentTaskChatFacts) => sql`(t.workspace_id = g.workspace_id
   and t.group_id = g.id and t.state <> 'open' and not exists (
     select 1 from agent_task_told told
     where told.workspace_id = g.workspace_id and told.task_id = t.id
-      and told.session_id = g.asker_session_id and told.kind = 'result'
+      and told.session_id is not distinct from g.asker_session_id and told.kind = 'result'
       and told.name = ${resultNameSql}
       and told.place_task_id is not distinct from g.under_task_id
       and told.place_epoch is not distinct from above.owner_epoch

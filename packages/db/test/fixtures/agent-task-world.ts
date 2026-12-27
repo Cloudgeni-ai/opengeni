@@ -1,6 +1,6 @@
 // Agent tasks in memory, written the plain way: every answer is worked out from
-// all tasks each time. It is the measure the database version is held to, so it
-// must stay simple rather than fast.
+// all tasks after each change. It is the measure the database version is held to,
+// so it must stay simple rather than fast.
 import {
   assignmentName,
   groupIsDue,
@@ -99,6 +99,7 @@ type Told = {
 
 export type Item = { task: Task; name: string; problem: boolean; stands: boolean };
 export type GroupNews = { group: Group; items: Item[] };
+export type ChatNews = { tasks: Task[]; groups: GroupNews[] };
 
 export type SettleAnswer =
   | "settled"
@@ -113,13 +114,17 @@ export class TaskWorld {
   readonly groups: Group[] = [];
   readonly chats: Chat[];
   now = 0;
-  private readonly told: Told[] = [];
   private readonly toldOf = new Map<Task, Told[]>();
   private readonly cutOff = new Set<number>();
   private readonly waited = new Set<number>();
   private turns = 0;
   private routes: Map<Group, Item[]> | null = null;
   private left: Task[] = [];
+  private readonly toldIn = new Map<Group, Told[]>();
+  /** Answers worked out since the last change, and who has what. */
+  private answers = new Map<Chat, ChatNews>();
+  private answersAt = 0;
+  private has: { owned: Map<Chat, Task[]>; asked: Map<Chat, Group[]> } | null = null;
 
   constructor(
     chatCount: number,
@@ -139,6 +144,24 @@ export class TaskWorld {
 
   private changed(): void {
     this.routes = null;
+    this.has = null;
+    this.answers.clear();
+  }
+
+  /** The tasks each chat owns and the groups it is the asker of, in order. */
+  private who() {
+    if (this.has) return this.has;
+    const owned = new Map<Chat, Task[]>();
+    const asked = new Map<Chat, Group[]>();
+    const put = <Item>(lists: Map<Chat, Item[]>, chat: Chat | null, item: Item) => {
+      if (!chat) return;
+      const list = lists.get(chat);
+      if (list) list.push(item);
+      else lists.set(chat, [item]);
+    };
+    for (const task of this.tasks) put(owned, task.owner, task);
+    for (const group of this.groups) put(asked, this.asker(group), group);
+    return (this.has = { owned, asked });
   }
 
   // Chats
@@ -635,9 +658,8 @@ export class TaskWorld {
     if (!chat) return null;
     const items = [...(this.route().get(group) ?? []), ...this.untoldResults(group)];
     if (items.length === 0) return null;
-    const heard = this.told.filter(
+    const heard = (this.toldIn.get(group) ?? []).filter(
       (told) =>
-        told.group === group &&
         told.chat === chat &&
         told.place === this.place(group) &&
         !this.cutOff.has(told.turn),
@@ -659,19 +681,19 @@ export class TaskWorld {
   }
 
   /** What a chat would be told if its turn started now. */
-  news(chat: Chat): { tasks: Task[]; groups: GroupNews[] } {
+  news(chat: Chat): ChatNews {
+    if (this.answersAt !== this.now) this.answers.clear();
+    this.answersAt = this.now;
+    const news = this.answers.get(chat) ?? this.newsNow(chat);
+    this.answers.set(chat, news);
+    return news;
+  }
+
+  private newsNow(chat: Chat): ChatNews {
     if (chat.now === "stopped" || chat.now === "deleted") return { tasks: [], groups: [] };
     return {
-      tasks: this.tasks.filter(
-        (task) =>
-          task.state === "open" &&
-          task.owner === chat &&
-          !this.waits(task) &&
-          this.unheard(task),
-      ),
-      groups: this.groups.flatMap((group) =>
-        this.asker(group) === chat ? (this.groupNews(group) ?? []) : [],
-      ),
+      tasks: this.workable(chat).filter((task) => this.unheard(task)),
+      groups: (this.who().asked.get(chat) ?? []).flatMap((group) => this.groupNews(group) ?? []),
     };
   }
 
@@ -692,15 +714,15 @@ export class TaskWorld {
   ): void {
     const place = this.place(at);
     const told = { task, name, chat, place, group, turn: chat.turn!, at: this.now, problem };
-    this.told.push(told);
     this.toldOf.set(task, [...(this.toldOf.get(task) ?? []), told]);
+    if (group) this.toldIn.set(group, [...(this.toldIn.get(group) ?? []), told]);
+    this.changed();
   }
 
   /** Tasks the chat can work on now. */
   workable(chat: Chat): Task[] {
-    return this.tasks.filter(
-      (task) => task.state === "open" && task.owner === chat && !this.waits(task),
-    );
+    const owned = this.who().owned.get(chat) ?? [];
+    return owned.filter((task) => task.state === "open" && !this.waits(task));
   }
 
   /** Whether `from` can only be finished after `to`, following both kinds of links. */
