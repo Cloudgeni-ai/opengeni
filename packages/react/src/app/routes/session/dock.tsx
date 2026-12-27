@@ -271,8 +271,17 @@ function SessionDockPanel(props: SessionDockProps) {
     sessionId: string;
     count: number;
   } | null>(null);
+  // The dock stays mounted from chat to chat, so each request opens it once:
+  // coming back to its chat must not reopen a panel the person has closed.
+  const openedAgentSettingsRequest = useRef<number | null>(null);
+  const openedArtifactRequest = useRef<number | null>(null);
   useEffect(() => {
-    if (agentSettingsRequestId === null) return;
+    if (
+      agentSettingsRequestId === null ||
+      openedAgentSettingsRequest.current === agentSettingsRequestId
+    )
+      return;
+    openedAgentSettingsRequest.current = agentSettingsRequestId;
     setTabRequest({
       sessionId: props.sessionId,
       tab: "agent",
@@ -340,7 +349,9 @@ function SessionDockPanel(props: SessionDockProps) {
     artifactRequest?.sessionId === props.sessionId ? artifactRequest : null;
   const artifactTabRequestId = currentArtifactRequest?.requestId ?? null;
   useEffect(() => {
-    if (artifactTabRequestId === null) return;
+    if (artifactTabRequestId === null || openedArtifactRequest.current === artifactTabRequestId)
+      return;
+    openedArtifactRequest.current = artifactTabRequestId;
     setTabRequest({
       sessionId: props.sessionId,
       tab: "artifacts",
