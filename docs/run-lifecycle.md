@@ -931,6 +931,17 @@ count as one wait. The choice and every text live in
 `packages/db/src/session-realtime-work-wording.ts`. Notices have numbered
 operation ids, so a sync finds the last one by index and never reads the ledger.
 
+GPT-Live, on OpenAI and Azure, answers each append with `.appended` or an
+error. A refused append is sent again, three times in all, and later ones wait
+for that retry. While the session is on standby (`session.paused`) appends wait
+for `session.resumed`. A row counts as delivered five seconds after the
+provider was seen to have accepted all of it; a row refused for good or still
+open when the connection ends reaches the next one. An append neither accepted
+nor refused for 30 seconds counts as accepted, unless an error that names no
+append came meanwhile. Azure names the append only in errors, so its
+acknowledgments are matched in order. Canonical:
+`packages/sdk/src/gpt-live-context-outbox.ts`.
+
 Pinned V3 exposes no provider receipt for either append event, so
 the bridge records provider delivery (`providerAckedAt`) itself: a row fully
 handed to an open event channel counts as delivered once that connection
