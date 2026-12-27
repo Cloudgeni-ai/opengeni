@@ -86,14 +86,22 @@ const REPLACED = "The calling turn was replaced before the card was saved.";
 /** How many calls at the same moment with one key are waited out. */
 const AT_ONCE = 16;
 
+const decidersInput = z
+  .array(z.string().trim().min(1).max(320))
+  .min(1)
+  .max(DECISION_CARD_DECIDERS_MAX);
+
 /**
- * The card as published, with a priority an agent wrote inside it kept instead
- * of dropped unseen: `post` counts it when none stands beside the card. What
- * agents read stays the draft's own schema.
+ * The draft, and two fields that belong beside it but that agents also write
+ * inside it: `post` counts them when they don't stand beside it. The schema
+ * agents read stays the draft's own.
  */
-const cardInput = DecisionCardDraft.loose()
-  .meta({ additionalProperties: undefined })
-  .transform(({ priority, ...card }) => ({ ...DecisionCardDraft.parse(card), priority }));
+const cardInput = DecisionCardDraft.safeExtend({
+  priority: z.unknown().optional(),
+  deciders: z.unknown().optional(),
+}).meta({
+  properties: z.toJSONSchema(DecisionCardDraft, { io: "input", target: "draft-7" }).properties,
+});
 
 const decisionCardInput = {
   action: z.enum(["post", "priority", "withdraw", "list", "answer"]),
@@ -123,10 +131,7 @@ const decisionCardInput = {
     .strict()
     .optional()
     .describe("With withdraw."),
-  deciders: z
-    .array(z.string().trim().min(1).max(320))
-    .min(1)
-    .max(DECISION_CARD_DECIDERS_MAX)
+  deciders: decidersInput
     .optional()
     .describe(
       "With post: workspace members who may answer, by person id, email or name; the first answer counts. Omit for the person you work for.",
@@ -427,12 +432,13 @@ export function registerDecisionCardTool(input: {
       setDecisionCardPriorityInTransaction(tx, { accountId, workspaceId, cardId, priority }),
     );
 
-  /** The priority inside the card, held to what one beside it must be. */
-  const priorityInside = (inside: unknown): DecisionCardPriority | undefined => {
-    if (inside === undefined) return undefined;
-    const read = DecisionCardPriority.safeParse(inside);
+  /** What stands inside the card instead of beside it, held to what it must be there. */
+  const insideCard = <T>(name: string, schema: z.ZodType<T>, value: unknown): T | undefined => {
+    if (value === undefined) return undefined;
+    const read = schema.safeParse(value);
     if (read.success) return read.data;
-    throw new ToolArgumentError(`card.priority: ${read.error.issues[0]!.message}`);
+    const { path, message } = read.error.issues[0]!;
+    throw new ToolArgumentError(`${["card", name, ...path].join(".")}: ${message}`);
   };
 
   /** How many answers the card had when a call first read it. */
@@ -441,8 +447,9 @@ export function registerDecisionCardTool(input: {
   const post = async (subjectId: string, args: Args, read: AnswersRead) => {
     if (!args.key || !args.card) throw new ToolArgumentError("post needs key and card");
     const { key } = args;
-    const { priority: inside, ...draft } = args.card;
-    const priority = args.priority ?? priorityInside(inside);
+    const { priority: priorityInside, deciders: decidersInside, ...draft } = args.card;
+    const priority = args.priority ?? insideCard("priority", DecisionCardPriority, priorityInside);
+    const named = args.deciders ?? insideCard("deciders", decidersInput, decidersInside);
     if (draft.assume?.at && Date.parse(draft.assume.at) <= Date.now()) {
       throw new ToolArgumentError(
         "card.assume.at has passed already. Give a time that leaves them a chance to answer, or go on without a card.",
@@ -454,7 +461,7 @@ export function registerDecisionCardTool(input: {
       );
     }
     const previous = await ownCard(key);
-    if (previous && !args.deciders && !previous.deciders.includes(subjectId)) {
+    if (previous && !named && !previous.deciders.includes(subjectId)) {
       throw new ToolArgumentError(
         `${key} is a card for someone else in this chat, not for the person you work for now. Post this under another key. Naming people in deciders here moves that card to them and away from the people it asks now.`,
       );
@@ -465,8 +472,8 @@ export function registerDecisionCardTool(input: {
     if (previous && answers > read.answers) {
       throw new DecisionCardConflictError("answered", previous.id);
     }
-    const deciders = args.deciders
-      ? (await Promise.all(args.deciders.map((each) => requireMember(deps, grant, each)))).map(
+    const deciders = named
+      ? (await Promise.all(named.map((each) => requireMember(deps, grant, each)))).map(
           (member) => member.subjectId,
         )
       : (previous?.deciders ?? [subjectId]);

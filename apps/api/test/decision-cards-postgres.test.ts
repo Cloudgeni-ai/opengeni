@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   DecisionCardDraft,
+  ignoredToolArgumentsNote,
   type Permission,
   type SessionAuthorizationPort,
 } from "@opengeni/contracts";
@@ -1724,18 +1725,56 @@ describe("what the tool returns and refuses", () => {
     for (const { content } of kept) expect(content).not.toHaveProperty("priority");
   });
 
-  test("agents read the card's own schema, without the priority it may hold", async () => {
+  test("the people named inside the card are asked, as those named beside it", async () => {
+    const { accountId, ada, bea, agent, main, stack } = await team();
+    await setMemberNotificationsAllowed(client.db, {
+      accountId,
+      workspaceId: main,
+      subjectId: bea,
+      allowed: true,
+    });
+    const release = await agent();
+    const post = (key: string, inside: unknown, beside: Record<string, unknown> = {}) =>
+      release.tool({
+        action: "post",
+        key,
+        card: card(`${key}?`, { deciders: inside }),
+        ...beside,
+      });
+    const asked = async () =>
+      await Promise.all(
+        [ada, bea].map(async (each) => (await stack(each)).map(({ title }) => title).sort()),
+      );
+    await post("hers", [bea]);
+    // The ones beside the card win, whatever stands inside it.
+    await post("mine", "nobody", { deciders: [ada] });
+    expect(await asked()).toEqual([["mine?"], ["hers?"]]);
+    // Named again, the card moves; without a name it keeps whom it asks.
+    await post("mine", [ada, bea]);
+    await post("mine", undefined);
+    expect(await asked()).toEqual([["mine?"], ["hers?", "mine?"]]);
+    for (const none of [[], "ada", [""], Array(6).fill(ada)]) {
+      await expect(post("wrong", none)).rejects.toThrow("card.deciders");
+      await expect(post("wrong", undefined, { deciders: none })).rejects.toThrow("deciders");
+    }
+    await expect(post("wrong", [ada, 7])).rejects.toThrow("card.deciders.1: Invalid input");
+    expect(await asked()).toEqual([["mine?"], ["hers?", "mine?"]]);
+  });
+
+  /** The tool as agents reach it: its answer to a call, and what is listed. */
+  const served = async () => {
     const server = new FirstPartyMcpServer(
       { name: "cards", version: "1" },
       undefined,
       crypto.randomUUID(),
     );
     let input: z.ZodRawShape = {};
+    const done = (() => ({ content: [{ type: "text", text: "{}" }] })) as never;
     registerDecisionCardTool({
       server: {
-        registerTool: (name: string, config: { inputSchema: z.ZodRawShape }, run: never) => {
+        registerTool: (name: string, config: { inputSchema: z.ZodRawShape }) => {
           input = config.inputSchema;
-          server.registerTool(name, config, run);
+          server.registerTool(name, config, done);
         },
       },
       deps,
@@ -1746,16 +1785,58 @@ describe("what the tool returns and refuses", () => {
       ...input,
       card: DecisionCardDraft.optional().describe(input.card!.description!),
     };
-    server.registerTool("plain", { inputSchema: plain }, (() => ({ content: [] })) as never);
+    server.registerTool("plain", { inputSchema: plain }, done);
     const [near, far] = InMemoryTransport.createLinkedPair();
     const reader = new Client({ name: "reader", version: "1" });
     await server.connect(far);
     await reader.connect(near);
+    return reader;
+  };
+
+  test("agents read the card's own schema, without what else it may hold", async () => {
+    const reader = await served();
     const [published, asDrafted] = (await reader.listTools()).tools;
     expect(JSON.stringify(published!.inputSchema)).toBe(JSON.stringify(asDrafted!.inputSchema));
     const properties = published!.inputSchema.properties as Record<string, any>;
     expect(properties.card.properties).toHaveProperty("title");
-    expect(properties.card.properties).not.toHaveProperty("priority");
+    for (const inside of ["priority", "deciders"]) {
+      expect(properties.card.properties).not.toHaveProperty(inside);
+    }
+    await reader.close();
+  });
+
+  test("a name the card doesn't have is told, by its path", async () => {
+    const reader = await served();
+    const ignored = async (inside: Record<string, unknown>, beside = {}) => {
+      const result = await reader.callTool({
+        name: "decision_card",
+        arguments: { action: "post", key: "k", card: card("Ship?", inside), ...beside },
+      });
+      expect(result.content).toEqual([{ type: "text", text: "{}" }]);
+      return ignoredToolArgumentsNote(result._meta);
+    };
+    expect(await ignored({})).toBeNull();
+    expect(await ignored({ priority: 4, deciders: ["ada"], facts: [], draft: null })).toBeNull();
+    expect(await ignored({ key: "k" })).toBe("Ignored, not arguments of this tool: card.key.");
+    const pictureOf = { fileId: crypto.randomUUID(), shows: "The box", alt: "A box" };
+    expect(
+      await ignored(
+        {
+          because: "private words",
+          suggestion: { pick: "Ship it", risk: "private words" },
+          choices: [
+            { id: "a", label: "A", hint: "private words" },
+            { id: "b", label: "B", hint: "private words", picture: pictureOf },
+          ],
+        },
+        { decideBy: "2030-01-01T00:00:00Z" },
+      ),
+    ).toBe(
+      "Ignored, not arguments of this tool: decideBy, card.suggestion.risk, card.because, card.choices.hint, card.choices.picture.alt.",
+    );
+    expect(await ignored({ a: 1, b: 1, c: 1, d: 1, e: 1, f: 1, wordsOnly: true })).toBe(
+      "Ignored, not arguments of this tool: card.a, card.b, card.c, card.d, card.e and 2 more.",
+    );
     await reader.close();
   });
 });

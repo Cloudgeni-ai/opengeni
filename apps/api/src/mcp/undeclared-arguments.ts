@@ -37,6 +37,34 @@ export function declaredToolArguments(inputSchema: unknown): {
   };
 }
 
+/**
+ * Tools that take a whole document as one argument, where a field in the wrong
+ * place is as easy to write as a wrong argument.
+ */
+const NAMED_INSIDE_TOO: ReadonlySet<string> = new Set(["decision_card"]);
+
+/** The fields below `value` that its schema drops, each once, by path without positions. */
+function droppedInside(schema: unknown, value: unknown, path = ""): string[] {
+  const def = (schema as z4.core.$ZodType | undefined)?._zod.def as
+    | { type: string; innerType?: unknown; in?: unknown; element?: unknown }
+    | undefined;
+  if (!def || value === null || typeof value !== "object") return [];
+  if (def.innerType) return droppedInside(def.innerType, value, path);
+  if (def.type === "pipe") return droppedInside(def.in, value, path);
+  if (def.type === "array") {
+    if (!Array.isArray(value)) return [];
+    return [...new Set(value.flatMap((each) => droppedInside(def.element, each, path)))];
+  }
+  if (def.type !== "object" || Array.isArray(value)) return [];
+  const { shape, catchall } = def as unknown as z4.core.$ZodObjectDef;
+  return Object.entries(value).flatMap(([name, inner]) => {
+    const at = path ? `${path}.${name}` : name;
+    if (Object.hasOwn(shape, name)) return droppedInside(shape[name], inner, at);
+    // The tool's own arguments are named already.
+    return catchall || !path ? [] : [at];
+  });
+}
+
 /** These reach other workspaces, but name them in the action's own path. */
 const APP_ACTION_TOOLS: ReadonlySet<string> = new Set([
   "admin_actions_search",
@@ -59,6 +87,9 @@ type CallHandler = (
  * - other dropped names are listed in the result's `_meta`, never their
  *   values. The caller's side shows them (`ignoredToolArgumentsNote`), so the
  *   tool's own answer stays as it is.
+ *
+ * Of the tools in `NAMED_INSIDE_TOO`, dropped fields inside an argument are
+ * listed as well, such as `card.suggestion.risk`.
  *
  * Both are counted per tool, without the names: a tool that keeps getting them
  * has a schema or description that misleads.
@@ -87,7 +118,11 @@ export function accountForUndeclaredArguments(
       if (!args || !tool?.enabled) return await handler(request, extra);
       const { names, undeclared } = declaredToolArguments(tool.inputSchema);
       const unknown = Object.keys(args).filter((argument) => !names.has(argument));
-      if (unknown.length === 0 || undeclared === "kept") return await handler(request, extra);
+      const inside = NAMED_INSIDE_TOO.has(name)
+        ? droppedInside(normalizeObjectSchema(tool.inputSchema as never), args)
+        : [];
+      if ((unknown.length === 0 && inside.length === 0) || undeclared === "kept")
+        return await handler(request, extra);
 
       const { workspaceId: named, ...rest } = args;
       const namesWorkspace =
@@ -106,9 +141,10 @@ export function accountForUndeclaredArguments(
         namesWorkspace ? { ...request, params: { ...request.params, arguments: rest } } : request,
         extra,
       );
-      const ignored = namesWorkspace
-        ? unknown.filter((argument) => argument !== "workspaceId")
-        : unknown;
+      const ignored = [
+        ...(namesWorkspace ? unknown.filter((argument) => argument !== "workspaceId") : unknown),
+        ...inside,
+      ];
       if (ignored.length === 0) return result;
       count(name, undeclared === "refused" ? "refused" : "ignored");
       // A tool that refuses unknown names says so itself.
