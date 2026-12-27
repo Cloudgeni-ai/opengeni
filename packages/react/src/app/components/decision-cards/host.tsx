@@ -15,9 +15,8 @@ export type DecisionDeckHost = {
   subjectId: string;
   /** Room for the list beside the cards. */
   wide: boolean;
-  /** Cards from several workspaces are mixed, so each says where it is from. */
-  mixed: boolean;
-  workspaceName: (workspaceId: string) => string | null;
+  /** The workspace a card is from, where the page alone doesn't say it. */
+  fromWorkspace: (card: DecisionCard) => string | null;
   onPriority: (card: DecisionCard, priority: DecisionCardPriority) => void;
   /** An answer here already gave this card's chat full access. */
   accessGiven: (card: DecisionCard) => boolean;

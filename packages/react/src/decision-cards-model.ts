@@ -54,6 +54,7 @@ export {
   decisionCardsInChat,
   decisionCardsNeedingYou,
   entriesBesideCards,
+  entriesInScope,
   type DecisionCardStorage,
 } from "./decision-cards-enabled";
 
@@ -232,6 +233,18 @@ export type DecisionStackSnapshot = {
   elsewhere: number;
   /** What an answer is needed for, in every workspace. */
   needsYou: number;
+  /**
+   * The stack as an app's menu counts it: what the filter shows, also while the
+   * person looks at one chat's cards.
+   */
+  here: {
+    /** The workspace alone, or null for all of them. */
+    workspaceId: string | null;
+    /** What an answer is needed for there. */
+    needsYou: number;
+    /** What can't wait in the workspaces left out, the most pressing first. */
+    pressing: readonly DecisionCard[];
+  };
   /** The questions, approvals and other requests that stand or just stood here, so nothing else lists them too. */
   requestIds: ReadonlySet<string>;
   /** Something pressing that came while another card was on screen. */
@@ -272,8 +285,8 @@ export type DecisionCardFill = DecisionCardFilled & {
   failed: boolean;
 };
 
-/** From here a new card is told about while another is being read. */
-const NEWS_PRIORITY = 4;
+/** From here a card can't wait to be found: a new one is told about while another is read. */
+const PRESSING = 4;
 /** So that an inbox read a moment before a request left the stack doesn't list it as something new. */
 const REQUEST_REMEMBERED_MS = 60_000;
 /** What the person answered in chats, remembered until the app starts again. */
@@ -607,8 +620,12 @@ export class DecisionStackStore {
   /** When the last read began (epoch ms). */
   private readAt: number | null = null;
   private stopped = false;
-  /** The workspace the person looks at alone. */
-  private filter: string | null = null;
+  /** The workspace whose cards alone they come back to; null for all of them. */
+  private home: string | null = null;
+  /** Another one, or all of them (null), that they look at for now. */
+  private look: string | null | undefined = undefined;
+  /** A card opened from outside the workspace they look at: it stands among the others here. */
+  private guestId: string | null = null;
   /** The chat they look at alone, and where they were in their stack before that. */
   private chat: {
     sessionId: string;
@@ -692,11 +709,21 @@ export class DecisionStackStore {
     return cards;
   }
 
+  /** The workspace the person looks at alone. */
+  private get filter(): string | null {
+    return this.look === undefined ? this.home : this.look;
+  }
+
+  private inFilter(card: Pick<DecisionCard, "id" | "workspaceId">): boolean {
+    const { filter } = this;
+    return !filter || card.workspaceId === filter || card.id === this.guestId;
+  }
+
   /** Whether the person sees this card with the chat or the workspace they look at alone. */
-  private among(card: Pick<DecisionCard, "sessionId" | "workspaceId">): boolean {
-    const { chat, filter, loaded } = this;
+  private among(card: Pick<DecisionCard, "id" | "sessionId" | "workspaceId">): boolean {
+    const { chat, loaded } = this;
     if (chat) return chatStandsUnder(card.sessionId, chat.sessionId, loaded?.parents ?? NO_PARENTS);
-    return !filter || card.workspaceId === filter;
+    return this.inFilter(card);
   }
 
   /** Whether something the person looks at isn't settled yet, also where a read took its card away. */
@@ -712,7 +739,11 @@ export class DecisionStackStore {
   private reveal(card: DecisionCard): void {
     if (this.among(card)) return;
     this.chat = null;
-    if (!this.among(card)) this.filter = null;
+    if (!this.among(card)) {
+      // At home in one workspace, they stay there: the card is only visiting.
+      if (this.home) this.guestId = card.id;
+      else this.look = undefined;
+    }
     this.cached = null;
   }
 
@@ -774,8 +805,11 @@ export class DecisionStackStore {
     for (const { workspaceId } of waitingEverywhere) {
       counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1);
     }
+    const { filter } = this;
     // The way back to all of them stays when the last one here is answered.
-    if (this.filter && !counts.has(this.filter)) counts.set(this.filter, 0);
+    if (filter && !counts.has(filter)) counts.set(filter, 0);
+    const needsAnswer = (card: DecisionCard) => card.kind === "decision";
+    const here = waitingEverywhere.filter((card) => this.inFilter(card));
     return {
       enabled: this.loaded?.enabled ?? this.remembered,
       loaded: this.loaded !== null,
@@ -788,7 +822,7 @@ export class DecisionStackStore {
           ? nextDecisionCard(waiting, reading.id, this.passed)
           : null,
       waiting,
-      only: chat ? null : this.filter,
+      only: chat ? null : filter,
       chat,
       sessionParents,
       underway: chat !== null && this.isUnderway(),
@@ -796,7 +830,14 @@ export class DecisionStackStore {
       // One chat's cards are shown without the rest.
       workspaces: chat ? [] : [...counts].map(([id, count]) => ({ id, waiting: count })),
       elsewhere: chat ? 0 : waitingEverywhere.length - waiting.length,
-      needsYou: waitingEverywhere.filter((card) => card.kind === "decision").length,
+      needsYou: waitingEverywhere.filter(needsAnswer).length,
+      here: {
+        workspaceId: filter,
+        needsYou: here.filter(needsAnswer).length,
+        pressing: waitingEverywhere.filter(
+          (card) => decisionCardPriority(card) >= PRESSING && !this.inFilter(card),
+        ),
+      },
       requestIds: new Set(this.requestsSeen.keys()),
       news:
         (chat ? waiting : waitingEverywhere).find(
@@ -1017,12 +1058,13 @@ export class DecisionStackStore {
   show = (cardId: string): void => {
     const card = this.waits(cardId) && this.cards().find((each) => each.id === cardId);
     if (!card) return;
-    const { chat, filter } = this;
+    const { chat, filter, guestId } = this;
     this.reveal(card);
     if (this.newsId === cardId) this.newsId = null;
     const { waiting, current } = this.getSnapshot();
     if (cardId === current?.id) {
-      return this.filter === filter && this.chat === chat ? undefined : this.changed();
+      const moved = this.filter !== filter || this.chat !== chat || this.guestId !== guestId;
+      return moved ? this.changed() : undefined;
     }
     const index = waiting.findIndex((each) => each.id === cardId);
     this.passed = new Set(waiting.slice(0, index).map((each) => each.id));
@@ -1031,11 +1073,35 @@ export class DecisionStackStore {
     this.changed();
   };
 
-  /** Look at one workspace's cards alone, or at all of them again. */
+  /**
+   * Look at one workspace's cards alone, or at all of them again: for now, where
+   * {@link settleIn} says what they come back to.
+   */
   only = (workspaceId: string | null): void => {
     if (this.filter === workspaceId) return;
-    this.filter = workspaceId;
+    this.look = workspaceId === this.home ? undefined : workspaceId;
+    this.guestId = null;
     this.changingId = null;
+    this.changed();
+  };
+
+  /**
+   * What the stack shows until the person picks something else, and again after
+   * that: one workspace's cards, or all of them (null), as in an app that never
+   * says. Whatever they looked at for now ends. A card opened from outside a
+   * workspace stands among the ones there, and the filter stays as it is.
+   */
+  settleIn = (workspaceId: string | null): void => {
+    const before = this.filter;
+    if (this.home === workspaceId && this.look === undefined && !this.guestId) return;
+    this.home = workspaceId;
+    this.look = undefined;
+    this.guestId = null;
+    if (before !== workspaceId) {
+      // What they looked past elsewhere says nothing about these.
+      this.changingId = null;
+      this.passed = new Set();
+    }
     this.changed();
   };
 
@@ -1091,7 +1157,7 @@ export class DecisionStackStore {
         card.state === "waiting" &&
         card.id !== shown?.id &&
         !waited.has(card.id) &&
-        decisionCardPriority(card) >= NEWS_PRIORITY,
+        decisionCardPriority(card) >= PRESSING,
     );
     if (fresh) this.newsId = fresh.id;
   }
