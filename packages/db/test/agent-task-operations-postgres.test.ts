@@ -25,6 +25,7 @@ import {
   takeSteps,
 } from "./fixtures/agent-task-database";
 import { playAgentTasks } from "./fixtures/agent-task-play";
+import type { Chat, Task } from "./fixtures/agent-task-world";
 import { RecordingWorld } from "./fixtures/agent-task-record";
 
 setDefaultTimeout(120_000);
@@ -52,8 +53,30 @@ async function replay(seed: number, tasks: number, facts: AgentTaskChatFacts = M
     world: (chats) => (world = new RecordingWorld(chats)),
   });
   expect(played.problems).toEqual([]);
+  return await retake(world, facts);
+}
+
+/** Takes the steps of a world in PostgreSQL, and gives what came out differently. */
+async function retake(world: RecordingWorld, facts: AgentTaskChatFacts) {
   const { scope, chats } = await agentTaskWorkspace(client.db, shared!.admin, world.chats.length);
   return await takeSteps(client.db, shared!.admin, scope, chats, world.steps, facts);
+}
+
+/** A worker stops, and the chat above it waits after it was told. Random plays seldom do just that. */
+function toldAndWaits() {
+  const world = new RecordingWorld(3);
+  const [lead, middle, worker] = world.chats as [Chat, Chat, Chat];
+  const [top] = [...world.create(lead, null, [{ owner: middle, needs: [] }]).tasks] as [Task];
+  world.create(middle, top, [{ owner: worker, needs: [] }]);
+  world.stop(worker);
+  world.begin(middle);
+  world.end(middle, true, world.now + 1000);
+  world.now += 1000;
+  world.begin(middle);
+  world.end(middle, true);
+  world.begin(lead);
+  world.end(lead, true);
+  return world;
 }
 
 describe("the same steps in PostgreSQL", () => {
@@ -69,6 +92,9 @@ describe("the same steps in PostgreSQL", () => {
       expect(await replay(seed, tasks)).toEqual([]);
     });
   }
+  test("and of a chat that waits after it was told", async () => {
+    expect(await retake(toldAndWaits(), MADE_UP)).toEqual([]);
+  });
 });
 
 /** A change a trigger makes to every row it sees, as a mistake in the code would. */
@@ -136,11 +162,11 @@ describe("a mistake planted in the database is caught", () => {
     test(name, async () => {
       if (planted.plant) await shared!.admin.unsafe(planted.plant);
       try {
-        let caught: string[] = [];
-        // The first two catch them all today; the rest are there for when the player changes.
+        let caught = await retake(toldAndWaits(), planted.facts ?? MADE_UP);
+        // Play 5 catches the others today. The rest are there for when the player changes.
         for (const seed of [5, 8, 6, 10, 1, 2, 3, 4]) {
-          caught = await replay(seed, 20, planted.facts);
           if (caught.length > 0) break;
+          caught = await replay(seed, 20, planted.facts);
         }
         expect(caught.length).toBeGreaterThan(0);
       } finally {
