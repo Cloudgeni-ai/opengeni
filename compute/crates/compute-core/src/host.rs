@@ -20,6 +20,7 @@ mod restart;
 mod spare;
 mod squeeze;
 mod view;
+mod wall;
 
 use admission::FirstWake;
 pub(crate) use admission::WakeRoom;
@@ -431,6 +432,18 @@ pub enum Input {
         /// seconds of a busy host's time.
         bringing_down: bool,
     },
+    /// How far sandboxes together are from the wall, read just before the
+    /// [`Input::Memory`] it belongs to. Without it that reading knows of no
+    /// wall and no kept cache.
+    MemoryWall {
+        /// Bytes they may still take before the kernel ends one of them,
+        /// page cache it drops by itself left out; `None` where nothing
+        /// limits them together.
+        room: Option<u64>,
+        /// Bytes of page cache kept for sandboxes by their `memory.min`,
+        /// which the kernel does not drop for the others.
+        kept_cache: u64,
+    },
     /// The guest of the sandbox answered the [`Action::Shrink`] of
     /// `request`: it freed `freed` bytes, and `spent` says whether it has
     /// nothing more it may end.
@@ -637,11 +650,20 @@ pub enum Action {
         /// Why the host asks it.
         cause: ShrinkCause,
     },
-    /// End the sandbox's running VM: its guest could not be shrunk, and
-    /// the host is still short with every running sandbox held to its
-    /// request, or the kernel still cannot hold it to its bound. Report it
-    /// with [`Input::Lost`] once it has ended; it is then restored from its
-    /// last copy as any lost VM is.
+    /// Drop the page cache kept for sandboxes by their `memory.min`, that
+    /// of `borrower` first, until the low watermark is free again. The host
+    /// asks it only where it would otherwise shrink the guest of
+    /// `borrower` or end its VM: those within their request read again
+    /// what they lose, and nobody loses a program (ADR 44).
+    DropKeptCache {
+        /// The sandbox that would have been shrunk or ended.
+        borrower: SandboxId,
+    },
+    /// End the sandbox's running VM: its guest could not be shrunk, or not
+    /// in time, and the host is still short with every running sandbox held
+    /// to its request, or the kernel still cannot hold it to its bound.
+    /// Report it with [`Input::Lost`] once it has ended; it is then restored
+    /// from its last copy as any lost VM is.
     EndForMemory {
         /// The sandbox.
         sandbox: SandboxId,
@@ -1041,6 +1063,7 @@ impl Host {
             Input::BalloonSet { sandbox, request } => self.balloon_set(sandbox, request),
             Input::Unsavable { sandbox } => self.unsavable_if_running(sandbox, out),
             Input::Unsynced { sandbox } => self.unsynced(sandbox),
+            Input::MemoryWall { room, kept_cache } => self.wall_read(room, kept_cache),
             Input::Memory { available } => self.memory_read(now, available),
             Input::Disk { available } => self.disk_read(available),
             Input::CpuBudget { millis } => self.set_cpu_budget(millis),

@@ -1641,8 +1641,9 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     up) for ten minutes: sandboxes that spend most of their time waiting
     on memory. Two alarms belong to the memory rule
     ([ADR 24](adr/0024-busy-sandboxes-are-slowed-never-frozen.md)):
-    `ended_for_memory`, a VM ended because its guest could not be shrunk
-    while the host was short, and `oom_killed`, the kernel ending VM
+    `ended_for_memory`, a VM ended because its guest could not be shrunk,
+    or not before the VMs' wall would have been reached, while the host was
+    short, and `oom_killed`, the kernel ending VM
     processes at the VMs' wall. Either should be rare; repeated ones mean
     requests too low for the work or a host packed too tightly.
   - any increase of `compute.memory.vms.ended` with `compute.ended.by`
@@ -1664,9 +1665,9 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   then, slow to start because it ages a VM's pages before it compresses
   any (`compute.memory.bringing_down`; a sandbox counts there for up to a
   minute without coming down before it counts over its bound and its
-  guest is shrunk), what sandboxes being put to sleep and
-  spares ending are giving back (`compute.memory.relief`, which the levels
-  count as available), the shortfall even with everyone at their request
+  guest is shrunk, or until the room left will not last), what sandboxes
+  being put to sleep and spares ending are giving back
+  (`compute.memory.relief`, which the levels count as available), the shortfall even with everyone at their request
   and that counted, which guests are shrunk for
   (`compute.memory.shortfall`), and the guest shrinks by answer,
   what they freed and the programs they ended (`compute.memory.shrink.*`,
@@ -1677,7 +1678,8 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   runs, or `over_bound`, a sandbox the kernel could not hold to its bound,
   which says that sandbox's memory does not compress. The log line asking
   the guest names the same cause, with the shortfall or what it holds over
-  its bound. Each running
+  its bound. Before a guest is asked, the host drops page cache the VMs
+  keep, if there is enough of it, and logs that. Each running
   sandbox's summary carries its peak use, request, compressed and swapped
   memory and its stall: a kind of job that keeps peaking far above its
   request, or stalling, wants a larger request. A sandbox that only stalls

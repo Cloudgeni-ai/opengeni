@@ -52,10 +52,15 @@ const TOKEN: &str = "token-memory";
 /// Starts a host named `name` with the [`SHARE`], on a machine whose clean
 /// page cache is dropped first (see the module).
 async fn start_sharing(lab: &Path, name: &str, image: &Path) -> Host {
+    start_with(lab, name, image, SHARE).await
+}
+
+/// Starts a host as [`start_sharing`], with `args` for its share.
+async fn start_with(lab: &Path, name: &str, image: &Path, args: &[&str]) -> Host {
     let synced = std::process::Command::new("sync").status().unwrap();
     assert!(synced.success(), "sync: {synced}");
     std::fs::write("/proc/sys/vm/drop_caches", "1").unwrap();
-    Host::start(lab, name, image, SHARE).await
+    Host::start(lab, name, image, args).await
 }
 
 fn find(status: &HostStatus, sandbox: Id) -> &SandboxStatus {
@@ -352,4 +357,128 @@ async fn a_borrower_whose_memory_does_not_compress_loses_only_the_program_that_t
         neighbour_ran.stdout.trim(),
     );
     host.finish().await;
+}
+
+/// A 6 GiB share: the VMs may hold 5.375 GiB together before the kernel
+/// slows them, and 64 MiB more at most, 1.2 % of it, about what a host that
+/// picks its own watermarks leaves. The further past a limit, by share of
+/// it, the slower the kernel lets a VM grow, so on a wider gap a neighbour
+/// would be slowed to a stand rather than reach the wall.
+const GROWING_SHARE: &[&str] = &[
+    "--memory-profile",
+    "bare-metal",
+    "--memory-total-mib",
+    "6144",
+    "--memory-low-mib",
+    "512",
+    "--memory-high-mib",
+    "640",
+    "--memory-buffer-mib",
+    "0",
+];
+
+/// What the neighbour takes in [`grows_beside_a_borrower`], within its
+/// request, and how many MiB of it a second.
+const GROWN_MIB: u64 = 2048;
+const GROWTH: u64 = 100;
+
+/// Takes `mib` MiB that do not compress, `rate` MiB a second, and holds
+/// them for 10 s. In one process: where the host is a VM itself, a guest
+/// whose processors take new memory at once can be ten times slower.
+fn growing_script(mib: u64, rate: u64) -> String {
+    format!(
+        r"python3 - <<'EOF'
+import os, time
+piece = os.urandom(4 << 20)
+held, began = [], time.time()
+for n in range({mib} // 4):
+    held.append(bytearray(piece))
+    time.sleep(max(0, began + (n + 1) * 4 / {rate} - time.time()))
+took = time.time() - began
+time.sleep(10)
+print('grown in %.1f s' % took)
+EOF"
+    )
+}
+
+/// A borrower fills the host with memory that does not compress, and its
+/// neighbour then grows within its request at [`GROWTH`]: from the low
+/// watermark to the most the VMs may hold it needs less than the ten
+/// seconds the host otherwise gives the kernel. The host asks the
+/// borrower's guest in time, or ends its VM in time: the kernel ends
+/// nothing, and the neighbour runs on. `args` are given to the host too.
+async fn grows_beside_a_borrower(name: &str, args: &[&str]) {
+    let Some((lab, guest)) = setup() else {
+        return;
+    };
+    let image = image(&lab, &guest, SANDBOX);
+    let host = start_with(&lab, name, &image, &[GROWING_SHARE, args].concat()).await;
+    let (borrower, neighbour) = (id(0), id(1));
+    let borrower_shell = start_held(&host, borrower, 4096, 1024).await;
+    let neighbour_shell = start_held(&host, neighbour, 3072, 2560).await;
+    let kills = oom_kills();
+    let launches = find(&host.status().await, neighbour).launches;
+    // It holds its memory for ten minutes if nobody takes it back.
+    let filling =
+        tokio::time::timeout(Duration::from_secs(150), borrower_shell.run(INCOMPRESSIBLE));
+    let growing = async {
+        while !borrower_shell
+            .run("test -e /tmp/filled && echo yes")
+            .await
+            .is_ok_and(|ran| ran.stdout.contains("yes"))
+        {
+            sleep(Duration::from_millis(500)).await;
+        }
+        neighbour_shell
+            .run(&growing_script(GROWN_MIB, GROWTH))
+            .await
+    };
+    let (borrower_ran, neighbour_ran) = tokio::join!(filling, growing);
+    let log = agent_log(&host);
+    let told: Vec<&str> = log
+        .lines()
+        .filter(|line| {
+            [
+                "shrink",
+                "shrank",
+                "ending a VM",
+                "page cache its VMs keep",
+                "killer",
+            ]
+            .iter()
+            .any(|part| line.contains(part))
+        })
+        .collect();
+    let told = told.join("\n");
+    assert_eq!(oom_kills(), kills, "the kernel ended a VM:\n{told}");
+    let neighbour_ran = neighbour_ran.unwrap_or_else(|error| panic!("{error}\n{told}"));
+    assert!(
+        neighbour_ran.stdout.contains("grown"),
+        "{neighbour_ran:?}\n{told}"
+    );
+    let status = host.status().await;
+    assert_eq!(
+        find(&status, neighbour).launches,
+        launches,
+        "the neighbour was launched again:\n{told}"
+    );
+    eprintln!(
+        "neighbour {}; borrower {borrower_ran:?}\n{told}",
+        neighbour_ran.stdout.trim()
+    );
+    host.finish().await;
+}
+
+/// See [`grows_beside_a_borrower`], with every VM's out-of-memory score
+/// lowered by its request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_neighbour_that_grows_fast_within_its_request_is_never_ended_for_a_borrower() {
+    grows_beside_a_borrower("growing", &[]).await;
+}
+
+/// See [`grows_beside_a_borrower`], on a host that gives every VM one
+/// score, so that the kernel's choice knows nothing of requests (ADR 26).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_neighbour_that_grows_fast_is_never_ended_where_all_vms_have_one_score() {
+    grows_beside_a_borrower("one-score", &["--vm-oom-score-adj", "1000"]).await;
 }

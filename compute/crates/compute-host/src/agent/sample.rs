@@ -217,6 +217,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         if self.memory_policy.is_some()
             && let Some(available) = self.available_memory
         {
+            batch.push(self.memory_wall());
             batch.push(Input::Memory { available });
         }
         // What running VMs have written and which memory images are still
@@ -318,6 +319,38 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
 }
 
 impl<E: Engine, S: Store> HostAgent<E, S> {
+    /// How far the VMs together are from the most the kernel lets them
+    /// hold, and the page cache they keep, for the host's memory rule.
+    fn memory_wall(&self) -> Input {
+        let wall = self.engine.memory_wall().unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read how near the VMs are to their memory limit");
+            None
+        });
+        Input::MemoryWall {
+            room: wall.map(|wall| wall.room),
+            kept_cache: wall.map_or(0, |wall| wall.kept_cache),
+        }
+    }
+
+    /// Drops the page cache VMs keep under their `memory.min`, `borrower`'s
+    /// first, until the low watermark is free again, in place of shrinking
+    /// or ending it (ADR 24, ADR 44).
+    pub(super) fn drop_kept_cache(&self, borrower: crate::protocol::Id) {
+        let (Some(memory), Some(live)) = (
+            self.memory_policy,
+            self.slots
+                .get(&borrower.0)
+                .and_then(|slot| slot.vm.as_ref()),
+        ) else {
+            return;
+        };
+        tracing::warn!(
+            id = %borrower,
+            "host short of memory: dropping the page cache its VMs keep before anything is ended"
+        );
+        self.engine.drop_kept_cache(&live.vm, memory.low_watermark);
+    }
+
     /// Reads how each running VM uses memory beyond its resident size in
     /// `batch`: what of it is compressed or swapped, and how long all its
     /// threads stalled on memory lately, for the host's memory rule

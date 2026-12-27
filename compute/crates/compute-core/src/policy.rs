@@ -551,8 +551,26 @@ pub struct Outgrowth {
     /// How long after a shrink or an end the next may come: what a guest
     /// frees reaches the host over a few seconds.
     pub settle: Duration,
-    /// Fewest bytes a shrink asks for, and the least a sandbox must be
-    /// above its request for its VM to be ended.
+    /// When the room below the wall, the most memory sandboxes may hold
+    /// together before the kernel ends one of them, lasts less than this at
+    /// the rate it went lately, a sandbox the kernel does not hold to its
+    /// bound has its guest asked at once, without the `hold`, and without
+    /// the `descent` where the kernel's slowing of every sandbox is spent
+    /// too.
+    pub soon: Duration,
+    /// When that room lasts less than this, a VM whose guest was asked is
+    /// ended without waiting out its `answer`: the memory of a VM that
+    /// ends takes over a second to come back, and the next reading comes a
+    /// second later.
+    pub last_call: Duration,
+    /// How long after dropping the page cache kept for sandboxes within
+    /// their request it may be dropped again: a sandbox that reads it
+    /// back at once gains nobody anything, so meanwhile the host goes on as
+    /// if there were none.
+    pub cache_rest: Duration,
+    /// Fewest bytes a shrink asks for, the least kept page cache worth
+    /// dropping instead, and the least a sandbox must be above its request
+    /// for its VM to be ended.
     pub least: u64,
     /// Smallest change of a VM's `memory.min` or `memory.high` worth
     /// writing.
@@ -566,6 +584,9 @@ impl Default for Outgrowth {
             descent: Duration::from_secs(60),
             answer: Duration::from_secs(15),
             settle: Duration::from_secs(10),
+            soon: Duration::from_secs(5),
+            last_call: Duration::from_millis(2500),
+            cache_rest: Duration::from_secs(60),
             least: 256 << 20,
             step: 64 << 20,
         }

@@ -995,3 +995,92 @@ async fn the_vms_reserve_is_kept_free_of_page_cache() {
     let _ = std::fs::remove_file(&file);
     let _ = std::fs::remove_dir(&parent);
 }
+
+/// Page cache a VM keeps under its `memory.min` is not free room and is
+/// left alone while the reserve is kept, until the host asks for it in
+/// place of ending something: then it goes, only until the reserve is
+/// free, and is counted as kept no more (ADR 44).
+#[tokio::test(flavor = "multi_thread")]
+async fn cache_a_vm_keeps_is_dropped_only_when_asked_for() {
+    const MIB: u64 = 1 << 20;
+    const RESERVE: u64 = 512 * MIB;
+    let Some(lab) = lab() else { return };
+    let parent = PathBuf::from(format!(
+        "/sys/fs/cgroup/compute-test-kept-{}",
+        std::process::id()
+    ));
+    let engine = Firecracker::new(FirecrackerConfig {
+        firecracker: lab.join("bin/firecracker"),
+        retained: Vec::new(),
+        jailer: lab.join("bin/jailer"),
+        cgroup_parent: parent.clone(),
+    })
+    .unwrap();
+    let spec = jailed_spec(
+        &lab,
+        &format!("kept-test-{}", std::process::id()),
+        3_900_006,
+    );
+    let vm = engine.boot(&spec).await.unwrap();
+    // A neighbour that keeps 1 GiB of clean cache, all it holds, and lives
+    // on.
+    let neighbour = Cgroup::at(parent.join("neighbour"));
+    std::fs::create_dir(neighbour.path()).unwrap();
+    let file = lab.join(format!("kept-cache-{}", std::process::id()));
+    let script = format!(
+        "echo $$ > {group}/cgroup.procs && dd if=/dev/zero of={file} bs=1M count=1024 \
+         conv=fsync status=none && cat {file} > /dev/null",
+        group = neighbour.path().display(),
+        file = file.display(),
+    );
+    let status = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{script}: {status}");
+    std::fs::write(
+        neighbour.path().join("memory.min"),
+        (2048 * MIB).to_string(),
+    )
+    .unwrap();
+    std::fs::write(parent.join("memory.min"), (4096 * MIB).to_string()).unwrap();
+    let group = Cgroup::at(parent.clone());
+    let before = group.memory_current().unwrap();
+    // 128 MiB of the reserve free under the high, and the wall 256 above.
+    let high = before + 128 * MIB;
+    let engine = engine
+        .with_memory_high(Some(high))
+        .unwrap()
+        .with_memory_max(Some(high + 256 * MIB))
+        .unwrap();
+    let wall = engine.memory_wall().unwrap().unwrap();
+    assert!(wall.kept_cache >= 900 * MIB, "{wall:?}");
+    assert!(
+        wall.room <= (384 + 128) * MIB,
+        "kept cache is no room: {wall:?}"
+    );
+    engine.keep_memory_room(RESERVE);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let kept = engine.memory_wall().unwrap().unwrap().kept_cache;
+    assert!(kept >= 900 * MIB, "taken without being asked for: {kept}");
+
+    engine.drop_kept_cache(&vm, RESERVE);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let free = || high.saturating_sub(group.memory_current().unwrap());
+    while free() + 16 * MIB < RESERVE {
+        if engine.keep_memory_room(RESERVE) == RoomKept::Unsupported {
+            eprintln!("skipped: this kernel cannot drop page cache alone (Linux 6.9)");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{} bytes free", free());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let after = engine.memory_wall().unwrap().unwrap();
+    eprintln!("kept: {wall:?}, after the drop {after:?}, {} free", free());
+    assert!(after.kept_cache < wall.kept_cache);
+    engine.stop(vm).await.unwrap();
+    let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_dir(neighbour.path());
+    let _ = std::fs::remove_dir(&parent);
+    let _ = std::fs::remove_dir_all(&spec.logs);
+}

@@ -52,8 +52,25 @@
 //! what the guest freed has had time to reach the host. A sandbox in use
 //! is never paused for memory, and an idle one is put to sleep, never
 //! shrunk.
+//!
+//! None of these waits is worth more than the room left below the wall,
+//! the most sandboxes may hold together before the kernel ends one of them
+//! (see [`super::wall`]). When at the rate it went lately that room does
+//! not last `soon`, one that holds more than its bound and does not come
+//! down is asked at once; while the engine still brings it down only once
+//! the host has nothing available at all, past which the kernel slows and
+//! compresses every sandbox and still did not stop it. When it does not
+//! last `last_call`, the VM whose guest was asked is ended, answered or
+//! not, while there is still time for its memory to come back.
+//!
+//! Before any of that, the host drops page cache its VMs keep under their
+//! `memory.min`, the borrower's own first: what sandboxes within their
+//! request read again is worth less than a program. Not twice within
+//! `cache_rest`, so one that reads it all back is not made to again and
+//! again while nothing else gives.
 
 use super::admission::releasable;
+use super::wall::{Rush, Wall};
 use super::{Action, Host};
 use crate::ids::{SandboxId, ShrinkRequest};
 use crate::level::Level;
@@ -82,6 +99,10 @@ pub(crate) struct Paging {
     /// the latest reading: the kernel has not yet shown that it can take
     /// no more.
     pub bringing_down: bool,
+    /// What it held of its request when available memory was last read, to
+    /// tell how fast sandboxes take what they were promised; `None` when it
+    /// did not run then.
+    pub within: Option<u64>,
     /// Its resident size on the reading before, to tell a VM the kernel
     /// is bringing down from one it cannot.
     pub before: u64,
@@ -201,6 +222,38 @@ pub(crate) struct Outgrown {
     pub fresh: bool,
     /// The next shrink request's number.
     pub next_request: u64,
+    /// The room below the wall, at the last few readings.
+    pub wall: Wall,
+    /// What [`crate::Input::MemoryWall`] said, for the reading that
+    /// follows it.
+    next_wall: Option<u64>,
+    /// Bytes of page cache kept for sandboxes by their `memory.min`, on the
+    /// latest reading.
+    kept_cache: u64,
+    /// When that cache was last dropped.
+    cache_dropped: Option<At>,
+    /// The sandbox whose guest was last asked to shrink, and when.
+    last_asked: Option<(SandboxId, At)>,
+    /// When a VM was last ended for memory.
+    last_ended: Option<At>,
+    /// When it was last decided whether to shrink or end anything: what
+    /// was due by then waits for the next reading, not for a time.
+    decided: At,
+}
+
+impl Outgrown {
+    /// Takes in a reading of available memory at `now`, and with it what
+    /// was said of the wall just before. Since the reading before,
+    /// sandboxes took `grown` bytes more within their requests.
+    fn read(&mut self, now: At, grown: u64) {
+        self.read_at = Some(now);
+        self.fresh = true;
+        let room = self.next_wall.take();
+        self.wall.read(now, room, grown);
+        if room.is_none() {
+            self.kept_cache = 0;
+        }
+    }
 }
 
 impl Paging {
@@ -261,11 +314,17 @@ impl Sandbox {
     /// holding host memory above its request with no step on it, nothing
     /// already makes it sleep, and no shrink or end of it is under way.
     fn outgrows(&self) -> bool {
+        self.pays() && matches!(self.shrink, Shrink::Open | Shrink::Spent)
+    }
+
+    /// Whether its VM runs holding host memory above its request with no
+    /// step on it, and nothing already makes it sleep or ends it.
+    fn pays(&self) -> bool {
         self.state.level == Level::Running
             && self.in_flight.is_none()
             && self.health != Health::Broken
             && self.floor == Level::Running
-            && matches!(self.shrink, Shrink::Open | Shrink::Spent)
+            && !matches!(self.shrink, Shrink::Ending { .. })
             && self.held_above_request() > 0
     }
 
@@ -298,6 +357,16 @@ impl Sandbox {
                     && self.resident_bytes().saturating_add(step) <= kernel
             });
         moved(asked, wanted, step) || came_down || self.paging.lifted
+    }
+
+    /// Why it is shrunk or ended when it is for what it holds above its
+    /// bound, with `available` host memory.
+    fn over_bound(&self, available: u64) -> ShrinkCause {
+        let high = self.bound.and_then(|bound| bound.high).unwrap_or(u64::MAX);
+        ShrinkCause::OverBound {
+            over: self.resident_bytes().saturating_sub(high),
+            available,
+        }
     }
 
     /// Lifts its VM's high for its guest to answer a shrink. Past its high
@@ -348,6 +417,29 @@ fn level(room: u64, borrows: &mut [u64]) -> u64 {
 }
 
 impl Host {
+    /// Takes in [`crate::Input::MemoryWall`].
+    pub(super) fn wall_read(&mut self, room: Option<u64>, kept_cache: u64) {
+        self.outgrown.next_wall = room;
+        self.outgrown.kept_cache = kept_cache;
+    }
+
+    /// Takes in a reading of available memory at `now`.
+    pub(super) fn outgrowth_read(&mut self, now: At) {
+        // Only what those that ran at both readings hold: one that starts,
+        // wakes or stops says nothing of how fast the others grow.
+        let (mut before, mut after) = (0_u64, 0_u64);
+        for slot in self.sandboxes.values_mut() {
+            let within = (slot.state.level == Level::Running && slot.resident.is_some())
+                .then(|| slot.resident_bytes().min(slot.size.request));
+            if let (Some(was), Some(is)) = (slot.paging.within, within) {
+                before = before.saturating_add(was);
+                after = after.saturating_add(is);
+            }
+            slot.paging.within = within;
+        }
+        self.outgrown.read(now, after.saturating_sub(before));
+    }
+
     /// Takes in an input of bounding running sandboxes.
     pub(super) fn outgrowth_input(&mut self, now: At, input: crate::Input) {
         match input {
@@ -588,25 +680,23 @@ impl Host {
         let Some(rule) = self.policy.memory.and_then(|memory| memory.outgrowth) else {
             return;
         };
-        // A guest that does not answer in time cannot help, and an end
-        // that never came is tried again. The agent gives a guest `answer`
-        // and says when it gave none; this is for when it never says.
-        for slot in self.sandboxes.values_mut() {
-            if slot.shrink_due(rule).is_some_and(|due| now >= due) {
-                slot.shrink = Shrink::Spent;
-                self.outgrown.acted = Some(now);
-            }
+        self.outgrown.decided = now;
+        self.give_up_waiting(now, rule);
+        let rush = self.rush(rule);
+        if rush == Rush::Last && self.end_in_time(now, rule, out) {
+            return;
         }
         let under_way = self
             .sandboxes
             .values()
             .any(|slot| matches!(slot.shrink, Shrink::Asked { .. } | Shrink::Ending { .. }));
         // The next only on a reading taken once what the last freed has
-        // had time to reach the host.
+        // had time to reach the host, and after the last drop of cache.
         let read = self.outgrown.read_at.is_some_and(|read| {
             self.outgrown
                 .acted
                 .is_none_or(|at| read.saturating_since(at) >= rule.settle)
+                && self.outgrown.cache_dropped.is_none_or(|at| read > at)
         });
         if under_way || !read {
             return;
@@ -614,8 +704,17 @@ impl Host {
         let short = self
             .outgrown
             .short_since
-            .is_some_and(|since| now.saturating_since(since) >= rule.hold);
-        let unheld = |slot: &Sandbox| slot.paging.unheld_due(rule).is_some_and(|due| now >= due);
+            .is_some_and(|since| rush >= Rush::Soon || now.saturating_since(since) >= rule.hold);
+        // While the engine still brings one down, a rush cuts the wait
+        // short only once nothing is available: until then the kernel has
+        // not slowed anyone yet, and usually still takes enough.
+        let available = self.available_memory.unwrap_or(0);
+        let spent = available < rule.step;
+        let unheld = |slot: &Sandbox| {
+            slot.paging.unheld_due(rule).is_some_and(|due| {
+                now >= due || rush >= Rush::Soon && (spent || !slot.paging.bringing_down)
+            })
+        };
         let levels = self.outgrown.levels;
         let idle_rule = self.idle_rule();
         // Only one that costs the others: the host is short, or the kernel
@@ -630,24 +729,22 @@ impl Host {
         else {
             return;
         };
+        if self.drop_kept_cache(now, id, rule, out) {
+            return;
+        }
         let Some(slot) = self.sandboxes.get(&id) else {
             return;
         };
         // What the host is short of, or what it holds above its bound,
         // which the kernel could not take: never all it borrowed, so its
         // guest ends as little as it can.
-        let available = self.available_memory.unwrap_or(0);
         let cause = if short {
             ShrinkCause::Short {
                 shortfall: levels.shortfall,
                 available,
             }
         } else {
-            let high = slot.bound.and_then(|bound| bound.high).unwrap_or(u64::MAX);
-            ShrinkCause::OverBound {
-                over: slot.resident_bytes().saturating_sub(high),
-                available,
-            }
+            slot.over_bound(available)
         };
         let wanted = match cause {
             ShrinkCause::Short { shortfall, .. } => shortfall,
@@ -663,11 +760,19 @@ impl Host {
                 return;
             }
             slot.shrink = Shrink::Ending { since: now };
+            self.outgrown.last_ended = Some(now);
             out.push(Action::EndForMemory { sandbox: id, cause });
         } else {
             let request = ShrinkRequest(self.outgrown.next_request);
             self.outgrown.next_request += 1;
-            slot.lift(id, rule.least, out);
+            // In a rush what it is lifted by is room the others have not.
+            let lift = if rush == Rush::None {
+                rule.least
+            } else {
+                rule.step
+            };
+            slot.lift(id, lift, out);
+            self.outgrown.last_asked = Some((id, now));
             slot.shrink = Shrink::Asked {
                 request,
                 since: now,
@@ -683,6 +788,100 @@ impl Host {
         self.outgrown.acted = Some(now);
     }
 
+    /// Counts a guest that has not answered in time as unable to shrink,
+    /// and an end that never came as one to ask again.
+    fn give_up_waiting(&mut self, now: At, rule: Outgrowth) {
+        // A guest that does not answer in time cannot help, and an end
+        // that never came is tried again. The agent gives a guest `answer`
+        // and says when it gave none; this is for when it never says.
+        for slot in self.sandboxes.values_mut() {
+            if slot.shrink_due(rule).is_some_and(|due| now >= due) {
+                slot.shrink = Shrink::Spent;
+                self.outgrown.acted = Some(now);
+            }
+        }
+    }
+
+    /// How little time is left before the wall, on a host below its low
+    /// watermark.
+    fn rush(&self, rule: Outgrowth) -> Rush {
+        let pressed = self
+            .policy
+            .memory
+            .zip(self.available_memory)
+            .is_some_and(|(memory, available)| available < memory.low_watermark);
+        if pressed {
+            self.outgrown.wall.rush(rule)
+        } else {
+            Rush::None
+        }
+    }
+
+    /// Ends the VM whose guest was asked last, answered or not, when a
+    /// reading taken since shows that the wall comes before its memory
+    /// would otherwise. Only one at a time, the next once its memory has
+    /// come back. Returns whether it did.
+    fn end_in_time(&mut self, now: At, rule: Outgrowth, out: &mut Vec<Action>) -> bool {
+        let Some((id, asked)) = self.outgrown.last_asked else {
+            return false;
+        };
+        let seen = self.outgrown.read_at.is_some_and(|read| read > asked);
+        let lately = now.saturating_since(asked) < rule.answer + rule.settle;
+        let ending = self
+            .outgrown
+            .last_ended
+            .is_some_and(|at| now.saturating_since(at) < rule.settle);
+        if !seen || !lately || ending {
+            return false;
+        }
+        let Some(slot) = self
+            .sandboxes
+            .get(&id)
+            .filter(|slot| slot.pays() && slot.held_above_request() >= rule.least)
+        else {
+            return false;
+        };
+        let cause = slot.over_bound(self.available_memory.unwrap_or(0));
+        if self
+            .outgrown
+            .wall
+            .lasts_a_reading_with(self.outgrown.kept_cache)
+            && self.drop_kept_cache(now, id, rule, out)
+        {
+            return true;
+        }
+        if let Some(slot) = self.sandboxes.get_mut(&id) {
+            slot.shrink = Shrink::Ending { since: now };
+        }
+        self.outgrown.last_ended = Some(now);
+        self.outgrown.acted = Some(now);
+        out.push(Action::EndForMemory { sandbox: id, cause });
+        true
+    }
+
+    /// Asks for the page cache kept for sandboxes to be dropped in place of
+    /// shrinking or ending `borrower`, if there is enough of it and it was
+    /// not dropped lately. Returns whether it did: the next reading shows
+    /// whether that was enough.
+    fn drop_kept_cache(
+        &mut self,
+        now: At,
+        borrower: SandboxId,
+        rule: Outgrowth,
+        out: &mut Vec<Action>,
+    ) -> bool {
+        let lately = self
+            .outgrown
+            .cache_dropped
+            .is_some_and(|at| now.saturating_since(at) < rule.cache_rest);
+        if lately || self.outgrown.kept_cache < rule.least {
+            return false;
+        }
+        self.outgrown.cache_dropped = Some(now);
+        out.push(Action::DropKeptCache { borrower });
+        true
+    }
+
     /// The next moment bounding running sandboxes can change without new
     /// input.
     pub(super) fn outgrowth_deadline(&self) -> Option<At> {
@@ -691,7 +890,11 @@ impl Host {
         let answers = slots.clone().filter_map(|slot| slot.shrink_due(rule));
         let unheld = slots.filter_map(|slot| slot.paging.unheld_due(rule));
         let short = self.outgrown.short_since.map(|since| since + rule.hold);
-        answers.chain(unheld).chain(short).min()
+        answers
+            .chain(unheld)
+            .chain(short)
+            .filter(|due| *due > self.outgrown.decided)
+            .min()
     }
 }
 

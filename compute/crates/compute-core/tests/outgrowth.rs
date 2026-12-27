@@ -163,6 +163,16 @@ impl Rig {
         self.send(Input::Memory { available: bytes })
     }
 
+    /// A reading of `available`, with `room` left below the wall and
+    /// `kept` bytes of page cache kept for sandboxes.
+    fn near(&mut self, available: u64, room: u64, kept: u64) -> Vec<Action> {
+        self.send(Input::MemoryWall {
+            room: Some(room),
+            kept_cache: kept,
+        });
+        self.available(available)
+    }
+
     fn at(&mut self, secs: u64) {
         self.now = At::from_duration(Duration::from_secs(secs));
     }
@@ -985,4 +995,198 @@ fn a_vm_the_engine_brought_down_as_far_as_the_kernel_takes_is_shrunk_once_the_ho
         panic!("{actions:?}");
     };
     assert_eq!((free, keep), (2 * GIB, GIB));
+}
+
+/// A borrower the kernel holds above its bound, and a neighbour that may
+/// still take 6 GiB within its request, on a host whose room below the wall
+/// goes from 2 GiB by `fell` MiB a second: what the host does on the
+/// readings at seconds 0 to 2.
+fn falling(rig: &mut Rig, fell: u64, bringing_down: bool) -> Vec<Action> {
+    rig.running(1, GIB, 16 * GIB, 9 * GIB, true);
+    rig.running(2, 8 * GIB, 8 * GIB, 2 * GIB, true);
+    let mut actions = Vec::new();
+    for second in 0..3 {
+        rig.at(second);
+        actions.extend(rig.read(1, 9 * GIB, 0, 0, 0, None, bringing_down));
+        actions.extend(rig.near(GIB, 2 * GIB - second * fell * MIB, 0));
+    }
+    actions
+}
+
+fn asks_for_cache(actions: &[Action]) -> Vec<u128> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::DropKeptCache { borrower } => Some(borrower.0),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_borrower_is_asked_at_once_when_the_room_left_will_not_last() {
+    // 100 MiB a second: it lasts 18 s, so the hold is waited out.
+    let mut rig = Rig::new();
+    assert_eq!(shrinks(&falling(&mut rig, 100, false)), []);
+    // 400 MiB a second leaves 1.2 GiB, three seconds: no hold is waited.
+    let mut rig = Rig::new();
+    let actions = falling(&mut rig, 400, false);
+    let asked = shrinks(&actions);
+    assert_eq!(asked.len(), 1, "{actions:?}");
+    assert_eq!(
+        (asked[0].0, asked[0].2),
+        (1, GIB),
+        "the borrower, to its request"
+    );
+    assert_eq!(ended(&actions), []);
+}
+
+#[test]
+fn room_that_goes_while_the_host_is_above_its_low_watermark_asks_nobody() {
+    let mut rig = Rig::new();
+    rig.running(1, GIB, 16 * GIB, 9 * GIB, true);
+    for second in 0..20 {
+        rig.at(second);
+        rig.uses(1, 9 * GIB, 0, 0, 0);
+        let actions = rig.near(4 * GIB, (20 - second) * 100 * MIB, 0);
+        assert_eq!(shrinks(&actions), [], "at {second} s");
+    }
+}
+
+#[test]
+fn one_still_brought_down_is_asked_early_only_once_nothing_is_available() {
+    let mut rig = Rig::new();
+    assert_eq!(shrinks(&falling(&mut rig, 400, true)), []);
+    assert_eq!(rig.levels().bringing_down, 1);
+    rig.at(3);
+    rig.read(1, 9 * GIB, 0, 0, 0, None, true);
+    let actions = rig.near(0, 848 * MIB, 0);
+    assert_eq!(shrinks(&actions).len(), 1, "{actions:?}");
+}
+
+#[test]
+fn a_rush_lifts_the_borrower_by_no_more_than_a_step() {
+    let mut rig = Rig::new();
+    let actions = falling(&mut rig, 400, false);
+    assert!(
+        bounds(&actions).contains(&(1, GIB, Some(9 * GIB + 64 * MIB))),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn a_vm_whose_guest_does_not_answer_is_ended_while_its_memory_can_still_come_back() {
+    let mut rig = Rig::new();
+    assert_eq!(shrinks(&falling(&mut rig, 400, false)).len(), 1);
+    // It went slower since: more than three seconds left.
+    rig.at(3);
+    rig.uses(1, 9 * GIB, 0, 0, 0);
+    assert_eq!(ended(&rig.near(600 * MIB, 1100 * MIB, 0)), []);
+    // One second left, whatever is still available.
+    rig.at(4);
+    rig.uses(1, 9 * GIB, 0, 0, 0);
+    let actions = rig.near(300 * MIB, 448 * MIB, 0);
+    assert_eq!(ended(&actions), [1], "the one that borrowed");
+    // One at a time: its memory is on its way back.
+    rig.running(3, GIB, 16 * GIB, 9 * GIB, true);
+    rig.at(5);
+    rig.uses(3, 9 * GIB, 0, 0, 0);
+    let actions = rig.near(0, 48 * MIB, 0);
+    assert_eq!((shrinks(&actions), ended(&actions)), (vec![], vec![]));
+}
+
+#[test]
+fn a_vm_is_not_ended_early_on_the_reading_that_asked_its_guest() {
+    let mut rig = Rig::new();
+    rig.running(1, GIB, 16 * GIB, 9 * GIB, true);
+    rig.near(GIB, 2 * GIB, 0);
+    rig.at(1);
+    rig.uses(1, 9 * GIB, 0, 0, 0);
+    let actions = rig.near(0, 300 * MIB, 0);
+    assert_eq!(shrinks(&actions).len(), 1, "{actions:?}");
+    assert_eq!(ended(&actions), []);
+    let actions = rig.send(Input::Tick);
+    assert_eq!(ended(&actions), [], "no reading since");
+}
+
+#[test]
+fn an_asked_guest_that_brings_the_room_back_keeps_its_vm() {
+    let mut rig = Rig::new();
+    assert_eq!(shrinks(&falling(&mut rig, 400, false)).len(), 1);
+    // It has not answered yet, but what it drops already reaches the host.
+    for (second, room) in [(3, 848), (4, 900), (5, 1200), (6, 1500)] {
+        rig.at(second);
+        rig.uses(1, 9 * GIB, 0, 0, 0);
+        let actions = rig.near(0, room * MIB, 0);
+        if second > 3 {
+            assert_eq!(ended(&actions), [], "at {second} s");
+        }
+    }
+}
+
+#[test]
+fn kept_cache_is_dropped_before_a_guest_is_shrunk_and_not_again_soon() {
+    let mut rig = incompressible();
+    let mut dropped = None;
+    let mut asked = None;
+    for second in 1..90 {
+        rig.at(second);
+        rig.uses(1, 9 * GIB, 0, 0, 0);
+        // Whatever is dropped is read back at once.
+        let actions = rig.near(GIB, 8 * GIB, 2 * GIB);
+        if asks_for_cache(&actions) == [1] {
+            assert_eq!(shrinks(&actions), [], "one or the other");
+            assert!(
+                dropped.is_none_or(|at| second - at >= 60),
+                "dropped at {dropped:?} and again at {second} s"
+            );
+            dropped = Some(second);
+        }
+        if !shrinks(&actions).is_empty() && asked.is_none() {
+            asked = Some(second);
+        }
+    }
+    let first = asked.expect("the guest is asked although the cache is back");
+    assert!(first <= 15, "asked at {first} s");
+}
+
+#[test]
+fn too_little_kept_cache_or_none_that_has_to_pay_drops_nothing() {
+    // Less than the least worth it.
+    let mut rig = incompressible();
+    for second in 1..20 {
+        rig.at(second);
+        rig.uses(1, 9 * GIB, 0, 0, 0);
+        let actions = rig.near(GIB, 8 * GIB, 255 * MIB);
+        assert_eq!(asks_for_cache(&actions), [], "at {second} s");
+    }
+    // Everyone within its request: nobody would be shrunk or ended, so
+    // what they were promised stays theirs however short the host.
+    let mut rig = Rig::new();
+    rig.running(2, 8 * GIB, 8 * GIB, 2 * GIB, true);
+    for second in 0..30 {
+        rig.at(second);
+        rig.uses(2, 2 * GIB, 0, 0, 0);
+        let actions = rig.near(0, (30 - second) * 50 * MIB, 4 * GIB);
+        assert_eq!(asks_for_cache(&actions), [], "at {second} s");
+    }
+}
+
+#[test]
+fn a_decision_that_waits_for_a_reading_sets_no_time_that_has_passed() {
+    let mut rig = incompressible();
+    for second in 1..40 {
+        rig.at(second);
+        if second < 12 {
+            rig.uses(1, 9 * GIB, 0, 0, 0);
+            rig.available(GIB);
+        } else {
+            rig.send(Input::Tick);
+        }
+        assert!(
+            rig.host.next_deadline().is_none_or(|due| due > rig.now),
+            "at {second} s it asks to be called at {:?}",
+            rig.host.next_deadline()
+        );
+    }
 }

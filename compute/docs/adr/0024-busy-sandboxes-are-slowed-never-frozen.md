@@ -11,6 +11,9 @@ the guarantee is kept by `memory.min`, not `memory.low`. Amended
 the guarantee is kept by `memory.min`, not `memory.low`.
 Amended 2026-11-23: the swap device is sized to the sandboxes' memory, its
 free slots are reported and alert, and a smaller one is made anew at boot.
+Amended 2026-12-27: the waits before a shrink and before ending a VM are
+cut short when the room left before the wall will not last them, and cache
+the VMs keep is dropped before either.
 
 ## Context
 
@@ -205,6 +208,37 @@ samples once a second.
   shrinking. The
   `ended_for_memory` alarm counts it; the VM is restored from its last
   copy as any VM that ended on its own, and its wake waits for admission.
+- **No wait is longer than the room left lasts** (amended 2026-12-27). The
+  10 s, 60 s and 15 s above assume that the room between the low watermark
+  and the wall outlasts them. Measured with a borrower whose memory does
+  not compress and a neighbour that grew 100 MiB a second within its
+  request, it did not: the guest was not asked in time, and the kernel
+  ended both VMs. So the agent also reads each second what the
+  VMs may still take before the wall (their `memory.max` less what they
+  hold; what is available says 0 from their `memory.high` on), and how
+  fast that goes: what the room shrank by over the last three seconds, or
+  what sandboxes took within their requests if that is more. The second
+  is there because what the kernel still squeezes out of a borrower hides
+  how fast its neighbours grow, until it can take no more. While less than
+  the low watermark is available:
+  - When the room will not last 5 s, the guest of a VM the kernel does not
+    hold to its bound is asked at once. One the host is still bringing down
+    is asked early only when nothing is available any more: until the VMs
+    are past their `memory.high` together the kernel has not slowed them,
+    and it mostly still takes enough. Its high is then lifted by 64 MiB
+    instead of 256, which would be room taken from the others.
+  - When it will not last 2.5 s, the VM whose guest was asked is ended on
+    the next reading, answered or not. A VM of 18 GiB gave nothing back for
+    0.16 s after it was killed, 1 GiB after 0.23 s and all of it after
+    1.15 s, and the next reading comes a second later.
+- **Cache goes before programs** (amended 2026-12-27). Before a guest is
+  shrunk or its VM ended, the agent drops the page cache VMs keep under
+  their `memory.min`, the borrower's first and then the others'
+  ([44](0044-a-request-the-kernel-may-compress-is-kept-by-memory-min.md)),
+  when there is at least 256 MiB of it, and looks again on the next
+  reading. It does so at most once a minute: a sandbox that reads the same
+  files again at once would otherwise drop and read them in turn while
+  nothing else gave.
 - **The kernel's wall, if the agent cannot act in time.** The VMs' parent
   group gets `memory.max` at the host's memory less the midpoint of the
   two watermarks, above its `memory.high` (14 measured a low watermark
@@ -246,8 +280,9 @@ samples once a second.
   a host of such sandboxes reaches the shrink sooner.
 - While the kernel cannot hold a borrower to its bound, the host has less
   than its low watermark free for about 10 s before the borrower's guest
-  is asked to shrink; a neighbour that grows past what is left in that
-  time waits at the VMs' shared `memory.high`.
+  is asked to shrink, or less when that will not last; a neighbour that
+  grows past what is left in that time waits at the VMs' shared
+  `memory.high`.
 - Each VM's level is computed from one reading, so several borrowers
   growing at once between readings can take a little more than the room
   left. The low watermark absorbs that, the kernel reclaims at the shared

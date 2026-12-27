@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use compute_core::{HostPolicy, MemoryPolicy, Outgrowth};
-use compute_engine::MemoryStats;
+use compute_engine::{MemoryStats, MemoryWall};
 use compute_host::observe::{Alarm, ObserveConfig, Observer, ShrinkOutcome};
 use compute_host::protocol::{Id, LevelName, PriorityName, Reply, Request, SandboxConfig};
 use tokio::time::{Instant, sleep};
@@ -38,6 +38,7 @@ fn policy() -> HostPolicy {
                 settle: Duration::from_millis(100),
                 least: MIB,
                 step: MIB,
+                ..Outgrowth::default()
             }),
         }),
         ..HostPolicy::default()
@@ -184,6 +185,44 @@ async fn a_guest_that_cannot_shrink_has_its_vm_ended_loudly() {
     // Room again: held, it runs again.
     *lab.world.memory_room.lock().unwrap() = None;
     lab.wait_level(sandbox, LevelName::Running).await;
+    lab.assert_clean();
+}
+
+/// Page cache the VMs keep under their requests is dropped before the
+/// guest of the borrower is asked for anything, its own first, and once:
+/// if the host stays short its guest is asked all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cache_vms_keep_is_dropped_before_a_guest_is_shrunk() {
+    let (lab, observer) = lab().await;
+    let sandbox = id(84);
+    in_use(&lab, sandbox).await;
+    *lab.world.shrink_answer.lock().unwrap() =
+        Some("shrunk freed=104857600 spent=0 ended=1 names=hog".into());
+
+    *lab.world.memory_wall.lock().unwrap() = Some(MemoryWall {
+        room: 1024 * MIB,
+        kept_cache: 64 * MIB,
+    });
+    *lab.world.memory_room.lock().unwrap() = Some(0);
+    let drops = || lab.world.kept_cache_drops.lock().unwrap().clone();
+    running_until(&lab, sandbox, "the kept cache dropped", || {
+        assert!(
+            !drops().is_empty() || lab.world.shrinks.lock().unwrap().is_empty(),
+            "a guest was asked before the cache went"
+        );
+        !drops().is_empty()
+    })
+    .await;
+    let metrics = observer.metrics();
+    running_until(&lab, sandbox, "a shrink answered", || {
+        metrics.shrinks(ShrinkOutcome::Freed) > 0
+    })
+    .await;
+    let dropped = drops();
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(dropped[0].1, 512 * MIB, "until the low watermark is free");
+
+    *lab.world.memory_room.lock().unwrap() = None;
     lab.assert_clean();
 }
 
