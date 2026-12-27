@@ -1076,7 +1076,7 @@ export async function claimMachineInputTurn(
         eq(schema.sessionTurns.sessionId, sessionId),
       ),
     );
-  const refreshed = await refreshAgentTaskNews(tx, session, true, session.lastSequence + 1);
+  const refreshed = await refreshAgentTaskNews(tx, session, null, session.lastSequence + 1);
   const startNone = async (events: SessionEventInsertWithPayload[]) => {
     if (events.length > 0) {
       await tx

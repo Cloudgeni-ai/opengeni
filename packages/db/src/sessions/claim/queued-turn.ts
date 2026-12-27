@@ -93,7 +93,7 @@ export async function claimQueuedTurn(
   let nextSequence = session.lastSequence + consumedEvents.length + 1;
   const taskNews = providerDelegatedTurn
     ? null
-    : await refreshAgentTaskNews(tx, session, false, nextSequence);
+    : await refreshAgentTaskNews(tx, session, row.id, nextSequence);
   nextSequence += taskNews?.events ?? 0;
   const delivered = providerDelegatedTurn
     ? await deliverPendingUpdates(
@@ -117,7 +117,8 @@ export async function claimQueuedTurn(
         {
           supersedeGoalContinuations: true,
           receivingTurn: row,
-          ...(taskNews ? { taskNews: taskNews.news } : {}),
+          // Older news for another person would keep the tasks it lost from it.
+          ...(taskNews ? { taskNews: taskNews.news, firstUpdateId: taskNews.loss } : {}),
         },
       );
   await persistDeliveredUpdateBatch(scope, delivered, session.accountId, row.id);

@@ -544,6 +544,10 @@ A mark in it says that it is news of tasks:
 - **A chat with unread news gets no more**, if that news can start a turn. The turn that reads it brings
   everything there is by then. When a person's Stop holds it, new work still comes as a message that
   starts the chat. If that work is gone again before the turn starts, results alone don't start one.
+- **A chat that lost a task hears it once,** in its first turn that can take it in, whoever that turn runs
+  for. It starts no turn. The line holds only the number and who has the task now, not the title, which
+  somebody else may have changed. What the chat gave on or dropped itself is no news to it. A run of an
+  automation takes in no other messages, so there it waits for the next turn.
 - **What has no room stays news.** A turn reads at most 32,000 characters of it, about 8,000 tokens,
   and at least one task. More tasks to work on come with a turn of their own. A result is cut after 2,000
   characters, and those left out are counted, with the call that reads them.
@@ -1055,7 +1059,7 @@ differs a good deal from time to time.
 
 - **Finding out is the small part.** Nearly all the time goes to sending, about 12 ms of PostgreSQL's
   work for each chat, mostly the same reads and writes as for any message.
-- **The limit for other queries was passed in one pair of five,** 18 against 7 ms. The runs without
+- **The limit for other queries was exceeded in one pair of five,** 18 against 7 ms. The runs without
   searches differ more than that among themselves.
 - **Other transactions did wait for ours at commit,** 33 ms at most when that was timed. It is the lock PostgreSQL
   itself takes when a transaction sends a notice with `NOTIFY`. Everything that starts a chat sends one, and

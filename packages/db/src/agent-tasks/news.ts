@@ -41,6 +41,8 @@ export type AgentTaskNews = {
   /** Tasks the chat can work on and hasn't been told of as they are now. */
   assignments: { taskId: string; name: string }[];
   groups: AgentTaskGroupNews[];
+  /** Tasks it had heard were its own, and that somebody else gave on or dropped. */
+  lost?: { taskId: string; name: string }[];
 };
 
 type GroupRow = {
@@ -624,6 +626,7 @@ export async function tellAgentTaskNews(
 ): Promise<void> {
   const line = { ...scope, ...turn, toldAt: now };
   const rows: (typeof agentTaskTold.$inferInsert)[] = [
+    ...(news.lost ?? []).map((item) => ({ ...line, ...item, kind: "lost" as const })),
     ...news.assignments.map((item) => ({ ...line, ...item, kind: "assignment" as const })),
     ...news.groups.flatMap(({ items, ...place }) =>
       items.map((item) => ({ ...line, ...place, ...item })),

@@ -250,8 +250,10 @@ export const agentTaskTold = pgTable(
     /** No foreign key: what a deleted chat had heard is not shown again. */
     sessionId: uuid("session_id").notNull(),
     turnId: uuid("turn_id").notNull(),
-    kind: text("kind").$type<"assignment" | "result" | "standstill" | "read" | "note">().notNull(),
-    /** Which assignment, result or standstill, the text it read, or the last note. */
+    kind: text("kind")
+      .$type<"assignment" | "result" | "standstill" | "read" | "note" | "lost">()
+      .notNull(),
+    /** Which assignment, result or standstill, the text it read, the last note, or how it lost the task. */
     name: text("name").notNull(),
     /** The task above whose owner was told, with its owner epoch then. */
     placeTaskId: uuid("place_task_id"),

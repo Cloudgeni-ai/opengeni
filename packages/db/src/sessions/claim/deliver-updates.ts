@@ -54,7 +54,7 @@ export async function deliverPendingUpdates(
     pendingEventSequenceBeforeOrAt?: number;
     commandOnlyMayRun?: boolean;
     receivingTurn?: typeof schema.sessionTurns.$inferSelect;
-    /** The automation run that interrupts the chat, read before older input. */
+    /** Read before older input: the automation run that interrupts the chat, or the tasks it lost. */
     firstUpdateId?: string | null;
     /** What each pending message of task news tells (`refreshAgentTaskNews`). */
     taskNews?: ReadonlyMap<string, AgentTaskNews>;

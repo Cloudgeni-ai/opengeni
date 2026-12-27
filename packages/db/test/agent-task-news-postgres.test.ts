@@ -25,6 +25,7 @@ import {
   claim,
   begin,
   end,
+  goOn,
   waits,
   waitEnds,
   run,
@@ -39,6 +40,7 @@ import {
   childOf,
   deliverNotices,
   idle,
+  type Turn,
   useAgentTaskChats,
 } from "./fixtures/agent-task-chats";
 
@@ -284,7 +286,7 @@ test("a chat hears in its next turn that it lost a task, and no turn starts for 
   expect(await claim(worker)).toBeNull();
   const next = await begin(worker);
   expect(next.news).toEqual([
-    `#1 isn't yours any more, so stop working on it: One. Chat ${other} has it.\n#2 was dropped, so stop working on it: Two.`,
+    `#1 isn't yours any more, so stop working on it. Chat ${other} has it.\n#2 was dropped, so stop working on it.`,
   ]);
   await end(next);
   expect((await begin(worker)).news).toEqual([]);
@@ -294,7 +296,74 @@ test("a chat hears in its next turn that it lost a task, and no turn starts for 
     giveAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by(its), { taskId: first!, owner: null }),
   );
   await end(its);
+  // Nor what becomes of it afterwards.
+  await dropIt(asking, first!);
   expect((await begin(other)).news).toEqual([]);
+});
+
+const dropIt = (turn: Turn, taskId: string) =>
+  run((tx) =>
+    dropAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by(turn), { taskId, say: "No." }),
+  );
+const LOST = "#1 was dropped, so stop working on it.";
+
+test("a chat whose turns were all cut off hears that it lost a task, until a turn has read it", async () => {
+  for (const [number, how] of [
+    [1, "stopped"],
+    [2, "failed"],
+  ] as const) {
+    const [boss, owner] = [await chat(), await chat()];
+    const asking = await begin(boss);
+    const [task] = await give(asking, [{ title: how, owner }]);
+    const line = `#${number} was dropped, so stop working on it.`;
+    const cutOff = async (turn: Turn) => {
+      if (how === "failed") return await end(turn, "failed");
+      await stop(turn.sessionId);
+      await interrupted(turn);
+    };
+    await search();
+    await cutOff((await claim(owner))!);
+    await dropIt(asking, task!);
+    const next = await begin(owner);
+    expect(next.news).toEqual([line]);
+    await cutOff(next);
+    const again = await begin(owner);
+    expect(again.news).toEqual([line]);
+    await end(again);
+    expect((await begin(owner)).news).toEqual([]);
+  }
+});
+
+test("whoever writes next, the chat hears that it lost a task", async () => {
+  const asking = await begin(lead, world.bea);
+  const [task] = await give(asking, [{ title: "One", owner: worker }]);
+  await search();
+  await end((await claim(worker))!);
+  // More work in Bea's words waits when Ada writes, and doesn't come first.
+  await give(asking, [{ title: "Two", owner: worker }]);
+  await search();
+  await dropIt(asking, task!);
+  const next = await begin(worker, world.ada);
+  expect(next.news).toEqual([LOST]);
+  await end(next);
+  const then = (await claim(worker))!;
+  expect(then.person).toBe(world.bea);
+  expect(then.news).toHaveLength(1);
+  expect(then.news[0]).not.toContain("#1");
+});
+
+test("a goal's continuation brings the tasks the chat lost", async () => {
+  const asking = await begin(lead);
+  const [task] = await give(asking, [
+    { title: "One", owner: worker },
+    { title: "Two", owner: worker },
+  ]);
+  await search();
+  await end((await claim(worker))!);
+  await idle(worker);
+  await dropIt(asking, task!);
+  const { next } = await goOn();
+  expect(next?.news).toEqual([LOST]);
 });
 
 test("a chat private to one person gets no task in another's words", async () => {

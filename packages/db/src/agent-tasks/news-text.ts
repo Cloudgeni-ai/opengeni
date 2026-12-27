@@ -4,7 +4,7 @@
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, setSubjectRlsContext } from "../database";
 import { rlsSubjectIdOrEmpty } from "../workspace-authority";
-import { type AgentTaskScope, idList } from "./facts";
+import { type AgentTaskChatFacts, type AgentTaskScope, idList, toldCounts } from "./facts";
 import type { AgentTaskGroupNews, AgentTaskNews, AgentTaskNewsItem } from "./news";
 
 /** For all that one turn reads: about 8,000 tokens. */
@@ -210,54 +210,60 @@ function groupText(
   return lines.join("\n");
 }
 
+export type LostAgentTask = { taskId: string; name: string; line: string };
+
 /**
- * What somebody else did, since this chat's last turn, with tasks it had heard
- * were its own: gave them to another chat or dropped them. Read only when a turn
- * starts, so it wakes nobody. With the turn that heard of the task.
+ * What somebody else did with tasks this chat had heard were its own: gave them to
+ * another chat or dropped them. It stays news until a turn that wasn't cut off is
+ * told. Read only when a turn starts, so it wakes nobody. The lines hold nothing that
+ * anybody wrote, not even the title, so that they can come in a turn for any person.
  */
 export async function lostAgentTasks(
   tx: Database,
   scope: AgentTaskScope,
+  facts: AgentTaskChatFacts,
   chatId: string,
-): Promise<{ turnId: string; line: string }[]> {
+): Promise<LostAgentTask[]> {
   const rows = await rawRows<{
+    id: string;
     number: number;
-    title: string;
     owner: string | null;
     dropped: boolean;
-    turnId: string;
   }>(
     tx,
-    sql`with since as (
-        select started_at as at from session_turns
-        where workspace_id = ${scope.workspaceId} and session_id = ${chatId}
-          and status = 'completed' and started_at is not null
-        order by finished_at desc limit 1),
-      mine as (
-        select task_id, max(id) as id from agent_task_told
-        where workspace_id = ${scope.workspaceId} and session_id = ${chatId}
-          and kind = 'assignment'
-        group by task_id)
-      select t.number, t.title, t.owner_session_id as owner, t.state = 'dropped' as dropped,
-        told.turn_id as "turnId"
-      from since cross join mine
+    // What it did itself is no news to it: the first line that took the task from
+    // it after the last one that gave it.
+    sql`with mine as (
+        select told.task_id, max(told.id) as id from agent_task_told told
+        where told.workspace_id = ${scope.workspaceId} and told.session_id = ${chatId}
+          and told.kind = 'assignment'
+        group by told.task_id)
+      select t.id, t.number, t.owner_session_id as owner, t.state = 'dropped' as dropped
+      from mine
       join agent_tasks t on t.workspace_id = ${scope.workspaceId} and t.id = mine.task_id
-        and t.updated_at >= since.at
         and (t.owner_session_id is distinct from ${chatId} or t.state = 'dropped')
-      join agent_task_told told on told.id = mine.id
-      cross join lateral (
-        select l.session_id, l.created_at from agent_task_log l
-        where l.workspace_id = t.workspace_id and l.task_id = t.id
-          and (l.kind = 'dropped' or l.kind in ('given', 'returned') and l.from_session_id = ${chatId})
-        order by l.id desc limit 1) line
-      where line.session_id is distinct from ${chatId} and line.created_at >= since.at
+      where not exists (
+          select 1 from agent_task_told told
+          where told.workspace_id = t.workspace_id and told.task_id = t.id
+            and told.session_id = ${chatId} and told.kind = 'lost' and told.id > mine.id
+            and ${toldCounts(facts)})
+        and ${chatId} is distinct from (
+          select l.session_id from agent_task_log l
+          where l.workspace_id = t.workspace_id and l.task_id = t.id
+            and (l.kind = 'dropped' or l.from_session_id = ${chatId})
+            and l.id > coalesce((
+              select max(given.id) from agent_task_log given
+              where given.workspace_id = t.workspace_id and given.task_id = t.id
+                and (given.kind = 'reopened' or given.to_session_id = ${chatId})), 0)
+          order by l.id limit 1)
       order by t.number limit 100`,
   );
-  return rows.map(({ number, title, owner, dropped, turnId }) => ({
-    turnId,
+  return rows.map(({ id, number, owner, dropped }) => ({
+    taskId: id,
+    name: dropped ? "dropped" : "given",
     line: dropped
-      ? `#${number} was dropped, so stop working on it: ${title}.`
-      : `#${number} isn't yours any more, so stop working on it: ${title}. ${owner ? `${chat(owner)[0]!.toUpperCase()}${chat(owner).slice(1)} has it.` : "Nobody has it."}`,
+      ? `#${number} was dropped, so stop working on it.`
+      : `#${number} isn't yours any more, so stop working on it. ${owner ? `Chat ${owner} has it.` : "Nobody has it."}`,
   }));
 }
 
@@ -274,12 +280,17 @@ export async function agentTaskNewsText(
   /** What is left of `AGENT_TASK_NEWS_ROOM`. Only what comes first may be longer. */
   room: number,
   /** Lines that come first. */
-  lost: readonly string[] = [],
+  lost: readonly LostAgentTask[] = [],
 ): Promise<{ summary: string; text: string; news: AgentTaskNews } | null> {
-  const parts: string[] = lost.length > 0 ? [lost.join("\n")] : [];
+  const parts: string[] = lost.length > 0 ? [lost.map(({ line }) => line).join("\n")] : [];
   let left = room - (parts[0]?.length ?? 0);
-  const isFirst = () => room === AGENT_TASK_NEWS_ROOM && parts.length === 0;
-  const told: AgentTaskNews = { assignments: [], groups: [] };
+  const isFirst = () =>
+    room === AGENT_TASK_NEWS_ROOM && told.assignments.length + told.groups.length === 0;
+  const told: AgentTaskNews = {
+    assignments: [],
+    groups: [],
+    ...(lost.length > 0 && { lost: lost.map(({ taskId, name }) => ({ taskId, name })) }),
+  };
 
   const owned = await readTasks(
     tx,
