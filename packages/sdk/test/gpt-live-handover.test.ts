@@ -171,6 +171,64 @@ test("a replacement that is used, and a hang-up, release nothing", async () => {
   expect(live.released).toEqual([]);
 });
 
+// Seen at the provider: a new session that got no sound for 30 seconds expired.
+describe("a new session that closes itself", () => {
+  test("while it waits for a quiet moment leaves the call alone", async () => {
+    const live = call("accept", "hold", "accept");
+    await live.untilDue();
+    live.lives[0]!.hears("Well,");
+    live.held[0]!();
+    await pass(1_000);
+    live.lives[1]!.end();
+    await pass(6_000);
+    // Never switched to, although the person has been quiet since.
+    live.expectOnlyIn(0);
+    expect(live.lives[0]!.askedToClose).toBe(false);
+    expect(live.lives[1]!.closed).toBe(true);
+    expect(live.released).toEqual([2]);
+    await pass(REPLACEMENT_RETRY_MS);
+    live.expectOnlyIn(2);
+    expect(live.transcript()).toEqual(["user: Well,"]);
+    expect(live.statuses).toEqual(["idle", "starting", "active"]);
+    await live.controller.stop();
+    live.expectReleased();
+  });
+
+  for (const [when, reach] of [
+    [
+      "while the old session closes",
+      async (live: ReturnType<typeof call>) => {
+        live.lives[0]!.confirmsClose = false;
+        live.held[0]!();
+        await pass(1_000);
+        live.lives[1]!.end();
+        await pass(1_000);
+        live.lives[0]!.end();
+      },
+    ],
+    [
+      "just after the switch",
+      async (live: ReturnType<typeof call>) => {
+        live.held[0]!();
+        await pass(1_000);
+        live.expectOnlyIn(1);
+        live.lives[1]!.end();
+      },
+    ],
+  ] as const)
+    test(`${when} is followed by an ordinary reconnect`, async () => {
+      const live = call("accept", "hold", "accept");
+      await live.untilDue();
+      await reach(live);
+      await pass(5_000);
+      expect(live.requests).toHaveLength(3);
+      expect(live.status()).toBe("active");
+      live.expectOnlyIn(2);
+      await live.controller.stop();
+      live.expectReleased();
+    });
+});
+
 describe("a person who speaks during the change", () => {
   test("is heard by the old session, and the new one is told once they pause", async () => {
     const live = call("accept", "hold");
