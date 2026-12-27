@@ -172,6 +172,8 @@ const writeButton = () =>
     (each) => !each.closest("[inert]"),
   )!;
 
+const press = (label: string) => actRun(() => button(label)!.click());
+
 const key = (name: string, target: EventTarget = document.body, held: KeyboardEventInit = {}) =>
   actRun(() => {
     target.dispatchEvent(
@@ -328,7 +330,7 @@ test("a no the agent suggests stands out, and the keys and places stay", async (
     expect(look("Merge")).toBe("outline");
     const [first, second] = [button("Don't merge")!, button("Merge")!];
     expect(first.compareDocumentPosition(second)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    await key("ArrowRight");
+    await press("Merge");
     await until(() => current() !== MERGE);
     await leavePage();
     await until(() => answers.length > 0);
@@ -440,7 +442,7 @@ test("in the macOS app the page's name is in the window bar, not over the card t
 test("an answer goes out when the time to undo is over, or when the page closes", async () => {
   const view = await open();
   try {
-    await key("ArrowRight");
+    await press("Merge");
     expect(current()).toBe(USAGE);
     expect(view.container.textContent).toContain("You: Merge");
     await pass(50);
@@ -459,7 +461,7 @@ test("an answer that can't go out says so under the card until it does", async (
   const view = await open({ offline: true });
   const unsent = "1\u00a0not sent yet. It goes out when you're online.";
   try {
-    await key("ArrowRight");
+    await press("Merge");
     expect(view.container.textContent).not.toContain(unsent);
     await leavePage();
     await until(() => view.container.textContent!.includes(unsent));
@@ -478,7 +480,7 @@ test("an answer that can't go out says so under the card until it does", async (
 test("undo brings the card back and sends nothing", async () => {
   const view = await open();
   try {
-    await key("ArrowLeft");
+    await press("Don't merge");
     expect(current()).toBe(USAGE);
     await key("u");
     expect(current()).toBe(MERGE);
@@ -490,7 +492,36 @@ test("undo brings the card back and sends nothing", async () => {
   }
 });
 
-test("the arrows look through the cards, and a digit picks a choice", async () => {
+test("left and right answer no card, whatever it asks", async () => {
+  const view = await open();
+  try {
+    const { waiting } = view.store.cards!.store!.getSnapshot();
+    expect(new Set(waiting.map((card) => card.kind))).toEqual(new Set(["decision", "fyi"]));
+    for (const { title } of waiting) {
+      expect(current()).toBe(title);
+      const card = document.querySelector('[data-decision-card][data-mode="current"]')!;
+      for (const name of ["ArrowRight", "ArrowLeft"]) {
+        await key(name);
+        await key(name, card);
+        expect(current()).toBe(title);
+      }
+      await key("j");
+    }
+    const { undoable, waiting: still } = view.store.cards!.store!.getSnapshot();
+    expect(undoable).toBeNull();
+    expect(still.map((card) => card.id)).toEqual(waiting.map((card) => card.id));
+    await leavePage();
+    await pass(50);
+    expect(view.sent()).toBe(0);
+    // Nothing under the card says that they do.
+    expect(view.container.textContent).toContain("↑↓look through");
+    expect(view.container.textContent).not.toMatch(/[←→]/u);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("up and down look through the cards, and a digit picks a choice", async () => {
   const view = await open();
   try {
     await key("ArrowDown");
@@ -509,7 +540,7 @@ test("the arrows look through the cards, and a digit picks a choice", async () =
     )!;
     await key("ArrowDown", radio);
     expect(current()).toBe(USAGE);
-    await key("ArrowRight", radio);
+    await press("Day by day");
     await leavePage();
     await until(() => view.answers.length === 1);
     expect(view.answers[0]).toMatchObject({ answer: "choice", choiceId: "b" });
@@ -518,7 +549,7 @@ test("the arrows look through the cards, and a digit picks a choice", async () =
   }
 });
 
-test("a swipe or its key answers with a choice only once that choice has been on screen", async () => {
+test("a swipe answers with a choice only once that choice has been on screen", async () => {
   const view = await open();
   const scrolled = spyOn(Element.prototype, "scrollBy").mockImplementation(() => undefined);
   try {
@@ -530,8 +561,6 @@ test("a swipe or its key answers with a choice only once that choice has been on
     expect(flag()).toBeNull();
     await point("pointerup", 290);
     expect(scrolled).toHaveBeenCalledTimes(1);
-    await key("ArrowRight");
-    expect(scrolled).toHaveBeenCalledTimes(2);
     expect(current()).toBe(USAGE);
     // The button names its choice, and a no has nothing to see first.
     expect(button("What's left")?.disabled).toBe(false);
@@ -549,18 +578,20 @@ test("a swipe or its key answers with a choice only once that choice has been on
   }
 });
 
-test("picked with a digit, a choice further down is shown before the arrow sends it", async () => {
+test("picked with a digit, a choice further down is shown before a swipe sends it", async () => {
   const view = await open();
   const scrolled = spyOn(Element.prototype, "scrollBy").mockImplementation(() => undefined);
   try {
     screen.below.add("b");
     await key("j");
     await key("2");
-    await key("ArrowRight");
+    await pull(140);
+    await point("pointerup", 290);
     expect(current()).toBe(USAGE);
     expect(scrolled).toHaveBeenCalledTimes(1);
     await actRun(() => screen.scroll());
-    await key("ArrowRight");
+    await pull(140);
+    await point("pointerup", 290);
     expect(current()).not.toBe(USAGE);
   } finally {
     scrolled.mockRestore();
@@ -568,13 +599,11 @@ test("picked with a digit, a choice further down is shown before the arrow sends
   }
 });
 
-test("a card that only words can answer has no yes button, and no key or swipe says yes", async () => {
+test("a card that only words can answer has no yes button, and no swipe says yes", async () => {
   const view = await open({ scenario: "words" });
   try {
     expect(current()).toBe("Which address should the chairs go to?");
     expect(button("Yes")).toBeUndefined();
-    await key("ArrowRight");
-    await key("ArrowLeft");
     await pull(140);
     expect(flag()).toBeNull();
     await point("pointerup", 290);
@@ -585,9 +614,8 @@ test("a card that only words can answer has no yes button, and no key or swipe s
     // The next one can be turned down.
     await key("j");
     expect(button("Yes")).toBeUndefined();
-    await key("ArrowRight");
     expect(current()).toBe("What should the sign by the door say?");
-    await key("ArrowLeft");
+    await press("Only the logo");
     await leavePage();
     await until(() => view.answers.length === 1);
     expect(view.answers[0]).toMatchObject({ answer: "no" });
@@ -620,14 +648,19 @@ test("a card says which choice is suggested, and one that suggests none waits fo
       true,
     );
     expect(button("Pick one first")?.disabled).toBe(true);
-    // Neither the key for yes nor leaving the page sends an answer nobody picked.
-    await key("ArrowRight");
+    // Leaving the page sends no answer nobody picked.
     await leavePage();
     await pass(50);
     expect(view.answers).toHaveLength(0);
     await key("1");
     expect(button("Pick one first")).toBeUndefined();
-    await key("ArrowRight");
+    await actRun(() =>
+      document
+        .querySelector<HTMLElement>(
+          '[data-decision-card][data-mode="current"] button[data-variant="default"]',
+        )!
+        .click(),
+    );
     await leavePage();
     await until(() => view.answers.length === 1);
     expect(view.answers[0]).toMatchObject({ answer: "choice" });
@@ -665,19 +698,19 @@ test("a key counts once, by itself, and only for the stack", async () => {
   const view = await open();
   try {
     for (const held of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
-      await key("ArrowRight", document.body, held);
+      await key("j", document.body, held);
     }
     expect(current()).toBe(MERGE);
-    // With a panel open, answering and looking around wait.
+    // With a panel open, looking around waits.
     await key("l");
     expect(button("Tomorrow")).toBeUndefined();
-    for (const name of ["ArrowRight", "ArrowLeft", "ArrowDown"]) await key(name);
+    await key("ArrowDown");
     expect(current()).toBe(MERGE);
     await key("Escape");
-    await key("ArrowRight");
+    await press("Merge");
     expect(current()).toBe(USAGE);
-    // Held down, it doesn't go through the whole stack.
-    await key("ArrowRight", document.body, { repeat: true });
+    // Held down since before, it does nothing.
+    await key("u", document.body, { repeat: true });
     expect(current()).toBe(USAGE);
     // A "u" in an answer is a letter, also while the last answer can be undone.
     await actRun(() => writeButton().click());
@@ -697,7 +730,7 @@ test("keys leave the cards alone under an open list", async () => {
       document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click(),
     );
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    await key("ArrowRight");
+    await key("j");
     expect(current() ?? MERGE).toBe(MERGE);
     expect(view.store.cards!.store!.getSnapshot().undoable).toBeNull();
   } finally {
@@ -803,7 +836,7 @@ test("a panel stays with its card when the agent takes that card back", async ()
 test("the keyboard stays on the card after Undo, and when the time to undo is over", async () => {
   const view = await open();
   const undo = async () => {
-    await key("ArrowRight");
+    await press("Merge");
     expect(current()).toBe(USAGE);
     await actRun(() => button("Undo")!.focus());
     expect(document.activeElement?.textContent).toBe("Undo");
@@ -828,7 +861,7 @@ test("the keyboard stays on the card after Undo, and when the time to undo is ov
 test("the keyboard stays where the person went when the time to undo is over", async () => {
   const view = await open();
   try {
-    await key("ArrowRight");
+    await press("Merge");
     await actRun(() => button("Undo")!.focus());
     // On to the next card's answer, which they are writing when Undo goes.
     await actRun(() => writeButton().click());
@@ -853,7 +886,7 @@ test("words that were begun are still there after Later, a button and Undo", asy
     await actRun(() => writeButton().click());
     await write("Not before Mon");
     await key("Escape", input());
-    await key("ArrowRight");
+    await press("Merge");
     expect(current()).toBe(USAGE);
     expect(await begun()).toBe("");
     expect(writeButton().textContent).toBe("Say what you want");
@@ -861,7 +894,7 @@ test("words that were begun are still there after Later, a button and Undo", asy
     // The card shows them before it is opened, so nobody writes them again.
     expect(writeButton().textContent).toBe("Say what you want: Not before Mon");
     expect(await begun()).toBe("Not before Mon");
-    await key("ArrowLeft");
+    await press("Don't merge");
     await key("u");
     expect(await begun()).toBe("Not before Mon");
     await key("l");
@@ -878,7 +911,7 @@ test("words that were begun are still there after Later, a button and Undo", asy
     await pass(100);
     expect(view.answers).toEqual([]);
     // Left on the card, they go with the button.
-    await key("ArrowRight");
+    await press("Merge");
     expect(document.body.textContent).toContain("You: Merge. Not before Mon");
     await leavePage();
     await until(() => view.answers.length === 1);
@@ -975,7 +1008,7 @@ test("a swipe answers the card the finger took hold of, not what became of it", 
       document.querySelector<HTMLElement>('[data-decision-card][data-mode="current"]')!.style
         .transform,
     ).toBe("");
-    await key("ArrowRight");
+    await press("Merge without the test");
     expect(current()).toBe(USAGE);
     await leavePage();
     await until(() => view.answers.length === 1);

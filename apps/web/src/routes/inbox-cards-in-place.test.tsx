@@ -83,6 +83,13 @@ const key = (name: string) =>
     );
   });
 
+/** The button that says yes, or sends the choice that is picked. */
+const yes = (store: InstanceType<typeof DecisionStackStore>) => {
+  const { choices, suggestedChoiceId, yesLabel } = store.getSnapshot().current!;
+  return press(button(choices.find(({ id }) => id === suggestedChoiceId)?.label ?? yesLabel));
+};
+const laterOpen = () => chat().includes("In a week");
+
 const title = () => card().querySelector("h2")?.textContent ?? "";
 const chat = () => card().textContent ?? "";
 
@@ -161,11 +168,12 @@ test("a key or a swipe that comes too early does nothing, and counts a moment la
   };
   clock += IN_PLACE;
   const [first, second, third] = store.getSnapshot().waiting.map((each) => each.title);
-  await key("ArrowRight");
+  await yes(store);
   expect(title()).toBe(second!);
-  await key("ArrowRight");
+  await key("l");
   clock += IN_PLACE - 1;
-  await key("ArrowRight");
+  await key("l");
+  expect(laterOpen()).toBe(false);
   await swipe();
   expect(title()).toBe(second!);
   expect(store.getSnapshot().undoable?.asked.title).toBe(first!);
@@ -173,7 +181,10 @@ test("a key or a swipe that comes too early does nothing, and counts a moment la
   await key("u");
   expect(title()).toBe(first!);
   clock += IN_PLACE;
-  await key("ArrowRight");
+  await key("l");
+  expect(laterOpen()).toBe(true);
+  await key("Escape");
+  await yes(store);
   clock += IN_PLACE;
   await swipe();
   expect(title()).toBe(third!);
@@ -208,24 +219,24 @@ test("on a short screen the page scrolls to the card under a notice, and a key b
   try {
     const { store } = await open("answered-elsewhere");
     clock += IN_PLACE;
-    await key("ArrowRight");
+    await yes(store);
     await actRun(() => store.flush());
     await until(() => document.querySelector("section[data-lost-answer]") !== null);
     const page = card().parentElement!.parentElement!;
     expect(page.dataset.scrolls).toBe("");
     expect(page.scrollTop).toBe(0);
-    const id = store.getSnapshot().current!.id;
     clock += IN_PLACE;
-    await key("ArrowRight");
+    await key("l");
     expect(page.scrollTop).toBe(590);
-    expect(store.getSnapshot().undoable).toBeNull();
-    // The second half of a double press doesn't answer it either.
+    expect(laterOpen()).toBe(false);
+    // The second half of a double press does nothing to it either.
     clock += IN_PLACE - 1;
-    await key("ArrowRight");
-    expect(store.getSnapshot().undoable).toBeNull();
+    await key("l");
+    expect(laterOpen()).toBe(false);
     clock += 1;
-    await key("ArrowRight");
-    expect(store.getSnapshot().undoable?.cardId).toBe(id);
+    await key("l");
+    expect(laterOpen()).toBe(true);
+    await key("Escape");
 
     const dismiss = [
       ...document.querySelectorAll<HTMLElement>("section[data-lost-answer] button"),
@@ -244,7 +255,7 @@ test("a double press on Dismiss puts away one of two notices, and the next stays
   const { store } = await open("answered-elsewhere");
   for (const count of [1, 2]) {
     clock += IN_PLACE;
-    await key("ArrowRight");
+    await yes(store);
     await actRun(() => store.flush());
     await until(() => store.getSnapshot().lost.length === count);
   }

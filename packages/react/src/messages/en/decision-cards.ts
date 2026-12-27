@@ -75,7 +75,6 @@ export const decisionCardsMessages = {
   "decisionCards.goodToKnow": "Good to know",
   "decisionCards.gotIt": "Got it",
   "decisionCards.ifYouWait": "If you wait",
-  "decisionCards.hintAnswer": "answer",
   "decisionCards.hintClose": "close",
   "decisionCards.hintLater": "later",
   "decisionCards.hintLook": "look through",

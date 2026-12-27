@@ -435,7 +435,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
     current && !isRequestCard(current)
       ? decisionCardSwipeShows(current, decisionCardChoice(current, stack))
       : null;
-  /** What a swipe to the right, or its key, does until what it would send has been on screen. */
+  /** What a swipe to the right does until what it would send has been on screen. */
   const showChoices =
     shows === null || choices.seen(shows)
       ? undefined
@@ -488,31 +488,14 @@ export function DecisionDeck(props: DecisionDeckProps) {
       return;
     }
     if (!current || panel !== "none" || !inPlace.counts()) return;
-    // A key answers what can be seen: the first one brings the card there.
-    const answers = ["ArrowLeft", "ArrowRight", "l", "m"].includes(key) || /^[1-9]$/u.test(key);
-    if (answers && short && !reach()) return run(inPlace.begin);
-    if (isRequestCard(current)) {
-      // Its own buttons answer it, never a key pressed in passing.
-      if (key === "l") run(() => setPanel("later"));
-      else if (key === "m" && voice && takesWords) run(() => setPanel("speak"));
-      return;
-    }
-    if (key === "ArrowRight" || key === "ArrowLeft") {
-      const right = key === "ArrowRight" || current.kind === "fyi";
-      if (right && showChoices) return run(showChoices);
-      const move = right
-        ? decisionCardYes(
-            current,
-            decisionCardChoice(current, stack),
-            t,
-            decisionCardHeldBack(current, decisionCardFill(current, stack)),
-          ).move
-        : (decisionCardNo(current)?.move ?? null);
-      // Also where there is nothing to answer, or a focused choice would change.
-      run(() => void (move && act.current(current, move)));
-    } else if (key === "l") run(() => setPanel("later"));
-    else if (key === "m" && voice) run(() => setPanel("speak"));
-    else if (/^[1-9]$/u.test(key)) {
+    // No key answers a card: one pressed in passing must never say yes. A digit
+    // picks, and the button sends. A key works on what can be seen: the first one
+    // brings the card there.
+    const works = ["l", "m"].includes(key) || /^[1-9]$/u.test(key);
+    if (works && short && !reach()) return run(inPlace.begin);
+    if (key === "l") run(() => setPanel("later"));
+    else if (key === "m" && voice && takesWords) run(() => setPanel("speak"));
+    else if (/^[1-9]$/u.test(key) && !isRequestCard(current)) {
       const choice = current.choices[Number(key) - 1];
       if (choice) run(() => store.pick(current, choice.id));
     }
@@ -574,11 +557,6 @@ export function DecisionDeck(props: DecisionDeckProps) {
           decisionCardHeldBack(current, decisionCardFill(current, stack)),
         )
       : null;
-  // The keys that answer this card, for the ways it has.
-  const answerKeys =
-    current && !isRequestCard(current)
-      ? [...(decisionCardNo(current) ? ["←"] : []), ...(current.wordsOnly ? [] : ["→"])]
-      : [];
   const undoCard =
     undoable &&
     (stack.withAgents.find((card) => card.id === undoable.cardId) ??
@@ -1064,9 +1042,6 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
                   {panel === "none" ? (
                     <>
-                      {answerKeys.length > 0 ? (
-                        <Key keys={answerKeys} does={t("decisionCards.hintAnswer")} />
-                      ) : null}
                       {voice && takesWords ? (
                         <Key keys={["M"]} does={t("decisionCards.hintSpeak")} />
                       ) : null}
