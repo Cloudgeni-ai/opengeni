@@ -6,6 +6,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { sql } from "drizzle-orm";
 import { createDb, type Database, type DbClient, rawRows, withWorkspaceRls } from "../src/database";
 import type { AgentTaskChatFacts } from "../src/agent-tasks/facts";
+import { WorkspaceControlBusyError } from "../src/session-control/workspace-lock";
 import {
   addAgentTaskNeed,
   changeAgentTaskText,
@@ -24,6 +25,7 @@ import {
   takeSteps,
 } from "./fixtures/agent-task-database";
 import { playAgentTasks } from "./fixtures/agent-task-play";
+import type { Chat, Task } from "./fixtures/agent-task-world";
 import { RecordingWorld } from "./fixtures/agent-task-record";
 
 setDefaultTimeout(120_000);
@@ -51,8 +53,30 @@ async function replay(seed: number, tasks: number, facts: AgentTaskChatFacts = M
     world: (chats) => (world = new RecordingWorld(chats)),
   });
   expect(played.problems).toEqual([]);
+  return await retake(world, facts);
+}
+
+/** Takes the steps of a world in PostgreSQL, and gives what came out differently. */
+async function retake(world: RecordingWorld, facts: AgentTaskChatFacts) {
   const { scope, chats } = await agentTaskWorkspace(client.db, shared!.admin, world.chats.length);
   return await takeSteps(client.db, shared!.admin, scope, chats, world.steps, facts);
+}
+
+/** A worker stops, and the chat above it waits after it was told. Random plays seldom do just that. */
+function toldAndWaits() {
+  const world = new RecordingWorld(3);
+  const [lead, middle, worker] = world.chats as [Chat, Chat, Chat];
+  const [top] = [...world.create(lead, null, [{ owner: middle, needs: [] }]).tasks] as [Task];
+  world.create(middle, top, [{ owner: worker, needs: [] }]);
+  world.stop(worker);
+  world.begin(middle);
+  world.end(middle, true, world.now + 1000);
+  world.now += 1000;
+  world.begin(middle);
+  world.end(middle, true);
+  world.begin(lead);
+  world.end(lead, true);
+  return world;
 }
 
 describe("the same steps in PostgreSQL", () => {
@@ -62,12 +86,17 @@ describe("the same steps in PostgreSQL", () => {
     [3, 20],
     [4, 20],
     [5, 20],
+    // A chat stops, and one further up hears of it with more that stands still.
+    [10, 30],
     [6, 60],
   ] as const) {
     test(`give the same answers, counts and news: ${tasks} tasks, seed ${seed}`, async () => {
       expect(await replay(seed, tasks)).toEqual([]);
     });
   }
+  test("and of a chat that waits after it was told", async () => {
+    expect(await retake(toldAndWaits(), MADE_UP)).toEqual([]);
+  });
 });
 
 /** A change a trigger makes to every row it sees, as a mistake in the code would. */
@@ -135,8 +164,10 @@ describe("a mistake planted in the database is caught", () => {
     test(name, async () => {
       if (planted.plant) await shared!.admin.unsafe(planted.plant);
       try {
-        let caught: string[] = [];
-        for (let seed = 1; caught.length === 0 && seed <= 12; seed += 1) {
+        let caught = await retake(toldAndWaits(), planted.facts ?? MADE_UP);
+        // Play 5 catches the others today. The rest are there for when the player changes.
+        for (const seed of [5, 8, 6, 10, 1, 2, 3, 4]) {
+          if (caught.length > 0) break;
           caught = await replay(seed, 20, planted.facts);
         }
         expect(caught.length).toBeGreaterThan(0);
@@ -272,6 +303,7 @@ describe("writes at the same time", () => {
     const alive = new Set(chats);
     const failures: string[] = [];
     const refusals = new Set<string>();
+    let linked: { taskId: string; needsTaskId: string } | null = null;
 
     const act = async () => {
       const chat = pick([...alive]);
@@ -307,7 +339,12 @@ describe("writes at the same time", () => {
         }
         if (roll < 0.9) {
           const input = { taskId: task.id, needsTaskId: pick(rows).id };
-          return await addAgentTaskNeed(tx, scope, person, input);
+          // Half the time the other way round of the last link, which makes a circle.
+          const back = linked && { taskId: linked.needsTaskId, needsTaskId: linked.taskId };
+          const link = back && Math.random() < 0.5 ? back : input;
+          const added = await addAgentTaskNeed(tx, scope, person, link);
+          if (added.ok) linked = link;
+          return added;
         }
         if (roll < 0.95) {
           const input = { taskId: task.id, say: "Not needed." };
@@ -329,7 +366,9 @@ describe("writes at the same time", () => {
           return;
         } catch (error) {
           // Somebody else has the tasks or the chat: try again, never wait in a ring.
-          if (!/could not obtain lock/.test(`${error} ${(error as Error).cause}`)) throw error;
+          const busy = error instanceof WorkspaceControlBusyError;
+          const held = /could not obtain lock/.test(`${error} ${(error as Error).cause}`);
+          if (!busy && !held) throw error;
           await Bun.sleep(2 + Math.random() * 5);
         }
       }

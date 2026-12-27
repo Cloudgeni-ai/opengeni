@@ -15,7 +15,12 @@ import {
   peekSessionWork,
   waitForSessionInputWithEvent,
   withSessionRlsActorContext,
+  type Database,
+  withWorkspaceRls,
 } from "../src/index";
+import { createAgentTasks } from "../src/agent-tasks/write";
+import { WorkspaceControlBusyError } from "../src/session-control";
+import { sql } from "drizzle-orm";
 import { createSessionStateActivities } from "../../../apps/worker/src/activities/session-state";
 import { createGoalActivities } from "../../../apps/worker/src/activities/goals";
 
@@ -265,3 +270,73 @@ test("settleSessionInputWait returns stale after canonical workspace deletion be
   ).resolves.toEqual({ action: "stale" });
   expect(publish).not.toHaveBeenCalled();
 }, 60_000);
+
+test("deleting a chat takes it out of its agent tasks, also those the person can't see", async () => {
+  const { grant, workspaceId, session } = await fixture();
+  const scope = { accountId: grant.accountId, workspaceId };
+  const chat = async (subjectId: string) =>
+    await createSession(client.db, {
+      ...scope,
+      subjectId,
+      visibility: "workspace_shared",
+      initialMessage: "",
+      createdBy: { kind: "subject", subjectId },
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+  const other = await chat(grant.subjectId);
+  const by = (sessionId: string) => ({ sessionId, turnId: null, subjectId: null, authority: null });
+  const run = <T>(act: (tx: Database) => Promise<T>) =>
+    withWorkspaceRls(client.db, workspaceId, (tx) => act(tx as unknown as Database));
+  const make = async (asker: string, above: string | null, owner: string) => {
+    const made = await run((tx) =>
+      createAgentTasks(tx, scope, by(asker), above, [{ title: "Task", body: "", owner }]),
+    );
+    if (!made.ok) throw new Error(made.why);
+    return made.tasks[0]!.id;
+  };
+  // Asked by the chat that goes: kept only while somebody else works on it.
+  const wanted = await make(session.id, null, other.id);
+  await make(session.id, null, session.id);
+  // Asked by the chat that stays: open again for somebody else.
+  const handedOut = await make(other.id, null, session.id);
+
+  // A write of agent tasks that isn't finished: the caller tries again.
+  let release!: () => void;
+  const writing = Promise.withResolvers<void>();
+  const held = run(async (tx) => {
+    await tx.execute(
+      sql`select 1 from agent_task_counters where workspace_id = ${workspaceId} for update`,
+    );
+    writing.resolve();
+    await new Promise<void>((resolve) => (release = resolve));
+  });
+  await writing.promise;
+  const remove = (sessionId: string) =>
+    deleteSessionTreeIfQuiescent(client.db, { workspaceId, subjectId: grant.subjectId, sessionId });
+  await expect(remove(session.id)).rejects.toThrow(WorkspaceControlBusyError);
+  // A chat that no task names doesn't wait for it.
+  const unrelated = await chat(grant.subjectId);
+  expect(await remove(unrelated.id)).toMatchObject({ status: "deleted" });
+  release();
+  await held;
+
+  expect(await remove(session.id)).toMatchObject({ status: "deleted" });
+  const tasks = () =>
+    shared.admin`select id, state, owner_session_id as owner, owner_epoch as epoch
+      from agent_tasks where workspace_id = ${workspaceId} order by number`;
+  expect([...(await tasks())]).toEqual([
+    { id: wanted, state: "open", owner: other.id, epoch: 1 },
+    { id: handedOut, state: "open", owner: null, epoch: 1 },
+  ]);
+  // The last chat leaves nothing behind.
+  expect(await remove(other.id)).toMatchObject({ status: "deleted" });
+  expect([...(await tasks())]).toEqual([]);
+  const [log] = await shared.admin`select count(*)::int as lines from agent_task_log
+    where workspace_id = ${workspaceId}`;
+  expect(log!.lines).toBe(0);
+});
