@@ -50,7 +50,7 @@
     "react-dom": "^19.2.5",
     "sonner": "^2.0.7",
     "tailwindcss": "^4.2.4",
-    "web-vitals": "^5.3.0",
+    "web-vitals": "^6.2.3",
     "yaml": "2.9.1"
   },
   "devDependencies": {
