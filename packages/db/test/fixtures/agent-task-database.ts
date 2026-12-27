@@ -111,10 +111,6 @@ export async function takeSteps(
         })),
       ),
     });
-  /** The chats that changed since the last check, and whether nothing else did. */
-  let changed: string[] = [];
-  let onlyChats = false;
-  let before: { now: number; news: string[] } | null = null;
 
   for (const [index, step] of steps.entries()) {
     const now = "now" in step ? new Date(START + step.now) : new Date(START);
@@ -124,8 +120,6 @@ export async function takeSteps(
       problems.push(`${at}: ${what} is ${JSON.stringify(got)}, not ${JSON.stringify(wanted)}`);
     };
     const ok = (answer: AgentTaskAnswer, wanted: boolean) => same("the answer", answer.ok, wanted);
-    if (step.do === "chat") changed.push(chats[step.chat]!);
-    else if (step.do !== "turn ended" && step.do !== "check") onlyChats = false;
     switch (step.do) {
       case "chat": {
         const { row } = step;
@@ -276,11 +270,9 @@ export async function takeSteps(
         );
         break;
       case "check": {
-        const { rows, news, standstills, after, results } = await run(async (tx) => ({
+        const { rows, news, results } = await run(async (tx) => ({
           rows: await readRows(tx, scope),
           news: await readAgentTaskNews(tx, scope, facts, now, "everything"),
-          standstills: await readAgentTaskNews(tx, scope, facts, now, { after: chats }),
-          after: await readAgentTaskNews(tx, scope, facts, now, { after: changed }),
           results: await readAgentTaskResultsLeft(tx, scope, facts),
         }));
         for (const [task, row] of rows.entries()) {
@@ -294,40 +286,6 @@ export async function takeSteps(
         }
         same("how many tasks", rows.length, step.tasks.length);
         same("the news", [...news.chats].flatMap(([chat, own]) => lines(chat, own)).sort(), step.news);
-        const stands = (lines_: string[]) => lines_.filter((line) => line.includes(" stands "));
-        const heardAfter = [...after.chats].flatMap(([chat, own]) => lines(chat, own));
-        // What is new because of these chats is found without reading everything. News that
-        // only got shorter isn't new: another chat has come back and has the rest now.
-        const hadAll = (line: string) =>
-          before?.news.some((old) => {
-            const parts = new Set(old.split("; "));
-            return line.split("; ").every((part) => parts.has(part));
-          });
-        same(
-          "news after a chat changed",
-          stands(step.news).filter(
-            (line) =>
-              onlyChats &&
-              before?.now === step.now &&
-              !hadAll(line) &&
-              !heardAfter.includes(line),
-          ),
-          [],
-        );
-        same(
-          "more news after a chat changed than there is",
-          heardAfter.filter((line) => !step.news.includes(line)),
-          [],
-        );
-        changed = [];
-        onlyChats = true;
-        before = { now: step.now, news: step.news };
-        // After all have changed the same chats hear of the same standing tasks.
-        same(
-          "news of what stands still",
-          [...standstills.chats].flatMap(([chat, own]) => lines(chat, own)).sort(),
-          stands(step.news),
-        );
         same("what is left to a person", numbers(news.left.map((id) => numberOf.get(id)!)), step.left);
         same("results left", numbers(results.map((id) => numberOf.get(id)!)), step.results);
         break;

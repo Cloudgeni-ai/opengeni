@@ -86,7 +86,8 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * the control worker's check of allowance balances against the credit
  * ledger, which returns totals and the workspaces that are wrong (2148),
  * its list of agents' unused browsers, ids only (2174), its list of
- * decision cards whose agent goes on without an answer, ids only (2233), and
+ * decision cards whose agent goes on without an answer, ids only (2233), its
+ * list of workspaces where a search for task news may start, ids only (2288), and
  * deleting a published file for a person (2218). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -97,6 +98,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "list_due_event_trigger_tasks_v2(integer)",
   "sync_decision_card_pushes_v1(uuid)",
   "list_due_decision_cards_v1(integer)",
+  "list_agent_task_searches_v1(integer)",
   "prune_event_intake_v1(integer, integer, integer)",
   "list_stalled_recording_work_v1(integer)",
   "list_due_mcp_event_subscriptions_v1(integer)",
@@ -260,6 +262,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * offered Delete on a file.
  * 2233 withholds the list of decision cards whose agent goes on without an
  * answer; until it is granted, only the agent itself closes one that way.
+ * 2288 withholds the list of workspaces where a search for task news may start;
+ * until it is granted, no chat hears of a task by itself.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -286,6 +290,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_verifying_rig_changes_v1(uuid, integer)",
   "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
   "list_due_decision_cards_v1(integer)",
+  "list_agent_task_searches_v1(integer)",
   "delete_published_file_v1(uuid, uuid, uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
@@ -322,6 +327,11 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "scheduled_task_event_settings",
   ],
   "list_due_decision_cards_v1(integer)": ["decision_cards", "sessions"],
+  "list_agent_task_searches_v1(integer)": [
+    "agent_task_counters",
+    "agent_task_searches",
+    "workspaces",
+  ],
   "sync_decision_card_pushes_v1(uuid)": [
     "decision_card_alerts",
     "opengeni_private.native_push_deliveries",

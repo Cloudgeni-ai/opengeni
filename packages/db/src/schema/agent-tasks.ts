@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  customType,
   foreignKey,
   index,
   integer,
@@ -16,6 +17,8 @@ import {
 } from "drizzle-orm/pg-core";
 import { workspaces } from "./workspaces";
 
+const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
+
 // Tasks for agents (2285, docs/design/agent-tasks.md). Nothing reads them yet.
 
 /** The last task number of a workspace, and the lock its task writes take. */
@@ -25,10 +28,34 @@ export const agentTaskCounters = pgTable(
     workspaceId: uuid("workspace_id").primaryKey(),
     accountId: uuid("account_id").notNull(),
     lastNumber: integer("last_number").notNull().default(0),
+    /** The last transaction that wrote tasks (2288). */
+    changedXid: xid8("changed_xid"),
   },
   (table) => ({
     workspace: foreignKey({
       name: "agent_task_counters_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  }),
+);
+
+/** How far the last search for task news had seen, and when the next may start (2288). */
+export const agentTaskSearches = pgTable(
+  "agent_task_searches",
+  {
+    workspaceId: uuid("workspace_id").primaryKey(),
+    accountId: uuid("account_id").notNull(),
+    /** Every transaction before this one had ended when the last search began. */
+    seenXid: xid8("seen_xid").notNull().default("0"),
+    searchedAt: timestamp("searched_at", { withTimezone: true }),
+    restUntil: timestamp("rest_until", { withTimezone: true })
+      .notNull()
+      .default(sql`'-infinity'`),
+  },
+  (table) => ({
+    workspace: foreignKey({
+      name: "agent_task_searches_workspace_account_fk",
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
