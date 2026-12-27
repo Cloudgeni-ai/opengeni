@@ -11,6 +11,7 @@ import {
 import { SANDBOX_DEADLINE_COMMAND_STOP_GRACE_MS } from "../sandbox/lifecycle-bounds";
 import { webSearchProviderCredentialsFromEnv } from "../web-search";
 import { useDatabasePooler } from "./database-pooler";
+// opengeni-ops release/staging-admission-source.ts proves these exact strings before a staging deploy: the ./env-values import, the allowedUserEmails line, the split below, and environmentValue in env-values.ts. Change that check first, or staging refuses the build.
 import { environmentValue, optionalEnvironmentValue, splitCsv } from "./env-values";
 import { warnRetiredDeploymentSwitches } from "./retired-switches";
 import { type Settings, SettingsSchema } from "./schema";
