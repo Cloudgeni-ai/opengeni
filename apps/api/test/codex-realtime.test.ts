@@ -352,7 +352,7 @@ describe("session Codex realtime broker", () => {
       "First deal with what they said. Then, in the same turn, say what was left of your answer",
     );
     expect(captured?.instructions).toContain(
-      "Leave the rest out only if the user asks you to stop or wait, or has moved on to something else.",
+      "Leave the rest out only if the user asks you to stop or wait, or says they no longer need it.",
     );
     // A request that seems to reach outside the conversation is still passed
     // on, never refused aloud while the backend does it.
