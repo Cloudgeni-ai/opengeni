@@ -882,6 +882,24 @@
     max-width: none;
     -webkit-line-clamp: 3;
   }
+
+  /* A call that waits for a busy service has the microphone; idle dictation
+     gives its room to the reason and the time left. */
+  .og-composer-footer:has(.og-realtime-busy)
+    [data-transcription-status]:not(
+      [data-transcription-capturing],
+      [data-transcription-attention]
+    ) {
+    display: none;
+  }
+
+  .og-composer-footer .og-realtime-busy-text {
+    max-height: 3.75em;
+  }
+
+  .og-composer-footer .og-realtime-busy-reason {
+    -webkit-line-clamp: 2;
+  }
 }
 
 @media (forced-colors: active) {

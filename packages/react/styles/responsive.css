@@ -115,6 +115,15 @@
   display: inline;
 }
 
+/* These rows keep 2rem buttons on every screen: two lines fit, three don't. */
+[data-og-responsive-basis="container"] .og-realtime-busy-text {
+  max-height: 2.5em;
+}
+
+[data-og-responsive-basis="container"] .og-realtime-busy-reason {
+  -webkit-line-clamp: 1;
+}
+
 [data-og-responsive-basis="container"] .og-realtime-model-trigger {
   display: inline-flex;
   width: 1.5rem;

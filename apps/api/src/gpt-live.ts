@@ -112,6 +112,27 @@ export function gptLiveSessionConfig(
   };
 }
 
+/** The longest wait passed on; a caller stops trying by itself long before this. */
+const MAX_PROVIDER_RETRY_AFTER_SECONDS = 3_600;
+
+/**
+ * A provider's `Retry-After` (seconds or an HTTP date) as whole seconds
+ * between 1 and an hour, or null when it is absent, invalid or already past.
+ */
+export function providerRetryAfterSeconds(
+  value: string | null,
+  now: number = Date.now(),
+): number | null {
+  const text = value?.trim() ?? "";
+  const seconds = /^\d+$/.test(text)
+    ? Number(text)
+    : // An HTTP date always names the month, so a stray number is never one.
+      /[A-Za-z]/.test(text)
+      ? Math.ceil((Date.parse(text) - now) / 1_000)
+      : Number.NaN;
+  return seconds > 0 ? Math.min(seconds, MAX_PROVIDER_RETRY_AFTER_SECONDS) : null;
+}
+
 /**
  * Create a GPT-Live WebRTC session and return the provider's SDP answer.
  * Errors never carry the request, its headers or the provider body.
@@ -163,6 +184,10 @@ export async function createGptLiveWebrtcSession(input: {
       response.status === 429 ? "rate_limited" : "provider_error",
       "Hosted voice connection was rejected",
       response.status,
+      undefined,
+      response.status === 429
+        ? providerRetryAfterSeconds(response.headers.get("retry-after"))
+        : null,
     );
   const body = await response.json().catch(() => null);
   const sdp = body?.transport?.sdp;

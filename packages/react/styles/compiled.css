@@ -1952,6 +1952,9 @@
 :where(.og-root).max-h-96,:where(.og-root) .max-h-96 {
     max-height: calc(var(--spacing) * 96);
   }
+:where(.og-root).max-h-\[2\.5em\],:where(.og-root) .max-h-\[2\.5em\] {
+    max-height: 2.5em;
+  }
 :where(.og-root).max-h-\[26rem\],:where(.og-root) .max-h-\[26rem\] {
     max-height: 26rem;
   }
@@ -2113,6 +2116,9 @@
   }
 :where(.og-root).min-h-72,:where(.og-root) .min-h-72 {
     min-height: calc(var(--spacing) * 72);
+  }
+:where(.og-root).min-h-\[1\.25em\],:where(.og-root) .min-h-\[1\.25em\] {
+    min-height: 1.25em;
   }
 :where(.og-root).min-h-\[4\.5rem\],:where(.og-root) .min-h-\[4\.5rem\] {
     min-height: 4.5rem;
@@ -15279,6 +15285,15 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
     max-width: none;
     -webkit-line-clamp: 3;
   }
+  :where(.og-root).og-composer-footer:has(.og-realtime-busy) [data-transcription-status]:not( [data-transcription-capturing], [data-transcription-attention] ),:where(.og-root) .og-composer-footer:has(.og-realtime-busy) [data-transcription-status]:not( [data-transcription-capturing], [data-transcription-attention] ) {
+    display: none;
+  }
+  :where(.og-root).og-composer-footer .og-realtime-busy-text,:where(.og-root) .og-composer-footer .og-realtime-busy-text {
+    max-height: 3.75em;
+  }
+  :where(.og-root).og-composer-footer .og-realtime-busy-reason,:where(.og-root) .og-composer-footer .og-realtime-busy-reason {
+    -webkit-line-clamp: 2;
+  }
 }
 @media (forced-colors: active) {
   :where(.og-root) {
@@ -15676,6 +15691,12 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 }
 :where(.og-root)[data-og-responsive-basis="container"] .og-realtime-end-label,:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-end-label {
   display: inline;
+}
+:where(.og-root)[data-og-responsive-basis="container"] .og-realtime-busy-text,:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-busy-text {
+  max-height: 2.5em;
+}
+:where(.og-root)[data-og-responsive-basis="container"] .og-realtime-busy-reason,:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-busy-reason {
+  -webkit-line-clamp: 1;
 }
 :where(.og-root)[data-og-responsive-basis="container"] .og-realtime-model-trigger,:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-model-trigger {
   display: inline-flex;

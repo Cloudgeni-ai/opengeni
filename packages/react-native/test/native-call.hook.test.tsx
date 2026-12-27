@@ -239,6 +239,53 @@ describe("native realtime call", () => {
     expect(nativeCallPhaseLive("idle")).toBe(false);
   });
 
+  test("a busy voice service keeps the call trying, says so, and End cancels it", async () => {
+    const { voice, system, hook, status } = await setup();
+    const busy = (reconnecting: boolean) =>
+      hook.rerender({
+        ...voice.realtime,
+        snapshot: {
+          ...snapshot("recovering"),
+          error: "Hosted voice connection was rejected",
+          failureCode: "rate_limited",
+          busyRetry: { reconnecting, retryAt: 60_000 },
+        },
+      });
+    await act(async () => await hook.result.current.start());
+    await busy(false);
+    expect(hook.result.current).toMatchObject({
+      phase: "connecting",
+      busy: { retryAt: 60_000 },
+      error: null,
+    });
+    await status("active");
+    expect(hook.result.current).toMatchObject({ phase: "active", busy: null });
+    await busy(true);
+    expect(hook.result.current).toMatchObject({
+      phase: "reconnecting",
+      busy: { retryAt: 60_000 },
+      error: null,
+    });
+    await act(async () => await hook.result.current.end());
+    expect(hook.result.current).toMatchObject({ phase: "idle", busy: null });
+    expect(voice.log).toContain("realtime.stop");
+    expect(system.log).toContain("call.end:ended");
+  });
+
+  test("a call that gives up on a busy service asks the person to try again", async () => {
+    const { voice, hook } = await setup();
+    await act(async () => await hook.result.current.start());
+    await hook.rerender({
+      ...voice.realtime,
+      snapshot: { ...snapshot("error"), failureCode: "rate_limited" },
+    });
+    expect(hook.result.current).toMatchObject({
+      phase: "failed",
+      busy: null,
+      error: "Voice calls are busy right now. Try again in a minute.",
+    });
+  });
+
   test("a coded failure reads in the host's words", async () => {
     const { voice, hook } = await setup();
     await act(async () => await hook.result.current.start());

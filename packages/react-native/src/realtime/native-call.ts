@@ -258,6 +258,13 @@ export function nativeCallRecordingMark(
 
 export type NativeRealtimeCall = {
   phase: NativeCallPhase;
+  /**
+   * The voice service is busy and the call keeps trying by itself: say so
+   * instead of only that it connects (`phase` is `connecting`) or reconnects
+   * (`reconnecting`). `retryAt` is when the service said it has room again
+   * (epoch milliseconds), or null. `end()` cancels it. Null or absent otherwise.
+   */
+  busy?: { retryAt: number | null } | null | undefined;
   muted: boolean;
   speaker: boolean;
   route: NativeCallAudioRoute | null;
@@ -627,6 +634,10 @@ export function useNativeRealtimeCall(options: {
 
   return {
     phase,
+    busy:
+      realtime.snapshot.busyRetry && (phase === "connecting" || phase === "reconnecting")
+        ? { retryAt: realtime.snapshot.busyRetry.retryAt }
+        : null,
     muted,
     speaker,
     route,

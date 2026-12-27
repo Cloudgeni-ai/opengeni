@@ -19,7 +19,8 @@ import {
   DropdownMenuTrigger,
 } from "../dropdown-menu";
 import { useMicrophoneAccess } from "../microphone-access";
-import { realtimeErrorText } from "../microphone-failure-text";
+import { useRealtimeBusySecondsLeft } from "../busy-seconds-left";
+import { realtimeBusyRetryParts, realtimeErrorText } from "../microphone-failure-text";
 import {
   CODEX_LIVE_MODEL,
   type RealtimeLoadState,
@@ -184,12 +185,19 @@ export function RealtimeVoiceControl(props: {
     errorText,
   );
   const modeOwned = props.snapshot.mode?.state === "active";
+  // The voice service is too busy for this call, which keeps trying by itself.
+  // Another try now would only be refused, so the main action cancels.
+  const busy = modeOwned && status.phase === "busy";
+  const busySecondsLeft = useRealtimeBusySecondsLeft(props.snapshot.busyRetry);
+  const busyText = busy ? realtimeBusyRetryParts(t, props.snapshot, busySecondsLeft) : null;
   const retryConnection =
     modeOwned &&
+    !busy &&
     props.snapshot.status !== "stopping" &&
     props.snapshot.status !== "active" &&
     props.snapshot.diagnostic?.recoverable === true;
-  const audioBlocked = props.snapshot.audibleOutput === "blocked" && !props.snapshot.outputMuted;
+  const audioBlocked =
+    !busy && props.snapshot.audibleOutput === "blocked" && !props.snapshot.outputMuted;
   // A call that ended in a failure keeps its reason on screen, not only in a
   // tooltip or the model menu, until the user starts again or changes model.
   const startFailed = props.snapshot.status === "error" && !modeOwned;
@@ -204,12 +212,15 @@ export function RealtimeVoiceControl(props: {
     props.snapshot.status === "lost_owner" ||
     (!modeOwned && !startable) ||
     (props.snapshot.status === "starting" && !modeOwned);
+  const cancelsStart = busy && !props.snapshot.busyRetry?.reconnecting;
   const mainLabel = audioBlocked
     ? t("realtime.realtimeControl.resumeVoiceAudio")
     : retryConnection
       ? t("realtime.realtimeControl.retryVoiceConnection")
       : modeOwned
-        ? t("realtime.realtimeControl.endVoiceConversation")
+        ? cancelsStart
+          ? t("realtime.realtimeControl.cancelCall")
+          : t("realtime.realtimeControl.endVoiceConversation")
         : !startable && (status.phase === "unavailable" || status.phase === "checking")
           ? status.detail
             ? `${status.label}: ${status.detail}`
@@ -237,7 +248,9 @@ export function RealtimeVoiceControl(props: {
   // `context`: no caret. Right-click (or Shift+F10) and a long press on the
   // button open the same voice menu, so the bar keeps one round button.
   const contextModelMenu = modelMenu === "context";
-  const showAttachedModelMenu = modelMenu !== "none" && !contextModelMenu;
+  // While the call waits for a busy service the menu has nothing to offer, and
+  // the reason needs its room.
+  const showAttachedModelMenu = modelMenu !== "none" && !contextModelMenu && !busy;
   const desktopOnlyModelMenu = modelMenu === "split-desktop";
   const menuLabel = t(
     settingsOnly
@@ -263,7 +276,7 @@ export function RealtimeVoiceControl(props: {
   useEffect(() => {
     if (!startFailed) setFailureDismissed(false);
   }, [startFailed]);
-  useComposerFooterSignal("realtime-attention", startFailed && !failureDismissed);
+  useComposerFooterSignal("realtime-attention", busy || (startFailed && !failureDismissed));
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!startFailed) return;
@@ -323,7 +336,7 @@ export function RealtimeVoiceControl(props: {
         <RealtimeRecordingMark state={props.snapshot.recording} />
       ) : null}
       <AnimatePresence initial={false}>
-        {modeOwned ? (
+        {modeOwned && !busy ? (
           <motion.div
             key="realtime-mute-controls"
             data-testid="realtime-mute-controls"
@@ -438,6 +451,25 @@ export function RealtimeVoiceControl(props: {
         >
           <span className="line-clamp-2 max-w-48 text-right">
             {t("realtime.realtimeControl.cameraNotAllowed")}
+          </span>
+        </span>
+      ) : null}
+      {busyText ? (
+        // Why nothing happens yet, and about how long, in every layout. The
+        // status region below reads the reason out once, without the time.
+        <span
+          data-realtime-attention=""
+          data-testid="realtime-busy"
+          title={status.label}
+          className="og-realtime-busy mr-1.5 inline-flex min-w-0 items-center justify-end pl-2 text-right text-og-xs font-medium leading-tight text-og-status-waiting"
+        >
+          {/* Two lines, three on a phone. When a long text needs more, the
+              reason gives up its last lines, never the time left. */}
+          <span className="og-realtime-busy-text flex max-h-[2.5em] min-w-0 max-w-64 flex-col">
+            <span className="og-realtime-busy-reason line-clamp-1 min-h-[1.25em]">
+              {busyText.reason}
+            </span>{" "}
+            <span className="shrink-0">{busyText.action}</span>
           </span>
         </span>
       ) : null}
@@ -586,7 +618,7 @@ export function RealtimeVoiceControl(props: {
                 but drop the visible word, so the call never pushes Send out. */}
             {endsCall ? (
               <span aria-hidden className="og-realtime-end-label max-[359.98px]:hidden">
-                {mainLabel}
+                {cancelsStart ? t("composerMessages.cancel") : mainLabel}
               </span>
             ) : null}
           </motion.button>
@@ -714,7 +746,7 @@ export function RealtimeVoiceControl(props: {
                   onSelect={() => void props.onStop().catch(() => undefined)}
                 >
                   <PhoneOffIcon />
-                  {t("realtime.realtimeControl.endVoiceConversation")}
+                  {endsCall ? mainLabel : t("realtime.realtimeControl.endVoiceConversation")}
                 </DropdownMenuItem>
               ) : null}
 
@@ -727,7 +759,7 @@ export function RealtimeVoiceControl(props: {
       <span className="sr-only" role="status" aria-live="polite">
         {status.detail ? `${status.label}. ${status.detail}` : status.label}
       </span>
-      {errorText ? (
+      {errorText && !busy ? (
         <span className="sr-only" role="alert">
           {errorText}
         </span>

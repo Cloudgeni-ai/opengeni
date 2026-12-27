@@ -58,6 +58,8 @@ export class CodexRealtimeBrokerError extends Error {
      * the client, whose message stays the safe one above.
      */
     readonly providerCause?: { message: string; diagnostics: CodexRealtimeDiagnostics },
+    /** How long the provider asked to wait before another try, when it said. */
+    readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
     this.name = "CodexRealtimeBrokerError";

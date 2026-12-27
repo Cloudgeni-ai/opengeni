@@ -613,6 +613,9 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
             details: {
               reason: error.reason,
               ...(error.providerStatus === null ? {} : { providerStatus: error.providerStatus }),
+              ...(error.retryAfterSeconds === null
+                ? {}
+                : { retryAfterSeconds: error.retryAfterSeconds }),
             },
           },
         },
