@@ -5,7 +5,7 @@
 // can't be overtaken. A caller may hold chats as an ordinary update of them does
 // (FOR NO KEY UPDATE), but none FOR UPDATE: a write may also point to chats it
 // didn't name, and would wait for that lock. Only a deletion holds chats that
-// way, so it takes the counter row without waiting (`dropTasksOfDeletedChats`).
+// way, so it waits only shortly for the counter row (`dropTasksOfDeletedChats`).
 //
 // Rights are checked here, from the asking chat. Row-level security must not
 // hide anything meanwhile, so the transaction runs without a person: a count on
@@ -21,6 +21,8 @@ import {
   agentTasks,
   agentTaskTold,
 } from "../schema";
+import { nestedPostgresSqlState } from "../persistence-errors";
+import { WorkspaceControlBusyError } from "../session-control/workspace-lock";
 import { anyOf } from "../sql-arrays";
 import { storedText } from "../stored-text";
 import {
@@ -96,7 +98,6 @@ async function lock(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   chats: (string | null)[],
-  noWait = false,
 ): Promise<number> {
   const named = [...new Set(chats.filter((id) => id !== null))].sort();
   if (named.length > 0) {
@@ -108,12 +109,31 @@ async function lock(
     rawRows<{ last_number: number }>(
       tx,
       sql`select last_number from agent_task_counters
-        where workspace_id = ${scope.workspaceId} for update ${noWait ? sql`nowait` : sql``}`,
+        where workspace_id = ${scope.workspaceId} for update`,
     );
   const [counter] = await take();
   if (counter) return counter.last_number;
   await tx.insert(agentTaskCounters).values(scope).onConflictDoNothing();
   return (await take())[0]!.last_number;
+}
+
+/** Shorter than PostgreSQL waits before it breaks a circle, so it never has to. */
+const DELETION_WAITS_AT_MOST_MS = 500;
+
+/** The same for a caller that holds chats for update. It gives up instead of waiting in a circle. */
+async function lockShortly(tx: AgentTaskTx, scope: AgentTaskScope): Promise<void> {
+  const [before] = await rawRows<{ timeout: string }>(
+    tx,
+    sql`select current_setting('lock_timeout') as timeout,
+      set_config('lock_timeout', ${`${DELETION_WAITS_AT_MOST_MS}ms`}, true)`,
+  );
+  try {
+    await lock(tx, scope, []);
+  } catch (error) {
+    if (nestedPostgresSqlState(error) !== "55P03") throw error;
+    throw new WorkspaceControlBusyError(scope.workspaceId, DELETION_WAITS_AT_MOST_MS);
+  }
+  await tx.execute(sql`select set_config('lock_timeout', ${before!.timeout}, true)`);
 }
 
 async function read(tx: AgentTaskTx, scope: AgentTaskScope, id: string): Promise<Row | null> {
@@ -852,8 +872,9 @@ export async function reopenAgentTask(
  * asked was gone already, is dropped unless a living chat owns it. A person's own
  * tasks stay, and so do those that waited for a person before. Settled tasks that
  * no chat is left for are deleted with their log.
- * The caller holds the chats for update, so this fails at once when another
- * write has the workspace's tasks, instead of waiting for each other.
+ * Chats that no task names need no lock: the caller holds them for update, so
+ * no task can come to name them meanwhile. Otherwise it waits only shortly for
+ * other writes, and throws `WorkspaceControlBusyError` before it changes anything.
  */
 export async function dropTasksOfDeletedChats(
   tx: AgentTaskTx,
@@ -862,14 +883,18 @@ export async function dropTasksOfDeletedChats(
   chats: string[],
 ): Promise<void> {
   if (chats.length === 0) return;
+  const gone = uuids(chats);
+  const names = (table: SQL, column: SQL) => sql`exists (select 1 from ${table}
+    where workspace_id = ${scope.workspaceId} and ${column} = any(${gone}))`;
   const [any] = await rawRows<{ found: boolean }>(
     tx,
-    sql`select exists (select 1 from agent_task_counters
-      where workspace_id = ${scope.workspaceId}) as found`,
+    sql`select ${names(sql`agent_tasks`, sql`owner_session_id`)}
+      or ${names(sql`agent_task_groups`, sql`asker_session_id`)}
+      or ${names(sql`agent_task_groups`, sql`asked_by_session_id`)}
+      or ${names(sql`agent_task_told`, sql`session_id`)} as found`,
   );
   if (!any!.found) return;
-  await lock(tx, scope, [], true);
-  const gone = uuids(chats);
+  await lockShortly(tx, scope);
   // What they were told in a turn that was cut off doesn't count, and nothing
   // will say so once their turns are gone.
   await tx.execute(sql`delete from agent_task_told told using ${facts.turns} heard_in

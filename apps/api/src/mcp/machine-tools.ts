@@ -19,6 +19,7 @@ import {
   provisionSandbox,
   requireLiveAgentAttemptAuthorization,
   runOnSandbox,
+  runOnToolResult,
   swapActiveSandbox,
   userSetupCardPayload,
 } from "@opengeni/core";
@@ -301,7 +302,7 @@ export function registerFleetTools(
                   vaultProviderRegistryFor(deps, { workspaceId: grant.workspaceId, subjectId }),
               )
             : null;
-        return json(
+        return runOnToolResult(
           await withUserSetupCard(
             await runOnSandbox(services, await fleetContext(), target, typedOp, {
               transientExecEnvironment: () => oneOffExecEnvironment(typedOp, target),
@@ -320,6 +321,7 @@ export function registerFleetTools(
             }),
             userSetupCard("run_on", target),
           ),
+          json,
         );
       } catch (error) {
         if (isSecretReferenceError(error)) {

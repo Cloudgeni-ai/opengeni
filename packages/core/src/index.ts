@@ -113,6 +113,7 @@ export * from "./default-session-model";
 export * from "./sandbox/compute-plane";
 export * from "./sandbox/output-release";
 export * from "./sandbox/fleet";
+export { runOnToolResult } from "./sandbox/run-on-output";
 export * from "./sandbox/agent-background-commands";
 export * from "./sandbox/routing";
 export { waitingConnectionInstance } from "./sandbox/waiting-connection";

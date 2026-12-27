@@ -71,6 +71,7 @@ import {
   SelfhostedSession,
   resolveConnectedMachineWorkspaceRoot,
   swapTargetEstablishability,
+  withBoundedOutputText,
   type BackendUnresolvableCode,
   type ControlRpc,
   type NatsRequestConnection,
@@ -80,6 +81,12 @@ import {
   type SelfhostedOperationResourcePolicy,
   type SelfhostedSessionDeps,
 } from "@opengeni/runtime/sandbox";
+import { MCP_MAX_RESPONSE_BYTES } from "@opengeni/runtime/mcp-network";
+import {
+  RUN_ON_KEEP_OUTPUT_UNITS,
+  RUN_ON_SHOWN_OUTPUT_TOKENS,
+  runOnFileTooLarge,
+} from "./run-on-output";
 import { directRequestAbandonCommand, relayConfigFromSettings } from "./routing";
 import { agentBackgroundCommandDeps } from "./agent-background-commands";
 import { createSecretResolver } from "../domain/vaults/secret-resolver";
@@ -1419,11 +1426,14 @@ export async function executeRunOnSelfhostedMachine(
       let res: Awaited<ReturnType<typeof session.exec>> | undefined;
       try {
         res = await runWithSecretCarry(prepared?.carry ?? null, () =>
-          session.execWithYield({
-            cmd: prepared?.text ?? op.cmd,
-            ...(op.workdir ? { workdir: op.workdir } : {}),
-            ...(machine.yieldTimeMs !== undefined ? { yieldTimeMs: machine.yieldTimeMs } : {}),
-          }),
+          session.execWithYield(
+            {
+              cmd: prepared?.text ?? op.cmd,
+              ...(op.workdir ? { workdir: op.workdir } : {}),
+              ...(machine.yieldTimeMs !== undefined ? { yieldTimeMs: machine.yieldTimeMs } : {}),
+            },
+            RUN_ON_KEEP_OUTPUT_UNITS,
+          ),
         );
       } finally {
         // Retained work still owns its private files. Only a terminal one-off
@@ -1438,6 +1448,7 @@ export async function executeRunOnSelfhostedMachine(
       const profileNote = credentialProfileNoteText(prepared?.notes);
       const credentialProfileNote = profileNote ? { credentialProfileNote: profileNote } : {};
       const githubNote = res.ghWithoutProxy ? { githubNote: GH_BLOCKED_ON_OLDER_CONNECTOR } : {};
+      const { stdout, stderr } = withBoundedOutputText(res, RUN_ON_SHOWN_OUTPUT_TOKENS);
       if (res.backgroundCommandId) {
         return {
           target,
@@ -1445,8 +1456,8 @@ export async function executeRunOnSelfhostedMachine(
           ok: true,
           state: "running",
           commandId: res.backgroundCommandId,
-          stdout: res.stdout,
-          stderr: res.stderr,
+          stdout,
+          stderr,
           exitCode: null,
           timedOut: false,
           deadlineMs,
@@ -1465,8 +1476,8 @@ export async function executeRunOnSelfhostedMachine(
         // the established non-zero-exit behavior, but never claim success when
         // the machine killed the child or returned no terminal exit proof.
         ok: !timedOut && hasTerminalExit,
-        stdout: res.stdout,
-        stderr: res.stderr,
+        stdout,
+        stderr,
         exitCode: res.exitCode,
         timedOut,
         deadlineMs,
@@ -1487,7 +1498,12 @@ export async function executeRunOnSelfhostedMachine(
       };
     }
     if (op.kind === "read") {
-      const bytes = await session.readFile({ path: op.path });
+      // One byte more than a result can hold tells that the file is too large.
+      const bytes = await session.readFile({
+        path: op.path,
+        maxBytes: MCP_MAX_RESPONSE_BYTES + 1,
+      });
+      if (bytes.byteLength > MCP_MAX_RESPONSE_BYTES) return runOnFileTooLarge(target);
       return {
         target,
         kind: "read",
