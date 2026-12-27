@@ -477,7 +477,7 @@ describe("a call that was already under way", () => {
     await live.controller.stop();
   });
 
-  test("a planned replacement on GPT-Live, which ends the old session first, reconnects", async () => {
+  test("a planned GPT-Live replacement on a host that must end the old session first reconnects", async () => {
     random.mockReturnValue(0);
     const live = call("connect", busyError(59), "connect");
     const model = (live.options.model = "opengeni-azure/gpt-live-1");
@@ -492,7 +492,7 @@ describe("a call that was already under way", () => {
     await controller.start();
     await live.clock.advance(920_000);
     expect(live.attempts).toHaveLength(2);
-    // The session is over, so the call must not look alive meanwhile.
+    // This peer can't exchange tracks. The session is over, so the call must not look alive meanwhile.
     expect(controller.snapshot()).toMatchObject({
       status: "recovering",
       busyRetry: {

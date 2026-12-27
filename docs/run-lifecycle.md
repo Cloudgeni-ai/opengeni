@@ -732,8 +732,23 @@ playback, or received WebRTC audio energy), every update sent to the connection
 is confirmed delivered, and neither side has said anything for three seconds. It rotates anyway five
 minutes after it fell due (twenty minutes into the connection by default),
 which stays well inside the shortest documented provider session lifetime
-(Azure OpenAI Realtime's thirty minutes). Recovery from a dead or disconnected
-peer is never deferred.
+(thirty minutes, for GPT-Live in a Microsoft Foundry voice agent; OpenAI and
+Azure publish no figure for GPT-Live itself). Recovery from a dead or
+disconnected peer is never deferred.
+A GPT-Live session gives its last words only when it is closed, so it is closed
+once its planned replacement is accepted, not before. The replacement connects
+without the microphone while the call goes on in the old session, and waits up
+to 15 seconds for a quiet moment. Then the old session gets no more updates, the
+microphone moves, the old session is closed, its last words are stored while it
+still owns the ledger, and the replacement is activated and silently told what
+was said since it was requested. If the voice was still speaking at the
+twenty-minute deadline, it is heard until it has finished. A replacement that is
+refused, late, failed or without a quiet moment is dropped without a word and
+tried again after the service's `Retry-After`, otherwise after a minute. If the
+old session ends by itself meanwhile, the call says it is recovering and the
+replacement takes over as soon as it is accepted. A host whose transport can't
+hold the microphone back (no `RTCRtpSender.replaceTrack`) still closes the old
+session first.
 The same-browser owner record also carries a versioned, bounded delegation
 replay journal. A delegation snapshot is written before it enters the bridge
 queue; successful sync advances the journal from the exact pending entry to its

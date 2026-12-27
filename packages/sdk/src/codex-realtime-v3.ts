@@ -176,7 +176,7 @@ export type CodexRealtimeV3BridgeOptions = {
   onSnapshot?: ((snapshot: CodexRealtimeV3BridgeSnapshot) => void) | undefined;
   onFatal?: ((fatal: CodexRealtimeV3BridgeFatal) => void) | undefined;
   /** A user or assistant turn's transcript became final. */
-  onFinalTranscript?: ((role: "user" | "assistant") => void) | undefined;
+  onFinalTranscript?: ((role: "user" | "assistant", text: string) => void) | undefined;
   /**
    * The call's clock, in milliseconds since the call recording started, or
    * null while there is none. When given, each finalized transcript line is
@@ -196,6 +196,19 @@ export type CodexRealtimeV3Bridge = {
    * settled quiet moment.
    */
   quietForMs(): number | null;
+  /**
+   * Prepare this connection for a successor that is already being connected,
+   * so each update is spoken once and none is lost between the two:
+   *
+   * - `requested`: updates still go out here. Silent ones are not recorded as
+   *   delivered, so the successor, which may have read the conversation before
+   *   them, is sent them too.
+   * - `switching`: nothing more goes out here; it waits for the successor.
+   * - `null`: there will be no successor. Everything is as before.
+   */
+  handover(phase: CodexRealtimeV3HandoverPhase | null): void;
+  /** Whether nothing sent here still waits to be confirmed delivered. */
+  deliveriesSettled(): boolean;
   ingest(payload: string): Promise<void>;
   flush(): Promise<void>;
   /** Stop accepting provider events, then durably drain everything already parsed. */
@@ -203,6 +216,8 @@ export type CodexRealtimeV3Bridge = {
   listen(): void;
   close(): void;
 };
+
+export type CodexRealtimeV3HandoverPhase = "requested" | "switching";
 
 type PendingInbound = {
   entry: SessionRealtimeInboundEntry;
@@ -261,8 +276,16 @@ export function createCodexRealtimeV3Bridge(
   // sent and which of its messages carry them. They become delivered once the
   // channel stayed healthy for the confirmation window, and are then recorded
   // durably so no later connection of this mode is sent them again.
-  const awaitingDelivery = new Map<number, { sentAt: number; from: number; to: number }>();
-  const deliveryChannel = options.events as Partial<RealtimeContextDeliveryChannel>;
+  const awaitingDelivery = new Map<
+    number,
+    { sentAt: number; from: number; to: number; silent: boolean }
+  >();
+  let handoverPhase: CodexRealtimeV3HandoverPhase | null = null;
+  // Delivered here during a handover, and left for the successor as well.
+  let deliveredForSuccessor: number[] = [];
+  const deliveryChannel = options.events as Partial<
+    RealtimeContextDeliveryChannel & { transcriptPending(): boolean }
+  >;
   const contextMark = (): number => deliveryChannel.contextMark?.() ?? 0;
   let providerDelivered: number[] = [];
   let lastActivityAt: number | null = null;
@@ -384,13 +407,19 @@ export function createCodexRealtimeV3Bridge(
       }
       if (sent.sentAt > confirmedBefore) continue;
       awaitingDelivery.delete(sequence);
-      providerDelivered.push(sequence);
+      if (handoverPhase && sent.silent) deliveredForSuccessor.push(sequence);
+      else providerDelivered.push(sequence);
     }
   };
 
-  const markSent = (sequence: number, from: number): void => {
-    sentSequences.add(sequence);
-    awaitingDelivery.set(sequence, { sentAt: now(), from, to: contextMark() });
+  const markSent = (entry: SessionRealtimeLedgerEntry, from: number): void => {
+    sentSequences.add(entry.sequence);
+    awaitingDelivery.set(entry.sequence, {
+      sentAt: now(),
+      from,
+      to: contextMark(),
+      silent: !spokenOutbound(entry),
+    });
   };
 
   const triggerFatalCode = (code: CodexRealtimeV3BridgeFatal["code"], message: string): void => {
@@ -697,7 +726,7 @@ export function createCodexRealtimeV3Bridge(
       }
       // Persist final inbound fragments even after the provider starts closing.
       // Outbound context not delivered here reaches the next connection.
-      if (options.events.readyState !== "open") {
+      if (options.events.readyState !== "open" || handoverPhase === "switching") {
         publish();
         continue;
       }
@@ -727,7 +756,7 @@ export function createCodexRealtimeV3Bridge(
             progress,
             connectionDelegationItemIds.has(entry.delegationItemId),
           );
-          for (const candidate of progress) markSent(candidate.sequence, from);
+          for (const candidate of progress) markSent(candidate, from);
           continue;
         }
         sendOutbound(
@@ -736,7 +765,7 @@ export function createCodexRealtimeV3Bridge(
           entry.delegationItemId !== null &&
             connectionDelegationItemIds.has(entry.delegationItemId),
         );
-        markSent(entry.sequence, from);
+        markSent(entry, from);
         if (
           entry.kind === "session_update" &&
           entry.payload.source === "human_input" &&
@@ -912,7 +941,7 @@ export function createCodexRealtimeV3Bridge(
         );
         if (durable) {
           finalizedTurnIds.add(event.turnId);
-          options.onFinalTranscript?.(event.role);
+          options.onFinalTranscript?.(event.role, event.transcript);
           if (coveredByDelegationItemId) {
             pendingDelegationUserTranscript = null;
           } else {
@@ -955,9 +984,21 @@ export function createCodexRealtimeV3Bridge(
     snapshot,
     quietForMs: () => {
       if (speaking || heldDelegations.size > 0) return null;
+      if (deliveryChannel.transcriptPending?.()) return null;
       confirmDeliveries();
       if (awaitingDelivery.size > 0) return null;
       return lastActivityAt === null ? Number.POSITIVE_INFINITY : now() - lastActivityAt;
+    },
+    handover: (phase) => {
+      handoverPhase = phase;
+      if (phase === null) {
+        providerDelivered.push(...deliveredForSuccessor);
+        deliveredForSuccessor = [];
+      }
+    },
+    deliveriesSettled: () => {
+      confirmDeliveries();
+      return awaitingDelivery.size === 0;
     },
     ingest,
     flush: () => requestFlush(true),
@@ -1165,6 +1206,28 @@ const EARLIER_DELEGATION_RESULT = "Result of work requested earlier in this call
 const EARLIER_DELEGATION_ERROR = "Work requested earlier in this call failed:";
 const EARLIER_DELEGATION_PROGRESS = "Progress on work requested earlier in this call:";
 
+function outboundChannel(
+  entry: SessionRealtimeLedgerEntry,
+): "speakable" | "commentary" | undefined {
+  return entry.payload.channel === "speakable" || entry.payload.channel === "commentary"
+    ? entry.payload.channel
+    : entry.payload.channel === null
+      ? undefined
+      : entry.kind === "session_update"
+        ? "commentary"
+        : undefined;
+}
+
+/** Whether the voice is asked to say this entry aloud, as `sendOutbound` sends it. */
+function spokenOutbound(entry: SessionRealtimeLedgerEntry): boolean {
+  if (entry.kind === "delegation_progress") return false;
+  const outcome = entry.kind === "delegation_result" || entry.kind === "error";
+  return (
+    (outboundChannel(entry) ??
+      (outcome && entry.delegationItemId !== null ? "speakable" : undefined)) === "speakable"
+  );
+}
+
 function sendOutbound(
   events: RTCDataChannel,
   entry: SessionRealtimeLedgerEntry,
@@ -1172,14 +1235,7 @@ function sendOutbound(
 ): void {
   if (events.readyState !== "open") throw new Error("Codex realtime data channel is not open");
   const text = entry.text ?? JSON.stringify(entry.payload);
-  const payloadChannel =
-    entry.payload.channel === "speakable" || entry.payload.channel === "commentary"
-      ? entry.payload.channel
-      : entry.payload.channel === null
-        ? undefined
-        : entry.kind === "session_update"
-          ? "commentary"
-          : undefined;
+  const payloadChannel = outboundChannel(entry);
   const delegationOutcome =
     (entry.kind === "delegation_result" || entry.kind === "error") && entry.delegationItemId;
   // A call opening is one invitation to speak. If the details span appends,

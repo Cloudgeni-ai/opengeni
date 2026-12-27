@@ -320,6 +320,12 @@ export type RealtimeControllerTransportStarter = (input: {
   voiceSettings?: RealtimeVoiceSettings | undefined;
   signal: AbortSignal;
   media: MediaStream;
+  /**
+   * Connect without sending `media` until the controller calls the session's
+   * `setMicrophoneTrack`. Only asked of a transport whose sessions have both
+   * `drain` and `setMicrophoneTrack`, for a planned replacement.
+   */
+  holdMicrophone?: boolean | undefined;
   onEventsCreated(events: RTCDataChannel): void;
   onAudibleOutputState(state: CodexRealtimeAudibleOutputState): void;
   onMicrophoneEnded(): void;
@@ -384,6 +390,11 @@ export type ConnectionRuntime = {
   generation: number;
   transport: CodexRealtimeWebrtcSession;
   bridge: CodexRealtimeV3Bridge;
+  /**
+   * When a planned replacement no longer waits for a quiet moment (ms, `now`);
+   * null until the first one is due.
+   */
+  replaceBy: number | null;
   /** Whether the path is healthy and the session on it is still open. */
   connected(): boolean;
   /** Watches the live call for silent audio; absent where stats are unavailable. */

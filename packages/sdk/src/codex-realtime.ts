@@ -79,6 +79,12 @@ export type StartCodexRealtimeWebrtcOptions = {
   /** Reuse a caller-owned microphone across transparent connection rotations. */
   media?: MediaStream | undefined;
   /**
+   * Connect without sending the microphone: the audio section carries no track
+   * until `setMicrophoneTrack` attaches one. For a connection that is to take
+   * over from one the person is still talking to.
+   */
+  holdMicrophone?: boolean | undefined;
+  /**
    * Audio element that plays the provider's remote WebRTC track. Without one,
    * this low-level transport leaves the track to the caller; the realtime
    * controllers always supply one (see `defaultRealtimeRemoteAudio`).
@@ -113,6 +119,12 @@ export type CodexRealtimeWebrtcSession = {
   setOutputMuted(muted: boolean): void;
   activateRemoteAudio(): void;
   retryAudibleOutput(): Promise<boolean>;
+  /**
+   * Send this microphone track on the connection, or no sound with null.
+   * Absent where the runtime can't exchange tracks without renegotiating;
+   * resolves false when the track could not be exchanged.
+   */
+  setMicrophoneTrack?(track: MediaStreamTrack | null): Promise<boolean>;
   /**
    * Send a video track (a camera or a screen) on the negotiated video
    * section, or stop sending with null. Absent when the connection has no
@@ -248,6 +260,7 @@ export async function startCodexRealtimeWebrtc(
   events.addEventListener("close", onChannelClose);
   events.addEventListener("error", onChannelError);
   let audioTracks: MediaStreamTrack[] = [];
+  let microphoneSender: RTCRtpSender | null = prepared?.sender ?? null;
   let videoSender: RTCRtpSender | null = prepared?.videoSender ?? null;
   const onMicrophoneEnded = (): void => {
     if (!stopped) options.onMicrophoneEnded?.();
@@ -308,7 +321,11 @@ export async function startCodexRealtimeWebrtc(
     }
     for (const track of audioTracks) {
       track.addEventListener?.("ended", onMicrophoneEnded);
-      if (!prepared?.sender) peerConnection.addTrack(track, media!);
+      if (!prepared?.sender && !options.holdMicrophone)
+        microphoneSender = peerConnection.addTrack(track, media!);
+    }
+    if (options.holdMicrophone && !microphoneSender) {
+      microphoneSender = peerConnection.addTransceiver("audio", { direction: "sendrecv" }).sender;
     }
     if (
       options.video &&
@@ -324,7 +341,7 @@ export async function startCodexRealtimeWebrtc(
     if (prepared?.sender && prepared.sdp) {
       // The sendrecv audio section already exists; replacing its null track
       // does not renegotiate SDP or open the microphone before Answer.
-      await prepared.sender.replaceTrack(audioTracks[0]!);
+      if (!options.holdMicrophone) await prepared.sender.replaceTrack(audioTracks[0]!);
       // A connection prepared in advance is for the SDP it was prepared with
       // (the same offer, perhaps without candidates gathered since).
       localSdp =
@@ -398,6 +415,20 @@ export async function startCodexRealtimeWebrtc(
         if (remoteStream) void playRemoteAudio();
       },
       retryAudibleOutput: playRemoteAudio,
+      ...(typeof microphoneSender?.replaceTrack === "function" &&
+      typeof peerConnection.addTransceiver === "function"
+        ? {
+            setMicrophoneTrack: async (track: MediaStreamTrack | null): Promise<boolean> => {
+              if (stopped || !microphoneSender) return false;
+              try {
+                await microphoneSender.replaceTrack(track);
+                return true;
+              } catch {
+                return false;
+              }
+            },
+          }
+        : {}),
       ...(videoSender
         ? {
             setVideoTrack: async (track: MediaStreamTrack | null): Promise<boolean> => {
