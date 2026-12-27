@@ -6,6 +6,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { sql } from "drizzle-orm";
 import { createDb, type Database, type DbClient, rawRows, withWorkspaceRls } from "../src/database";
 import type { AgentTaskChatFacts } from "../src/agent-tasks/facts";
+import { WorkspaceControlBusyError } from "../src/session-control/workspace-lock";
 import {
   addAgentTaskNeed,
   changeAgentTaskText,
@@ -136,8 +137,10 @@ describe("a mistake planted in the database is caught", () => {
       if (planted.plant) await shared!.admin.unsafe(planted.plant);
       try {
         let caught: string[] = [];
-        for (let seed = 1; caught.length === 0 && seed <= 12; seed += 1) {
+        // The first two catch them all today; the rest are there for when the player changes.
+        for (const seed of [5, 8, 6, 10, 1, 2, 3, 4]) {
           caught = await replay(seed, 20, planted.facts);
+          if (caught.length > 0) break;
         }
         expect(caught.length).toBeGreaterThan(0);
       } finally {
@@ -272,6 +275,7 @@ describe("writes at the same time", () => {
     const alive = new Set(chats);
     const failures: string[] = [];
     const refusals = new Set<string>();
+    let linked: { taskId: string; needsTaskId: string } | null = null;
 
     const act = async () => {
       const chat = pick([...alive]);
@@ -307,7 +311,12 @@ describe("writes at the same time", () => {
         }
         if (roll < 0.9) {
           const input = { taskId: task.id, needsTaskId: pick(rows).id };
-          return await addAgentTaskNeed(tx, scope, person, input);
+          // Half the time the other way round of the last link, which makes a circle.
+          const back = linked && { taskId: linked.needsTaskId, needsTaskId: linked.taskId };
+          const link = back && Math.random() < 0.5 ? back : input;
+          const added = await addAgentTaskNeed(tx, scope, person, link);
+          if (added.ok) linked = link;
+          return added;
         }
         if (roll < 0.95) {
           const input = { taskId: task.id, say: "Not needed." };
@@ -329,7 +338,9 @@ describe("writes at the same time", () => {
           return;
         } catch (error) {
           // Somebody else has the tasks or the chat: try again, never wait in a ring.
-          if (!/could not obtain lock/.test(`${error} ${(error as Error).cause}`)) throw error;
+          const busy = error instanceof WorkspaceControlBusyError;
+          const held = /could not obtain lock/.test(`${error} ${(error as Error).cause}`);
+          if (!busy && !held) throw error;
           await Bun.sleep(2 + Math.random() * 5);
         }
       }
