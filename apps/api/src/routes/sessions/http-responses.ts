@@ -174,7 +174,10 @@ export function sessionAuthorizationOperationForHttp(
   if (/^\/realtime\/[^/]+\/sync$/.test(suffix) && verb === "POST") {
     return "session.realtime.control";
   }
-  if (/^\/realtime\/[^/]+\/connections\/[^/]+\/activate$/.test(suffix) && verb === "POST") {
+  if (
+    /^\/realtime\/[^/]+\/connections\/[^/]+\/(?:activate|release)$/.test(suffix) &&
+    verb === "POST"
+  ) {
     return "session.realtime.control";
   }
   // The call's recording for the chat's agent; only the call's owner creates it.
