@@ -642,6 +642,18 @@ Realtime waits only about 20 seconds for a tool result before letting the model
 continue without one (which then invented answers) and drops a later result
 for that call. Canonical: `packages/sdk/src/realtime-websocket-transport.ts`.
 
+A provider runs one response at a time and refuses a request made while one
+runs. An answer therefore waits in the browser while a response runs or the
+person speaks, and is then sent together with one request, however many answers
+wait. Only that response settles it: Eleven Realtime leaves client text unread
+in the responses it starts itself. A refused or failed request is made again,
+an interrupted one is settled by the reply to the person, and every wait has a
+limit in case an event never arrives. Until the answer is spoken the channel
+reports `bufferedAmount` above zero, so the ledger does not record it as
+delivered and a replacement connection is sent it again. When the person
+interrupts, each output item is truncated at what was heard of that item.
+Canonical: `packages/sdk/src/realtime-response-requests.ts`.
+
 Eleven Realtime (`workspace-elevenlabs/eleven_realtime_v1_max`, the default,
 and `…_v1_mini`) is one such entry, billed to the workspace's own ElevenLabs
 API-key connection (`api.elevenlabs.io`, credential role `elevenlabs`). The

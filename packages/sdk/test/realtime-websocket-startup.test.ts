@@ -538,6 +538,15 @@ describe("context delivery to the voice model", () => {
       channel: "speakable",
       content: [{ type: "text", text: "The signing certificate expired yesterday." }],
     });
+    // It waits while the person speaks and the provider replies to them.
+    expect(timeline()).toHaveLength(2);
+    live.providerEvent({ type: "input_audio_buffer.speech_stopped" });
+    live.providerEvent({ type: "response.created", response: { id: "resp_reply" } });
+    expect(timeline()).toHaveLength(2);
+    live.providerEvent({
+      type: "response.done",
+      response: { id: "resp_reply", status: "completed" },
+    });
     expect(timeline()).toEqual([
       `output:${REALTIME_DELEGATION_PENDING_OUTPUT}`,
       "message:<execution_progress>\nLooking at the latest build logs.\n</execution_progress>",

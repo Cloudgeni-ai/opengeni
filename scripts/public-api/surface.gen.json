@@ -54003,6 +54003,18 @@
     "OpenGeniToolsClient": [
       "forWorkspace"
     ],
+    "RealtimeResponseRequests": [
+      "contextWaiting",
+      "owe",
+      "pending",
+      "requestRefused",
+      "responseActivity",
+      "responseEnded",
+      "responseStarted",
+      "speechStarted",
+      "speechStopped",
+      "stop"
+    ],
     "RecordingUploader": [
       "addChunk",
       "begin",
