@@ -141,6 +141,7 @@ function why(name: string, owner: string | null): string {
         failed: "failed",
         limit: "reached a limit",
         capacity: "has no model capacity",
+        stop: "was stopped",
       } as Record<string, string>
     )[event] ?? "stopped working on it";
   return `Its owner (${chat(owner)}) ${did}.`;

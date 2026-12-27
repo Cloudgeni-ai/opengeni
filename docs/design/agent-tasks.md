@@ -243,7 +243,7 @@ becomes news when the last thing in its way is settled.
 | Works, has a turn waiting, or will be continued by the goal engine | Goes on |
 | Waits for a person's answer or approval, or with `wait_for_input` | Goes on |
 | Archived, cancelled, paused, failed with nothing that starts another turn, stopped by a limit, its budget, credits or a model it may not use, or without model capacity for as long as today's `child_waiting_capacity` notice takes | Stopped |
-| Can still be told things and has heard of the task as it is now, but the engine doesn't continue it: its goal is paused for another reason, or the engine stopped continuing it | Has given up |
+| Can still be told things and has heard of the task as it is now, but the engine doesn't continue it: a person stopped it, its goal is paused for another reason, or the engine stopped continuing it | Has given up |
 | Deleted | Nobody owns the task |
 
 These are known facts. Silence is not one, and no timer ever takes a task from its owner.
@@ -508,7 +508,7 @@ only by its own work.
   and can work on. That happens in the transaction that marks the chat idle, so it can't be
   forgotten. The parent hears nothing then, as when a chat with a goal pauses between turns.
 - **No goal is made** for a chat that waits, has asked a person, waits for an account to be connected,
-  or can't go on. What it waits for starts it, or the rule finds who must hear.
+  that a person has stopped, or that can't go on. What it waits for starts it, or the rule finds who must hear.
 - **The goal ends** before its next continuation when the chat owns nothing it can work on, or has
   asked a person. So a chat isn't started just to find out that it still waits. Then the parent hears
   as today. If the chat can work on something later, a new turn tells it, and the goal is made again.
@@ -519,10 +519,13 @@ only by its own work.
 - **A chat with its own goal keeps it.** If tasks remain when that goal ends, the server's goal takes
   over. A goal of its own goes on while its tasks wait, since it may hold other work.
 - **Whoever changes the server's goal makes it the chat's own.** Clearing it doesn't help while a task
-  is left, since the server makes it again. Pausing it does.
+  is left, since the server makes it again. Pausing it does, and a paused one that is cleared is made
+  again as paused.
 - **The chat can't call it done** while such a task is open. The refusal says to settle the task,
   or to pause and say why. A pause means that the chat gave up, and whoever asked is told. It
-  ends when the tasks are settled.
+  ends when the tasks are settled, or when a turn brings the chat a task it hadn't heard of. A pause by
+  a person stays.
+- **Making or ending the goal is no new work.** A parent that has been told of an answer isn't told again.
 - Pacing, limits, budgets, pause and failures work as for any goal. A chat they
   stop is a chat that can't go on, and the rule finds the next one.
 

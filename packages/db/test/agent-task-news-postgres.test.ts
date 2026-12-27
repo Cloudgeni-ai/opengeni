@@ -1,14 +1,7 @@
 // News of tasks from the search to the turn that reads it, with real chats and
 // turns: who hears what, for whom that turn runs, and what counts as told.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import {
-  claimSessionWorkForAttempt,
-  markSessionAttemptQuiesced,
-  searchAndSendAgentTaskNews,
-  settleSessionAttemptInterruptions,
-  stopSessionWorkstreamInTransaction,
-  withWorkspaceSubjectSessionActivityRls,
-} from "../src";
+import { claimSessionWorkForAttempt, searchAndSendAgentTaskNews } from "../src";
 import { AGENT_TASK_CHAT_FACTS } from "../src/agent-tasks/chat-facts";
 import { sendAgentTaskNews } from "../src/agent-tasks/deliver";
 import type { AgentTaskNews } from "../src/agent-tasks/news";
@@ -41,7 +34,8 @@ import {
   search,
   messages,
   cancel,
-  type Turn,
+  interrupted,
+  stop,
   useAgentTaskChats,
 } from "./fixtures/agent-task-chats";
 
@@ -171,30 +165,6 @@ test("two people's tasks come in a turn for each", async () => {
   ]);
 });
 
-/** The person stops the chat. */
-const stop = (sessionId: string, person = world.ada) =>
-  withWorkspaceSubjectSessionActivityRls(client.db, world.scope.workspaceId, person, (tx) =>
-    stopSessionWorkstreamInTransaction(tx, {
-      ...world.scope,
-      sessionId,
-      actor: { type: "human", subjectId: person },
-      operationKey: crypto.randomUUID(),
-    }),
-  );
-/** The worker sees that its turn was stopped, and ends it. */
-async function interrupted({ sessionId, input }: Turn): Promise<void> {
-  const { attemptId, workflowId, workflowRunId, dispatchId } = input;
-  const { workspaceId } = world.scope;
-  await settleSessionAttemptInterruptions(client.db, workspaceId, sessionId, attemptId);
-  await markSessionAttemptQuiesced(client.db, {
-    ...world.scope,
-    sessionId,
-    attemptId,
-    temporalWorkflowId: workflowId,
-    temporalWorkflowRunId: workflowRunId,
-    temporalActivityId: dispatchId,
-  });
-}
 const ownerOf = async (task: string) =>
   (await shared!.admin`select owner_session_id as owner from agent_tasks where id = ${task}`)[0]!
     .owner;

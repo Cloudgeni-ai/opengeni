@@ -16,7 +16,7 @@ import {
 } from "@opengeni/contracts";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { endAgentTasksGoal } from "../agent-tasks/goal";
+import { endAgentTasksGoal, isAgentTasksGoal } from "../agent-tasks/goal";
 import { sharedPoolSubscriptionAuthoritySnapshotsInTransaction } from "../accepted-subscription-authority";
 import {
   type Database,
@@ -39,6 +39,7 @@ import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
 import { readSubscriptionCoreWaiterInTransaction } from "../subscriptions/capacity-waits";
 import { transactionNow } from "../transaction-clock";
+import { keepResultReportedTx } from "./child-outbox";
 import { mapEvent } from "./event-rows";
 import { mapSessionGoal } from "./goals";
 import { MAX_INTERNAL_UPDATE_BYTES, internalUpdateEventMember } from "./system-update-batches";
@@ -681,7 +682,11 @@ export async function materializeGoalContinuation(
         }
 
         // Its row says when the server made it for tasks. Then it ends with them.
-        const ended = await endAgentTasksGoal(tx, session, goalRead, session.lastSequence + 1);
+        const ended = isAgentTasksGoal(goalRead)
+          ? await keepResultReportedTx(tx, session, () =>
+              endAgentTasksGoal(tx, session, goalRead, session.lastSequence + 1),
+            )
+          : null;
         if (ended) return { action: "paused", events: [ended] } as const;
 
         // Idle backoff between CONSECUTIVE no-input continuations. This is

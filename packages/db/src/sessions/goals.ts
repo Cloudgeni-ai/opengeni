@@ -493,13 +493,17 @@ export async function clearSessionGoal(
         if (!event) {
           throw new Error("Failed to append goal.cleared event");
         }
-        // An idle chat with a task left to work on goes on with it. Pausing stops it.
+        // An idle chat with a task left to work on goes on with it. Pausing stops it,
+        // and clearing a paused goal doesn't start it.
         const inTx = tx as unknown as Database;
         const goesOn =
           session.status === "idle" &&
           session.activeTurnId === null &&
           (await agentTaskDuties(inTx, session)).ready
-            ? await startAgentTasksGoal(inTx, session, sequence + 1, { answered: false })
+            ? await startAgentTasksGoal(inTx, session, sequence + 1, {
+                answered: false,
+                ...(existing.status === "paused" ? { paused: existing } : {}),
+              })
             : null;
         return {
           cleared: true,

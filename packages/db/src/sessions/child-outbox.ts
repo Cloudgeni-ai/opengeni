@@ -19,7 +19,12 @@ import {
 import { type SQL, and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { agentTaskAnswerText, settleAgentTasksWithAnswer } from "../agent-tasks/answer";
-import { agentTaskDuties, endAgentTasksGoal, startAgentTasksGoal } from "../agent-tasks/goal";
+import {
+  agentTaskDuties,
+  endAgentTasksGoal,
+  isAgentTasksGoal,
+  startAgentTasksGoal,
+} from "../agent-tasks/goal";
 import {
   boundedChildProgressNote,
   childAdmissionBlockedDedupeKey,
@@ -277,12 +282,10 @@ export async function settleSessionIdleWithParentOutbox(
           ),
         )
         .limit(1);
-      if (goal?.status === "paused") {
-        const ended = await endAgentTasksGoal(
-          tx as unknown as Database,
-          session,
-          goal,
-          sequence + 1,
+      if (goal?.status === "paused" && isAgentTasksGoal(goal)) {
+        const paused = goal;
+        const ended = await keepResultReportedTx(tx as unknown as Database, session, () =>
+          endAgentTasksGoal(tx as unknown as Database, session, paused, sequence + 1),
         );
         if (ended) {
           sequence += 1;
@@ -349,9 +352,9 @@ export async function settleSessionIdleWithParentOutbox(
         goal?.status === "active";
       const duties = ongoingWork ? null : await agentTaskDuties(tx as unknown as Database, session);
       const startGoal = async (answered: boolean) => {
-        const event = await startAgentTasksGoal(tx as unknown as Database, session, sequence + 1, {
-          answered,
-        });
+        const event = await keepResultReportedTx(tx as unknown as Database, session, () =>
+          startAgentTasksGoal(tx as unknown as Database, session, sequence + 1, { answered }),
+        );
         if (event) {
           sequence += 1;
           events.push(event);
@@ -461,6 +464,30 @@ async function reportedChildIdleEpisodeTx(tx: Database, session: IdleEpisodeSess
         latest: String(row.latest),
       }
     : null;
+}
+
+/**
+ * The server makes and ends its goal for tasks without a turn in between. That is
+ * no new work: what the parent has been told stays told, now with the event's key.
+ */
+export async function keepResultReportedTx(
+  tx: Database,
+  session: ChildOutboxSession & { workspaceId: string },
+  change: () => Promise<SessionEvent | null>,
+): Promise<SessionEvent | null> {
+  const reported = session.parentSessionId ? await reportedChildIdleEpisodeTx(tx, session) : null;
+  const event = await change();
+  if (event && reported) {
+    await enqueueChildLifecycleNoticeOutboxTx(tx, session.workspaceId, session, {
+      dedupeKey: `child-completion:${session.id}:${event.sequence}`,
+      kind: "child_terminal_result",
+      classification: "success",
+      summary: "The goal for its tasks changed without a turn.",
+      duplicateOfIdleEpisode: reported.original,
+      payload: { type: "child_terminal_result", childSessionId: session.id, status: "idle" },
+    });
+  }
+  return event;
 }
 
 // The session event fence is held. Keep the legacy newest-non-status key

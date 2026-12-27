@@ -38,6 +38,7 @@ import { anyOf } from "../sql-arrays";
 import { peopleWhoLeft } from "../sessions/system-update-batches";
 import { AGENT_TASK_CHAT_FACTS, agentTaskChatFactsAsWaitEnds } from "./chat-facts";
 import { type AgentTaskChatFacts, type AgentTaskScope, idList, toldCounts } from "./facts";
+import { resumeAgentTasksGoal } from "./goal";
 import { type AgentTaskNews, readAgentTaskNews } from "./news";
 import { AGENT_TASK_NEWS_ROOM, agentTaskNewsText } from "./news-text";
 import { assignmentName } from "./rules";
@@ -582,5 +583,9 @@ export async function refreshAgentTaskNews(
         ),
       );
   }
-  return { events: events.length, news, held };
+  let written = events.length;
+  if ([...news.values()].some((told) => told.assignments.length > 0)) {
+    if (await resumeAgentTasksGoal(tx, session, firstSequence + written)) written += 1;
+  }
+  return { events: written, news, held };
 }

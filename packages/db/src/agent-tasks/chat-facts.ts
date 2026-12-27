@@ -89,12 +89,17 @@ const chats = (waitOver: string | null) => sql`(
         where ${WAITING_CARD} and card.posted_turn_id is not null) as wait_turn_ids,
     case when stop.stopped is null and s.status = 'idle' and s.active_turn_id is null
         and wait.turn is null and s.awaiting_connection_since is null
-        and (goal.status = 'paused' or goal.status = 'active' and (
+        and (goal.status = 'paused'
+          or last.status = 'cancelled' and goal.status is distinct from 'active'
+          or goal.status = 'active' and (
           goal.continuation_suppressed_turn_id = last.id
           or last.status = 'failed' and ${lastEvent(sql`e.type = 'turn.failed'
             and e.payload ->> 'code' = 'context_compaction_failed'`)}))
         and not ${asksPerson}
-      then case when goal.status = 'paused' then concat_ws('.', 'goal:' || goal.version, last.id)
+      then case
+        -- A person stopped it. That stays so if they clear the goal it paused.
+        when last.status = 'cancelled' and goal.status is distinct from 'active' then 'stop:' || last.id
+        when goal.status = 'paused' then concat_ws('.', 'goal:' || goal.version, last.id)
         else 'held:' || last.id end
       end as gave_up
   from sessions s

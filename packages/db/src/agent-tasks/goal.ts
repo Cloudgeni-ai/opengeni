@@ -24,9 +24,9 @@ type Goal = Pick<typeof schema.sessionGoals.$inferSelect, "id" | "metadata" | "s
 /** In a goal's metadata: the server made it for tasks, after this turn. */
 const MARK = "agentTasks";
 const FOR_TASKS =
-  "Settle the tasks you own with task_set: done, or dropped with the reason. task_read lists them.";
+  "Finish the work in the tasks you own, then settle each with task_set: done with the result, or dropped with the reason. task_read lists them.";
 const FOR_ANSWER =
-  "Finish the task you were started for. Your final answer settles it. If it can't be done, drop it with task_set and the reason.";
+  "Finish the work you were started for and give the result in your final answer, which settles your task. If it can't be done, drop it with task_set and the reason.";
 
 export const isAgentTasksGoal = (goal: Pick<Goal, "metadata">) => MARK in goal.metadata;
 
@@ -81,7 +81,8 @@ async function stands(tx: Database, chat: Pick<Chat, "accountId" | "workspaceId"
       where s.workspace_id = ${chat.workspaceId} and s.id = ${chat.id}`,
   );
   return {
-    stopped: now!.stopped !== null,
+    // Without a goal, `gave_up` says that a person stopped it.
+    stopped: now!.stopped !== null || now!.gave_up !== null,
     waits: card!.open || now!.wait_turn_ids.length > 0,
   };
 }
@@ -124,7 +125,14 @@ export async function startAgentTasksGoal(
   tx: Database,
   chat: Chat,
   sequence: number,
-  { answered }: { answered: boolean },
+  {
+    answered,
+    paused,
+  }: {
+    answered: boolean;
+    /** The paused goal it replaces: it stays paused, so that nobody is told of that again. */
+    paused?: Pick<typeof schema.sessionGoals.$inferSelect, "pausedReason" | "version">;
+  },
 ): Promise<SessionEvent | null> {
   const goals = schema.sessionGoals;
   const [before] = await tx.select().from(goals).where(eq(goals.sessionId, chat.id)).for("update");
@@ -173,15 +181,22 @@ export async function startAgentTasksGoal(
           workspaceId: chat.workspaceId,
           sessionId: chat.id,
           continuationWakeRevision: 1,
+          ...(paused && {
+            status: "paused",
+            pausedReason: paused.pausedReason,
+            version: paused.version,
+            continuationObservedRevision: 1,
+          }),
         })
         .returning();
-  await enqueueSessionWorkflowWakeInTransaction(tx, {
-    accountId: chat.accountId,
-    workspaceId: chat.workspaceId,
-    sessionId: chat.id,
-    temporalWorkflowId: chat.temporalWorkflowId ?? `session-${chat.id}`,
-    reason: "goal_set",
-  });
+  if (!paused)
+    await enqueueSessionWorkflowWakeInTransaction(tx, {
+      accountId: chat.accountId,
+      workspaceId: chat.workspaceId,
+      sessionId: chat.id,
+      temporalWorkflowId: chat.temporalWorkflowId ?? `session-${chat.id}`,
+      reason: "goal_set",
+    });
   return await append(tx, chat, sequence, "goal.set", {
     goalId: goal!.id,
     text: goal!.text,
@@ -190,6 +205,45 @@ export async function startAgentTasksGoal(
     mutationPolicy: goal!.mutationPolicy,
     actor: "api",
     replaced: before !== undefined,
+  });
+}
+
+/**
+ * Such a goal goes on after the chat paused it, when the turn that starts brings a
+ * task the chat hadn't heard of. A pause by a person stays.
+ */
+export async function resumeAgentTasksGoal(
+  tx: Database,
+  chat: Chat,
+  sequence: number,
+): Promise<SessionEvent | null> {
+  const goals = schema.sessionGoals;
+  const [goal] = await tx.select().from(goals).where(eq(goals.sessionId, chat.id)).for("update");
+  if (!goal || !isAgentTasksGoal(goal)) return null;
+  if (goal.status !== "paused" || goal.pausedReason !== "agent") return null;
+  const [resumed] = await tx
+    .update(goals)
+    .set({
+      status: "active",
+      rationale: null,
+      pausedReason: null,
+      version: goal.version + 1,
+      continuationWakeRevision: goal.continuationWakeRevision + 1,
+      ...SESSION_GOAL_CONTINUATION_EPOCH_RESET,
+      ...SESSION_GOAL_SUPPRESSION_CLEARED,
+      updatedAt: new Date(),
+    })
+    .where(eq(goals.id, goal.id))
+    .returning();
+  return await append(tx, chat, sequence, "goal.resumed", {
+    goalId: goal.id,
+    text: goal.text,
+    version: resumed!.version,
+    objectiveRevision: goal.objectiveRevision,
+    mutationPolicy: goal.mutationPolicy,
+    actor: "system",
+    reason: "external_input",
+    cause: { kind: "agent_message" },
   });
 }
 

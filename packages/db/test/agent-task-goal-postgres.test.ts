@@ -21,6 +21,7 @@ import {
   give,
   goOn,
   idle,
+  interrupted,
   lead,
   messages,
   notices,
@@ -29,6 +30,7 @@ import {
   settle,
   shared,
   states,
+  stop,
   tasksOn,
   type Turn,
   useAgentTaskChats,
@@ -264,4 +266,133 @@ test("clearing the goal of an idle chat doesn't leave its task lying", async () 
   const cleared = await clearSessionGoal(client.db, world.scope.workspaceId, other);
   expect(cleared.events).toHaveLength(1);
   expect(await goal(other)).toBeNull();
+});
+
+const drops = async (turn: Turn, taskId: string) => {
+  const word = { taskId, say: "No need." };
+  await run((tx) => dropAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by(turn), word));
+};
+
+test("a person's Stop holds a chat that has no goal, and whoever asked is told", async () => {
+  const { turn } = await works();
+  const { cardId } = await world.post(worker, "Which colour?");
+  await end(turn, "completed", "Which colour?");
+  await idle(worker);
+  await world.settle(cardId);
+  const second = await begin(worker);
+  await stop(worker);
+  await interrupted(second);
+  await idle(worker);
+  expect(await goal()).toBeNull();
+  expect((await goOn()).action).toBe("none");
+  await search();
+  expect((await claim(lead))!.news.join("\n")).toContain("was stopped");
+
+  // The next message starts it, and then it goes on.
+  await end(await begin(worker));
+  await idle(worker);
+  expect(await goal()).toMatchObject({ status: "active", forTasks: true });
+});
+
+test("a Stop in the turn that first heard of a task is told too", async () => {
+  const { turn } = await works();
+  await stop(worker);
+  await interrupted(turn);
+  await idle(worker);
+  expect(await goal()).toBeNull();
+  await search();
+  expect(await claim(worker)).toBeNull();
+  expect((await claim(lead))!.news.join("\n")).toContain("was stopped");
+});
+
+test("clearing a paused goal starts nothing, and nobody is told again", async () => {
+  const { turn } = await works();
+  await end(turn);
+  await idle(worker);
+  const second = (await goOn()).next!;
+  await pause(second);
+  await end(second);
+  await idle(worker);
+  await search();
+  await end((await claim(lead))!);
+  await clearSessionGoal(client.db, world.scope.workspaceId, worker);
+  expect(await goal()).toMatchObject({ status: "paused", forTasks: true });
+  expect((await goOn()).action).not.toBe("continue");
+  const before = await messages(lead);
+  await search();
+  expect(await messages(lead)).toEqual(before);
+
+  // The same after a Stop has paused it.
+  const third = await begin(worker);
+  await stop(worker);
+  await interrupted(third);
+  await idle(worker);
+  await search();
+  await end((await claim(lead))!);
+  const then = await messages(lead);
+  await clearSessionGoal(client.db, world.scope.workspaceId, worker);
+  expect((await goOn()).action).not.toBe("continue");
+  await search();
+  expect(await messages(lead)).toEqual(then);
+});
+
+test("an answer is reported once when the goal ends without a turn", async () => {
+  const { task, turn } = await works();
+  await end(turn);
+  await idle(worker);
+  const second = (await goOn()).next!;
+  await pause(second);
+  await end(second, "completed", "I can't go on.");
+  await idle(worker);
+  expect(await notices()).toEqual(["pending"]);
+  await drops(await begin(lead), task);
+  await idle(worker);
+  await idle(worker);
+  expect(await goal()).toMatchObject({ status: "completed" });
+  expect(await notices()).toEqual(["pending"]);
+});
+
+test("a task the answer left open, and that is dropped then, brings no second notice", async () => {
+  const { task, turn } = await works({ settledByAnswer: true });
+  await end(turn, "completed");
+  await idle(worker);
+  expect(await notices()).toEqual(["pending"]);
+  await drops(await begin(lead), task);
+  expect((await goOn()).action).toBe("paused");
+  await idle(worker);
+  await idle(worker);
+  expect(await notices()).toEqual(["pending"]);
+});
+
+test("a new task starts the goal again that the chat had paused, but not one a person paused", async () => {
+  const { turn } = await works();
+  await end(turn);
+  await idle(worker);
+  const second = (await goOn()).next!;
+  await pause(second);
+  await end(second);
+  await idle(worker);
+  await search();
+  const asking = (await claim(lead))!;
+  const [next] = await give(asking, [{ title: "Part 2", owner: worker }]);
+  await end(asking);
+  await idle(lead);
+  await search();
+  const third = (await claim(worker))!;
+  expect(await goal()).toMatchObject({ status: "active", forTasks: true });
+  await end(third, "completed", "Part 2 begun.");
+  await idle(worker);
+  await search();
+  expect(await messages(lead)).toEqual(["delivered"]);
+  const fourth = (await goOn()).next!;
+  await settle(fourth, next!, "Fixed.");
+
+  await stop(worker);
+  await interrupted(fourth);
+  await idle(worker);
+  expect(await goal()).toMatchObject({ status: "paused" });
+  await give(await begin(lead), [{ title: "Part 3", owner: worker }]);
+  await search();
+  expect(await claim(worker)).not.toBeNull();
+  expect(await goal()).toMatchObject({ status: "paused" });
 });

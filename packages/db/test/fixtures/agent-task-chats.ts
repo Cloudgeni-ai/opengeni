@@ -10,10 +10,13 @@ import {
   type Database,
   type DbClient,
   listSessionSystemUpdatesForTurn,
+  markSessionAttemptQuiesced,
   materializeGoalContinuation,
   searchAndSendAgentTaskNews,
+  settleSessionAttemptInterruptions,
   settleSessionIdleWithParentOutbox,
   settleSessionInputWait,
+  stopSessionWorkstreamInTransaction,
   submitHumanPromptInTransaction,
   waitForSessionInputWithEvent,
   withWorkspaceRls,
@@ -283,6 +286,31 @@ export async function idle(sessionId: string) {
   expect(settled.action).toBe("settled");
 }
 
+/** The person stops the chat. */
+export const stop = (sessionId: string, person = world.ada) =>
+  withWorkspaceSubjectSessionActivityRls(client.db, world.scope.workspaceId, person, (tx) =>
+    stopSessionWorkstreamInTransaction(tx, {
+      ...world.scope,
+      sessionId,
+      actor: { type: "human", subjectId: person },
+      operationKey: crypto.randomUUID(),
+    }),
+  );
+/** The worker sees that its turn was stopped, and ends it. */
+export async function interrupted({ sessionId, input }: Turn): Promise<void> {
+  const { attemptId, workflowId, workflowRunId, dispatchId } = input;
+  const { workspaceId } = world.scope;
+  await settleSessionAttemptInterruptions(client.db, workspaceId, sessionId, attemptId);
+  await markSessionAttemptQuiesced(client.db, {
+    ...world.scope,
+    sessionId,
+    attemptId,
+    temporalWorkflowId: workflowId,
+    temporalWorkflowRunId: workflowRunId,
+    temporalActivityId: dispatchId,
+  });
+}
+
 export const states = async () =>
   (
     await shared!.admin<{ state: string }[]>`select state from agent_tasks
@@ -294,5 +322,5 @@ export const notices = async () =>
   (
     await shared!.admin<{ status: string }[]>`select status from session_system_update_outbox
       where workspace_id = ${world.scope.workspaceId} and kind = 'child_terminal_result'
-      order by created_at, id`
+        and not lineage ? 'duplicateOfIdleEpisode' order by created_at, id`
   ).map((row) => row.status);

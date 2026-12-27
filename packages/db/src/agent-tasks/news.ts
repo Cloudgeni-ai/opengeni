@@ -147,11 +147,15 @@ async function whichStand(
   await chats.read(ready.map((task) => task.owner));
   const ownerOf = (task: { owner: string | null }) =>
     task.owner === null ? null : chats.get(task.owner);
-  // What a chat hasn't heard of yet starts it, so it can't have given that up.
+  // What a chat hasn't heard of yet starts it, so it can't have given that up. What a
+  // turn heard that a person stopped doesn't.
   const givenUp = ready.filter((task) => {
     const owner = ownerOf(task);
     return owner !== null && owner.stopped === null && owner.gave_up !== null;
   });
+  const stoppedTurns = [...new Set(givenUp.map((task) => ownerOf(task)!.gave_up!))].flatMap(
+    (name) => (name.startsWith("stop:") ? [name.slice("stop:".length)] : []),
+  );
   const heard = new Set(
     givenUp.length === 0
       ? []
@@ -160,7 +164,12 @@ async function whichStand(
             tx,
             sql`select t.id from ${idList(givenUp.map((task) => task.id))} asked (id)
               join agent_tasks t on t.workspace_id = ${scope.workspaceId} and t.id = asked.id
-              where ${ownerHeard(facts)}`,
+              where ${ownerHeard(facts)} or exists (
+                select 1 from agent_task_told told
+                join ${idList(stoppedTurns)} stopped (turn_id) on stopped.turn_id = told.turn_id
+                where told.workspace_id = t.workspace_id and told.task_id = t.id
+                  and told.session_id = t.owner_session_id and told.kind = 'assignment'
+                  and told.name = ${assignmentNameSql})`,
           )
         ).map((row) => row.id),
   );
