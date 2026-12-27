@@ -2519,12 +2519,12 @@ describe("a command that prints more than its worker holds", () => {
     expect(settlements[0]!.outputReceipt).toMatchObject({ exitSeq: String(after.length + 1) });
   });
 
-  for (const { name, count, receipt } of [
-    { name: "large", count: 40, receipt: false },
-    { name: "small", count: 4, receipt: true },
+  for (const { name, count, settlesAtOnce } of [
+    { name: "large", count: 40, settlesAtOnce: false },
+    { name: "small", count: 4, settlesAtOnce: true },
   ]) {
-    test(`an exit while a ${name} output is adopted ${receipt ? "proves" : "does not claim"} that all of it is stored`, async () => {
-      const { runner, transport, session, storedText, settlements, adopting } = storingRig();
+    test(`an exit while a ${name} output is adopted settles the command ${settlesAtOnce ? "at once" : "when its next read has stored all of it"}`, async () => {
+      const { runner, session, storedText, settlements, adopting } = storingRig();
       const frames = largeFrames(count);
       const opId = `${name}_race:0`;
       runner.script(opId, { frames, live: true, holdUntilCancel: true });
@@ -2545,20 +2545,15 @@ describe("a command that prints more than its worker holds", () => {
         session.execCommand({ cmd: "print", yieldTimeMs: 1, maxOutputTokens: 100 }),
       );
       expect(shownOutput(result)).toBe(truncateOutput(textOf(frames), 100).text);
-      expect(settlements).toHaveLength(1);
-      expect(settlements[0]!.outputReceipt !== undefined).toBe(receipt);
-      expect(storedText() === textOf(frames)).toBe(receipt);
-      // The runner still has all of it, for the command's collector.
-      const collected: string[] = [];
-      const read = await batchedReader(
-        runner,
-        transport,
-        OP_STREAM_CAPTURE_BATCH_UNITS,
-      ).readExisting(opId, 5_000, async (batch) => {
-        for (const frame of batch) collected.push(frame.chunk);
-      });
-      expect(read.outputReceipt).toMatchObject({ exitSeq: String(count + 1) });
-      expect(collected.join("")).toBe(textOf(frames));
+      // A command is never settled while part of its output is not stored.
+      expect(settlements).toHaveLength(settlesAtOnce ? 1 : 0);
+      expect(storedText() === textOf(frames)).toBe(settlesAtOnce);
+      if (!settlesAtOnce) {
+        expect(await session.refreshOwnedCommand("large-output")).toBe(true);
+        expect(storedText()).toBe(textOf(frames));
+        expect(settlements).toHaveLength(1);
+      }
+      expect(settlements[0]!.outputReceipt).toMatchObject({ exitSeq: String(count + 1) });
     });
   }
 

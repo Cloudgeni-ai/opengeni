@@ -1486,8 +1486,9 @@ counts bytes, lines and tokens as frames arrive, so its memory does not grow
 with what the command prints and the shown text is the same. When a command
 moves to the background, the first 2 Mi characters printed so far are stored
 with its adoption. Everything after that stays in the runner's retention until
-the command's next read or its collector stores it, in bounded batches. A
-custody receipt is recorded only once all of it is stored.
+the command's next read or its collector stores it, in bounded batches. The
+command counts as ended, with its custody receipt, only once all of it is
+stored.
 
 Foreground output can be released within a long turn once the exact tool's
 call/result receipt and structural output event are durable. The receipt preserves

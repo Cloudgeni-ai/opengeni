@@ -112,7 +112,9 @@ export type OpStreamExecResult =
       startRetries: number;
       replyBytes: number;
       /** Terminal proof may race durable adoption. The caller must settle the
-       * adopted command but still return only its background receipt. */
+       * adopted command but still return only its background receipt. Absent
+       * when not all of the output was captured: the command's next read or
+       * its collector proves the end then. */
       terminal?: {
         outcome: OpStreamExecOutcome;
         exitSeq: string;

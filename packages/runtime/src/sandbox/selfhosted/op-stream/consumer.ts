@@ -530,17 +530,26 @@ export class OpConsumer {
         heals: this.heals,
         startRetries,
         replyBytes: outcome.replyBytes,
-        terminal: {
-          outcome,
-          exitSeq: exitSeq.toString(),
-          // Only output captured to its end earns a receipt; without one the
-          // command's collector reads all of it before the runner drops it.
-          ...(yieldOptions?.captureOutput && !this.outputFramesCut
-            ? {
-                outputReceipt: { exitSeq: exitSeq.toString(), attachGeneration: this.generation },
-              }
-            : {}),
-        },
+        // With only the start of the output captured the command is not
+        // reported ended: a reader would take that for all of it. As for an
+        // exit just after the yield, its next read or its collector stores the
+        // output to the end and settles it.
+        ...(this.outputFramesCut
+          ? {}
+          : {
+              terminal: {
+                outcome,
+                exitSeq: exitSeq.toString(),
+                ...(yieldOptions?.captureOutput
+                  ? {
+                      outputReceipt: {
+                        exitSeq: exitSeq.toString(),
+                        attachGeneration: this.generation,
+                      },
+                    }
+                  : {}),
+              },
+            }),
       };
     }
     return {
