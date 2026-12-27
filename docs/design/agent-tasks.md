@@ -188,6 +188,9 @@ every step.
   that isn't given counts as the caller's words too.
   A person's request carries what their page showed. Otherwise the words of one
   could start a turn with the access of another who never saw them.
+- **A chat that is private to one person can't be given a task in another person's words**, and such a
+  task's text can't be changed or opened again by another person's turn. The chat would refuse the
+  words as a message, too.
 - **Only notes from the task's owners and askers are sent along** to an owner or an asker. Anyone
   who can see the task may write one, and theirs are read with `task_read`.
 - **A note by another person isn't sent along either if it was written after what decides whom the
@@ -226,7 +229,7 @@ workspace in the search described under "The search".
 An open task stands still when nothing is in its way and
 
 - nobody owns it,
-- or its owner has stopped, or the person it runs for has left the workspace,
+- or its owner has stopped,
 - or its owner has given up on it.
 
 A task that waits for others doesn't stand still. At the end of what it waits for there is
@@ -452,10 +455,12 @@ starts:
 - The log says which turn wrote that text, reopening or handover, and that turn has the person, the
   limits, and the accounts and connections, as for a message it had sent. They are never read from
   the chat's settings of today.
-- **When the person has left the workspace, no turn starts for them.** This is checked when the
-  turn starts, as for messages. The task then stands still because its person has left, and by the
-  rule the nearest asker who hasn't left is told. Whoever changes the text or hands the task on
-  stands behind it from then on.
+- **When the person has left the workspace, no turn starts for them.** A task in their words that its
+  owner hasn't read yet is taken back from the owner: nobody owns it, so it stands still, and by
+  the rule the nearest asker is told. Whoever changes the text or hands the task on stands
+  behind it from then on. The same happens when the owner's chat was made private to somebody else
+  after the task was given, or can't take the message in for another reason. What it had read
+  already stays with it.
 - Whoever hands on a task stands behind its text, as with a message that is forwarded. That is
   safe only because it is refused when they haven't read that text (see "Writes").
 - If the turn that wrote it is gone, the new turn runs as Opengeni and not as the person, as
@@ -509,7 +514,9 @@ A mark in it says that it is news of tasks:
   says the same is kept. One that doesn't is withdrawn, and what is news now is added. Only then
   is it written down as told, so a message may wait for days without being wrong.
 - **If nothing is news any more by then,** no turn starts for it.
-- **A chat with unread news gets no more.** The turn that reads it brings everything there is by then.
+- **A chat with unread news gets no more**, if that news can start a turn. The turn that reads it brings
+  everything there is by then. When a person's Stop holds it, new work still comes as a message that
+  starts the chat. If that work is gone again before the turn starts, results alone don't start one.
 - **What has no room stays news.** A turn reads at most 32,000 characters of it, about 8,000 tokens,
   and at least one task. More tasks to work on come with a turn of their own. A result is cut after 2,000
   characters, and those left out are counted, with the call that reads them.

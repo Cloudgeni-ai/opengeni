@@ -39,6 +39,7 @@ import { assignmentName, knowsOf, readName, resultName } from "./rules";
 export type AgentTaskActor = {
   sessionId: string | null;
   turnId: string | null;
+  /** The person, or the one its turn runs for. */
   subjectId: string | null;
   /** What a queued message would freeze, kept with a text, an opening and a handover. */
   authority: Record<string, unknown> | null;
@@ -57,6 +58,8 @@ export type AgentTaskRefusal =
   | "changed"
   | "still_waits"
   | "unread_results"
+  /** The owner's chat is private to somebody else, who may not get this person's words. */
+  | "private"
   /** The task it is part of is settled. */
   | "settled_above"
   | "circle";
@@ -94,7 +97,7 @@ const clean = (text: string) => storedText(text, text.length);
 const uuids = (ids: readonly string[]) => sql`${`{${ids.join(",")}}`}::uuid[]`;
 
 /** Takes the locks of a write and gives the workspace's last task number. */
-async function lock(
+export async function lock(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   chats: (string | null)[],
@@ -137,7 +140,11 @@ async function lockShortly(tx: AgentTaskTx, scope: AgentTaskScope): Promise<void
   await tx.execute(sql`select set_config('lock_timeout', ${before!.timeout}, true)`);
 }
 
-async function read(tx: AgentTaskTx, scope: AgentTaskScope, id: string): Promise<Row | null> {
+export async function read(
+  tx: AgentTaskTx,
+  scope: AgentTaskScope,
+  id: string,
+): Promise<Row | null> {
   const [row] = await rawRows<Row>(
     tx,
     sql`select t.id, t.number, t.group_id as "group", g.under_task_id as above,
@@ -153,6 +160,30 @@ async function read(tx: AgentTaskTx, scope: AgentTaskScope, id: string): Promise
       where t.workspace_id = ${scope.workspaceId} and t.id = ${id}`,
   );
   return row ?? null;
+}
+
+/**
+ * One of these chats is private to somebody else than the person whose words the
+ * caller writes. It would refuse them as a message, so they may not own a task.
+ */
+async function privateToOthers(
+  tx: AgentTaskTx,
+  scope: AgentTaskScope,
+  by: AgentTaskActor,
+  owners: (string | null)[],
+): Promise<boolean> {
+  const chats = [...new Set(owners)].filter(
+    (id): id is string => id !== null && id !== by.sessionId,
+  );
+  if (by.subjectId === null || chats.length === 0) return false;
+  const [row] = await rawRows<{ found: boolean }>(
+    tx,
+    sql`select exists (select 1 from sessions
+      where workspace_id = ${scope.workspaceId} and ${anyOf(sql`id`, chats, "uuid")}
+        and visibility = 'user_private'
+        and owner_subject_id is distinct from ${by.subjectId}) as found`,
+  );
+  return row!.found;
 }
 
 /** Whether a chat asked for this task, or for any task it is part of. */
@@ -543,7 +574,7 @@ export async function createAgentTasks(
   items: NewAgentTask[],
 ): Promise<
   | { ok: true; groupId: string; tasks: { id: string; number: number }[] }
-  | { ok: false; why: "no_task" | "not_allowed" | "settled_above" }
+  | { ok: false; why: "no_task" | "not_allowed" | "settled_above" | "private" }
 > {
   const last = await lock(tx, scope, [by.sessionId, ...items.map((item) => item.owner)]);
   const parent = above === null ? null : await read(tx, scope, above);
@@ -554,6 +585,8 @@ export async function createAgentTasks(
     }
     if (parent.state !== "open") return { ok: false, why: "settled_above" };
   }
+  const owners = items.map((item) => item.owner);
+  if (await privateToOthers(tx, scope, by, owners)) return { ok: false, why: "private" };
   const asker = parent ? parent.owner : by.sessionId;
   const [group] = await tx
     .insert(agentTaskGroups)
@@ -660,6 +693,7 @@ export async function giveAgentTask(
   if (task.state !== "open") return no("already_settled");
   const known = await had(tx, scope, facts, by, task);
   if (known === null) return no("changed");
+  if (await privateToOthers(tx, scope, by, [input.owner])) return no("private");
   await tx.execute(sql`update agent_tasks set owner_session_id = ${input.owner},
       owner_epoch = owner_epoch + 1, settled_by_answer = false, updated_at = now()
     where workspace_id = ${scope.workspaceId} and id = ${task.id}`);
@@ -706,6 +740,7 @@ export async function changeAgentTaskText(
   if (task.state !== "open") return no("already_settled");
   const known = await had(tx, scope, facts, by, task);
   if (known === null) return no("changed");
+  if (await privateToOthers(tx, scope, by, [task.owner])) return no("private");
   await tx.execute(sql`update agent_tasks set
       title = ${input.title === undefined ? sql`title` : clean(input.title)},
       body = ${input.body === undefined ? sql`body` : clean(input.body)},
@@ -855,6 +890,7 @@ export async function reopenAgentTask(
   if (task.aboveState !== null && task.aboveState !== "open") return no("settled_above");
   const known = await had(tx, scope, facts, by, task);
   if (known === null) return no("changed");
+  if (await privateToOthers(tx, scope, by, [task.owner])) return no("private");
   await tx.execute(sql`update agent_tasks set state = 'open', settled_at = null,
       settled_revision = settled_revision + 1, updated_at = now()
     where workspace_id = ${scope.workspaceId} and id = ${task.id}`);

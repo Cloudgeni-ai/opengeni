@@ -7,8 +7,8 @@ import { rlsSubjectIdOrEmpty } from "../workspace-authority";
 import { type AgentTaskScope, idList } from "./facts";
 import type { AgentTaskGroupNews, AgentTaskNews, AgentTaskNewsItem } from "./news";
 
-/** About 8,000 tokens in all. */
-const ROOM = 32_000;
+/** For all that one turn reads: about 8,000 tokens. */
+export const AGENT_TASK_NEWS_ROOM = 32_000;
 /** Of one result among several. */
 const RESULT_ROOM = 2_000;
 
@@ -219,9 +219,12 @@ export async function agentTaskNewsText(
   /** Whom the turn that reads it runs for. */
   person: string | null,
   news: AgentTaskNews,
+  /** What is left of `AGENT_TASK_NEWS_ROOM`. Only what comes first may be longer. */
+  room: number,
 ): Promise<{ summary: string; text: string; news: AgentTaskNews } | null> {
   const parts: string[] = [];
-  let left = ROOM;
+  let left = room;
+  const isFirst = () => room === AGENT_TASK_NEWS_ROOM && parts.length === 0;
   const told: AgentTaskNews = { assignments: [], groups: [] };
 
   const owned = await readTasks(
@@ -234,7 +237,7 @@ export async function agentTaskNewsText(
     const task = owned.get(item.taskId);
     if (!task) continue;
     const part = assignmentText(task);
-    if (parts.length > 0 && part.length > left) break;
+    if (!isFirst() && part.length > left) break;
     parts.push(part);
     left -= part.length;
     told.assignments.push(item);
@@ -276,7 +279,7 @@ export async function agentTaskNewsText(
     for (const item of news.groups) {
       const group = byId.get(item.groupId);
       if (!group) continue;
-      if (parts.length > 0 && left < RESULT_ROOM) break;
+      if (!isFirst() && left < RESULT_ROOM) break;
       const part = groupText(group, item.items, tasks, nearest, left);
       parts.push(part);
       left -= part.length;

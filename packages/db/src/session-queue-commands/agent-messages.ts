@@ -162,7 +162,10 @@ export async function agentMessageAuthorityInTransaction(
   };
 }
 
-/** Writes one pending message for a chat. The caller announces it. */
+/**
+ * Writes one pending message for a chat. The caller announces it. The database
+ * stores it as `cancelled` when a private chat may not take it in.
+ */
 export async function insertAgentMessageInTransaction(
   db: Database,
   input: {
@@ -175,7 +178,7 @@ export async function insertAgentMessageInTransaction(
     payload: Extract<SessionSystemUpdatePayload, { type: "agent_message" }>;
     authority: AgentMessageAuthority;
   },
-): Promise<string> {
+): Promise<{ id: string; state: string }> {
   const [update] = await db
     .insert(schema.sessionSystemUpdates)
     .values(
@@ -201,12 +204,15 @@ export async function insertAgentMessageInTransaction(
         "payloadCodecVersion",
       ),
     )
-    .returning({ id: schema.sessionSystemUpdates.id });
+    .returning({
+      id: schema.sessionSystemUpdates.id,
+      state: schema.sessionSystemUpdates.state,
+    });
   if (!update) throw new SessionControlInvariantError("Agent message was not inserted");
   await copySubscriptionAuthorityCompatInTransaction(db, [
     { kind: "session_system_update", workspaceId: input.workspaceId, id: update.id },
   ]);
-  return update.id;
+  return update;
 }
 
 /** Tells a locked chat of new pending messages, and wakes it if it can start a turn now. */
@@ -392,7 +398,7 @@ export async function sendAgentMessageInTransaction(
   const effective = await evaluateSessionControl(db, input.workspaceId, input.targetSessionId, {
     workspaceControl,
   });
-  const updateId = await insertAgentMessageInTransaction(db, {
+  const { id: updateId } = await insertAgentMessageInTransaction(db, {
     ...input,
     sourceId: input.actor.sessionId,
     dedupeKey: `agent-message:${reserved.receipt.id}`,

@@ -3,7 +3,7 @@
 // and replaces what has changed. Only then is it written down as told.
 import { createHash } from "node:crypto";
 import { stableJson } from "@opengeni/contracts";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import {
   type Database,
   rawRows,
@@ -11,18 +11,23 @@ import {
   withWorkspaceRls,
 } from "../database";
 import {
-  retrySessionActivityRls,
   withSessionActivitySavepoint,
+  withWorkspaceSessionActivityRls,
 } from "../database/session-activity-rls";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { turnHuman } from "../inbox-execution-context";
+import { runIdempotentPersistenceTransaction } from "../persistence-errors";
 import * as schema from "../schema";
 import { evaluateSessionControl } from "../session-control/effective-control";
 import type { SessionCommandActor } from "../session-control/types";
 import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { lockSessionEventWriteRows, type SequencedSessionRow } from "../session-control/write-lock";
 import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
-import { stopHoldSequenceTx } from "../session-input-hold";
+import {
+  type SessionInputHold,
+  sessionInputHoldTx,
+  systemUpdatePastHoldSql,
+} from "../session-input-hold";
 import {
   agentMessageAuthorityInTransaction,
   announceAgentMessagesInTransaction,
@@ -34,8 +39,10 @@ import { peopleWhoLeft } from "../sessions/system-update-batches";
 import { AGENT_TASK_CHAT_FACTS, agentTaskChatFactsAsWaitEnds } from "./chat-facts";
 import { type AgentTaskChatFacts, type AgentTaskScope, idList, toldCounts } from "./facts";
 import { type AgentTaskNews, readAgentTaskNews } from "./news";
-import { agentTaskNewsText } from "./news-text";
+import { AGENT_TASK_NEWS_ROOM, agentTaskNewsText } from "./news-text";
+import { assignmentName } from "./rules";
 import { searchAgentTaskNews } from "./search";
+import { giveAgentTask, lock, read } from "./write";
 
 /** A message of news has this in its payload: what it says, in short, to compare. */
 const MARK = "taskNews";
@@ -140,61 +147,73 @@ type Message = {
   news: AgentTaskNews;
 };
 
-/** The news as messages, one for each turn whose words it is. */
+/**
+ * The news as messages, one for each turn whose words it is. No turn runs for a
+ * person who has left the workspace: what their chat asked for comes without them,
+ * like other results, and the tasks in their words come back as `refused`.
+ */
 async function writeMessages(
   tx: Database,
   session: SequencedSessionRow,
   facts: AgentTaskChatFacts,
   news: AgentTaskNews,
-): Promise<Message[]> {
+): Promise<{ messages: Message[]; refused: AgentTaskNews["assignments"] }> {
   const scope = { accountId: session.accountId, workspaceId: session.workspaceId };
   const writers = await readWriters(tx, scope, facts, session.id, news);
   const actors = await readActors(tx, scope, [...writers.values()]);
-  const byWriter = new Map<string | null, AgentTaskNews>();
-  const from = (id: string) => {
-    const turnId = writers.get(id)?.turnId ?? null;
-    const key = turnId !== null && actors.has(turnId) ? turnId : null;
-    const part = byWriter.get(key) ?? { assignments: [], groups: [] };
-    byWriter.set(key, part);
-    return part;
-  };
-  for (const item of news.assignments) from(item.taskId).assignments.push(item);
-  for (const group of news.groups) from(group.groupId).groups.push(group);
-
   const left = await peopleWhoLeft(
     tx,
     session,
     [...actors.values()].map(({ person }) => person),
   );
+  const hasLeft = (turnId: string | undefined) =>
+    left.has((turnId && actors.get(turnId)?.person) || "");
+  const byWriter = new Map<string | null, AgentTaskNews>();
+  const from = (turnId: string | undefined) => {
+    const key = turnId && actors.has(turnId) && !hasLeft(turnId) ? turnId : null;
+    const part = byWriter.get(key) ?? { assignments: [], groups: [] };
+    byWriter.set(key, part);
+    return part;
+  };
+  const refused: AgentTaskNews["assignments"] = [];
+  for (const item of news.assignments) {
+    const turnId = writers.get(item.taskId)?.turnId;
+    (hasLeft(turnId) ? refused : from(turnId).assignments).push(item);
+  }
+  for (const group of news.groups) {
+    from(writers.get(group.groupId)?.turnId).groups.push(group);
+  }
+
   const messages: Message[] = [];
+  let room = AGENT_TASK_NEWS_ROOM;
   for (const [turnId, part] of byWriter) {
     const { actor, person } = (turnId === null ? null : actors.get(turnId)) ?? {
       actor: null,
       person: null,
     };
-    // No turn runs for a person who has left the workspace.
-    if (person !== null && left.has(person)) continue;
-    const words = await agentTaskNewsText(tx, scope, person, part);
+    const words = await agentTaskNewsText(tx, scope, person, part, room);
     if (!words) continue;
+    room = Math.max(0, room - words.text.length);
     const mark = createHash("sha256")
       .update(stableJson({ from: turnId, news: words.news, text: words.text }))
       .digest("hex")
       .slice(0, 16);
     messages.push({ mark, actor, ...words });
   }
-  return messages;
+  return { messages, refused };
 }
 
+/** Null if the chat, being private to somebody else, refuses it. */
 async function insertMessage(
   tx: Database,
   session: SequencedSessionRow,
   message: Message,
-): Promise<{ id: string; sourceId: string }> {
+): Promise<{ id: string; sourceId: string } | null> {
   const { accountId, workspaceId, id: targetSessionId } = session;
   const operationId = crypto.randomUUID();
   const sourceId = message.actor?.sessionId ?? targetSessionId;
   const chat = { accountId, workspaceId, targetSessionId };
-  const id = await insertAgentMessageInTransaction(tx, {
+  const { id, state } = await insertAgentMessageInTransaction(tx, {
     ...chat,
     sourceId,
     // What was told in a turn that was cut off is told again, so nothing about it is unique.
@@ -203,27 +222,63 @@ async function insertMessage(
     payload: { type: "agent_message", text: message.text, operationId, [MARK]: message.mark },
     authority: await agentMessageAuthorityInTransaction(tx, { ...chat, actor: message.actor }),
   });
-  return { id, sourceId };
+  return state === "pending" ? { id, sourceId } : null;
 }
 
-/** The chat's messages of news that are unread, or that a turn could not take in. */
-async function readUnread(tx: Database, workspaceId: string, chats: readonly string[]) {
-  return await tx
+/**
+ * The chat's messages of news that are unread, or that it refused for good: it
+ * couldn't take them in, or is private to somebody else. `starts` says of an
+ * unread one that no hold keeps it from starting a turn.
+ */
+async function readUnread(
+  tx: Database,
+  workspaceId: string,
+  chat: string,
+  hold: SessionInputHold | null,
+) {
+  const rows = await tx
     .select({
       id: update.id,
-      chat: update.sessionId,
       state: update.state,
       mark: sql<string>`${update.payload} ->> ${MARK}::text`,
+      starts: hold
+        ? sql<boolean>`${systemUpdatePastHoldSql(tx, workspaceId, chat, hold)}`
+        : sql<boolean>`true`,
     })
     .from(update)
     .where(
       and(
         eq(update.workspaceId, workspaceId),
-        anyOf(update.sessionId, [...chats]),
-        inArray(update.state, ["pending", "failed"]),
+        eq(update.sessionId, chat),
+        inArray(update.state, ["pending", "failed", "cancelled"]),
         isAgentTaskNewsSql,
       ),
     );
+  return {
+    unread: rows.filter((row) => row.state === "pending"),
+    refused: new Set(rows.filter((row) => row.state !== "pending").map((row) => row.mark)),
+  };
+}
+
+/** Those of these chats that will read their news in a turn that runs or is due. */
+async function readWillRead(tx: Database, workspaceId: string, chats: readonly string[]) {
+  const rows = await tx
+    .selectDistinct({ chat: update.sessionId })
+    .from(update)
+    .innerJoin(
+      schema.sessions,
+      and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, update.sessionId)),
+    )
+    .where(
+      and(
+        eq(update.workspaceId, workspaceId),
+        anyOf(update.sessionId, [...chats]),
+        eq(update.state, "pending"),
+        notInArray(schema.sessions.status, ["idle", "failed"]),
+        isAgentTaskNewsSql,
+      ),
+    );
+  return new Set(rows.map((row) => row.chat));
 }
 
 /** Searches a workspace for chats that must hear of a task, and sends them the news. */
@@ -238,8 +293,9 @@ export async function searchAndSendAgentTaskNews(
 }
 
 /**
- * Sends chats the news a search found. A chat that already has some unread gets no
- * more: the turn that reads it brings all there is by then. Safe to repeat.
+ * Sends chats the news a search found. A chat that already has some that starts a
+ * turn gets no more: that turn brings all there is by then. Safe to repeat, also
+ * by two at once.
  */
 export async function sendAgentTaskNews(
   db: Database,
@@ -248,20 +304,23 @@ export async function sendAgentTaskNews(
   onError: (chatId: string, error: unknown) => void,
 ): Promise<void> {
   const { workspaceId } = scope;
-  const unread = await withWorkspaceRls(db, workspaceId, (tx) =>
-    readUnread(tx, workspaceId, [...news.keys()]),
+  const willRead = await withWorkspaceRls(db, workspaceId, (tx) =>
+    readWillRead(tx, workspaceId, [...news.keys()]),
   );
-  const waiting = new Set(unread.filter((row) => row.state === "pending").map((row) => row.chat));
   let failed: unknown = null;
   for (const [chatId, its] of news) {
-    if (waiting.has(chatId)) continue;
+    if (willRead.has(chatId)) continue;
     try {
-      await retrySessionActivityRls(
-        db,
-        workspaceId,
+      await runIdempotentPersistenceTransaction(
         { stage: "agent_tasks.send_news", eventTypes: ["system.update.pending"] },
-        async (scoped) =>
-          await withSessionActivitySavepoint(scoped, (tx) => sendTo(tx, scope, chatId, its)),
+        () =>
+          withWorkspaceSessionActivityRls(
+            db,
+            workspaceId,
+            (scoped) =>
+              withSessionActivitySavepoint(scoped, (tx) => sendTo(tx, scope, chatId, its)),
+            { planFamily: "agent-tasks" },
+          ),
       );
     } catch (error) {
       // One chat's trouble must not hold back the others.
@@ -295,19 +354,22 @@ async function sendTo(
   )
     return;
   if (session.importedArchiveImportId) return;
-  const unread = await readUnread(tx, workspaceId, [chatId]);
-  if (unread.some((row) => row.state === "pending")) return;
-  // Refused for good, so the same again would be too.
-  const refused = new Set(unread.map((row) => row.mark));
-  // What their chat asked for doesn't start it after a person's Stop. It comes
+  const hold = await sessionInputHoldTx(tx, workspaceId, chatId);
+  const { unread, refused } = await readUnread(tx, workspaceId, chatId, hold);
+  if (unread.some((row) => row.starts)) return;
+  // What a chat asked for doesn't start it after a person's Stop. It comes
   // along with the next turn, and new work starts one, as a message does.
-  const stopped =
-    news.groups.length > 0 && (await stopHoldSequenceTx(tx, workspaceId, chatId)) !== null;
-  const its = stopped ? { ...news, groups: [] } : news;
+  const its = hold?.kind === "stop" ? { ...news, groups: [] } : news;
+  const written = await writeMessages(tx, session, AGENT_TASK_CHAT_FACTS, its);
   const updates = [];
-  for (const message of await writeMessages(tx, session, AGENT_TASK_CHAT_FACTS, its)) {
-    if (!refused.has(message.mark)) updates.push(await insertMessage(tx, session, message));
+  const back = [...written.refused];
+  for (const message of written.messages) {
+    if (unread.some((row) => row.mark === message.mark)) continue;
+    const sent = refused.has(message.mark) ? null : await insertMessage(tx, session, message);
+    if (sent) updates.push(sent);
+    else back.push(...message.news.assignments);
   }
+  for (const { taskId, name } of back) await takeBack(tx, scope, chatId, taskId, name);
   const [first, ...others] = updates;
   if (!first) return;
   const control = await evaluateSessionControl(tx, workspaceId, chatId, { workspaceControl });
@@ -316,6 +378,47 @@ async function sendTo(
     updates: [first, ...others],
     active: control.state === "active",
   });
+}
+
+/**
+ * The owner can't get these words: whoever wrote them has left, or the chat is
+ * private to somebody else. Nobody owns the task then, so the chat that asked is
+ * told, and can stand behind the words or give it to another.
+ */
+async function takeBack(
+  tx: Database,
+  scope: AgentTaskScope,
+  owner: string,
+  taskId: string,
+  name: string,
+): Promise<void> {
+  await lock(tx, scope, []);
+  const task = await read(tx, scope, taskId);
+  if (task?.owner !== owner || task.state !== "open" || assignmentName(task) !== name) return;
+  const by = { sessionId: null, turnId: null, subjectId: null, authority: null };
+  await giveAgentTask(tx, scope, AGENT_TASK_CHAT_FACTS, by, { taskId, owner: null });
+}
+
+/** Something else than news of tasks may start a turn here, whatever is held. */
+async function othersStart(
+  tx: Database,
+  session: SequencedSessionRow,
+  hold: SessionInputHold,
+): Promise<boolean> {
+  const [other] = await tx
+    .select({ id: update.id })
+    .from(update)
+    .where(
+      and(
+        eq(update.workspaceId, session.workspaceId),
+        eq(update.sessionId, session.id),
+        eq(update.state, "pending"),
+        sql`not ${isAgentTaskNewsSql}`,
+        systemUpdatePastHoldSql(tx, session.workspaceId, session.id, hold),
+      ),
+    )
+    .limit(1);
+  return other !== undefined;
 }
 
 /**
@@ -355,15 +458,19 @@ export async function refreshAgentTaskNews(
   const scope = { accountId: session.accountId, workspaceId: session.workspaceId };
   const { on, unread: any } = await hasTasks(tx, session);
   if (!on && !any) return { events: 0, news };
-  const unread = (await readUnread(tx, scope.workspaceId, [session.id])).filter(
-    (row) => row.state === "pending",
-  );
+  const { unread, refused } = await readUnread(tx, scope.workspaceId, session.id, null);
   const facts = waitEnds ? agentTaskChatFactsAsWaitEnds(session.id) : AGENT_TASK_CHAT_FACTS;
   const now = new Date();
-  const its = on
+  let its = on
     ? (await readAgentTaskNews(tx, scope, facts, now, { chat: session.id })).chats.get(session.id)
     : undefined;
-  const messages = its ? await writeMessages(tx, session, facts, its) : [];
+  if (waitEnds && its && its.assignments.length === 0) {
+    // The new work that was to start it after a person's Stop is gone again.
+    const hold = await sessionInputHoldTx(tx, scope.workspaceId, session.id);
+    if (hold?.kind === "stop" && !(await othersStart(tx, session, hold))) its = undefined;
+  }
+  // What the chat refuses stays news, and the next search takes the task back.
+  const messages = its ? (await writeMessages(tx, session, facts, its)).messages : [];
   const old = new Map(unread.map((row) => [row.mark, row.id]));
   const added: { id: string; sourceId: string }[] = [];
   for (const message of messages) {
@@ -371,7 +478,8 @@ export async function refreshAgentTaskNews(
     old.delete(message.mark);
     if (kept) news.set(kept, message.news);
     else {
-      const sent = await insertMessage(tx, session, message);
+      const sent = refused.has(message.mark) ? null : await insertMessage(tx, session, message);
+      if (!sent) continue;
       added.push(sent);
       news.set(sent.id, message.news);
     }

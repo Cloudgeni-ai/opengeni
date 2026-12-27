@@ -20,11 +20,17 @@ import {
 } from "../src";
 import { rawRows } from "../src/database";
 import { AGENT_TASK_CHAT_FACTS } from "../src/agent-tasks/chat-facts";
+import { sendAgentTaskNews } from "../src/agent-tasks/deliver";
 import { assignmentNameSql } from "../src/agent-tasks/facts";
+import type { AgentTaskNews } from "../src/agent-tasks/news";
+import { searchAgentTaskNews } from "../src/agent-tasks/search";
 import {
   changeAgentTaskText,
   createAgentTasks,
   dropAgentTask,
+  giveAgentTask,
+  noteAgentTasksRead,
+  reopenAgentTask,
   settleAgentTask,
 } from "../src/agent-tasks/write";
 import { decisionCardFixture } from "./fixtures/decision-cards";
@@ -358,33 +364,158 @@ test("two people's tasks come in a turn for each", async () => {
   ]);
 });
 
-test("no turn runs for a person who has left the workspace", async () => {
-  await give(await begin(lead, world.bea), [{ title: "Fix it", owner: worker }]);
+/** The person stops the chat. */
+const stop = (sessionId: string, person = world.ada) =>
+  withWorkspaceSubjectSessionActivityRls(client.db, world.scope.workspaceId, person, (tx) =>
+    stopSessionWorkstreamInTransaction(tx, {
+      ...world.scope,
+      sessionId,
+      actor: { type: "human", subjectId: person },
+      operationKey: crypto.randomUUID(),
+    }),
+  );
+const ownerOf = async (task: string) =>
+  (await shared!.admin`select owner_session_id as owner from agent_tasks where id = ${task}`)[0]!
+    .owner;
+
+test("a task in the words of a person who has left goes back to the chat that asked", async () => {
+  const asking = await begin(lead, world.bea);
+  const [task] = await give(asking, [{ title: "Fix it", owner: worker }]);
+  await end(asking);
   await search();
   await shared!.admin`delete from workspace_memberships
     where workspace_id = ${world.scope.workspaceId} and subject_id = ${world.bea}`;
   await shared!.admin`update organization_memberships set status = 'removed'
     where account_id = ${world.scope.accountId} and subject_id = ${world.bea}`.catch(() => {});
   expect(await claim(worker)).toBeNull();
+  await give(await begin(lead), [{ title: "Something else", owner: lead }]);
   await search();
+  expect(await ownerOf(task!)).toBeNull();
   expect(await claim(worker)).toBeNull();
+});
+
+test("a chat private to one person gets no task in another's words", async () => {
+  const hers = await chat("user_private");
+  const asking = await begin(lead, world.ada);
+  const [task] = await give(asking, [{ title: "Fix it", owner: hers }]);
+  await end(asking);
+  const other = await begin(lead, world.bea);
+  const [free] = await give(other, [{ title: "More", owner: null }]);
+  const tasks = [{ title: "Look", body: "", owner: hers }];
+  const refused = await run(async (tx) => {
+    const args = [tx, world.scope, AGENT_TASK_CHAT_FACTS, by(other)] as const;
+    await noteAgentTasksRead(tx, world.scope, { sessionId: lead, turnId: other.id }, [task!]);
+    return [
+      await createAgentTasks(tx, world.scope, by(other), null, tasks),
+      await giveAgentTask(...args, { taskId: free!, owner: hers }),
+      await changeAgentTaskText(...args, { taskId: task!, title: "Fix it all" }),
+    ];
+  });
+  expect(refused).toEqual([1, 2, 3].map(() => ({ ok: false, why: "private" })));
+  await end(other);
+  await search();
+  const its = (await claim(hers))!;
+  expect(its.news).toEqual([expect.stringContaining("Fix it")]);
+  await settle(its, task!, "Done.");
+  await end(its);
+  const again = await begin(lead, world.bea);
+  const reopened = await run(async (tx) => {
+    await noteAgentTasksRead(tx, world.scope, { sessionId: lead, turnId: again.id }, [task!]);
+    const word = { taskId: task!, say: "Tests are missing." };
+    return await reopenAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by(again), word);
+  });
+  expect(reopened).toEqual({ ok: false, why: "private" });
+});
+
+test("work a chat can't take in once it is private goes back, and isn't sent again", async () => {
+  const asking = await begin(lead, world.bea);
+  const [task] = await give(asking, [{ title: "Fix it", owner: worker }]);
+  await end(asking);
+  await shared!.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set visibility = 'user_private', owner_subject_id = ${world.ada},
+      owner_organization_membership_id = (select id from organization_memberships
+        where account_id = ${world.scope.accountId} and subject_id = ${world.ada})
+      where id = ${worker}`;
+  });
+  await search();
+  expect(await messages(worker)).toEqual(["cancelled"]);
+  expect(await ownerOf(task!)).toBeNull();
+  expect((await begin(worker)).news).toEqual([]);
+  expect((await claim(lead))!.news).toEqual([
+    expect.stringContaining("#1 stands still: Fix it. Nobody owns it."),
+  ]);
+  await search();
+  expect(await messages(worker)).toEqual(["cancelled"]);
+});
+
+test("two searches that send at the same time send each message once", async () => {
+  const other = await chat();
+  await give(await begin(lead), [
+    { title: "One", owner: worker },
+    { title: "Two", owner: other },
+  ]);
+  const news = new Map<string, AgentTaskNews>();
+  await searchAgentTaskNews(client.db, world.scope, AGENT_TASK_CHAT_FACTS, async (found) => {
+    for (const [id, its] of found) news.set(id, its);
+  });
+  expect([...news.keys()].sort()).toEqual([worker, other].sort());
+  await Promise.all(
+    [1, 2, 3, 4].map(() =>
+      sendAgentTaskNews(client.db, world.scope, news, (id, error) => {
+        throw new Error(`News for ${id} failed`, { cause: error });
+      }),
+    ),
+  );
+  expect(await messages(worker)).toEqual(["pending"]);
+  expect(await messages(other)).toEqual(["pending"]);
+});
+
+test("new work starts a chat whose unread news a Stop holds", async () => {
+  const its = await begin(worker);
+  const asking = await begin(lead);
+  await give(asking, [{ title: "The first", owner: worker }]);
+  await search();
+  await stop(worker);
+  await shared!.admin`update sessions set status = 'idle', active_turn_id = null,
+    updated_at = clock_timestamp() where id = ${worker} and active_turn_id = ${its.id}`;
+  await search();
+  expect(await messages(worker)).toEqual(["pending"]);
+  await give(asking, [{ title: "The second", owner: worker }]);
+  await search();
+  await search();
+  expect(await messages(worker)).toEqual(["pending", "pending"]);
+  const next = (await claim(worker))!;
+  expect(next.news.join("\n")).toContain("The first");
+  expect(next.news.join("\n")).toContain("The second");
+  expect(await messages(worker)).toEqual(["superseded", "delivered"]);
+});
+
+test("results alone start no turn after a Stop, also when new work was dropped again", async () => {
+  const asking = await begin(lead);
+  const [task] = await give(asking, [{ title: "Fix it", owner: worker }]);
+  await end(asking);
+  await stop(lead);
+  await search();
+  const its = (await claim(worker))!;
+  await settle(its, task!, "Fixed.");
+  const [work] = await give(its, [{ title: "New work", owner: lead }]);
+  await search();
+  expect(await messages(lead)).toEqual(["pending"]);
+  const word = { taskId: work!, say: "Not needed." };
+  await run((tx) => dropAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by(its), word));
+  expect(await claim(lead)).toBeNull();
+  expect(await messages(lead)).toEqual(["superseded"]);
+  expect((await begin(lead)).news.join("\n")).toContain("#1 done: Fix it.");
 });
 
 test("after a person's Stop results come along with the next turn, and start none", async () => {
   const asking = await begin(lead);
   const [task] = await give(asking, [{ title: "Fix it", owner: worker }]);
   await end(asking);
-  const { workspaceId } = world.scope;
   const running = await begin(lead);
   await end(running);
-  await withWorkspaceSubjectSessionActivityRls(client.db, workspaceId, world.ada, (tx) =>
-    stopSessionWorkstreamInTransaction(tx, {
-      ...world.scope,
-      sessionId: lead,
-      actor: { type: "human", subjectId: world.ada },
-      operationKey: crypto.randomUUID(),
-    }),
-  );
+  await stop(lead);
   await search();
   const its = (await claim(worker))!;
   await settle(its, task!, "Fixed.");
@@ -414,21 +545,26 @@ test("a task the person can't see is told as the nearest above it that they can"
   expect(text).not.toContain("secret");
 });
 
-test("work that has no room comes in the next turn", async () => {
-  const body = "x".repeat(16_000);
-  await give(await begin(lead), [
-    { title: "One", body, owner: worker },
-    { title: "Two", body, owner: worker },
-  ]);
-  await search();
-  for (const title of ["One", "Two"]) {
-    const turn = (await claim(worker))!;
-    expect(turn.news.map((text) => text.split("\n")[1])).toEqual([title]);
-    await end(turn);
+test.each([1, 2])(
+  "work that has no room comes in the next turn, given in %i turns",
+  async (turns) => {
+    const body = "x".repeat(16_000);
+    const tasks = ["One", "Two"].map((title) => ({ title, body, owner: worker }));
+    for (let turn = 0; turn < turns; turn++) {
+      const asking = await begin(lead);
+      await give(asking, turns === 1 ? tasks : [tasks[turn]!]);
+      await end(asking);
+    }
     await search();
-  }
-  expect(await claim(worker)).toBeNull();
-});
+    for (const title of ["One", "Two"]) {
+      const turn = (await claim(worker))!;
+      expect(turn.news.map((text) => text.split("\n")[1])).toEqual([title]);
+      await end(turn);
+      await search();
+    }
+    expect(await claim(worker)).toBeNull();
+  },
+);
 
 test("a chat that runs reads it in its next turn", async () => {
   const its = await begin(worker);
