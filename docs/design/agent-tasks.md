@@ -588,15 +588,16 @@ Opus 5.6.
 
 | Text | GPT | Claude | When |
 | --- | ---: | ---: | --- |
-| `task_set` | 431 | 667 | In every request, cached |
+| `task_set` | 452 | 690 | In every request, cached |
 | `task_read` | 136 | 218 | In every request, cached |
 | `task` on `session_create` | 36 | 62 | In every request, cached |
-| **All that is always there** | **603** | **947** | |
+| **All that is always there** | **624** | **970** | |
 | News: a task is yours (example 1) | 93 | 115 | Once per task |
 | News: 1,000 tasks are finished (example 2) | 66 | 96 | Once per group |
 | News: something needs the asker early (example 3) | 139 | 187 | At the 1st, 2nd, 4th, 8th… problem |
 | After compaction (example 4) | 234 | 306 | Once per compaction |
-| Goal (example 5) | 23 | 32 | When the chat stops too early |
+| Goal (example 5) | 32 | 43 | When the chat stops too early |
+| Goal, when its final answer settles the task | 36 | 44 | When the chat stops too early |
 
 News is counted without the line that comes before any message from another chat.
 For GPT the count is of the tool written as JSON. For Claude it is what the tool
@@ -613,7 +614,8 @@ adds to a request. No system prompt text is added.
 
 > Give, change or finish work between chats. A task says what is wanted and has one
 > owner, the chat that must finish it. It reaches the owner like a message, so don't
-> send both.
+> send both. Use a message for a question or a fact, and a task for work you want a
+> result from.
 >
 > An item without `task` creates one; with it, only the fields you give change.
 > Tasks created in one call are a group: you hear once, with the results, when all
@@ -623,6 +625,8 @@ adds to a request. No system prompt text is added.
 > Close a task you own with state done and the result in `say`, or dropped and why.
 > That reaches whoever asked. If a result isn't good enough, open the same task
 > again and say what is missing.
+
+Every field that takes a task's number takes both `120` and `#120`, as the news writes it.
 
 The schema, exactly as sent, together with `task_read`:
 
@@ -784,10 +788,16 @@ You asked for:
 
 ### Example 5: the chat stopped, but still owns work
 
-This is the text of the goal the server makes. For a task that its final answer settles it says that instead.
+This is the text of the goal the server makes:
 
 ```text
-Settle the tasks you own with task_set: done, or dropped with the reason. task_read lists them.
+Finish the work in the tasks you own, then settle each with task_set: done with the result, or dropped with the reason. task_read lists them.
+```
+
+For a task that its final answer settles:
+
+```text
+Finish the work you were started for and give the result in your final answer, which settles your task. If it can't be done, drop it with task_set and the reason.
 ```
 
 ## Hard cases, step by step
@@ -1052,7 +1062,9 @@ differs a good deal from time to time.
   the same waits show up without searches. Now and then something waited for a chat that was just
   being sent a message.
 - **One stop at a time, 20 s apart, at 10,000 tasks:** nine of ten were found and sent within 1.8 s. The tenth took
-  5.3 s, more than the limit of 2 s: a stop that comes while a search rests waits for the rest to end. With
+  5.3 s, more than the 2 s in the limits: a stop that comes while a search rests waits for the rest to end.
+  **So the limit was changed after the measurement:** nine of ten within 2 s, and never more than 10 s, at
+  10,000 tasks. A shorter rest would let the searches take more of the database that everyone shares. With
   1,000 tasks every stop that concerned a task was sent within 2 s.
 
 **With tasks off, nothing runs** except one lookup when a chat is deleted: 0.2 ms, the same as
