@@ -520,6 +520,9 @@ export const browserAndComputerMessages = {
   "thisComputer.turnOn": "Turn on",
   "thisComputer.settingUp": "Setting up {machineName}…",
   "thisComputer.settingUpDetail": "This only happens once and takes about a minute.",
+  "thisComputer.stalledTitle": "Couldn't connect {machineName} yet",
+  "thisComputer.stalledNext":
+    "The app keeps trying while it's open. Check the internet connection, then try again.",
   "thisComputer.permissionsTitle": "Allow access on your Mac",
   "thisComputer.permissionsIntro":
     "Your Mac keeps apps from seeing the screen or using the keyboard until you allow it. Turn on {productName} in a few places, and we'll show you where.",
@@ -555,7 +558,7 @@ export const browserAndComputerMessages = {
   "thisComputer.close": "Done",
   "thisComputer.later": "Finish later",
   "thisComputer.ready": "Agents can use {machineName}",
-  "thisComputer.reconnecting": "Turning on {machineName}…",
+  "thisComputer.reconnecting": "Connecting {machineName}…",
   "thisComputer.serviceConnecting":
     "Waiting for the Opengeni agent on this computer to come online.",
   "thisComputer.paused": "{machineName} is paused",
@@ -604,8 +607,7 @@ export const browserAndComputerMessages = {
   "thisComputer.computerUse.stalled": "{machineName} is taking too long to connect.",
   "thisComputer.computerUse.stalled.signIn":
     "The server isn't accepting {machineName}'s sign-in, so it can't connect.",
-  "thisComputer.computerUse.stalled.server":
-    "The agent is running, but the server can't see {machineName} yet.",
+  "thisComputer.computerUse.stalled.server": "The server can't reach {machineName} yet.",
   "thisComputer.computerUse.stalled.agent": "The agent on this computer isn't starting.",
   "thisComputer.computerUse.stalled.anotherAgent":
     "Another copy of the agent on this computer is in the way.",
