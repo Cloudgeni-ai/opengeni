@@ -1648,12 +1648,12 @@ describe("live voice without credit billing counts toward usage allowances (real
     });
 
     test.each([
-      { heartbeat: 40, claimed: 50, minutes: 1 },
+      { lastSeen: 40, claimed: 50, minutes: 1 },
       // A new minute started in between, and was already settled.
-      { heartbeat: 59, claimed: 61, minutes: 2 },
+      { lastSeen: 59, claimed: 61, minutes: 2 },
     ])(
       "a call that ends by an expired lease right after a replacement was claimed: %o",
-      async ({ heartbeat, claimed, minutes }) => {
+      async ({ lastSeen, claimed, minutes }) => {
         const value = await memberFixture({ minutes: 100 });
         const timed = await timedCall(value, unbilledSettings);
         await timed.claim(claimed);
@@ -1661,7 +1661,7 @@ describe("live voice without credit billing counts toward usage allowances (real
         // No more heartbeats: the call is observed only until its last one.
         await shared.admin`update session_realtime_modes
         set state = 'ended', end_reason = 'lease_expired', ended_at = ${new Date(timed.start + 90 * SECOND)},
-          last_heartbeat_at = ${new Date(timed.start + heartbeat * SECOND)}
+          last_heartbeat_at = ${new Date(timed.start + lastSeen * SECOND)}
         where id = ${timed.call.mode.id}::uuid`;
         await shared.admin`update session_realtime_connections
         set state = 'closed', closed_at = ${new Date(timed.start + 90 * SECOND)}
