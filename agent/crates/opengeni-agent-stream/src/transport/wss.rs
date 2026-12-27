@@ -20,7 +20,7 @@ use tokio::net::TcpStream;
 use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::codec::RelayMessage;
 use crate::error::{StreamError, StreamResult};
@@ -289,8 +289,15 @@ fn ticks(step: Duration) -> Interval {
 }
 
 /// [`tokio_tungstenite::connect_async`] over a TCP connection whose traffic is
-/// counted.
+/// counted, trusting the agent's shared roots.
 async fn connect(
+    url: &str,
+    traffic: Arc<Traffic>,
+) -> Result<WebSocketStream<MaybeTlsStream<Counted>>, Box<WsError>> {
+    opengeni_agent_tls::retry_untrusted(|| connect_once(url, Arc::clone(&traffic))).await
+}
+
+async fn connect_once(
     url: &str,
     traffic: Arc<Traffic>,
 ) -> Result<WebSocketStream<MaybeTlsStream<Counted>>, Box<WsError>> {
@@ -311,7 +318,14 @@ async fn connect(
         .map_err(WsError::from)?;
     // Boxed: a TLS handshake is a large future, and every pump that can
     // reconnect would carry it.
-    let handshake = tokio_tungstenite::client_async_tls(request, Counted { tcp, traffic });
+    let handshake = tokio_tungstenite::client_async_tls_with_config(
+        request,
+        Counted { tcp, traffic },
+        None,
+        Some(Connector::Rustls(Arc::new(
+            opengeni_agent_tls::client_config(),
+        ))),
+    );
     let (socket, _response) = Box::pin(handshake).await?;
     Ok(socket)
 }
@@ -427,6 +441,35 @@ mod tests {
         };
         let (dialed, relay) = tokio::join!(WssTransport::dial_stepping(&url, FAST), accept);
         (dialed.unwrap(), relay)
+    }
+
+    #[tokio::test]
+    async fn a_stream_connects_to_a_relay_whose_root_only_the_system_trusts() {
+        use opengeni_agent_tls::testing;
+
+        let Some(trusted) = testing::in_processes_with_and_without_the_root(
+            "transport::wss::tests::a_stream_connects_to_a_relay_whose_root_only_the_system_trusts",
+        ) else {
+            return;
+        };
+        let relay = testing::serve_tls(|stream| {
+            let mut socket = tokio_tungstenite::tungstenite::accept(stream).unwrap();
+            while let Ok(message) = socket.read() {
+                if message.is_binary() {
+                    socket.send(message).unwrap();
+                }
+            }
+        });
+        let dialed = WssTransport::dial(&format!("wss://{relay}/stream")).await;
+        if !trusted {
+            let error = dialed.err().expect("nobody trusts this root").to_string();
+            assert!(error.contains("UnknownIssuer"), "{error}");
+            return;
+        }
+        let mut transport = dialed.expect("the system trusts this root");
+        transport.send(&frame(10)).await.unwrap();
+        assert!(transport.recv().await.unwrap().is_some());
+        transport.close().await;
     }
 
     #[tokio::test]

@@ -1672,3 +1672,24 @@ async fn write_response(stream: &mut TcpStream, body: &Value) {
     stream.write_all(&body).await.expect("write body");
     stream.shutdown().await.expect("close response");
 }
+
+#[tokio::test]
+async fn codemode_reaches_a_server_whose_root_only_the_system_trusts() {
+    use opengeni_agent_tls::testing;
+
+    let Some(trusted) = testing::in_processes_with_and_without_the_root(
+        "codemode::tests::codemode_reaches_a_server_whose_root_only_the_system_trusts",
+    ) else {
+        return;
+    };
+    let base = testing::serve_https(|_, _| (401, br#"{"error":"refused"}"#.to_vec()));
+    let client = CodemodeClient::new(&base, "token".to_string()).unwrap();
+    let error = client.catalog().await.expect_err("no catalog");
+    if trusted {
+        assert!(matches!(error, CodemodeError::Http { .. }), "{error}");
+    } else {
+        // What an agent reads is unchanged.
+        let text = error.to_string();
+        assert!(text.contains("UnknownIssuer"), "{text}");
+    }
+}

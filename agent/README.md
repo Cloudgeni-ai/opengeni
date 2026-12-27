@@ -35,6 +35,7 @@ never `git clone`s a repo onto the machine.
 | `opengeni-agent-platform` | Per-OS `Platform` + the `service` (systemd/launchd/SCM) renderer.                                                            |
 | `opengeni-agent-files-ffi` | Safe descriptor-based macOS ACL inspection for transactional writes; no desktop dependencies. |
 | `opengeni-agent-stream`   | Relay-edge stream transport + pty/framebuffer pumps.                                                                         |
+| `opengeni-agent-tls`      | The root certificates every connection trusts: the bundled ones together with the system's own.                              |
 | `opengeni-agent-update`   | Self-update: signed-manifest discovery, minisign+sha256 verify, atomic replace, rollback.                                    |
 | `opengeni-relay`          | The stateless stream-relay edge image.                                                                                       |
 

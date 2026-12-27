@@ -383,7 +383,6 @@ impl Connector {
                             error = %inner,
                             "connection attempt failed"
                         );
-                        tls::refresh_roots_after(&self.options, &inner);
                         error.replace(inner)
                     }
                 };
@@ -559,18 +558,28 @@ mod tests {
         assert_eq!(duration.as_millis(), 4000);
     }
 
-    fn single_attempt_connector(server_addr: ServerAddr, tls_first: bool) -> Connector {
+    #[cfg(feature = "websockets")]
+    #[tokio::test]
+    async fn websocket_attempt_dials_the_address_being_tried() {
+        // The URL's host cannot resolve, so reaching the listener proves the
+        // attempt dialed the socket address it was given instead of resolving
+        // the host again and taking its first answer.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket_addr = listener.local_addr().unwrap();
+        let server_addr: ServerAddr = format!("ws://nats.invalid:{}", socket_addr.port())
+            .parse()
+            .unwrap();
         let (events_tx, _events_rx) = tokio::sync::mpsc::channel(8);
         let (state_tx, _state_rx) = tokio::sync::watch::channel(State::Pending);
-        Connector::new(
-            server_addr,
+        let connector = Connector::new(
+            server_addr.clone(),
             ConnectorOptions {
                 tls_required: false,
                 certificates: Vec::new(),
                 client_cert: None,
                 client_key: None,
                 tls_client_config: None,
-                tls_first,
+                tls_first: false,
                 auth: Auth::default(),
                 no_echo: false,
                 connection_timeout: Duration::from_secs(5),
@@ -587,66 +596,7 @@ mod tests {
             Arc::new(AtomicUsize::new(0)),
             Arc::new(Statistics::default()),
         )
-        .unwrap()
-    }
-
-    /// A server whose certificate no public root issued.
-    async fn untrusted_tls_listener() -> SocketAddr {
-        let certs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/configs/certs");
-        let config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                tls::load_certs(certs.join("ip-cert.pem")).await.unwrap(),
-                tls::load_key(certs.join("ip-key.pem")).await.unwrap(),
-            )
-            .unwrap();
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let socket_addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let _ = acceptor.accept(stream).await;
-            }
-        });
-        socket_addr
-    }
-
-    async fn assert_refused_as_unknown_issuer(scheme: &str, tls_first: bool) {
-        let socket_addr = untrusted_tls_listener().await;
-        let server_addr: ServerAddr = format!("{scheme}://localhost:{}", socket_addr.port())
-            .parse()
-            .unwrap();
-        let error = single_attempt_connector(server_addr.clone(), tls_first)
-            .try_connect_to(&socket_addr, true, server_addr)
-            .await
-            .map(|_| ())
-            .expect_err("no trusted root issued the certificate");
-        assert!(tls::is_untrusted_issuer(&error), "{error:?}");
-    }
-
-    #[tokio::test]
-    async fn a_tls_attempt_refuses_an_unknown_issuer_and_says_so() {
-        assert_refused_as_unknown_issuer("tls", true).await;
-    }
-
-    #[cfg(feature = "websockets")]
-    #[tokio::test]
-    async fn a_websocket_attempt_refuses_an_unknown_issuer_and_says_so() {
-        assert_refused_as_unknown_issuer("wss", false).await;
-    }
-
-    #[cfg(feature = "websockets")]
-    #[tokio::test]
-    async fn websocket_attempt_dials_the_address_being_tried() {
-        // The URL's host cannot resolve, so reaching the listener proves the
-        // attempt dialed the socket address it was given instead of resolving
-        // the host again and taking its first answer.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let socket_addr = listener.local_addr().unwrap();
-        let server_addr: ServerAddr = format!("ws://nats.invalid:{}", socket_addr.port())
-            .parse()
-            .unwrap();
-        let connector = single_attempt_connector(server_addr.clone(), false);
+        .unwrap();
 
         let attempt = tokio::spawn(async move {
             connector

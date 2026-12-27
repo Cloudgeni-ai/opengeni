@@ -3216,6 +3216,60 @@ fn gated_machine_link(id: &str, gate: &it::SilentGate) -> SupervisorLink<NativeP
     .with_connection_instance_id(TEST_CONNECTION_INSTANCE_ID)
 }
 
+/// The live connection reaches a server whose root only the system trusts, with
+/// its first dial, over a WebSocket and over NATS's own TLS.
+#[tokio::test]
+async fn a_machine_connects_to_a_server_whose_root_only_the_system_trusts() {
+    use opengeni_agent_tls::testing;
+    use std::io::{Read as _, Write as _};
+    use tokio_tungstenite::tungstenite;
+
+    const INFO: &[u8] = b"INFO {\"server_id\":\"s\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"tls_required\":true}\r\n";
+    let Some(trusted) = testing::in_processes_with_and_without_the_root(concat!(
+        "supervisor::tests::",
+        "a_machine_connects_to_a_server_whose_root_only_the_system_trusts"
+    )) else {
+        return;
+    };
+    let websocket = testing::serve_tls(|stream| {
+        let mut socket = tungstenite::accept(stream).unwrap();
+        socket
+            .send(tungstenite::Message::Binary(INFO.to_vec()))
+            .unwrap();
+        while let Ok(message) = socket.read() {
+            if message.into_data().windows(4).any(|bytes| bytes == b"PING") {
+                let pong = tungstenite::Message::Binary(b"PONG\r\n".to_vec());
+                socket.send(pong).unwrap();
+            }
+        }
+    });
+    let native = testing::serve_tls_after(INFO, |mut stream| {
+        let mut bytes = [0; 4096];
+        while let Ok(read @ 1..) = stream.read(&mut bytes) {
+            if bytes[..read].windows(4).any(|bytes| bytes == b"PING") {
+                stream.write_all(b"PONG\r\n").unwrap();
+                stream.flush().unwrap();
+            }
+        }
+    });
+    for url in [format!("wss://{websocket}"), format!("tls://{native}")] {
+        let credentials = it::test_credentials(&url);
+        let platform = Arc::new(NativePlatform::with_root(std::env::temp_dir()));
+        let link = WorkspaceLink::from_definition(
+            SupervisorLink::new("system-root-test", platform.clone(), credentials.clone())
+                .with_connection_instance_id(TEST_CONNECTION_INSTANCE_ID),
+        );
+        let supervisor = Supervisor::new(platform, credentials, "test-0.0.0");
+        match supervisor.connect(&link).await {
+            Ok(_) => assert!(trusted, "nobody trusts this root"),
+            Err(error) => {
+                assert!(!trusted, "{url}: {error}");
+                assert!(error.to_string().contains("UnknownIssuer"), "{error}");
+            }
+        }
+    }
+}
+
 /// A server or proxy that accepts a machine's socket and never answers does
 /// not hold the machine offline: the dial is given up and made again.
 #[tokio::test(start_paused = true)]

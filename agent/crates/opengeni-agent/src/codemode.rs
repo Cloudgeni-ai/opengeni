@@ -714,6 +714,7 @@ impl CodemodeClient {
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)
             .user_agent(concat!("opengeni-agent/", env!("CARGO_PKG_VERSION")))
+            .use_preconfigured_tls(opengeni_agent_tls::http_client_config())
             .build()
             .map_err(|error| CodemodeError::Transport(error.to_string()))?;
         Ok(Self {
@@ -788,13 +789,11 @@ impl CodemodeClient {
             url.query_pairs_mut()
                 .extend_pairs(references.iter().map(|reference| ("tool", reference)));
         }
-        let response = self
-            .http
-            .get(url)
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .map_err(|error| transport_error(&error))?;
+        let response = opengeni_agent_tls::retry_untrusted(|| {
+            self.http.get(url.clone()).bearer_auth(&self.token).send()
+        })
+        .await
+        .map_err(|error| transport_error(&error))?;
         self.remember_dead_bearer(decode_json_response(response).await)
     }
 
@@ -895,14 +894,16 @@ impl CodemodeClient {
 
     async fn submit(&self, request: &CallRequest) -> Result<Operation, CodemodeError> {
         self.refuse_known_dead_bearer()?;
-        let response = self
-            .http
-            .post(self.url("calls")?)
-            .bearer_auth(&self.token)
-            .json(request)
-            .send()
-            .await
-            .map_err(|error| transport_error(&error))?;
+        let url = self.url("calls")?;
+        let response = opengeni_agent_tls::retry_untrusted(|| {
+            self.http
+                .post(url.clone())
+                .bearer_auth(&self.token)
+                .json(request)
+                .send()
+        })
+        .await
+        .map_err(|error| transport_error(&error))?;
         let ignored_arguments = ignored_arguments_note(response.headers());
         let submission: Submission =
             self.remember_dead_bearer(decode_json_response(response).await)?;
@@ -914,14 +915,16 @@ impl CodemodeClient {
 
     async fn read(&self, operation_id: &str) -> Result<Operation, CodemodeError> {
         self.refuse_known_dead_bearer()?;
-        let response = self
-            .http
-            .get(self.url(&format!("calls/{operation_id}"))?)
-            .header("x-opengeni-codemode-capabilities", "durable-approval-v1")
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .map_err(|error| transport_error(&error))?;
+        let url = self.url(&format!("calls/{operation_id}"))?;
+        let response = opengeni_agent_tls::retry_untrusted(|| {
+            self.http
+                .get(url.clone())
+                .header("x-opengeni-codemode-capabilities", "durable-approval-v1")
+                .bearer_auth(&self.token)
+                .send()
+        })
+        .await
+        .map_err(|error| transport_error(&error))?;
         let ignored_arguments = ignored_arguments_note(response.headers());
         let operation: Operation =
             self.remember_dead_bearer(decode_json_response(response).await)?;
