@@ -515,12 +515,15 @@ workspace finds who must hear, a moment later:
 - **It starts only if a task was written, or a chat that isn't running and has to do with tasks.**
   A worker looks about once a second. It then reads the whole workspace, so 1,000 chats that stop
   together cost about as much as one.
-- **It rests nineteen times as long as it took**, so that searches use at most a twentieth of one
-  connection however much happens.
+- **It rests nineteen times as long as finding out took**, so that this uses at most a twentieth of
+  one connection however much happens. For sending the news it rests only as long as that took: each
+  piece of news is sent once however often it searches, and a long rest would keep others waiting.
 - **What was seen is written down last.** If a search fails or its worker dies, the next one finds the
-  same news, 30 seconds after the start of the one that died at the latest.
+  same news, 30 seconds after the start of the one that died at the latest. One that is only slow
+  still writes its end, also when another has begun meanwhile. Sending can be repeated.
 - **Once a minute it looks without being asked**, for what is due only because time has passed. That
-  is counted from the last search and also happens when nothing was written.
+  is counted from the last search and also happens when nothing was written. Archiving a chat is found
+  only then, since it leaves no transaction ID: that would move the chat in people's lists.
 
 It takes no lock that anything else waits for.
 

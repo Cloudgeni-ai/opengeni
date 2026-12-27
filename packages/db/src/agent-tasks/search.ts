@@ -11,7 +11,7 @@ import { type AgentTaskNews, readAgentTaskNews } from "./news";
 const SEARCHES_AT_LEAST_EVERY_MS = 60_000;
 /** A search whose worker died is taken over after this. */
 const GIVEN_UP_AFTER_MS = 30_000;
-/** So that searches take at most a twentieth of one connection's time. */
+/** So that finding out takes at most a twentieth of one connection's time. */
 const RESTS_TIMES_AS_LONG = 19;
 
 const DUE = "opengeni_private.list_agent_task_searches_v1(integer)";
@@ -94,7 +94,9 @@ export async function searchAgentTaskNews(
           sql`select ${changedSince(scope, row.seen)} as since`,
         );
     if (!changed!.since) {
-      await tx.execute(sql`update agent_task_searches set seen_xid = ${row.now}::text::xid8
+      // The list takes the longest rested first, so this one goes to the back.
+      await tx.execute(sql`update agent_task_searches
+        set seen_xid = ${row.now}::text::xid8, rest_until = clock_timestamp()
         where workspace_id = ${scope.workspaceId}`);
       return "nothing new" as const;
     }
@@ -113,12 +115,17 @@ export async function searchAgentTaskNews(
   );
   const took = performance.now() - started;
   if (chats.size > 0) await tell(chats);
+  // News is told once, however often it searches, and a long rest would keep others
+  // waiting for theirs. So for telling it rests only as long as that took.
+  const rest = inMs(took * RESTS_TIMES_AS_LONG + (performance.now() - started - took));
   await run((tx) =>
-    // Not if it took so long that another search has begun.
+    // Also when it took so long that another search has begun: what it saw is told.
+    // That may take `seen_xid` back, and then the next one looks once more.
     tx.execute(sql`update agent_task_searches
       set seen_xid = ${claim.now}::text::xid8, searched_at = clock_timestamp(),
-        rest_until = ${inMs(took * RESTS_TIMES_AS_LONG)}
-      where workspace_id = ${scope.workspaceId} and rest_until = ${claim.until}::text::timestamptz`),
+        rest_until = case when rest_until = ${claim.until}::text::timestamptz then ${rest}
+          else greatest(rest_until, ${rest}) end
+      where workspace_id = ${scope.workspaceId}`),
   );
   return "searched";
 }

@@ -189,7 +189,7 @@ test("a search that fails to tell leaves the news to the next", async () => {
   expect(await search()).toEqual({ came: "searched", told: [[lead, "standstill"]] });
 });
 
-test("one search at a time, and it writes nothing after another has begun", async () => {
+test("one search at a time, and a slow one writes its end after another has begun", async () => {
   await stop(worker);
   const told: string[] = [];
   const [first, second] = await Promise.all(
@@ -205,18 +205,22 @@ test("one search at a time, and it writes nothing after another has begun", asyn
 
   await status(worker, "running");
   await stop(worker);
-  const seen = async () =>
+  const state = async () =>
     (
-      await shared!.admin`select seen_xid::text as seen, rest_until::text as until
+      await shared!.admin`select seen_xid::text as seen, searched_at::text as searched,
+          rest_until::text as until
         from agent_task_searches where workspace_id = ${world.scope.workspaceId}`
-    )[0];
-  let taken: unknown;
+    )[0]!;
+  let taken: Awaited<ReturnType<typeof state>>;
   await search(async () => {
     await shared!.admin`update agent_task_searches set rest_until = now() + interval '1 hour'
       where workspace_id = ${world.scope.workspaceId}`;
-    taken = await seen();
+    taken = await state();
   });
-  expect(await seen()).toEqual(taken as never);
+  const ended = await state();
+  expect(ended.until).toBe(taken!.until);
+  expect(BigInt(ended.seen)).toBeGreaterThan(BigInt(taken!.seen));
+  expect(ended.searched).not.toBe(taken!.searched);
 });
 
 test("it rests after a search, and looks at everything when a minute has passed", async () => {
@@ -226,6 +230,14 @@ test("it rests after a search, and looks at everything when a minute has passed"
     select extract(epoch from rest_until - searched_at)::float8 * 1000 as ms
     from agent_task_searches where workspace_id = ${world.scope.workspaceId}`;
   expect(rest!.ms).toBeGreaterThan(0);
+
+  await status(worker, "running");
+  await stop(worker);
+  await search(() => Bun.sleep(1_000));
+  const [told] = await shared!.admin<{ ms: number }[]>`
+    select extract(epoch from rest_until - searched_at)::float8 * 1000 as ms
+    from agent_task_searches where workspace_id = ${world.scope.workspaceId}`;
+  expect(told!.ms).toBeGreaterThan(1_000);
   await quiet();
   await shared!.admin`update agent_task_searches set searched_at = now() - interval '61 seconds'
     where workspace_id = ${world.scope.workspaceId}`;
@@ -246,6 +258,12 @@ test("only workspaces with tasks turned on are listed, once the list is granted"
   await shared!.admin`update workspaces
     set settings = settings || '{"agentTasksEnabled": true}' where id = ${world.scope.workspaceId}`;
   expect(await listed()).toEqual([world.scope]);
+  // One where nothing is new goes behind those that have waited longer.
+  await quiet();
+  const [place] = await shared!.admin<{ rested: boolean }[]>`
+    select rest_until > now() - interval '1 minute' as rested
+    from agent_task_searches where workspace_id = ${world.scope.workspaceId}`;
+  expect(place!.rested).toBe(true);
   await shared!.admin`update agent_task_searches set rest_until = now() + interval '1 hour'
     where workspace_id = ${world.scope.workspaceId}`;
   expect(await listed()).toEqual([]);
