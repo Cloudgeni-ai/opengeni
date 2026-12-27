@@ -86,6 +86,8 @@ describe("the same steps in PostgreSQL", () => {
     [3, 20],
     [4, 20],
     [5, 20],
+    // A chat stops, and one further up hears of it with more that stands still.
+    [10, 30],
     [6, 60],
   ] as const) {
     test(`give the same answers, counts and news: ${tasks} tasks, seed ${seed}`, async () => {
