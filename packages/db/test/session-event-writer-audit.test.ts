@@ -238,7 +238,11 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     contract: "owned_suffix",
   },
   "packages/db/src/sessions/claim/machine-input-turn.ts#claimMachineInputTurn": {
-    inserts: 2,
+    inserts: 1,
+    contract: "owned_suffix",
+  },
+  "packages/db/src/sessions/claim/machine-input-turn.ts#startNone": {
+    inserts: 1,
     contract: "owned_suffix",
   },
   "packages/db/src/sessions/claim/queued-turn.ts#claimQueuedTurn": {
