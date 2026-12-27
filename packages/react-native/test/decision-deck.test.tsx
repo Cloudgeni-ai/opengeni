@@ -1017,7 +1017,9 @@ describe("the stack of decision cards on a phone", () => {
     // The first is what the button names; the second is under the edge, and so are both from 0.
     await layOut(371, [300, 120], ROWS);
     await fill(400, 700);
-    await tap("Wednesday 30 December at 06:00, 2 people were online last time");
+    // Its day is counted from today, so the name is read from the row.
+    const names = buttons().map(nameOf);
+    await tap(names.find((name) => name.endsWith("2 people were online last time"))!);
     expect(button("1 more choice below")).toBeDefined();
     expect(button("More below")).toBeUndefined();
     await scrollCard(120);
