@@ -11,9 +11,11 @@ import {
   getBillingBalance,
   getWorkspaceUsage,
   listUsageEvents,
+  recordSessionRealtimeUnbilledCosts,
   renewSessionRealtimeInTransaction,
   setMemberAllowance,
   setWorkspaceAllowance,
+  updateOrganizationPrivacyPreferences,
   updateWorkspaceSettings,
   upsertOrganizationPlan,
   withBillingOriginOverride,
@@ -1097,5 +1099,408 @@ describe("live voice counts against the member's usage allowance (real PostgreSQ
     });
     expect(await usage(value)).toEqual({ workspace: MINUTE, member: MINUTE, status: "exhausted" });
     expect(await admitAgain(value)).toBe("allowance_exhausted");
+  });
+});
+
+describe("live voice without credit billing counts toward usage allowances (real PostgreSQL)", () => {
+  // The configured price per started minute, without the 5% margin.
+  const LIST = 50_000;
+  const VIDEO_UPLIFT = 20_000;
+  const VIDEO_MODEL = "opengeni-openai/gpt-live-1.2";
+  const unbilledSettings = testSettings({
+    ...pricedSettings,
+    billingMode: "disabled",
+    usageLimitsMode: "none",
+    openaiLiveApiKey: "sk-synthetic-openai",
+    openaiLivePricingJson: JSON.stringify({
+      "gpt-live-1.2": { microsPerMinute: LIST, videoMicrosPerMinute: 70_000, marginBps: 500 },
+    }),
+  });
+  type Value = Awaited<ReturnType<typeof fixture>>;
+  type Call = {
+    proof: ReturnType<typeof ownerProof>;
+    mode: { id: string; version: number; connectionEpoch: number };
+  };
+
+  /** A member's workspace, with an allowance when one is given. */
+  async function memberFixture(allowance?: {
+    minutes: number;
+    memberMinutes?: number;
+    unbilledUsage?: "ignore" | "list_price";
+  }) {
+    const value = await fixture();
+    const personalWorkspaceId = crypto.randomUUID();
+    await shared.admin`insert into workspaces (id, account_id, name)
+      values (${personalWorkspaceId}, ${value.accountId}, 'Personal')`;
+    await shared.admin`insert into organization_memberships
+      (account_id, subject_id, role, status, personal_workspace_id)
+      values (${value.accountId}, ${value.subjectId}, 'owner', 'active', ${personalWorkspaceId})`;
+    const scope = {
+      accountId: value.accountId,
+      workspaceId: value.workspaceId,
+      actorSubjectId: value.subjectId,
+    };
+    if (allowance) {
+      await setWorkspaceAllowance(client.db, {
+        ...scope,
+        includedCredits: allowance.minutes * LIST,
+        period: "monthly",
+        unbilledUsage: allowance.unbilledUsage ?? "list_price",
+        expectedVersion: 0,
+      });
+    }
+    if (allowance?.memberMinutes !== undefined) {
+      await setMemberAllowance(client.db, {
+        ...scope,
+        subjectId: value.subjectId,
+        rule: { credits: allowance.memberMinutes * LIST },
+        expectedVersion: 0,
+      });
+    }
+    return { ...value, personalWorkspaceId };
+  }
+
+  async function connect(app: Hono, value: Value, call: Call, rotate = false) {
+    return await app.request(`${value.base}/webrtc`, {
+      method: "POST",
+      headers: value.headers,
+      body: JSON.stringify({
+        realtimeId: call.mode.id,
+        operationId: crypto.randomUUID(),
+        browserInstanceId: call.proof.browserInstanceId,
+        ownerKey: call.proof.ownerKey,
+        expectedVersion: call.mode.version,
+        expectedConnectionEpoch: call.mode.connectionEpoch,
+        rotate,
+        sdp: "v=0\r\na=offer:fixture\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendonly\r\n",
+        version: "v3",
+      }),
+    });
+  }
+
+  async function startCall(app: Hono, value: Value, model = AZURE_MODEL): Promise<Call> {
+    const started = await begin(app, value, model);
+    expect(started.response.status).toBe(201);
+    const { mode } = (await started.response.json()) as { mode: Call["mode"] };
+    const call = { proof: started.proof, mode };
+    expect((await connect(app, value, call)).status).toBe(200);
+    return call;
+  }
+
+  /** The owner's heartbeats, by the server's clock, without settling. */
+  async function renew(
+    value: Value,
+    call: Call,
+    beats: readonly { now: number; videoActive?: boolean }[],
+  ) {
+    for (const beat of beats) {
+      const result = await withWorkspaceSessionActivityRls(client.db, value.workspaceId, (db) =>
+        renewSessionRealtimeInTransaction(db, {
+          workspaceId: value.workspaceId,
+          sessionId: value.sessionId,
+          realtimeId: call.mode.id,
+          ownerSubjectId: value.subjectId,
+          browserInstanceId: call.proof.browserInstanceId,
+          ownerKey: call.proof.ownerKey,
+          expectedVersion: call.mode.version,
+          videoActive: beat.videoActive,
+          now: new Date(beat.now),
+        }),
+      );
+      call.mode.version = result.mode.version;
+    }
+  }
+
+  function settle(value: Value, call: Call, now: number, settings: Settings = unbilledSettings) {
+    return createRealtimeVoiceBilling({ db: client.db, settings }).settle({
+      workspaceId: value.workspaceId,
+      sessionId: value.sessionId,
+      realtimeId: call.mode.id,
+      callerSubjectId: value.subjectId,
+      attribution: { kind: "human", initiatingHumanSubjectId: value.subjectId },
+      now: new Date(now),
+    });
+  }
+
+  async function heartbeat(app: Hono, value: Value, call: Call) {
+    const response = await app.request(`${value.base}/${call.mode.id}/heartbeat`, {
+      method: "PATCH",
+      headers: value.headers,
+      body: JSON.stringify({
+        browserInstanceId: call.proof.browserInstanceId,
+        ownerKey: call.proof.ownerKey,
+        expectedVersion: call.mode.version,
+      }),
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { mode: Call["mode"]; stop?: { code: string } };
+    call.mode.version = body.mode.version;
+    return body;
+  }
+
+  async function used(value: Value) {
+    const current = await getWorkspaceUsage(client.db, value);
+    return {
+      workspace: current.workspace.used,
+      member: current.members.find((row) => row.subjectId === value.subjectId)?.used,
+    };
+  }
+
+  /** Nothing was charged or recorded as a charge. */
+  async function expectNoCharge(value: Value) {
+    expect(await costEvents(value)).toEqual([]);
+    const [ledger] = await shared.admin`select count(*)::int as rows from credit_ledger_entries
+      where account_id = ${value.accountId}::uuid`;
+    expect(ledger!.rows).toBe(0);
+  }
+
+  async function storedCosts(call: Call) {
+    const rows = await shared.admin`select unbilled_cost_usd_micros as cost
+      from session_realtime_connections where realtime_id = ${call.mode.id}::uuid
+      order by connection_epoch`;
+    return rows.map((row) => (row.cost === null ? null : Number(row.cost)));
+  }
+
+  const every25s = (from: number, count: number) =>
+    Array.from({ length: count }, (_, index) => ({ now: from + (index + 1) * 25_000 }));
+
+  test("a started minute counts once for the workspace and the owner, however settlements overlap", async () => {
+    const app = appFor(unbilledSettings);
+    const value = await memberFixture({ minutes: 100 });
+    const call = await startCall(app, value);
+    expect(await used(value)).toEqual({ workspace: LIST, member: LIST });
+    // A heartbeat in the same minute counts nothing new.
+    expect((await heartbeat(app, value, call)).stop).toBeUndefined();
+    expect(await used(value)).toEqual({ workspace: LIST, member: LIST });
+
+    const base = Date.now();
+    await renew(value, call, every25s(base, 5));
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () => settle(value, call, base + 125_000)),
+    );
+    expect(results.every((result) => result.stop === null && result.debitedMicros === 0)).toBe(
+      true,
+    );
+    expect(await used(value)).toEqual({ workspace: 3 * LIST, member: 3 * LIST });
+    // One settled later but observing less changes nothing.
+    await settle(value, call, base + 30_000);
+    expect(await used(value)).toEqual({ workspace: 3 * LIST, member: 3 * LIST });
+    expect(await storedCosts(call)).toEqual([3 * LIST]);
+    // Nor does one that read the call before the others wrote.
+    const [connection] = await shared.admin`select id from session_realtime_connections
+      where realtime_id = ${call.mode.id}::uuid`;
+    for (const costMicros of [LIST, 3 * LIST]) {
+      await recordSessionRealtimeUnbilledCosts(client.db, {
+        workspaceId: value.workspaceId,
+        realtimeId: call.mode.id,
+        costs: [{ connectionId: String(connection!.id), costMicros }],
+      });
+    }
+    expect(await storedCosts(call)).toEqual([3 * LIST]);
+    // The queue's fold keeps the same totals.
+    await shared.admin`select maintain_usage_allowances(1000, 1000)`;
+    expect(await used(value)).toEqual({ workspace: 3 * LIST, member: 3 * LIST });
+    await expectNoCharge(value);
+  });
+
+  test("a reconnect counts its own minutes, and ending the call counts nothing twice", async () => {
+    const app = appFor(unbilledSettings);
+    const value = await memberFixture({ minutes: 100 });
+    const call = await startCall(app, value);
+    const [current] = await shared.admin`select version, connection_epoch
+      from session_realtime_modes where id = ${call.mode.id}::uuid`;
+    call.mode.version = Number(current!.version);
+    call.mode.connectionEpoch = Number(current!.connection_epoch);
+    expect((await connect(app, value, call, true)).status).toBe(200);
+    // One started minute for each provider connection, as with credits.
+    expect(await used(value)).toEqual({ workspace: 2 * LIST, member: 2 * LIST });
+    const [latest] = await shared.admin`select version from session_realtime_modes
+      where id = ${call.mode.id}::uuid`;
+    const ended = await app.request(`${value.base}/${call.mode.id}`, {
+      method: "DELETE",
+      headers: value.headers,
+      body: JSON.stringify({
+        browserInstanceId: call.proof.browserInstanceId,
+        ownerKey: call.proof.ownerKey,
+        expectedVersion: Number(latest!.version),
+        reason: "user_stop",
+      }),
+    });
+    expect(ended.status).toBe(200);
+    await settle(value, call, Date.now() + 600_000);
+    expect(await used(value)).toEqual({ workspace: 2 * LIST, member: 2 * LIST });
+    expect(await storedCosts(call)).toEqual([LIST, LIST]);
+    await expectNoCharge(value);
+  });
+
+  test("minutes with shared video also count the video uplift", async () => {
+    const app = appFor(unbilledSettings);
+    const value = await memberFixture({ minutes: 100 });
+    const call = await startCall(app, value, VIDEO_MODEL);
+    const base = Date.now();
+    await renew(value, call, [
+      { now: base + 25_000, videoActive: false },
+      { now: base + 50_000, videoActive: false },
+      { now: base + 70_000, videoActive: true },
+    ]);
+    // Counted while the video is still on, then again after it ended.
+    await Promise.all([settle(value, call, base + 71_000), settle(value, call, base + 72_000)]);
+    expect((await used(value)).workspace).toBe(2 * LIST + VIDEO_UPLIFT);
+    await renew(value, call, [
+      { now: base + 95_000, videoActive: false },
+      { now: base + 120_000, videoActive: false },
+      { now: base + 145_000, videoActive: false },
+    ]);
+    await Promise.all([settle(value, call, base + 145_000), settle(value, call, base + 145_000)]);
+    expect(await used(value)).toEqual({
+      workspace: 3 * LIST + VIDEO_UPLIFT,
+      member: 3 * LIST + VIDEO_UPLIFT,
+    });
+    await expectNoCharge(value);
+  });
+
+  test.each([
+    ["workspace", { minutes: 1 }],
+    ["member", { minutes: 100, memberMinutes: 1 }],
+  ] as const)(
+    "a used-up %s allowance stops the call and refuses a new connection and a new call",
+    async (scope, allowance) => {
+      const app = appFor(unbilledSettings);
+      const value = await memberFixture(allowance);
+      const call = await startCall(app, value);
+      const [before] = await shared.admin`select lease_expires_at, version, connection_epoch
+        from session_realtime_modes where id = ${call.mode.id}::uuid`;
+      expect((await heartbeat(app, value, call)).stop).toMatchObject({
+        code: "allowance_exhausted",
+      });
+      const [after] = await shared.admin`select lease_expires_at from session_realtime_modes
+        where id = ${call.mode.id}::uuid`;
+      expect(after!.lease_expires_at).toEqual(before!.lease_expires_at);
+
+      const calls = providerCalls;
+      call.mode.version = Number(before!.version);
+      call.mode.connectionEpoch = Number(before!.connection_epoch);
+      const reconnect = await connect(app, value, call, true);
+      expect(reconnect.status).toBe(402);
+      expect(await reconnect.json()).toMatchObject({ code: "allowance_exhausted", scope });
+      const again = await begin(app, value, AZURE_MODEL);
+      expect(again.response.status).toBe(402);
+      expect(await again.response.json()).toMatchObject({ code: "allowance_exhausted" });
+      expect(providerCalls).toBe(calls);
+      await expectNoCharge(value);
+    },
+  );
+
+  test("an allowance that ignores unbilled usage, or none, counts and refuses nothing", async () => {
+    const app = appFor(unbilledSettings);
+    for (const allowance of [{ minutes: 0, unbilledUsage: "ignore" as const }, undefined]) {
+      const value = await memberFixture(allowance);
+      const call = await startCall(app, value);
+      const base = Date.now();
+      await renew(value, call, every25s(base, 3));
+      expect(await settle(value, call, base + 75_000)).toEqual({ debitedMicros: 0, stop: null });
+      expect((await used(value)).workspace).toBe(0);
+      await expectNoCharge(value);
+    }
+  });
+
+  test("a Personal workspace follows its organization's rule", async () => {
+    const app = appFor(unbilledSettings);
+    const base = await memberFixture();
+    await shared.admin`insert into workspace_inference_controls(account_id, workspace_id)
+      values (${base.accountId}, ${base.personalWorkspaceId})`;
+    const workspaceId = base.personalWorkspaceId;
+    const session = await createSession(client.db, {
+      accountId: base.accountId,
+      workspaceId,
+      initialMessage: "initial",
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const token = await signDelegatedAccessToken(DELEGATION_SECRET, {
+      accountId: base.accountId,
+      workspaceId,
+      subjectId: base.subjectId,
+      principalKind: "human_session",
+      permissions: ["sessions:read", "sessions:control", "workspace:read"],
+      exp: Math.floor(Date.now() / 1_000) + 3_600,
+    });
+    const value = {
+      ...base,
+      workspaceId,
+      sessionId: session.id,
+      base: `http://x/v1/workspaces/${workspaceId}/sessions/${session.id}/realtime`,
+      headers: { ...base.headers, authorization: `Bearer ${token}` },
+    };
+    const organization = (input: {
+      personalWorkspaceMonthlyCredits?: number;
+      personalWorkspaceUnbilledUsage?: "list_price";
+    }) =>
+      updateOrganizationPrivacyPreferences(client.db, {
+        organizationId: base.accountId,
+        actorSubjectId: base.subjectId,
+        ...input,
+      });
+    await organization({ personalWorkspaceMonthlyCredits: 2 * LIST });
+    const call = await startCall(app, value);
+    await shared.admin`select maintain_usage_allowances(1000, 1000)`;
+    expect((await used(value)).workspace).toBe(0);
+
+    await organization({ personalWorkspaceUnbilledUsage: "list_price" });
+    const start = Date.now();
+    await renew(value, call, every25s(start, 5));
+    expect((await settle(value, call, start + 125_000)).stop?.code).toBe("allowance_exhausted");
+    expect((await used(value)).workspace).toBe(2 * LIST);
+    await expectNoCharge(value);
+  });
+
+  test("a call already running when counting begins counts each of its minutes once", async () => {
+    const app = appFor(unbilledSettings);
+    const value = await memberFixture({ minutes: 100 });
+    // The previous release settled nothing for this call: no stored price.
+    const previous = appFor(testSettings({ ...unbilledSettings, azureLivePricingJson: undefined }));
+    const call = await startCall(previous, value);
+    const base = Date.now();
+    await renew(value, call, every25s(base, 5));
+    expect(await storedCosts(call)).toEqual([null]);
+    expect((await used(value)).workspace).toBe(0);
+    await Promise.all([settle(value, call, base + 125_000), settle(value, call, base + 125_000)]);
+    expect(await used(value)).toEqual({ workspace: 3 * LIST, member: 3 * LIST });
+    expect((await heartbeat(app, value, call)).stop).toBeUndefined();
+    expect(await used(value)).toEqual({ workspace: 3 * LIST, member: 3 * LIST });
+  });
+
+  test("a voice without a price is offered, and never counted, refused or stopped", async () => {
+    const unpriced = testSettings({ ...unbilledSettings, azureLivePricingJson: undefined });
+    const app = appFor(unpriced);
+    const value = await memberFixture({ minutes: 0 });
+    const call = await startCall(app, value);
+    expect((await heartbeat(app, value, call)).stop).toBeUndefined();
+    expect(await storedCosts(call)).toEqual([null]);
+    expect((await used(value)).workspace).toBe(0);
+    // The same workspace may not start a priced voice.
+    expect((await begin(appFor(unbilledSettings), value, AZURE_MODEL)).response.status).toBe(402);
+  });
+
+  test("with credit billing on, minutes are charged and never counted as unbilled", async () => {
+    const app = appFor(pricedSettings);
+    const value = await memberFixture({ minutes: 100 });
+    await applyCreditLedgerEntry(client.db, {
+      accountId: value.accountId,
+      amountMicros: 10 * MINUTE,
+      type: "grant",
+      idempotencyKey: `grant:${value.accountId}`,
+    });
+    const call = await startCall(app, value);
+    const base = Date.now();
+    await renew(value, call, every25s(base, 3));
+    expect((await settle(value, call, base + 75_000, pricedSettings)).debitedMicros).toBe(MINUTE);
+    expect(await used(value)).toEqual({ workspace: 2 * MINUTE, member: 2 * MINUTE });
+    expect(await costEvents(value)).toHaveLength(2);
+    expect(await storedCosts(call)).toEqual([null]);
   });
 });
