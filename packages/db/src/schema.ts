@@ -34,6 +34,7 @@ export * from "./interaction-schema";
 export * from "./site-data-schema";
 export * from "./schema/accounts";
 export * from "./schema/agent-calls";
+export * from "./schema/agent-tasks";
 export * from "./schema/api-keys";
 export * from "./schema/audit";
 export * from "./schema/background-commands";
