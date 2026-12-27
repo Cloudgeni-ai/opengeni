@@ -658,8 +658,6 @@ export const composerMessages = {
   "realtime.realtimeControl.resumeAudio": "Resume audio",
   "realtime.realtimeControl.resumeAudioToHearThe":
     "Your browser didn't let the replies play. Tap to hear them.",
-  // Not shown any more; kept so that hosts' translations of it stay valid.
-  "realtime.realtimeControl.resumeVoiceAudio": "Resume voice audio",
   "realtime.realtimeControl.retryConnection": "Retry connection",
   "realtime.realtimeControl.retryVoiceConnection": "Retry voice connection",
   "realtime.realtimeControl.returnToTheBrowserThat":
