@@ -2,7 +2,10 @@
 const PERSON_SPEAKING_MAX_MS = 30_000;
 /** How long the provider gets to start its own reply once the person stops speaking. */
 const TURN_REPLY_WAIT_MS = 3_000;
-/** How long a running response may be silent before a missing end is assumed. */
+/**
+ * How long a running response may send nothing, counted from the end of its
+ * sound, before a missing end is assumed.
+ */
 const RESPONSE_QUIET_MAX_MS = 15_000;
 /** How long the provider gets to start a response this client requested. */
 const REQUEST_START_WAIT_MS = 10_000;
@@ -66,6 +69,12 @@ export class RealtimeResponseRequests {
       waiting(): boolean;
       /** Sends the waiting context, if any, and one response request. */
       request(): void;
+      /**
+       * When the received sound ends or ended, or 0 when none is played. A
+       * provider can send a long reply within seconds and end the response only
+       * when it has been played.
+       */
+      soundEndsAt(): number;
     },
   ) {}
 
@@ -216,7 +225,8 @@ export class RealtimeResponseRequests {
       this.speakingSince = null;
     }
     if (this.responseRunning() || this.unseenResponse) {
-      const until = this.lastActivityAt + RESPONSE_QUIET_MAX_MS;
+      const until =
+        Math.max(this.lastActivityAt, this.options.soundEndsAt()) + RESPONSE_QUIET_MAX_MS;
       if (until > now) return until;
       for (const response of this.running.values()) response.overdue = true;
       this.unseenResponse = false;

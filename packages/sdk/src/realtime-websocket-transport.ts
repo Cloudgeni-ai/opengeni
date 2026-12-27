@@ -136,7 +136,9 @@ export function createRealtimeWebsocketTransportStarter(): RealtimeControllerTra
           websocket.close(1000, "Opengeni realtime startup failed");
         }
       };
-      const outbox = new RealtimeWebsocketContextOutbox(websocket, codec);
+      const outbox = new RealtimeWebsocketContextOutbox(websocket, codec, () =>
+        audio.soundEndsAt(),
+      );
       const channel = new RealtimeWebsocketDataChannel(
         (payload) => outbox.deliver(payload),
         () => outbox.undeliveredSize(),
@@ -532,11 +534,13 @@ class RealtimeWebsocketContextOutbox {
   readonly responses = new RealtimeResponseRequests({
     waiting: () => this.answers.length > 0,
     request: () => this.requestResponse(),
+    soundEndsAt: () => this.soundEndsAt(),
   });
 
   constructor(
     private readonly websocket: WebSocket,
     private readonly codec: RealtimeWireCodec,
+    private readonly soundEndsAt: () => number,
   ) {}
 
   deliver(messages: Array<Record<string, unknown>>): void {
@@ -754,6 +758,13 @@ class RealtimeWebsocketAudio {
 
   isPlaying(): boolean {
     return this.activeSources.size > 0;
+  }
+
+  /** When the received sound ends or ended; 0 while the browser blocks playback. */
+  soundEndsAt(): number {
+    const context = this.playbackContext;
+    if (!context || context.state !== "running") return 0;
+    return Date.now() + (this.playbackTime - context.currentTime) * 1000;
   }
 
   async resume(): Promise<boolean> {
