@@ -296,7 +296,8 @@ export class RecordingWorld extends TaskWorld {
   }
   override reopen(task: Task, by: Chat | null = null): boolean {
     return this.step(
-      () => super.reopen(task, by),
+      // One that went with the last chat can't be found any more.
+      () => !this.gone.has(task) && super.reopen(task, by),
       (ok) => [{ do: "reopen", by: by && this.actor(by), task: task.id, ok }],
     );
   }
