@@ -471,3 +471,47 @@ test("an answer held while the person speaks reaches the next connection if this
   expect(second.wire.contents()).toEqual(["One"]);
   second.end();
 });
+
+test("an answer held at a planned replacement is left to the new session", async () => {
+  const book = ledger();
+  const { wire, bridge, end } = connect(book.sync);
+  await bridge.flush();
+  book.rows.push(answer(1, "One"));
+  await bridge.flush();
+  await talk(wire, bridge, 1_000);
+  book.rows.push(answer(2, "Two"));
+  await talk(wire, bridge, 1_000);
+  expect(wire.contents()).toEqual(["One"]);
+
+  // The answer already sent is waited for, the held one is not.
+  bridge.handover("switching");
+  expect(bridge.deliveriesSettled()).toBe(false);
+  wire.accept(wire.sent[0]!);
+  await pass(bridge, 6_000);
+  expect(bridge.deliveriesSettled()).toBe(true);
+  // The person has paused, and still nothing more is said here.
+  await pass(bridge, 20_000);
+  expect(wire.contents()).toEqual(["One"]);
+  expect(book.delivered()).toEqual([1]);
+  end();
+});
+
+test("an answer held at a replacement that is dropped is said after all, once", async () => {
+  const book = ledger();
+  const { wire, bridge, end } = connect(book.sync);
+  await talk(wire, bridge, 1_000);
+  book.rows.push(answer(1, "One"));
+  await talk(wire, bridge, 1_000);
+  bridge.handover("switching");
+  await pass(bridge, 5_000);
+  expect(wire.contents()).toEqual([]);
+
+  bridge.handover(null);
+  await pass(bridge, 1_000);
+  expect(wire.contents()).toEqual(["One"]);
+  wire.accept(wire.sent[0]!);
+  await pass(bridge, 6_000);
+  expect(book.delivered()).toEqual([1]);
+  expect(wire.contents()).toEqual(["One"]);
+  end();
+});

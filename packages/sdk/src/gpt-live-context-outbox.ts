@@ -10,8 +10,12 @@ const RETRY_DELAY_MS = 1_000;
  */
 const ACKNOWLEDGMENT_WAIT_MS = 30_000;
 
-/** The person counts as speaking until their words have stopped for this long. */
-const SPEECH_PAUSE_MS = 1_200;
+/**
+ * The person counts as speaking until their words have stopped for this long.
+ * The words come in pieces; within continued speech, also between two
+ * sentences, up to 1.1 seconds apart.
+ */
+const SPEECH_PAUSE_MS = 1_500;
 /**
  * The longest an answer waits for the person to finish. Then it is sent anyway,
  * so a long monologue or a talking radio cannot hold it for good.
@@ -39,8 +43,9 @@ type Append = {
 /**
  * `pending`: held back, or not answered by the provider yet.
  * `accepted`: the provider took it. `refused`: it will not be sent again here.
+ * `kept`: none of it went out, and it stays here for the next connection.
  */
-export type RealtimeContextDelivery = "pending" | "accepted" | "refused";
+export type RealtimeContextDelivery = "pending" | "accepted" | "refused" | "kept";
 
 /** A provider channel that knows what became of the context sent through it. */
 export interface RealtimeContextDeliveryChannel {
@@ -48,6 +53,11 @@ export interface RealtimeContextDeliveryChannel {
   contextMark(): number;
   /** What became of the messages taken between two marks. */
   contextDelivery(from: number, to: number): RealtimeContextDelivery;
+  /**
+   * While `true`, what has not gone out yet stays here: a successor is about to
+   * take over and is sent it. `false` when there will be no successor.
+   */
+  keepForSuccessor(keep: boolean): void;
 }
 
 /**
@@ -70,6 +80,7 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
   /** The provider gave a sign that the session's timeline runs. */
   private started = false;
   private stopped = false;
+  private keeping = false;
   /** When the person's latest words arrived, or null before the first. */
   private heardAt: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -91,7 +102,8 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
       acceptedByOrder: false,
       doubted: false,
     };
-    const held = this.paused || this.appends.some((earlier) => earlier.state === "waiting");
+    const held =
+      this.paused || this.keeping || this.appends.some((earlier) => earlier.state === "waiting");
     const speechWait = this.speechWait(append);
     if (!held && speechWait <= 0) this.sendNow(append);
     this.appends.push(append);
@@ -103,13 +115,22 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
   }
 
   contextDelivery(from: number, to: number): RealtimeContextDelivery {
+    const appends = this.appends.slice(from, to);
+    if (this.keeping && appends.length > 0 && appends.every((append) => append.attempts === 0)) {
+      return "kept";
+    }
     let delivery: RealtimeContextDelivery = "accepted";
-    for (const append of this.appends.slice(from, to)) {
+    for (const append of appends) {
       if (append.state === "accepted" || this.assumedAccepted(append)) continue;
       if (append.state !== "refused") return "pending";
       delivery = "refused";
     }
     return delivery;
+  }
+
+  keepForSuccessor(keep: boolean): void {
+    this.keeping = keep;
+    this.sendWaiting();
   }
 
   pause(): void {
@@ -252,7 +273,7 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
     this.clearTimer();
     if (this.paused || this.stopped) return;
     for (const append of this.appends) {
-      if (append.state !== "waiting") continue;
+      if (append.state !== "waiting" || (this.keeping && append.attempts === 0)) continue;
       let delay = Math.max(append.retryAt - Date.now(), this.speechWait(append));
       if (delay <= 0) {
         try {

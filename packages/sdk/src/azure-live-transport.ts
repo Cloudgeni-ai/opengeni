@@ -321,6 +321,9 @@ export class AzureLiveDataChannel
   transcriptPending(): boolean {
     return this.pending !== null;
   }
+  keepForSuccessor(keep: boolean): void {
+    this.context.keepForSuccessor(keep);
+  }
   contextMark(): number {
     return this.context.contextMark();
   }
