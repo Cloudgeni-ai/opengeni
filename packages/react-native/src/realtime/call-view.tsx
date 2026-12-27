@@ -88,18 +88,21 @@ export const DEFAULT_OPENGENI_NATIVE_CALL_LABELS = (t: OpenGeniText): OpenGeniNa
 /**
  * What a call says while a busy voice service makes it wait: the reason with
  * about how long is left (`shown`), and without it (`spoken`), the same words
- * through every wait and try. Null when none does.
+ * through every wait and try. `lines` puts what the call does on a line of its
+ * own, so nothing moves when the time runs out. Null when none does.
  */
 export function useNativeCallBusyText(
   call: NativeRealtimeCall,
-): { shown: string; spoken: string } | null {
+): { shown: string; spoken: string; lines: string } | null {
   const t = useOpenGeniText();
   const retryAt = call.busy?.retryAt ?? null;
   const busyRetry = call.busy ? { reconnecting: call.phase === "reconnecting", retryAt } : null;
   const left = useRealtimeBusySecondsLeft(busyRetry);
   const spoken = realtimeBusyRetryText(t, { busyRetry });
   if (spoken === null) return null;
-  return { spoken, shown: realtimeBusyRetryText(t, { busyRetry }, left) ?? spoken };
+  const shown = realtimeBusyRetryText(t, { busyRetry }, left) ?? spoken;
+  const reason = t("realtime.busyRetry.busy");
+  return { spoken, shown, lines: shown.replace(`${reason} `, () => `${reason}\n`) };
 }
 
 export function formatNativeCallDuration(seconds: number): string {
@@ -271,7 +274,7 @@ export function OpenGeniNativeCallView({
     if (busySpoken) AccessibilityInfo.announceForAccessibility(busySpoken);
   }, [busySpoken]);
   const status = busy
-    ? busy.shown
+    ? busy.lines
     : failed
       ? labels.failed
       : call.phase === "connecting" || call.phase === "idle"

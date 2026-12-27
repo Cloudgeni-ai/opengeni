@@ -300,21 +300,21 @@ describe("a call a busy voice service makes wait", () => {
       root
         .querySelector('[data-testid="opengeni-call-status"]')
         ?.textContent?.replaceAll("\u00a0", " ");
-    expect(status()).toBe("Voice calls are busy. Trying again in about 60 s");
+    expect(status()).toBe("Voice calls are busy.\nTrying again in about 60 s");
     // A new time, or none, changes what is shown but isn't read out again.
     retryAt = Date.now() + 31_000;
     await rerender(view(waiting()));
-    expect(status()).toBe("Voice calls are busy. Trying again in about 35 s");
+    expect(status()).toBe("Voice calls are busy.\nTrying again in about 35 s");
     retryAt = null;
     await rerender(view(waiting()));
-    expect(status()).toBe("Voice calls are busy. Trying again…");
+    expect(status()).toBe("Voice calls are busy.\nTrying again…");
     expect(announced).toEqual(["Voice calls are busy. Trying again…"]);
     await act(async () =>
       root.querySelector<HTMLButtonElement>(`button[aria-label="${labels.end}"]`)!.click(),
     );
     expect(ended).toBe(1);
     await rerender(view(call({ busy: { retryAt: null }, phase: "reconnecting" })));
-    expect(status()).toBe("Voice calls are busy. Reconnecting…");
+    expect(status()).toBe("Voice calls are busy.\nReconnecting…");
     await rerender(view(call({ phase: "active" })));
     expect(root.textContent).not.toContain("busy");
     expect(announced).toHaveLength(2);

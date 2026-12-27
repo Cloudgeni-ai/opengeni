@@ -885,7 +885,7 @@
 
   /* A call that waits for a busy service has the microphone; idle dictation
      gives its room to the reason and the time left. */
-  .og-composer-footer:has(.og-realtime-busy)
+  .og-composer-footer[data-footer-realtime-busy]
     [data-transcription-status]:not(
       [data-transcription-capturing],
       [data-transcription-attention]

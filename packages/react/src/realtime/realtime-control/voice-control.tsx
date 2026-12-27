@@ -277,6 +277,7 @@ export function RealtimeVoiceControl(props: {
     if (!startFailed) setFailureDismissed(false);
   }, [startFailed]);
   useComposerFooterSignal("realtime-attention", busy || (startFailed && !failureDismissed));
+  useComposerFooterSignal("realtime-busy", busy);
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!startFailed) return;
@@ -461,7 +462,7 @@ export function RealtimeVoiceControl(props: {
           data-realtime-attention=""
           data-testid="realtime-busy"
           title={status.label}
-          className="og-realtime-busy mr-1.5 inline-flex min-w-0 items-center justify-end pl-2 text-right text-og-xs font-medium leading-tight text-og-status-waiting"
+          className="mr-1.5 inline-flex min-w-0 items-center justify-end pl-2 text-right text-og-xs font-medium leading-tight text-og-status-waiting"
         >
           {/* Two lines, three on a phone. When a long text needs more, the
               reason gives up its last lines, never the time left. */}
