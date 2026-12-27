@@ -372,7 +372,13 @@ function SessionDockPanel(props: SessionDockProps) {
     (artifactId: string | null) => {
       // Another chat's own picks leave the followed link alone.
       if (artifactTabRequestId !== null) setFollowedArtifactRequest(artifactTabRequestId);
-      setSelectedArtifact({ sessionId: props.sessionId, artifactId });
+      // The view repeats what it shows, an empty list on every draw of the dock:
+      // only a change may draw the dock again.
+      setSelectedArtifact((previous) =>
+        previous?.sessionId === props.sessionId && previous.artifactId === artifactId
+          ? previous
+          : { sessionId: props.sessionId, artifactId },
+      );
       rememberArtifact(artifactId);
     },
     [artifactTabRequestId, props.sessionId, rememberArtifact],

@@ -14,6 +14,8 @@ const { configurePageAppHost } = await import("../src/app/lib/app-host");
 const { browserPage } = await import("../src/app/lib/navigation");
 const { SessionUiFeaturesProvider } = await import("../src/app/lib/session-ui-features");
 const { OpenGeniProvider } = await import("../src/provider");
+const { sessionDockLayoutStorageId, updateSessionDockNavigation } =
+  await import("../src/app/lib/session-dock-preferences");
 const { SessionDock } = await import("../src/app/routes/session/dock");
 
 registerDom();
@@ -64,10 +66,10 @@ const app = (id: string, title: string) => ({
   createdAt: "2026-12-01T10:00:00.000Z",
   updatedAt: "2026-12-01T10:00:00.000Z",
 });
+let catalog = [app(ARTIFACT, "Report"), app(OTHER_ARTIFACT, "Budget")];
 const base = fakeClient({
   listArtifactCatalog: async (_workspaceId: string, options: { status?: string } = {}) => ({
-    items:
-      options.status === "archived" ? [] : [app(ARTIFACT, "Report"), app(OTHER_ARTIFACT, "Budget")],
+    items: options.status === "archived" ? [] : catalog,
     nextCursor: null,
   }),
   listSessionLinks: async () => ({ links: [] }),
@@ -300,6 +302,32 @@ describe("a chat panel the person closed", () => {
     } finally {
       await view.unmount();
       window.matchMedia = original;
+    }
+  });
+
+  test("settles in a chat without artifacts", async () => {
+    const listed = catalog;
+    catalog = [];
+    const dock = sessionDockLayoutStorageId("user:one", FIRST);
+    updateSessionDockNavigation(dock, { activeTab: "artifacts" });
+    const view = await renderComponent(<Page sessionId={FIRST} />);
+    const setItem = Storage.prototype.setItem;
+    let writes = 0;
+    try {
+      await flush(20);
+      await actRun(() => setOpen(true));
+      await flush(50);
+      expect(view.container.textContent).toContain("No artifacts yet");
+      Storage.prototype.setItem = function (key: string, value: string) {
+        writes += 1;
+        setItem.call(this, key, value);
+      };
+      await flush(100);
+      expect(writes).toBe(0);
+    } finally {
+      Storage.prototype.setItem = setItem;
+      await view.unmount();
+      catalog = listed;
     }
   });
 });
