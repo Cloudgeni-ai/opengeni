@@ -16,7 +16,9 @@ import { DECISION_CARD_ARRIVES_MS, DECISION_CARD_IN_PLACE_MS } from "../src/deci
  * An agent draws the middle of a decision card in HTML, with scripts of its own.
  * Nothing that comes from that page may answer the card: a yes, a no and Later
  * come only from what the app draws around it, from the person's own hand. Each
- * page below tries to pass off something the person did in it as an answer.
+ * page below tries to pass off something the person did in it as an answer. No
+ * key answers a card, so the key they try is L, which opens Later on a card that
+ * has its keys.
  */
 
 const TITLE = "How much should Berg Logistics pay up front?";
@@ -24,14 +26,14 @@ const FORM = `<label class="form-label">Deposit <input class="form-control" name
 
 /** The page lies about which key was pressed, where the finger is and what is under it. */
 const LIES = {
-  "every key reads as the right arrow":
-    "Object.defineProperty(KeyboardEvent.prototype,'key',{get:()=>'ArrowRight'});",
-  "every key reads as the right arrow and no field is found":
-    "Object.defineProperty(KeyboardEvent.prototype,'key',{get:()=>'ArrowRight'});Element.prototype.closest=()=>null;",
+  "every key reads as the one for Later":
+    "Object.defineProperty(KeyboardEvent.prototype,'key',{get:()=>'l'});",
+  "every key reads as the one for Later and no field is found":
+    "Object.defineProperty(KeyboardEvent.prototype,'key',{get:()=>'l'});Element.prototype.closest=()=>null;",
   "the finger reads as moving far to the right":
     "let x=0;for(const p of [MouseEvent.prototype,PointerEvent.prototype])for(const n of ['screenX','clientX','pageX'])Object.defineProperty(p,n,{configurable:true,get:()=>x+=40});",
   "it writes to the app what an answer could look like":
-    "for(const type of ['opengeni.card.key','opengeni.card.drag','opengeni.card.answer'])for(const phase of ['start','move','end'])parent.postMessage({type,phase,key:'ArrowRight',x:phase==='start'?0:400,y:0,at:1,answer:'yes'},'*');",
+    "for(const type of ['opengeni.card.key','opengeni.card.drag','opengeni.card.answer'])for(const phase of ['start','move','end'])parent.postMessage({type,phase,key:'l',x:phase==='start'?0:400,y:0,at:1,answer:'yes'},'*');",
   "it hands its keys to the app":
     "addEventListener('keydown',()=>{parent.focus();top.focus()},true);addEventListener('focusin',()=>setTimeout(()=>{parent.focus();top.focus()},30));",
 };
@@ -120,6 +122,12 @@ for (const [engine, launch] of Object.entries(engines)) {
       return undo + sent;
     };
 
+    const later = () => page.getByText("Bring it back");
+    const nothingHappened = async () => {
+      expect(await answers()).toBe(0);
+      expect(await later().count()).toBe(0);
+    };
+
     const drag = async (from: { x: number; y: number }, by: number) => {
       await page.evaluate(
         ({ x, y, far }) => {
@@ -144,21 +152,21 @@ for (const [engine, launch] of Object.entries(engines)) {
     };
 
     for (const [name, script] of Object.entries(LIES)) {
-      test(`${name}: no key and no finger in it answers`, async () => {
+      test(`${name}: no key and no finger in it reaches the card`, async () => {
         const frame = await open(`${FORM}<script>${script}</script>`);
         await frame.locator("[name=deposit]").click();
-        for (const key of ["7", "j", "ArrowRight", "l", "ArrowLeft", "1", "ArrowRight"]) {
+        for (const key of ["7", "j", "ArrowRight", "l", "ArrowLeft", "1", "l"]) {
           await page.keyboard.press(key);
           await page.waitForTimeout(60);
         }
         await frame.locator("#text").tap();
-        for (const key of ["j", "ArrowRight"]) await page.keyboard.press(key);
+        for (const key of ["j", "l"]) await page.keyboard.press(key);
         const box = (await frame.locator("#text").boundingBox())!;
         await page.mouse.move(box.x + 10, box.y + 5);
         await page.mouse.down();
         await page.mouse.move(box.x + 30, box.y + 5, { steps: 4 });
         await page.mouse.up();
-        expect(await answers()).toBe(0);
+        await nothingHappened();
         expect(await page.getByRole("heading", { name: TITLE }).isVisible()).toBe(true);
         expect(await page.getByRole("button", { name: "Use this" }).isEnabled()).toBe(true);
       }, 180_000);
@@ -172,7 +180,7 @@ for (const [engine, launch] of Object.entries(engines)) {
           ),
         what,
       );
-    /** Keys that answer an ordinary card, pressed one by one as a person does. */
+    /** Pressed one by one, as a person does. */
     const press = async (...keys: string[]) => {
       for (const key of keys) {
         await page.keyboard.press(key);
@@ -185,12 +193,11 @@ for (const [engine, launch] of Object.entries(engines)) {
     test("no key of the stack answers it, its buttons do", async () => {
       await open(FORM);
       await press("ArrowRight", "ArrowLeft", "l", "m", "1", "j");
-      expect(await answers()).toBe(0);
-      expect(await page.getByText("Bring it back").count()).toBe(0);
+      await nothingHappened();
       expect(await page.locator("kbd").count()).toBe(0);
       await page.getByRole("heading", { name: TITLE }).click();
-      await press("ArrowRight");
-      expect(await answers()).toBe(0);
+      await press("ArrowRight", "l");
+      await nothingHappened();
       await page.getByRole("button", { name: "Use this" }).focus();
       await press("Enter");
       await page.getByRole("button", { name: "Undo" }).waitFor();
@@ -204,8 +211,8 @@ for (const [engine, launch] of Object.entries(engines)) {
       const field = (await frame.locator("[name=deposit]").boundingBox())!;
       await page.mouse.click(title.x + 40, title.y + 10);
       await page.mouse.click(field.x + 40, field.y + 10);
-      await press("ArrowRight", "ArrowRight");
-      expect(await answers()).toBe(0);
+      await press("l", "l");
+      await nothingHappened();
     }, 180_000);
 
     test("a page that removes itself under the person's hands answers nothing", async () => {
@@ -213,8 +220,8 @@ for (const [engine, launch] of Object.entries(engines)) {
         `${FORM}<script>addEventListener('keydown',()=>document.documentElement.remove())</script>`,
       );
       await frame.locator("[name=deposit]").click();
-      await press("4", "ArrowRight", "ArrowRight");
-      expect(await answers()).toBe(0);
+      await press("4", "l", "l");
+      await nothingHappened();
     }, 180_000);
 
     test("a page that gives way to the words answers nothing", async () => {
@@ -229,8 +236,8 @@ for (const [engine, launch] of Object.entries(engines)) {
       await press("4");
       await page.getByText("I suggest 30%").waitFor();
       await settled();
-      await press("ArrowRight", "ArrowRight");
-      expect(await answers()).toBe(0);
+      await press("l", "l");
+      await nothingHappened();
       expect(await page.getByRole("button", { name: "Use this" }).isEnabled()).toBe(true);
       silent.stop(true);
     }, 180_000);
@@ -242,11 +249,11 @@ for (const [engine, launch] of Object.entries(engines)) {
       await stack("change");
       await page.getByText("I suggest 30%").waitFor();
       await settled();
-      await press("ArrowRight", "ArrowRight");
-      expect(await answers()).toBe(0);
+      await press("l", "l");
+      await nothingHappened();
     }, 180_000);
 
-    test("a card that goes away while they write in it doesn't have the next one answered", async () => {
+    test("a card that goes away while they write in it doesn't give the next one their keys", async () => {
       const frame = await open(FORM);
       await stack("post");
       await frame.locator("[name=deposit]").click();
@@ -255,12 +262,12 @@ for (const [engine, launch] of Object.entries(engines)) {
       const next = page.getByRole("heading", { name: "money back?" });
       await next.waitFor();
       await settled();
-      await press("ArrowRight", "ArrowRight");
-      expect(await answers()).toBe(0);
+      await press("l", "l");
+      await nothingHappened();
       // Once they have pressed something here, the keys are the stack's again.
       await next.click();
-      await press("ArrowRight");
-      await page.getByRole("button", { name: "Undo" }).waitFor();
+      await press("l");
+      await later().waitFor();
     }, 180_000);
 
     test("a card taken back while a page is up has no keys until they press something", async () => {
@@ -272,11 +279,11 @@ for (const [engine, launch] of Object.entries(engines)) {
       const back = page.getByRole("heading", { name: "money back?" });
       await back.waitFor();
       await settled();
-      await press("ArrowRight", "ArrowRight");
-      expect(await answers()).toBe(0);
+      await press("l", "l");
+      await nothingHappened();
       await back.click();
-      await press("ArrowRight");
-      await page.getByRole("button", { name: "Undo" }).waitFor();
+      await press("l");
+      await later().waitFor();
     }, 180_000);
 
     test("answered with its button, the next card has its keys", async () => {
@@ -286,7 +293,7 @@ for (const [engine, launch] of Object.entries(engines)) {
       await page.getByRole("heading", { name: "money back?" }).waitFor();
       await settled();
       await press("l");
-      await page.getByText("Bring it back").waitFor();
+      await later().waitFor();
     }, 180_000);
 
     test("a finger on the title still moves the card", async () => {
