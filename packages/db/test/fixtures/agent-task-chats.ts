@@ -20,10 +20,7 @@ import {
 import { rawRows } from "../../src/database";
 import { AGENT_TASK_CHAT_FACTS } from "../../src/agent-tasks/chat-facts";
 import { assignmentNameSql } from "../../src/agent-tasks/facts";
-import {
-  createAgentTasks,
-  settleAgentTask,
-} from "../../src/agent-tasks/write";
+import { createAgentTasks, settleAgentTask } from "../../src/agent-tasks/write";
 import { decisionCardFixture } from "./decision-cards";
 
 export let shared: SharedTestDatabase | null = null;
@@ -33,23 +30,23 @@ export let lead: string;
 export let worker: string;
 
 export function useAgentTaskChats(name: string): void {
-beforeAll(async () => {
-  shared = await acquireSharedTestDatabase(name);
-  if (!shared) throw new Error("Real PostgreSQL is required");
-  client = createDb(shared.appUrl, { max: 6 });
-}, 600_000);
+  beforeAll(async () => {
+    shared = await acquireSharedTestDatabase(name);
+    if (!shared) throw new Error("Real PostgreSQL is required");
+    client = createDb(shared.appUrl, { max: 6 });
+  }, 600_000);
 
-afterAll(async () => {
-  await client?.close();
-  await shared?.release();
-}, 180_000);
+  afterAll(async () => {
+    await client?.close();
+    await shared?.release();
+  }, 180_000);
 
-beforeEach(async () => {
-  world = await decisionCardFixture(client.db, shared!.admin);
-  await tasksOn(true);
-  lead = await chat();
-  worker = await chat();
-});
+  beforeEach(async () => {
+    world = await decisionCardFixture(client.db, shared!.admin);
+    await tasksOn(true);
+    lead = await chat();
+    worker = await chat();
+  });
 }
 
 export const tasksOn = async (on: boolean) => {
@@ -117,7 +114,11 @@ export async function begin(sessionId: string, person = world.ada): Promise<Turn
   return (await claim(sessionId))!;
 }
 
-export async function end(turn: Turn, how: "completed" | "failed" = "completed", output?: string): Promise<void> {
+export async function end(
+  turn: Turn,
+  how: "completed" | "failed" = "completed",
+  output?: string,
+): Promise<void> {
   const settled = await applySessionTurnSettlement(client.db, world.scope.workspaceId, {
     sessionId: turn.sessionId,
     turnId: turn.id,
@@ -183,7 +184,11 @@ export type Task = {
   owner: string | null;
   settledByAnswer?: boolean;
 };
-export async function give(turn: Turn, tasks: Task[], under: string | null = null): Promise<string[]> {
+export async function give(
+  turn: Turn,
+  tasks: Task[],
+  under: string | null = null,
+): Promise<string[]> {
   const created = await run((tx) =>
     createAgentTasks(
       tx,
@@ -240,4 +245,3 @@ export const messages = async (sessionId: string) =>
 
 export const cancel = (sessionId: string) => shared!.admin`update sessions
   set status = 'cancelled', updated_at = clock_timestamp() where id = ${sessionId}`;
-
