@@ -564,6 +564,7 @@ const expectedCancelledChildOutboxCallers = ["cancelSessionSubtreeInTransaction"
  */
 const expectedChildLifecycleNoticeWrappers = [
   "settleSessionIdleWithParentOutbox",
+  "keepResultReportedTx",
   "enqueueFailedChildOutboxTx",
   "enqueueChildAdmissionBlockedOutboxTx",
   "enqueueChildRequiresActionOutboxTx",
@@ -587,6 +588,8 @@ const expectedChildLifecycleNoticeProducers: Record<string, string[]> = {
     "reconcileSubscriptionCoreCapacityWait",
   ],
   enqueueChildProgressOutboxTx: ["recordSessionGoalProgressWithEvent"],
+  // The continuation locks the parent too when the goal is the server's own.
+  keepResultReportedTx: ["materializeGoalContinuation", "settleSessionIdleWithParentOutbox"],
 };
 const expectedControlPlaneChildOutboxWrappers: Record<string, string[]> = {
   enqueueCancelledChildOutboxInTransaction: ["cancelSessionSubtreeInTransaction"],

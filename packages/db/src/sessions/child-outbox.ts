@@ -351,10 +351,9 @@ export async function settleSessionIdleWithParentOutbox(
         waitState.disposition === "timeout" ||
         goal?.status === "active";
       const duties = ongoingWork ? null : await agentTaskDuties(tx as unknown as Database, session);
-      const startGoal = async (answered: boolean) => {
-        const event = await keepResultReportedTx(tx as unknown as Database, session, () =>
-          startAgentTasksGoal(tx as unknown as Database, session, sequence + 1, { answered }),
-        );
+      const startGoal = (answered: boolean) =>
+        startAgentTasksGoal(tx as unknown as Database, session, sequence + 1, { answered });
+      const isStarted = (event: SessionEvent | null) => {
         if (event) {
           sequence += 1;
           events.push(event);
@@ -362,7 +361,10 @@ export async function settleSessionIdleWithParentOutbox(
         return event !== null;
       };
       // A chat with a task left to work on goes on, and its parent hears later.
-      if (duties?.ready) ongoingWork = await startGoal(false);
+      if (duties?.ready)
+        ongoingWork = isStarted(
+          await keepResultReportedTx(tx as unknown as Database, session, () => startGoal(false)),
+        );
       const answersTask = duties?.answers === true && !ongoingWork;
       if (ongoingWork || (!session.parentSessionId && !answersTask)) {
         return {
@@ -424,7 +426,10 @@ export async function settleSessionIdleWithParentOutbox(
         });
       }
       // The answer didn't settle the task: its parent has it, and the chat goes on.
-      if (duties?.readyToAnswer) await startGoal(true);
+      if (duties?.readyToAnswer)
+        isStarted(
+          await keepResultReportedTx(tx as unknown as Database, session, () => startGoal(true)),
+        );
       return {
         action: "settled",
         changed: events.length > 0,

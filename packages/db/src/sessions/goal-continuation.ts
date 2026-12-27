@@ -434,12 +434,36 @@ export async function materializeGoalContinuation(
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) =>
       await withSessionActivitySavepoint(scopedDb, async (tx) => {
+        // Ending the server's own goal may write to the parent's outbox, so the
+        // parent is locked together with the chat. Any other goal needs only the chat.
+        const [preview] = await tx
+          .select({
+            metadata: schema.sessionGoals.metadata,
+            parentSessionId: schema.sessions.parentSessionId,
+          })
+          .from(schema.sessionGoals)
+          .innerJoin(
+            schema.sessions,
+            and(
+              eq(schema.sessions.workspaceId, schema.sessionGoals.workspaceId),
+              eq(schema.sessions.id, schema.sessionGoals.sessionId),
+            ),
+          )
+          .where(
+            and(
+              eq(schema.sessionGoals.workspaceId, input.workspaceId),
+              eq(schema.sessionGoals.sessionId, input.sessionId),
+            ),
+          )
+          .limit(1);
+        const lockedParentId =
+          preview && isAgentTasksGoal(preview) ? preview.parentSessionId : null;
         const locks = await lockSessionEventWriteRows(tx, {
           workspaceId: input.workspaceId,
           controlLock: "share",
-          sessionIds: [input.sessionId],
+          sessionIds: [input.sessionId, ...(lockedParentId ? [lockedParentId] : [])],
         });
-        const session = locks.sessions[0];
+        const session = locks.sessions.find((row) => row.id === input.sessionId);
         if (!locks.control || !locks.workspace || !session) {
           throw new Error(`Session not found: ${input.sessionId}`);
         }
@@ -682,11 +706,12 @@ export async function materializeGoalContinuation(
         }
 
         // Its row says when the server made it for tasks. Then it ends with them.
-        const ended = isAgentTasksGoal(goalRead)
-          ? await keepResultReportedTx(tx, session, () =>
-              endAgentTasksGoal(tx, session, goalRead, session.lastSequence + 1),
-            )
-          : null;
+        const ended =
+          isAgentTasksGoal(goalRead) && session.parentSessionId === lockedParentId
+            ? await keepResultReportedTx(tx, session, () =>
+                endAgentTasksGoal(tx, session, goalRead, session.lastSequence + 1),
+              )
+            : null;
         if (ended) return { action: "paused", events: [ended] } as const;
 
         // Idle backoff between CONSECUTIVE no-input continuations. This is
