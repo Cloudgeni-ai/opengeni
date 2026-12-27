@@ -324,6 +324,7 @@ task that a person made without a chat, the person is the asker and sees every r
   They are never mixed.
 - **A person's Stop holds what the chat asked for.** Results and problems don't start a chat after
   it, but come along with its next turn. A new task from another chat starts it, as a message does.
+  A task it had been sent or told before the Stop doesn't, also when the turn that heard it was stopped.
 - **One call, one group.** A lead with four separate jobs makes four calls and hears
   about each. A lead with 1,000 of the same makes one, and hears once when all is well.
 - **A dropped need** no longer holds the task that waited for it. The news to the

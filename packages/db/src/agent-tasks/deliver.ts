@@ -44,8 +44,13 @@ import { assignmentName } from "./rules";
 import { searchAgentTaskNews } from "./search";
 import { giveAgentTask, lock, read } from "./write";
 
-/** A message of news has this in its payload: what it says, in short, to compare. */
+/**
+ * A message of news has this in its payload: `mark` is what it says, in short, to
+ * compare, and `work` the tasks to work on that it holds.
+ */
 const MARK = "taskNews";
+const workOf = (news: Pick<AgentTaskNews, "assignments">) =>
+  news.assignments.map(({ taskId, name }) => `${taskId} ${name}`);
 const { sessionSystemUpdates: update } = schema;
 export const isAgentTaskNewsSql = sql`(${update.kind} = 'agent_message'
   and ${update.payload} ? ${MARK}::text)`;
@@ -149,8 +154,9 @@ type Message = {
 
 /**
  * The news as messages, one for each turn whose words it is. No turn runs for a
- * person who has left the workspace: what their chat asked for comes without them,
- * like other results, and the tasks in their words come back as `refused`.
+ * person who has left the workspace, or in a chat that is private to somebody else:
+ * what the chat asked for comes without them, like other results, and the tasks in
+ * their words come back as `refused`.
  */
 async function writeMessages(
   tx: Database,
@@ -166,11 +172,15 @@ async function writeMessages(
     session,
     [...actors.values()].map(({ person }) => person),
   );
-  const hasLeft = (turnId: string | undefined) =>
-    left.has((turnId && actors.get(turnId)?.person) || "");
+  const isOut = (turnId: string | undefined) => {
+    const person = turnId && actors.get(turnId)?.person;
+    if (!person) return false;
+    const isPrivate = session.visibility === "user_private";
+    return left.has(person) || (isPrivate && session.ownerSubjectId !== person);
+  };
   const byWriter = new Map<string | null, AgentTaskNews>();
   const from = (turnId: string | undefined) => {
-    const key = turnId && actors.has(turnId) && !hasLeft(turnId) ? turnId : null;
+    const key = turnId && actors.has(turnId) && !isOut(turnId) ? turnId : null;
     const part = byWriter.get(key) ?? { assignments: [], groups: [] };
     byWriter.set(key, part);
     return part;
@@ -178,7 +188,7 @@ async function writeMessages(
   const refused: AgentTaskNews["assignments"] = [];
   for (const item of news.assignments) {
     const turnId = writers.get(item.taskId)?.turnId;
-    (hasLeft(turnId) ? refused : from(turnId).assignments).push(item);
+    (isOut(turnId) ? refused : from(turnId).assignments).push(item);
   }
   for (const group of news.groups) {
     from(writers.get(group.groupId)?.turnId).groups.push(group);
@@ -219,7 +229,12 @@ async function insertMessage(
     // What was told in a turn that was cut off is told again, so nothing about it is unique.
     dedupeKey: `agent-task-news:${operationId}`,
     summary: message.summary,
-    payload: { type: "agent_message", text: message.text, operationId, [MARK]: message.mark },
+    payload: {
+      type: "agent_message",
+      text: message.text,
+      operationId,
+      [MARK]: { mark: message.mark, work: workOf(message.news) },
+    },
     authority: await agentMessageAuthorityInTransaction(tx, { ...chat, actor: message.actor }),
   });
   return state === "pending" ? { id, sourceId } : null;
@@ -240,7 +255,8 @@ async function readUnread(
     .select({
       id: update.id,
       state: update.state,
-      mark: sql<string>`${update.payload} ->> ${MARK}::text`,
+      mark: sql<string>`${update.payload} -> ${MARK}::text ->> 'mark'`,
+      work: sql<string[]>`${update.payload} -> ${MARK}::text -> 'work'`,
       starts: hold
         ? sql<boolean>`${systemUpdatePastHoldSql(tx, workspaceId, chat, hold)}`
         : sql<boolean>`true`,
@@ -258,6 +274,38 @@ async function readUnread(
     unread: rows.filter((row) => row.state === "pending"),
     refused: new Set(rows.filter((row) => row.state !== "pending").map((row) => row.mark)),
   };
+}
+
+/**
+ * What this chat was sent or told before a person stopped it. That doesn't start it
+ * again, also when some of it is gone or the turn that heard it was cut off.
+ */
+async function readHeldWork(
+  tx: Database,
+  workspaceId: string,
+  chat: string,
+  unread: readonly { starts: boolean; work: string[] }[],
+  news: AgentTaskNews,
+): Promise<Set<string>> {
+  const { agentTaskTold: told } = schema;
+  const ids = news.assignments.map((item) => item.taskId);
+  const rows = ids.length
+    ? await tx
+        .select({ taskId: told.taskId, name: told.name })
+        .from(told)
+        .where(
+          and(
+            eq(told.workspaceId, workspaceId),
+            eq(told.sessionId, chat),
+            eq(told.kind, "assignment"),
+            anyOf(told.taskId, ids),
+          ),
+        )
+    : [];
+  return new Set([
+    ...unread.flatMap((row) => (row.starts ? [] : row.work)),
+    ...workOf({ assignments: rows }),
+  ]);
 }
 
 /** Those of these chats that will read their news in a turn that runs or is due. */
@@ -359,11 +407,14 @@ async function sendTo(
   if (unread.some((row) => row.starts)) return;
   // What a chat asked for doesn't start it after a person's Stop. It comes
   // along with the next turn, and new work starts one, as a message does.
-  const its = hold?.kind === "stop" ? { ...news, groups: [] } : news;
+  const stopped = hold?.kind === "stop";
+  const its = stopped ? { ...news, groups: [] } : news;
+  const held = stopped ? await readHeldWork(tx, workspaceId, chatId, unread, its) : null;
   const written = await writeMessages(tx, session, AGENT_TASK_CHAT_FACTS, its);
   const updates = [];
   const back = [...written.refused];
   for (const message of written.messages) {
+    if (held && workOf(message.news).every((work) => held.has(work))) continue;
     if (unread.some((row) => row.mark === message.mark)) continue;
     const sent = refused.has(message.mark) ? null : await insertMessage(tx, session, message);
     if (sent) updates.push(sent);
@@ -458,25 +509,30 @@ export async function refreshAgentTaskNews(
   const scope = { accountId: session.accountId, workspaceId: session.workspaceId };
   const { on, unread: any } = await hasTasks(tx, session);
   if (!on && !any) return { events: 0, news };
-  const { unread, refused } = await readUnread(tx, scope.workspaceId, session.id, null);
+  const hold = waitEnds ? await sessionInputHoldTx(tx, scope.workspaceId, session.id) : null;
+  const { unread, refused } = await readUnread(tx, scope.workspaceId, session.id, hold);
   const facts = waitEnds ? agentTaskChatFactsAsWaitEnds(session.id) : AGENT_TASK_CHAT_FACTS;
   const now = new Date();
-  let its = on
+  const its = on
     ? (await readAgentTaskNews(tx, scope, facts, now, { chat: session.id })).chats.get(session.id)
     : undefined;
-  if (waitEnds && its && its.assignments.length === 0) {
-    // The new work that was to start it after a person's Stop is gone again.
-    const hold = await sessionInputHoldTx(tx, scope.workspaceId, session.id);
-    if (hold?.kind === "stop" && !(await othersStart(tx, session, hold))) its = undefined;
-  }
   // What the chat refuses stays news, and the next search takes the task back.
-  const messages = its ? (await writeMessages(tx, session, facts, its)).messages : [];
-  const old = new Map(unread.map((row) => [row.mark, row.id]));
+  let messages = its ? (await writeMessages(tx, session, facts, its)).messages : [];
+  let old = unread;
+  if (its && hold?.kind === "stop") {
+    const held = await readHeldWork(tx, scope.workspaceId, session.id, unread, its);
+    const work = messages.flatMap((message) => workOf(message.news));
+    if (work.every((one) => held.has(one)) && !(await othersStart(tx, session, hold))) {
+      // The new work that was to start it after a person's Stop is gone again. What
+      // the Stop holds stays unread.
+      messages = [];
+      old = unread.filter((row) => row.starts);
+    }
+  }
   const added: { id: string; sourceId: string }[] = [];
   for (const message of messages) {
-    const kept = old.get(message.mark);
-    old.delete(message.mark);
-    if (kept) news.set(kept, message.news);
+    const kept = old.find((row) => row.mark === message.mark);
+    if (kept) news.set(kept.id, message.news);
     else {
       const sent = refused.has(message.mark) ? null : await insertMessage(tx, session, message);
       if (!sent) continue;
@@ -484,7 +540,7 @@ export async function refreshAgentTaskNews(
       news.set(sent.id, message.news);
     }
   }
-  const stale = unread.filter((row) => !news.has(row.id)).map((row) => row.id);
+  const stale = old.filter((row) => !news.has(row.id)).map((row) => row.id);
   const event = { ...scope, sessionId: session.id, occurredAt: now };
   const events: SessionEventInsertWithPayload[] = [];
   if (stale.length > 0) {
