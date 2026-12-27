@@ -365,10 +365,13 @@ export function realtimeVoiceChargedMinutes(facts: RealtimeVoiceMinuteFacts) {
     let countedUntil: Date | null = null;
     return connections.flatMap((connection) => {
       const from: Date = countedUntil ?? connection.startedAt;
-      const length =
-        countedUntil && connection.observedUntil <= countedUntil
-          ? 0
-          : realtimeVoiceStartedMinutes(from, connection.observedUntil);
+      // After an expired lease the earlier connection is observed only until
+      // the last heartbeat, which can be before this one was even claimed.
+      const unseen =
+        countedUntil !== null &&
+        (connection.observedUntil <= countedUntil ||
+          connection.observedUntil <= connection.startedAt);
+      const length = unseen ? 0 : realtimeVoiceStartedMinutes(from, connection.observedUntil);
       countedUntil = new Date(from.getTime() + length * 60_000);
       return startedMinutes({ id: connection.id, observedUntil }, from, length, facts);
     });

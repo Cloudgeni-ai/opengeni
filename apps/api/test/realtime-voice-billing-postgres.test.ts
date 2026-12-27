@@ -1647,21 +1647,32 @@ describe("live voice without credit billing counts toward usage allowances (real
       await expectNoCharge(value);
     });
 
-    test("a call that ends by an expired lease right after a replacement was claimed", async () => {
-      const value = await memberFixture({ minutes: 100 });
-      const timed = await timedCall(value, unbilledSettings);
-      await timed.claim(50);
-      // No more heartbeats: the call is observed only until its last one.
-      await shared.admin`update session_realtime_modes
+    test.each([
+      { heartbeat: 40, claimed: 50, minutes: 1 },
+      // A new minute started in between, and was already settled.
+      { heartbeat: 59, claimed: 61, minutes: 2 },
+    ])(
+      "a call that ends by an expired lease right after a replacement was claimed: %o",
+      async ({ heartbeat, claimed, minutes }) => {
+        const value = await memberFixture({ minutes: 100 });
+        const timed = await timedCall(value, unbilledSettings);
+        await timed.claim(claimed);
+        await timed.settleAt(claimed);
+        // No more heartbeats: the call is observed only until its last one.
+        await shared.admin`update session_realtime_modes
         set state = 'ended', end_reason = 'lease_expired', ended_at = ${new Date(timed.start + 90 * SECOND)},
-          last_heartbeat_at = ${new Date(timed.start + 40 * SECOND)}
+          last_heartbeat_at = ${new Date(timed.start + heartbeat * SECOND)}
         where id = ${timed.call.mode.id}::uuid`;
-      await shared.admin`update session_realtime_connections
+        await shared.admin`update session_realtime_connections
         set state = 'closed', closed_at = ${new Date(timed.start + 90 * SECOND)}
         where realtime_id = ${timed.call.mode.id}::uuid`;
-      await settle(value, timed.call, timed.start + 600 * SECOND);
-      expect(await used(value)).toEqual({ workspace: LIST, member: LIST });
-    });
+        await settle(value, timed.call, timed.start + 600 * SECOND);
+        expect(await used(value)).toEqual({
+          workspace: minutes * LIST,
+          member: minutes * LIST,
+        });
+      },
+    );
 
     test("only the owner can release a replacement, and never the connection in use", async () => {
       const value = await memberFixture({ minutes: 100 });

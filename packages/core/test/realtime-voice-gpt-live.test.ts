@@ -221,6 +221,12 @@ describe("overlapping connections", () => {
     expect(minutes([old, dropped])).toEqual(["a:1@0"]);
   });
 
+  test("a replacement claimed after the last heartbeat adds nothing, also past a full minute", () => {
+    const old = { ...connection("a", 0, 59), closedAt: at(90) };
+    const dropped = { ...connection("b", 61, 61), closedAt: at(90) };
+    expect(minutes([old, dropped])).toEqual(["a:1@0"]);
+  });
+
   test("video shared after the switch counts in the minute that spans it", () => {
     const call = [connection("a", 0, 90), connection("b", 80, 170, true)];
     expect(minutes(call, [{ from: at(100), to: at(110) }])).toEqual([
