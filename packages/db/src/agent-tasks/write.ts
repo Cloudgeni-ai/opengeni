@@ -60,6 +60,8 @@ export type AgentTaskRefusal =
   | "unread_results"
   /** The owner's chat is private to somebody else, who may not get this person's words. */
   | "private"
+  /** Its final answer is what settles this one. */
+  | "answer_settles"
   /** The task it is part of is settled. */
   | "settled_above"
   | "circle";
@@ -89,6 +91,7 @@ type Row = {
   needsRevision: number;
   openNeeds: number;
   openUnder: number;
+  settledByAnswer: boolean;
 };
 
 /** PostgreSQL can't store a NUL character. Lengths are the caller's to refuse. */
@@ -152,7 +155,8 @@ export async function read(
         g.asker_session_id as asker, t.state, t.owner_session_id as owner,
         t.owner_epoch as "ownerEpoch", t.text_revision as "textRevision",
         t.settled_revision as "settledRevision", t.needs_revision as "needsRevision",
-        t.open_needs as "openNeeds", t.open_under as "openUnder"
+        t.open_needs as "openNeeds", t.open_under as "openUnder",
+        t.settled_by_answer as "settledByAnswer"
       from agent_tasks t
       join agent_task_groups g on g.workspace_id = t.workspace_id and g.id = t.group_id
       left join agent_tasks above
@@ -398,7 +402,7 @@ const settledNow = (state: "done" | "dropped"): SQL =>
   sql`state = ${state}, settled_revision = settled_revision + 1, settled_at = now(), updated_at = now()`;
 
 /** Settles one task. Dropping it drops what is under it, too. `known` as in `knows`. */
-async function close(
+export async function close(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   by: AgentTaskActor,
@@ -823,6 +827,7 @@ export async function settleAgentTask(
   if (input.known?.split(".")[0] !== String(task.ownerEpoch)) return no("not_yours");
   if (input.known !== assignmentName(task)) return no("changed");
   if (input.state === "done") {
+    if (task.settledByAnswer) return no("answer_settles");
     if (task.openNeeds > 0 || task.openUnder > 0) return no("still_waits");
     const unread = await untoldResultsUnder(tx, scope, facts, task.id);
     if (unread.length > 0) {

@@ -77,7 +77,8 @@ const wait = (over: string | null) => sql`case when s.input_wait_turn_id is not 
 /** A person hasn't answered this chat yet. */
 const WAITING_CARD = sql`(card.workspace_id = s.workspace_id and card.session_id = s.id
   and card.state = 'waiting' and card.kind = 'decision')`;
-const asksPerson = sql`exists (select 1 from decision_cards card where ${WAITING_CARD})`;
+/** Chat `s` waits for a person to answer a decision card. */
+export const asksPerson = sql`exists (select 1 from decision_cards card where ${WAITING_CARD})`;
 
 const chats = (waitOver: string | null) => sql`(
   select s.workspace_id, s.id, stop.stopped, s.active_turn_id as turn_id,

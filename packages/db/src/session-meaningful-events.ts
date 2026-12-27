@@ -293,7 +293,7 @@ export function childRecentTurnOutcomesSql(
         order by event.sequence desc limit 1)
     ) activation
   )
-  select outcome.sequence, outcome.type, outcome.payload,
+  select outcome.sequence, latest.turn_id as "turnId", outcome.type, outcome.payload,
     outcome.payload_codec_version as "payloadCodecVersion",
     (latest.turn_id in (select goal_turns.id from goal_turns)
       and latest.turn_id not in (select goal_turns_with_input.id from goal_turns_with_input))

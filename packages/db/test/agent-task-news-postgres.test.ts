@@ -1,29 +1,16 @@
 // News of tasks from the search to the turn that reads it, with real chats and
 // turns: who hears what, for whom that turn runs, and what counts as told.
-import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { sql } from "drizzle-orm";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
-  applySessionTurnSettlement,
   claimSessionWorkForAttempt,
-  createDb,
-  type Database,
-  type DbClient,
-  listSessionSystemUpdatesForTurn,
   markSessionAttemptQuiesced,
   searchAndSendAgentTaskNews,
   settleSessionAttemptInterruptions,
-  settleSessionInputWait,
   stopSessionWorkstreamInTransaction,
-  submitHumanPromptInTransaction,
-  waitForSessionInputWithEvent,
-  withWorkspaceRls,
   withWorkspaceSubjectSessionActivityRls,
 } from "../src";
-import { rawRows } from "../src/database";
 import { AGENT_TASK_CHAT_FACTS } from "../src/agent-tasks/chat-facts";
 import { sendAgentTaskNews } from "../src/agent-tasks/deliver";
-import { assignmentNameSql } from "../src/agent-tasks/facts";
 import type { AgentTaskNews } from "../src/agent-tasks/news";
 import { searchAgentTaskNews } from "../src/agent-tasks/search";
 import {
@@ -33,215 +20,33 @@ import {
   giveAgentTask,
   noteAgentTasksRead,
   reopenAgentTask,
-  settleAgentTask,
 } from "../src/agent-tasks/write";
-import { decisionCardFixture } from "./fixtures/decision-cards";
+import {
+  shared,
+  client,
+  world,
+  lead,
+  worker,
+  tasksOn,
+  chat,
+  claim,
+  begin,
+  end,
+  waits,
+  waitEnds,
+  run,
+  by,
+  give,
+  settle,
+  search,
+  messages,
+  cancel,
+  type Turn,
+  useAgentTaskChats,
+} from "./fixtures/agent-task-chats";
 
 setDefaultTimeout(120_000);
-
-let shared: SharedTestDatabase | null = null;
-let client: DbClient;
-let world: Awaited<ReturnType<typeof decisionCardFixture>>;
-let lead: string;
-let worker: string;
-
-beforeAll(async () => {
-  shared = await acquireSharedTestDatabase("agent-task-news");
-  if (!shared) throw new Error("Real PostgreSQL is required");
-  client = createDb(shared.appUrl, { max: 6 });
-}, 600_000);
-
-afterAll(async () => {
-  await client?.close();
-  await shared?.release();
-}, 180_000);
-
-beforeEach(async () => {
-  world = await decisionCardFixture(client.db, shared!.admin);
-  await tasksOn(true);
-  lead = await chat();
-  worker = await chat();
-});
-
-const tasksOn = async (on: boolean) => {
-  await shared!.admin`update workspaces
-    set settings = settings || ${shared!.admin.json({ agentTasksEnabled: on })}
-    where id = ${world.scope.workspaceId}`;
-};
-const chat = async (visibility?: "user_private") => {
-  const { id } = await world.chat(visibility);
-  await shared!.admin`update sessions set temporal_workflow_id = ${`session-${id}`}
-    where id = ${id}`;
-  return id;
-};
-
-type Turn = NonNullable<Awaited<ReturnType<typeof claim>>>;
-
-/** The turn the chat's worker would start now, with the messages it reads. */
-async function claim(sessionId: string) {
-  const { workspaceId } = world.scope;
-  const input = {
-    sessionId,
-    workflowId: `session-${sessionId}`,
-    workflowRunId: crypto.randomUUID(),
-    attemptId: crypto.randomUUID(),
-    dispatchId: crypto.randomUUID(),
-    trigger: { kind: "next" as const },
-  };
-  const claimed = await claimSessionWorkForAttempt(client.db, workspaceId, input);
-  if (claimed.action !== "claimed") return null;
-  const updates = await listSessionSystemUpdatesForTurn(
-    client.db,
-    workspaceId,
-    sessionId,
-    claimed.turn.id,
-  );
-  const news = updates.flatMap(({ payload }) =>
-    payload.type === "agent_message" && "taskNews" in payload ? [payload.text] : [],
-  );
-  const [row] = await shared!.admin<{ person: string | null }[]>`
-    select initiating_human_subject_id as person from session_turns where id = ${claimed.turn.id}`;
-  return { ...claimed.turn, input, sessionId, news, person: row!.person };
-}
-
-async function write(sessionId: string, person: string, text = "Go on"): Promise<void> {
-  const { workspaceId } = world.scope;
-  await withWorkspaceSubjectSessionActivityRls(client.db, workspaceId, person, (tx) =>
-    submitHumanPromptInTransaction(tx, {
-      ...world.scope,
-      sessionId,
-      subjectId: person,
-      actor: { type: "human", subjectId: person },
-      operationKey: crypto.randomUUID(),
-      delivery: "send",
-      text,
-      resources: [],
-      reasoningEffortFallback: "low",
-      source: "user",
-    }),
-  );
-}
-
-/** A person writes, and the turn starts. */
-async function begin(sessionId: string, person = world.ada): Promise<Turn> {
-  await write(sessionId, person);
-  return (await claim(sessionId))!;
-}
-
-async function end(turn: Turn, how: "completed" | "failed" = "completed"): Promise<void> {
-  const settled = await applySessionTurnSettlement(client.db, world.scope.workspaceId, {
-    sessionId: turn.sessionId,
-    turnId: turn.id,
-    triggerEventId: turn.triggerEventId,
-    attemptId: turn.activeAttemptId!,
-    turnStatus: how,
-    sessionStatus: "idle",
-    activeTurnId: null,
-    events: [
-      how === "completed"
-        ? { type: "turn.completed", payload: {} }
-        : { type: "turn.failed", payload: { code: "model_error", error: "It broke" } },
-    ],
-  });
-  expect(settled.action).toBe("settled");
-}
-
-const actorOf = (turn: Turn) =>
-  ({
-    type: "agent_attempt",
-    sessionId: turn.sessionId,
-    turnId: turn.id,
-    attemptId: turn.activeAttemptId!,
-    executionGeneration: turn.executionGeneration,
-  }) as const;
-
-const waits = (turn: Turn) =>
-  waitForSessionInputWithEvent(client.db, world.scope.workspaceId, turn.sessionId, {
-    reason: "The build",
-    timeoutSeconds: 3600,
-    command: { ...world.scope, actor: actorOf(turn), operationKey: crypto.randomUUID() },
-  });
-
-/** The time comes that the chat chose to wait until, in this turn. */
-async function waitEnds(turn: Turn): Promise<void> {
-  await shared!.admin`update sessions
-    set input_wait_until = now() - interval '1 second', input_wait_set_at = now() - interval '1 hour',
-      updated_at = clock_timestamp()
-    where id = ${turn.sessionId}`;
-  const ended = await settleSessionInputWait(client.db, {
-    ...world.scope,
-    sessionId: turn.sessionId,
-    waitTurnId: turn.id,
-    disposition: "timeout",
-  });
-  expect(ended.action).toBe("timeout");
-}
-
-const run = <T>(act: (tx: Database) => Promise<T>) =>
-  withWorkspaceRls(client.db, world.scope.workspaceId, async (scoped) =>
-    scoped.transaction((tx) => act(tx as unknown as Database)),
-  );
-const by = (turn: Turn) => ({
-  sessionId: turn.sessionId,
-  turnId: turn.id,
-  subjectId: turn.person,
-  authority: null,
-});
-
-type Task = { title: string; body?: string; owner: string | null };
-async function give(turn: Turn, tasks: Task[], under: string | null = null): Promise<string[]> {
-  const created = await run((tx) =>
-    createAgentTasks(
-      tx,
-      world.scope,
-      by(turn),
-      under,
-      tasks.map((task) => ({ body: "", ...task })),
-    ),
-  );
-  if (!created.ok) throw new Error(created.why);
-  return created.tasks.map((task) => task.id);
-}
-
-const nameOf = async (tx: Database, taskId: string) =>
-  (
-    await rawRows<{ known: string }>(
-      tx,
-      sql`select ${assignmentNameSql} as known from agent_tasks t where t.id = ${taskId}`,
-    )
-  )[0]!.known;
-
-const settle = (turn: Turn, taskId: string, say: string) =>
-  run(async (tx) => {
-    const word = { taskId, state: "done" as const, say, known: await nameOf(tx, taskId) };
-    const settled = await settleAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by(turn), word);
-    expect(settled).toMatchObject({ ok: true });
-  });
-
-/** One search that has rested, until nothing is new. */
-async function search(): Promise<void> {
-  const deadline = Date.now() + 60_000;
-  for (;;) {
-    await shared!.admin`update agent_task_searches set rest_until = '-infinity'
-      where workspace_id = ${world.scope.workspaceId}`;
-    const came = await searchAndSendAgentTaskNews(client.db, world.scope, (chatId, error) => {
-      throw new Error(`News for ${chatId} failed`, { cause: error });
-    });
-    if (came === "nothing new") return;
-    if (Date.now() > deadline) throw new Error("Something is always new");
-    await Bun.sleep(20);
-  }
-}
-
-/** The states of the chat's messages of news, oldest first. */
-const messages = async (sessionId: string) =>
-  (
-    await shared!.admin<{ state: string }[]>`select state from session_system_updates
-      where session_id = ${sessionId} and payload ? 'taskNews' order by created_at, id`
-  ).map((row) => row.state);
-
-const cancel = (sessionId: string) => shared!.admin`update sessions
-  set status = 'cancelled', updated_at = clock_timestamp() where id = ${sessionId}`;
+useAgentTaskChats("agent-task-news");
 
 test("a new task starts its owner once, for the person of the turn that gave it", async () => {
   const turn = await begin(lead, world.bea);

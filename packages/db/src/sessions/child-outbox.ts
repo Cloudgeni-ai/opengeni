@@ -18,6 +18,7 @@ import {
 } from "@opengeni/contracts/provider-refusal";
 import { type SQL, and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
+import { answersAgentTask, settleAgentTasksWithAnswer } from "../agent-tasks/answer";
 import {
   boundedChildProgressNote,
   childAdmissionBlockedDedupeKey,
@@ -328,7 +329,9 @@ export async function settleSessionIdleWithParentOutbox(
         waitState.disposition === "held" ||
         waitState.disposition === "timeout" ||
         goal?.status === "active";
-      if (!session.parentSessionId || ongoingWork) {
+      const answersTask =
+        !ongoingWork && (await answersAgentTask(tx as unknown as Database, session));
+      if (ongoingWork || (!session.parentSessionId && !answersTask)) {
         return {
           action: "settled",
           changed: events.length > 0,
@@ -353,10 +356,22 @@ export async function settleSessionIdleWithParentOutbox(
         const ended = reported
           ? null
           : await endedOnRefusedUpdateTx(tx as unknown as Database, session);
-        const finalAnswer =
+        const frozen =
           !ended || (ended.refused && !ended.unreported)
             ? null
             : await childFinalAnswerTx(tx as unknown as Database, workspaceId, session.id);
+        const finalAnswer = frozen?.answer ?? null;
+        const { toldWithGroup } =
+          answersTask && frozen?.turnId
+            ? await settleAgentTasksWithAnswer(tx as unknown as Database, session, {
+                turnId: frozen.turnId,
+                text: [
+                  frozen.answer.text,
+                  ...(frozen.answer.goalContinuations ?? []).map((part) => part.text),
+                ].join("\n\n"),
+                whole: !frozen.answer.truncated && !ended?.refused && goal?.status !== "paused",
+              })
+            : { toldWithGroup: false };
         const refused = ended?.refused === true && !finalAnswer;
         await enqueueChildLifecycleNoticeOutboxTx(tx as unknown as Database, workspaceId, session, {
           dedupeKey: `child-completion:${session.id}:${episodeKey}`,
@@ -368,6 +383,7 @@ export async function settleSessionIdleWithParentOutbox(
               ? FAILED_CHILD_SUMMARY
               : "Child session reached a terminal idle boundary.",
           ...(reported ? { duplicateOfIdleEpisode: reported.original } : {}),
+          toldWithGroup,
           payload: {
             type: "child_terminal_result",
             childSessionId: session.id,
@@ -380,7 +396,8 @@ export async function settleSessionIdleWithParentOutbox(
         action: "settled",
         changed: events.length > 0,
         episodeKey: reported?.original ?? episodeKey,
-        notifyParent: true,
+        // An answer told with its group is written down as delivered.
+        notifyParent: session.parentSessionId !== null,
         events,
       } as const;
     });
@@ -552,9 +569,10 @@ async function childFinalAnswerTx(
   tx: Database,
   workspaceId: string,
   childSessionId: string,
-): Promise<ChildTerminalResultFinalAnswer | null> {
+): Promise<{ answer: ChildTerminalResultFinalAnswer; turnId: string | null } | null> {
   const outcomes = await rawRows<{
     sequence: number;
+    turnId: string | null;
     type: string;
     payload: unknown;
     payloadCodecVersion: number | null;
@@ -573,6 +591,7 @@ async function childFinalAnswerTx(
   const [newest] = outcomes;
   const newestOutput = newest ? readable(newest) : null;
   if (!newest || newestOutput === null) return null;
+  const { turnId } = newest;
   const goalActivatedAt = Number(newest.goalActivatedAt);
   // Newest first; reversed into oldest-first parts below.
   const parts: { sequence: number; output: string }[] = [];
@@ -597,21 +616,27 @@ async function childFinalAnswerTx(
     // Only goal continuations in the window: the run's first answer is not
     // proven here, so report the newest answer alone.
     return newestOutput.length > 0
-      ? childTerminalResultFinalAnswer({
-          childSessionId,
-          sequence: Number(newest.sequence),
-          output: newestOutput,
-        })
+      ? {
+          turnId,
+          answer: childTerminalResultFinalAnswer({
+            childSessionId,
+            sequence: Number(newest.sequence),
+            output: newestOutput,
+          }),
+        }
       : null;
   }
   const [answer, ...goalContinuations] = parts.reverse();
   if (!answer) return null;
-  return childTerminalResultFinalAnswerWithGoalContinuations({
-    childSessionId,
-    sequence: answer.sequence,
-    output: answer.output,
-    goalContinuations,
-  });
+  return {
+    turnId,
+    answer: childTerminalResultFinalAnswerWithGoalContinuations({
+      childSessionId,
+      sequence: answer.sequence,
+      output: answer.output,
+      goalContinuations,
+    }),
+  };
 }
 
 /** The whole answer a `turn.completed` carries ("" when it has none), or null
@@ -654,6 +679,8 @@ type ChildLifecycleNoticeInput = {
   lineage?: Record<string, unknown>;
   /** Compatibility receipt for a legacy idle boundary, never a new delivery. */
   duplicateOfIdleEpisode?: string;
+  /** The parent hears this result with the other tasks of the child's group. */
+  toldWithGroup?: boolean;
   /** A child's question routed past a parent that cannot act (childRequiresActionRouteTx). */
   route?: ChildRequiresActionRoute;
 };
@@ -737,7 +764,7 @@ async function enqueueChildLifecycleNoticeOutboxTx(
                 ? { duplicateOfIdleEpisode: input.duplicateOfIdleEpisode }
                 : {}),
             },
-            ...(input.duplicateOfIdleEpisode
+            ...(input.duplicateOfIdleEpisode || input.toldWithGroup
               ? { status: "delivered", deliveredAt: new Date() }
               : {}),
             personalConnectionDelegations: authority.personalConnectionDelegations,

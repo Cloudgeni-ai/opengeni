@@ -358,6 +358,17 @@ export async function untoldResultsUnder(
 }
 
 /**
+ * Task `t` was dropped by the chat that was started for it, in a turn that still
+ * runs. The answer that ends the turn tells it (`settleAgentTasksWithAnswer`). If
+ * none does, it is news like any other.
+ */
+const itsAnswerMayTell = (facts: AgentTaskChatFacts) => sql`(t.state = 'dropped'
+  and t.settled_by_answer and exists (
+    select 1 from agent_task_log l join ${facts.turns} dropped_in on dropped_in.id = l.turn_id
+    where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'dropped'
+      and l.session_id = t.owner_session_id and dropped_in.ended is null))`;
+
+/**
  * Those of these groups for which nothing moves: of all that their open tasks
  * wait for, near or far, none can be worked on. It looks one step further each
  * time and leaves a group at the first task that can, which is usually near.
@@ -491,7 +502,7 @@ export async function readAgentTaskNews(
         select json_agg(json_build_object(
             'id', t.id, 'name', ${resultNameSql}, 'dropped', t.state = 'dropped')
           order by t.number) as results
-        from agent_tasks t where ${isUntoldResult(facts)}) untold
+        from agent_tasks t where ${isUntoldResult(facts)} and not ${itsAnswerMayTell(facts)}) untold
       cross join lateral (
         select count(*)::int as open from agent_tasks t
         where t.workspace_id = g.workspace_id and t.group_id = g.id and t.state = 'open') tasks

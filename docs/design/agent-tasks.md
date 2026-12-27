@@ -375,6 +375,7 @@ makes the task itself, with no extra call for either chat:
   told with the group, and an answer that settles the task, or comes in the turn that
   dropped it, isn't sent on its own. So a lead can
   make 20 tasks in one call, start 20 workers on them, and hear once, but of a dropped one early.
+  A task alone in its group is told by the answer itself, which holds more than the news would.
   When somebody else asked for the task, that chat gets its news, and the parent also gets the answer
   as today. An answer that leaves the task open is always sent.
 - When its task is settled and the parent writes to the child again, later answers
@@ -382,6 +383,10 @@ makes the task itself, with no extra call for either chat:
 - A final answer that is really a question also settles the task. The parent reads it, as
   today, and opens the task again with the answer.
 - If the task is handed to another chat, it becomes an ordinary task.
+- If the child has no parent any more, its answer settles the task all the same, and whoever asked
+  gets the news.
+- The chat locks the workspace's tasks for this only when it owns such a task. That is the one thing a
+  stop does for tasks. Finding who must hear comes afterwards.
 
 **The task stays open when the answer isn't a whole answer to what was asked:**
 
@@ -524,7 +529,7 @@ A mark in it says that it is news of tasks:
 
 ### The search
 
-A chat that stops writes nothing for tasks and waits for nothing. One search at a time in each
+Who must hear is not worked out when a chat stops, so the stop never waits for it. One search at a time in each
 workspace finds who must hear, a moment later:
 
 - **It asks what was written since the last search.** Every write to a chat already leaves its

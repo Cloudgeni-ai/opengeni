@@ -2,6 +2,7 @@
  * failure-diagnostic.ts. Exact paths on purpose: a stack frame is untrusted text,
  * so a pattern would let it publish an arbitrary file name. */
 export const DATABASE_SOURCE_FILES = [
+  "packages/db/src/agent-tasks/answer.ts",
   "packages/db/src/agent-tasks/chat-facts.ts",
   "packages/db/src/agent-tasks/deliver.ts",
   "packages/db/src/agent-tasks/facts.ts",
