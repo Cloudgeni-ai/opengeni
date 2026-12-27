@@ -223,6 +223,7 @@ export type { CodexRealtimeInitialItem } from "@opengeni/contracts/codex-realtim
 
 export type {
   ActivateCodexRealtimeConnectionRequest,
+  ReleaseSessionRealtimeConnectionRequest,
   BeginSessionRealtimeRequest,
   CodexRealtimeVoice,
   CodexRealtimeWebrtcRequest,

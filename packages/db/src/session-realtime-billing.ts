@@ -10,6 +10,10 @@ export type SessionRealtimeBillableConnection = {
   id: string;
   startedAt: Date;
   observedUntil: Date;
+  /** When its row was closed, null while open: decides which connections overlap. */
+  closedAt: Date | null;
+  /** List price of all its started minutes recorded so far (0 when none). */
+  providerCostMicros: number;
   /** List price of its minutes counted without a credit charge so far (0 when none). */
   unbilledCostMicros: number;
 };
@@ -84,6 +88,7 @@ export async function loadSessionRealtimeBillingFacts(
         createdAt: schema.sessionRealtimeConnections.createdAt,
         closedAt: schema.sessionRealtimeConnections.closedAt,
         unbilledCostMicros: schema.sessionRealtimeConnections.unbilledCostUsdMicros,
+        providerCostMicros: schema.sessionRealtimeConnections.providerCostUsdMicros,
       })
       .from(schema.sessionRealtimeConnections)
       .where(
@@ -120,6 +125,8 @@ export async function loadSessionRealtimeBillingFacts(
                 Math.min(closed.getTime(), observedUntil.getTime()),
               ),
             ),
+            closedAt: row.closedAt,
+            providerCostMicros: row.providerCostMicros ?? 0,
             unbilledCostMicros: row.unbilledCostMicros ?? 0,
           };
         })
@@ -137,12 +144,35 @@ export async function loadSessionRealtimeBillingFacts(
  */
 export async function recordSessionRealtimeUnbilledCosts(
   db: Database,
-  input: {
-    workspaceId: string;
-    realtimeId: string;
-    costs: readonly { connectionId: string; costMicros: number }[];
-  },
+  input: SessionRealtimeCosts,
 ): Promise<void> {
+  await raiseConnectionCosts(db, input, "unbilledCostUsdMicros");
+}
+
+/**
+ * Store what the provider bills for each connection at list price, charged to
+ * the caller or not. Like the unbilled price it only grows, but nothing is
+ * charged or counted from it.
+ */
+export async function recordSessionRealtimeProviderCosts(
+  db: Database,
+  input: SessionRealtimeCosts,
+): Promise<void> {
+  await raiseConnectionCosts(db, input, "providerCostUsdMicros");
+}
+
+type SessionRealtimeCosts = {
+  workspaceId: string;
+  realtimeId: string;
+  costs: readonly { connectionId: string; costMicros: number }[];
+};
+
+async function raiseConnectionCosts(
+  db: Database,
+  input: SessionRealtimeCosts,
+  column: "unbilledCostUsdMicros" | "providerCostUsdMicros",
+): Promise<void> {
+  if (input.costs.length === 0) return;
   await withWorkspaceSessionActivityRls(db, input.workspaceId, async (scopedDb) => {
     const connections = schema.sessionRealtimeConnections;
     // One order for every settlement, so overlapping ones cannot deadlock.
@@ -151,13 +181,13 @@ export async function recordSessionRealtimeUnbilledCosts(
     )) {
       await scopedDb
         .update(connections)
-        .set({ unbilledCostUsdMicros: cost.costMicros })
+        .set({ [column]: cost.costMicros })
         .where(
           and(
             eq(connections.workspaceId, input.workspaceId),
             eq(connections.realtimeId, input.realtimeId),
             eq(connections.id, cost.connectionId),
-            sql`coalesce(${connections.unbilledCostUsdMicros}, 0) < ${cost.costMicros}`,
+            sql`coalesce(${connections[column]}, 0) < ${cost.costMicros}`,
           ),
         );
     }

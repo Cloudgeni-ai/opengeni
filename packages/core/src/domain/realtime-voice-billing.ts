@@ -35,6 +35,7 @@ import {
   getWorkspaceOpenAiLiveConnection,
   isWorkspaceEuOnly,
   loadSessionRealtimeBillingFacts,
+  recordSessionRealtimeProviderCosts,
   recordSessionRealtimeUnbilledCosts,
   recordUsageEvent,
   sumUsageQuantity,
@@ -331,28 +332,97 @@ export function realtimeVoiceMinuteSharedVideo(
   );
 }
 
-/** Every started minute of each issued connection, and those that shared video. */
-function realtimeVoiceMinutes(facts: SessionRealtimeBillingFacts) {
+type RealtimeVoiceMinuteFacts = Pick<SessionRealtimeBillingFacts, "connections" | "videoIntervals">;
+
+/**
+ * The started minutes the caller pays for: time in which connections of the
+ * call overlap counts once.
+ *
+ * A connection claimed while an earlier one was still open (by the stored
+ * claim and close times, never by what the client says) adds only the minutes
+ * that start after those already counted. So a replacement that is dropped
+ * costs nothing, and a switch carries the running minute on. A connection
+ * claimed when none was open counts every started minute of its own.
+ */
+export function realtimeVoiceChargedMinutes(facts: RealtimeVoiceMinuteFacts) {
+  // Connections that overlap one another form one stretch of the call.
+  const stretches: Array<{ openUntil: number; connections: typeof facts.connections }> = [];
+  for (const connection of facts.connections) {
+    const openUntil = connection.closedAt?.getTime() ?? Infinity;
+    const stretch = stretches.at(-1);
+    if (stretch && connection.startedAt.getTime() < stretch.openUntil) {
+      stretch.openUntil = Math.max(stretch.openUntil, openUntil);
+      stretch.connections.push(connection);
+    } else {
+      stretches.push({ openUntil, connections: [connection] });
+    }
+  }
+  return stretches.flatMap(({ connections }) => {
+    // A minute that began on one connection may go on in the next.
+    const observedUntil = new Date(
+      Math.max(...connections.map((connection) => connection.observedUntil.getTime())),
+    );
+    let countedUntil: Date | null = null;
+    return connections.flatMap((connection) => {
+      const from: Date = countedUntil ?? connection.startedAt;
+      const length =
+        countedUntil && connection.observedUntil <= countedUntil
+          ? 0
+          : realtimeVoiceStartedMinutes(from, connection.observedUntil);
+      countedUntil = new Date(from.getTime() + length * 60_000);
+      return startedMinutes({ id: connection.id, observedUntil }, from, length, facts);
+    });
+  });
+}
+
+/** Every started minute of each connection, as the provider bills them, overlaps included. */
+export function realtimeVoiceProviderMinutes(facts: RealtimeVoiceMinuteFacts) {
   return facts.connections.flatMap((connection) =>
-    Array.from(
-      { length: realtimeVoiceStartedMinutes(connection.startedAt, connection.observedUntil) },
-      (_, index) => {
-        const minute = {
-          connectionId: connection.id,
-          minute: index + 1,
-          startsAt: new Date(connection.startedAt.getTime() + index * 60_000),
-        };
-        return {
-          ...minute,
-          sharedVideo: realtimeVoiceMinuteSharedVideo(
-            minute,
-            facts.connections,
-            facts.videoIntervals,
-          ),
-        };
-      },
+    startedMinutes(
+      connection,
+      connection.startedAt,
+      realtimeVoiceStartedMinutes(connection.startedAt, connection.observedUntil),
+      facts,
     ),
   );
+}
+
+function startedMinutes(
+  connection: { id: string; observedUntil: Date },
+  from: Date,
+  length: number,
+  facts: RealtimeVoiceMinuteFacts,
+) {
+  return Array.from({ length }, (_, index) => {
+    const minute = {
+      connectionId: connection.id,
+      minute: index + 1,
+      startsAt: new Date(from.getTime() + index * 60_000),
+    };
+    return {
+      ...minute,
+      sharedVideo: realtimeVoiceMinuteSharedVideo(minute, [connection], facts.videoIntervals),
+    };
+  });
+}
+
+/** List price of these minutes for each connection that has any. */
+function listCosts(
+  minutes: ReturnType<typeof realtimeVoiceProviderMinutes>,
+  model: SessionRealtimeModel,
+  pricing: RealtimeVoicePricing,
+): Map<string, number> {
+  const videoMicros = videoUpliftPricing(model, pricing)?.microsPerMinute ?? 0;
+  const costs = new Map<string, number>();
+  for (const minute of minutes) {
+    costs.set(
+      minute.connectionId,
+      (costs.get(minute.connectionId) ?? 0) +
+        pricing.microsPerMinute +
+        (minute.sharedVideo ? videoMicros : 0),
+    );
+  }
+  return costs;
 }
 
 /** The video price on top of a voice minute, for a model that takes video. */
@@ -384,7 +454,8 @@ export type RealtimeVoiceSettlement = {
  * Admission mirrors voice-input admission (same refusal codes and HTTP
  * shape): voice-spendable credits (general plus signup) must be positive, the workspace/member
  * allowance must not be exhausted, and the static monthly cost cap applies.
- * Metering bills every started minute of each issued provider connection,
+ * Metering bills every started minute of the call's provider connections, with
+ * overlapping time counted once ({@link realtimeVoiceChargedMinutes}),
  * measured only from server-observed facts (connection claim time, owner
  * heartbeats, owner-proven end). Each (connection, minute) is one idempotent
  * usage receipt plus one post-use debit.
@@ -422,7 +493,28 @@ export function createRealtimeVoiceBilling(deps: {
   }
 
   /**
-   * Settlement without credit billing: the list price of every started minute
+   * What the provider bills for the call, both sessions of a replacement
+   * included. Kept apart from what the caller pays, which counts overlaps once.
+   */
+  async function recordProviderCosts(
+    facts: SessionRealtimeBillingFacts,
+    pricing: RealtimeVoicePricing,
+  ): Promise<void> {
+    const costs = listCosts(realtimeVoiceProviderMinutes(facts), facts.model, pricing);
+    await recordSessionRealtimeProviderCosts(deps.db, {
+      workspaceId: facts.workspaceId,
+      realtimeId: facts.realtimeId,
+      costs: facts.connections.flatMap((connection) => {
+        const costMicros = costs.get(connection.id) ?? 0;
+        return costMicros > connection.providerCostMicros
+          ? [{ connectionId: connection.id, costMicros }]
+          : [];
+      }),
+    });
+  }
+
+  /**
+   * Settlement without credit billing: the list price of every charged minute
    * so far, stored per connection. The stored price only grows, and only its
    * growth counts, so a minute counts once however settlements overlap.
    */
@@ -430,16 +522,7 @@ export function createRealtimeVoiceBilling(deps: {
     facts: SessionRealtimeBillingFacts,
     pricing: RealtimeVoicePricing,
   ): Promise<RealtimeVoiceSettlement> {
-    const videoMicros = videoUpliftPricing(facts.model, pricing)?.microsPerMinute ?? 0;
-    const costs = new Map<string, number>();
-    for (const minute of realtimeVoiceMinutes(facts)) {
-      costs.set(
-        minute.connectionId,
-        (costs.get(minute.connectionId) ?? 0) +
-          pricing.microsPerMinute +
-          (minute.sharedVideo ? videoMicros : 0),
-      );
-    }
+    const costs = listCosts(realtimeVoiceChargedMinutes(facts), facts.model, pricing);
     const grown = facts.connections.flatMap((connection) => {
       const costMicros = costs.get(connection.id) ?? 0;
       return costMicros > connection.unbilledCostMicros
@@ -645,6 +728,7 @@ export function createRealtimeVoiceBilling(deps: {
       if (!facts) return { debitedMicros: 0, stop: null };
       const voice = deploymentRealtimeVoice(deps.settings, facts.model);
       if (!voice) return { debitedMicros: 0, stop: null };
+      if (voice.pricing) await recordProviderCosts(facts, voice.pricing);
       if (!billingActive()) {
         return voice.pricing
           ? await settleUnbilled(facts, voice.pricing)
@@ -667,7 +751,7 @@ export function createRealtimeVoiceBilling(deps: {
         voice.pricing,
         deps.settings.creditMarginBpsOverride,
       );
-      const minutes = realtimeVoiceMinutes(facts).map((minute) => ({
+      const minutes = realtimeVoiceChargedMinutes(facts).map((minute) => ({
         ...minute,
         key: `voice.realtime_cost:${minute.connectionId}:${minute.minute}`,
       }));
