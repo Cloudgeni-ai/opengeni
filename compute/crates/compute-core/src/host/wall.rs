@@ -27,6 +27,9 @@ const KEPT: usize = 4;
 /// Readings closer together than this say nothing of a rate.
 const APART: Duration = Duration::from_millis(500);
 
+/// About how far apart readings are.
+pub(crate) const READING: Duration = Duration::from_secs(1);
+
 /// How little time is left before the wall.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Rush {
@@ -36,6 +39,9 @@ pub(crate) enum Rush {
     /// Less than a guest asked now needs to answer and free memory
     /// ([`Outgrowth::soon`]).
     Soon,
+    /// The next reading may be the last at which ending a VM still helps:
+    /// a guest not asked now has no time to answer.
+    Close,
     /// Less than ending a VM needs for its memory to come back
     /// ([`Outgrowth::last_call`]).
     Last,
@@ -106,6 +112,8 @@ impl Wall {
         };
         if within(rule.last_call) {
             Rush::Last
+        } else if within(rule.last_call + READING) {
+            Rush::Close
         } else if within(rule.soon) {
             Rush::Soon
         } else {
@@ -118,7 +126,7 @@ impl Wall {
     pub fn lasts_a_reading_with(&self, bytes: u64) -> bool {
         self.shrinking().is_none_or(|(room, shrank, over)| {
             u128::from(room.saturating_add(bytes)) * over.as_millis()
-                > u128::from(shrank) * 2 * Duration::from_secs(1).as_millis()
+                > u128::from(shrank) * 2 * READING.as_millis()
         })
     }
 }
@@ -154,8 +162,9 @@ mod tests {
 
     #[test]
     fn room_that_does_not_last_is_a_rush_by_how_long_it_lasts() {
-        // 100 MiB/s with 400 left, then with 200.
+        // 100 MiB/s with 400 left, then with 300 and 200.
         assert_eq!(rush(&[700, 600, 500, 400]), Rush::Soon);
+        assert_eq!(rush(&[600, 500, 400, 300]), Rush::Close);
         assert_eq!(rush(&[500, 400, 300, 200]), Rush::Last);
         assert_eq!(rush(&[300, 0]), Rush::Last);
     }

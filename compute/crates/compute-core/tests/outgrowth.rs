@@ -1056,12 +1056,49 @@ fn room_that_goes_while_the_host_is_above_its_low_watermark_asks_nobody() {
 #[test]
 fn one_still_brought_down_is_asked_early_only_once_nothing_is_available() {
     let mut rig = Rig::new();
-    assert_eq!(shrinks(&falling(&mut rig, 400, true)), []);
+    assert_eq!(shrinks(&falling(&mut rig, 300, true)), []);
     assert_eq!(rig.levels().bringing_down, 1);
     rig.at(3);
     rig.read(1, 9 * GIB, 0, 0, 0, None, true);
-    let actions = rig.near(0, 848 * MIB, 0);
+    let actions = rig.near(0, 1148 * MIB, 0);
     assert_eq!(shrinks(&actions).len(), 1, "{actions:?}");
+}
+
+#[test]
+fn one_still_brought_down_is_asked_when_the_next_reading_may_be_too_late() {
+    // 300 MiB a second leaves 1.4 GiB, more than four seconds, then 1.1.
+    let mut rig = Rig::new();
+    assert_eq!(shrinks(&falling(&mut rig, 300, true)), []);
+    rig.at(3);
+    rig.read(1, 9 * GIB, 0, 0, 0, None, true);
+    let actions = rig.near(GIB, 1000 * MIB, 0);
+    assert_eq!(shrinks(&actions).len(), 1, "{actions:?}");
+}
+
+#[test]
+fn a_guest_that_freed_enough_keeps_its_vm_until_a_reading_can_show_it() {
+    // Whether the VM is ended on the readings at 3, 4 and 5 s, its guest
+    // having answered half a second before the first.
+    let ends = |freed: u64| {
+        let mut rig = Rig::new();
+        let asked = shrinks(&falling(&mut rig, 400, false));
+        rig.now = At::from_duration(Duration::from_millis(2500));
+        rig.send(Input::Shrunk {
+            sandbox: SandboxId(1),
+            request: asked[0].3,
+            freed,
+            spent: false,
+        });
+        [(3, 448), (4, 300), (5, 150)].map(|(second, room)| {
+            rig.at(second);
+            rig.uses(1, 9 * GIB, 0, 0, 0);
+            ended(&rig.near(0, room * MIB, 0)) == [1]
+        })
+    };
+    let first = ends(64 * MIB);
+    assert!(first[0], "it freed too little to wait for: {first:?}");
+    let second = ends(3 * GIB);
+    assert!(!second[0] && second[1..].contains(&true), "{second:?}");
 }
 
 #[test]

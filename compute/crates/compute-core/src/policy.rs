@@ -556,10 +556,11 @@ pub struct Outgrowth {
     /// the rate it went lately, a sandbox the kernel does not hold to its
     /// bound has its guest asked at once, without the `hold`, and without
     /// the `descent` where the kernel's slowing of every sandbox is spent
-    /// too.
+    /// too, or the room does not last a reading longer than `last_call`.
     pub soon: Duration,
     /// When that room lasts less than this, a VM whose guest was asked is
-    /// ended without waiting out its `answer`: the memory of a VM that
+    /// ended without waiting out its `answer`, or on the reading after the
+    /// one that follows an answer that freed enough: the memory of a VM that
     /// ends takes over a second to come back, and the next reading comes a
     /// second later.
     pub last_call: Duration,

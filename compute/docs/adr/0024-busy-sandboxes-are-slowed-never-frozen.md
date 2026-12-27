@@ -223,14 +223,18 @@ samples once a second.
   the low watermark is available:
   - When the room will not last 5 s, the guest of a VM the kernel does not
     hold to its bound is asked at once. One the host is still bringing down
-    is asked early only when nothing is available any more: until the VMs
-    are past their `memory.high` together the kernel has not slowed them,
-    and it mostly still takes enough. Its high is then lifted by 64 MiB
-    instead of 256, which would be room taken from the others.
+    is asked early only when nothing is available any more, or when the room
+    will not last 3.5 s, so that the next reading may be the last to act
+    on: until the VMs are past their `memory.high` together the kernel has
+    not slowed them, and it mostly still takes enough. Its high is then
+    lifted by 64 MiB instead of 256, which would be room taken from the
+    others.
   - When it will not last 2.5 s, the VM whose guest was asked is ended on
-    the next reading, answered or not. A VM of 18 GiB gave nothing back for
-    0.16 s after it was killed, 1 GiB after 0.23 s and all of it after
-    1.15 s, and the next reading comes a second later.
+    the next reading. If its guest has answered that it freed at least
+    256 MiB, a reading at least a second after the answer decides instead,
+    since what a guest frees takes that long to show. A VM of 18 GiB gave
+    nothing back for 0.16 s after it was killed, 1 GiB after 0.23 s and all
+    of it after 1.15 s, and the next reading comes a second later.
 - **Cache goes before programs** (amended 2026-12-27). Before a guest is
   shrunk or its VM ended, the agent drops the page cache VMs keep under
   their `memory.min`, the borrower's first and then the others'

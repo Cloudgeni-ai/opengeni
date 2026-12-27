@@ -1055,9 +1055,12 @@ async fn cache_a_vm_keeps_is_dropped_only_when_asked_for() {
         .unwrap();
     let wall = engine.memory_wall().unwrap().unwrap();
     assert!(wall.kept_cache >= 900 * MIB, "{wall:?}");
+    // Cache nobody keeps, such as what booting the VM read, is room.
+    let droppable = group.droppable_cache().unwrap();
+    let unkept = droppable.saturating_sub(wall.kept_cache);
     assert!(
-        wall.room <= (384 + 128) * MIB,
-        "kept cache is no room: {wall:?}"
+        wall.room <= (384 + 128) * MIB + unkept,
+        "kept cache is no room: {wall:?}, {unkept} bytes kept by nobody"
     );
     engine.keep_memory_room(RESERVE);
     tokio::time::sleep(Duration::from_secs(1)).await;

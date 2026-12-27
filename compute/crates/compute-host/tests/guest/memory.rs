@@ -337,6 +337,13 @@ async fn a_borrower_whose_memory_does_not_compress_loses_only_the_program_that_t
         alive.stdout.contains("alive"),
         "its other program ended: {alive:?}"
     );
+    // The guest answers once it has seen what ending the program freed,
+    // which the program's own end may come before.
+    let answered = Instant::now() + Duration::from_secs(20);
+    while !agent_log(&host).contains("a guest shrank for host memory") && Instant::now() < answered
+    {
+        sleep(Duration::from_millis(100)).await;
+    }
     let status = host.status().await;
     let log = agent_log(&host);
     let shrank = log
