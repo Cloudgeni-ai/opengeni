@@ -10,7 +10,13 @@
 import { type Seen, StandstillCheck } from "./agent-task-check";
 import { TaskWorld, type Chat, type Group, type Task, type TaskFault } from "./agent-task-world";
 
-export type PlayInput = { seed: number; tasks: number; fault?: TaskFault | null };
+export type PlayInput = {
+  seed: number;
+  tasks: number;
+  fault?: TaskFault | null;
+  /** Another world to play in, such as one that writes down every step. */
+  world?: (chats: number) => TaskWorld;
+};
 
 export type PlayCounts = {
   tasks: number;
@@ -68,7 +74,7 @@ type Turn = {
 export function playAgentTasks(input: PlayInput): PlayResult {
   const rng = random(input.seed);
   const chatCount = Math.max(6, Math.ceil(input.tasks / 12));
-  const world = new TaskWorld(chatCount, input.fault ?? null);
+  const world = input.world?.(chatCount) ?? new TaskWorld(chatCount, input.fault ?? null);
   const check = new StandstillCheck();
   const problems = new Set<string>();
   const refused: Record<string, number> = {};
@@ -262,11 +268,13 @@ export function playAgentTasks(input: PlayInput): PlayResult {
       const roll = rng.below(100);
       if (roll < 65) world.give(task, rng.pick(living()) ?? chat, chat);
       else if (roll < 75) {
-        world.give(task, chat, chat);
-        learn(chat, task);
+        if (world.give(task, chat, chat)) learn(chat, task);
       } else if (roll < 80) {
-        dropping(task, () => world.drop(task, chat));
-        did(chat, task);
+        let dropped = false;
+        dropping(task, () => {
+          dropped = world.drop(task, chat);
+        });
+        if (dropped) did(chat, task);
       } else if (roll < 88) turn.waitsUntil = world.now + STEP * (1 + rng.below(400));
       // Otherwise it does nothing, and the next chat up is responsible.
     } else if ((reopened.get(task) ?? 0) < 2 && rng.chance(0.1) && world.reopen(task, chat)) {

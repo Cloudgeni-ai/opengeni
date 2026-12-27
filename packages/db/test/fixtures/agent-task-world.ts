@@ -230,11 +230,18 @@ export class TaskWorld {
   }
 
   /** `by` is the chat that does it, if it isn't a person. */
-  give(task: Task, owner: Chat | null, by: Chat | null = null): void {
+  give(task: Task, owner: Chat | null, by: Chat | null = null): boolean {
+    if (by && task.owner !== by && !this.asksFor(by, task)) return false;
     task.owner = owner;
     task.ownerEpoch += 1;
     this.knows(by, task);
     this.changed();
+    return true;
+  }
+
+  /** Whether the chat asked for this task, or for any it is part of. */
+  private asksFor(chat: Chat, task: Task): boolean {
+    return this.wayUp(task).some((group) => this.asker(group) === chat);
   }
 
   /** What a chat did itself in its running turn, it needn't be told. */
@@ -289,10 +296,11 @@ export class TaskWorld {
   }
 
   /** An asker takes back what it asked for, whoever owns it. */
-  drop(task: Task, by: Chat | null = null): void {
-    if (task.state !== "open") return;
+  drop(task: Task, by: Chat | null = null): boolean {
+    if (task.state !== "open" || (by && !this.asksFor(by, task))) return false;
     this.close(task, "dropped");
     this.knows(by, task);
+    return true;
   }
 
   private close(task: Task, state: "done" | "dropped"): void {
@@ -368,7 +376,7 @@ export class TaskWorld {
   }
 
   reopen(task: Task, by: Chat | null = null): boolean {
-    if (task.state === "open") return false;
+    if (task.state === "open" || (by && !this.asksFor(by, task))) return false;
     if (task.group.above && task.group.above.state !== "open") return false;
     task.state = "open";
     task.settledRevision += 1;
