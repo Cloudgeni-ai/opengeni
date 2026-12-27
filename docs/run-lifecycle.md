@@ -652,6 +652,9 @@ limit in case an event never arrives. Until the answer is spoken the channel
 reports `bufferedAmount` above zero, so the ledger does not record it as
 delivered and a replacement connection is sent it again. When the person
 interrupts, each output item is truncated at what was heard of that item.
+Eleven Realtime takes up to a second to cancel the response and sends audio
+until then: the rest of a response already heard is dropped, and one not heard
+yet waits to see whether it is cancelled.
 Canonical: `packages/sdk/src/realtime-response-requests.ts`.
 
 Eleven Realtime (`workspace-elevenlabs/eleven_realtime_v1_max`, the default,

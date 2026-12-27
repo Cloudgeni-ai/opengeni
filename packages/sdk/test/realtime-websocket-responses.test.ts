@@ -539,5 +539,61 @@ for (const protocol of ["openai", "ai-gateway"] as const) {
       expect(provider.truncations()).toHaveLength(1);
       connection.stop();
     });
+
+    test("audio that arrives after an interruption is not played", async () => {
+      const { provider, connection } = await call();
+      provider.start();
+      provider.audio(1);
+      provider.speechStarted();
+      await Promise.resolve();
+      FakeAudio.sources = [];
+      provider.audio(1);
+      provider.speechStopped();
+      provider.audio(1);
+      expect(connection.outputPlaying?.()).toBe(false);
+      provider.end("cancelled");
+      expect(FakeAudio.sources).toHaveLength(0);
+      provider.start();
+      provider.audio(1);
+      expect(FakeAudio.sources).toHaveLength(1);
+      connection.stop();
+    });
+
+    test("a response cancelled before it was heard is never played", async () => {
+      const { provider, connection } = await call();
+      provider.start();
+      provider.speechStarted();
+      provider.audio(1);
+      provider.end("cancelled");
+      provider.speechStopped();
+      expect(FakeAudio.sources).toHaveLength(0);
+      connection.stop();
+    });
+
+    test("a response the provider does not cancel is played when the person stops", async () => {
+      for (const endsFirst of [false, true]) {
+        FakeAudio.sources = [];
+        const { provider, connection } = await call();
+        provider.start();
+        provider.speechStarted();
+        provider.audio(1);
+        provider.audio(2);
+        expect(FakeAudio.sources).toHaveLength(0);
+        if (endsFirst) provider.end();
+        else provider.speechStopped();
+        expect(FakeAudio.sources.map((source) => source.buffer!.duration)).toEqual([1, 2]);
+        connection.stop();
+      }
+    });
+
+    test("speech that interrupts nothing leaves later responses alone", async () => {
+      const { provider, connection } = await call();
+      provider.speechStarted();
+      provider.speechStopped();
+      provider.start();
+      provider.audio(1);
+      expect(FakeAudio.sources).toHaveLength(1);
+      connection.stop();
+    });
   });
 }
