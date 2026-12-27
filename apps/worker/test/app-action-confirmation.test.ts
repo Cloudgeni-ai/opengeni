@@ -553,6 +553,8 @@ test("values a card already read from the server's records aren't replaced by an
   });
 });
 
+const UNMANAGED = { managed: false, decision: "unmanaged" } as never;
+
 /** A chat with full access in workspace "ws-1" only. */
 function inWorkspace(
   options: {
@@ -661,24 +663,70 @@ test("full access in the workspace: Opengeni's own tools ask for another workspa
   });
   expect(withAppActionApprovalTitle(approval, chat)).toBe(approval);
 
-  // In this workspace they pass through untouched, without a live check.
+  // In this workspace nothing is asked or saved, and nothing is checked live.
   const here = inWorkspace();
   for (const args of [{ sessionId: "chat-2" }, { sessionId: "chat-2", workspaceId: "ws-1" }]) {
     const call = sessionTool("session_queue_message", args);
-    await here.hooks.prepare(call);
-    expect(here.seen.at(-1)!.call).toBe(call);
+    expect(await here.hooks.preview!(call)).toEqual(UNMANAGED);
+    expect(await here.hooks.prepare(call)).toEqual(UNMANAGED);
+    expect(await here.hooks.begin(call)).toEqual({ allowed: true, managed: false });
   }
+  expect(here.seen).toEqual([]);
   expect(here.checks()).toBe(0);
 });
 
 test("only full access in the workspace asks for Opengeni's own tools", async () => {
+  const elsewhere = sessionTool("session_get", { sessionId: "c", workspaceId: "ws-2" });
   // Everywhere: they run. Without full access: the API refuses, as today.
   for (const kind of ["full_access", "confirm", "read_only", "unavailable"] as const) {
     const { seen, hooks } = wrapped(kind);
-    await hooks.prepare(sessionTool("session_get", { sessionId: "c", workspaceId: "ws-2" }));
-    expect(seen[0]!.call.defaultDecision).toBe("allow");
-    expect(seen[0]!.call.approvalMode).toBeUndefined();
+    expect(await hooks.prepare(elsewhere)).toEqual(UNMANAGED);
+    expect(await hooks.begin(elsewhere)).toEqual({ allowed: true, managed: false });
+    expect(seen).toEqual([]);
   }
+  // Nobody can answer here: the API refuses, and nothing is saved.
+  const alone = inWorkspace({ interactive: async () => false });
+  expect(await alone.hooks.prepare(elsewhere)).toEqual(UNMANAGED);
+  expect(alone.seen).toEqual([]);
+});
+
+test("the runtime hears that calls of session tools may ask, in every chat", () => {
+  // Access can be given in the middle of a turn, so this never depends on it.
+  const asks = wrapped("confirm").hooks.asksForSomeCalls!;
+  for (const tool of ["sessions_list", "session_get", "session_steer", "decision_card"])
+    expect([tool, asks("opengeni", tool)]).toEqual([tool, true]);
+  // Another server's tool of the same name, and Opengeni's other tools.
+  expect(asks("chat", "session_get")).toBe(false);
+  expect(asks("opengeni", "files_list")).toBe(false);
+});
+
+test("a session tool's call that was asked about settles its request, whatever the access is now", async () => {
+  const elsewhere = sessionTool("session_get", { sessionId: "c", workspaceId: "ws-2" });
+  const settling = (saved: (approvalId: string, toolName: string) => Promise<never>) => {
+    const { seen, policy } = recording();
+    const hooks = withAppActionConfirmation(policy, {
+      workspaceId: "ws-1",
+      sessionId: "chat-1",
+      authority: async () => ({ kind: "unavailable", subjectId: "user:anna" }),
+      saved,
+    });
+    return { seen, hooks };
+  };
+  const looked: string[][] = [];
+  const asked = settling(async (...key) => {
+    looked.push(key);
+    return { title: "Read it?" } as never;
+  });
+  await asked.hooks.begin(elsewhere);
+  expect(asked.seen.map((entry) => entry.stage)).toEqual(["begin"]);
+  expect(looked).toContainEqual(["call-1", "session_get"]);
+  // Unknown whether it was asked about: the ledger, which knows, decides.
+  const unknown = settling(() => Promise.reject(new Error("no database")));
+  await unknown.hooks.begin(elsewhere);
+  expect(unknown.seen).toHaveLength(1);
+  const never = settling(async () => undefined as never);
+  await never.hooks.begin(elsewhere);
+  expect(never.seen).toEqual([]);
 });
 
 test("full access in the workspace: no card where nobody can answer, and one when that is unknown", async () => {

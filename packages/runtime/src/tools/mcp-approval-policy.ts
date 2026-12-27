@@ -154,11 +154,14 @@ function installMcpApprovalPolicy(
           (identity !== undefined && mcpToolRecommendsApproval(identity.descriptor));
         const legacyApproval = !policy.connectorBacked && recommendsApproval;
         // Opengeni's own servers have no workspace connector policy: only a tool
-        // they ask approval for goes through the ledger, as on the gateway path.
+        // they ask approval for goes through the ledger, or one that asks for
+        // some of its calls, as on the gateway path.
         const reviewed =
           policy.connectorBacked ||
           legacyApproval ||
-          (connectorActionPolicy !== undefined && connectorPolicyGoverns(policy.serverId));
+          (connectorActionPolicy !== undefined &&
+            (connectorPolicyGoverns(policy.serverId) ||
+              connectorActionPolicy.asksForSomeCalls?.(policy.serverId, unprefixed) === true));
         const accountLabel = accountLabelOf(display);
         const connectorCall = (approvalId: string, args: unknown): ConnectorActionToolCall => {
           const connectionId = policy.connectionId();

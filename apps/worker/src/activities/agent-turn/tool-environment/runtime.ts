@@ -809,13 +809,14 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           },
           args,
         ),
-      saved: async (approvalId) =>
+      saved: async (approvalId, toolName) =>
         await savedAppActionApprovalCard(db, {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
           sessionId: input.sessionId,
           turnId: turn.id,
           approvalId,
+          toolName,
         }),
       cards: eventing.appActionApprovalCards,
     },
