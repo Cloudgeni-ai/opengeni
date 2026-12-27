@@ -121,7 +121,7 @@
 }
 
 [data-og-responsive-basis="container"] .og-realtime-busy-reason {
-  -webkit-line-clamp: 1;
+  white-space: nowrap;
 }
 
 [data-og-responsive-basis="container"] .og-realtime-model-trigger {

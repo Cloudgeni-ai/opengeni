@@ -15292,7 +15292,7 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
     max-height: 3.75em;
   }
   :where(.og-root).og-composer-footer .og-realtime-busy-reason,:where(.og-root) .og-composer-footer .og-realtime-busy-reason {
-    -webkit-line-clamp: 2;
+    white-space: normal;
   }
 }
 @media (forced-colors: active) {
@@ -15696,7 +15696,7 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   max-height: 2.5em;
 }
 :where(.og-root)[data-og-responsive-basis="container"] .og-realtime-busy-reason,:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-busy-reason {
-  -webkit-line-clamp: 1;
+  white-space: nowrap;
 }
 :where(.og-root)[data-og-responsive-basis="container"] .og-realtime-model-trigger,:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-model-trigger {
   display: inline-flex;

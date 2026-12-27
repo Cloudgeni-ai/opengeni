@@ -466,7 +466,7 @@ export function RealtimeVoiceControl(props: {
           {/* Two lines, three on a phone. When a long text needs more, the
               reason gives up its last lines, never the time left. */}
           <span className="og-realtime-busy-text flex max-h-[2.5em] min-w-0 max-w-64 flex-col">
-            <span className="og-realtime-busy-reason line-clamp-1 min-h-[1.25em]">
+            <span className="og-realtime-busy-reason min-h-[1.25em] truncate">
               {busyText.reason}
             </span>{" "}
             <span className="shrink-0">{busyText.action}</span>

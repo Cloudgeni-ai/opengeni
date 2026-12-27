@@ -898,7 +898,7 @@
   }
 
   .og-composer-footer .og-realtime-busy-reason {
-    -webkit-line-clamp: 2;
+    white-space: normal;
   }
 }
 
