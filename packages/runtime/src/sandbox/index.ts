@@ -555,6 +555,7 @@ export {
 } from "./channel-a/errors";
 export { stripExecBanner } from "./channel-a/framing";
 export { assertSafeRelPath } from "./channel-a/workspace-paths";
+export { truncateOutput } from "./output-truncation";
 export {
   parsePorcelainV2,
   parseNumstatZ,
@@ -693,6 +694,7 @@ export {
   type SelfhostedRetryDecision,
 } from "./selfhosted/retry-policy";
 export { SelfhostedSession } from "./selfhosted/session";
+export { withBoundedOutputText } from "./selfhosted/session/paths";
 export {
   SelfhostedWorkspaceRootChangedError,
   SELFHOSTED_RELAY_STREAM_PATH,
