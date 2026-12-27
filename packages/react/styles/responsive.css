@@ -131,7 +131,7 @@
 
 [data-og-responsive-basis="container"]
   .og-realtime-control[data-model-menu="split-desktop"]
-  .og-realtime-primary {
+  .og-realtime-primary:where(:not(:last-child)) {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
@@ -261,6 +261,25 @@
     margin-left: auto;
   }
 
+  /* As on a small screen: a live call keeps only the microphone's mute, and a
+     long "End call" its icon. */
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-live-notice]
+    .og-realtime-mutes
+    > div
+    > :not(:first-child),
+  [data-og-responsive-basis="container"]
+    .og-composer-footer[data-footer-realtime-attention]
+    .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"])
+    .og-realtime-end-label {
+    display: none;
+  }
+
+  [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-notice-text {
+    -webkit-line-clamp: 3;
+  }
+
   /* As on a small screen: mute and idle dictation make room for the words. */
   [data-og-responsive-basis="container"]
     .og-composer-footer
@@ -301,6 +320,26 @@
 @container og-composer (max-width: 20.999rem) {
   [data-og-responsive-basis="container"] .og-realtime-end-label {
     display: none;
+  }
+
+  /* As on the narrowest screens: the words take the voice menu's room, and
+     for a refused camera the mutes' too. */
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-live-notice]
+    .og-realtime-model-trigger,
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-live-notice="camera"]
+    .og-realtime-mutes {
+    display: none;
+  }
+
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-live-notice]
+    .og-realtime-primary {
+    border-radius: var(--og-radius-full);
   }
 }
 

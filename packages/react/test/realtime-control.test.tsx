@@ -1176,10 +1176,14 @@ describe("ordinary session Codex realtime control", () => {
         );
       });
     const note = () => container.querySelector('[data-testid="realtime-audio-flow-issue"]');
+    const notice = () =>
+      container.querySelector("[data-call-open]")?.getAttribute("data-live-notice");
     await render(null);
     expect(note()).toBeNull();
+    expect(notice()).toBeNull();
     await render("no_input_audio");
     expect(note()?.textContent).toBe("No sound from your microphone");
+    expect(notice()).toBe("sound");
     expect(
       container
         .querySelector('[data-testid="realtime-primary-action"]')
@@ -2538,13 +2542,17 @@ describe("ordinary session Codex realtime control", () => {
       "Audio output blocked",
     );
     const resume = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Resume voice audio"]',
+      '[data-testid="realtime-audio-blocked"]',
     );
-    expect(resume?.disabled).toBe(false);
+    expect(resume?.textContent).toBe("Tap to hear replies");
     await act(async () => resume?.click());
     expect(calls).toEqual(["audio"]);
     expect(container.querySelector('button[aria-label="Start voice"]')).toBeNull();
-    expect(container.querySelector('button[aria-label="Resume voice audio"]')).not.toBeNull();
+    // The call is live: the button beside the words still hangs up.
+    const endCall = container.querySelector<HTMLButtonElement>('button[aria-label="End call"]');
+    expect(endCall?.hasAttribute("data-ends-call")).toBe(true);
+    await act(async () => endCall?.click());
+    expect(calls).toEqual(["audio", "stop"]);
   });
 
   test("names the voice action without the model, and a host can name it", async () => {
@@ -3312,7 +3320,7 @@ describe("voice replies in an open chat", () => {
         '[data-testid="realtime-audio-blocked"]',
       );
       expect(prompt?.textContent).toBe("Tap to hear replies");
-      expect(primary()?.getAttribute("aria-label")).toBe("Resume voice audio");
+      expect(primary()?.getAttribute("aria-label")).toBe("End call");
 
       await act(async () => prompt?.click());
       await settle();
