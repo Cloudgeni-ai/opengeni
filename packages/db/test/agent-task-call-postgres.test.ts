@@ -208,8 +208,8 @@ test("a task is hidden like one that doesn't exist, and rights are asked outside
   await done(turn, [{ title: "Secret", to: worker }]);
   const third = await begin(other, world.bea);
   const asked: string[][] = [];
-  const read = async (chats: string[]) => (asked.push(chats), new Set<string>());
-  expect(await refused(third, [{ task: "1", say: "Hi" }], { reach: { read } })).toBe(
+  const mayRead = async (chats: string[]) => (asked.push(chats), new Set<string>());
+  expect(await refused(third, [{ task: "1", say: "Hi" }], { reach: { read: mayRead } })).toBe(
     "There is no task #1 that you can see. Find the number with task_read.",
   );
   expect(asked.flat().sort()).toEqual([lead, worker].sort());

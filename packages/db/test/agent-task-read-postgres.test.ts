@@ -166,7 +166,7 @@ test("a task that was read may be handed on, until it changes", async () => {
   };
   await look(owner, { task: "1" });
   await set(turn, [{ task: "1", text: "Something else" }]);
-  expect(await give()).toContain("#1 has changed since you were told of it");
+  expect(await give()).toContain("#1 has changed since you read it. Read it with task_read");
   await look(owner, { task: "1" });
   expect(await give()).toBe("Changed #1.");
 });

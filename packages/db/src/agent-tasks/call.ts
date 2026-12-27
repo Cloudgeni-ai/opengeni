@@ -365,7 +365,7 @@ class Call {
     const name = `#${task.number}`;
     const did = async (made: Promise<AgentTaskAnswer>, not: (task: string) => string) => {
       const answer = await made;
-      if (!answer.ok) throw await this.refusal(place, task, answer, not);
+      if (!answer.ok) throw await this.refusal(place, item, task, answer, not);
     };
     const { title, text: body, state } = item;
     const words = item.say?.trim() ? item.say : undefined;
@@ -410,7 +410,7 @@ class Call {
       const all = [...new Set(needs)];
       await did(setAgentTaskNeeds(tx, scope, by, { taskId, needs: all }), say.may_not_change);
     }
-    if (item.under !== undefined) await this.move(place, task, item.under);
+    if (item.under !== undefined) await this.move(place, item, task, item.under);
     let said = opens;
     if (item.to !== undefined) {
       const owner = await this.newOwner(place, task, item.to);
@@ -427,7 +427,12 @@ class Call {
     return task;
   }
 
-  private async move(place: number, task: AgentTaskRow, ref: string): Promise<void> {
+  private async move(
+    place: number,
+    item: AgentTaskItem,
+    task: AgentTaskRow,
+    ref: string,
+  ): Promise<void> {
     const { tx, scope, by } = this;
     const above = await this.named(place, ref);
     const under = this.idOf(above)!;
@@ -441,11 +446,12 @@ class Call {
     }
     const mayChange = await asksFor(tx, scope, task, by.sessionId);
     const not = mayChange ? () => say.may_not_add(name) : say.may_not_change;
-    throw await this.refusal(place, task, moved, not);
+    throw await this.refusal(place, item, task, moved, not);
   }
 
   private async refusal(
     place: number,
+    item: AgentTaskItem,
     task: AgentTaskRow,
     answer: Extract<AgentTaskAnswer, { ok: false }>,
     not: (task: string) => string,
@@ -472,7 +478,12 @@ class Call {
       case "settled_above":
         return new Refused(say.settled_above(await this.aboveOf(now)), place);
       case "changed":
-        return new Refused(isMine ? say.changed_own(name) : say.changed(name), place);
+        return new Refused(
+          item.state === "done" || (isMine && item.state === "dropped")
+            ? say.changed_own(name)
+            : say.changed(name),
+          place,
+        );
       case "still_waits": {
         const { names, more } = await this.waitsFor(now);
         return new Refused(say.still_waits(name, names, more), place);
