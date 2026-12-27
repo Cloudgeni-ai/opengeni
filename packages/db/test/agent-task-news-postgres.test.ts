@@ -409,6 +409,25 @@ test("new work starts a chat whose unread news a Stop holds", async () => {
   expect(await messages(worker)).toEqual(["superseded", "delivered"]);
 });
 
+test("new work starts a stopped chat also when the old work would fill the turn", async () => {
+  const its = await begin(worker);
+  const asking = await begin(lead);
+  const body = "x".repeat(16_000);
+  await give(asking, [
+    { title: "The first", body, owner: worker },
+    { title: "The second", body, owner: worker },
+  ]);
+  await search();
+  await stop(worker);
+  await interrupted(its);
+  await give(asking, [{ title: "The new one", owner: worker }]);
+  await search();
+  expect(await messages(worker)).toEqual(["pending", "pending"]);
+  const next = (await claim(worker))!;
+  expect(next.news.join("\n")).toContain("The new one");
+  expect(next.news.join("\n")).toMatch(/The (first|second)/);
+});
+
 test("what a chat had heard of before a Stop doesn't start it again", async () => {
   const asking = await begin(lead);
   const drops = async (taskId: string) => {

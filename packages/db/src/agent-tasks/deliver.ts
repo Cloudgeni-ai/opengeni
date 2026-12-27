@@ -314,6 +314,17 @@ async function readHeldWork(
   ]);
 }
 
+/** What it hasn't heard of comes first, so that old work can't take all the room. */
+const unheardFirst = (news: AgentTaskNews, heard: ReadonlySet<string>): AgentTaskNews => {
+  const old = (item: AgentTaskNews["assignments"][number]) =>
+    heard.has(workOf({ assignments: [item] })[0]!);
+  const { assignments } = news;
+  return {
+    ...news,
+    assignments: [...assignments.filter((item) => !old(item)), ...assignments.filter(old)],
+  };
+};
+
 /** Those of these chats that will read their news in a turn that runs or is due. */
 async function readWillRead(tx: Database, workspaceId: string, chats: readonly string[]) {
   const rows = await tx
@@ -414,10 +425,10 @@ async function sendTo(
   // What a chat asked for doesn't start it after a person's Stop. It comes
   // along with the next turn, and new work starts one, as a message does.
   const stopped = hold?.kind === "stop";
-  const its = stopped ? { ...news, groups: [] } : news;
   const held = stopped
-    ? await readHeldWork(tx, workspaceId, chatId, unread, its.assignments)
+    ? await readHeldWork(tx, workspaceId, chatId, unread, news.assignments)
     : null;
+  const its = held ? unheardFirst({ ...news, groups: [] }, held) : news;
   const written = await writeMessages(tx, session, AGENT_TASK_CHAT_FACTS, its);
   const updates = [];
   const back = [...written.refused];
@@ -528,9 +539,14 @@ export async function refreshAgentTaskNews(
   const { unread, refused } = await readUnread(tx, scope.workspaceId, session.id, hold);
   const facts = waitEnds ? agentTaskChatFactsAsWaitEnds(session.id) : AGENT_TASK_CHAT_FACTS;
   const now = new Date();
-  const its = on
+  let its = on
     ? (await readAgentTaskNews(tx, scope, facts, now, { chat: session.id })).chats.get(session.id)
     : undefined;
+  const heard =
+    hold?.kind === "stop"
+      ? await readHeldWork(tx, scope.workspaceId, session.id, unread, its?.assignments ?? [])
+      : null;
+  if (its && heard) its = unheardFirst(its, heard);
   const lost = on ? await lostAgentTasks(tx, scope, session.id) : [];
   // What the chat refuses stays news, and the next search takes the task back.
   let { messages } = await writeMessages(
@@ -545,10 +561,7 @@ export async function refreshAgentTaskNews(
   if (waitEnds) {
     const work = messages.flatMap((message) => message.news.assignments);
     const others = await othersStart(tx, session, hold);
-    if (hold?.kind === "stop" && !others) {
-      const heard = await readHeldWork(tx, scope.workspaceId, session.id, unread, work);
-      held = workOf({ assignments: work }).every((one) => heard.has(one));
-    }
+    held = !others && heard !== null && workOf({ assignments: work }).every((w) => heard.has(w));
     // The new work that was to start it after a person's Stop is gone again. What
     // the Stop holds stays unread.
     if (held) old = unread.filter((row) => row.starts);

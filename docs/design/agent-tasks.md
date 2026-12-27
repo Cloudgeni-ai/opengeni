@@ -569,7 +569,8 @@ workspace finds who must hear, a moment later:
   is counted from the last search and also happens when nothing was written. Archiving a chat is found
   only then, since it leaves no transaction ID: that would move the chat in people's lists.
 
-It takes no lock that anything else waits for.
+Finding out takes no lock that anything else waits for. Sending locks one chat at a time for a moment,
+as any message does.
 
 ### After compaction
 
@@ -1020,6 +1021,39 @@ Other times at 10,000 tasks, as p95:
   except in the deep chain;
 - a search of the whole workspace: 74 to 452 ms;
 - a task is settled: under 25 ms.
+
+### 1,000 chats stop within 10 seconds
+
+The limits were written down before the first run: at most 10 s of database time for all searches
+together, everyone told within 60 s and after a single stop within 2 s, no other query waiting on a
+lock of a search, and other queries' p95 at most twice that of the same stops without searches.
+
+Real turns end in 1,250 chats with 20 finished turns each. Three in five of the stops are failures, one is an answer
+and one ends without an answer. The search runs in a process of its own and looks once a second. The
+chats that are told start their turns meanwhile. The machine was shared and busy, so the same run
+differs a good deal from time to time.
+
+| Open tasks | 1,000 (2 runs) | 10,000 (3 runs) |
+| --- | --- | --- |
+| Searches | 3 and 4 | 2 each time |
+| PostgreSQL works for them, sending included | 1.4 and 1.1 s | 5.3, 5.8 and 6.0 s |
+| Their transactions are open, waits for the program included | 2.5 and 1.7 s | 9.5, 9.5 and 11.8 s |
+| Chats sent to, once per search | 92 and 115 | 444, 501 and 453 |
+| Longest from a stop until who must hear has been sent it | 6.4 and 4.7 s | 20.8, 19.8 and 24.1 s |
+| Other queries, p95, without searches | 21 and 12 ms | 29, 7 and 28 ms |
+| Other queries, p95, with searches | 11 and 7 ms | 14, 18 and 11 ms |
+
+- **Finding out is the small part.** Nearly all the time goes to sending, about 12 ms of PostgreSQL's
+  work for each chat, mostly the same reads and writes as for any message.
+- **The limit for other queries was passed in one pair of five,** 18 against 7 ms. The runs without
+  searches differ more than that among themselves.
+- **Other transactions did wait for ours at commit,** 33 ms at most when that was timed. It is the lock PostgreSQL
+  itself takes when a transaction sends a notice with `NOTIFY`. Everything that starts a chat sends one, and
+  the same waits show up without searches. Now and then something waited for a chat that was just
+  being sent a message.
+- **One stop at a time, 20 s apart, at 10,000 tasks:** nine of ten were found and sent within 1.8 s. The tenth took
+  5.3 s, more than the limit of 2 s: a stop that comes while a search rests waits for the rest to end. With
+  1,000 tasks every stop that concerned a task was sent within 2 s.
 
 **With tasks off, nothing runs** except one lookup when a chat is deleted: 0.2 ms, the same as
 an empty query.
