@@ -38,7 +38,7 @@ export function SessionAccessDefaultSection({ workspaceId }: { workspaceId: stri
       <SettingRowGroup>
         <SettingRow
           label={SESSION_ACCESS_DEFAULT_LABEL}
-          description="Their agents change things in this workspace as you, without asking. They still ask before they give anyone more access, handle a secret, spend credits, delete the workspace or change anything outside it. It also covers chats your own agents start for you, never other people's. Chats you already have stay as they are."
+          description="Their agents change things in this workspace as you, without asking. They still ask before they give anyone more access, handle a secret, spend credits, delete the workspace, or read or change anything outside it. It also covers chats your own agents start for you, never other people's. Chats you already have stay as they are."
           control={
             <Switch
               aria-label={SESSION_ACCESS_DEFAULT_LABEL}
