@@ -23,6 +23,7 @@ export {
   SessionRealtimeWebsocketResponse,
   GatewayRealtimeConnectResponse,
   ActivateCodexRealtimeConnectionRequest,
+  ReleaseSessionRealtimeConnectionRequest,
   SessionRealtimeLedgerDirection,
   SessionRealtimeLedgerKind,
   SessionRealtimeLedgerEntry,

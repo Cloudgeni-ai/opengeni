@@ -253,6 +253,15 @@ export type ActivateCodexRealtimeConnectionRequest = z.infer<
   typeof ActivateCodexRealtimeConnectionRequest
 >;
 
+/** Drop a negotiated replacement connection that will not be activated. */
+export const ReleaseSessionRealtimeConnectionRequest = /* @__PURE__ */ defineSchema(() =>
+  SessionRealtimeOwnerProof.extend({ operationId: primitives.uuid }).strict(),
+);
+
+export type ReleaseSessionRealtimeConnectionRequest = z.infer<
+  typeof ReleaseSessionRealtimeConnectionRequest
+>;
+
 export const SessionRealtimeLedgerDirection = /* @__PURE__ */ defineSchema(() =>
   z.enum(["provider_in", "provider_out"]),
 );

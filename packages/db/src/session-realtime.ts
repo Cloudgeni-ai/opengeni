@@ -168,6 +168,14 @@ export type AssertSessionRealtimeOwnerInput = Omit<
   "leaseMs" | "extendLease"
 >;
 
+export type ReleaseSessionRealtimeConnectionInput = Omit<
+  AssertSessionRealtimeOwnerInput,
+  "expectedVersion"
+> & {
+  operationId: string;
+  connectionId: string;
+};
+
 export type SessionRealtimeMutationResult = {
   mode: SessionRealtimeMode;
   replay: boolean;
@@ -776,7 +784,7 @@ async function publishStartedRealtimeMode(
 
 async function loadOwnedRealtimeRow(
   db: Database,
-  input: RenewSessionRealtimeInput,
+  input: Omit<RenewSessionRealtimeInput, "expectedVersion">,
 ): Promise<RealtimeRow> {
   const [row] = await db
     .select()
@@ -838,6 +846,58 @@ export async function assertSessionRealtimeOwnerInTransaction(
     );
   }
   return mapRealtimeMode(row);
+}
+
+/**
+ * Close a replacement connection the owner dropped before using it, so it
+ * stops counting as open. The connection carrying the call is never closed
+ * here. The lease version is not checked: a heartbeat may be renewing the call
+ * at the same moment, and this changes nothing about the call itself.
+ */
+export async function releaseSessionRealtimeConnectionInTransaction(
+  db: Database,
+  input: ReleaseSessionRealtimeConnectionInput,
+): Promise<{ mode: SessionRealtimeMode; replay: boolean }> {
+  const now = input.now ?? new Date();
+  await lockRealtimeSession(db, input.workspaceId, input.sessionId);
+  const mode = mapRealtimeMode(await loadOwnedRealtimeRow(db, input));
+  const connections = schema.sessionRealtimeConnections;
+  const [connection] = await db
+    .select({ operationId: connections.operationId, state: connections.state })
+    .from(connections)
+    .where(
+      and(
+        eq(connections.workspaceId, input.workspaceId),
+        eq(connections.realtimeId, input.realtimeId),
+        eq(connections.id, input.connectionId),
+      ),
+    )
+    .for("update")
+    .limit(1);
+  if (!connection) {
+    throw new SessionRealtimeConflictError(
+      "REALTIME_CONNECTION_NOT_FOUND",
+      "Realtime connection claim not found",
+    );
+  }
+  if (connection.operationId !== input.operationId) {
+    throw new SessionRealtimeConflictError(
+      "REALTIME_CONNECTION_CHANGED",
+      "Realtime connection claim changed",
+    );
+  }
+  if (connection.state === "closed") return { mode, replay: true };
+  if (connection.state !== "ready") {
+    throw new SessionRealtimeConflictError(
+      "REALTIME_CONNECTION_STATE_CHANGED",
+      "Only an unused replacement connection can be released",
+    );
+  }
+  await db
+    .update(connections)
+    .set({ state: "closed", closedAt: now, updatedAt: now })
+    .where(eq(connections.id, input.connectionId));
+  return { mode, replay: false };
 }
 
 export async function renewSessionRealtimeInTransaction(

@@ -165,6 +165,12 @@ export type ActivateCodexRealtimeConnectionRequest = {
   expectedConnectionEpoch: number;
 };
 
+export type ReleaseSessionRealtimeConnectionRequest = {
+  operationId: string;
+  browserInstanceId: string;
+  ownerKey: string;
+};
+
 export type SessionRealtimeLedgerDirection = "provider_in" | "provider_out";
 
 export type SessionRealtimeLedgerKind =
