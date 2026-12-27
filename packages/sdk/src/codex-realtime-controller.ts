@@ -1194,8 +1194,6 @@ export function createCodexRealtimeController(
     }
     const pastDeadline = () => from.replaceBy !== null && now().getTime() >= from.replaceBy;
     const dropAt = now().getTime() + REPLACEMENT_STANDBY_MS;
-    // The lease outlives a negotiation, but not a negotiation and this wait.
-    startActiveIntervals();
     while (from.connected() && !connectionQuiet(from) && !pastDeadline()) {
       if (now().getTime() >= dropAt) {
         throw new CodexRealtimeGenerationError("No quiet moment to replace the voice session");
@@ -1270,6 +1268,9 @@ export function createCodexRealtimeController(
     // proof is in flight, but keep flushing the old active bridge so durable
     // updates are not suppressed while its replacement is prepared.
     stopNegotiationTimers();
+    // The call goes on in the session in use, so its lease is renewed until the
+    // switch. Activation then proves the newest version.
+    if (inUse) startActiveIntervals();
     const targetGeneration = ++generation;
     pendingGeneration = targetGeneration;
     const abort = new AbortController();
@@ -1402,8 +1403,7 @@ export function createCodexRealtimeController(
       };
       connected = options.startTransport
         ? await (inUse
-            ? // The lease is not renewed while this is awaited, so an answer that
-              // never comes must not hold it up.
+            ? // An answer that never comes must not hold up the next try.
               abortable(options.startTransport(commonTransportInput), abort.signal)
             : options.startTransport(commonTransportInput))
         : await startCodexRealtimeWebrtc({

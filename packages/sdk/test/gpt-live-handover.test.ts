@@ -156,6 +156,9 @@ function call(...answers: Answer[]) {
   const ended: string[] = [];
   const stored: SessionRealtimeInboundEntry[] = [];
   const rows: SessionRealtimeLedgerEntry[] = [];
+  /** The server ends a call whose owner hasn't renewed it for this long. */
+  const LEASE_MS = 30_000;
+  let renewedAt = 0;
   const hooks: { activate: (() => Promise<void>) | null } = { activate: null };
   let heartbeats = 0;
   let mode = null as unknown as SessionRealtimeMode;
@@ -202,6 +205,7 @@ function call(...answers: Answer[]) {
       beginSessionRealtime: async (_w, _s, request) => {
         // Asked again after a refusal, it answers with the call as it is.
         if (mode?.state === "active") return { mode, replay: true };
+        renewedAt = Date.now();
         mode = {
           id: REALTIME_ID,
           sessionId: SESSION_ID,
@@ -239,13 +243,17 @@ function call(...answers: Answer[]) {
       },
       activateCodexRealtimeConnection: async (_w, _s, _r, _c, request) => {
         await hooks.activate?.();
+        if (Date.now() - renewedAt >= LEASE_MS) throw refused(409, "lease_expired");
         if (request.expectedVersion !== mode.version) throw refused(409, "stale_version");
         mode = { ...mode, version: mode.version + 1, connectionEpoch: request.connectionEpoch };
         return { mode, replay: false };
       },
       heartbeatSessionRealtime: async (_w, _s, _r, request) => {
         heartbeats += 1;
+        if (Date.now() - renewedAt >= LEASE_MS) mode = { ...mode, state: "ended" };
+        if (mode.state === "ended") return { mode, replay: false };
         if (request.expectedVersion !== mode.version) throw refused(409, "stale_version");
+        renewedAt = Date.now();
         mode = { ...mode, version: mode.version + 1 };
         return { mode, replay: false };
       },
@@ -440,6 +448,18 @@ describe("a replacement that can't be had leaves the call alone", () => {
     await live.controller.stop();
   });
 
+  test("when it never answers", async () => {
+    const live = call("accept", "hold");
+    await live.untilDue();
+    await pass(3 * MINUTE);
+    expect(live.requests.length).toBeGreaterThanOrEqual(3);
+    live.expectOnlyIn(0);
+    expect(live.status()).toBe("active");
+    expect(live.statuses).toEqual(["idle", "starting", "active"]);
+    await live.controller.stop();
+    live.expectReleased();
+  });
+
   test("when it can't take the microphone", async () => {
     const live = call("accept", "hold", "accept");
     await live.untilDue();
@@ -555,6 +575,19 @@ describe("the old session", () => {
     expect(live.statuses).toEqual(["idle", "starting", "active"]);
     await live.controller.stop();
   });
+
+  for (const seconds of [15, 17, 19])
+    test(`that doesn't confirm its end after an answer that took ${seconds} seconds`, async () => {
+      const live = call("accept", "hold");
+      await live.untilDue();
+      live.lives[0]!.confirmsClose = false;
+      await pass(seconds * 1_000);
+      live.held[0]!();
+      await pass(30_000);
+      expect(live.statuses).toEqual(["idle", "starting", "active"]);
+      live.expectOnlyIn(1);
+      await live.controller.stop();
+    });
 
   test("that ends by itself is taken over by the new one as soon as that is accepted", async () => {
     const live = call("accept", "hold");
