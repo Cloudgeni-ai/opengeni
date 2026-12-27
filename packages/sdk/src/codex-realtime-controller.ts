@@ -12,6 +12,7 @@ import {
 } from "./codex-realtime";
 import { abortable, waitForDataChannelOpen } from "./codex-realtime-controller/data-channel";
 import { createCodexRealtimeEarlyEventBuffer } from "./codex-realtime-controller/early-events";
+import { sendHandoverContext } from "./codex-realtime-controller/handover";
 import {
   type CodexRealtimeFailureCode,
   CodexRealtimeGenerationError,
@@ -49,6 +50,8 @@ import {
   MAX_BROWSER_TIMEOUT_MS,
   OUTBOUND_SYNC_INTERVAL_MS,
   REALTIME_EVENTS_DATA_CHANNEL_ID,
+  REPLACEMENT_RETRY_MS,
+  REPLACEMENT_STANDBY_MS,
   ROTATION_QUIET_POLL_MS,
   ROTATION_QUIET_SETTLE_MS,
   busyRetryDelayMs,
@@ -67,6 +70,7 @@ import type {
   RecoveryCause,
 } from "./codex-realtime-controller/types";
 import {
+  CODEX_REALTIME_V3_DELIVERY_CONFIRMATION_MS,
   CODEX_REALTIME_V3_PENDING_MAX_ENTRIES,
   type CodexRealtimeV3Bridge,
   type CodexRealtimeV3BridgeFatal,
@@ -215,6 +219,17 @@ export function createCodexRealtimeController(
   // connection is sending it (what the server bills video minutes from).
   let videoSource: RealtimeVideoSource | null = null;
   let videoSending = false;
+  // A planned replacement being connected while the person goes on talking to
+  // the session it is to replace.
+  let handover: {
+    from: ConnectionRuntime;
+    /** What was said since the replacement was requested. */
+    words: Array<Pick<CodexRealtimeV3TranscriptEntry, "role" | "text">>;
+    /** Set once the old session is being closed. */
+    switching: boolean;
+    /** The new connection, once replies are played from it. */
+    speaker: CodexRealtimeWebrtcSession | null;
+  } | null = null;
   let pendingAbort: AbortController | null = null;
   let pendingGeneration: number | null = null;
   let microphone: MediaStream | null = null;
@@ -841,6 +856,8 @@ export function createCodexRealtimeController(
     if (rotationTimer !== null) unscheduleTimeout(rotationTimer);
     rotationTimer = null;
     startActiveIntervals();
+    // The call goes on in the old session meanwhile: there is nothing to say.
+    const silent = cause === "rotation" && staysInUse(active);
     const kind =
       cause === "rotation" ? "rotation" : cause === "microphone" ? "device_failure" : "reconnect";
     const message =
@@ -849,12 +866,13 @@ export function createCodexRealtimeController(
         : cause === "microphone"
           ? "Recovering microphone and realtime connection"
           : "Recovering the realtime provider connection";
-    publish({
-      status: "recovering",
-      reconnectAttempt,
-      diagnostic: diagnostic(kind, message, true),
-      error: cause === "rotation" ? null : message,
-    });
+    if (!silent)
+      publish({
+        status: "recovering",
+        reconnectAttempt,
+        diagnostic: diagnostic(kind, message, true),
+        error: cause === "rotation" ? null : message,
+      });
     const delay =
       delayMs ?? reconnectBackoff[Math.min(reconnectAttempt, reconnectBackoff.length - 1)]!;
     reconnectTimer = scheduleTimeout(() => {
@@ -883,12 +901,23 @@ export function createCodexRealtimeController(
     }, delay);
   };
 
+  // Whether a planned replacement is connected beside this session, which is
+  // only closed once the new one has been accepted. Otherwise a session that
+  // has to be drained is closed first.
+  const staysInUse = (runtime: ConnectionRuntime | null): boolean =>
+    runtime !== null &&
+    runtime.transport.drain !== undefined &&
+    runtime.transport.setMicrophoneTrack !== undefined &&
+    runtime.connected();
+
   const handleConnectionFailure = async (
     error: unknown,
     cause: RecoveryCause,
     replaceMicrophone: boolean,
   ): Promise<void> => {
-    if (closed || isAbortError(error)) return;
+    if (closed) return;
+    const kept = cause === "rotation" && staysInUse(active);
+    if (isAbortError(error) && !kept) return;
     const message = safeError(error);
     const failureCode = codexRealtimeFailureCode(error);
     if (failureCode !== "rate_limited") {
@@ -951,7 +980,7 @@ export function createCodexRealtimeController(
     } else if (error instanceof OpenGeniApiError && !error.retryable && !connectedInMode) {
       await endAfterFailure(message, { failureCode: codexRealtimeFailureCode(error) });
       return;
-    } else if (error instanceof OpenGeniApiError && !error.retryable) {
+    } else if (error instanceof OpenGeniApiError && !error.retryable && !kept) {
       stopTimers();
       if (!active) releaseMicrophone();
       recoveryTerminal = true;
@@ -961,6 +990,10 @@ export function createCodexRealtimeController(
         error: message,
         failureCode: codexRealtimeFailureCode(error),
       });
+      return;
+    }
+    if (kept && active?.connected()) {
+      postponeReplacement(realtimeRetryAfterMs(error) ?? REPLACEMENT_RETRY_MS);
       return;
     }
     let busyDelay: number | null = null;
@@ -1004,8 +1037,9 @@ export function createCodexRealtimeController(
     );
   };
 
-  // The service was too busy to replace a connection that still works (a due
-  // rotation): the call simply goes on, and the replacement is tried later.
+  // A connection that still works could not be replaced now (a due rotation the
+  // service was too busy for, or one beside a session that stays in use): the
+  // call simply goes on, and the replacement is tried later.
   const postponeReplacement = (retryAfterMs: number | null): void => {
     reconnectAttempt = 0;
     publish({
@@ -1054,6 +1088,21 @@ export function createCodexRealtimeController(
       return;
     }
     if (active?.generation !== targetGeneration) return;
+    if (handover?.from.generation === targetGeneration) {
+      // The session broke while its replacement is being connected. That one
+      // takes over as soon as it can; until then nobody hears the person.
+      if (handover.switching) return;
+      const message = "Recovering the realtime provider connection";
+      if (!active.connected())
+        publish({
+          status: "recovering",
+          diagnostic: diagnostic("reconnect", message, true),
+          error: message,
+        });
+      else if (state.status === "recovering")
+        publish({ status: "active", diagnostic: null, error: null });
+      return;
+    }
     if (health !== "connected") {
       scheduleRecovery("reconnect", false);
       return;
@@ -1096,7 +1145,10 @@ export function createCodexRealtimeController(
     startActiveIntervals();
     rotationTimer = scheduleTimeout(() => {
       rotationTimer = null;
-      rotateWhenQuiet(now().getTime() + rotationMaxDeferral);
+      if (!active) return;
+      // A later try keeps the first deadline.
+      active.replaceBy ??= now().getTime() + rotationMaxDeferral;
+      rotateWhenQuiet(active.replaceBy);
     }, rotateAfterMs);
   };
 
@@ -1138,6 +1190,90 @@ export function createCodexRealtimeController(
     }, ROTATION_QUIET_POLL_MS);
   };
 
+  const pause = (delayMs: number, signal: AbortSignal): Promise<void> => {
+    let timer: unknown;
+    return abortable(
+      new Promise<void>((resolve) => {
+        timer = scheduleTimeout(resolve, delayMs);
+      }),
+      signal,
+    ).finally(() => unscheduleTimeout(timer));
+  };
+
+  /**
+   * Move the call from the session in use to its accepted replacement: at a
+   * quiet moment, with the microphone on one of them at a time. The old session
+   * gives its last words only once it is closed, so it is closed here, and they
+   * are stored while it still owns the ledger.
+   */
+  const switchSessions = async (
+    current: NonNullable<typeof handover>,
+    connected: CodexRealtimeWebrtcSession,
+    signal: AbortSignal,
+    armTimeout: () => void,
+  ): Promise<void> => {
+    const { from } = current;
+    const check = (): void => {
+      if (closed || signal.aborted || handover !== current) {
+        throw signal.reason ?? domException("Aborted", "AbortError");
+      }
+    };
+    const track = microphone?.getAudioTracks()[0];
+    if (!track || !connected.setMicrophoneTrack) {
+      throw new CodexRealtimeGenerationError("The replacement can't take over the microphone");
+    }
+    const pastDeadline = () => from.replaceBy !== null && now().getTime() >= from.replaceBy;
+    const dropAt = now().getTime() + REPLACEMENT_STANDBY_MS;
+    while (from.connected() && !connectionQuiet(from) && !pastDeadline()) {
+      if (now().getTime() >= dropAt) {
+        throw new CodexRealtimeGenerationError("No quiet moment to replace the voice session");
+      }
+      await pause(ROTATION_QUIET_POLL_MS, signal);
+      check();
+    }
+    // An answer the old session has just been given is spoken there and must
+    // not be repeated; one that arrives from now on is spoken by the new one.
+    from.bridge.handover("switching");
+    const settleBy = now().getTime() + CODEX_REALTIME_V3_DELIVERY_CONFIRMATION_MS;
+    while (from.connected() && !from.bridge.deliveriesSettled() && now().getTime() < settleBy) {
+      await pause(ROTATION_QUIET_POLL_MS, signal);
+      check();
+    }
+    const speaking = from.connected() && !connectionQuiet(from);
+    // From here until the new connection is active, nothing else may use the
+    // lease version or the old connection's place in the ledger.
+    stopTimers();
+    const [, attached] = await Promise.all([
+      from.transport.setMicrophoneTrack?.(null),
+      connected.setMicrophoneTrack(track),
+    ]);
+    if (!attached || signal.aborted) {
+      await from.transport.setMicrophoneTrack?.(track);
+      check();
+      throw new CodexRealtimeGenerationError("The replacement can't take over the microphone");
+    }
+    current.switching = true;
+    armTimeout();
+    const playFromReplacement = (): void => {
+      current.speaker = connected;
+      from.transport.setOutputMuted(true);
+      connected.setOutputMuted(state.outputMuted);
+      connected.activateRemoteAudio();
+    };
+    // A voice cut off by the deadline gets to finish what it is saying.
+    if (!speaking) playFromReplacement();
+    // Without a confirmation, what has arrived is all there is to keep: the new
+    // session is in use already, so the call doesn't wait for more.
+    const closing = from.transport.drain?.().catch(() => {
+      from.closeUnconfirmed = true;
+    });
+    if (closing) await abortable(closing, signal);
+    check();
+    if (speaking) playFromReplacement();
+    await from.bridge.flush();
+    check();
+  };
+
   const establish = async (
     record: OwnerRecord,
     currentMode: SessionRealtimeMode,
@@ -1161,10 +1297,14 @@ export function createCodexRealtimeController(
       }
       currentMode = renewedMode;
     }
+    const kept = cause === "rotation" && staysInUse(active) ? active : null;
     // Freeze lease-version changes while this exact negotiation/activation
     // proof is in flight, but keep flushing the old active bridge so durable
     // updates are not suppressed while its replacement is prepared.
     stopNegotiationTimers();
+    // The call goes on in the session in use, so its lease is renewed until the
+    // switch. Activation then proves the newest version.
+    if (kept) startActiveIntervals();
     const targetGeneration = ++generation;
     pendingGeneration = targetGeneration;
     const abort = new AbortController();
@@ -1174,33 +1314,49 @@ export function createCodexRealtimeController(
         if (pendingGeneration === targetGeneration && !abort.signal.aborted) abort.abort(error);
       },
     });
-    negotiationTimer = scheduleTimeout(() => {
-      if (pendingGeneration === targetGeneration && !abort.signal.aborted) {
-        abort.abort(
-          new CodexRealtimeGenerationError(
-            "Codex realtime negotiation did not open within 20 seconds",
-          ),
-        );
-      }
-    }, negotiationTimeout);
-    publish({
-      status: rotate ? "recovering" : "starting",
-      realtimeId: currentMode.id,
-      mode: currentMode,
-      connectionGeneration: targetGeneration,
-      diagnostic:
-        cause === "rotation"
-          ? diagnostic(
-              "rotation",
-              "Rotating the finite provider connection",
-              true,
-              targetGeneration,
-            )
-          : cause === "reload" || cause === "reconnect"
-            ? diagnostic("reconnect", "Reconnecting the same realtime mode", true, targetGeneration)
-            : state.diagnostic,
-      error: null,
-    });
+    const armNegotiationTimer = (): void => {
+      clearNegotiationTimer();
+      negotiationTimer = scheduleTimeout(() => {
+        if (pendingGeneration === targetGeneration && !abort.signal.aborted) {
+          abort.abort(
+            new CodexRealtimeGenerationError(
+              "Codex realtime negotiation did not open within 20 seconds",
+            ),
+          );
+        }
+      }, negotiationTimeout);
+    };
+    armNegotiationTimer();
+    const endHandover = (): void => {
+      if (!kept || handover?.from !== kept) return;
+      handover = null;
+      kept.bridge.handover(null);
+    };
+    // The person goes on in the old session and need not know of any of this.
+    if (!kept)
+      publish({
+        status: rotate ? "recovering" : "starting",
+        realtimeId: currentMode.id,
+        mode: currentMode,
+        connectionGeneration: targetGeneration,
+        diagnostic:
+          cause === "rotation"
+            ? diagnostic(
+                "rotation",
+                "Rotating the finite provider connection",
+                true,
+                targetGeneration,
+              )
+            : cause === "reload" || cause === "reconnect"
+              ? diagnostic(
+                  "reconnect",
+                  "Reconnecting the same realtime mode",
+                  true,
+                  targetGeneration,
+                )
+              : state.diagnostic,
+        error: null,
+      });
     let connected: CodexRealtimeWebrtcSession;
     // Updates sent to this connection only count as delivered while its
     // transport reports a healthy path.
@@ -1208,7 +1364,14 @@ export function createCodexRealtimeController(
     try {
       // Persist a fragment provider's tail before the replacement broker reads
       // its startup history, while the old connection still owns the ledger.
-      if (active?.transport.drain) {
+      if (kept) {
+        // The old session stays in use until its replacement is accepted, so
+        // the replacement starts from what is stored now. What is said from
+        // here on is collected and handed over at the switch.
+        handover = { from: kept, words: [], switching: false, speaker: null };
+        await kept.bridge.flush();
+        kept.bridge.handover("requested");
+      } else if (active?.transport.drain) {
         // Waited for once: over a path that is gone the confirmation never
         // comes, and what has arrived is all there is to keep.
         const old = active;
@@ -1269,6 +1432,7 @@ export function createCodexRealtimeController(
         voiceSettings: options.getVoiceSettings?.(),
         signal: abort.signal,
         media,
+        ...(kept ? { holdMicrophone: true } : {}),
         onEventsCreated: earlyEvents.attach,
         onAudibleOutputState: (next: CodexRealtimeAudibleOutputState) =>
           onAudibleOutput(targetGeneration, next),
@@ -1278,8 +1442,19 @@ export function createCodexRealtimeController(
           onConnectionHealth(targetGeneration, health);
         },
       };
-      connected = options.startTransport
-        ? await options.startTransport(commonTransportInput)
+      const starting = options.startTransport?.(commonTransportInput);
+      connected = starting
+        ? await (kept
+            ? // An answer that never comes must not hold up the next try, and
+              // one that comes too late is not used.
+              abortable(starting, abort.signal).catch((error: unknown) => {
+                void starting.then(
+                  (late) => late.stop(),
+                  () => undefined,
+                );
+                throw error;
+              })
+            : starting)
         : await startCodexRealtimeWebrtc({
             ...commonTransportInput,
             remoteAudio: remoteAudio(),
@@ -1297,6 +1472,7 @@ export function createCodexRealtimeController(
           });
     } catch (error) {
       earlyEvents.close();
+      endHandover();
       if (pendingGeneration === targetGeneration) {
         clearNegotiationTimer();
         pendingGeneration = null;
@@ -1307,6 +1483,11 @@ export function createCodexRealtimeController(
     let audioFlow: RealtimeAudioFlowWatch | null = null;
     try {
       await waitForDataChannelOpen(connected.events, abort.signal);
+      const words = handover?.words ?? [];
+      if (kept && handover) {
+        clearNegotiationTimer();
+        await switchSessions(handover, connected, abort.signal, armNegotiationTimer);
+      }
       if (currentMode.state === "preparing") {
         clearNegotiationTimer();
         const ring = incoming;
@@ -1364,24 +1545,28 @@ export function createCodexRealtimeController(
         }
         throw abort.signal.reason ?? domException("Aborted", "AbortError");
       }
-      const activated = await options.client.activateCodexRealtimeConnection(
-        options.workspaceId,
-        options.sessionId,
-        currentMode.id,
-        connected.connectionId,
-        {
-          operationId: connected.operationId,
-          browserInstanceId: record.browserInstanceId,
-          ownerKey: record.ownerKey,
-          connectionEpoch: connected.connectionEpoch,
-          expectedVersion: currentMode.version,
-          expectedConnectionEpoch: currentMode.connectionEpoch,
-        },
-        { signal: abort.signal },
-      );
+      const activate = () =>
+        options.client.activateCodexRealtimeConnection(
+          options.workspaceId,
+          options.sessionId,
+          currentMode.id,
+          connected.connectionId,
+          {
+            operationId: connected.operationId,
+            browserInstanceId: record.browserInstanceId,
+            ownerKey: record.ownerKey,
+            connectionEpoch: connected.connectionEpoch,
+            // The lease was renewed while the old session stayed in use.
+            expectedVersion: (kept && state.mode ? state.mode : currentMode).version,
+            expectedConnectionEpoch: currentMode.connectionEpoch,
+          },
+          { signal: abort.signal },
+        );
+      const activated = kept ? await exclusive(activate) : await activate();
       if (activated.mode.state !== "active" && pendingGeneration === targetGeneration) {
         clearNegotiationTimer();
         earlyEvents.close();
+        endHandover();
         connected.stop();
         transitionEnded();
         return;
@@ -1442,7 +1627,8 @@ export function createCodexRealtimeController(
           if (active?.generation === targetGeneration) publish({ bridge: nextBridge });
         },
         onFatal: (fatal) => onBridgeFatal(targetGeneration, bridge, fatal),
-        onFinalTranscript: (role) => {
+        onFinalTranscript: (role, text) => {
+          if (handover?.from.generation === targetGeneration) handover.words.push({ role, text });
           if (role === "assistant") audioFlow?.assistantReplied();
         },
         callClockMs: () => recorder?.clockMs() ?? null,
@@ -1453,9 +1639,11 @@ export function createCodexRealtimeController(
         transport: connected,
         bridge,
         audioFlow,
+        replaceBy: null,
         // A drained session has ended although its path may still look healthy.
         connected: () => transportHealth === "connected" && connected.events.readyState === "open",
       };
+      handover = null;
       connectedInMode = true;
       connected.setOutputMuted(state.outputMuted);
       recoveryTerminal = false;
@@ -1488,6 +1676,7 @@ export function createCodexRealtimeController(
       previous?.bridge.close();
       previous?.audioFlow?.stop();
       previous?.transport.stop();
+      sendHandoverContext(connected.events, words);
       earlyEvents.handoff(bridge);
       if (active?.generation !== targetGeneration) {
         throw new CodexRealtimeGenerationError(
@@ -1505,7 +1694,24 @@ export function createCodexRealtimeController(
     } catch (error) {
       audioFlow?.stop();
       earlyEvents.close();
+      endHandover();
       connected.stop();
+      // The call goes on without this one, so the server can close it already.
+      // Ending the call closes it too, and so does the next connection.
+      if (kept && inUse(record))
+        void options.client
+          .releaseSessionRealtimeConnection?.(
+            options.workspaceId,
+            options.sessionId,
+            currentMode.id,
+            connected.connectionId,
+            {
+              operationId: connected.operationId,
+              browserInstanceId: record.browserInstanceId,
+              ownerKey: record.ownerKey,
+            },
+          )
+          .catch(() => undefined);
       if (pendingGeneration === targetGeneration) {
         clearNegotiationTimer();
         pendingGeneration = null;
@@ -1681,7 +1887,7 @@ export function createCodexRealtimeController(
 
   const setOutputMuted = (muted: boolean): void => {
     if (state.outputMuted === muted) return;
-    active?.transport.setOutputMuted(muted);
+    (handover?.speaker ?? active?.transport)?.setOutputMuted(muted);
     publish({ outputMuted: muted });
   };
 
@@ -1810,6 +2016,9 @@ export function createCodexRealtimeController(
     const record = owner;
     const mode = state.mode;
     const connection = active;
+    // During a switch the voice may already come from the replacement.
+    handover?.speaker?.setOutputMuted(true);
+    handover = null;
     // Kept from closing with the rest of the call: it may still have last words.
     active = null;
     connection?.audioFlow?.stop();

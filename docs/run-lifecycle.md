@@ -732,17 +732,37 @@ playback, or received WebRTC audio energy), every update sent to the connection
 is confirmed delivered, and neither side has said anything for three seconds. It rotates anyway five
 minutes after it fell due (twenty minutes into the connection by default),
 which stays well inside the shortest documented provider session lifetime
-(Azure OpenAI Realtime's thirty minutes). Recovery from a dead or disconnected
-peer is never deferred. A GPT-Live session is asked to close first, for its last
-words. Over a path that is gone it can't confirm that, so recovery waits for it
-once, at most five seconds. Hanging up is over in the browser at once and does
-not wait for the provider or the API: the old connection, muted and without a
-microphone, is drained, flushed and ended in the background, tried again every
+(thirty minutes, for GPT-Live in a Microsoft Foundry voice agent; OpenAI and
+Azure publish no figure for GPT-Live itself). Recovery from a dead or
+disconnected peer is never deferred. It asks a GPT-Live session to close first,
+for its last words. Over a path that is gone the session can't confirm that, so
+recovery waits for it once, at most five seconds.
+
+A GPT-Live session gives its last words only when it is closed, so it is closed
+once its planned replacement is accepted, not before. The replacement connects
+without the microphone while the call goes on in the old session, and waits up
+to 15 seconds for a quiet moment. Then the old session gets no more updates, the
+microphone moves, the old session is closed, its last words are stored while it
+still owns the ledger, and the replacement is activated and silently told what
+was said since it was requested. If the voice was still speaking at the
+twenty-minute deadline, it is heard until it has finished. A replacement that is
+refused, late, failed or without a quiet moment is dropped without a word and
+tried again after the service's `Retry-After`, otherwise after a minute; the
+server is told, so its connection is closed there and then. If the
+old session ends by itself meanwhile, the call says it is recovering and the
+replacement takes over as soon as it is accepted. A host whose transport can't
+hold the microphone back (no `RTCRtpSender.replaceTrack`) still closes the old
+session first.
+
+Hanging up is over in the browser at once, also in the middle of a switch, and
+does not wait for the provider or the API: the old connection, muted and without
+a microphone, is drained, flushed and ended in the background, tried again every
 second for 40 seconds, and never renewed. If the API can't be reached, the
 30-second lease ends the call. The expired row is settled by the next begin,
 renewal, end or turn claim, and its voice minutes stop at the last renewal. A new
 call waits for the old one's first end attempt, since a session has one voice
 owner, and says so if the API can't be reached.
+
 The same-browser owner record also carries a versioned, bounded delegation
 replay journal. A delegation snapshot is written before it enters the bridge
 queue; successful sync advances the journal from the exact pending entry to its
