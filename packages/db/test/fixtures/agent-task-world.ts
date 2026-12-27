@@ -285,8 +285,8 @@ export class TaskWorld {
   /** What a chat that is about to change a task knows of it. A person sees it. */
   private had(by: Chat | null, task: Task): { words: boolean; all: boolean } {
     if (!by) return { words: true, all: true };
-    const rows = task.readBy.get(by) ?? [];
-    const had = knowsOf(rows.findLast(({ turn }) => !this.cutOff.has(turn))?.name ?? null, task);
+    const rows = (task.readBy.get(by) ?? []).filter(({ turn }) => !this.cutOff.has(turn));
+    const had = knowsOf(rows.at(-1)?.name ?? null, task);
     return this.fault === "unread_words_are_passed_on" ? { ...had, words: true } : had;
   }
 
