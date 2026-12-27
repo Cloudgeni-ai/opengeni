@@ -233,6 +233,10 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "owned_suffix",
   },
+  "packages/db/src/agent-tasks/goal.ts#append": {
+    inserts: 1,
+    contract: "owned_suffix",
+  },
   "packages/db/src/sessions/claim/compaction-turn.ts#claimCompactionTurn": {
     inserts: 1,
     contract: "owned_suffix",

@@ -16,6 +16,7 @@ import {
 } from "@opengeni/contracts";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
+import { endAgentTasksGoal } from "../agent-tasks/goal";
 import { sharedPoolSubscriptionAuthoritySnapshotsInTransaction } from "../accepted-subscription-authority";
 import {
   type Database,
@@ -678,6 +679,10 @@ export async function materializeGoalContinuation(
             return { action: "none", events: [] } as const;
           }
         }
+
+        // Its row says when the server made it for tasks. Then it ends with them.
+        const ended = await endAgentTasksGoal(tx, session, goalRead, session.lastSequence + 1);
+        if (ended) return { action: "paused", events: [ended] } as const;
 
         // Idle backoff between CONSECUTIVE no-input continuations. This is
         // pacing, not a cap, and it is decided here, before the ledger/cap

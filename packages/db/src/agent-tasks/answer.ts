@@ -24,19 +24,6 @@ export function agentTaskAnswerText(chatId: string, answer: { text: string; afte
 
 type Chat = AgentTaskScope & { id: string; parentSessionId: string | null };
 
-/** Whether an answer of this chat may settle a task. All that it costs a chat without one. */
-export async function answersAgentTask(tx: Database, chat: Omit<Chat, "parentSessionId">) {
-  const [row] = await rawRows<{ found: boolean }>(
-    tx,
-    sql`select exists (select 1 from workspaces w
-        join agent_tasks t on t.workspace_id = w.id and t.owner_session_id = ${chat.id}
-          and t.settled_by_answer and t.state <> 'done'
-        where w.id = ${chat.workspaceId}
-          and w.settings -> 'agentTasksEnabled' = 'true'::jsonb) as found`,
-  );
-  return row!.found;
-}
-
 /**
  * Settles what the chat was started for, unless the answer isn't a whole answer to
  * it: then the task stays open. A task it dropped in the turn of the answer is

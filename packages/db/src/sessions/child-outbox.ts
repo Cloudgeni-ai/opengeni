@@ -18,11 +18,8 @@ import {
 } from "@opengeni/contracts/provider-refusal";
 import { type SQL, and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import {
-  agentTaskAnswerText,
-  answersAgentTask,
-  settleAgentTasksWithAnswer,
-} from "../agent-tasks/answer";
+import { agentTaskAnswerText, settleAgentTasksWithAnswer } from "../agent-tasks/answer";
+import { agentTaskDuties, endAgentTasksGoal, startAgentTasksGoal } from "../agent-tasks/goal";
 import {
   boundedChildProgressNote,
   childAdmissionBlockedDedupeKey,
@@ -264,6 +261,35 @@ export async function settleSessionIdleWithParentOutbox(
       if (pendingSteer || pendingImmediate) {
         return { action: "stale", episodeKey: null, events: [] } as const;
       }
+      let sequence = session.lastSequence;
+      const events: SessionEvent[] = [];
+      let [goal] = await tx
+        .select({
+          id: schema.sessionGoals.id,
+          status: schema.sessionGoals.status,
+          metadata: schema.sessionGoals.metadata,
+        })
+        .from(schema.sessionGoals)
+        .where(
+          and(
+            eq(schema.sessionGoals.workspaceId, workspaceId),
+            eq(schema.sessionGoals.sessionId, sessionId),
+          ),
+        )
+        .limit(1);
+      if (goal?.status === "paused") {
+        const ended = await endAgentTasksGoal(
+          tx as unknown as Database,
+          session,
+          goal,
+          sequence + 1,
+        );
+        if (ended) {
+          sequence += 1;
+          events.push(ended);
+          goal = undefined;
+        }
+      }
       const [last] = await tx
         .select({ sequence: schema.sessionEvents.sequence, type: schema.sessionEvents.type })
         .from(schema.sessionEvents)
@@ -278,8 +304,6 @@ export async function settleSessionIdleWithParentOutbox(
         .limit(1);
       const episodeSequence = last?.sequence ?? 0;
       const now = new Date();
-      let sequence = session.lastSequence;
-      const events: SessionEvent[] = [];
       if (session.status === "queued" || session.status === "running") {
         const [event] = await tx
           .insert(schema.sessionEvents)
@@ -319,22 +343,24 @@ export async function settleSessionIdleWithParentOutbox(
       // due timeout not yet materialized) and active goals retain obligations
       // even while their workflow run truthfully parks the session as idle.
       const waitState = await sessionInputWaitStateTx(tx, workspaceId, sessionId, session);
-      const [goal] = await tx
-        .select({ status: schema.sessionGoals.status })
-        .from(schema.sessionGoals)
-        .where(
-          and(
-            eq(schema.sessionGoals.workspaceId, workspaceId),
-            eq(schema.sessionGoals.sessionId, sessionId),
-          ),
-        )
-        .limit(1);
-      const ongoingWork =
+      let ongoingWork =
         waitState.disposition === "held" ||
         waitState.disposition === "timeout" ||
         goal?.status === "active";
-      const answersTask =
-        !ongoingWork && (await answersAgentTask(tx as unknown as Database, session));
+      const duties = ongoingWork ? null : await agentTaskDuties(tx as unknown as Database, session);
+      const startGoal = async (answered: boolean) => {
+        const event = await startAgentTasksGoal(tx as unknown as Database, session, sequence + 1, {
+          answered,
+        });
+        if (event) {
+          sequence += 1;
+          events.push(event);
+        }
+        return event !== null;
+      };
+      // A chat with a task left to work on goes on, and its parent hears later.
+      if (duties?.ready) ongoingWork = await startGoal(false);
+      const answersTask = duties?.answers === true && !ongoingWork;
       if (ongoingWork || (!session.parentSessionId && !answersTask)) {
         return {
           action: "settled",
@@ -394,6 +420,8 @@ export async function settleSessionIdleWithParentOutbox(
           },
         });
       }
+      // The answer didn't settle the task: its parent has it, and the chat goes on.
+      if (duties?.readyToAnswer) await startGoal(true);
       return {
         action: "settled",
         changed: events.length > 0,

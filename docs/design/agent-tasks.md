@@ -504,15 +504,25 @@ transaction, and uses the same code as a drop:
 A chat keeps going when it has an active goal, or owns an open task that can move
 only by its own work.
 
-- A chat without a goal that gets a task gets a goal made by the server, like
-  the one an unattended request gets today, marked as made for tasks. The server
-  ends it when the chat owns no open task.
-- A task that the final answer settles doesn't keep that goal alive. The child works and stops as
-  it does today. Only if it stopped without settling the task does the engine continue it.
-- A chat with its own goal keeps it. If tasks remain when that goal ends, the
-  server's goal takes over.
-- While everything the chat owns waits for other tasks or a person, the
-  continuation holds. The chat isn't started just to find out that it still waits.
+- **The server makes a goal when a chat would go idle** though it owns a task that it has heard of
+  and can work on. That happens in the transaction that marks the chat idle, so it can't be
+  forgotten. The parent hears nothing then, as when a chat with a goal pauses between turns.
+- **No goal is made** for a chat that waits, has asked a person, waits for an account to be connected,
+  or can't go on. What it waits for starts it, or the rule finds who must hear.
+- **The goal ends** before its next continuation when the chat owns nothing it can work on, or has
+  asked a person. So a chat isn't started just to find out that it still waits. Then the parent hears
+  as today. If the chat can work on something later, a new turn tells it, and the goal is made again.
+- **Making it again doesn't start the pauses between turns over.** They only do when something
+  else has happened in the chat, as for any goal.
+- **A task that the final answer settles** gets a goal only if the answer didn't settle it. The
+  parent has the answer by then. The goal ends at the next stop, so that the new answer is looked at.
+- **A chat with its own goal keeps it.** If tasks remain when that goal ends, the server's goal takes
+  over. A goal of its own goes on while its tasks wait, since it may hold other work.
+- **Whoever changes the server's goal makes it the chat's own.** Clearing it doesn't help while a task
+  is left, since the server makes it again. Pausing it does.
+- **The chat can't call it done** while such a task is open. The refusal says to settle the task,
+  or to pause and say why. A pause means that the chat gave up, and whoever asked is told. It
+  ends when the tasks are settled.
 - Pacing, limits, budgets, pause and failures work as for any goal. A chat they
   stop is a chat that can't go on, and the rule finds the next one.
 

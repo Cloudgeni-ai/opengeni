@@ -18,6 +18,7 @@ import {
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import * as schema from "../schema";
+import { agentTaskDuties, startAgentTasksGoal, withoutAgentTasksMark } from "../agent-tasks/goal";
 import {
   type Database,
   rlsContextForWorkspace,
@@ -421,7 +422,7 @@ export async function clearSessionGoal(
 ): Promise<{
   cleared: boolean;
   goal: SessionGoal | null;
-  event: SessionEvent | null;
+  events: SessionEvent[];
 }> {
   return await withWorkspaceSessionActivityRls(
     db,
@@ -449,7 +450,7 @@ export async function clearSessionGoal(
           .for("update")
           .limit(1);
         if (!existing) {
-          return { cleared: false, goal: null, event: null };
+          return { cleared: false, goal: null, events: [] };
         }
         if (
           existing.status !== "completed" &&
@@ -489,14 +490,21 @@ export async function clearSessionGoal(
             ),
           )
           .returning();
-        if (!event) throw new Error("Failed to create system-update pending event");
         if (!event) {
           throw new Error("Failed to append goal.cleared event");
         }
+        // An idle chat with a task left to work on goes on with it. Pausing stops it.
+        const inTx = tx as unknown as Database;
+        const goesOn =
+          session.status === "idle" &&
+          session.activeTurnId === null &&
+          (await agentTaskDuties(inTx, session)).ready
+            ? await startAgentTasksGoal(inTx, session, sequence + 1, { answered: false })
+            : null;
         return {
           cleared: true,
           goal: mapSessionGoal(existing),
-          event: mapEvent(event),
+          events: [mapEvent(event), ...(goesOn ? [goesOn] : [])],
         };
       }),
   );
@@ -700,8 +708,12 @@ export async function upsertSessionGoal(
           rootConstraints,
           metadata: appendGoalReportRequirements(
             existing.status === "completed"
-              ? { ...existing.metadata, [GOAL_REPORT_REQUIREMENTS_KEY]: [], reportDeliveriesV1: [] }
-              : existing.metadata,
+              ? {
+                  ...withoutAgentTasksMark(existing.metadata),
+                  [GOAL_REPORT_REQUIREMENTS_KEY]: [],
+                  reportDeliveriesV1: [],
+                }
+              : withoutAgentTasksMark(existing.metadata),
             input.reportRequirements,
           ),
           maxAutoContinuations: input.maxAutoContinuations ?? null,
@@ -1368,6 +1380,7 @@ export async function updateSessionGoalWithEvent(
             ? { successCriteria: input.successCriteria }
             : {}),
           ...(input.mutationPolicy !== undefined ? { mutationPolicy: input.mutationPolicy } : {}),
+          metadata: withoutAgentTasksMark(existing.metadata),
           version: existing.version + 1,
           objectiveRevision: existing.objectiveRevision + 1,
           ...SESSION_GOAL_SUPPRESSION_CLEARED,

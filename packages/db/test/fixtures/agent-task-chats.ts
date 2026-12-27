@@ -10,7 +10,9 @@ import {
   type Database,
   type DbClient,
   listSessionSystemUpdatesForTurn,
+  materializeGoalContinuation,
   searchAndSendAgentTaskNews,
+  settleSessionIdleWithParentOutbox,
   settleSessionInputWait,
   submitHumanPromptInTransaction,
   waitForSessionInputWithEvent,
@@ -245,3 +247,52 @@ export const messages = async (sessionId: string) =>
 
 export const cancel = (sessionId: string) => shared!.admin`update sessions
   set status = 'cancelled', updated_at = clock_timestamp() where id = ${sessionId}`;
+
+export const childOf = (parent: string, child: string) =>
+  shared!.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set parent_session_id = ${parent} where id = ${child}`;
+  });
+
+/** What the chat's worker does when it finds nothing else: `next` is the turn it starts. */
+export async function goOn(pauseMs = 0, sessionId = worker) {
+  const { action } = await materializeGoalContinuation(client.db, {
+    ...world.scope,
+    sessionId,
+    workflowId: `session-${sessionId}`,
+    idleBackoff: { scheduleMs: [pauseMs], maxMs: pauseMs },
+    policy: {
+      model: "test-model",
+      reasoningEffort: "low",
+      latencyMode: "standard",
+      tools: [],
+      sandboxBackend: "none",
+    },
+    prompt: () => "Go on.",
+  });
+  return { action, next: action === "continue" ? await claim(sessionId) : null };
+}
+
+/** The chat's worker finds nothing more to do. */
+export async function idle(sessionId: string) {
+  const settled = await settleSessionIdleWithParentOutbox(
+    client.db,
+    world.scope.workspaceId,
+    sessionId,
+  );
+  expect(settled.action).toBe("settled");
+}
+
+export const states = async () =>
+  (
+    await shared!.admin<{ state: string }[]>`select state from agent_tasks
+      where workspace_id = ${world.scope.workspaceId} order by number`
+  ).map((row) => row.state);
+
+/** What is sent to the parent about its children's answers. */
+export const notices = async () =>
+  (
+    await shared!.admin<{ status: string }[]>`select status from session_system_update_outbox
+      where workspace_id = ${world.scope.workspaceId} and kind = 'child_terminal_result'
+      order by created_at, id`
+  ).map((row) => row.status);
