@@ -10,6 +10,18 @@ const RETRY_DELAY_MS = 1_000;
  */
 const ACKNOWLEDGMENT_WAIT_MS = 30_000;
 
+/**
+ * The person counts as speaking until their words have stopped for this long.
+ * The words come in pieces; within continued speech, also between two
+ * sentences, up to 1.1 seconds apart.
+ */
+const SPEECH_PAUSE_MS = 1_500;
+/**
+ * The longest an answer waits for the person to finish. Then it is sent anyway,
+ * so a long monologue or a talking radio cannot hold it for good.
+ */
+const SPEECH_HOLD_MAX_MS = 15_000;
+
 type Append = {
   /** Of the latest send, so a late reply to an earlier one cannot count for it. */
   eventId: string;
@@ -20,6 +32,8 @@ type Append = {
   attempts: number;
   sentAt: number;
   retryAt: number;
+  /** When it first waited for the person to finish speaking. */
+  heldSince: number | null;
   /** Accepted by an acknowledgment that did not say which append it was for. */
   acceptedByOrder: boolean;
   /** An unattributed error came while this was open; only an acknowledgment settles it. */
@@ -29,8 +43,9 @@ type Append = {
 /**
  * `pending`: held back, or not answered by the provider yet.
  * `accepted`: the provider took it. `refused`: it will not be sent again here.
+ * `kept`: none of it went out, and it stays here for the next connection.
  */
-export type RealtimeContextDelivery = "pending" | "accepted" | "refused";
+export type RealtimeContextDelivery = "pending" | "accepted" | "refused" | "kept";
 
 /** A provider channel that knows what became of the context sent through it. */
 export interface RealtimeContextDeliveryChannel {
@@ -38,6 +53,11 @@ export interface RealtimeContextDeliveryChannel {
   contextMark(): number;
   /** What became of the messages taken between two marks. */
   contextDelivery(from: number, to: number): RealtimeContextDelivery;
+  /**
+   * While `true`, what has not gone out yet stays here: a successor is about to
+   * take over and is sent it. `false` when there will be no successor.
+   */
+  keepForSuccessor(keep: boolean): void;
 }
 
 /**
@@ -50,6 +70,9 @@ export interface RealtimeContextDeliveryChannel {
  * on standby its timeline stands still, so appends wait until it resumes. A
  * session can also start on standby without saying so; it then takes appends but
  * answers none before the first wake.
+ *
+ * Commentary is what the voice says aloud. The model starts on it at once, also
+ * while the person is talking, so it waits for a pause in their speech.
  */
 export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
   private readonly appends: Append[] = [];
@@ -57,6 +80,9 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
   /** The provider gave a sign that the session's timeline runs. */
   private started = false;
   private stopped = false;
+  private keeping = false;
+  /** When the person's latest words arrived, or null before the first. */
+  private heardAt: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly transmit: (message: Record<string, unknown>) => void) {}
@@ -72,12 +98,16 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
       attempts: 0,
       sentAt: 0,
       retryAt: 0,
+      heldSince: null,
       acceptedByOrder: false,
       doubted: false,
     };
-    const held = this.paused || this.appends.some((earlier) => earlier.state === "waiting");
-    if (!held) this.sendNow(append);
+    const held =
+      this.paused || this.keeping || this.appends.some((earlier) => earlier.state === "waiting");
+    const speechWait = this.speechWait(append);
+    if (!held && speechWait <= 0) this.sendNow(append);
     this.appends.push(append);
+    if (!held && speechWait > 0) this.sendWaiting();
   }
 
   contextMark(): number {
@@ -85,13 +115,22 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
   }
 
   contextDelivery(from: number, to: number): RealtimeContextDelivery {
+    const appends = this.appends.slice(from, to);
+    if (this.keeping && appends.length > 0 && appends.every((append) => append.attempts === 0)) {
+      return "kept";
+    }
     let delivery: RealtimeContextDelivery = "accepted";
-    for (const append of this.appends.slice(from, to)) {
+    for (const append of appends) {
       if (append.state === "accepted" || this.assumedAccepted(append)) continue;
       if (append.state !== "refused") return "pending";
       delivery = "refused";
     }
     return delivery;
+  }
+
+  keepForSuccessor(keep: boolean): void {
+    this.keeping = keep;
+    this.sendWaiting();
   }
 
   pause(): void {
@@ -101,9 +140,16 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
 
   resume(): void {
     this.paused = false;
+    // Only the person's voice wakes a session, and their words follow later.
+    this.personSpeaks();
     this.started = true;
     this.restartWaits();
     this.sendWaiting();
+  }
+
+  /** The person is speaking: their words arrived just now. */
+  personSpeaks(): void {
+    this.heardAt = Date.now();
   }
 
   /** Speech, a delegation or an acknowledgment shows that the timeline runs. */
@@ -176,6 +222,16 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
     return this.appends.find((append) => append.eventId === eventId);
   }
 
+  /** How long this append still waits for the person to finish speaking. */
+  private speechWait(append: Append): number {
+    if (append.type !== "session.commentary.append" || this.heardAt === null) return 0;
+    const now = Date.now();
+    const pause = this.heardAt + SPEECH_PAUSE_MS - now;
+    if (pause <= 0) return 0;
+    append.heldSince ??= now;
+    return Math.min(pause, append.heldSince + SPEECH_HOLD_MAX_MS - now);
+  }
+
   private assumedAccepted(append: Append): boolean {
     return (
       append.state === "sent" &&
@@ -209,13 +265,16 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
     append.doubted = false;
   }
 
-  /** Sends what waits, oldest first; a pending retry holds back what follows. */
+  /**
+   * Sends what waits, oldest first. A pending retry, or an answer waiting for
+   * the person to finish, holds back what follows.
+   */
   private sendWaiting(): void {
     this.clearTimer();
     if (this.paused || this.stopped) return;
     for (const append of this.appends) {
-      if (append.state !== "waiting") continue;
-      let delay = append.retryAt - Date.now();
+      if (append.state !== "waiting" || (this.keeping && append.attempts === 0)) continue;
+      let delay = Math.max(append.retryAt - Date.now(), this.speechWait(append));
       if (delay <= 0) {
         try {
           this.sendNow(append);

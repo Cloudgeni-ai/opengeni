@@ -346,6 +346,14 @@ describe("session Codex realtime broker", () => {
     expect(captured?.instructions).toContain(
       "Do not claim that you cannot perform an action or lack access to tools",
     );
+    // An interrupted answer is finished after the remark, unless the person is
+    // done with it.
+    expect(captured?.instructions).toContain(
+      "First deal with what they said. Then, in the same turn, say what was left of your answer",
+    );
+    expect(captured?.instructions).toContain(
+      "Leave the rest out only if the user asks you to stop or wait, says they no longer need it, or corrects or changes what they asked so that it no longer applies.",
+    );
     // A request that seems to reach outside the conversation is still passed
     // on, never refused aloud while the backend does it.
     expect(captured?.instructions).toContain(

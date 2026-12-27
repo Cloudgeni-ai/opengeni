@@ -115,6 +115,20 @@ function say(channel: AzureLiveDataChannel, text: string, delegationId?: string)
   );
 }
 
+/** The person says a few words every half second for `ms`. */
+async function talk(wire: Wire, bridge: { flush(): Promise<void> }, ms: number) {
+  for (let elapsed = 0; elapsed < ms; elapsed += 500) {
+    wire.emit({
+      type: "session.input_transcript.delta",
+      delta: " and then",
+      start_ms: elapsed,
+      end_ms: elapsed + 500,
+    });
+    jest.advanceTimersByTime(500);
+    await bridge.flush();
+  }
+}
+
 /** Lets `ms` pass with the regular ledger polls in between. */
 async function pass(bridge: { flush(): Promise<void> }, ms: number) {
   for (let elapsed = 0; elapsed < ms; elapsed += 1_000) {
@@ -241,6 +255,9 @@ test("answers that arrive on standby wait, and go out in order when the session 
   expect(book.delivered()).toEqual([]);
 
   wire.emit({ type: "session.resumed" });
+  // The person woke it by speaking, so the answers wait for them to finish.
+  expect(wire.contents()).toEqual([]);
+  await pass(bridge, 3_000);
   expect(wire.contents()).toEqual(["One", "Two"]);
   for (const sent of [...wire.sent]) wire.accept(sent);
   await pass(bridge, 6_000);
@@ -273,6 +290,7 @@ test("a refusal during standby is retried when the session resumes", () => {
   jest.advanceTimersByTime(10_000);
   expect(wire.sent).toHaveLength(1);
   wire.emit({ type: "session.resumed" });
+  jest.advanceTimersByTime(3_000);
   expect(wire.contents()).toEqual(["One", "One"]);
   end();
 });
@@ -371,5 +389,129 @@ test("an error that names no answer is shown, and open answers then need an ackn
   wire.accept(wire.sent[0]!);
   await pass(bridge, 6_000);
   expect(book.delivered()).toEqual([1]);
+  end();
+});
+
+test("an answer that arrives while the person speaks waits until they pause", async () => {
+  const book = ledger();
+  const { wire, bridge, end } = connect(book.sync);
+  await talk(wire, bridge, 2_000);
+  book.rows.push(answer(1, "One"), answer(2, "Two"));
+  await talk(wire, bridge, 6_000);
+  expect(wire.contents()).toEqual([]);
+  expect(book.delivered()).toEqual([]);
+  // A planned replacement of the connection does not take this for a quiet moment.
+  expect(bridge.quietForMs()).toBeNull();
+
+  await pass(bridge, 3_000);
+  expect(wire.contents()).toEqual(["One", "Two"]);
+  for (const sent of [...wire.sent]) wire.accept(sent);
+  await pass(bridge, 6_000);
+  expect(book.delivered()).toEqual([1, 2]);
+  expect(wire.contents()).toEqual(["One", "Two"]);
+  end();
+});
+
+test("an answer goes out at once when nobody is speaking", async () => {
+  const book = ledger();
+  const { wire, bridge, end } = connect(book.sync);
+  await talk(wire, bridge, 2_000);
+  await pass(bridge, 3_000);
+  book.rows.push(answer(1, "One"));
+  await bridge.flush();
+  expect(wire.contents()).toEqual(["One"]);
+  end();
+});
+
+test("a person who never pauses holds an answer for fifteen seconds", async () => {
+  const book = ledger();
+  const { wire, bridge, end } = connect(book.sync);
+  await talk(wire, bridge, 1_000);
+  book.rows.push(answer(1, "One"));
+  await talk(wire, bridge, 14_500);
+  expect(wire.contents()).toEqual([]);
+  await talk(wire, bridge, 1_500);
+  expect(wire.contents()).toEqual(["One"]);
+  end();
+});
+
+test("silent context does not wait for the person to pause, unless an answer before it does", async () => {
+  const silent = (sequence: number, text: string) => ({
+    ...answer(sequence, text),
+    payload: { channel: null },
+  });
+  const book = ledger();
+  const { wire, bridge, end } = connect(book.sync);
+  await talk(wire, bridge, 1_000);
+  book.rows.push(silent(1, "Note"));
+  await talk(wire, bridge, 500);
+  expect(wire.contents()).toEqual(["Note"]);
+  book.rows.push(answer(2, "Question"), silent(3, "Its outcome"));
+  await talk(wire, bridge, 2_000);
+  expect(wire.contents()).toEqual(["Note"]);
+  await pass(bridge, 3_000);
+  expect(wire.contents()).toEqual(["Note", "Question", "Its outcome"]);
+  end();
+});
+
+test("an answer held while the person speaks reaches the next connection if this one drops", async () => {
+  const book = ledger();
+  const first = connect(book.sync);
+  await talk(first.wire, first.bridge, 1_000);
+  book.rows.push(answer(1, "One"));
+  await talk(first.wire, first.bridge, 1_000);
+  first.wire.drop();
+  await pass(first.bridge, 20_000);
+  expect(first.wire.contents()).toEqual([]);
+  expect(book.delivered()).toEqual([]);
+  first.end();
+
+  const second = connect(book.sync);
+  await second.bridge.flush();
+  expect(second.wire.contents()).toEqual(["One"]);
+  second.end();
+});
+
+test("an answer held at a planned replacement is left to the new session", async () => {
+  const book = ledger();
+  const { wire, bridge, end } = connect(book.sync);
+  await bridge.flush();
+  book.rows.push(answer(1, "One"));
+  await bridge.flush();
+  await talk(wire, bridge, 1_000);
+  book.rows.push(answer(2, "Two"));
+  await talk(wire, bridge, 1_000);
+  expect(wire.contents()).toEqual(["One"]);
+
+  // The answer already sent is waited for, the held one is not.
+  bridge.handover("switching");
+  expect(bridge.deliveriesSettled()).toBe(false);
+  wire.accept(wire.sent[0]!);
+  await pass(bridge, 6_000);
+  expect(bridge.deliveriesSettled()).toBe(true);
+  // The person has paused, and still nothing more is said here.
+  await pass(bridge, 20_000);
+  expect(wire.contents()).toEqual(["One"]);
+  expect(book.delivered()).toEqual([1]);
+  end();
+});
+
+test("an answer held at a replacement that is dropped is said after all, once", async () => {
+  const book = ledger();
+  const { wire, bridge, end } = connect(book.sync);
+  await talk(wire, bridge, 1_000);
+  book.rows.push(answer(1, "One"));
+  await talk(wire, bridge, 1_000);
+  bridge.handover("switching");
+  await pass(bridge, 5_000);
+  expect(wire.contents()).toEqual([]);
+
+  bridge.handover(null);
+  await pass(bridge, 1_000);
+  expect(wire.contents()).toEqual(["One"]);
+  wire.accept(wire.sent[0]!);
+  await pass(bridge, 6_000);
+  expect(book.delivered()).toEqual([1]);
+  expect(wire.contents()).toEqual(["One"]);
   end();
 });
