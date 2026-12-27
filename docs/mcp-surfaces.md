@@ -519,6 +519,11 @@ and the same people give and end it.
 - It is stored apart, in `session_workspace_access`, so a release that doesn't
   know it sees a session without full access, and asks. A trigger removes the
   rows when the organization turns full access off, whichever release does it.
+- The session tools and `decision_card` ask the same way when they name another
+  workspace. They aren't in the built-in server's `requireApproval`, since
+  almost all their calls stay in this workspace: the worker's approval policy
+  names them in `asksForSomeCalls`, so the runtime asks it about each call, and
+  one it leaves unmanaged runs as in any chat, without a saved request.
 - What runs and what asks is decided for each app action by
   `workspaceAccessDecision` (`@opengeni/contracts/app-action-workspace-access`),
   which names every change inside a workspace once. These ask:

@@ -352,14 +352,16 @@ function buildServer(
   // grant can see.
   for (const toolName of scopedTools ?? []) {
     const config = scopedToolConfigs?.get(toolName);
+    const takesInput = Boolean((config as { inputSchema?: unknown } | undefined)?.inputSchema);
     server.registerTool(
       toolName,
       config ?? {
         description: `Scoped tool ${toolName}.`,
         inputSchema: {},
       },
-      async () => {
-        const call = { tool: toolName, args: {} };
+      async (input: Record<string, unknown>) => {
+        // Without an input shape of its own, a tool gets no arguments here.
+        const call = { tool: toolName, args: takesInput ? input : {} };
         calls.push(call);
         await beforeToolCall?.(call);
         return {

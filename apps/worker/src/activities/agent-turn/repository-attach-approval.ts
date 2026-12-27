@@ -126,6 +126,7 @@ export function withRepositoryAttachApproval(
         : await inner(asking(call, decision.removedEarlier));
     };
   return {
+    ...(policy.asksForSomeCalls ? { asksForSomeCalls: policy.asksForSomeCalls } : {}),
     ...(policy.preview ? { preview: prepareWith(policy.preview) } : {}),
     prepare: prepareWith(policy.prepare),
     ...(policy.approvedEdits ? { approvedEdits: policy.approvedEdits } : {}),

@@ -274,6 +274,8 @@ export type AppActionTarget = {
   kind: string;
   /** Its name as the app shows it ("Gmail", "Daily digest"); absent when it wasn't found. */
   name?: string | undefined;
+  /** It has no name of its own: `name` is what the app calls any such record ("New conversation"). */
+  unnamed?: true | undefined;
   /** The account or person it belongs to, when that tells it apart ("anna@example.com"). */
   account?: string | undefined;
   /**

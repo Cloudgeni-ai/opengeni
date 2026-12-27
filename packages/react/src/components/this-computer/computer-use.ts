@@ -11,7 +11,7 @@ import {
 import { useCallback, useMemo } from "react";
 import type { OpenGeniText } from "../../messages/runtime";
 import type { ThisComputerLabels } from "./labels";
-import type { UseThisComputerResult } from "./use-this-computer";
+import { useWatchThisComputer, type UseThisComputerResult } from "./use-this-computer";
 
 /**
  * What is wrong while computer use is on: a sign-in, a server that can't be
@@ -231,6 +231,7 @@ export function useComputerUse(
   handlers: ComputerUseHandlers = {},
 ): ComputerUseControl {
   const { onAllowPermissions, onSignIn } = handlers;
+  useWatchThisComputer(computer);
   const state: ComputerUseState = computer ? computerUseState(computer) : { kind: "hidden" };
   const turnOn = computer?.turnOn;
   const turnOff = computer?.turnOff;

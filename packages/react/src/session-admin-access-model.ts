@@ -132,7 +132,7 @@ export function adminAccessGrantedByText(state: SessionAdminAccess): string {
 }
 
 const WORKSPACE_ACCESS_STILL_ASKS =
-  "gives anyone more access, handles a secret, spends credits, deletes the workspace or changes anything outside it";
+  "gives anyone more access, handles a secret, spends credits, deletes the workspace, or reads or changes anything outside it";
 
 /** What giving full access means, shown before it is given. */
 export const ADMIN_ACCESS_GRANT_DESCRIPTION =

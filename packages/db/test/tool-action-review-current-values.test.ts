@@ -8,6 +8,7 @@ import {
   createSession,
   getSessionTurn,
   getToolActionReview,
+  getToolReviewDetailsPage,
   prepareConnectorActionApproval,
   saveRunState,
   submitHumanPromptInTransaction,
@@ -140,7 +141,7 @@ async function waitingApproval(call: {
       approvalId,
       ...(viewerSubjectId ? { viewerSubjectId } : {}),
     });
-  return { alice, bob, review };
+  return { alice, bob, scope, sessionId: session.id, approvalId, review };
 }
 
 test("an outside service's update shows its read values to the person who asked only", async () => {
@@ -458,4 +459,35 @@ test("the inbox and a notification never approve a change of people, whoever loo
     expect(asked).not.toHaveProperty("approveOnCard");
     expect(toolReviewReach(asked).complete).toBe(true);
   }
+}, 180_000);
+
+test("a card leaves out idempotency keys where the workspace has decision cards", async () => {
+  if (!shared) return;
+  const args = { title: "Fix login", idempotencyKey: "k-1", header: { "Idempotency-Key": "k-2" } };
+  const { alice, bob, scope, sessionId, approvalId, review } = await waitingApproval({
+    serverId: "linear",
+    toolName: "save_issue",
+    connectionId: crypto.randomUUID(),
+    arguments: args,
+    reviewContext: () => ({ kind: "generic", title: "Save issue" }),
+  });
+  const everything = ["/title", "/idempotencyKey", "/header/Idempotency-Key"];
+  const listed = async (viewer?: string) =>
+    (await review(viewer))!.fields.map((field) => field.path);
+  for (const viewer of [alice, bob, undefined]) expect(await listed(viewer)).toEqual(everything);
+  await shared.admin`
+    update workspaces set settings = settings || '{"decisionCardsEnabled": true}'::jsonb
+    where id = ${scope.workspaceId}`;
+  for (const viewer of [alice, bob, undefined]) expect(await listed(viewer)).toEqual(["/title"]);
+  const asked = (await review(alice))!;
+  expect(asked.detailsAvailable).toBe(true);
+  const details = await getToolReviewDetailsPage(client.db, {
+    ...scope,
+    sessionId,
+    approvalId,
+    actionDigest: asked.actionDigest,
+    path: "",
+    offset: 0,
+  });
+  expect(details!.items.map((item) => item.path)).toEqual(["/title", "/idempotencyKey", "/header"]);
 }, 180_000);

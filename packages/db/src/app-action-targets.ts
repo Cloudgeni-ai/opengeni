@@ -12,6 +12,7 @@ import {
 } from "@opengeni/contracts";
 import { scheduleSummary, targetDay, targetMoment } from "@opengeni/contracts/target-wording";
 import { CONSOLE_TEST_CHAT_SUBJECT_PREFIX } from "@opengeni/contracts/organization-agents";
+import { sessionTitleIsPending } from "@opengeni/contracts/session-titles";
 import { and, eq, isNull, or, sql, type AnyColumn } from "drizzle-orm";
 import {
   rawRows,
@@ -472,7 +473,11 @@ const sessionLookup = workspaceRow(
   async (db, workspaceId, id, where) =>
     (
       await db
-        .select({ title: schema.sessions.title, createdAt: schema.sessions.createdAt })
+        .select({
+          title: schema.sessions.title,
+          titleSource: schema.sessions.titleSource,
+          createdAt: schema.sessions.createdAt,
+        })
         .from(schema.sessions)
         .where(
           and(
@@ -496,6 +501,13 @@ const sessionLookup = workspaceRow(
   (row) => ({
     kind: "chat",
     name: row.title?.trim() || "Untitled chat",
+    // "New conversation" is what every chat is called until it has a title.
+    ...(sessionTitleIsPending({
+      title: row.title,
+      titleSource: row.titleSource === "user" ? "user" : null,
+    })
+      ? { unnamed: true as const }
+      : {}),
     facts: facts(["Started", targetMoment(row.createdAt)]),
   }),
 );
@@ -1854,6 +1866,8 @@ export async function savedAppActionApprovalCard(
     sessionId: string;
     turnId: string;
     approvalId: string;
+    /** The tool that asked: an app action, or a session tool on another workspace. */
+    toolName: string;
   },
 ): Promise<
   | {
@@ -1861,6 +1875,7 @@ export async function savedAppActionApprovalCard(
       targetFacts: Array<{ label: string; value: string }>;
       before?: NonNullable<ToolReviewContext["before"]>;
       after?: NonNullable<ToolReviewContext["after"]>;
+      detailsOnly?: string[];
     }
   | undefined
 > {
@@ -1876,9 +1891,9 @@ export async function savedAppActionApprovalCard(
           eq(schema.connectorActionRequests.sessionId, input.sessionId),
           eq(schema.connectorActionRequests.turnId, input.turnId),
           eq(schema.connectorActionRequests.approvalId, input.approvalId),
-          // Only an app action's own card.
+          // Only that call's own card.
           eq(schema.connectorActionRequests.serverId, "opengeni"),
-          eq(schema.connectorActionRequests.toolName, "admin_action_call"),
+          eq(schema.connectorActionRequests.toolName, input.toolName),
         ),
       )
       .limit(1);
@@ -1892,5 +1907,6 @@ export async function savedAppActionApprovalCard(
     targetFacts: context?.targetFacts ?? [],
     ...(context?.before ? { before: context.before } : {}),
     ...(context?.before && context.after ? { after: context.after } : {}),
+    ...(context?.detailsOnly ? { detailsOnly: context.detailsOnly } : {}),
   };
 }

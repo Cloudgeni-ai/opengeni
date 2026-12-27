@@ -19,8 +19,12 @@ import {
   SettingsRowIllustration,
 } from "./illustrations";
 import { useOpenGeniText } from "../../messages/runtime";
-import { defaultThisComputerLabels, type ThisComputerLabels } from "./labels";
-import type { UseThisComputerResult } from "./use-this-computer";
+import {
+  defaultThisComputerLabels,
+  thisComputerStalledLabels,
+  type ThisComputerLabels,
+} from "./labels";
+import { useWatchThisComputer, type UseThisComputerResult } from "./use-this-computer";
 
 /** How long a just-allowed step shows its check before the next one. */
 const ALLOWED_PAUSE_MS = 1_100;
@@ -95,7 +99,8 @@ export function ThisComputerSetup({
   const serviceBacked = status?.management === "service";
   const productName = status?.permissionAppName ?? desktopProductName;
   const appIcon = serviceBacked ? null : desktopAppIcon;
-  const ready = thisComputerReady(status) && !status?.reconnecting;
+  const ready = thisComputerReady(status) && !status?.reconnecting && !status?.error;
+  useWatchThisComputer(computer, open);
   const [phase, setPhase] = useState<Phase>("intro");
   const [failure, setFailure] = useState<string | null>(null);
   const [requested, setRequested] = useState<ThisComputerPermissionId | null>(null);
@@ -120,7 +125,7 @@ export function ThisComputerSetup({
           ? "permissions"
           : ready
             ? "done"
-            : status?.busy
+            : status?.busy || status?.state === "connected"
               ? "working"
               : "intro",
       );
@@ -201,10 +206,10 @@ export function ThisComputerSetup({
   // Everything was already allowed (e.g. granted before the steps showed).
   useEffect(() => {
     if (phase === "permissions" && missing === null && justAllowed === null && status) {
-      if (status.state === "connected" && !status.reconnecting && permissionsKnown)
-        setPhase("done");
+      // Not usable yet, or something is wrong: the waiting step says which.
+      if (status.state === "connected" && permissionsKnown) setPhase(ready ? "done" : "working");
     }
-  }, [phase, missing, justAllowed, status, permissionsKnown]);
+  }, [phase, missing, justAllowed, status, permissionsKnown, ready]);
 
   const readyNotified = useRef(false);
   useEffect(() => {
@@ -229,13 +234,24 @@ export function ThisComputerSetup({
       return;
     }
     setPhase(
-      thisComputerNeedsPermissions(next) ? "permissions" : next.reconnecting ? "working" : "done",
+      thisComputerNeedsPermissions(next)
+        ? "permissions"
+        : next.reconnecting || next.error
+          ? "working"
+          : "done",
     );
   }
 
   const machineName = status?.machineName ?? "";
   const close = () => onOpenChange(false);
-  const busyConnecting = phase === "working";
+  // Something is wrong, or waited too long: say so and what to do, instead of a progress bar without end.
+  const trying = acting || status?.busy === true || computer.pending === "on";
+  const problem =
+    phase === "working" && !trying && status?.state === "connected" && status.error
+      ? labels.error(status.errorCode ?? null, status.error)
+      : null;
+  const stalled = phase === "working" && (problem !== null || computer.stalled === true);
+  const busyConnecting = phase === "working" && !stalled;
   // Once the app has done its part, only the agent coming online is awaited,
   // which carries on without this dialog.
   const closable = phase !== "working" || (!acting && !status?.busy);
@@ -388,6 +404,27 @@ export function ThisComputerSetup({
         )}
       </>
     );
+  } else if (stalled) {
+    const words = thisComputerStalledLabels(labels, catalogText);
+    const waitingOn = status?.waitingOn ?? null;
+    title = words.stalledTitle(machineName);
+    description = problem ?? words.stalled(waitingOn, machineName);
+    lead = <ComputerIllustration mark={agentMark} />;
+    // Only where the network can be why.
+    body =
+      problem === null && (waitingOn === null || waitingOn === "server") ? (
+        <p className="og-tc-safety">{words.stalledNext}</p>
+      ) : null;
+    footer = (
+      <>
+        <button type="button" className="og-tc-button og-tc-quiet" onClick={close}>
+          {labels.later}
+        </button>
+        <button type="button" className="og-tc-button og-tc-primary" onClick={() => void turnOn()}>
+          {labels.tryAgain}
+        </button>
+      </>
+    );
   } else if (phase === "working" || (phase === "permissions" && !permissionsKnown)) {
     const progress = status?.setupProgress;
     title =
@@ -483,7 +520,8 @@ export function ThisComputerSetup({
               <div className="og-tc-body" aria-busy={busyConnecting || undefined}>
                 <div
                   className="og-tc-content"
-                  key={phase === "permissions" ? `p-${current}` : phase}
+                  key={phase === "permissions" ? `p-${current}` : stalled ? "stalled" : phase}
+                  role={stalled ? "alert" : undefined}
                 >
                   {lead}
                   <Dialog.Title className="og-tc-title">{title}</Dialog.Title>
