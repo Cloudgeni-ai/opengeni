@@ -14,7 +14,6 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { sessions } from "./sessions";
 import { workspaces } from "./workspaces";
 
 // Tasks for agents (2285, docs/design/agent-tasks.md). Nothing reads them yet.
@@ -48,6 +47,8 @@ export const agentTaskGroups = pgTable(
     /** The chat that made the call, and the person its turn ran for. */
     askedBySessionId: uuid("asked_by_session_id"),
     askedBySubjectId: text("asked_by_subject_id"),
+    /** False for tasks a person made without a chat. Stays when the chat is deleted. */
+    askedByChat: boolean("asked_by_chat").notNull(),
     /** Who hears of the group now: the owner of the task it is under, or who asked. */
     askerSessionId: uuid("asker_session_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -115,7 +116,7 @@ export const agentTasks = pgTable(
     }).onDelete("cascade"),
     key: uniqueIndex("agent_tasks_key_idx")
       .on(table.workspaceId, table.keySessionId, table.key)
-      .where(sql`${table.key} is not null`),
+      .where(sql`${table.keySessionId} is not null`),
     byGroup: index("agent_tasks_group_idx").on(table.workspaceId, table.groupId, table.number),
     byOwner: index("agent_tasks_owner_idx").on(
       table.workspaceId,
@@ -211,7 +212,7 @@ export const agentTaskLog = pgTable(
   }),
 );
 
-/** What a chat was told about a task, or read of it, and in which turn. Only added to. */
+/** What a chat was told about a task, or read of it, and in which turn. */
 export const agentTaskTold = pgTable(
   "agent_task_told",
   {
@@ -219,10 +220,11 @@ export const agentTaskTold = pgTable(
     accountId: uuid("account_id").notNull(),
     workspaceId: uuid("workspace_id").notNull(),
     taskId: uuid("task_id").notNull(),
+    /** No foreign key: what a deleted chat had heard is not shown again. */
     sessionId: uuid("session_id").notNull(),
     turnId: uuid("turn_id").notNull(),
-    kind: text("kind").$type<"assignment" | "result" | "standstill" | "text">().notNull(),
-    /** Which assignment, result, standstill or text. */
+    kind: text("kind").$type<"assignment" | "result" | "standstill" | "read" | "note">().notNull(),
+    /** Which assignment, result or standstill, the text it read, or the last note. */
     name: text("name").notNull(),
     /** The task above whose owner was told, with its owner epoch then. */
     placeTaskId: uuid("place_task_id"),
@@ -237,11 +239,6 @@ export const agentTaskTold = pgTable(
       name: "agent_task_told_workspace_account_fk",
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
-    }).onDelete("cascade"),
-    session: foreignKey({
-      name: "agent_task_told_session_fk",
-      columns: [table.workspaceId, table.sessionId],
-      foreignColumns: [sessions.workspaceId, sessions.id],
     }).onDelete("cascade"),
     task: foreignKey({
       name: "agent_task_told_task_fk",
