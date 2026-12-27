@@ -50780,6 +50780,7 @@
       "contextMark",
       "dispatchEvent",
       "drain",
+      "keepForSuccessor",
       "readyState",
       "removeEventListener",
       "send",
@@ -50956,7 +50957,9 @@
       "contextDelivery",
       "contextMark",
       "failed",
+      "keepForSuccessor",
       "pause",
+      "personSpeaks",
       "resume",
       "stop",
       "timelineRuns"

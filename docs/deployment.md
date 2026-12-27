@@ -5075,8 +5075,10 @@ pool keeps its own fixed settings.
   lifetime of 3600 used 8% less CPU per model call on the whole host than the
   defaults (10, 32, 30 and 600), and PostgreSQL held 3.2 GB of private memory
   instead of 6.1. Do not go below 4 on turn workers: one turn's claim reads on
-  four connections at once. A pool that is too small makes transactions wait,
-  which `opengeni_database_pool_transaction_admission_seconds` shows.
+  four connections at once, and on up to six when the server is busy. With a
+  pool of 4 a claim can therefore wait for one of its own connections; the turn
+  still finishes. A pool that is too small makes transactions wait, which
+  `opengeni_database_pool_transaction_admission_seconds` shows.
 - `0` turns either timer off; use it rather than a very large number. Values
   above 2,147,483 s (about 24.8 days, the longest timer the runtime can arm)
   are rejected.
@@ -5091,12 +5093,14 @@ pool keeps its own fixed settings.
   times slower (61 ms instead of 5 ms locally) and turns usually arrive less
   often than the idle timeout. The lifetime still recycles these connections.
   The default covers one turn's claim with room for turns that start together:
-  after the claim commits, its reads start together on four connections, and
-  a Codex subscription turn's entitlement read takes a fifth. A read that
-  finds no idle connection waits for a new one before its first statement (TLS
-  and login, 50 to 100 ms in production). Each turn worker therefore holds 8
-  idle backends between turns; count their memory as above. A lower value saves
-  that memory and gives the wait back.
+  after the claim commits, its reads start together on four connections. On a
+  busy server one claim used up to six at once in our measurements, because its
+  session read was still open when the admission reads started. A Codex
+  subscription turn's entitlement read adds one more (not measured under load).
+  A read that finds no idle connection waits for a new one before its first
+  statement (TLS and login, 50 to 100 ms in production). Each turn
+  worker therefore holds 8 idle backends between turns; count their memory as
+  above. A lower value saves that memory and gives the wait back.
   `opengeni_database_pool_connections_opened_total`,
   `opengeni_database_pool_connection_open_seconds` and
   `opengeni_database_pool_transaction_admission_seconds` show how often the

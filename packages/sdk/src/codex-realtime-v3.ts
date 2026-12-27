@@ -207,7 +207,10 @@ export type CodexRealtimeV3Bridge = {
    * - `null`: there will be no successor. Everything is as before.
    */
   handover(phase: CodexRealtimeV3HandoverPhase | null): void;
-  /** Whether nothing sent here still waits to be confirmed delivered. */
+  /**
+   * Whether nothing sent here still waits to be confirmed delivered. What never
+   * went out, and is left for the successor, does not count.
+   */
   deliveriesSettled(): boolean;
   ingest(payload: string): Promise<void>;
   flush(): Promise<void>;
@@ -395,7 +398,7 @@ export function createCodexRealtimeV3Bridge(
     const confirmedBefore = now() - deliveryConfirmationMs;
     for (const [sequence, sent] of awaitingDelivery) {
       const delivery = deliveryChannel.contextDelivery?.(sent.from, sent.to) ?? "accepted";
-      if (delivery === "pending") {
+      if (delivery === "pending" || delivery === "kept") {
         // The window starts when the provider has it, not when it was held.
         sent.sentAt = now();
         continue;
@@ -991,6 +994,7 @@ export function createCodexRealtimeV3Bridge(
     },
     handover: (phase) => {
       handoverPhase = phase;
+      deliveryChannel.keepForSuccessor?.(phase === "switching");
       if (phase === null) {
         providerDelivered.push(...deliveredForSuccessor);
         deliveredForSuccessor = [];
@@ -998,7 +1002,9 @@ export function createCodexRealtimeV3Bridge(
     },
     deliveriesSettled: () => {
       confirmDeliveries();
-      return awaitingDelivery.size === 0;
+      return [...awaitingDelivery.values()].every(
+        ({ from, to }) => deliveryChannel.contextDelivery?.(from, to) === "kept",
+      );
     },
     ingest,
     flush: () => requestFlush(true),
