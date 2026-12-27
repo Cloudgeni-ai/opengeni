@@ -229,11 +229,14 @@ dates. Screens only draw it.
   they dismiss it. Where both don't fit, the next card waits behind it.
 - A press, a swipe or a key counts only on a card that had been in its place for
   600 ms when it began. The second half of a double press answers nothing.
-- A swipe to the right, or its key, sends a choice only once that choice has been
-  on screen. Until then it brings the choices into view. The button may answer at
-  once, because it names the choice (`decisionCardSwipeShows`). When the agent
-  changes the card, its choices have to be on screen anew.
-- Under a card that only words can answer, the hints name only the ways it has.
+- A swipe to the right sends a choice only once that choice has been on screen.
+  Until then it brings the choices into view. The button may answer at once,
+  because it names the choice (`decisionCardSwipeShows`). When the agent changes
+  the card, its choices have to be on screen anew.
+- No key answers a card. The left and right arrows did once, and one pressed by
+  accident said yes. On web and desktop the digits 1 to 9 pick a choice, and a
+  button or a swipe sends it.
+- Under a card that only words can answer, the hint names only the ways it has.
 - On a phone and in a narrow window the agent's suggestion and its downside stand
   right under the title, before the text, so they are seen without scrolling. When
   it needs an answer and what waiting does stay at the end. A wide window has room
@@ -289,11 +292,12 @@ then the card takes no touches. Later asks for nothing.
 The web Inbox is the same stack
 (`packages/react/src/app/components/decision-cards/`,
 `apps/web/src/routes/inbox.tsx`), with the list beside the cards where there is
-room. It takes keys as well, but none while the person is writing or a dialog
-is open. A finger can swipe, a mouse can't, so text can be selected. The
-sidebar's Inbox count and the desktop app's Dock count are the decisions that
-wait, requests included, plus what isn't a card. The desktop app notifies on the same terms as
-a phone; a click on the notification opens the card. The ui-kit's "Decision
+room. It takes keys as well, to look through the cards, pick a choice, speak, put
+a card away and undo, but none while the person is writing or a dialog is open. A
+finger can swipe, a mouse can't, so text can be selected. The sidebar's Inbox
+count and the desktop app's Dock count are the decisions that wait, requests
+included, plus what isn't a card. The desktop app notifies on the same terms as a
+phone; a click on the notification opens the card. The ui-kit's "Decision
 cards" page shows every state over fixture data.
 
 A chat says in its own timeline what its agent asked and what the person

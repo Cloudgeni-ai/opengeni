@@ -222,13 +222,13 @@ test("spoken words left on a card keep their recording through Later and Undo", 
         .click(),
     );
     await press("Undo");
-    await key("ArrowRight");
+    await press("Merge");
     await press("Undo");
     await openWords();
     expect(input().value).toBe("hello voice");
     // They go with a button too, as the words that were spoken.
     await key("Escape", input());
-    await key("ArrowRight");
+    await press("Merge");
     await leavePage();
     await until(() => view.answers.length === 1);
     expect(view.answers[0]).toMatchObject({

@@ -170,6 +170,13 @@ const key = (name: string) =>
       new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }),
     );
   });
+/** Presses the button that says yes, or sends the choice that is picked. */
+const answer = () =>
+  actRun(() =>
+    dialog()!
+      .querySelector<HTMLElement>('[data-mode="current"] button[data-variant="default"]')!
+      .click(),
+  );
 const openCards = async () => {
   await until(() => chip() !== null);
   await actRun(() => {
@@ -192,7 +199,11 @@ test("the chip counts this chat's cards and those below it, and opens just them"
     dialog()!.querySelector('[data-mode="current"] a[aria-label^="Open chat, "]'),
   ).not.toBeNull();
 
-  await key("ArrowRight");
+  // Left and right answer nothing here either.
+  for (const name of ["ArrowRight", "ArrowLeft"]) await key(name);
+  expect(count()).toBe("3");
+  expect(title()).toContain("Merge the fix");
+  await answer();
   await until(() => title() !== null && !title()!.includes("Merge the fix"));
   expect(count()).toBe("2");
   await key("u");
@@ -212,7 +223,7 @@ test("after the last answer has gone out it closes by itself, and the chip is go
   const { answers, inbox } = await open();
   await openCards();
   for (let left = 2; left >= 0; left -= 1) {
-    await key("ArrowRight");
+    await answer();
     await until(() => (count() ?? "0") === String(left));
   }
   // The time to undo the last one is still running.
@@ -226,7 +237,7 @@ test("after the last answer has gone out it closes by itself, and the chip is go
 test("it can be closed while Undo shows, and the answer goes out once", async () => {
   const { answers, inbox } = await open();
   await openCards();
-  await key("ArrowRight");
+  await answer();
   await until(() => button("Undo") !== undefined);
   await actRun(() => button("Close")!.click());
   await until(() => dialog() === null);
