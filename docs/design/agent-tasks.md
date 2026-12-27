@@ -315,8 +315,10 @@ task that a person made without a chat, the person is the asker and sees every r
 - **Results don't wait for what stands still.** A group is at rest when nothing its open tasks
   wait for can be worked on: the tasks themselves, what is under them and what they need, also in
   other groups. Then the results so far are told within the hour. While work goes on they wait.
-- **Today's notice to a parent counts as told.** When a child with a task pauses or runs out
-  of capacity, the parent that asked for the task gets today's notice and not the task's news as well.
+- **Today's notice to a parent and the task's news come in one turn.** When a child with a task fails or
+  runs out of capacity, its parent gets today's notice at once. The turn that starts works out what is
+  news and tells that too, so there is no second wake. As with
+  any messages, that takes the same person, limits and accounts. Otherwise each gets a turn.
 - **What a chat did itself is not news to it.** It counts as told in that turn.
 - **What is untold comes along.** Either kind of news brings everything in the group the
   chat hasn't heard.
@@ -471,6 +473,8 @@ starts:
   behind it from then on. The same happens when the owner's chat was made private to somebody else
   after the task was given, or can't take the message in for another reason. What it had read
   already stays with it.
+- **Results and problems still reach a chat whose person has left**, as child results do today. That
+  turn runs as Opengeni and not as the person.
 - Whoever hands on a task stands behind its text, as with a message that is forwarded. That is
   safe only because it is refused when they haven't read that text (see "Writes").
 - If the turn that wrote it is gone, the new turn runs as Opengeni and not as the person, as
@@ -530,7 +534,7 @@ only by its own work.
   stop is a chat that can't go on, and the rule finds the next one.
 
 News is a message from the chat whose words it is, of the kind `agent_message` that chats already send
-each other, so waking, limits, a wait that ends and a person who has left work as they do for messages.
+each other, so waking, limits and a wait that ends work as they do for messages.
 A mark in it says that it is news of tasks:
 
 - **It is worked out again when a turn starts,** in the transaction that starts it. A message that still
@@ -583,39 +587,41 @@ Opus 5.6.
 
 | Text | GPT | Claude | When |
 | --- | ---: | ---: | --- |
-| `task_set` | 565 | 848 | In every request, cached |
-| `task_read` | 145 | 235 | In every request, cached |
-| `task` on `session_create` | 53 | 81 | In every request, cached |
-| **All that is always there** | **763** | **1,164** | |
-| News: a task is yours (example 1) | 110 | 141 | Once per task |
-| News: 1,000 tasks are finished (example 2) | 95 | 136 | Once per group |
-| News: something needs the asker early (example 3) | 188 | 255 | At the 1st, 2nd, 4th, 8th… problem |
+| `task_set` | 431 | 667 | In every request, cached |
+| `task_read` | 136 | 218 | In every request, cached |
+| `task` on `session_create` | 36 | 62 | In every request, cached |
+| **All that is always there** | **603** | **947** | |
+| News: a task is yours (example 1) | 93 | 115 | Once per task |
+| News: 1,000 tasks are finished (example 2) | 66 | 96 | Once per group |
+| News: something needs the asker early (example 3) | 139 | 187 | At the 1st, 2nd, 4th, 8th… problem |
 | After compaction (example 4) | 234 | 306 | Once per compaction |
-| Continuation (example 5) | 49 | 63 | When the chat stops too early |
+| Goal (example 5) | 23 | 32 | When the chat stops too early |
 
-The news was counted before it was built and is counted again with the final texts.
+News is counted without the line that comes before any message from another chat.
 For GPT the count is of the tool written as JSON. For Claude it is what the tool
 adds to a request. No system prompt text is added.
 
+**What isn't explained up front, because the agent gets it when it matters:**
+
+- The error says it: `say` is required with done and dropped, a new task needs a title, a task that was
+  changed must be read first, what the task still waits for, that its final answer settles it, and that
+  `task` on `session_create` goes without `initialMessage`.
+- The news says it: what to do with a task that stands still, and where it goes otherwise.
+
 ### `task_set`
 
-> Hand over, change or finish work between chats. A task says what is wanted and
-> has one owner, the chat that must finish it. Handing one to a chat reaches it
-> like a message, so don't send both. A worker you start with session_create gets
-> its task by itself.
+> Give, change or finish work between chats. A task says what is wanted and has one
+> owner, the chat that must finish it. It reaches the owner like a message, so don't
+> send both.
 >
-> Without `task` an item creates a task; with it, the item changes only the
-> fields you give. Tasks created in one call are one group: you get one message,
-> with the results, when all are settled, and an earlier one if some are dropped
-> or stand still. End your turn meanwhile; don't ask how it goes. If you are told
-> that a task stands still, give it to another chat, drop it, or call
-> wait_for_input to let it wait. Otherwise it goes to whoever asked you.
+> An item without `task` creates one; with it, only the fields you give change.
+> Tasks created in one call are a group: you hear once, with the results, when all
+> are settled, and earlier if some are dropped or stand still. End your turn
+> meanwhile; don't ask how it goes.
 >
-> When you own a task, close it with state done and the result in `say`, or
-> dropped and why it can't be done. That reaches whoever asked, so don't message
-> them too. If a result isn't good enough, set the same task open again and say
-> what is missing. After compaction you get your open tasks back with your latest
-> `say`, so note there what you need to go on.
+> Close a task you own with state done and the result in `say`, or dropped and why.
+> That reaches whoever asked. If a result isn't good enough, open the same task
+> again and say what is missing.
 
 The schema, exactly as sent, together with `task_read`:
 
@@ -633,12 +639,12 @@ The schema, exactly as sent, together with `task_read`:
           "properties": {
             "task": {
               "type": "string",
-              "description": "Its number."
+              "description": "Number of an existing task."
             },
             "key": {
               "type": "string",
               "maxLength": 200,
-              "description": "Your own name for it, such as a pull request URL. If you already have a task with this key, you get that one instead of a second."
+              "description": "Your own name for it, such as a URL. If you already have a task with this key, you get that one."
             },
             "title": {
               "type": "string",
@@ -647,15 +653,15 @@ The schema, exactly as sent, together with `task_read`:
             "text": {
               "type": "string",
               "maxLength": 16000,
-              "description": "What is wanted and how to know it is done. A change reaches the owner."
+              "description": "What is wanted and how to know it is done."
             },
             "to": {
               "type": "string",
-              "description": "Owner: a session ID, \"me\" (default for a new task), or \"back\" to hand it back to whoever asked."
+              "description": "Owner: session ID, \"me\" (default) or \"back\" to whoever asked."
             },
             "under": {
               "type": "string",
-              "description": "Number or key of the task this is part of. Default: the task you own, if you own just one."
+              "description": "Task this is part of. Default: the one you own, if just one."
             },
             "needs": {
               "type": "array",
@@ -663,7 +669,7 @@ The schema, exactly as sent, together with `task_read`:
                 "type": "string"
               },
               "maxItems": 50,
-              "description": "Numbers or keys that must be settled before this one starts."
+              "description": "Tasks that must be settled first."
             },
             "state": {
               "type": "string",
@@ -676,7 +682,7 @@ The schema, exactly as sent, together with `task_read`:
             "say": {
               "type": "string",
               "maxLength": 16000,
-              "description": "Result, reason or note. Required with done and dropped. A note alone wakes nobody."
+              "description": "Result, reason or note. After compaction you get your latest back."
             }
           },
           "additionalProperties": false
@@ -701,11 +707,11 @@ The schema, exactly as sent, together with `task_read`:
       },
       "find": {
         "type": "string",
-        "description": "Words in the title or text, in every task you can see."
+        "description": "Words in the title or text of any task you can see."
       },
       "settled": {
         "type": "boolean",
-        "description": "Also done and dropped ones."
+        "description": "Include settled ones."
       },
       "cursor": {
         "type": "string"
@@ -718,9 +724,8 @@ The schema, exactly as sent, together with `task_read`:
 
 ### `task_read`
 
-> Read tasks. You are told when something needs you, so read only for what you
-> lack. Default: the open tasks you own or asked for, one line each. `task` gives
-> one in full with its notes.
+> You are told when something needs you, so read only what you lack. Default: open
+> tasks you own or asked for, one line each. `task` gives one in full with its notes.
 
 ### `task` on `session_create`
 
@@ -728,7 +733,7 @@ The schema, exactly as sent, together with `task_read`:
 {
   "task": {
     "type": "string",
-    "description": "Number or key of an existing task this worker shall own. Its text is the assignment, so leave out initialMessage and goal. Without this, initialMessage becomes its task. Either way its final answer settles it."
+    "description": "Existing task for this worker to own, instead of initialMessage. Otherwise initialMessage becomes its task. Its final answer settles it."
   }
 }
 ```
@@ -778,8 +783,10 @@ You asked for:
 
 ### Example 5: the chat stopped, but still owns work
 
+This is the text of the goal the server makes. For a task that its final answer settles it says that instead.
+
 ```text
-Generated input, not a message from a person: you still own open tasks that nothing else will move: #120, #131. Go on, or close them. If you wait for something outside Opengeni, call wait_for_input.
+Settle the tasks you own with task_set: done, or dropped with the reason. task_read lists them.
 ```
 
 ## Hard cases, step by step
@@ -957,9 +964,12 @@ An earlier version had a list of cases for when to tell someone. The same checke
 it: a second stop, an asker that was cut off, a task under one that nobody owns, and a chat
 that was told and did nothing were each lost. That is why there is one rule now.
 
-**What only the engine and the tools can show:** a worker that drops its task, a parent that
-isn't the asker, a person who has left the workspace, what a person is shown at the end, and that
-today's notice to a parent counts as told. Those tests come with steps 2 and 3.
+**Real chats and turns** are tested as well, with real messages: who hears what and for whom that turn
+runs, a turn that is cut off, a wait, a worker that drops its task, a parent that isn't the asker, an
+answer while a decision card is open, the goal for owners, a person who has left the workspace, and
+today's notice to a parent together with the news. The same steps in a workspace that never had tasks,
+and in one that turned them off with tasks left behind, leave the same events, messages and turns. What
+a person is shown at the end is tested with the page (step 4).
 
 ## Speed
 

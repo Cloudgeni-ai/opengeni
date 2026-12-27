@@ -36,6 +36,9 @@ import {
   cancel,
   interrupted,
   stop,
+  childOf,
+  deliverNotices,
+  idle,
   useAgentTaskChats,
 } from "./fixtures/agent-task-chats";
 
@@ -169,20 +172,129 @@ const ownerOf = async (task: string) =>
   (await shared!.admin`select owner_session_id as owner from agent_tasks where id = ${task}`)[0]!
     .owner;
 
+const leaves = async (person: string) => {
+  const { accountId, workspaceId } = world.scope;
+  await shared!.admin`delete from workspace_memberships
+    where workspace_id = ${workspaceId} and subject_id = ${person}`;
+  await shared!.admin`update organization_memberships set status = 'removed'
+    where account_id = ${accountId} and subject_id = ${person}`.catch(() => {});
+};
+
 test("a task in the words of a person who has left goes back to the chat that asked", async () => {
+  const asking = await begin(lead, world.bea);
+  const [task] = await give(asking, [{ title: "Fix it", body: "Quickly.", owner: worker }]);
+  await end(asking);
+  await search();
+  await leaves(world.bea);
+  // It lay unread. No turn starts in her words, and the next search takes the task back.
+  expect(await claim(worker)).toBeNull();
+  await search();
+  expect(await ownerOf(task!)).toBeNull();
+  expect(await claim(worker)).toBeNull();
+  const told = (await claim(lead))!;
+  expect(told.person).toBeNull();
+  expect(told.news[0]).toContain("#1 stands still: Fix it. Nobody owns it.");
+
+  // Whoever has read it stands behind it from then on.
+  const known = await run((tx) =>
+    noteAgentTasksRead(tx, world.scope, { sessionId: lead, turnId: told.id }, [task!]),
+  );
+  expect(known).toBeUndefined();
+  expect(
+    await run((tx) =>
+      giveAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by(told), {
+        taskId: task!,
+        owner: worker,
+      }),
+    ),
+  ).toMatchObject({ ok: true });
+  await end(told);
+  await search();
+  expect((await claim(worker))!.news[0]).toContain("Quickly.");
+});
+
+test("results reach a chat whose person has left, like other results", async () => {
   const asking = await begin(lead, world.bea);
   const [task] = await give(asking, [{ title: "Fix it", owner: worker }]);
   await end(asking);
   await search();
-  await shared!.admin`delete from workspace_memberships
-    where workspace_id = ${world.scope.workspaceId} and subject_id = ${world.bea}`;
-  await shared!.admin`update organization_memberships set status = 'removed'
-    where account_id = ${world.scope.accountId} and subject_id = ${world.bea}`.catch(() => {});
-  expect(await claim(worker)).toBeNull();
-  await give(await begin(lead), [{ title: "Something else", owner: lead }]);
+  const its = (await claim(worker))!;
+  await leaves(world.bea);
+  await settle(its, task!, "Fixed.");
+  await end(its);
   await search();
-  expect(await ownerOf(task!)).toBeNull();
+  const told = (await claim(lead))!;
+  expect(told.person).toBeNull();
+  expect(told.news[0]).toContain('#1 done: Fix it. "Fixed."');
+});
+
+test("today's notice to a parent and the task's news come in one turn", async () => {
+  const stops = async () => {
+    const asking = await begin(lead);
+    await childOf(lead, worker, asking.id);
+    // The API gives a person's turn this, and the notice gets it from there.
+    await shared!.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turns set subscription_authority = ${tx.json({ version: 2, personal: [] })}
+        where id = ${asking.id}`;
+    });
+    await give(asking, [{ title: "Fix it", owner: worker }]);
+    await end(asking);
+    await idle(lead);
+    await search();
+    await end((await claim(worker))!, "failed");
+    await idle(worker);
+  };
+  for (const before of [true, false]) {
+    await stops();
+    // The search may come before the parent's turn or after it.
+    if (before) await search();
+    await deliverNotices();
+    const told = (await claim(lead))!;
+    expect(new Set(told.kinds)).toEqual(new Set(["agent_message", "child_terminal_result"]));
+    expect(told.news[0]).toContain("stands still: Fix it.");
+    await end(told);
+    await search();
+    expect(await claim(lead)).toBeNull();
+    await end(await begin(worker));
+  }
+});
+
+test("a chat hears in its next turn that it lost a task, and no turn starts for that", async () => {
+  const other = await chat();
+  const asking = await begin(lead);
+  const [first, second] = await give(asking, [
+    { title: "One", owner: worker },
+    { title: "Two", owner: worker },
+  ]);
+  await search();
+  await end((await claim(worker))!);
+  await run(async (tx) => {
+    const by_ = by(asking);
+    await giveAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by_, {
+      taskId: first!,
+      owner: other,
+    });
+    await dropAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by_, {
+      taskId: second!,
+      say: "No.",
+    });
+  });
+  await search();
   expect(await claim(worker)).toBeNull();
+  const next = await begin(worker);
+  expect(next.news).toEqual([
+    `#1 isn't yours any more, so stop working on it: One. Chat ${other} has it.\n#2 was dropped, so stop working on it: Two.`,
+  ]);
+  await end(next);
+  expect((await begin(worker)).news).toEqual([]);
+  // What it gives away itself is no news to it.
+  const its = (await claim(other))!;
+  await run((tx) =>
+    giveAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by(its), { taskId: first!, owner: null }),
+  );
+  await end(its);
+  expect((await begin(other)).news).toEqual([]);
 });
 
 test("a chat private to one person gets no task in another's words", async () => {

@@ -4,15 +4,19 @@ import { afterAll, beforeAll, beforeEach, expect } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
 import {
+  addSessionSystemUpdateWithSourceMutation,
   applySessionTurnSettlement,
+  claimPendingSessionSystemUpdateOutbox,
   claimSessionWorkForAttempt,
   createDb,
   type Database,
   type DbClient,
   listSessionSystemUpdatesForTurn,
   markSessionAttemptQuiesced,
+  markSessionSystemUpdateOutboxDeliveredInTransaction,
   materializeGoalContinuation,
   searchAndSendAgentTaskNews,
+  sessionSystemUpdateOutboxKindPayload,
   settleSessionAttemptInterruptions,
   settleSessionIdleWithParentOutbox,
   settleSessionInputWait,
@@ -92,7 +96,8 @@ export async function claim(sessionId: string) {
   );
   const [row] = await shared!.admin<{ person: string | null }[]>`
     select initiating_human_subject_id as person from session_turns where id = ${claimed.turn.id}`;
-  return { ...claimed.turn, input, sessionId, news, person: row!.person };
+  const kinds = updates.map((update) => update.kind);
+  return { ...claimed.turn, input, sessionId, news, kinds, person: row!.person };
 }
 
 export async function write(sessionId: string, person: string, text = "Go on"): Promise<void> {
@@ -251,10 +256,11 @@ export const messages = async (sessionId: string) =>
 export const cancel = (sessionId: string) => shared!.admin`update sessions
   set status = 'cancelled', updated_at = clock_timestamp() where id = ${sessionId}`;
 
-export const childOf = (parent: string, child: string) =>
+export const childOf = (parent: string, child: string, startedIn: string | null = null) =>
   shared!.admin.begin(async (tx) => {
     await tx`set local session_replication_role = replica`;
-    await tx`update sessions set parent_session_id = ${parent} where id = ${child}`;
+    await tx`update sessions set parent_session_id = ${parent}, parent_turn_id = ${startedIn}
+      where id = ${child}`;
   });
 
 /** What the chat's worker does when it finds nothing else: `next` is the turn it starts. */
@@ -324,3 +330,31 @@ export const notices = async () =>
       where workspace_id = ${world.scope.workspaceId} and kind = 'child_terminal_result'
         and not lineage ? 'duplicateOfIdleEpisode' order by created_at, id`
   ).map((row) => row.status);
+
+/** Brings the notices that wait to the parents, as the worker's loop does. */
+export async function deliverNotices(): Promise<void> {
+  for (const row of await claimPendingSessionSystemUpdateOutbox(client.db, 1_000)) {
+    if (row.workspaceId !== world.scope.workspaceId) continue;
+    await addSessionSystemUpdateWithSourceMutation(
+      client.db,
+      {
+        ...world.scope,
+        sessionId: row.targetSessionId,
+        ...sessionSystemUpdateOutboxKindPayload(row),
+        classification: row.classification,
+        sourceId: row.sourceId,
+        dedupeKey: row.dedupeKey,
+        summary: row.summary,
+        lineage: row.lineage,
+        personalConnectionDelegations: row.personalConnectionDelegations,
+        mcpAccountBindings: row.mcpAccountBindings,
+        xaiProviderAccountAuthoritySnapshot: row.xaiProviderAccountAuthoritySnapshot,
+        claudeProviderAccountAuthoritySnapshot: row.claudeProviderAccountAuthoritySnapshot,
+        subscriptionAuthority: row.subscriptionAuthority,
+      },
+      async (tx) => {
+        await markSessionSystemUpdateOutboxDeliveredInTransaction(tx, row);
+      },
+    );
+  }
+}

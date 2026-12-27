@@ -211,6 +211,57 @@ function groupText(
 }
 
 /**
+ * What somebody else did, since this chat's last turn, with tasks it had heard
+ * were its own: gave them to another chat or dropped them. Read only when a turn
+ * starts, so it wakes nobody. With the turn that heard of the task.
+ */
+export async function lostAgentTasks(
+  tx: Database,
+  scope: AgentTaskScope,
+  chatId: string,
+): Promise<{ turnId: string; line: string }[]> {
+  const rows = await rawRows<{
+    number: number;
+    title: string;
+    owner: string | null;
+    dropped: boolean;
+    turnId: string;
+  }>(
+    tx,
+    sql`with since as (
+        select started_at as at from session_turns
+        where workspace_id = ${scope.workspaceId} and session_id = ${chatId}
+          and status = 'completed' and started_at is not null
+        order by finished_at desc limit 1),
+      mine as (
+        select task_id, max(id) as id from agent_task_told
+        where workspace_id = ${scope.workspaceId} and session_id = ${chatId}
+          and kind = 'assignment'
+        group by task_id)
+      select t.number, t.title, t.owner_session_id as owner, t.state = 'dropped' as dropped,
+        told.turn_id as "turnId"
+      from since cross join mine
+      join agent_tasks t on t.workspace_id = ${scope.workspaceId} and t.id = mine.task_id
+        and t.updated_at >= since.at
+        and (t.owner_session_id is distinct from ${chatId} or t.state = 'dropped')
+      join agent_task_told told on told.id = mine.id
+      cross join lateral (
+        select l.session_id, l.created_at from agent_task_log l
+        where l.workspace_id = t.workspace_id and l.task_id = t.id
+          and (l.kind = 'dropped' or l.kind in ('given', 'returned') and l.from_session_id = ${chatId})
+        order by l.id desc limit 1) line
+      where line.session_id is distinct from ${chatId} and line.created_at >= since.at
+      order by t.number limit 100`,
+  );
+  return rows.map(({ number, title, owner, dropped, turnId }) => ({
+    turnId,
+    line: dropped
+      ? `#${number} was dropped, so stop working on it: ${title}.`
+      : `#${number} isn't yours any more, so stop working on it: ${title}. ${owner ? `${chat(owner)[0]!.toUpperCase()}${chat(owner).slice(1)} has it.` : "Nobody has it."}`,
+  }));
+}
+
+/**
  * The words for this news, and the part of the news they hold: what has no room
  * stays news, and comes with a turn of its own.
  */
@@ -222,9 +273,11 @@ export async function agentTaskNewsText(
   news: AgentTaskNews,
   /** What is left of `AGENT_TASK_NEWS_ROOM`. Only what comes first may be longer. */
   room: number,
+  /** Lines that come first. */
+  lost: readonly string[] = [],
 ): Promise<{ summary: string; text: string; news: AgentTaskNews } | null> {
-  const parts: string[] = [];
-  let left = room;
+  const parts: string[] = lost.length > 0 ? [lost.join("\n")] : [];
+  let left = room - (parts[0]?.length ?? 0);
   const isFirst = () => room === AGENT_TASK_NEWS_ROOM && parts.length === 0;
   const told: AgentTaskNews = { assignments: [], groups: [] };
 

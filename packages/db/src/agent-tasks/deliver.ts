@@ -40,7 +40,7 @@ import { AGENT_TASK_CHAT_FACTS, agentTaskChatFactsAsWaitEnds } from "./chat-fact
 import { type AgentTaskChatFacts, type AgentTaskScope, idList, toldCounts } from "./facts";
 import { resumeAgentTasksGoal } from "./goal";
 import { type AgentTaskNews, readAgentTaskNews } from "./news";
-import { AGENT_TASK_NEWS_ROOM, agentTaskNewsText } from "./news-text";
+import { AGENT_TASK_NEWS_ROOM, agentTaskNewsText, lostAgentTasks } from "./news-text";
 import { assignmentName } from "./rules";
 import { searchAgentTaskNews } from "./search";
 import { giveAgentTask, lock, read } from "./write";
@@ -164,10 +164,14 @@ async function writeMessages(
   session: SequencedSessionRow,
   facts: AgentTaskChatFacts,
   news: AgentTaskNews,
+  lost: Awaited<ReturnType<typeof lostAgentTasks>> = [],
 ): Promise<{ messages: Message[]; refused: AgentTaskNews["assignments"] }> {
   const scope = { accountId: session.accountId, workspaceId: session.workspaceId };
   const writers = await readWriters(tx, scope, facts, session.id, news);
-  const actors = await readActors(tx, scope, [...writers.values()]);
+  const actors = await readActors(tx, scope, [
+    ...writers.values(),
+    ...lost.map(({ turnId }) => ({ sessionId: session.id, turnId })),
+  ]);
   const left = await peopleWhoLeft(
     tx,
     session,
@@ -179,14 +183,15 @@ async function writeMessages(
     const isPrivate = session.visibility === "user_private";
     return left.has(person) || (isPrivate && session.ownerSubjectId !== person);
   };
-  const byWriter = new Map<string | null, AgentTaskNews>();
+  const byWriter = new Map<string | null, AgentTaskNews & { lost: string[] }>();
   const from = (turnId: string | undefined) => {
     const key = turnId && actors.has(turnId) && !isOut(turnId) ? turnId : null;
-    const part = byWriter.get(key) ?? { assignments: [], groups: [] };
+    const part = byWriter.get(key) ?? { assignments: [], groups: [], lost: [] };
     byWriter.set(key, part);
     return part;
   };
   const refused: AgentTaskNews["assignments"] = [];
+  for (const { turnId, line } of lost) from(turnId).lost.push(line);
   for (const item of news.assignments) {
     const turnId = writers.get(item.taskId)?.turnId;
     (isOut(turnId) ? refused : from(turnId).assignments).push(item);
@@ -197,12 +202,12 @@ async function writeMessages(
 
   const messages: Message[] = [];
   let room = AGENT_TASK_NEWS_ROOM;
-  for (const [turnId, part] of byWriter) {
+  for (const [turnId, { lost: lines, ...part }] of byWriter) {
     const { actor, person } = (turnId === null ? null : actors.get(turnId)) ?? {
       actor: null,
       person: null,
     };
-    const words = await agentTaskNewsText(tx, scope, person, part, room);
+    const words = await agentTaskNewsText(tx, scope, person, part, room, lines);
     if (!words) continue;
     room = Math.max(0, room - words.text.length);
     const mark = createHash("sha256")
@@ -457,7 +462,7 @@ async function takeBack(
 async function othersStart(
   tx: Database,
   session: SequencedSessionRow,
-  hold: SessionInputHold,
+  hold: SessionInputHold | null,
 ): Promise<boolean> {
   const [other] = await tx
     .select({ id: update.id })
@@ -468,7 +473,7 @@ async function othersStart(
         eq(update.sessionId, session.id),
         eq(update.state, "pending"),
         sql`not ${isAgentTaskNewsSql}`,
-        systemUpdatePastHoldSql(tx, session.workspaceId, session.id, hold),
+        hold ? systemUpdatePastHoldSql(tx, session.workspaceId, session.id, hold) : undefined,
       ),
     )
     .limit(1);
@@ -476,7 +481,7 @@ async function othersStart(
 }
 
 /**
- * Whether tasks are on here and this chat has or asked for some, and whether news
+ * Whether tasks are on here and this chat has, had or asked for some, and whether news
  * is unread, which it can be after tasks were turned off. All that a turn in a
  * workspace without tasks costs.
  */
@@ -487,7 +492,9 @@ async function hasTasks(tx: Database, session: SequencedSessionRow) {
         exists (select 1 from agent_tasks t
           where t.workspace_id = w.id and t.owner_session_id = ${session.id})
         or exists (select 1 from agent_task_groups g
-          where g.workspace_id = w.id and g.asker_session_id = ${session.id})), false) as "on",
+          where g.workspace_id = w.id and g.asker_session_id = ${session.id})
+        or exists (select 1 from agent_task_told told
+          where told.workspace_id = w.id and told.session_id = ${session.id})), false) as "on",
         exists (select 1 from ${update} where ${update.workspaceId} = w.id
           and ${update.sessionId} = ${session.id} and ${update.state} = 'pending'
           and ${isAgentTaskNewsSql}) as unread
@@ -524,22 +531,30 @@ export async function refreshAgentTaskNews(
   const its = on
     ? (await readAgentTaskNews(tx, scope, facts, now, { chat: session.id })).chats.get(session.id)
     : undefined;
+  const lost = on ? await lostAgentTasks(tx, scope, session.id) : [];
   // What the chat refuses stays news, and the next search takes the task back.
-  let messages = its ? (await writeMessages(tx, session, facts, its)).messages : [];
+  let { messages } = await writeMessages(
+    tx,
+    session,
+    facts,
+    its ?? { assignments: [], groups: [] },
+    lost,
+  );
   let old = unread;
   let held = false;
-  if (hold?.kind === "stop") {
+  if (waitEnds) {
     const work = messages.flatMap((message) => message.news.assignments);
-    const heard = await readHeldWork(tx, scope.workspaceId, session.id, unread, work);
-    held =
-      workOf({ assignments: work }).every((one) => heard.has(one)) &&
-      !(await othersStart(tx, session, hold));
-    if (held) {
-      // The new work that was to start it after a person's Stop is gone again. What
-      // the Stop holds stays unread.
-      messages = [];
-      old = unread.filter((row) => row.starts);
+    const others = await othersStart(tx, session, hold);
+    if (hold?.kind === "stop" && !others) {
+      const heard = await readHeldWork(tx, scope.workspaceId, session.id, unread, work);
+      held = workOf({ assignments: work }).every((one) => heard.has(one));
     }
+    // The new work that was to start it after a person's Stop is gone again. What
+    // the Stop holds stays unread.
+    if (held) old = unread.filter((row) => row.starts);
+    // Tasks it lost never start a turn.
+    const starts = others || work.length > 0 || messages.some((one) => one.news.groups.length > 0);
+    if (held || !starts) messages = [];
   }
   const added: { id: string; sourceId: string }[] = [];
   for (const message of messages) {
