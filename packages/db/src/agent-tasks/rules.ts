@@ -51,15 +51,37 @@ export function resultName(task: Pick<TaskFacts, "state" | "settledRevision">): 
   return `${task.state}.${task.settledRevision}`;
 }
 
+/** What a chat has read when it reads a task. */
+export type TaskWords = {
+  textRevision: number;
+  /** Even while the task is open. */
+  settledRevision: number;
+  /** Rises each time the last task it needs is settled, also after one was opened again. */
+  needsRevision: number;
+};
+
+export function readName(task: TaskWords): string {
+  return [task.textRevision, task.settledRevision, task.needsRevision].join(".");
+}
+
 /** Names what the owner has to know before it works on a task or settles it. */
-export function assignmentName(
-  task: Pick<TaskFacts, "ownerEpoch" | "settledRevision"> & {
-    textRevision: number;
-    /** Rises each time the last task it needs is settled, also after one was opened again. */
-    needsRevision: number;
-  },
-): string {
-  return [task.ownerEpoch, task.textRevision, task.settledRevision, task.needsRevision].join(".");
+export function assignmentName(task: TaskWords & Pick<TaskFacts, "ownerEpoch">): string {
+  return `${task.ownerEpoch}.${readName(task)}`;
+}
+
+/**
+ * What a chat that last read `read` knows of a task. `words`: its text, and what
+ * was said when it was last opened again. Only a chat that knows them may hand
+ * the task on, change it or open it again, because it stands behind all of it.
+ * `all`: also that what the task needs was settled anew. Only then does a change
+ * the chat makes itself leave its owner with nothing more to be told.
+ */
+export function knowsOf(read: string | null, task: TaskWords): { words: boolean; all: boolean } {
+  if (read === null) return { words: false, all: false };
+  const [text, settled, needs] = read.split(".").map(Number) as [number, number, number];
+  const lastOpened = task.settledRevision - (task.settledRevision % 2);
+  const words = text === task.textRevision && settled >= lastOpened;
+  return { words, all: words && needs === task.needsRevision };
 }
 
 /** One chat on the way up from a task that stands still: who asked for it, who asked for that. */
@@ -70,9 +92,10 @@ export type Asker = {
   gaveUpOnIt: boolean;
   /**
    * What it did about this standstill, in the place it still has. `acting`: it
-   * was told in the turn that runs now, or chose in that very turn to wait and
-   * still does. `passed`: it was told, and its turn ended normally without a
-   * wait. A turn that was cut off, or a wait that is over, counts as `untold`.
+   * was told in the turn that runs now, or in that very turn chose to wait, or
+   * asked a person, and still waits. `passed`: it was told, and its turn ended
+   * normally without either. A turn that was cut off, or a wait that is over,
+   * counts as `untold`, so the turn that ends the wait brings it again.
    */
   heard: "untold" | "acting" | "passed";
 };
@@ -99,8 +122,8 @@ export const NEWS_WAITS_AT_MOST_MS = 60 * 60_000;
  * together, when the last task of the group is settled. Problems, which are
  * dropped tasks and those that stand still, don't wait for that: they are told
  * at the 1st, 2nd, 4th, 8th and so on, and at the latest an hour after the last
- * ones. When what is left of the group stands still, results don't wait for it
- * longer than that hour either. What is untold comes along with any of these.
+ * ones. When nothing moves that the rest of the group waits for, results don't
+ * wait longer than that hour either. What is untold comes along with any of these.
  */
 export function groupIsDue(group: {
   untoldResults: number;
@@ -110,7 +133,10 @@ export function groupIsDue(group: {
   /** Since the asker last heard of the group, or null. */
   msSinceTold: number | null;
   allSettled: boolean;
-  /** A task in it stands still, and no other open one can be worked on. */
+  /**
+   * Its open tasks, everything under them and everything these need, also in
+   * other groups: none of it can be worked on, because it stands still or waits.
+   */
   atRest: boolean;
 }): boolean {
   const untold = group.untoldResults + group.untoldProblems;

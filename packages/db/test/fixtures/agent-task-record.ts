@@ -14,9 +14,10 @@ export type Step =
   | { do: "turn ended"; turn: number; how: "done" | "waited" | "cut_off" }
   | { do: "deleted"; chat: number }
   | { do: "begin"; now: number; chat: number; turn: number; told: string[] }
-  | { do: "create"; by: Actor; above: number | null; items: { owner: number; needs: number[] }[] }
+  | { do: "read"; by: Actor; task: number }
+  | { do: "create"; by: Actor | null; above: number | null; items: { owner: number; needs: number[] }[] }
   | { do: "give"; by: Actor | null; task: number; owner: number | null; ok: boolean }
-  | { do: "text"; task: number }
+  | { do: "text"; by: Actor | null; task: number; ok: boolean }
   | { do: "need"; task: number; needed: number; ok: boolean }
   | {
       do: "settle";
@@ -36,7 +37,7 @@ export type ChatRow = {
   stopped: string | null;
   gaveUp: string | null;
   turn: number | null;
-  waitTurn: number | null;
+  waitTurns: number[];
 };
 
 export const taskLine = (task: {
@@ -103,12 +104,34 @@ export class RecordingWorld extends TaskWorld {
   }
   private sinceCheck = 0;
 
+  /** Deleted with the last chat: top tasks and everything under them. */
+  private readonly gone = new Set<Task>();
+  private kept(): Task[] {
+    return this.tasks.filter((task) => !this.gone.has(task));
+  }
+  private forget(): void {
+    const left = (chat: Chat | null) => chat !== null && chat.now !== "deleted";
+    for (const top of this.kept()) {
+      // A person who asked without a chat is still there.
+      if (top.group.above || !top.group.askedBy || left(top.group.askedBy)) continue;
+      const tree = [top];
+      for (const task of tree) tree.push(...task.under);
+      const stays = tree.some(
+        (task) =>
+          task.state === "open" ||
+          left(task.owner) ||
+          [...task.neededBy].some((later) => later.state === "open"),
+      );
+      if (!stays) for (const task of tree) this.gone.add(task);
+    }
+  }
+
   private expect(): void {
     this.sinceCheck = 0;
     this.steps.push({
       do: "check",
       now: this.now,
-      tasks: this.tasks.map((task) =>
+      tasks: this.kept().map((task) =>
         taskLine({
           id: task.id,
           state: task.state,
@@ -122,17 +145,23 @@ export class RecordingWorld extends TaskWorld {
           openUnder: [...task.under].filter((other) => other.state === "open").length,
           above: task.group.above?.id ?? null,
           asker: this.asker(task.group)?.id ?? null,
-          group: numbers([...task.group.tasks].map((other) => other.id)),
+          group: numbers(
+            [...task.group.tasks].filter((other) => !this.gone.has(other)).map((other) => other.id),
+          ),
         }),
       ),
       news: this.chats.flatMap((chat) => this.told_(chat)).sort(),
       left: numbers(this.shown().map((task) => task.id)),
-      results: numbers(this.shownResults().map((task) => task.id)),
+      results: numbers(
+        this.shownResults()
+          .filter((task) => !this.gone.has(task))
+          .map((task) => task.id),
+      ),
     });
   }
 
-  private told_(chat: Chat): string[] {
-    const { tasks, groups } = this.news(chat);
+  private told_ = (chat: Chat): string[] => this.lines(chat, this.news(chat));
+  private lines(chat: Chat, { tasks, groups }: ReturnType<TaskWorld["news"]>): string[] {
     return newsLines(chat.id, {
       tasks: tasks.map((task) => ({ id: task.id, name: this.assignment(task) })),
       groups: groups.map(({ items }) => items.map(({ task, ...item }) => ({ ...item, id: task.id }))),
@@ -140,7 +169,7 @@ export class RecordingWorld extends TaskWorld {
   }
 
   private chat(chat: Chat): Step {
-    const idle = chat.turn === null && !chat.wait;
+    const idle = chat.turn === null && !this.isWaiting(chat);
     return {
       do: "chat",
       chat: chat.id,
@@ -148,7 +177,7 @@ export class RecordingWorld extends TaskWorld {
         stopped: chat.now === "stopped" ? String(chat.stops) : null,
         gaveUp: chat.hasGivenUp && idle ? String(chat.gaveUp) : null,
         turn: chat.turn,
-        waitTurn: chat.wait?.turn ?? null,
+        waitTurns: this.waitTurns(chat),
       },
     };
   }
@@ -158,7 +187,14 @@ export class RecordingWorld extends TaskWorld {
     this.step(() => super.stop(chat), () => [this.chat(chat)]);
   }
   override askPerson(chat: Chat): void {
-    this.step(() => super.askPerson(chat), () => [this.chat(chat)]);
+    const turn = chat.turn!;
+    this.step(() => super.askPerson(chat), () => [
+      { do: "turn ended", turn, how: "waited" },
+      this.chat(chat),
+    ]);
+  }
+  override answer(chat: Chat): void {
+    this.step(() => super.answer(chat), () => [this.chat(chat)]);
   }
   override comeBack(chat: Chat): void {
     this.step(() => super.comeBack(chat), () => [this.chat(chat)]);
@@ -167,7 +203,12 @@ export class RecordingWorld extends TaskWorld {
     this.step(() => super.giveUp(chat), () => [this.chat(chat)]);
   }
   override delete(chat: Chat): void {
-    this.step(() => super.delete(chat), () => [{ do: "deleted", chat: chat.id }]);
+    this.step(
+      () => {
+        super.delete(chat);
+        this.forget();
+      },
+      () => [{ do: "deleted", chat: chat.id }]);
   }
   override end(chat: Chat, normally: boolean, waitsUntil: number | null = null): void {
     if (chat.turn !== null) {
@@ -177,14 +218,26 @@ export class RecordingWorld extends TaskWorld {
     this.step(() => super.end(chat, normally, waitsUntil), () => [this.chat(chat)]);
   }
   override begin(chat: Chat): ReturnType<TaskWorld["begin"]> {
-    const told = this.told_(chat).sort();
+    // The wait ends before the turn is told anything.
+    chat.wait = null;
+    const before = this.chat(chat);
     return this.step(
       () => super.begin(chat),
-      ({ turn }) => [{ do: "begin", now: this.now, chat: chat.id, turn, told }, this.chat(chat)],
+      ({ turn, ...news }) => [
+        before,
+        { do: "begin", now: this.now, chat: chat.id, turn, told: this.lines(chat, news).sort() },
+        this.chat(chat),
+      ],
+    );
+  }
+  override read(chat: Chat, task: Task): void {
+    this.step(
+      () => super.read(chat, task),
+      () => (chat.turn === null ? [] : [{ do: "read", by: this.actor(chat), task: task.id }]),
     );
   }
   override create(
-    askedBy: Chat,
+    askedBy: Chat | null,
     above: Task | null,
     items: { owner: Chat; needs: number[] }[],
   ): Group {
@@ -193,7 +246,7 @@ export class RecordingWorld extends TaskWorld {
       () => [
         {
           do: "create",
-          by: this.actor(askedBy),
+          by: askedBy && this.actor(askedBy),
           above: above?.id ?? null,
           items: items.map((item) => ({ owner: item.owner.id, needs: item.needs })),
         },
@@ -214,9 +267,11 @@ export class RecordingWorld extends TaskWorld {
       ],
     );
   }
-  override changeText(task: Task): void {
-    if (task.state !== "open") return;
-    this.step(() => super.changeText(task), () => [{ do: "text", task: task.id }]);
+  override changeText(task: Task, by: Chat | null = null): boolean {
+    return this.step(
+      () => super.changeText(task, by),
+      (ok) => [{ do: "text", by: by && this.actor(by), task: task.id, ok }],
+    );
   }
   override addNeed(task: Task, needed: Task): boolean {
     return this.step(

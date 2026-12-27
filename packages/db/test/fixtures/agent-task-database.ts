@@ -12,6 +12,7 @@ import {
   tellAgentTaskNews,
 } from "../../src/agent-tasks/news";
 import {
+  noteAgentTasksRead,
   addAgentTaskNeed,
   type AgentTaskActor,
   type AgentTaskAnswer,
@@ -35,7 +36,8 @@ export const MADE_UP: AgentTaskChatFacts = {
 export async function makeUpChatFacts(admin: Sql): Promise<void> {
   await admin.unsafe(`
     create table made_up_chats (
-      workspace_id uuid, id uuid primary key, stopped text, gave_up text, turn_id uuid, wait_turn_id uuid);
+      workspace_id uuid, id uuid primary key, stopped text, gave_up text, turn_id uuid,
+      wait_turn_ids uuid[] not null default '{}');
     create table made_up_turns (id uuid primary key, ended text);
     grant select, insert, update, delete on made_up_chats, made_up_turns to opengeni_app;`);
 }
@@ -109,13 +111,10 @@ export async function takeSteps(
         })),
       ),
     });
-  const textOf = async (tx: Database, task: string) =>
-    (
-      await rawRows<{ revision: number }>(
-        tx,
-        sql`select text_revision as revision from agent_tasks where id = ${task}`,
-      )
-    )[0]!.revision;
+  /** The chats that changed since the last check, and whether nothing else did. */
+  let changed: string[] = [];
+  let onlyChats = false;
+  let before: { now: number; news: string[] } | null = null;
 
   for (const [index, step] of steps.entries()) {
     const now = "now" in step ? new Date(START + step.now) : new Date(START);
@@ -125,6 +124,8 @@ export async function takeSteps(
       problems.push(`${at}: ${what} is ${JSON.stringify(got)}, not ${JSON.stringify(wanted)}`);
     };
     const ok = (answer: AgentTaskAnswer, wanted: boolean) => same("the answer", answer.ok, wanted);
+    if (step.do === "chat") changed.push(chats[step.chat]!);
+    else if (step.do !== "turn ended" && step.do !== "check") onlyChats = false;
     switch (step.do) {
       case "chat": {
         const { row } = step;
@@ -132,7 +133,7 @@ export async function takeSteps(
           stopped: row.stopped,
           gave_up: row.gaveUp,
           turn_id: row.turn === null ? null : turnId(row.turn),
-          wait_turn_id: row.waitTurn === null ? null : turnId(row.waitTurn),
+          wait_turn_ids: row.waitTurns.map(turnId),
         };
         await admin`update made_up_chats set ${admin(chatRow)} where id = ${chats[step.chat]!}`;
         break;
@@ -144,7 +145,9 @@ export async function takeSteps(
         const chat = chats[step.chat]!;
         await run(async (tx) => {
           await tx.execute(sql`select id from sessions where id = ${chat} for update nowait`);
-          await dropTasksOfDeletedChats(tx, scope, [chat]);
+          await dropTasksOfDeletedChats(tx, scope, facts, [chat]);
+          await tx.execute(sql`delete from made_up_turns turn where id in (
+            select turn_id from agent_task_told where session_id = ${chat})`);
           await tx.execute(sql`delete from made_up_chats where id = ${chat}`);
         });
         await admin`delete from sessions where id = ${chat}`;
@@ -165,6 +168,15 @@ export async function takeSteps(
             now,
           );
         });
+        break;
+      }
+      case "read": {
+        const { sessionId, turnId: turn } = actor(step.by);
+        await run((tx) =>
+          noteAgentTasksRead(tx, scope, { sessionId: sessionId!, turnId: turn! }, [
+            tasks[step.task]!,
+          ]),
+        );
         break;
       }
       case "create": {
@@ -195,11 +207,10 @@ export async function takeSteps(
       }
       case "give":
         ok(
-          await run(async (tx) =>
-            giveAgentTask(tx, scope, actor(step.by), {
+          await run((tx) =>
+            giveAgentTask(tx, scope, facts, actor(step.by), {
               taskId: tasks[step.task]!,
               owner: step.owner === null ? null : chats[step.owner]!,
-              textKnown: await textOf(tx, tasks[step.task]!),
             }),
           ),
           step.ok,
@@ -208,13 +219,12 @@ export async function takeSteps(
       case "text":
         ok(
           await run((tx) =>
-            changeAgentTaskText(tx, scope, person, {
+            changeAgentTaskText(tx, scope, facts, actor(step.by), {
               taskId: tasks[step.task]!,
-              title: "Changed",
               body: "Something else.",
             }),
           ),
-          true,
+          step.ok,
         );
         break;
       case "need":
@@ -249,28 +259,28 @@ export async function takeSteps(
       case "drop":
         ok(
           await run((tx) =>
-            dropAgentTask(tx, scope, actor(step.by), { taskId: tasks[step.task]!, say: "Not needed." }),
+            dropAgentTask(tx, scope, facts, actor(step.by), { taskId: tasks[step.task]!, say: "Not needed." }),
           ),
           step.ok,
         );
         break;
       case "reopen":
         ok(
-          await run(async (tx) =>
-            reopenAgentTask(tx, scope, actor(step.by), {
+          await run((tx) =>
+            reopenAgentTask(tx, scope, facts, actor(step.by), {
               taskId: tasks[step.task]!,
               say: "Something is missing.",
-              textKnown: await textOf(tx, tasks[step.task]!),
             }),
           ),
           step.ok,
         );
         break;
       case "check": {
-        const { rows, news, standstills, results } = await run(async (tx) => ({
+        const { rows, news, standstills, after, results } = await run(async (tx) => ({
           rows: await readRows(tx, scope),
           news: await readAgentTaskNews(tx, scope, facts, now, "everything"),
-          standstills: await readAgentTaskNews(tx, scope, facts, now, "standstills"),
+          standstills: await readAgentTaskNews(tx, scope, facts, now, { after: chats }),
+          after: await readAgentTaskNews(tx, scope, facts, now, { after: changed }),
           results: await readAgentTaskResultsLeft(tx, scope, facts),
         }));
         for (const [task, row] of rows.entries()) {
@@ -284,11 +294,33 @@ export async function takeSteps(
         }
         same("how many tasks", rows.length, step.tasks.length);
         same("the news", [...news.chats].flatMap(([chat, own]) => lines(chat, own)).sort(), step.news);
-        // After a stop the same chats hear of the same standing tasks.
+        const stands = (lines_: string[]) => lines_.filter((line) => line.includes(" stands "));
+        const heardAfter = [...after.chats].flatMap(([chat, own]) => lines(chat, own));
+        // What is new because of these chats is found without reading everything.
+        same(
+          "news after a chat changed",
+          stands(step.news).filter(
+            (line) =>
+              onlyChats &&
+              before?.now === step.now &&
+              !before.news.includes(line) &&
+              !heardAfter.includes(line),
+          ),
+          [],
+        );
+        same(
+          "more news after a chat changed than there is",
+          heardAfter.filter((line) => !step.news.includes(line)),
+          [],
+        );
+        changed = [];
+        onlyChats = true;
+        before = { now: step.now, news: step.news };
+        // After all have changed the same chats hear of the same standing tasks.
         same(
           "news of what stands still",
           [...standstills.chats].flatMap(([chat, own]) => lines(chat, own)).sort(),
-          step.news.filter((line) => line.includes(" stands ")),
+          stands(step.news),
         );
         same("what is left to a person", numbers(news.left.map((id) => numberOf.get(id)!)), step.left);
         same("results left", numbers(results.map((id) => numberOf.get(id)!)), step.results);

@@ -8,13 +8,12 @@ import { createDb, type Database, type DbClient, rawRows, withWorkspaceRls } fro
 import type { AgentTaskChatFacts } from "../src/agent-tasks/facts";
 import {
   addAgentTaskNeed,
-  agentTaskTextKnownTo,
   changeAgentTaskText,
   createAgentTasks,
   dropAgentTask,
   dropTasksOfDeletedChats,
   giveAgentTask,
-  noteAgentTaskTextRead,
+  noteAgentTasksRead,
   reopenAgentTask,
   settleAgentTask,
 } from "../src/agent-tasks/write";
@@ -122,11 +121,11 @@ const PLANTED: Record<string, Planted> = {
     turns: sql`(select id, replace(ended, 'waited', 'done') as ended from made_up_turns)`,
   }),
   "a second stop is the first one": facts({
-    chats: sql`(select workspace_id, id, left(stopped, 0) as stopped, gave_up, turn_id, wait_turn_id
-      from made_up_chats)`,
+    chats: sql`(select workspace_id, id, left(stopped, 0) as stopped, gave_up, turn_id,
+      wait_turn_ids from made_up_chats)`,
   }),
   "a chat that waits isn't seen to": facts({
-    chats: sql`(select workspace_id, id, stopped, gave_up, turn_id, null::uuid as wait_turn_id
+    chats: sql`(select workspace_id, id, stopped, gave_up, turn_id, '{}'::uuid[] as wait_turn_ids
       from made_up_chats)`,
   }),
 };
@@ -304,18 +303,18 @@ describe("writes at the same time", () => {
           ]);
         }
         if (roll < 0.75) {
-          const input = { taskId: task.id, owner, textKnown: 1 };
-          return await giveAgentTask(tx, scope, person, input);
+          return await giveAgentTask(tx, scope, MADE_UP, person, { taskId: task.id, owner });
         }
         if (roll < 0.9) {
           const input = { taskId: task.id, needsTaskId: pick(rows).id };
           return await addAgentTaskNeed(tx, scope, person, input);
         }
         if (roll < 0.95) {
-          return await dropAgentTask(tx, scope, person, { taskId: task.id, say: "Not needed." });
+          const input = { taskId: task.id, say: "Not needed." };
+          return await dropAgentTask(tx, scope, MADE_UP, person, input);
         }
-        const again = { taskId: task.id, say: "Once more.", textKnown: 1 };
-        return await reopenAgentTask(tx, scope, person, again);
+        const again = { taskId: task.id, say: "Once more." };
+        return await reopenAgentTask(tx, scope, MADE_UP, person, again);
       });
       if (!answer.ok) refusals.add(answer.why);
     };
@@ -325,7 +324,7 @@ describe("writes at the same time", () => {
         try {
           await run(world, async (tx) => {
             await tx.execute(sql`select id from sessions where id = ${chat} for update nowait`);
-            await dropTasksOfDeletedChats(tx, scope, [chat]);
+            await dropTasksOfDeletedChats(tx, scope, MADE_UP, [chat]);
           });
           return;
         } catch (error) {
@@ -353,6 +352,15 @@ describe("writes at the same time", () => {
   });
 });
 
+/** A chat in a turn that is running. */
+const inTurn = async (sessionId: string) => {
+  const turnId = crypto.randomUUID();
+  await shared!.admin`insert into made_up_turns (id) values (${turnId})`;
+  return { ...chatActor(sessionId), sessionId, turnId };
+};
+const read = (world: World, by: Awaited<ReturnType<typeof inTurn>>, taskId: string) =>
+  run(world, (tx) => noteAgentTasksRead(tx, world.scope, by, [taskId]));
+
 describe("who may do what", () => {
   test("a stranger may do nothing, and only the owner or the nearest asker adds parts", async () => {
     const world = await agentTaskWorkspace(client.db, shared!.admin, 4);
@@ -361,22 +369,22 @@ describe("who may do what", () => {
     const [top] = (await make(world, lead, null, [middle])) as [string];
     const [part] = (await make(world, middle, top, [worker])) as [string];
     const refused = { ok: false as const, why: "not_allowed" as const };
-    const as = <T>(chat: string, act: (tx: Database, by: ReturnType<typeof chatActor>) => T) =>
-      run(world, async (tx) => await act(tx, chatActor(chat)));
+    type By = Awaited<ReturnType<typeof inTurn>>;
+    const as = async <T>(chat: string, act: (tx: Database, by: By) => Promise<T>) => {
+      const by = await inTurn(chat);
+      await read(world, by, part);
+      return await run(world, (tx) => act(tx, by));
+    };
     const add = (chat: string) =>
       as(chat, (tx, by) =>
         createAgentTasks(tx, scope, by, part, [{ title: "More", body: "", owner: null }]),
       );
     const give = (chat: string) =>
-      as(chat, (tx, by) =>
-        giveAgentTask(tx, scope, by, { taskId: part, owner: worker, textKnown: 1 }),
-      );
+      as(chat, (tx, by) => giveAgentTask(tx, scope, MADE_UP, by, { taskId: part, owner: worker }));
     const drop = (chat: string) =>
-      as(chat, (tx, by) => dropAgentTask(tx, scope, by, { taskId: part, say: "No." }));
+      as(chat, (tx, by) => dropAgentTask(tx, scope, MADE_UP, by, { taskId: part, say: "No." }));
     const change = (chat: string) =>
-      as(chat, (tx, by) =>
-        changeAgentTaskText(tx, scope, by, { taskId: part, title: "Else", body: "" }),
-      );
+      as(chat, (tx, by) => changeAgentTaskText(tx, scope, MADE_UP, by, { taskId: part, body: "" }));
     for (const act of [add, give, drop, change]) expect(await act(stranger)).toEqual(refused);
     // The one who asked for the task above may change it, but not add to it.
     expect(await add(lead)).toEqual(refused);
@@ -387,40 +395,99 @@ describe("who may do what", () => {
     expect((await add(middle)).ok).toBe(true);
   });
 
-  test("a task isn't handed on or opened again by a chat that hasn't read its text", async () => {
+  test("a chat that hasn't read a task as it is can't stand behind it", async () => {
     const world = await agentTaskWorkspace(client.db, shared!.admin, 3);
     const { scope } = world;
     const [lead, a, b] = world.chats as [string, string, string];
-    const turnId = crypto.randomUUID();
-    await shared!.admin`insert into made_up_turns (id) values (${turnId})`;
-    const by = chatActor(lead, turnId);
+    const by = await inTurn(lead);
     const made = await run(world, (tx) =>
       createAgentTasks(tx, scope, by, null, [{ title: "Task", body: "Text one", owner: a }]),
     );
     if (!made.ok) throw new Error(made.why);
     const taskId = made.tasks[0]!.id;
     const give = () =>
-      run(world, async (tx) => {
-        const textKnown = await agentTaskTextKnownTo(tx, scope, MADE_UP, taskId, lead);
-        return await giveAgentTask(tx, scope, by, { taskId, owner: b, textKnown });
-      });
+      run(world, (tx) => giveAgentTask(tx, scope, MADE_UP, by, { taskId, owner: b }));
+    const change = (who: typeof by | typeof person, title?: string, body?: string) =>
+      run(world, (tx) => changeAgentTaskText(tx, scope, MADE_UP, who, { taskId, title, body }));
+    const texts = async () => {
+      const [row] = await shared!.admin`select title, body from agent_tasks where id = ${taskId}`;
+      return [row!.title, row!.body];
+    };
+    const changed = { ok: false as const, why: "changed" as const };
     // It wrote the first text itself.
     expect(await give()).toEqual({ ok: true });
-    await run(world, (tx) =>
-      changeAgentTaskText(tx, scope, person, { taskId, title: "Task", body: "Text two" }),
-    );
-    expect(await give()).toEqual({ ok: false, why: "changed" });
-    await run(world, (tx) =>
-      noteAgentTaskTextRead(tx, scope, { sessionId: lead, turnId }, [{ taskId, textRevision: 2 }]),
-    );
+    await change(person, undefined, "Text\u0000 two");
+    expect(await texts()).toEqual(["Task", "Text two"]);
+    // A new title would make the body its own.
+    expect(await change(by, "Title")).toEqual(changed);
+    expect(await give()).toEqual(changed);
+    await read(world, by, taskId);
+    expect(await change(by, "Title")).toEqual({ ok: true });
+    expect(await texts()).toEqual(["Title", "Text two"]);
     expect(await give()).toEqual({ ok: true });
     // Reading it in a turn that was cut off doesn't count.
-    await shared!.admin`update made_up_turns set ended = 'cut_off' where id = ${turnId}`;
-    expect(await give()).toEqual({ ok: false, why: "changed" });
-    await run(world, (tx) => dropAgentTask(tx, scope, person, { taskId, say: "Stop." }));
-    const reopen = (textKnown: number) =>
-      run(world, (tx) => reopenAgentTask(tx, scope, by, { taskId, say: "Go on.", textKnown }));
-    expect(await reopen(1)).toEqual({ ok: false, why: "changed" });
-    expect(await reopen(2)).toEqual({ ok: true });
+    await shared!.admin`update made_up_turns set ended = 'cut_off' where id = ${by.turnId}`;
+    expect(await give()).toEqual(changed);
+    // Nor does having read it before it was opened again with other words.
+    const later = await inTurn(lead);
+    const drop = () =>
+      run(world, (tx) => dropAgentTask(tx, scope, MADE_UP, person, { taskId, say: "Stop." }));
+    const reopen = (who: typeof later | typeof person) =>
+      run(world, (tx) => reopenAgentTask(tx, scope, MADE_UP, who, { taskId, say: "Go on." }));
+    await read(world, later, taskId);
+    await drop();
+    expect(await reopen(later)).toEqual({ ok: true });
+    await drop();
+    await reopen(person);
+    await drop();
+    expect(await reopen(later)).toEqual(changed);
+  });
+
+  test("a deletion leaves a person's own tasks and what others had left to a person", async () => {
+    const world = await agentTaskWorkspace(client.db, shared!.admin, 4);
+    const { scope } = world;
+    const [lead, owner, second, unrelated] = world.chats as [string, string, string, string];
+    const [handedBack] = (await make(world, lead, null, [owner])) as [string];
+    const own = await run(world, (tx) =>
+      createAgentTasks(tx, scope, person, null, [{ title: "Mine", body: "", owner: second }]),
+    );
+    if (!own.ok) throw new Error(own.why);
+    const remove = (chat: string) =>
+      run(world, async (tx) => {
+        await dropTasksOfDeletedChats(tx, scope, MADE_UP, [chat]);
+        await tx.execute(sql`delete from made_up_chats where id = ${chat}`);
+      });
+    await remove(lead);
+    await run(world, (tx) =>
+      giveAgentTask(tx, scope, MADE_UP, person, { taskId: handedBack, owner: null }),
+    );
+    await remove(unrelated);
+    await remove(second);
+    const rows = await shared!.admin`select state from agent_tasks
+      where id = any(${[handedBack, own.tasks[0]!.id]}::uuid[])`;
+    expect(rows.map((row) => row.state)).toEqual(["open", "open"]);
+  });
+
+  test("a count on a task the reader can't see is an error, never a wrong number", async () => {
+    const world = await agentTaskWorkspace(client.db, shared!.admin, 2);
+    const [lead, a] = world.chats as [string, string];
+    const [top] = (await make(world, lead, null, [lead])) as [string];
+    const [part] = (await make(world, lead, top, [a])) as [string];
+    await shared!.admin.unsafe(`create policy planted on agent_tasks as restrictive
+      using (current_setting('planted.hides', true) is distinct from id::text)`);
+    try {
+      const settle = run(world, async (tx) => {
+        await tx.execute(sql`select set_config('planted.hides', ${top}, true)`);
+        return await settleAgentTask(tx, world.scope, MADE_UP, chatActor(a) as never, {
+          taskId: part,
+          state: "done",
+          say: "Done.",
+          known: "1.1.0.0",
+        });
+      });
+      await expect(settle).rejects.toThrow("missing");
+    } finally {
+      await shared!.admin`drop policy planted on agent_tasks`;
+    }
   });
 });

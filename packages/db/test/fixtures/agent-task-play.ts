@@ -1,8 +1,9 @@
 // Plays chats that work through a random graph of agent tasks, without models.
 // They split work, finish it, hand it on or back, stop, come back, are deleted,
-// wait for a person or for something outside, are cut off right after they were
+// ask a person or wait for something outside, are cut off right after they were
 // told something, are told something and do nothing, answer twice or too late,
-// and change what is wanted while others work. Everything follows from the seed.
+// and change what is wanted or open it again while others work. A person does the
+// last two as well, and asks for tasks of their own. Everything follows from the seed.
 //
 // After every step StandstillCheck looks at it from outside. What each chat has
 // been told, and whether it had to be told then, is counted here as well, never
@@ -64,6 +65,8 @@ type Turn = {
   /** News it still has to act on: a standing task, or a settled one. */
   todo: Task[];
   waitsUntil: number | null;
+  /** It ends with a question to a person. */
+  asks: boolean;
   /** It has a task it could work on and does nothing. */
   lazy: boolean;
   /** What it was told in this turn, to take back if it is cut off. */
@@ -92,6 +95,40 @@ export function playAgentTasks(input: PlayInput): PlayResult {
 
   const living = () => world.chats.filter((chat) => chat.now === "goes");
   const alive = () => world.chats.filter((chat) => chat.now !== "deleted");
+  const readKey = (chat: Chat, task: Task) =>
+    `${chat.id} read #${task.id}: text ${task.textRevision}, opened ${Math.floor(task.settledRevision / 2)}`;
+  /** Read in a turn that isn't cut off later. Reading twice is fine. */
+  const note = (chat: Chat, what: string) => {
+    if (chat.turn === null || heard.has(what)) return;
+    heard.add(what);
+    turns.get(chat)?.heard.push(what);
+  };
+  const reads = (chat: Chat, task: Task) => {
+    world.read(chat, task);
+    note(chat, readKey(chat, task));
+    note(chat, `${readKey(chat, task)}, needs ${task.needsRevision}`);
+  };
+  /**
+   * A chat changes a task itself, now and then without having read it as it is.
+   * It may only do so if it had, and then knows the rest of it as before.
+   */
+  const changes = (chat: Chat, task: Task, change: () => boolean): boolean => {
+    if (rng.chance(0.8)) reads(chat, task);
+    const words = heard.has(readKey(chat, task));
+    const all = heard.has(`${readKey(chat, task)}, needs ${task.needsRevision}`);
+    if (!change()) {
+      if (!words) refused.unread = (refused.unread ?? 0) + 1;
+      return false;
+    }
+    if (!words) problems.add(`#${task.id} was changed by a chat that hadn't read it as it was`);
+    note(chat, readKey(chat, task));
+    if (all) note(chat, `${readKey(chat, task)}, needs ${task.needsRevision}`);
+    if (task.owner === chat && all) learn(chat, task);
+    else if (world.workable(chat).includes(task) && !world.news(chat).tasks.includes(task)) {
+      problems.add(`#${task.id}: its owner changed it and isn't told what it doesn't know of it`);
+    }
+    return true;
+  };
   const place = (group: Group) =>
     group.above ? `#${group.above.id}/${group.above.ownerEpoch}` : `group ${group.id}`;
   const resultRead = (chat: Chat, task: Task) =>
@@ -101,7 +138,7 @@ export function playAgentTasks(input: PlayInput): PlayResult {
     known.set(task, { chat, name: world.assignment(task) });
   };
 
-  const create = (chat: Chat, above: Task | null, count: number) => {
+  const create = (chat: Chat | null, above: Task | null, count: number) => {
     const group = world.create(
       chat,
       above,
@@ -113,8 +150,15 @@ export function playAgentTasks(input: PlayInput): PlayResult {
         return { owner: rng.pick(alive())!, needs: [...needs] };
       }),
     );
-    for (const task of group.tasks) if (task.owner === chat) learn(chat, task);
+    if (!chat) return;
+    for (const task of group.tasks) {
+      note(chat, readKey(chat, task));
+      note(chat, `${readKey(chat, task)}, needs ${task.needsRevision}`);
+      if (task.owner === chat) learn(chat, task);
+    }
   };
+
+  const topOf = (task: Task): Task => (task.group.above ? topOf(task.group.above) : task);
 
   /** Drops along with a task what is under it, but never what an open task still needs. */
   const dropping = (dropped: Task | null, change: () => void) => {
@@ -170,24 +214,35 @@ export function playAgentTasks(input: PlayInput): PlayResult {
     turns.get(chat)?.heard.push(what);
   };
 
-  /** By the checker's own word: one of its tasks stands still, and nothing else in it can go on. */
+  /** By the checker's own word: nothing its open tasks wait for, near or far, can go on. */
   const rests = (seen: Seen, group: Group) => {
-    const left = [...group.tasks]
-      .map((task) => seen.tasks.get(task.id)!)
-      .filter((task) => task.open && !task.waitsFor.some((id) => seen.tasks.get(id)!.open));
-    return left.length > 0 && left.every((task) => check.standstill(seen, task) !== null);
+    const left = new Set<number>();
+    const visit = (id: number): boolean => {
+      const task = seen.tasks.get(id)!;
+      if (!task.open || left.has(id)) return true;
+      left.add(id);
+      const open = task.waitsFor.filter((other) => seen.tasks.get(other)!.open);
+      return open.length > 0 ? open.every(visit) : check.standstill(seen, task) !== null;
+    };
+    return [...group.tasks].every((task) => visit(task.id)) && left.size > 0;
   };
 
   /** Results somebody ought to know of by now. */
   const checkResults = (seen: Seen) => {
     const shown = new Set(world.shownResults());
+    for (const { id, group } of shown) {
+      const chat = group.askedBy;
+      if (chat && heard.has(resultRead(chat, world.tasks[id]!))) {
+        problems.add(`the result of #${id} is shown, but the chat that asked had read it`);
+      }
+    }
     for (const group of world.groups) {
       if (group.above && group.above.state !== "open") continue;
-      const asker = world.asker(group);
+      const asker = group.above ? group.above.owner : group.askedBy;
       const untold = [...group.tasks].filter(
         (task) => task.state !== "open" && (!asker || !heard.has(resultRead(asker, task))),
       );
-      if (!asker || asker.now === "stopped") {
+      if (!asker || asker.now !== "goes") {
         const lost = group.above ? undefined : untold.find((task) => !shown.has(task));
         if (lost) problems.add(`nobody can be told the result of #${lost.id}, or sees it`);
         heldSince.delete(group);
@@ -213,6 +268,7 @@ export function playAgentTasks(input: PlayInput): PlayResult {
       steps: 1 + rng.below(4),
       todo: [],
       waitsUntil: null,
+      asks: false,
       lazy: rng.chance(0.06),
       heard: [],
       pace: new Map(),
@@ -224,6 +280,8 @@ export function playAgentTasks(input: PlayInput): PlayResult {
     for (const task of tasks) {
       const name = world.assignment(task);
       hear(chat, `${chat.id}: assignment ${name} of #${task.id}`);
+      note(chat, readKey(chat, task));
+      note(chat, `${readKey(chat, task)}, needs ${task.needsRevision}`);
       learn(chat, task);
     }
     for (const { group, items } of groups) {
@@ -256,7 +314,9 @@ export function playAgentTasks(input: PlayInput): PlayResult {
     const turn = turns.get(chat);
     if (!turn) return;
     turns.delete(chat);
-    check.turnEnded(chat.turn!, !normally ? "cut off" : turn.waitsUntil !== null ? "waited" : "done");
+    check.turnEnded(chat.turn!, 
+      !normally ? "cut off" : turn.asks || turn.waitsUntil !== null ? "waited" : "done",
+    );
     if (normally) return;
     for (const what of turn.heard) heard.delete(what);
     for (const [key, before] of turn.pace) pace.set(key, before);
@@ -266,18 +326,19 @@ export function playAgentTasks(input: PlayInput): PlayResult {
     if (task.state === "open") {
       if (!world.standstill(task)) return;
       const roll = rng.below(100);
-      if (roll < 65) world.give(task, rng.pick(living()) ?? chat, chat);
-      else if (roll < 75) {
-        if (world.give(task, chat, chat)) learn(chat, task);
-      } else if (roll < 80) {
+      if (roll < 65) {
+        changes(chat, task, () => world.give(task, rng.pick(living()) ?? chat, chat));
+      } else if (roll < 75) changes(chat, task, () => world.give(task, chat, chat));
+      else if (roll < 80) {
         let dropped = false;
         dropping(task, () => {
           dropped = world.drop(task, chat);
         });
         if (dropped) did(chat, task);
-      } else if (roll < 88) turn.waitsUntil = world.now + STEP * (1 + rng.below(400));
+      } else if (roll < 86) turn.waitsUntil = world.now + STEP * (1 + rng.below(400));
+      else if (roll < 92) turn.asks = true;
       // Otherwise it does nothing, and the next chat up is responsible.
-    } else if ((reopened.get(task) ?? 0) < 2 && rng.chance(0.1) && world.reopen(task, chat)) {
+    } else if ((reopened.get(task) ?? 0) < 2 && rng.chance(0.1) && changes(chat, task, () => world.reopen(task, chat))) {
       reopened.set(task, (reopened.get(task) ?? 0) + 1);
       // An old "done" may still be on its way.
       const last = known.get(task);
@@ -298,6 +359,19 @@ export function playAgentTasks(input: PlayInput): PlayResult {
         settle(chat, mine, last.name, "dropped");
         return;
       }
+    }
+    if (rng.chance(0.08)) {
+      // It says something else about what it asked for, half the time of what it owns itself.
+      const own = rng.chance(0.5);
+      const asked = rng.pick(
+        world.tasks.filter(
+          (task) =>
+            task.state === "open" &&
+            world.asker(task.group) === chat &&
+            (!own || task.owner === chat),
+        ),
+      );
+      if (asked) changes(chat, asked, () => world.changeText(asked, chat));
     }
     const task = rng.pick(
       world.workable(chat).filter((mine) => known.get(mine)?.chat === chat),
@@ -328,8 +402,8 @@ export function playAgentTasks(input: PlayInput): PlayResult {
       }
     }
     if (rng.chance(0.04)) {
-      world.give(task, rng.chance(0.5) ? null : (rng.pick(living()) ?? null));
-      late.push({ chat, task, name });
+      const to = rng.chance(0.5) ? null : (rng.pick(living()) ?? null);
+      if (changes(chat, task, () => world.give(task, to, chat))) late.push({ chat, task, name });
       return;
     }
     // The text may change between what the chat last read and its answer.
@@ -353,9 +427,11 @@ export function playAgentTasks(input: PlayInput): PlayResult {
     if (turn.steps > 0 || turn.todo.length > 0) return;
     // It may wait for a build, whatever it was told.
     if (rng.chance(0.05)) turn.waitsUntil ??= world.now + STEP * (1 + rng.below(1000));
-    const gaveUp = turn.lazy && turn.waitsUntil === null && world.workable(chat).length > 0;
+    const waits = turn.asks || turn.waitsUntil !== null;
+    const gaveUp = turn.lazy && !waits && world.workable(chat).length > 0;
     end(chat, true);
     if (gaveUp) world.giveUp(chat);
+    else if (turn.asks) world.askPerson(chat);
     else world.end(chat, true, turn.waitsUntil);
   };
 
@@ -368,22 +444,39 @@ export function playAgentTasks(input: PlayInput): PlayResult {
       }
       end(chat, false);
       world.stop(chat);
-    } else if (rng.chance(0.02) && chat.now === "goes") {
-      const turn = turns.get(chat);
-      if (turn) turn.waitsUntil = null;
+    } else if (rng.chance(0.02) && chat.now === "goes" && chat.turn !== null) {
+      turns.get(chat)!.asks = true;
       end(chat, true);
       world.askPerson(chat);
     } else if (rng.chance(0.004) && alive().length > 3) {
       end(chat, false);
+      const before = world.tasks
+        .filter((task) => task.state === "open")
+        .map((task) => ({ task, top: topOf(task), owner: topOf(task).owner }));
       dropping(null, () => world.delete(chat));
+      for (const { task, top, owner } of before) {
+        if (task.state === "open") continue;
+        const asked = top.group.askedBy;
+        if (asked === chat || (asked?.now === "deleted" && owner === chat)) continue;
+        problems.add(`#${task.id} was dropped with chat ${chat.id}, which had no part in it`);
+      }
     }
     if (rng.chance(0.03)) world.changeText(rng.pick(world.tasks)!);
+    if (rng.chance(0.01)) {
+      const task = rng.pick(world.tasks)!;
+      if ((reopened.get(task) ?? 0) < 2 && world.reopen(task)) {
+        reopened.set(task, (reopened.get(task) ?? 0) + 1);
+      }
+    }
   };
 
   const recover = () => {
     for (const chat of world.chats) {
-      if ((chat.now === "stopped" || chat.now === "person") && rng.chance(0.015)) {
-        world.comeBack(chat);
+      if (chat.now === "stopped" && rng.chance(0.015)) world.comeBack(chat);
+      const idle = chat.now === "goes" && chat.turn === null;
+      if (idle && chat.asked !== null && rng.chance(0.015)) {
+        world.answer(chat);
+        begin(chat);
       }
       // What it waited for has come, or its time is up: a turn starts.
       if (chat.now === "goes" && chat.turn === null && (chat.wait?.until ?? Infinity) <= world.now) {
@@ -410,8 +503,9 @@ export function playAgentTasks(input: PlayInput): PlayResult {
 
   // One task its asker owns itself, and a few asked by chats that own nothing.
   create(world.chats[0]!, null, 1);
+  // A person asks for some without a chat.
   for (let index = rng.below(4); index > 0; index -= 1) {
-    create(rng.pick(world.chats)!, null, 1 + rng.below(4));
+    create(rng.chance(0.3) ? null : rng.pick(world.chats)!, null, 1 + rng.below(4));
   }
 
   const quietAfter = STEP * input.tasks * 25;

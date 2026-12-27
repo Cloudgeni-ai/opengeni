@@ -2,9 +2,14 @@
 //
 // Lock order: chats by id, then the workspace's row in agent_task_counters. So
 // writes in one workspace happen one after the other, and a check for circles
-// can't be overtaken. A caller that already holds a chat it named keeps it. A
-// chat that is being deleted is held for update, so that caller takes the
-// counter row without waiting (`dropTasksOfDeletedChats`).
+// can't be overtaken. A caller may hold chats as an ordinary update of them does
+// (FOR NO KEY UPDATE), but none FOR UPDATE: a write may also point to chats it
+// didn't name, and would wait for that lock. Only a deletion holds chats that
+// way, so it takes the counter row without waiting (`dropTasksOfDeletedChats`).
+//
+// Rights are checked here, from the asking chat. Row-level security must not
+// hide anything meanwhile, so the transaction runs without a person: a count on
+// a hidden task would silently stay as it was.
 import { type SQL, sql } from "drizzle-orm";
 import { rawRows } from "../database";
 import {
@@ -17,14 +22,16 @@ import {
   agentTaskTold,
 } from "../schema";
 import { anyOf } from "../sql-arrays";
+import { storedText } from "../stored-text";
 import {
   type AgentTaskChatFacts,
   type AgentTaskScope,
   type AgentTaskTx,
+  readNameSql,
   toldCounts,
 } from "./facts";
-import { type AgentTaskNewsItem, untoldResults } from "./news";
-import { assignmentName, resultName } from "./rules";
+import { type AgentTaskNewsItem, untoldResultsUnder } from "./news";
+import { assignmentName, knowsOf, readName, resultName } from "./rules";
 
 /** Who makes the change: a chat in its turn, or a person when there is no chat. */
 export type AgentTaskActor = {
@@ -44,7 +51,7 @@ export type AgentTaskRefusal =
   | "not_yours"
   | "already_settled"
   | "still_open"
-  /** Its text, or what it builds on, is newer than what the caller knows. */
+  /** Its text, what was said when it was opened again, or what it builds on is newer than what the caller knows. */
   | "changed"
   | "still_waits"
   | "unread_results"
@@ -78,6 +85,9 @@ type Row = {
   openNeeds: number;
   openUnder: number;
 };
+
+/** PostgreSQL can't store a NUL character. Lengths are the caller's to refuse. */
+const clean = (text: string) => storedText(text, text.length);
 
 const uuids = (ids: readonly string[]) => sql`${`{${ids.join(",")}}`}::uuid[]`;
 
@@ -165,6 +175,7 @@ async function log(
     sessionId: by.sessionId,
     turnId: by.turnId,
     subjectId: by.subjectId,
+    say: line.say == null ? null : clean(line.say),
     authority: ["created", "changed", "given", "reopened"].includes(line.kind)
       ? by.authority
       : null,
@@ -176,73 +187,77 @@ async function log(
   }
 }
 
-/** What a chat did itself, or read, in its running turn, it needn't be told. */
+/**
+ * What a chat did itself in its running turn, it needn't be told. `all` says that
+ * it knew the rest of the task before (`knowsOf`): what somebody else did to it
+ * meanwhile stays news.
+ */
 async function knows(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   by: AgentTaskActor,
-  tasks: Row[],
+  task: Row,
+  all: boolean,
 ): Promise<void> {
   if (by.sessionId === null || by.turnId === null) return;
-  const line = { ...scope, sessionId: by.sessionId, turnId: by.turnId };
+  const line = { ...scope, sessionId: by.sessionId, turnId: by.turnId, taskId: task.id };
   const rows: (typeof agentTaskTold.$inferInsert)[] = [];
-  for (const task of tasks) {
-    if (task.owner === by.sessionId) {
-      rows.push({ ...line, taskId: task.id, kind: "assignment", name: assignmentName(task) });
-    }
-    if (task.state !== "open" && task.asker === by.sessionId) {
-      rows.push({
-        ...line,
-        taskId: task.id,
-        kind: "result",
-        name: resultName(task),
-        placeTaskId: task.above,
-        placeEpoch: task.aboveEpoch,
-      });
-    }
+  // An owner's assignment also says what it has read.
+  if (all && task.owner === by.sessionId) {
+    rows.push({ ...line, kind: "assignment", name: assignmentName(task) });
+  } else if (all) rows.push({ ...line, kind: "read", name: readName(task) });
+  if (task.state !== "open" && task.asker === by.sessionId) {
+    rows.push({
+      ...line,
+      kind: "result",
+      name: resultName(task),
+      placeTaskId: task.above,
+      placeEpoch: task.aboveEpoch,
+    });
   }
-  for (let at = 0; at < rows.length; at += 1_000) {
-    await tx.insert(agentTaskTold).values(rows.slice(at, at + 1_000));
-  }
+  if (rows.length > 0) await tx.insert(agentTaskTold).values(rows);
 }
 
-/** Notes that this chat has read a task's text, so that it may hand the task on. */
-export async function noteAgentTaskTextRead(
+/**
+ * Notes that this chat reads these tasks as they are now, with their texts and
+ * what was said when they were opened again, so that it may hand them on. Call it
+ * in the transaction that reads them, before the read.
+ */
+export async function noteAgentTasksRead(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   chat: { sessionId: string; turnId: string },
-  tasks: { taskId: string; textRevision: number }[],
+  taskIds: string[],
 ): Promise<void> {
-  if (tasks.length === 0) return;
-  await tx.insert(agentTaskTold).values(
-    tasks.map(({ taskId, textRevision }) => ({
-      ...scope,
-      ...chat,
-      taskId,
-      kind: "text" as const,
-      name: String(textRevision),
-    })),
-  );
+  if (taskIds.length === 0) return;
+  await tx.execute(sql`insert into agent_task_told
+      (account_id, workspace_id, task_id, session_id, turn_id, kind, name)
+    select t.account_id, t.workspace_id, t.id, ${chat.sessionId}::uuid, ${chat.turnId}::uuid,
+      'read', ${readNameSql}
+    from agent_tasks t
+    where t.workspace_id = ${scope.workspaceId} and t.id = any(${uuids(taskIds)})`);
 }
 
-/** The newest text of a task that this chat has been told, has read or wrote itself, or 0. */
-export async function agentTaskTextKnownTo(
+/** What this chat knows of a task it is about to change. A person sees it. */
+async function had(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   facts: AgentTaskChatFacts,
-  taskId: string,
-  sessionId: string,
-): Promise<number> {
-  const [row] = await rawRows<{ revision: number }>(
+  by: AgentTaskActor,
+  task: Row,
+): Promise<{ words: boolean; all: boolean }> {
+  if (by.sessionId === null) return { words: true, all: true };
+  const [row] = await rawRows<{ name: string }>(
     tx,
-    sql`select coalesce(max(case told.kind
-          when 'text' then told.name else split_part(told.name, '.', 2) end::int), 0) as revision
+    sql`select case told.kind when 'read' then told.name
+          else substr(told.name, strpos(told.name, '.') + 1) end as name
       from agent_task_told told
-      where told.workspace_id = ${scope.workspaceId} and told.task_id = ${taskId}
-        and told.session_id = ${sessionId} and told.kind in ('text', 'assignment')
-        and ${toldCounts(facts)}`,
+      where told.workspace_id = ${scope.workspaceId} and told.task_id = ${task.id}
+        and told.session_id = ${by.sessionId} and told.kind in ('read', 'assignment')
+        and ${toldCounts(facts)}
+      order by told.id desc limit 1`,
   );
-  return row!.revision;
+  return knowsOf(row?.name ?? null, task);
 }
 
 /** What this chat was last told as the owner of a task, by name, or null. */
@@ -281,7 +296,9 @@ class Shift {
     if (rows.length === 0) return;
     const under = sql`${`{${rows.map(([, sum]) => sum.under).join(",")}}`}::int[]`;
     const needs = sql`${`{${rows.map(([, sum]) => sum.needs).join(",")}}`}::int[]`;
-    await tx.execute(sql`update agent_tasks t set
+    const changed = await rawRows(
+      tx,
+      sql`update agent_tasks t set
         open_under = t.open_under + d.under,
         open_needs = t.open_needs + d.needs,
         ready_revision = t.ready_revision + (t.state = 'open'
@@ -291,7 +308,10 @@ class Shift {
           and t.open_needs > 0 and t.open_needs + d.needs = 0)::int,
         updated_at = now()
       from unnest(${uuids(rows.map(([id]) => id))}, ${under}, ${needs}) d (id, under, needs)
-      where t.workspace_id = ${scope.workspaceId} and t.id = d.id`);
+      where t.workspace_id = ${scope.workspaceId} and t.id = d.id
+      returning t.id`,
+    );
+    if (changed.length !== rows.length) throw new Error("An agent task to count on is missing");
   }
 }
 
@@ -324,7 +344,7 @@ async function count(
 const settledNow = (state: "done" | "dropped"): SQL =>
   sql`state = ${state}, settled_revision = settled_revision + 1, settled_at = now(), updated_at = now()`;
 
-/** Settles one task. Dropping it drops what is under it, too. */
+/** Settles one task. Dropping it drops what is under it, too. `all` as in `knows`. */
 async function close(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
@@ -332,6 +352,7 @@ async function close(
   task: Row,
   state: "done" | "dropped",
   say: string,
+  all: boolean,
 ): Promise<void> {
   await tx.execute(sql`update agent_tasks set ${settledNow(state)}
     where workspace_id = ${scope.workspaceId} and id = ${task.id}`);
@@ -357,7 +378,7 @@ async function close(
   }
   await shift.write(tx, scope);
   await log(tx, scope, by, [{ taskId: task.id, kind: state, say }]);
-  await knows(tx, scope, by, [{ ...task, state, settledRevision: task.settledRevision + 1 }]);
+  await knows(tx, scope, by, { ...task, state, settledRevision: task.settledRevision + 1 }, all);
 }
 
 /**
@@ -444,6 +465,7 @@ async function moveUp(
     above: string | null;
     asked_by: string | null;
     subject: string | null;
+    by_chat: boolean;
     asker: string | null;
   }>(
     tx,
@@ -457,7 +479,7 @@ async function moveUp(
           where above.state <> 'open'
       )
       select g.id as "group", g.under_task_id as above, g.asked_by_session_id as asked_by,
-        g.asked_by_subject_id as subject, g.asker_session_id as asker
+        g.asked_by_subject_id as subject, g.asked_by_chat as by_chat, g.asker_session_id as asker
       from up join agent_task_groups g on g.workspace_id = ${scope.workspaceId} and g.id = up.id
       order by up.steps desc limit 1`,
   );
@@ -469,6 +491,7 @@ async function moveUp(
       underTaskId: place.above,
       askedBySessionId: place.asked_by,
       askedBySubjectId: place.subject,
+      askedByChat: place.by_chat,
       askerSessionId: place.asker,
     })
     .returning({ id: agentTaskGroups.id });
@@ -517,6 +540,7 @@ export async function createAgentTasks(
       underTaskId: above,
       askedBySessionId: by.sessionId,
       askedBySubjectId: by.subjectId,
+      askedByChat: by.sessionId !== null,
       askerSessionId: asker,
     })
     .returning({ id: agentTaskGroups.id });
@@ -534,8 +558,8 @@ export async function createAgentTasks(
         id,
         number,
         groupId,
-        title: item.title,
-        body: item.body,
+        title: clean(item.title),
+        body: clean(item.body),
         ownerSessionId: item.owner,
         openNeeds: needs.length,
         settledByAnswer: item.settledByAnswer ?? false,
@@ -580,7 +604,12 @@ export async function createAgentTasks(
         }),
       })),
       // It wrote the text, so it may hand the task on.
-      ...others.map(({ id }) => ({ ...line, taskId: id, kind: "text" as const, name: "1" })),
+      ...others.map(({ id }) => ({
+        ...line,
+        taskId: id,
+        kind: "read" as const,
+        name: readName({ textRevision: 1, settledRevision: 0, needsRevision: 0 }),
+      })),
     ];
     for (let at = 0; at < told.length; at += 1_000) {
       await tx.insert(agentTaskTold).values(told.slice(at, at + 1_000));
@@ -590,14 +619,15 @@ export async function createAgentTasks(
 }
 
 /**
- * Gives a task to another chat, or to nobody. `textKnown` is the text revision
- * the caller has read: whoever hands a task on stands behind its text.
+ * Gives a task to another chat, or to nobody. The caller must have read it as it
+ * is: whoever hands a task on stands behind its words.
  */
 export async function giveAgentTask(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
+  facts: AgentTaskChatFacts,
   by: AgentTaskActor,
-  input: { taskId: string; owner: string | null; textKnown: number; say?: string },
+  input: { taskId: string; owner: string | null; say?: string },
 ): Promise<AgentTaskAnswer> {
   await lock(tx, scope, [by.sessionId, input.owner]);
   const task = await read(tx, scope, input.taskId);
@@ -606,7 +636,8 @@ export async function giveAgentTask(
     if (!(await asksFor(tx, scope, task, by.sessionId))) return no("not_allowed");
   }
   if (task.state !== "open") return no("already_settled");
-  if (input.textKnown !== task.textRevision) return no("changed");
+  const { words, all } = await had(tx, scope, facts, by, task);
+  if (!words) return no("changed");
   await tx.execute(sql`update agent_tasks set owner_session_id = ${input.owner},
       owner_epoch = owner_epoch + 1, settled_by_answer = false, updated_at = now()
     where workspace_id = ${scope.workspaceId} and id = ${task.id}`);
@@ -622,16 +653,21 @@ export async function giveAgentTask(
       say: input.say ?? null,
     },
   ]);
-  await knows(tx, scope, by, [{ ...task, owner: input.owner, ownerEpoch: task.ownerEpoch + 1 }]);
+  await knows(tx, scope, by, { ...task, owner: input.owner, ownerEpoch: task.ownerEpoch + 1 }, all);
   return yes;
 }
 
-/** Changes what is wanted. The owner hears of it, and can't settle the old text. */
+/**
+ * Changes what is wanted. The owner hears of it, and can't settle the old text.
+ * What isn't given stays, and counts as the caller's words from now on, so it
+ * must have read that.
+ */
 export async function changeAgentTaskText(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
+  facts: AgentTaskChatFacts,
   by: AgentTaskActor,
-  input: { taskId: string; title: string; body: string },
+  input: { taskId: string; title?: string | undefined; body?: string | undefined },
 ): Promise<AgentTaskAnswer> {
   await lock(tx, scope, [by.sessionId]);
   const task = await read(tx, scope, input.taskId);
@@ -640,16 +676,15 @@ export async function changeAgentTaskText(
     return no("not_allowed");
   }
   if (task.state !== "open") return no("already_settled");
-  await tx.execute(sql`update agent_tasks set title = ${input.title}, body = ${input.body},
+  const { words, all } = await had(tx, scope, facts, by, task);
+  if (!words) return no("changed");
+  await tx.execute(sql`update agent_tasks set
+      title = ${input.title === undefined ? sql`title` : clean(input.title)},
+      body = ${input.body === undefined ? sql`body` : clean(input.body)},
       text_revision = text_revision + 1, updated_at = now()
     where workspace_id = ${scope.workspaceId} and id = ${task.id}`);
   await log(tx, scope, by, [{ taskId: task.id, kind: "changed" }]);
-  const textRevision = task.textRevision + 1;
-  await knows(tx, scope, by, [{ ...task, textRevision }]);
-  if (by.sessionId !== null && by.turnId !== null) {
-    const chat = { sessionId: by.sessionId, turnId: by.turnId };
-    await noteAgentTaskTextRead(tx, scope, chat, [{ taskId: task.id, textRevision }]);
-  }
+  await knows(tx, scope, by, { ...task, textRevision: task.textRevision + 1 }, all);
   return yes;
 }
 
@@ -726,7 +761,7 @@ export async function settleAgentTask(
   if (input.known !== assignmentName(task)) return no("changed");
   if (input.state === "done") {
     if (task.openNeeds > 0 || task.openUnder > 0) return no("still_waits");
-    const unread = await untoldResults(tx, scope, facts, sql`g.under_task_id = ${task.id}`);
+    const unread = await untoldResultsUnder(tx, scope, facts, task.id);
     if (unread.length > 0) {
       const items = unread.map(({ id, name, state }) => ({
         taskId: id,
@@ -750,7 +785,7 @@ export async function settleAgentTask(
       return { ok: false, why: "unread_results", unread: items };
     }
   }
-  await close(tx, scope, by, task, input.state, input.say);
+  await close(tx, scope, by, task, input.state, input.say, true);
   return yes;
 }
 
@@ -758,6 +793,7 @@ export async function settleAgentTask(
 export async function dropAgentTask(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
+  facts: AgentTaskChatFacts,
   by: AgentTaskActor,
   input: { taskId: string; say: string },
 ): Promise<AgentTaskAnswer> {
@@ -768,7 +804,8 @@ export async function dropAgentTask(
     return no("not_allowed");
   }
   if (task.state !== "open") return no("already_settled");
-  await close(tx, scope, by, task, "dropped", input.say);
+  const { all } = await had(tx, scope, facts, by, task);
+  await close(tx, scope, by, task, "dropped", input.say, all);
   return yes;
 }
 
@@ -776,8 +813,9 @@ export async function dropAgentTask(
 export async function reopenAgentTask(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
+  facts: AgentTaskChatFacts,
   by: AgentTaskActor,
-  input: { taskId: string; say: string; textKnown: number },
+  input: { taskId: string; say: string },
 ): Promise<AgentTaskAnswer> {
   await lock(tx, scope, [by.sessionId]);
   const task = await read(tx, scope, input.taskId);
@@ -787,7 +825,8 @@ export async function reopenAgentTask(
   }
   if (task.state === "open") return no("still_open");
   if (task.aboveState !== null && task.aboveState !== "open") return no("settled_above");
-  if (input.textKnown !== task.textRevision) return no("changed");
+  const { words, all } = await had(tx, scope, facts, by, task);
+  if (!words) return no("changed");
   await tx.execute(sql`update agent_tasks set state = 'open', settled_at = null,
       settled_revision = settled_revision + 1, updated_at = now()
     where workspace_id = ${scope.workspaceId} and id = ${task.id}`);
@@ -796,19 +835,23 @@ export async function reopenAgentTask(
   await shift.write(tx, scope);
   await log(tx, scope, by, [{ taskId: task.id, kind: "reopened", say: input.say }]);
   const settledRevision = task.settledRevision + 1;
-  await knows(tx, scope, by, [{ ...task, state: "open", settledRevision }]);
+  await knows(tx, scope, by, { ...task, state: "open", settledRevision }, all);
   return yes;
 }
 
 /**
  * Takes deleted chats out of their tasks, in the transaction that deletes them
- * and before it does. What only they wanted, and no living chat owns, is dropped.
+ * and before it does. What one of them asked for, or owned when the chat that
+ * asked was gone already, is dropped unless a living chat owns it. A person's own
+ * tasks stay, and so do those that waited for a person before. Settled tasks that
+ * no chat is left for are deleted with their log.
  * The caller holds the chats for update, so this fails at once when another
  * write has the workspace's tasks, instead of waiting for each other.
  */
 export async function dropTasksOfDeletedChats(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
+  facts: AgentTaskChatFacts,
   chats: string[],
 ): Promise<void> {
   if (chats.length === 0) return;
@@ -820,6 +863,18 @@ export async function dropTasksOfDeletedChats(
   if (!any!.found) return;
   await lock(tx, scope, [], true);
   const gone = uuids(chats);
+  // What they were told in a turn that was cut off doesn't count, and nothing
+  // will say so once their turns are gone.
+  await tx.execute(sql`delete from agent_task_told told using ${facts.turns} heard_in
+    where told.workspace_id = ${scope.workspaceId} and told.session_id = any(${gone})
+      and heard_in.id = told.turn_id and heard_in.ended = 'cut_off'`);
+  const its = await rawRows<{ id: string }>(
+    tx,
+    sql`select t.id from agent_tasks t
+      join agent_task_groups g on g.workspace_id = t.workspace_id and g.id = t.group_id
+      where t.workspace_id = ${scope.workspaceId} and t.state = 'open' and g.under_task_id is null
+        and (t.owner_session_id = any(${gone}) or g.asker_session_id = any(${gone}))`,
+  );
   await tx.execute(sql`update agent_tasks set owner_session_id = null, updated_at = now()
     where workspace_id = ${scope.workspaceId} and owner_session_id = any(${gone})`);
   await tx.execute(sql`update agent_task_groups set
@@ -829,10 +884,10 @@ export async function dropTasksOfDeletedChats(
       and (asker_session_id = any(${gone}) or asked_by_session_id = any(${gone}))`);
   const roots = await rawRows<{ id: string }>(
     tx,
-    sql`select t.id from agent_task_groups g
-      join agent_tasks t on t.workspace_id = g.workspace_id and t.group_id = g.id
-      where g.workspace_id = ${scope.workspaceId} and g.under_task_id is null
-        and g.asker_session_id is null and t.state = 'open' and t.owner_session_id is null`,
+    sql`select t.id from agent_tasks t
+      join agent_task_groups g on g.workspace_id = t.workspace_id and g.id = t.group_id
+      where t.workspace_id = ${scope.workspaceId} and t.id = any(${uuids(its.map((row) => row.id))})
+        and t.owner_session_id is null and g.asker_session_id is null and g.asked_by_chat`,
   );
   const shift = new Shift();
   const nobody = { sessionId: null, turnId: null, subjectId: null, authority: null };
@@ -846,4 +901,45 @@ export async function dropTasksOfDeletedChats(
     why,
   );
   await shift.write(tx, scope);
+  await deleteTasksWithoutChats(tx, scope);
+}
+
+/**
+ * A top task goes with everything under it, once all of it is settled, no chat
+ * is left on any of it, and no open task needs a part. Until then somebody may
+ * still ask for its results.
+ */
+async function deleteTasksWithoutChats(tx: AgentTaskTx, scope: AgentTaskScope): Promise<void> {
+  const gone = await rawRows<{ group_id: string }>(
+    tx,
+    sql`with recursive inside (top, id, over) as (
+        select t.id, t.id, true from agent_task_groups g
+        join agent_tasks t on t.workspace_id = g.workspace_id and t.group_id = g.id
+        where g.workspace_id = ${scope.workspaceId} and g.under_task_id is null
+          and g.asker_session_id is null and g.asked_by_session_id is null
+          and t.state <> 'open' and t.owner_session_id is null
+          -- A person who asked without a chat is still there.
+          and g.asked_by_chat
+        union
+        select inside.top, t.id, t.state <> 'open' and t.owner_session_id is null
+        from inside
+        join agent_task_groups g on g.workspace_id = ${scope.workspaceId}
+          and g.under_task_id = inside.id
+        join agent_tasks t on t.workspace_id = g.workspace_id and t.group_id = g.id
+      )
+      delete from agent_tasks t
+      where t.workspace_id = ${scope.workspaceId} and t.id in (
+        select inside.top from inside group by inside.top having bool_and(inside.over
+          and not exists (select 1 from agent_task_needs n
+            join agent_tasks later on later.workspace_id = n.workspace_id and later.id = n.task_id
+            where n.workspace_id = ${scope.workspaceId} and n.needs_task_id = inside.id
+              and later.state = 'open')))
+      returning t.group_id`,
+  );
+  if (gone.length === 0) return;
+  await tx.execute(sql`delete from agent_task_groups g
+    where g.workspace_id = ${scope.workspaceId}
+      and g.id = any(${uuids([...new Set(gone.map((row) => row.group_id))])})
+      and not exists (select 1 from agent_tasks t
+        where t.workspace_id = g.workspace_id and t.group_id = g.id)`);
 }
