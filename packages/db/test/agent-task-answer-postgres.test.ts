@@ -1,7 +1,13 @@
 // The final answer of a chat that was started for a task: when it settles the
 // task, when the task stays open, and that the parent hears of it once.
 import { beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { settleSessionIdleWithParentOutbox } from "../src";
+import {
+  addSessionSystemUpdateWithSourceMutation,
+  claimPendingSessionSystemUpdateOutbox,
+  markSessionSystemUpdateOutboxDeliveredInTransaction,
+  sessionSystemUpdateOutboxKindPayload,
+  settleSessionIdleWithParentOutbox,
+} from "../src";
 import { AGENT_TASK_CHAT_FACTS } from "../src/agent-tasks/chat-facts";
 import { addAgentTaskNeed, changeAgentTaskText, settleAgentTask } from "../src/agent-tasks/write";
 import {
@@ -85,18 +91,45 @@ const notices = async () =>
       order by created_at, id`
   ).map((row) => row.status);
 
-const drop = (turn: Turn, taskId: string) =>
+/** The answers that wait to be sent reach the chats they are for. */
+async function deliver(): Promise<void> {
+  for (const row of await claimPendingSessionSystemUpdateOutbox(client.db, 1_000)) {
+    if (row.workspaceId !== world.scope.workspaceId) continue;
+    const { classification, sourceId, dedupeKey, summary, lineage } = row;
+    await addSessionSystemUpdateWithSourceMutation(
+      client.db,
+      {
+        ...world.scope,
+        sessionId: row.targetSessionId,
+        ...sessionSystemUpdateOutboxKindPayload(row),
+        ...{ classification, sourceId, dedupeKey, summary, lineage },
+      },
+      async (tx) => {
+        await markSessionSystemUpdateOutboxDeliveredInTransaction(tx, row);
+      },
+    );
+  }
+}
+
+const says = async (taskId: string) =>
+  (
+    await shared!.admin<{ say: string }[]>`select say from agent_task_log
+      where task_id = ${taskId} and kind = 'done' order by id desc limit 1`
+  )[0]!.say;
+
+const say = (turn: Turn, taskId: string, state: "done" | "dropped") =>
   run(async (tx) => {
     const [{ name }] = (await shared!.admin<{ name: string }[]>`select name from agent_task_told
       where task_id = ${taskId} and session_id = ${turn.sessionId} and kind = 'assignment'
       order by id desc limit 1`) as unknown as [{ name: string }];
     return await settleAgentTask(tx, world.scope, AGENT_TASK_CHAT_FACTS, by(turn), {
       taskId,
-      state: "dropped",
+      state,
       say: "The file is gone.",
       known: name,
     });
   });
+const drop = (turn: Turn, taskId: string) => say(turn, taskId, "dropped");
 
 test("the answer settles the task, and the parent hears it from the answer alone", async () => {
   const [task] = await start([worker]);
@@ -134,11 +167,12 @@ test("a task stays open without a whole answer to it as it is now", async () => 
   await answers(worker, "");
   expect(await states()).toEqual(["open"]);
 
-  // Too long to be kept whole.
-  const long = await begin(worker);
-  await end(long, "completed", "long ".repeat(4_000));
+  // None that can be stored.
+  const empty = await begin(worker);
+  await end(empty, "completed", " \u0000\u0000");
   await idle(worker);
   expect(await states()).toEqual(["open"]);
+  expect(await notices()).toEqual(["pending", "pending"]);
 
   // It waits.
   const waiting = await begin(worker);
@@ -163,6 +197,63 @@ test("a task stays open without a whole answer to it as it is now", async () => 
   await search();
   await answers(worker, "Now with the tests.");
   expect(await states()).toEqual(["done"]);
+});
+
+test("a long answer settles the task, which says where all of it is when it is cut", async () => {
+  const other = await chat();
+  await childOf(lead, other);
+  const [first, second] = await start([worker, other]);
+  const long = "é".repeat(9_000);
+  await answers(worker, long);
+  await answers(other, "x".repeat(20_000));
+  expect(await states()).toEqual(["done", "done"]);
+  expect(await says(first!)).toBe(long);
+  const cut = await says(second!);
+  expect(cut).toHaveLength(16_000);
+  const [event] = await shared!.admin`select sequence from session_events
+    where session_id = ${other} and type = 'turn.completed'`;
+  const args = { sessionId: other, view: "results", after: Number(event!.sequence) - 1 };
+  expect(cut).toEndWith(
+    `x\n\n[Cut here. The whole answer: session_events ${JSON.stringify(args)}]`,
+  );
+});
+
+test("a task isn't done while its owner hasn't read a child's answer", async () => {
+  const [whole] = await give(await begin(await chat()), [{ title: "The whole", owner: lead }]);
+  await search();
+  const its = (await claim(lead))!;
+  const part = { title: "A part", owner: worker, settledByAnswer: true };
+  const [below] = await give(its, [part], whole!);
+  await search();
+  await answers(worker, "It can't be done: the file is gone.");
+  expect(await states()).toEqual(["open", "done"]);
+  // On its way, and then unread in the chat.
+  await deliver();
+  expect(await say(its, whole!, "done")).toMatchObject({
+    ok: false,
+    why: "unread_results",
+    unread: [{ taskId: below }],
+  });
+  expect(await say(its, whole!, "done")).toMatchObject({ ok: true });
+});
+
+test("a final answer settles nothing while a child's answer is unread", async () => {
+  const boss = await chat();
+  await childOf(boss, lead);
+  const [whole] = await give(await begin(boss), [
+    { title: "The whole", owner: lead, settledByAnswer: true },
+  ]);
+  await search();
+  const its = (await claim(lead))!;
+  await give(its, [{ title: "A part", owner: worker, settledByAnswer: true }], whole!);
+  await search();
+  await answers(worker, "It can't be done: the file is gone.");
+  await end(its, "completed", "All done.");
+  await idle(lead);
+  expect(await states()).toEqual(["open", "done"]);
+  await deliver();
+  await answers(lead, "The file is gone.");
+  expect(await states()).toEqual(["done", "done"]);
 });
 
 test("a task that waits for another stays open", async () => {
@@ -222,6 +313,9 @@ test("a dropped task is told by the answer that ends its turn", async () => {
   await search();
   expect(await messages(lead)).toEqual([]);
   await end(its, "completed", "I dropped it: the file is gone.");
+  // The answer hasn't been sent yet.
+  await search();
+  expect(await messages(lead)).toEqual([]);
   await idle(worker);
   expect(await notices()).toEqual(["pending"]);
   await search();
@@ -239,6 +333,21 @@ test("a dropped task is told as news when its turn ends without an answer", asyn
   expect((await claim(lead))!.news).toEqual([
     'The task you asked for is settled: 0 done, 1 dropped.\n#1 dropped: Part 1. "The file is gone."',
   ]);
+});
+
+test("a dropped task is told as news when no answer has come in a minute", async () => {
+  const [task] = await start([worker]);
+  const its = (await claim(worker))!;
+  await drop(its, task!);
+  await end(its, "completed", "I dropped it.");
+  await search();
+  expect(await messages(lead)).toEqual([]);
+  await shared!.admin`update session_turns set finished_at = now() - interval '61 seconds'
+    where id = ${its.id}`;
+  await shared!.admin`update agent_task_searches set searched_at = '-infinity'
+    where workspace_id = ${world.scope.workspaceId}`;
+  await search();
+  expect(await messages(lead)).toEqual(["pending"]);
 });
 
 test("only the answer says that such a task is done, and only while tasks are on", async () => {

@@ -204,7 +204,8 @@ every step.
 - **Done is refused while the owner has unread results under it.** The answer holds
   them, if the person the turn runs for may see them. Otherwise it says that they come
   with the next turn. Without this rule, an owner that is already running can close its
-  task without having seen what came in a moment before.
+  task without having seen what came in a moment before. A child's final answer counts as read
+  when a turn of the owner has taken it in, not when it was sent.
 - `done` and `dropped` without `say` are refused, so there is always a result or a
   reason.
 - **Only the owner or the asker of a task can create tasks under it.** Under a settled task
@@ -368,7 +369,7 @@ makes the task itself, with no extra call for either chat:
   it don't start as if it had gone well. While that turn runs the parent isn't told by the task. The
   answer that ends the turn tells it, as today, and counts as told. If the turn is cut off or
   ends without an answer, for example with `wait_for_input`, the task tells the parent as any
-  dropped task does.
+  dropped task does. The same goes when no answer has been sent a minute after the turn ended.
 - **Every answer that is delivered today is still delivered**, unchanged and at the same time.
 - **A child started on a task that already existed** (`task` on `session_create`) settles or drops
   it by the same rules. When the parent is the chat that gets the task's news, the result is
@@ -378,6 +379,10 @@ makes the task itself, with no extra call for either chat:
   A task alone in its group is told by the answer itself, which holds more than the news would.
   When somebody else asked for the task, that chat gets its news, and the parent also gets the answer
   as today. An answer that leaves the task open is always sent.
+- **A long answer settles it too.** The task keeps up to 16,000 characters of it, and what is cut
+  ends with where the whole answer is. The parent gets the cut copy it gets today.
+- If tasks are turned off before the group is told, an answer that was to be told with it isn't
+  sent on its own afterwards. The parent finds it with `session_events`.
 - When its task is settled and the parent writes to the child again, later answers
   arrive as they do today. To have a new round counted, the parent opens the task again.
 - A final answer that is really a question also settles the task. The parent reads it, as
@@ -390,8 +395,7 @@ makes the task itself, with no extra call for either chat:
 
 **The task stays open when the answer isn't a whole answer to what was asked:**
 
-- there is no answer, or the turn ended only because it reached a segment limit;
-- the answer is too large to be stored whole;
+- there is no answer, or an empty one, or the turn ended only because it reached a segment limit;
 - the child has paused its goal;
 - a decision card or a question from the child is open;
 - the last thing the child was sent was refused. This is tested by the refusal itself, also

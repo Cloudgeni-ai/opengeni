@@ -3,11 +3,24 @@
 import { sql } from "drizzle-orm";
 import { type Database, rawRows } from "../database";
 import { agentTaskTold } from "../schema";
+import { storedText } from "../stored-text";
 import { AGENT_TASK_CHAT_FACTS as facts, asksPerson } from "./chat-facts";
 import type { AgentTaskScope } from "./facts";
 import { untoldResultsUnder } from "./news";
 import { assignmentName, resultName } from "./rules";
 import { agentTaskAssignmentKnownTo, close, lock, read } from "./write";
+
+/** As much as the log of a task holds. */
+const MAX_SAY = 16_000;
+
+/** An answer as the task keeps it. A longer one is cut, and ends with where all of it is. */
+export function agentTaskAnswerText(chatId: string, answer: { text: string; after: number }) {
+  const text = storedText(answer.text, answer.text.length).trim();
+  if (text.length <= MAX_SAY) return text;
+  const args = JSON.stringify({ sessionId: chatId, view: "results", after: answer.after });
+  const where = `\n\n[Cut here. The whole answer: session_events ${args}]`;
+  return text.slice(0, MAX_SAY - where.length) + where;
+}
 
 type Chat = AgentTaskScope & { id: string; parentSessionId: string | null };
 
@@ -36,8 +49,8 @@ export async function settleAgentTasksWithAnswer(
   answer: {
     turnId: string;
     text: string;
-    /** All of it, and the chat neither paused its goal nor was refused its last input. */
-    whole: boolean;
+    /** The chat neither paused its goal nor was refused its last input. */
+    finished: boolean;
   },
 ): Promise<{ toldWithGroup: boolean }> {
   const scope = { accountId: chat.accountId, workspaceId: chat.workspaceId };
@@ -64,7 +77,7 @@ export async function settleAgentTasksWithAnswer(
     if (task.state === "open") {
       const known = await agentTaskAssignmentKnownTo(tx, scope, facts, id, chat.id);
       const settles =
-        answer.whole &&
+        answer.finished &&
         !asks &&
         task.openNeeds === 0 &&
         task.openUnder === 0 &&

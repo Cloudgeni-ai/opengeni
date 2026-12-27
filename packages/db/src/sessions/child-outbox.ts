@@ -18,7 +18,11 @@ import {
 } from "@opengeni/contracts/provider-refusal";
 import { type SQL, and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { answersAgentTask, settleAgentTasksWithAnswer } from "../agent-tasks/answer";
+import {
+  agentTaskAnswerText,
+  answersAgentTask,
+  settleAgentTasksWithAnswer,
+} from "../agent-tasks/answer";
 import {
   boundedChildProgressNote,
   childAdmissionBlockedDedupeKey,
@@ -361,15 +365,13 @@ export async function settleSessionIdleWithParentOutbox(
             ? null
             : await childFinalAnswerTx(tx as unknown as Database, workspaceId, session.id);
         const finalAnswer = frozen?.answer ?? null;
+        const text = answersTask && frozen ? agentTaskAnswerText(session.id, frozen.all) : "";
         const { toldWithGroup } =
-          answersTask && frozen?.turnId
+          text && frozen?.turnId
             ? await settleAgentTasksWithAnswer(tx as unknown as Database, session, {
                 turnId: frozen.turnId,
-                text: [
-                  frozen.answer.text,
-                  ...(frozen.answer.goalContinuations ?? []).map((part) => part.text),
-                ].join("\n\n"),
-                whole: !frozen.answer.truncated && !ended?.refused && goal?.status !== "paused",
+                text,
+                finished: !ended?.refused && goal?.status !== "paused",
               })
             : { toldWithGroup: false };
         const refused = ended?.refused === true && !finalAnswer;
@@ -569,7 +571,12 @@ async function childFinalAnswerTx(
   tx: Database,
   workspaceId: string,
   childSessionId: string,
-): Promise<{ answer: ChildTerminalResultFinalAnswer; turnId: string | null } | null> {
+): Promise<{
+  answer: ChildTerminalResultFinalAnswer;
+  /** The answer uncut, and the event it comes after. */
+  all: { text: string; after: number };
+  turnId: string | null;
+} | null> {
   const outcomes = await rawRows<{
     sequence: number;
     turnId: string | null;
@@ -592,6 +599,10 @@ async function childFinalAnswerTx(
   const newestOutput = newest ? readable(newest) : null;
   if (!newest || newestOutput === null) return null;
   const { turnId } = newest;
+  const uncut = (its: readonly { sequence: number; output: string }[]) => ({
+    text: its.map((part) => part.output).join("\n\n"),
+    after: its[0]!.sequence - 1,
+  });
   const goalActivatedAt = Number(newest.goalActivatedAt);
   // Newest first; reversed into oldest-first parts below.
   const parts: { sequence: number; output: string }[] = [];
@@ -618,6 +629,7 @@ async function childFinalAnswerTx(
     return newestOutput.length > 0
       ? {
           turnId,
+          all: uncut([{ sequence: Number(newest.sequence), output: newestOutput }]),
           answer: childTerminalResultFinalAnswer({
             childSessionId,
             sequence: Number(newest.sequence),
@@ -630,6 +642,7 @@ async function childFinalAnswerTx(
   if (!answer) return null;
   return {
     turnId,
+    all: uncut(parts),
     answer: childTerminalResultFinalAnswerWithGoalContinuations({
       childSessionId,
       sequence: answer.sequence,
