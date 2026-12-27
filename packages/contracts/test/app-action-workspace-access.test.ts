@@ -624,6 +624,27 @@ describe("Opengeni's own tools on another workspace", () => {
         sessionId: { kind: "chat", name: "New conversation", unnamed: true },
       }),
     ).toEqual(["/workspaceId"]);
+    // A long name is quoted only in part, and another may start the same way.
+    const start = "Review the approval cards on phones and in the web app. ".repeat(2).slice(0, 79);
+    const [first, second] = ["A", "B"].map((end) => ({
+      workspaceId,
+      sessionId: { kind: "chat", name: `${start} and then ${end}` },
+    }));
+    const queue = call("session_queue_message", { workspaceId: ELSEWHERE, ...one })!;
+    expect(otherWorkspaceToolTitle(queue, first)).toBe(otherWorkspaceToolTitle(queue, second));
+    expect(named("session_queue_message", one, first)).toEqual(["/workspaceId"]);
+    expect(
+      named("session_queue_message", one, {
+        workspaceId: { kind: "workspace", name: "Sales ".repeat(30) },
+        sessionId,
+      }),
+    ).toEqual(["/sessionId"]);
+    expect(
+      named("session_queue_message", one, {
+        workspaceId,
+        sessionId: { kind: "chat", name: "x".repeat(80) },
+      }),
+    ).toEqual(["/sessionId", "/workspaceId"]);
     // These questions never name a chat, so one the call names stays listed.
     for (const tool of ["sessions_list", "decision_card"])
       expect(named(tool, one, both)).toEqual(["/workspaceId"]);

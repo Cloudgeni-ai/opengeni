@@ -693,14 +693,18 @@ test("full access in the workspace: ids the question names wait in Details", asy
     "/workspaceId",
   ]);
   expect((await card({})).context).not.toHaveProperty("detailsOnly");
-  // So does every id when the title had to cut a name.
-  const long = { kind: "chat", name: "Report ".repeat(60) };
+  // So does one whose name was too long to quote whole.
+  const long = await card({ ...targets, sessionId: { kind: "chat", name: "Report ".repeat(28) } });
+  expect(long.context.title).toContain("…”");
+  expect(long.context.detailsOnly).toEqual(["/workspaceId"]);
+  // So does every id when the title itself had to be cut.
+  const emoji = "🙂".repeat(80);
   const cut = await card({
-    ...targets,
-    workspaceId: { ...long, kind: "workspace" },
-    sessionId: long,
+    workspaceId: { kind: "workspace", name: emoji },
+    sessionId: { kind: "chat", name: emoji },
   });
-  if (cut.context.title!.endsWith("…")) expect(cut.context).not.toHaveProperty("detailsOnly");
+  expect(cut.context.title).toEndWith("…");
+  expect(cut.context).not.toHaveProperty("detailsOnly");
 
   // A later attempt asks with the card first saved, and leaves out the same.
   const { seen, policy } = recording();

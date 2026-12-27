@@ -1363,18 +1363,20 @@ const asksOfWorkspace = (call: OtherWorkspaceToolCall) =>
 
 /**
  * Paths of the ids that question already names, so its card needn't list them.
- * An id stays listed when its name wasn't read, or is only what a chat without
- * a title is called.
+ * An id stays listed when its name wasn't read, is only what a chat without a
+ * title is called, or was too long to quote whole.
  */
 export function otherWorkspaceToolNamedArguments(
   call: OtherWorkspaceToolCall,
   targets?: AppActionTargets,
 ): string[] {
   if (call.workspaceId === "all") return ["/workspaceId"];
-  const named = (parameter: string) =>
-    targets !== undefined &&
-    !targets[parameter]?.unnamed &&
-    appActionTargetLabel(targets, parameter) !== undefined;
+  const named = (parameter: string) => {
+    if (!targets || targets[parameter]?.unnamed) return false;
+    const label = appActionTargetLabel(targets, parameter);
+    // Two long names may differ only in what was cut off.
+    return label !== undefined && !label.endsWith("…");
+  };
   return [
     ...(call.sessionArgument && !asksOfWorkspace(call) && named("sessionId")
       ? [`/${call.sessionArgument}`]
