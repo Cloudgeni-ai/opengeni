@@ -28,12 +28,16 @@ const MARKDOWN_LINK_PATTERN = new RegExp(MARKDOWN_LINK, "g");
 // An address ends at white space, a quote, a backslash (text quoted as JSON)
 // or an escaped angle bracket or quote (text inside XML).
 const ADDRESS_END = String.raw`(?:(?!&(?:lt|gt|quot|#39);)[^\s<>"'\x60\\|])+`;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+// Not inside a word, except after a line break or angle bracket written as a
+// JSON escape, whose last letter is not one.
+const ADDRESS_START = String.raw`(?:(?<![\w.+-])|(?<=\\[nrt])|(?<=\\u003[ce]))`;
 const BARE_ADDRESS_PATTERN = new RegExp(
-  String.raw`(<|&lt;)?(?<![\w.+-])(?:(?:https?|wss?|ftp|file|sandbox|data):|www\.(?=[\w-]+\.)|(?:artifact|session):(?=[0-9a-f]{8}-))${ADDRESS_END}(>|&gt;)?`,
+  String.raw`(<|&lt;)?${ADDRESS_START}(?:(?:https?|wss?|ftp|file|sandbox|data):|www\.(?=[\w-]+\.)|(?:artifact|session):(?=[0-9a-f]{8}-)|[a-z][a-z0-9+.-]{1,30}:(?=[\w./-]{1,200}/${UUID}))${ADDRESS_END}(>|&gt;)?`,
   "gi",
 );
 const MAIL_ADDRESS_PATTERN =
-  /(?:<|&lt;)?\bmailto:([^\s<>"'&?]+@[^\s<>"'&?]+)(?:\?[^\s<>"']*)?(?:>|&gt;)?/gi;
+  /(?:<|&lt;)?\bmailto:([^\s<>"'&?]{1,320}@[^\s<>"'&?]{1,320})(?:\?[^\s<>"']*)?(?:>|&gt;)?/gi;
 
 /** Whether a parenthesis after a bracket holds an address, not a call or a remark. */
 function isAddress(target: string): boolean {
@@ -81,13 +85,15 @@ function bareAddress(match: string, open: string | undefined, close: string | un
   if (!close) {
     // Punctuation after an address belongs to the sentence, and so does a
     // closing parenthesis the address never opened.
-    for (;;) {
-      const last = address.at(-1) ?? "";
-      const unopened = last === ")" && address.split(")").length > address.split("(").length;
-      if (!unopened && !/[.,;:!?*_~\]}…]/.test(last)) break;
-      address = address.slice(0, -1);
-      rest = last + rest;
+    let unopened = address.split(")").length - address.split("(").length;
+    let length = address.length;
+    for (; length > 0; length -= 1) {
+      const last = address[length - 1]!;
+      if (last === ")" && unopened > 0) unopened -= 1;
+      else if (!/[.,;:!?*_~\]}…»”’]/.test(last)) break;
     }
+    rest = address.slice(length);
+    address = address.slice(0, length);
   }
   // A word before a colon, such as `data: 5`, is not an address.
   if (/^[a-z]*:?$/i.test(address)) return match;

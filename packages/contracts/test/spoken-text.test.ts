@@ -35,6 +35,8 @@ describe("text for a realtime voice", () => {
     ["[https://example.com/a/b](https://example.com/a/b)", "(link)"],
     ["[example.com/a/b](https://example.com/a/b)", "(link)"],
     ["[](https://example.com/a/b)", "(link)"],
+    [`See example:project/${ID}/deviations.`, "See (link)."],
+    ["«https://example.com/a/b»", "«(link)»"],
     ["mailto:kari@example.com?subject=Roof", "kari@example.com"],
   ])("an address without a label becomes a short word: %s", (text, spoken) => {
     expect(spokenLinkText(text)).toBe(spoken);
@@ -66,6 +68,12 @@ describe("text for a realtime voice", () => {
     expect(spokenLinkText("[My file](&lt;sandbox:/a b.ts&gt;)")).toBe("My file");
     const reason = "Look at https://example.com/a/b\nthen call";
     expect(JSON.parse(spokenLinkText(JSON.stringify(reason)))).toBe("Look at (link)\nthen call");
+    expect(spokenLinkText(String.raw`"See:\nhttps://example.com/a/b"`)).toBe(
+      String.raw`"See:\n(link)"`,
+    );
+    expect(spokenLinkText(String.raw`"See \u003chttps://example.com/a/b\u003e"`)).toBe(
+      String.raw`"See \u003c(link)\u003e"`,
+    );
   });
 
   test("a link that was cut off is not read aloud either", () => {
@@ -94,13 +102,26 @@ describe("text for a realtime voice", () => {
     expect(spokenLinkText(once)).toBe(once);
   });
 
-  test.each(["[", "![", "[a](", "[a](<", "[[a]", "https://", "(", "[a](x(", "[a](&lt;", "<https:"])(
-    "a long run of %s is handled quickly",
-    (piece) => {
-      const text = piece.repeat(Math.floor(131_072 / piece.length));
-      const started = performance.now();
-      spokenLinkText(text);
-      expect(performance.now() - started).toBeLessThan(2_000);
-    },
-  );
+  test.each([
+    ["", "["],
+    ["", "!["],
+    ["", "[a]("],
+    ["", "[a](<"],
+    ["", "[[a]"],
+    ["", "https://"],
+    ["", "("],
+    ["", "[a](x("],
+    ["", "[a](&lt;"],
+    ["", "<https:"],
+    ["", "mailto:"],
+    ["", "ab:/"],
+    ["https://x", ")"],
+    ["https://x", "."],
+    ["ab:", "a/"],
+  ])("a long run is handled quickly: %s%s", (start, piece) => {
+    const text = start + piece.repeat(Math.floor(131_072 / piece.length));
+    const started = performance.now();
+    spokenLinkText(text);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
 });
