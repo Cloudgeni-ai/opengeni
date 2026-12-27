@@ -2,7 +2,7 @@ name: Agent CI
 
 # Cross-platform Rust agent checks run after pushes to main and production.
 # PR CI calls it (`pr: true`) for a PR that changes the push paths below:
-# fmt + clippy, Rust 1.82 compatibility, and test + build on Linux and
+# fmt + clippy, Rust 1.82 compatibility, and test + build on Linux, macOS and
 # Windows, so agent changes can't land red.
 
 on:
@@ -14,7 +14,7 @@ on:
         type: string
         required: true
       pr:
-        description: Run only the PR subset (fmt + clippy, Rust 1.82, Linux and Windows test + build).
+        description: Run only the PR subset (fmt + clippy, Rust 1.82, and test + build on every OS).
         type: boolean
         default: false
   push:
@@ -351,8 +351,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A PR (`pr: true`) skips macOS; main and production run all three.
-        os: ${{ fromJSON(inputs.pr && '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04","macos-26","windows-latest"]') }}
+        # A PR runs all three too: a test that fails on one OS must not land.
+        os: [ubuntu-24.04, macos-26, windows-latest]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
