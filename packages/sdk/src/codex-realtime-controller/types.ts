@@ -386,6 +386,10 @@ export type ConnectionRuntime = {
   bridge: CodexRealtimeV3Bridge;
   /** Whether the path is healthy and the session on it is still open. */
   connected(): boolean;
+  /** Whether the network path itself is up, also when the session has ended. */
+  reachable(): boolean;
+  /** The session was asked to close and did not confirm it in time. */
+  closeUnconfirmed?: boolean;
   /** Watches the live call for silent audio; absent where stats are unavailable. */
   audioFlow: RealtimeAudioFlowWatch | null;
 };

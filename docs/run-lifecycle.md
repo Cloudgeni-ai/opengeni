@@ -733,7 +733,9 @@ is confirmed delivered, and neither side has said anything for three seconds. It
 minutes after it fell due (twenty minutes into the connection by default),
 which stays well inside the shortest documented provider session lifetime
 (Azure OpenAI Realtime's thirty minutes). Recovery from a dead or disconnected
-peer is never deferred.
+peer is never deferred. A GPT-Live session is asked to close first, for its last
+words. Over a path that is gone it can't confirm that, so recovery waits for it
+once, at most five seconds, and hanging up does not depend on it.
 The same-browser owner record also carries a versioned, bounded delegation
 replay journal. A delegation snapshot is written before it enters the bridge
 queue; successful sync advances the journal from the exact pending entry to its

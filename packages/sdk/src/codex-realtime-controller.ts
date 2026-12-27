@@ -1178,8 +1178,15 @@ export function createCodexRealtimeController(
       // Persist a fragment provider's tail before the replacement broker reads
       // its startup history, while the old connection still owns the ledger.
       if (active?.transport.drain) {
-        await active.transport.drain();
-        await active.bridge.flush();
+        // Waited for once: over a path that is gone the confirmation never
+        // comes, and what has arrived is all there is to keep.
+        const old = active;
+        if (!old.closeUnconfirmed) {
+          await active.transport.drain().catch(() => {
+            old.closeUnconfirmed = true;
+          });
+        }
+        await old.bridge.flush();
       } else if (active && cause === "rotation") {
         // Record what the old connection delivered before the replacement
         // reads its startup state, so the new provider conversation is not
@@ -1413,6 +1420,7 @@ export function createCodexRealtimeController(
         audioFlow,
         // A drained session has ended although its path may still look healthy.
         connected: () => transportHealth === "connected" && connected.events.readyState === "open",
+        reachable: () => transportHealth === "connected",
       };
       connectedInMode = true;
       connected.setOutputMuted(state.outputMuted);
@@ -1754,7 +1762,15 @@ export function createCodexRealtimeController(
     connectionTask = null;
     void retiredTask?.catch(() => undefined);
     try {
-      await active?.transport.drain?.();
+      if (active && !active.closeUnconfirmed) {
+        try {
+          await active.transport.drain?.();
+        } catch (error) {
+          // Asked again, a session that can be reached may still give its last
+          // words. One that can't must not keep the person from hanging up.
+          if (active?.reachable()) throw error;
+        }
+      }
       await active?.bridge.sealAndFlush();
       closeBrowserResources();
       let current = state.mode;
