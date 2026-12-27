@@ -86,6 +86,21 @@ export function busyRetryDelayMs(input: {
   return Math.min(wait, remaining);
 }
 
+// A session that dies before it has lasted this long is one of a row of failures:
+// each accepted start uses one of the few a minute that all callers share. The
+// first reconnect is immediate, later ones wait as for a busy service, and the
+// waits start over once a session has lasted.
+export const SESSION_LASTED_MS = 60_000;
+
+// How long a call goes on without a session that works before it ends and says so.
+export const NO_SESSION_LIMIT_MS = 180_000;
+
+/** How long to wait before replacing the latest of `deaths` such sessions, or undefined for no extra wait. */
+export function diedSessionDelayMs(deaths: number): number | undefined {
+  if (deaths < 2) return undefined;
+  return BUSY_RETRY_WAITS_MS[Math.min(deaths - 1, BUSY_RETRY_WAITS_MS.length) - 1];
+}
+
 // A call the person has hung up is over for them at once; this is how its end
 // reaches the server while the network is gone. The server ends the call by
 // itself when its 30-second lease runs out, so there is no use in going on much

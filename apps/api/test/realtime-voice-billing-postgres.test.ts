@@ -1634,6 +1634,33 @@ describe("live voice without credit billing counts toward usage allowances (real
       expect(await timed.providerCosts()).toEqual([2 * LIST, 2 * LIST]);
     });
 
+    test("credits: sessions that die one after another cost no more than the time that passes", async () => {
+      const value = await memberFixture();
+      await applyCreditLedgerEntry(client.db, {
+        accountId: value.accountId,
+        amountMicros: 100 * MINUTE,
+        type: "grant",
+        idempotencyKey: `grant:${value.accountId}`,
+      });
+      const timed = await timedCall(value, pricedSettings);
+      // The server hears nothing of a death: the connection stays open until its
+      // successor is activated, so the two overlap.
+      for (const second of [11, 32, 63, 104, 145]) {
+        const next = await timed.claim(second);
+        await timed.settleAt(second);
+        await timed.activate(next, second + 1);
+        await timed.settleAt(second + 1);
+      }
+      await timed.settleAt(179);
+      const events = await costEvents(value);
+      expect(
+        events
+          .map((event) => new Date(event.occurredAt).getTime() - timed.start)
+          .sort((a, b) => a - b),
+      ).toEqual([0, 60, 120].map((second) => second * SECOND));
+      expect((await timed.providerCosts()).length).toBe(6);
+    });
+
     test("allowances: a dropped replacement and a switch count nothing extra", async () => {
       const value = await memberFixture({ minutes: 100 });
       const timed = await timedCall(value, unbilledSettings);

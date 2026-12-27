@@ -205,7 +205,11 @@ export function call(...answers: Answer[]) {
   let mode = null as unknown as SessionRealtimeMode;
   let calls = 0;
   /** Our server: reached, refusing connections, or never answering. */
-  const voice = { drains: true, heedsAbort: true };
+  const voice: {
+    drains: boolean;
+    heedsAbort: boolean;
+    after: { ms: number; happens(live: Live): void } | null;
+  } = { drains: true, heedsAbort: true, after: null };
   const network: { api: "up" | "down" | "silent" } = { api: "up" };
   const reach = async (): Promise<void> => {
     if (network.api === "down") throw new TypeError("Failed to fetch");
@@ -239,6 +243,8 @@ export function call(...answers: Answer[]) {
     startTransport: async (input) => {
       const live = new Live();
       lives.push(live);
+      const after = voice.after;
+      if (after) setTimeout(() => after.happens(live), after.ms);
       const session = await createAzureLiveTransportStarter({
         createPeerConnection: () => live.peer,
         remoteAudio: {
@@ -369,7 +375,8 @@ export function call(...answers: Answer[]) {
     network,
     /**
      * Whether the voice is asked to close and confirms it, as only GPT-Live is,
-     * and whether it closes when its connection is aborted, as ours do.
+     * whether it closes when its connection is aborted, as ours do, and what
+     * happens to every new session after a while.
      */
     voice,
     statuses,

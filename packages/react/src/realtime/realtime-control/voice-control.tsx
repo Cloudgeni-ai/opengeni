@@ -296,7 +296,7 @@ export function RealtimeVoiceControl(props: {
     "realtime-attention",
     busy || showReconnecting || (startFailed && !failureDismissed),
   );
-  useComposerFooterSignal("realtime-busy", busy);
+  useComposerFooterSignal("realtime-busy", busy || showReconnecting);
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!startFailed) return;
@@ -339,6 +339,7 @@ export function RealtimeVoiceControl(props: {
       data-picker-side={props.menuSide ?? "top"}
       data-model-menu={modelMenu}
       data-call-open={modeOwned ? "" : undefined}
+      data-reconnecting={showReconnecting ? "" : undefined}
       className={cn(
         "og-realtime-control inline-flex shrink-0 items-center",
         // The call's own controls (mutes and End call) sit together in one
@@ -380,7 +381,7 @@ export function RealtimeVoiceControl(props: {
                   },
                 })}
             className={cn(
-              "inline-flex shrink-0 items-center overflow-hidden",
+              "og-realtime-mutes inline-flex shrink-0 items-center overflow-hidden",
               props.muteControlsClassName,
             )}
           >
@@ -498,7 +499,7 @@ export function RealtimeVoiceControl(props: {
         <span
           data-realtime-attention=""
           data-testid="realtime-reconnecting"
-          className="mr-1.5 inline-flex min-w-0 items-center justify-end pl-2 text-right text-og-xs font-medium leading-tight text-og-status-waiting"
+          className="mr-1 inline-flex min-w-0 items-center justify-end pl-1.5 text-right text-og-xs font-medium leading-tight text-og-status-waiting"
         >
           <span className="truncate">{status.label}</span>
         </span>

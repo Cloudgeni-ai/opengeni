@@ -15291,6 +15291,9 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
     max-width: none;
     -webkit-line-clamp: 3;
   }
+  :where(.og-root).og-composer-footer .og-realtime-control[data-reconnecting] .og-realtime-mutes,:where(.og-root) .og-composer-footer .og-realtime-control[data-reconnecting] .og-realtime-mutes {
+    display: none;
+  }
   :where(.og-root).og-composer-footer[data-footer-realtime-busy] [data-transcription-status]:not( [data-transcription-capturing], [data-transcription-attention] ),:where(.og-root) .og-composer-footer[data-footer-realtime-busy] [data-transcription-status]:not( [data-transcription-capturing], [data-transcription-attention] ) {
     display: none;
   }
@@ -15779,6 +15782,9 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   }
   :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer[data-footer-realtime-attention] .og-composer-actions > :not(.og-realtime-control),:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer[data-footer-realtime-attention] .og-composer-actions > :not(.og-realtime-control) {
     flex-shrink: 0;
+  }
+  :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-reconnecting] .og-realtime-mutes,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-reconnecting] .og-realtime-mutes,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer[data-footer-realtime-busy] [data-transcription-status]:not( [data-transcription-capturing], [data-transcription-attention] ),:where(.og-root)  [data-og-responsive-basis="container"] .og-composer-footer[data-footer-realtime-busy] [data-transcription-status]:not( [data-transcription-capturing], [data-transcription-attention] ) {
+    display: none;
   }
   :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer [data-realtime-attention] .og-realtime-failure-label,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer [data-realtime-attention] .og-realtime-failure-label {
     max-width: none;

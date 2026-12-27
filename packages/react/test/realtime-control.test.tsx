@@ -1396,6 +1396,8 @@ describe("ordinary session Codex realtime control", () => {
     await render({ ...live, status: "recovering", reconnectAttempt: 1 });
     await wait(1_700);
     expect(text()).toBe("Reconnecting…");
+    // What the stylesheet needs to make room for it in a narrow composer.
+    expect(container.querySelector("[data-reconnecting] .og-realtime-mutes")).not.toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Reconnecting…");
     await render({ ...live, status: "active" });
     expect(text()).toBeUndefined();

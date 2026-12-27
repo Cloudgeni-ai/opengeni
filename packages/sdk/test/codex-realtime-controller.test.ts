@@ -3236,7 +3236,8 @@ describe("Codex realtime browser controller", () => {
       status: "recovering",
       diagnostic: { kind: "reconnect", recoverable: true },
     });
-    expect(timers.timeoutDelays()).toEqual([10]);
+    // The next try, and the end of a call that stays without a session.
+    expect(timers.timeoutDelays()).toEqual([10, 180_000]);
     await controller.stop();
   });
 
@@ -3315,7 +3316,8 @@ describe("Codex realtime browser controller", () => {
       status: "recovering",
       bridge: { fatal: { code: "replay_journal_failed" }, pendingInbound: 0 },
     });
-    expect(timers.timeoutDelays()).toEqual([0]);
+    // The next try, and the end of a call that stays without a session.
+    expect(timers.timeoutDelays()).toEqual([0, 180_000]);
     await controller.stop();
   });
 

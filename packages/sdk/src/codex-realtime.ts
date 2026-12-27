@@ -404,8 +404,6 @@ export async function startCodexRealtimeWebrtc(
       startupFenceSequence: answer.startupFenceSequence,
       modeVersion: answer.modeVersion,
       microphoneHealthy: () => microphoneTracksHealthy(audioTracks),
-      // Codex Live does, also when nobody speaks and while muted.
-      sendsContinuously: () => true,
       audibleOutputState: () => audibleOutput,
       setOutputMuted: (muted) => {
         outputMuted = muted;

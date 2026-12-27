@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
-import { call, MINUTE, pass } from "./gpt-live-call";
+import { call, type Live, MINUTE, pass, refused } from "./gpt-live-call";
 
 beforeEach(() => void jest.useFakeTimers());
 afterEach(() => void jest.useRealTimers());
@@ -91,7 +91,151 @@ describe("a GPT-Live session that dies behind a connection that looks healthy", 
   });
 });
 
+describe("a service that accepts every start and then goes silent", () => {
+  const goesSilent = { ms: 6_000, happens: (live: Live) => live.fallsSilent() };
+  const waits = (live: { requests: number[] }) =>
+    live.requests.slice(1).map((at, index) => (at - live.requests[index]!) / 1_000);
+
+  test("is tried at once, then ever more slowly, and the call ends after three minutes", async () => {
+    const live = call("accept");
+    live.voice.after = goesSilent;
+    await live.controller.start();
+    await pass(5 * MINUTE);
+    // Every session is noticed about 11 seconds after its start: six alive, five silent.
+    const [first, ...later] = waits(live);
+    expect(first).toBeLessThan(13);
+    expect(later.map((wait) => Math.round((wait - 11) / 10) * 10)).toEqual([10, 20, 30, 30, 30]);
+    expect(live.controller.snapshot()).toMatchObject({
+      status: "error",
+      error: "The voice service couldn't be reached.",
+      failureCode: "provider_error",
+    });
+    expect(live.ended).toEqual(["user_stop"]);
+    live.expectReleased();
+    // Nothing goes on by itself, and a new call starts afresh.
+    const before = live.requests.length;
+    await pass(60 * MINUTE);
+    expect(live.requests).toHaveLength(before);
+    live.voice.after = null;
+    await live.controller.start();
+    await pass(10 * MINUTE);
+    expect(live.requests).toHaveLength(before + 1);
+    expect(live.status()).toBe("active");
+    await live.controller.stop();
+  });
+
+  test("counts afresh once a session has lasted a minute", async () => {
+    const live = await talking();
+    for (let death = 1; death <= 6; death += 1) {
+      live.lives.at(-1)!.fallsSilent();
+      await pass(8_000);
+      expect(live.requests).toHaveLength(death + 1);
+      expect(live.status()).toBe("active");
+      await pass(MINUTE);
+    }
+    await live.controller.stop();
+    live.expectReleased();
+  });
+
+  test("later trouble starts from scratch", async () => {
+    const live = await talking("accept", "accept", refused(503, "provider_error"), "accept");
+    live.lives[0]!.fallsSilent();
+    await pass(10 * MINUTE);
+    expect(live.requests).toHaveLength(2);
+    // Much later a new microphone needs a new session, which fails at first.
+    const track = live.tracks.at(-1)!;
+    track.readyState = "ended";
+    track.dispatchEvent(new Event("ended"));
+    await pass(MINUTE);
+    expect(live.requests).toHaveLength(4);
+    expect(live.status()).toBe("active");
+    await live.controller.stop();
+    live.expectReleased();
+  });
+
+  test("goes on when a session lasts after several have died", async () => {
+    const live = call("accept");
+    live.voice.after = goesSilent;
+    await live.controller.start();
+    await pass(MINUTE);
+    live.voice.after = null;
+    await pass(20 * MINUTE);
+    expect(live.status()).toBe("active");
+    live.expectOnlyIn(live.lives.length - 1);
+    await live.controller.stop();
+    live.expectReleased();
+  });
+
+  test("can be hung up during a wait, and a retry gives it the full time again", async () => {
+    const live = call("accept");
+    live.voice.after = goesSilent;
+    await live.controller.start();
+    await pass(100_000);
+    expect(live.status()).toBe("recovering");
+    const before = live.requests.length;
+    await live.controller.retry();
+    await pass(250);
+    expect(live.requests).toHaveLength(before + 1);
+    await pass(2 * MINUTE);
+    expect(live.status()).not.toBe("error");
+    void live.controller.stop();
+    expect(live.status()).toBe("idle");
+    const after = live.requests.length;
+    await pass(10 * MINUTE);
+    expect(live.requests).toHaveLength(after);
+    expect(live.status()).toBe("idle");
+    live.expectReleased();
+  });
+
+  test("the same when the path itself breaks each time", async () => {
+    const live = call("accept");
+    live.voice.after = { ms: 6_000, happens: (one) => one.dies() };
+    await live.controller.start();
+    await pass(5 * MINUTE);
+    expect(live.requests.length).toBeLessThanOrEqual(8);
+    expect(live.status()).toBe("error");
+    live.expectReleased();
+  });
+
+  test("a session that heals while its replacement waits is kept", async () => {
+    const live = call("accept");
+    live.voice.after = { ms: 6_000, happens: (one) => one.breaks() };
+    await live.controller.start();
+    await pass(20_000);
+    expect(live.requests).toHaveLength(2);
+    expect(live.status()).toBe("recovering");
+    live.voice.after = null;
+    live.lives[1]!.heals();
+    await pass(5 * MINUTE);
+    expect(live.requests).toHaveLength(2);
+    expect(live.status()).toBe("active");
+    live.expectOnlyIn(1);
+    await live.controller.stop();
+    live.expectReleased();
+  });
+});
+
 describe("a healthy GPT-Live call is left alone", () => {
+  test("when it sends nothing while silent, whether or not it can confirm a close", async () => {
+    for (const drains of [true, false]) {
+      const live = call("accept");
+      live.voice.drains = drains;
+      live.voice.after = { ms: 6_000, happens: (one) => (one.streams = false) };
+      await live.controller.start();
+      await pass(10 * MINUTE);
+      expect(live.requests).toHaveLength(2);
+      expect(live.status()).toBe("active");
+      // The next call finds out for itself.
+      await live.controller.stop();
+      await live.controller.start();
+      await pass(5 * MINUTE);
+      expect(live.requests).toHaveLength(4);
+      expect(live.status()).toBe("active");
+      await live.controller.stop();
+      live.expectReleased();
+    }
+  });
+
   test("through a long silence, muted on both sides", async () => {
     const live = await talking();
     await pass(5 * MINUTE);
