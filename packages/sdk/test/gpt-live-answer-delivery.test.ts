@@ -189,7 +189,7 @@ test("a third refusal is final here, is shown, and leaves the answer to the next
   first.wire.accept(first.wire.sent[1]!);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     expect(first.bridge.snapshot().lastError).toBeNull();
-    first.wire.refuse(first.wire.sent.findLast((sent: Sent) => sent.content === "One")!);
+    first.wire.refuse(first.wire.sent.filter((sent) => sent.content === "One").at(-1)!);
     await pass(first.bridge, 6_000);
   }
   expect(first.wire.contents()).toEqual(["One", "Two", "One", "One"]);
