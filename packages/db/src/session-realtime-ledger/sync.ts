@@ -36,6 +36,7 @@ import {
   assertConnectionEpoch,
   boundedPayload,
   mapEntry,
+  mapVoiceEntry,
 } from "./rows";
 import {
   SessionRealtimeDelegationRefusedError,
@@ -583,7 +584,7 @@ export async function syncSessionRealtimeLedgerInTransaction(
     .limit(SESSION_REALTIME_LEDGER_MAX_OUTBOUND);
   return {
     accepted,
-    outbound: outbound.map(mapEntry),
+    outbound: outbound.map(mapVoiceEntry),
     eventIds,
     workflowWakeRevision,
   };

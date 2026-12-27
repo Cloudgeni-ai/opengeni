@@ -154,6 +154,10 @@
       "types": "./src/claude-cite-tags.ts",
       "default": "./src/claude-cite-tags.ts"
     },
+    "./spoken-text": {
+      "types": "./src/spoken-text.ts",
+      "default": "./src/spoken-text.ts"
+    },
     "./provider-citation-handles": {
       "types": "./src/provider-citation-handles.ts",
       "default": "./src/provider-citation-handles.ts"
