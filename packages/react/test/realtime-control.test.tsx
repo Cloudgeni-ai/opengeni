@@ -1362,6 +1362,48 @@ describe("ordinary session Codex realtime control", () => {
     },
   );
 
+  test("a call that is reconnecting says so in words after a moment, and stops when it is back", async () => {
+    const render = async (snapshot: SessionRealtimeControllerSnapshot) =>
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <RealtimeVoiceControl
+              snapshot={snapshot}
+              canStart
+              modelAvailable
+              selectedModel={settingsModel}
+              models={[settingsModel]}
+              onStart={async () => undefined}
+              onStop={async () => undefined}
+              onRetry={async () => undefined}
+              onRetryAudibleOutput={async () => undefined}
+              onSetInputMuted={() => undefined}
+              onSetOutputMuted={() => undefined}
+            />
+          </TooltipProvider>,
+        ),
+      );
+    const wait = async (ms: number) =>
+      await act(async () => await new Promise((resolve) => setTimeout(resolve, ms)));
+    const text = () =>
+      container.querySelector('[data-testid="realtime-reconnecting"]')?.textContent;
+    const live = { ...idle, realtimeId: activeMode.id, mode: activeMode };
+    await render({ ...live, status: "active" });
+    expect(text()).toBeUndefined();
+    await render({ ...live, status: "recovering" });
+    await wait(500);
+    expect(text()).toBeUndefined();
+    await render({ ...live, status: "recovering", reconnectAttempt: 1 });
+    await wait(1_700);
+    expect(text()).toBe("Reconnecting…");
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("Reconnecting…");
+    await render({ ...live, status: "active" });
+    expect(text()).toBeUndefined();
+    // The next drop waits its moment again.
+    await render({ ...live, status: "recovering" });
+    expect(text()).toBeUndefined();
+  });
+
   test("a call counts as on (the host hides Stop) only while live or reconnecting", async () => {
     const live = { ...idle, realtimeId: activeMode.id, mode: activeMode };
     expect(realtimeCallLive(idle)).toBe(false);

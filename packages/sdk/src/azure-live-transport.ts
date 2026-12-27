@@ -347,6 +347,13 @@ export class AzureLiveDataChannel
       // Retried on the next change or resume.
     }
   }
+  /**
+   * A running session sends sound all the time, silence included. Whether it
+   * also does on standby is not known, so nothing is concluded then.
+   */
+  get sendsContinuously(): boolean {
+    return !this.paused && !this.closeSent && !this.providerClosed;
+  }
   drain(): Promise<void> {
     if (this.draining) return this.draining;
     if (this.providerClosed || this.raw.readyState === "closed") {
@@ -456,6 +463,7 @@ export function createGptLiveTransportStarter(
         ...transport,
         events: events.asRtcDataChannel(),
         drain: () => events.drain(),
+        sendsContinuously: () => events.sendsContinuously,
         ...(transport.setVideoTrack
           ? { announceVideo: (source: "camera" | "screen" | null) => events.announceVideo(source) }
           : {}),

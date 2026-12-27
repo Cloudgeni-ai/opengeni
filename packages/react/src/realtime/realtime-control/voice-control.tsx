@@ -56,6 +56,9 @@ import {
   voiceSettingsErrorText,
 } from "./voice-menus";
 
+/** How long a call reconnects before it says so in words. */
+const RECONNECTING_TEXT_DELAY_MS = 2_000;
+
 export function RealtimeVoiceControl(props: {
   snapshot: SessionRealtimeControllerSnapshot;
   canStart: boolean;
@@ -276,7 +279,23 @@ export function RealtimeVoiceControl(props: {
   useEffect(() => {
     if (!startFailed) setFailureDismissed(false);
   }, [startFailed]);
-  useComposerFooterSignal("realtime-attention", busy || (startFailed && !failureDismissed));
+  // Planned replacements are over within a moment; a call that is really
+  // reconnecting says so in words, not only by its spinner.
+  const reconnecting = modeOwned && !audioBlocked && status.phase === "reconnecting";
+  const [reconnectingShown, setReconnectingShown] = useState(false);
+  useEffect(() => {
+    if (!reconnecting) return;
+    const timer = window.setTimeout(() => setReconnectingShown(true), RECONNECTING_TEXT_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setReconnectingShown(false);
+    };
+  }, [reconnecting]);
+  const showReconnecting = reconnecting && reconnectingShown;
+  useComposerFooterSignal(
+    "realtime-attention",
+    busy || showReconnecting || (startFailed && !failureDismissed),
+  );
   useComposerFooterSignal("realtime-busy", busy);
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -472,6 +491,16 @@ export function RealtimeVoiceControl(props: {
             </span>{" "}
             <span className="shrink-0">{busyText.action}</span>
           </span>
+        </span>
+      ) : null}
+      {showReconnecting ? (
+        // The status region below reads it out.
+        <span
+          data-realtime-attention=""
+          data-testid="realtime-reconnecting"
+          className="mr-1.5 inline-flex min-w-0 items-center justify-end pl-2 text-right text-og-xs font-medium leading-tight text-og-status-waiting"
+        >
+          <span className="truncate">{status.label}</span>
         </span>
       ) : null}
       {startFailed && !failureDismissed ? (

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   realtimeAudioEnergy,
+  realtimeAudioPacketsReceived,
   watchRealtimeAudioFlow,
   type RealtimeAudioFlowIssue,
 } from "../src/realtime-audio-flow";
@@ -166,5 +167,123 @@ describe("realtime audio flow", () => {
     await call.second({ output: 1e-3 });
     expect(call.watch.lastOutputAudioAt()).toBe(5_000);
     call.watch.stop();
+  });
+});
+
+/** A call polled once a second whose provider sends 50 packets in each. */
+function arrival(options: { continuous?: () => boolean; counts?: boolean } = {}) {
+  let clock = 0;
+  let packets = 0;
+  let tick: (() => void) | null = null;
+  const stoppedAt: number[] = [];
+  const watch = watchRealtimeAudioFlow({
+    peerConnection: {
+      getStats: async () =>
+        new Map([
+          [
+            "in",
+            {
+              type: "inbound-rtp",
+              kind: "audio",
+              ...(options.counts === false ? {} : { packetsReceived: packets }),
+            },
+          ],
+        ]) as unknown as RTCStatsReport,
+    },
+    inputMuted: () => false,
+    outputMuted: () => false,
+    onIssue: () => undefined,
+    sendsContinuously: options.continuous ?? (() => true),
+    onStopped: () => stoppedAt.push(clock),
+    now: () => clock,
+    setInterval: (callback) => {
+      tick = callback;
+      return 1;
+    },
+    clearInterval: () => undefined,
+  });
+  return {
+    watch,
+    stoppedAt,
+    async seconds(count: number, packetsEach = 50, pollEveryMs = 1_000) {
+      for (let second = 0; second < count; second += 1) {
+        clock += pollEveryMs;
+        packets += packetsEach;
+        tick?.();
+        for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+      }
+    },
+  };
+}
+
+describe("a provider whose sound stops arriving", () => {
+  test("counts packets of received audio only", () => {
+    expect(
+      realtimeAudioPacketsReceived({
+        a: { type: "inbound-rtp", kind: "audio", packetsReceived: 7 },
+        b: { type: "inbound-rtp", kind: "video", packetsReceived: 9 },
+        c: { type: "outbound-rtp", kind: "audio", packetsSent: 9 },
+      }),
+    ).toBe(7);
+    expect(realtimeAudioPacketsReceived(statsReport(1, 1))).toBeNull();
+  });
+
+  test("is reported once, five seconds after the last packet", async () => {
+    const call = arrival();
+    await call.seconds(10);
+    await call.seconds(4, 0);
+    expect(call.stoppedAt).toEqual([]);
+    await call.seconds(60, 0);
+    expect(call.stoppedAt).toEqual([15_000]);
+  });
+
+  test("a hiccup of four seconds is not, however often it comes", async () => {
+    const call = arrival();
+    await call.seconds(5);
+    for (let hiccup = 0; hiccup < 20; hiccup += 1) {
+      await call.seconds(4, 0);
+      await call.seconds(1, 1);
+    }
+    expect(call.stoppedAt).toEqual([]);
+  });
+
+  test("time in which the page or app slept doesn't count", async () => {
+    const call = arrival();
+    await call.seconds(5);
+    await call.seconds(1, 0, 60_000);
+    await call.seconds(4, 0);
+    expect(call.stoppedAt).toEqual([]);
+    await call.seconds(1);
+    await call.seconds(60, 0, 60_000);
+    expect(call.stoppedAt).toEqual([]);
+    await call.seconds(5, 0);
+    expect(call.stoppedAt).toHaveLength(1);
+  });
+
+  test("says nothing where sound isn't sent all the time, or was never steady", async () => {
+    const other = arrival({ continuous: () => false });
+    await other.seconds(10);
+    await other.seconds(60, 0);
+    const unsteady = arrival();
+    await unsteady.seconds(30, 0);
+    await unsteady.seconds(2);
+    await unsteady.seconds(30, 0);
+    const uncounted = arrival({ counts: false });
+    await uncounted.seconds(60);
+    expect([other.stoppedAt, unsteady.stoppedAt, uncounted.stoppedAt]).toEqual([[], [], []]);
+  });
+
+  test("a pause in sending needs steady sound again before it counts", async () => {
+    let continuous = true;
+    const call = arrival({ continuous: () => continuous });
+    await call.seconds(10);
+    continuous = false;
+    await call.seconds(60, 0);
+    continuous = true;
+    await call.seconds(30, 0);
+    expect(call.stoppedAt).toEqual([]);
+    await call.seconds(4);
+    await call.seconds(5, 0);
+    expect(call.stoppedAt).toHaveLength(1);
   });
 });

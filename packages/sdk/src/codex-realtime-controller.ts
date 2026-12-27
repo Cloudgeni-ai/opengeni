@@ -808,6 +808,7 @@ export function createCodexRealtimeController(
   const startAudioFlow = (
     targetGeneration: number,
     transport: CodexRealtimeWebrtcSession,
+    onStopped: () => void,
   ): RealtimeAudioFlowWatch | null => {
     const peerConnection = transport.peerConnection as RTCPeerConnection | null | undefined;
     if (!peerConnection || typeof peerConnection.getStats !== "function") return null;
@@ -817,6 +818,8 @@ export function createCodexRealtimeController(
       // Blocked playback already has its own diagnostic and remedy.
       outputMuted: () => state.outputMuted || state.audibleOutput === "blocked",
       onIssue: (issue) => onAudioFlowIssue(targetGeneration, issue),
+      sendsContinuously: () => transport.sendsContinuously?.() ?? false,
+      onStopped,
       now: () => now().getTime(),
       setInterval: scheduleInterval,
       clearInterval: unscheduleInterval,
@@ -1264,9 +1267,11 @@ export function createCodexRealtimeController(
     if (!speaking) playFromReplacement();
     // Without a confirmation, what has arrived is all there is to keep: the new
     // session is in use already, so the call doesn't wait for more.
-    const closing = from.transport.drain?.().catch(() => {
-      from.closeUnconfirmed = true;
-    });
+    const closing = from.closeUnconfirmed
+      ? null
+      : from.transport.drain?.().catch(() => {
+          from.closeUnconfirmed = true;
+        });
     if (closing) await abortable(closing, signal);
     check();
     if (speaking) playFromReplacement();
@@ -1361,6 +1366,8 @@ export function createCodexRealtimeController(
     // Updates sent to this connection only count as delivered while its
     // transport reports a healthy path.
     let transportHealth: CodexRealtimeConnectionHealth = "connected";
+    // The session behind the path has died, whatever the path still reports.
+    let sessionDied = false;
     try {
       // Persist a fragment provider's tail before the replacement broker reads
       // its startup history, while the old connection still owns the ledger.
@@ -1438,6 +1445,7 @@ export function createCodexRealtimeController(
           onAudibleOutput(targetGeneration, next),
         onMicrophoneEnded: () => onMicrophoneEnded(targetGeneration),
         onConnectionHealth: (health: CodexRealtimeConnectionHealth) => {
+          if (sessionDied) return;
           transportHealth = health;
           onConnectionHealth(targetGeneration, health);
         },
@@ -1633,7 +1641,16 @@ export function createCodexRealtimeController(
         },
         callClockMs: () => recorder?.clockMs() ?? null,
       });
-      audioFlow = startAudioFlow(targetGeneration, connected);
+      audioFlow = startAudioFlow(targetGeneration, connected, () => {
+        if (active?.generation !== targetGeneration || transportHealth !== "connected") return;
+        sessionDied = true;
+        // Asked to close in case it is there after all, but nothing waits for
+        // its answer.
+        active.closeUnconfirmed = true;
+        void connected.drain?.().catch(() => undefined);
+        transportHealth = "failed";
+        onConnectionHealth(targetGeneration, "failed");
+      });
       active = {
         generation: targetGeneration,
         transport: connected,
