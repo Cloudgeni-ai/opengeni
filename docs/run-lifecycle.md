@@ -733,7 +733,16 @@ is confirmed delivered, and neither side has said anything for three seconds. It
 minutes after it fell due (twenty minutes into the connection by default),
 which stays well inside the shortest documented provider session lifetime
 (Azure OpenAI Realtime's thirty minutes). Recovery from a dead or disconnected
-peer is never deferred.
+peer is never deferred. A GPT-Live session is asked to close first, for its last
+words. Over a path that is gone it can't confirm that, so recovery waits for it
+once, at most five seconds. Hanging up is over in the browser at once and does
+not wait for the provider or the API: the old connection, muted and without a
+microphone, is drained, flushed and ended in the background, tried again every
+second for 40 seconds, and never renewed. If the API can't be reached, the
+30-second lease ends the call. The expired row is settled by the next begin,
+renewal, end or turn claim, and its voice minutes stop at the last renewal. A new
+call waits for the old one's first end attempt, since a session has one voice
+owner, and says so if the API can't be reached.
 The same-browser owner record also carries a versioned, bounded delegation
 replay journal. A delegation snapshot is written before it enters the bridge
 queue; successful sync advances the journal from the exact pending entry to its
