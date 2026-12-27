@@ -256,7 +256,7 @@ export class TaskWorld {
       // Needs name earlier tasks of the same call by their place in it.
       for (const index of item.needs) this.addNeed(task, created[index]!);
       if (askedBy) this.read(askedBy, task);
-      this.knows(askedBy, task, true);
+      this.knows(askedBy, task, task.needsRevision);
     }
     this.changed();
     return group;
@@ -265,29 +265,29 @@ export class TaskWorld {
   /** `by` is the chat that does it, if it isn't a person. */
   give(task: Task, owner: Chat | null, by: Chat | null = null): boolean {
     if (by && task.owner !== by && !this.asksFor(by, task)) return false;
-    const had = this.had(by, task);
-    if (!had.words) return false;
+    const known = this.had(by, task);
+    if (known === null) return false;
     task.owner = owner;
     task.ownerEpoch += 1;
-    this.knows(by, task, had.all);
+    this.knows(by, task, known);
     this.changed();
     return true;
   }
 
-  /** Notes that a chat reads a task as it is now. */
-  read(chat: Chat, task: Task): void {
+  /** Notes that a chat reads a task as it is now, or knows an older state of its needs. */
+  read(chat: Chat, task: Task, needsRevision = task.needsRevision): void {
     if (chat.turn === null) return;
     const rows = task.readBy.get(chat) ?? [];
-    rows.push({ name: readName(task), turn: chat.turn });
+    rows.push({ name: readName({ ...task, needsRevision }), turn: chat.turn });
     task.readBy.set(chat, rows);
   }
 
   /** What a chat that is about to change a task knows of it. A person sees it. */
-  private had(by: Chat | null, task: Task): { words: boolean; all: boolean } {
-    if (!by) return { words: true, all: true };
+  private had(by: Chat | null, task: Task): number | null {
+    if (!by) return task.needsRevision;
     const rows = (task.readBy.get(by) ?? []).filter(({ turn }) => !this.cutOff.has(turn));
-    const had = knowsOf(rows.at(-1)?.name ?? null, task);
-    return this.fault === "unread_words_are_passed_on" ? { ...had, words: true } : had;
+    const known = knowsOf(rows.at(-1)?.name ?? null, task);
+    return this.fault === "unread_words_are_passed_on" ? (known ?? -1) : known;
   }
 
   /** Whether the chat asked for this task, or for any it is part of. */
@@ -296,11 +296,12 @@ export class TaskWorld {
   }
 
   /** What a chat did itself in its running turn, it needn't be told, if it knew the rest. */
-  private knows(by: Chat | null, task: Task, all: boolean): void {
+  private knows(by: Chat | null, task: Task, before: number | null): void {
     if (!by || by.turn === null || this.fault === "own_doing_is_news") return;
-    if (all || this.fault === "own_change_hides_a_reopening") {
-      this.read(by, task);
-      if (task.owner === by) task.ownerTold = { name: this.assignment(task), turn: by.turn };
+    const known = this.fault === "own_change_hides_a_reopening" ? task.needsRevision : before;
+    if (known !== null) this.read(by, task, known);
+    if (known === task.needsRevision && task.owner === by) {
+      task.ownerTold = { name: this.assignment(task), turn: by.turn };
     }
     if (task.state === "open" || this.asker(task.group) !== by) return;
     this.record(by, task, resultName(task), task.group, null, false);
@@ -308,10 +309,10 @@ export class TaskWorld {
 
   changeText(task: Task, by: Chat | null = null): boolean {
     if (task.state !== "open" || (by && !this.asksFor(by, task))) return false;
-    const had = this.had(by, task);
-    if (!had.words) return false;
+    const known = this.had(by, task);
+    if (known === null) return false;
     task.textRevision += 1;
-    this.knows(by, task, had.all);
+    this.knows(by, task, known);
     this.changed();
     return true;
   }
@@ -350,16 +351,16 @@ export class TaskWorld {
       }
     }
     this.close(task, state);
-    this.knows(chat, task, true);
+    this.knows(chat, task, task.needsRevision);
     return "settled";
   }
 
   /** An asker takes back what it asked for, whoever owns it. */
   drop(task: Task, by: Chat | null = null): boolean {
     if (task.state !== "open" || (by && !this.asksFor(by, task))) return false;
-    const had = this.had(by, task);
+    const known = this.had(by, task);
     this.close(task, "dropped");
-    this.knows(by, task, had.all);
+    this.knows(by, task, known);
     return true;
   }
 
@@ -438,11 +439,11 @@ export class TaskWorld {
   reopen(task: Task, by: Chat | null = null): boolean {
     if (task.state === "open" || (by && !this.asksFor(by, task))) return false;
     if (task.group.above && task.group.above.state !== "open") return false;
-    const had = this.had(by, task);
-    if (!had.words) return false;
+    const known = this.had(by, task);
+    if (known === null) return false;
     task.state = "open";
     task.settledRevision += 1;
-    this.knows(by, task, had.all);
+    this.knows(by, task, known);
     this.changed();
     return true;
   }

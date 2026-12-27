@@ -432,7 +432,11 @@ describe("hard cases", () => {
     const need = [...part.needs][0]!;
     world.settle(other, need, world.assignment(need), "done");
     // Its need ended while the turn ran, and it changes the text without knowing.
-    world.changeText(part, lead);
+    expect(world.changeText(part, lead)).toBe(true);
+    expect(world.news(lead).tasks).toEqual([part]);
+    // The text is its own now, so it may go on with it.
+    expect(world.changeText(part, lead)).toBe(true);
+    expect(world.give(part, lead, lead)).toBe(true);
     expect(world.news(lead).tasks).toEqual([part]);
   });
 
