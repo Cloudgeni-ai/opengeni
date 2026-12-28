@@ -3,7 +3,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import type { RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type AccessGrant, Permission, type SessionAuthorizationPort } from "@opengeni/contracts";
-import type { ApiRouteDeps } from "@opengeni/core";
+import { type ApiRouteDeps, SessionAuthorizationUnavailableError } from "@opengeni/core";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   actorOf,
@@ -46,12 +46,13 @@ function toolsOf(turn: Turn, host: SessionAuthorizationPort | null = null) {
   const { _registeredTools: tools } = server as unknown as {
     _registeredTools: Record<string, RegisteredTool>;
   };
-  const use = (name: string) => async (args: Record<string, unknown>) => {
+  const use = (name: string) => async (args: Record<string, unknown>, operationId?: string) => {
     const run = tools[name]!.handler as unknown as (
       args: Record<string, unknown>,
       extra: object,
     ) => Promise<{ content: { text: string }[] }>;
-    return (await run(args, {})).content[0]!.text;
+    const extra = operationId ? { _meta: { opengeniOperationId: operationId } } : {};
+    return (await run(args, extra)).content[0]!.text;
   };
   return { set: use("task_set"), read: use("task_read") };
 }
@@ -116,4 +117,23 @@ test("an embedding product decides which chats a task may reach and be read from
   await refusal(its.read({ task: "1" }));
   expect(asked).toEqual(expect.arrayContaining(["session.append", "session.read"]));
   expect(await toolsOf(turn).read({ task: "1" })).toContain("Theirs");
+});
+
+test("an embedding product that can't answer now is no refusal, and the call can be sent again", async () => {
+  let down = true;
+  const host: SessionAuthorizationPort = {
+    authorizeSession: async ({ target }) => {
+      if (down && target.sessionId !== lead) throw new Error("The host is down");
+      return { allowed: true };
+    },
+    resolveListScope: async () => ({ kind: "all" }),
+  };
+  await toolsOf(await begin(await chat(), world.bea)).set({ tasks: [{ title: "Theirs" }] });
+  const { set, read } = toolsOf(await begin(lead), host);
+  const give = () => set({ tasks: [{ title: "For them", to: worker }] }, "the-same-call");
+  await expect(give()).rejects.toBeInstanceOf(SessionAuthorizationUnavailableError);
+  await expect(read({ task: "1" })).rejects.toBeInstanceOf(SessionAuthorizationUnavailableError);
+  down = false;
+  expect(await give()).toBe("Created #2.");
+  expect(await read({ task: "1" })).toContain("Theirs");
 });

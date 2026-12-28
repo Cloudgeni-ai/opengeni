@@ -3,7 +3,11 @@
 // where the workspace has turned tasks on.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { AccessGrant } from "@opengeni/contracts";
-import { type ApiRouteDeps, requireSessionAuthorizations } from "@opengeni/core";
+import {
+  type ApiRouteDeps,
+  requireSessionAuthorizations,
+  SessionAuthorizationDeniedError,
+} from "@opengeni/core";
 import { type AgentTaskReach, callAgentTasks, readAgentTasks } from "@opengeni/db";
 import * as z from "zod/v4";
 import { ToolRefusal } from "./tool-refusal";
@@ -89,7 +93,15 @@ export function registerAgentTaskTools(input: {
       operation,
       surface: "first_party_mcp",
     });
-    return new Set(chats.filter((_, index) => decisions[index]?.status === "fulfilled"));
+    return new Set(
+      chats.filter((_, index) => {
+        const decision = decisions[index]!;
+        if (decision.status === "fulfilled") return true;
+        // Whoever decides may only be down for a moment. That mustn't read as a no.
+        if (!(decision.reason instanceof SessionAuthorizationDeniedError)) throw decision.reason;
+        return false;
+      }),
+    );
   };
   const reach: AgentTaskReach = {
     read: allowed("session.read"),
