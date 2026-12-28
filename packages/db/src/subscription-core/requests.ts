@@ -236,13 +236,13 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
       );
       // The fence blocks replay of an ambiguous request: a resumed generation
       // (approval or capacity) or an attempt without a closed record never
-      // treats an earlier unresolved request as settled. An earlier-generation
-      // attempt that closed as failed (rerun only through an explicit Retry) or
-      // as recoverable (worker shutdown, worker loss, lost lease) can no longer
+      // treats an earlier unresolved request as settled, on any provider, even
+      // one that is no longer registered. An earlier-generation attempt that
+      // closed as failed (rerun only through an explicit Retry) or as
+      // recoverable (worker shutdown, worker loss, lost lease) can no longer
       // write, so its response is never consumed and does not block the new
-      // generation on the SAME provider. Across providers the unresolved
-      // outcome still fences recovery/reclaim, even if its source is no longer
-      // registered (D-38). The request rows keep their outcome.
+      // generation, on the same or another provider (D-58). The request rows
+      // keep their outcome.
       const fencing = sent(
         rawRows<{ unresolved: boolean }>(
           tx,
@@ -262,7 +262,7 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
             and attempt.session_id = request.session_id and attempt.turn_id = request.turn_id
             and attempt.id = request.attempt_id
             and attempt.execution_generation < ${request.executionGeneration}
-            and request.provider = ${providerId} and attempt.state = 'closed'
+            and attempt.state = 'closed'
             and attempt.outcome in ('failed', 'interrupted_recoverable', 'lease_lost_recoverable'))
     ) as unresolved`,
         ),
