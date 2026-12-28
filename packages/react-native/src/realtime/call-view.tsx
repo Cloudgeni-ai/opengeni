@@ -319,9 +319,13 @@ export function OpenGeniNativeCallView({
 
   const details = (
     <>
-      <View style={styles.orb}>
-        <ThinkingOrb state={orbState} size={64} displaySize={large ? 96 : 176} speed={0.7} />
-      </View>
+      {/* At large text the line about a muted voice takes the orb's room, so the
+          first control still shows and the screen is seen to scroll. */}
+      {large && voiceQuiet ? null : (
+        <View style={styles.orb}>
+          <ThinkingOrb state={orbState} size={64} displaySize={large ? 96 : 176} speed={0.7} />
+        </View>
+      )}
       <LabelText
         style={[styles.title, fontStyle(theme, 600), { color: colors.fg }]}
         lines={2}

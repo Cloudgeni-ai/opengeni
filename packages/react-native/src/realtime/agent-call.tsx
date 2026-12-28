@@ -8,7 +8,7 @@ import { OpenGeniApiError, type EffectiveSessionControl, type OpenGeniClient } f
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useNativeTimelineTheme } from "../timeline/theme";
+import { BAR_MAX_FONT_SCALE, useNativeTimelineTheme } from "../timeline/theme";
 import {
   NativeAgentCallContext,
   useNativeAgentCall,
@@ -773,7 +773,11 @@ function OnCallPill(props: {
             },
           ]}
         />
-        <Text numberOfLines={1} style={[styles.pillText, { color: theme.colors.bg }]}>
+        <Text
+          numberOfLines={quiet ? 3 : 1}
+          maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+          style={[styles.pillText, { color: theme.colors.bg }]}
+        >
           {quiet ? quietText : `${status}${time} · ${props.title}`}
         </Text>
       </Pressable>
@@ -789,7 +793,11 @@ function OnCallPill(props: {
             { backgroundColor: theme.colors.fg, opacity: pressed ? 0.85 : 1 },
           ]}
         >
-          <Text numberOfLines={1} style={[styles.pillText, { color: theme.colors.bg }]}>
+          <Text
+            numberOfLines={1}
+            maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+            style={[styles.pillText, { color: theme.colors.bg }]}
+          >
             {turnOn}
           </Text>
         </Pressable>
@@ -814,11 +822,12 @@ const styles = StyleSheet.create({
     gap: 8,
     maxWidth: "80%",
     paddingHorizontal: 14,
-    height: 34,
+    minHeight: 34,
+    paddingVertical: 4,
     borderRadius: 17,
   },
   pillBesideTurnOn: { maxWidth: undefined, flexShrink: 1, marginLeft: 12 },
   pillTurnOn: { flexShrink: 0, marginRight: 12 },
   pillDot: { width: 8, height: 8, borderRadius: 4 },
-  pillText: { fontSize: 14, fontWeight: "600" },
+  pillText: { flexShrink: 1, fontSize: 14, fontWeight: "600" },
 });
