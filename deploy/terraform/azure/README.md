@@ -762,6 +762,11 @@ clear the setting in two steps: set `delete_retention_days` to the old window
 in the same apply that clears `old_version_retention_days`, then lower it in a
 later apply, at least 24 hours after the policy is gone.
 
+Clearing the setting also removes any rules you added to that policy, so
+recreate those separately afterwards. Going back to an older module version acts
+like clearing it, even if your inputs still set it, and removal starts again when
+you upgrade. Set `delete_retention_days` to the old window before you go back.
+
 Content that must be gone within a promised time, such as after an account
 deletion, needs a window that fits the promise. See
 [recovering a file](../../../docs/backups.md#old-file-versions) and

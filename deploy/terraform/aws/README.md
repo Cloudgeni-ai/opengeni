@@ -95,8 +95,10 @@ extra days for the recovery itself.
 
 S3 counts from when a version was deleted or replaced, and its removal is
 permanent. On the first run it also removes every version already older than
-the window. Clearing the setting stops further removal; it doesn't bring
-versions back.
+the window. Clearing the setting stops further removal after a short delay; it
+doesn't bring versions back. Going back to an older module version acts like
+clearing it, even if your inputs still set it, and removal starts again when you
+upgrade.
 
 `object_storage.noncurrent_expiration_days` was accepted before but never
 created a rule. It still has no effect. An existing stack that sets it gets a

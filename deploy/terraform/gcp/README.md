@@ -89,8 +89,10 @@ Cloud Storage counts from when a version was deleted or replaced. A removed
 version then stays in the bucket's soft delete, seven days unless you changed
 it, so with a window of 14 days a file is really gone after about 21. On the
 first run the rule also removes every version already older than the window.
-Clearing the setting stops further removal; versions already removed can only be
-restored while soft delete keeps them.
+Clearing the setting stops further removal, which can take up to a day; versions
+already removed can only be restored while soft delete keeps them. Going back to
+an older module version acts like clearing it, even if your inputs still set it,
+and removal starts again when you upgrade.
 
 Content that must be gone within a promised time, such as after an account
 deletion, needs a window that fits the promise. See
