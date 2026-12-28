@@ -5,6 +5,7 @@ import type { ObjectStorageDependency, SessionWorkflowClient } from "@opengeni/c
 import { bootstrapWorkspace, createDb, createSession, type DbClient } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
+import { Hono } from "hono";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { createApp, type AppDependencies } from "../src/app";
 
@@ -250,6 +251,20 @@ describe("HEAD on a session", () => {
         expect(anonymous.headers.get("allow")).toBeNull();
         expect(stranger.headers.get("allow")).toBeNull();
       }
+    }
+  }, 60_000);
+
+  test("names the same methods when a host mounts the API under a prefix", async () => {
+    if (!shared) return;
+    const { session, authorization, url } = await setup();
+    const hosts = [new Hono().route("/geni", app), new Hono().mount("/geni", app.fetch)];
+    for (const host of hosts) {
+      const response = await host.request(`/geni${url(session.id, "/goal")}`, {
+        method: "HEAD",
+        headers: { authorization },
+      });
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe(allowed["/goal"]);
     }
   }, 60_000);
 

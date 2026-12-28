@@ -63,7 +63,9 @@ export function registerSessionAccessMiddleware(
       const marker = `/sessions/${sessionId}`;
       const suffix = pathname.slice(pathname.indexOf(marker) + marker.length);
       if (c.req.method === "HEAD" && HEAD_REFUSED_SUFFIXES.has(suffix)) {
-        const allow = registeredMethods(app, pathname).join(", ");
+        // A host can mount this API under a prefix; the router has no prefix.
+        const routed = pathname.slice(pathname.indexOf("/v1/workspaces/"));
+        const allow = registeredMethods(app, routed).join(", ");
         c.header("allow", allow);
         throw new HTTPException(405, {
           message: `Method HEAD is not supported for this resource. Allowed: ${allow}.`,
