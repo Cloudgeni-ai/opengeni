@@ -6,7 +6,7 @@ import { turnHuman } from "../inbox-execution-context";
 import * as schema from "../schema";
 import { Call, Refused } from "./call";
 import type { AgentTaskScope } from "./facts";
-import { type AgentTaskReach, askingWhoMayRead, type MayRead } from "./reach";
+import { type AgentTaskReach, askingWhoMayRead, type MayRead, unaskedIsNo } from "./reach";
 import { assignmentName } from "./rules";
 
 const TITLE_ROOM = 200;
@@ -45,7 +45,7 @@ export async function agentTaskToStart(
         const by = { ...parent, subjectId: await personOf(tx, scope, parent.turnId) };
         const call = new Call(tx, scope, { ...by, authority: null }, new Set(), mayRead);
         try {
-          return { ref, ...(await call.find(ref)), mayRead: new Map(mayRead) };
+          return { ref, ...(await call.find(ref)), mayRead: unaskedIsNo(mayRead) };
         } catch (error) {
           if (error instanceof Refused) return { refused: error.text };
           throw error;
@@ -75,7 +75,7 @@ export async function giveStartedChatItsTask(
   try {
     return await tx.transaction(async (raw) => {
       const inner = raw as unknown as Database;
-      const mayRead = exists ? its.mayRead : new Map();
+      const mayRead = exists ? its.mayRead : unaskedIsNo(new Map());
       const call = new Call(inner, scope, by, new Set([child.sessionId]), mayRead);
       await call.make([{ ...item, to: child.sessionId }]);
       const [task] = await rawRows<{ id: string; number: number }>(

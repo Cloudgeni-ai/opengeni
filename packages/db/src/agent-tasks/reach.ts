@@ -15,7 +15,13 @@ class MustAsk extends Error {
   }
 }
 
-export type MayRead = ReadonlyMap<string, boolean>;
+export type MayRead = Pick<ReadonlyMap<string, boolean>, "get" | "has">;
+
+/** For where nobody can be asked: a chat that wasn't asked about is one the caller can't read. */
+export const unaskedIsNo = (mayRead: MayRead): MayRead => ({
+  get: (chat) => mayRead.get(chat) ?? false,
+  has: () => true,
+});
 
 /** Runs `act` until it has met no chat it doesn't know the rights to. */
 export async function askingWhoMayRead<T>(

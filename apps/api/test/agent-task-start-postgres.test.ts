@@ -141,6 +141,17 @@ test("a chat that can't have the task isn't started", async () => {
   expect(await children()).toHaveLength(0);
 });
 
+test("a chat isn't started on a task of somebody else, and is told who to ask", async () => {
+  const other = toolsOf(await begin(worker));
+  await other.set({ tasks: [{ title: "Theirs" }] });
+  // The same person asked for it, so the lead sees it, but it can't give it on.
+  await expect(toolsOf(await begin(lead)).start({ task: "1" })).rejects.toThrow(
+    `Only the owner of #1 or a chat that asked for it may give it on. If another chat should have it, tell chat ${worker} with session_queue_message.`,
+  );
+  expect(await children()).toHaveLength(0);
+  expect(await tasks()).toMatchObject([{ number: 1, owner: worker }]);
+});
+
 test("the tasks of started chats are part of the one the lead owns", async () => {
   const turn = await begin(lead);
   const its = toolsOf(turn);

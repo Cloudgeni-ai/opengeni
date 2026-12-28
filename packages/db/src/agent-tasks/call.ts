@@ -374,10 +374,14 @@ export class Call {
     }
   }
 
-  /** One task the chat names, if it may see it. */
+  /** One task the chat names, if it may see it, to give it on afterwards. */
   async find(ref: string): Promise<{ number: number; title: string }> {
     await this.readKeys([{ task: ref }]);
-    const { id, number } = await this.visible(0, ref);
+    const task = await this.visible(0, ref);
+    const { id, number } = task;
+    // A refusal to give it on names them, and by then nobody can be asked.
+    this.shownChat(task.owner);
+    await this.nearestAsker(task);
     const [row] = await rawRows<{ title: string }>(
       this.tx,
       sql`select title from agent_tasks
