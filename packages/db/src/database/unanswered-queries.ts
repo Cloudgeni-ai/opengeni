@@ -381,6 +381,9 @@ export async function askDatabase(
     socket: () => {
       if (socket) throw new Error("The check's connection ended");
       socket = openDatabaseSocket(endpoint);
+      // The driver does this only after the TLS handshake. A connection held
+      // before that would never notice that its server has vanished.
+      socket.setKeepAlive(true, 60_000);
       // postgres.js reads these for TLS SNI and error messages.
       if (endpoint.kind === "tcp") {
         Object.assign(socket, { host: host ?? endpoint.host, port: endpoint.port });

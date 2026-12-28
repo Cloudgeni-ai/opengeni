@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import net, { type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
@@ -58,6 +59,16 @@ async function until(what: string, ready: () => boolean | Promise<boolean>, time
     if (Date.now() > deadline) throw new Error(`timed out waiting until ${what}`);
     await pause(10);
   }
+}
+
+/** Whether the kernel runs a keepalive timer for the connection from this local port (Linux). */
+function keepAliveTimer(port: number): boolean {
+  const from = `:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+  const row = readFileSync("/proc/net/tcp", "utf8")
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .find((columns) => columns[1]?.endsWith(from));
+  return row?.[5]?.startsWith("02:") ?? false;
 }
 
 /** A path to the server on which single connections can go silent. */
@@ -377,6 +388,9 @@ describe("the check itself", () => {
         await pause(100);
         expect(open()).toBe(true);
         expect(sockets.map(({ destroyed }) => destroyed)).toEqual([false]);
+        // Without keepalive it would stay open for good once its server vanished.
+        if (process.platform === "linux")
+          expect(keepAliveTimer(sockets[0]!.remotePort!)).toBe(true);
         sockets[0]!.destroy();
         await until("it is closed", () => !open());
         expect(sockets).toHaveLength(1);
