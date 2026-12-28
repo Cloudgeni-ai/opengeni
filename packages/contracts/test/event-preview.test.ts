@@ -474,6 +474,19 @@ describe("size accounting settles for every payload", () => {
     }
 
     const marked = boundSessionEventPayload({ text: "x".repeat(9_000) }, { surface });
+    // Each omitted image becomes several values, so a preview can hold thousands.
+    const images = boundSessionEventPayload(
+      {
+        messages: Array.from({ length: 40 }, () => ({
+          parts: Array.from({ length: 5 }, () => "data:image/png;base64,AAAA"),
+        })),
+      },
+      { surface },
+    );
+    const receivedImages = JSON.parse(JSON.stringify(images));
+    expectTruthfulSizes(images);
+    expect(boundSessionEventPayload(receivedImages, keep)).toBe(receivedImages);
+
     const oversized = {
       ...marked,
       extra: "y".repeat(SESSION_EVENT_PAYLOAD_MAX_BYTES),

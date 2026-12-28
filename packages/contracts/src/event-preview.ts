@@ -37,6 +37,8 @@ const RETRY_OBJECT_FIELDS = 32;
 const MAX_PREVIEW_DEPTH = 12;
 const MAX_PREVIEW_NODES = 512;
 const MAX_MEASUREMENT_NODES = 2_048;
+/** Above anything this module emits: up to MAX_PREVIEW_NODES entries, each a few nodes when media. */
+const MAX_BOUNDED_PREVIEW_NODES = 8_192;
 const MAX_MEASUREMENT_DEPTH = 64;
 const MAX_DETAIL_RECORDS = 24;
 const APPROX_BYTES_PER_TOKEN = 4;
@@ -236,14 +238,16 @@ export function boundSessionEventPayload<T>(
     customStringBytes === null ? Math.min(maxBytes, TARGET_PAYLOAD_BYTES) : maxBytes;
   const fullEvidence =
     validateRetainedOutputEvidence(options.fullEvidence) ?? retainedOutputUnavailable();
-  const originalMeasurement = measureJsonBytes(payload);
+  const statedBytes =
+    options.keepAlreadyBounded === true
+      ? sessionEventPayloadTruncation(payload)?.deliveredBytes
+      : undefined;
+  const originalMeasurement = measureJsonBytes(
+    payload,
+    statedBytes === undefined ? MAX_MEASUREMENT_NODES : MAX_BOUNDED_PREVIEW_NODES,
+  );
   const originalBytes = originalMeasurement.bytes;
-  if (
-    options.keepAlreadyBounded === true &&
-    originalBytes !== null &&
-    originalBytes <= maxBytes &&
-    sessionEventPayloadTruncation(payload)?.deliveredBytes === originalBytes
-  ) {
+  if (originalBytes !== null && originalBytes <= maxBytes && statedBytes === originalBytes) {
     return payload;
   }
 
@@ -817,9 +821,9 @@ function utf8Bytes(value: string): number {
  */
 type JsonMeasurement = SessionEventJsonMeasurement;
 
-function measureJsonBytes(value: unknown): JsonMeasurement {
+function measureJsonBytes(value: unknown, maxNodes = MAX_MEASUREMENT_NODES): JsonMeasurement {
   const state: JsonMeasurementState = {
-    remainingNodes: MAX_MEASUREMENT_NODES,
+    remainingNodes: maxNodes,
     seen: new WeakSet<object>(),
     failureReason: null,
   };
