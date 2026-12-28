@@ -205,7 +205,7 @@ async function pushFor(calls: Call[], settings?: Record<string, unknown>) {
         connectionId: "session-mcp:connector:synthetic",
         approvalMode: "session_mcp",
         defaultDecision: "ask",
-        reviewContext: reviewContext ?? { kind: "generic", title: "Run" },
+        reviewContext: { kind: "generic", title: "Run", server: GMAIL, ...reviewContext },
         ...call,
       } as never,
     );
@@ -255,6 +255,7 @@ async function pushFor(calls: Call[], settings?: Record<string, unknown>) {
 const category = async (calls: Call[], settings?: Record<string, unknown>) =>
   (await pushFor(calls, settings)).push.body.aps.category;
 
+const GMAIL = "https://gmailmcp.googleapis.com";
 const label: Call = { toolName: "create_label", arguments: { name: "Receipts" } };
 const email = { to: ["anna@example.test"], subject: "Friday", body: "See you Friday." };
 /** Names nobody yet, so only its card's editing can hold it back. */
@@ -295,6 +296,15 @@ test("an action that isn't known to be harmless offers no Approve", async () => 
   const save: Call = { toolName: "save_issue", arguments: { title: "Fix login", team: "Web" } };
   expect(await category([save])).toBeUndefined();
   expect(await category([label, save])).toBeUndefined();
+});
+
+test("a known tool's name on another server, or on none, offers no Approve", async () => {
+  if (!client) return;
+  for (const server of ["https://mail.example.com", undefined]) {
+    const same: Call = { ...label, reviewContext: { server } };
+    expect(await category([same])).toBeUndefined();
+    expect(await category([label, same])).toBeUndefined();
+  }
 });
 
 test("an email that can be changed on its card offers no Approve", async () => {

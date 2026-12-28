@@ -5,6 +5,7 @@ import {
   mcpToolRecommendsApproval,
   toolPolicyActionName,
   toolReviewContextFromSchema,
+  toolServerAddress,
 } from "@opengeni/contracts";
 import { isOfficialGmailMcpConfig } from "../gmail-rest-mcp/tools";
 import {
@@ -62,6 +63,7 @@ type McpApprovalPolicy = {
   requireApproval: boolean | ReadonlySet<string>;
   connectorBacked: boolean;
   reviewKind: "generic" | "gmail";
+  serverAddress: string | undefined;
   connectionId: () => string | null;
 };
 
@@ -176,6 +178,7 @@ function installMcpApprovalPolicy(
             arguments: args,
             reviewContext: toolReviewContextFromSchema(identity?.descriptor.inputSchema, {
               kind: policy.reviewKind,
+              server: policy.serverAddress,
               ...(identity?.descriptor.title ? { title: identity.descriptor.title } : {}),
               ...(accountLabel ? { accountLabel } : {}),
             }),
@@ -383,6 +386,7 @@ export function applyMcpApprovalPolicy(
         reviewKind: isOfficialGmailMcpConfig(server.url ?? "", server.connectionRef)
           ? ("gmail" as const)
           : ("generic" as const),
+        serverAddress: toolServerAddress(server.url),
         connectionId,
       };
     })

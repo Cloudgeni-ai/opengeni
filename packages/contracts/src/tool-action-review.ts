@@ -55,6 +55,8 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       kind: z.enum(["generic", "gmail", "api"]).default("generic"),
+      /** The address of the server the tool runs on, from its configuration, never from the call. */
+      server: z.string().max(2048).optional(),
       title: z.string().max(256).optional(),
       accountLabel: z.string().max(256).optional(),
       fieldLabels: z.record(primitives.string, z.string().max(256)).optional(),
@@ -324,6 +326,15 @@ function schemaProtectedFields(root: Record<string, unknown>): string[] {
   }
 }
 
+/** The address in `ToolReviewContext.server`; undefined when a server's URL can't be read. */
+export function toolServerAddress(url: string | undefined): string | undefined {
+  try {
+    return new URL(url ?? "").origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export function toolReviewContextFromSchema(
   inputSchema: unknown,
   hints: Omit<ToolReviewContext, "fieldLabels" | "protectedFields">,
@@ -341,6 +352,7 @@ export function toolReviewContextFromSchema(
       .slice(0, 256);
   return {
     kind: hints.kind,
+    ...(hints.server ? { server: hints.server } : {}),
     ...(hints.title ? { title: clean(hints.title) } : {}),
     ...(hints.accountLabel ? { accountLabel: clean(hints.accountLabel) } : {}),
     fieldLabels: Object.fromEntries(
@@ -536,9 +548,16 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
        * Changes whom something reaches, or names people its rows leave out:
        * only the full card offers Approve, never the inbox or a notification.
        * On an app action, whose question is whole in the inbox, it holds back
-       * only a notification: the action isn't known to be safe to approve there.
+       * only a notification, also in an app that doesn't read `knownHarmless`.
        */
       approveOnCard: primitives.optionalBoolean,
+      /**
+       * While it waits: the server knows this tool, by its server and name, or
+       * this app action, by its whole request, as one that reaches nobody,
+       * spends nothing and removes nothing. Only then may a notification offer
+       * Approve, if `approvableUnseen` finds nobody in the call either.
+       */
+      knownHarmless: primitives.optionalBoolean,
     })
     .strict(),
 );
