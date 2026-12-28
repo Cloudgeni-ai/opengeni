@@ -1838,14 +1838,17 @@ test("caller abort interrupts HTTP diagnostics even when transport cleanup stall
 test("native title and compaction calls handle output limits without accepting incomplete summaries", async () => {
   const { generateSessionTitle, summarizeForCompaction } = await import("../src/index");
   let stop = "end_turn";
+  const streamed: unknown[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: async (req) => {
       expect(new URL(req.url).pathname).toBe("/v1/messages");
       const body = (await req.json()) as Record<string, unknown>;
-      expect(body.stream).toBe(false);
-      return Response.json(response([{ type: "text", text: "Fix native stream truncat" }], stop));
+      const blocks = [{ type: "text", text: "Fix native stream truncat" }];
+      // Only the checkpoint is streamed; a title is short.
+      streamed.push(body.stream);
+      return body.stream ? stream(events(blocks, stop)) : Response.json(response(blocks, stop));
     },
   });
   try {
@@ -1875,6 +1878,7 @@ test("native title and compaction calls handle output limits without accepting i
       modelName: "claude-test",
     });
     expect(title.title).toBe("Fix native stream");
+    expect(streamed).toEqual([true, true, false]);
     expect(history).toEqual([{ type: "message", role: "user", content: "Repair streaming" }]);
   } finally {
     server.stop(true);

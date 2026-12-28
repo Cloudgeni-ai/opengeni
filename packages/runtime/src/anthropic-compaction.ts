@@ -115,7 +115,7 @@ export function createAnthropicCompactionSizer(
     profile,
   );
   return async (input: CompactionItem[], options: AnthropicCompactionOptions) =>
-    (await transport.measureRequest(anthropicCompactionRequest(input, options))).requestBytes;
+    (await transport.measureRequest(anthropicCompactionRequest(input, options), true)).requestBytes;
 }
 
 /** Cut only between whole assistant/tool batches; never split signed thinking
