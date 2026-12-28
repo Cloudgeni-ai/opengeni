@@ -46,7 +46,7 @@ let organizationId: string;
 let inside: string;
 let outside: string;
 
-type Result = { status: number; body: any };
+type Result = { status: number; body: any; location?: string | null };
 type Caller = (method: string, path: string, body?: unknown) => Promise<Result>;
 
 const outcome = ({ status, body }: Result) => {
@@ -81,6 +81,9 @@ beforeAll(async () => {
       onePasswordFakeTokens: true,
       mcpOauthEnabled: true,
       orgAgentsAccountIds: ["*"],
+      managedAuthMicrosoftClientId: "limited-credential-workspaces",
+      managedAuthMicrosoftClientSecret: "limited-credential-workspaces",
+      entraSsoForAllOrganizations: true,
     }),
     db: client.db,
     bus: new MemoryEventBus(),
@@ -146,7 +149,11 @@ function http(headers: Record<string, string>): Caller {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const text = await response.text();
-    return { status: response.status, body: text ? JSON.parse(text) : null };
+    return {
+      status: response.status,
+      body: text ? JSON.parse(text) : null,
+      location: response.headers.get("location"),
+    };
   };
 }
 
@@ -901,6 +908,28 @@ describe("credentials limited to selected workspaces", () => {
         ]);
       }
     expect((await signedIn("DELETE", `${base()}/sso/microsoft`)).status).toBe(204);
+
+    // Connecting comes back from Microsoft to a callback, which checks again.
+    const limited = await personalKey(selected(inside));
+    for (const caller of [signedIn, await personalKey(everywhere)]) {
+      const started = await caller("POST", `${base()}/sso/microsoft/connect`, {});
+      expect(started.status).toBe(200);
+      const callback = `/v1/sso/microsoft/callback?${new URLSearchParams({
+        state: new URL(started.body.url).searchParams.get("state")!,
+        admin_consent: "True",
+        tenant: crypto.randomUUID(),
+      })}`;
+      const refused = await limited("GET", callback);
+      expect([refused.status, new URL(refused.location!).searchParams.get("entra_sso")]).toEqual([
+        303,
+        "not_organization_admin",
+      ]);
+      const allowed = await caller("GET", callback);
+      expect([allowed.status, new URL(allowed.location!).hostname]).toEqual([
+        303,
+        "login.microsoftonline.com",
+      ]);
+    }
   }, 120_000);
 
   test("revoking a workspace key that isn't there answers 404", async () => {

@@ -1117,8 +1117,9 @@ EU-only inference is an organization setting too
 (`organization_inference_residency` and its append-only
 `organization_inference_residency_events`, migration 1060,
 `/v1/organizations/:organizationId/inference-residency`). Any member can read
-it. Owners and admins, an organization key with administration rights, or an
-agent with the person's `account:admin` can turn it on; only an owner or admin
+it. Owners and admins, an organization key for every workspace with
+administration rights, or an agent for every workspace with the person's
+`account:admin` can turn it on; only an owner or admin
 signed in to the app in a browser can turn it off, never an agent or API key.
 A request with an `Authorization` header counts as an API key. The runtime
 can only read the setting: every change goes through
@@ -1824,7 +1825,8 @@ Settings that hold in every workspace need a credential for every workspace as
 well as organization administration: Microsoft single sign-on, the integration
 policy, EU-only, the privacy settings (Only me, default visibility, Personal
 workspaces and the rest of that page) and how long chats are kept. A limited
-credential with organization administration can still read them. The
+credential with organization administration can still read them. Organization
+API keys can neither read nor change how long chats are kept. The
 organization's name and model providers follow organization administration
 alone.
 
