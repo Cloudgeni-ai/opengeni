@@ -91,9 +91,14 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         let events = self.events_tx.clone();
         self.teardowns.spawn(async move {
             let _records = records;
-            if let Some((end, words)) = words {
-                // Bounded: a VM ended for host memory frees it only once
-                // stopped, and a pressed host may be slow to read.
+            live.memory.ending();
+            // Read while it stops, not before: a VM ended for host memory
+            // frees it only then, and a pressed host may be slow to read.
+            // Bounded, for a wake waits for it.
+            let said = async {
+                let Some((end, words)) = words else {
+                    return;
+                };
                 let words = tokio::time::timeout(LAST_WORDS_WAIT, words)
                     .await
                     .unwrap_or_else(|_| LastWords {
@@ -101,9 +106,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                         ..LastWords::default()
                     });
                 observer.emit(lost_event(id, end, words));
-            }
-            live.memory.ending();
-            let mut result = engine.stop(live.vm).await;
+            };
+            let ((), mut result) = tokio::join!(said, engine.stop(live.vm));
             let mut delay = Duration::from_millis(100);
             while let Err(error) = &result {
                 tracing::error!(%id, %error, "could not tear down a dead VM; retrying");

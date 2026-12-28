@@ -10,9 +10,10 @@
 use std::fs;
 use std::io;
 use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rustix::process::{Pid, PidfdFlags, Signal};
 use tokio::io::Interest;
@@ -38,6 +39,10 @@ fn open_oom_score_adj(pid: Pid) -> io::Result<fs::File> {
         .write(true)
         .open(format!("/proc/{}/oom_score_adj", pid.as_raw_pid()))
 }
+
+/// How long before memory that could not be taken back at once is asked for
+/// again.
+const RELEASE_AGAIN: Duration = Duration::from_millis(5);
 
 /// Whether a VMM process is still alive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +150,28 @@ impl Process {
         }
     }
 
+    /// Has the kernel take back the memory of the process, which was killed,
+    /// in the background, without waiting for its threads. They give it back
+    /// only once all of them have ended, and one that was taking memory
+    /// while its group is past its `memory.high` first goes on reclaiming
+    /// some: with the host short that takes seconds, and is when a VM is
+    /// ended for its memory. A kernel that cannot (before Linux 5.15) leaves
+    /// it to them. Must be called within a Tokio runtime.
+    pub fn release_memory(&self) {
+        let pidfd = Arc::clone(&self.pidfd);
+        tokio::task::spawn_blocking(move || {
+            while still_running(&pidfd).is_ok() {
+                match process_mrelease(pidfd.get_ref()) {
+                    // Another holds what it needs for a moment.
+                    Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {
+                        std::thread::sleep(RELEASE_AGAIN);
+                    }
+                    Ok(()) | Err(_) => break,
+                }
+            }
+        });
+    }
+
     /// Resolves once the process has exited.
     pub async fn exited(&self) {
         let mut exit = self.exit.clone();
@@ -189,6 +216,22 @@ fn still_running(pidfd: &AsyncFd<OwnedFd>) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Takes back the memory of the killed process `pidfd` pins; see
+/// [`Process::release_memory`].
+fn process_mrelease(pidfd: &OwnedFd) -> rustix::io::Result<()> {
+    // SAFETY: the call takes a descriptor, open while `pidfd` is borrowed,
+    // and flags, of which there are none; it touches no memory of ours.
+    let done = unsafe { libc::syscall(libc::SYS_process_mrelease, pidfd.as_raw_fd(), 0) };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(
+            rustix::io::Errno::from_io_error(&io::Error::last_os_error())
+                .unwrap_or(rustix::io::Errno::NOSYS),
+        )
+    }
 }
 
 /// Makes `command` start its process in a process group of its own, so
@@ -290,6 +333,32 @@ mod tests {
         // Signalling a reaped process through its pidfd never reaches a
         // process that reused the pid.
         process.kill().unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_a_killed_process_has_its_memory_taken_back() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+        let process = Process::open(pid).unwrap();
+        let running = process_mrelease(process.pidfd.get_ref());
+        assert_eq!(running, Err(rustix::io::Errno::INVAL));
+        assert!(process.is_running());
+        process.kill().unwrap();
+        // It may have ended by itself by now.
+        let killed = process_mrelease(process.pidfd.get_ref());
+        assert!(
+            matches!(
+                killed,
+                Ok(()) | Err(rustix::io::Errno::SRCH | rustix::io::Errno::AGAIN)
+            ),
+            "{killed:?}"
+        );
+        process.release_memory();
+        process.exited().await;
+        let _ = child.wait();
     }
 
     #[test]
