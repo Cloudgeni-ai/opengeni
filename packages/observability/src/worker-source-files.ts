@@ -6,6 +6,7 @@ export const WORKER_SOURCE_FILES = [
   "apps/worker/src/activities/agent-turn/agent-build.ts",
   "apps/worker/src/activities/agent-turn/agent-can-use.ts",
   "apps/worker/src/activities/agent-turn/agent-step-timing.ts",
+  "apps/worker/src/activities/agent-turn/agent-task-tools.ts",
   "apps/worker/src/activities/agent-turn/antigravity-core.ts",
   "apps/worker/src/activities/agent-turn/app-action-confirmation.ts",
   "apps/worker/src/activities/agent-turn/approval-display-title.ts",
