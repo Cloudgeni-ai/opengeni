@@ -7,6 +7,8 @@ import {
   SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_TYPE,
 } from "@opengeni/core";
 import {
+  type AgentTaskScope,
+  agentTaskSearchesAvailable,
   automaticSessionTitleFanoutDue,
   automationRunCounterCompactionDue,
   compactAutomationRunCounters,
@@ -21,11 +23,13 @@ import {
   decisionCardAssumptionsAvailable,
   type DueDecisionCard,
   knowledgeIndexDue,
+  listAgentTaskSearches,
   listDueDecisionCards,
   maintainSubscriptionPlans,
   sandboxIdleCheckpointDue,
   sandboxLeaseReaperDue,
   sandboxMaintenanceDue,
+  searchAndSendAgentTaskNews,
   sessionWorkflowWakesDue,
   settleDueDecisionCard,
   siteAuthMaintenanceDue,
@@ -102,6 +106,10 @@ export const USAGE_ALLOWANCE_BALANCE_CHECK_PERIOD_MS = 30_000;
 export const DECISION_CARD_ASSUMPTIONS_PERIOD_MS = 10_000;
 const DECISION_CARD_ASSUMPTIONS_PER_TICK = 100;
 
+/** How soon after a task or its chat has changed a search for who must hear of it starts. */
+export const AGENT_TASK_NEWS_PERIOD_MS = 1_000;
+const AGENT_TASK_SEARCHES_PER_TICK = 100;
+
 export const INTERNAL_MAINTENANCE_JOBS = [
   "session-workflow-wake-dispatcher",
   "session-workflow-wake-maintenance",
@@ -120,6 +128,7 @@ export const INTERNAL_MAINTENANCE_JOBS = [
   "usage-allowance-balance-check",
   "insights-activity-hours",
   "decision-card-assumptions",
+  "agent-task-news",
 ] as const;
 export type InternalMaintenanceJob = (typeof INTERNAL_MAINTENANCE_JOBS)[number];
 
@@ -322,6 +331,39 @@ export async function internalMaintenanceCadences(input: {
               cardId: card.cardId,
               error: errorMessage(error),
             });
+          }
+        }
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("agent-task-news")) {
+    // Until a release grants the list (DEFERRED_RUNTIME_PRIVATE_ROUTINES), no
+    // chat hears of a task. The list has only workspaces with tasks turned on.
+    let available = false;
+    let due: AgentTaskScope[] = [];
+    cadences.push({
+      job: "agent-task-news",
+      periodMs: AGENT_TASK_NEWS_PERIOD_MS,
+      hasWork: async () => {
+        available ||= await agentTaskSearchesAvailable(db);
+        due = available ? await listAgentTaskSearches(db, AGENT_TASK_SEARCHES_PER_TICK) : [];
+        return due.length > 0;
+      },
+      start: async () => {
+        for (const scope of due) {
+          const warn = (sessionId: string | null, error: unknown) =>
+            observability.warn("News of agent tasks could not be sent", {
+              workspaceId: scope.workspaceId,
+              ...(sessionId === null ? {} : { sessionId }),
+              error: errorMessage(error),
+            });
+          try {
+            await searchAndSendAgentTaskNews(db, scope, warn);
+          } catch (error) {
+            // One workspace's trouble must not hold back the others. What wasn't
+            // sent is found again by the next search.
+            warn(null, error);
           }
         }
         return "started";

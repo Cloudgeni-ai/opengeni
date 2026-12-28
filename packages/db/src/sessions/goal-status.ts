@@ -11,6 +11,7 @@ import {
 } from "@opengeni/contracts";
 import { and, desc, eq, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
+import { agentTaskDuties, isAgentTasksGoal } from "../agent-tasks/goal";
 import {
   type Database,
   withSessionActivitySavepoint,
@@ -18,6 +19,7 @@ import {
   withWorkspaceSessionActivityRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
+import { SessionControlConflictError } from "../session-control/errors";
 import { type SessionCommandActor } from "../session-control/types";
 import { assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
 import { evaluateSessionControl } from "../session-control/effective-control";
@@ -173,6 +175,16 @@ export async function setSessionGoalStatus(
           codexCompactionMode: session.codexCompactionMode as Session["codexCompactionMode"],
         },
         causalTurn ?? null,
+      );
+    }
+    if (
+      input.status === "completed" &&
+      input.commandActor &&
+      isAgentTasksGoal(existing) &&
+      (await agentTaskDuties(scopedDb, session)).ready
+    ) {
+      throw new SessionControlConflictError(
+        "You own tasks that aren't settled, and this goal ends with them. Settle them with task_set, or say with goal_pause why you can't go on",
       );
     }
     if (input.status === "completed") {

@@ -2634,7 +2634,7 @@ describe("durable active-goal wake", () => {
       );
       expect(clearAppendResult.accepted).toBe(true);
       expect(clearMutation.cleared).toBe(true);
-      expect(clearMutation.event?.type).toBe("goal.cleared");
+      expect(clearMutation.events.map((event) => event.type)).toEqual(["goal.cleared"]);
     } finally {
       await shared.admin.unsafe(`
         drop trigger if exists ${triggerName} on session_events;

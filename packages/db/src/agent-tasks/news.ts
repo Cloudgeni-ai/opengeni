@@ -41,6 +41,8 @@ export type AgentTaskNews = {
   /** Tasks the chat can work on and hasn't been told of as they are now. */
   assignments: { taskId: string; name: string }[];
   groups: AgentTaskGroupNews[];
+  /** Tasks it had heard were its own, and that somebody else gave on or dropped. */
+  lost?: { taskId: string; name: string }[];
 };
 
 type GroupRow = {
@@ -147,11 +149,15 @@ async function whichStand(
   await chats.read(ready.map((task) => task.owner));
   const ownerOf = (task: { owner: string | null }) =>
     task.owner === null ? null : chats.get(task.owner);
-  // What a chat hasn't heard of yet starts it, so it can't have given that up.
+  // What a chat hasn't heard of yet starts it, so it can't have given that up. What a
+  // turn heard that a person stopped doesn't.
   const givenUp = ready.filter((task) => {
     const owner = ownerOf(task);
     return owner !== null && owner.stopped === null && owner.gave_up !== null;
   });
+  const stoppedTurns = [...new Set(givenUp.map((task) => ownerOf(task)!.gave_up!))].flatMap(
+    (name) => (name.startsWith("stop:") ? [name.slice("stop:".length)] : []),
+  );
   const heard = new Set(
     givenUp.length === 0
       ? []
@@ -160,7 +166,12 @@ async function whichStand(
             tx,
             sql`select t.id from ${idList(givenUp.map((task) => task.id))} asked (id)
               join agent_tasks t on t.workspace_id = ${scope.workspaceId} and t.id = asked.id
-              where ${ownerHeard(facts)}`,
+              where ${ownerHeard(facts)} or exists (
+                select 1 from agent_task_told told
+                join ${idList(stoppedTurns)} stopped (turn_id) on stopped.turn_id = told.turn_id
+                where told.workspace_id = t.workspace_id and told.task_id = t.id
+                  and told.session_id = t.owner_session_id and told.kind = 'assignment'
+                  and told.name = ${assignmentNameSql})`,
           )
         ).map((row) => row.id),
   );
@@ -328,17 +339,37 @@ function howHeard(
  * doesn't know. `is not distinct from` keeps PostgreSQL to the task's index: by
  * the chat's, it would read all that chat was ever told, again for every group.
  */
-const isUntoldResult = (facts: AgentTaskChatFacts) => sql`(t.workspace_id = g.workspace_id
-  and t.group_id = g.id and t.state <> 'open' and not exists (
+const isUntoldResult = (facts: AgentTaskChatFacts, by = sql``) => sql`(
+  t.workspace_id = g.workspace_id and t.group_id = g.id and t.state <> 'open' and not exists (
     select 1 from agent_task_told told
     where told.workspace_id = g.workspace_id and told.task_id = t.id
       and told.session_id is not distinct from g.asker_session_id and told.kind = 'result'
       and told.name = ${resultNameSql}
       and told.place_task_id is not distinct from g.under_task_id
       and told.place_epoch is not distinct from above.owner_epoch
-      and ${toldCounts(facts)}))`;
+      and ${toldCounts(facts)} ${by}))`;
 
-/** The results under a task that its owner hasn't been told. */
+/**
+ * The group's asker hears of task `t` from the answer of the chat that has it
+ * (`settleAgentTasksWithAnswer`), which that chat's turn wrote down as told. But no
+ * turn of the asker's own has read the answer yet.
+ */
+const isUnreadAnswer = (facts: AgentTaskChatFacts) => sql`(${isUntoldResult(
+  facts,
+  sql`and exists (select 1 from session_turns own where own.workspace_id = told.workspace_id
+    and own.id = told.turn_id and own.session_id = told.session_id)`,
+)} and (exists (
+    select 1 from session_system_update_outbox sent
+    where sent.workspace_id = g.workspace_id and sent.source_session_id = t.owner_session_id
+      and sent.target_session_id = g.asker_session_id and sent.status = 'pending'
+      and sent.kind = 'child_terminal_result')
+  or exists (
+    select 1 from session_system_updates came
+    where came.workspace_id = g.workspace_id and came.session_id = g.asker_session_id
+      and came.state = 'pending' and came.kind = 'child_terminal_result'
+      and came.source_id = t.owner_session_id::text)))`;
+
+/** The results under a task that its owner hasn't been told, or hasn't read yet. */
 export async function untoldResultsUnder(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
@@ -351,11 +382,36 @@ export async function untoldResultsUnder(
       from agent_task_groups g
       join agent_tasks above
         on above.workspace_id = g.workspace_id and above.id = g.under_task_id
-      join agent_tasks t on ${isUntoldResult(facts)}
+      join agent_tasks t on t.workspace_id = g.workspace_id and t.group_id = g.id
+        and (${isUntoldResult(facts)} or ${isUnreadAnswer(facts)})
       where g.workspace_id = ${scope.workspaceId} and g.under_task_id = ${taskId}
       order by t.number`,
   );
 }
+
+/**
+ * Task `t` of group `g` was dropped by the chat that was started for it, and the
+ * answer that ends that turn tells it (`settleAgentTasksWithAnswer`). The answer is
+ * sent a moment after the turn's end. If none has come in a minute, it is news like
+ * any other. In a group with others an answer isn't sent, so nothing waits for it.
+ */
+const itsAnswerMayTell = (facts: AgentTaskChatFacts) => sql`(t.state = 'dropped'
+  and t.settled_by_answer and exists (
+    select 1 from agent_task_log l join ${facts.turns} dropped_in on dropped_in.id = l.turn_id
+    where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'dropped'
+      and l.session_id = t.owner_session_id
+      and (dropped_in.ended is null or dropped_in.ended = 'done' and exists (
+        select 1 from session_turns ended
+        join sessions its on its.workspace_id = ended.workspace_id and its.id = ended.session_id
+        where ended.workspace_id = l.workspace_id and ended.id = l.turn_id
+          and ended.finished_at > now() - interval '1 minute'
+          and its.parent_session_id = g.asker_session_id
+          and not exists (select 1 from agent_tasks other
+            where other.workspace_id = t.workspace_id and other.group_id = t.group_id
+              and other.id <> t.id)
+          and not exists (select 1 from session_system_update_outbox sent
+            where sent.workspace_id = its.workspace_id and sent.source_session_id = its.id
+              and sent.kind = 'child_terminal_result' and sent.created_at >= ended.finished_at)))))`;
 
 /**
  * Those of these groups for which nothing moves: of all that their open tasks
@@ -491,7 +547,7 @@ export async function readAgentTaskNews(
         select json_agg(json_build_object(
             'id', t.id, 'name', ${resultNameSql}, 'dropped', t.state = 'dropped')
           order by t.number) as results
-        from agent_tasks t where ${isUntoldResult(facts)}) untold
+        from agent_tasks t where ${isUntoldResult(facts)} and not ${itsAnswerMayTell(facts)}) untold
       cross join lateral (
         select count(*)::int as open from agent_tasks t
         where t.workspace_id = g.workspace_id and t.group_id = g.id and t.state = 'open') tasks
@@ -570,6 +626,7 @@ export async function tellAgentTaskNews(
 ): Promise<void> {
   const line = { ...scope, ...turn, toldAt: now };
   const rows: (typeof agentTaskTold.$inferInsert)[] = [
+    ...(news.lost ?? []).map((item) => ({ ...line, ...item, kind: "lost" as const })),
     ...news.assignments.map((item) => ({ ...line, ...item, kind: "assignment" as const })),
     ...news.groups.flatMap(({ items, ...place }) =>
       items.map((item) => ({ ...line, ...place, ...item })),

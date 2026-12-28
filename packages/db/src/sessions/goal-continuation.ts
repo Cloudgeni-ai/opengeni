@@ -16,6 +16,7 @@ import {
 } from "@opengeni/contracts";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
+import { endAgentTasksGoal, isAgentTasksGoal } from "../agent-tasks/goal";
 import { sharedPoolSubscriptionAuthoritySnapshotsInTransaction } from "../accepted-subscription-authority";
 import {
   type Database,
@@ -38,6 +39,7 @@ import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
 import { readSubscriptionCoreWaiterInTransaction } from "../subscriptions/capacity-waits";
 import { transactionNow } from "../transaction-clock";
+import { keepResultReportedTx } from "./child-outbox";
 import { mapEvent } from "./event-rows";
 import { mapSessionGoal } from "./goals";
 import { MAX_INTERNAL_UPDATE_BYTES, internalUpdateEventMember } from "./system-update-batches";
@@ -432,12 +434,36 @@ export async function materializeGoalContinuation(
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) =>
       await withSessionActivitySavepoint(scopedDb, async (tx) => {
+        // Ending the server's own goal may write to the parent's outbox, so the
+        // parent is locked together with the chat. Any other goal needs only the chat.
+        const [preview] = await tx
+          .select({
+            metadata: schema.sessionGoals.metadata,
+            parentSessionId: schema.sessions.parentSessionId,
+          })
+          .from(schema.sessionGoals)
+          .innerJoin(
+            schema.sessions,
+            and(
+              eq(schema.sessions.workspaceId, schema.sessionGoals.workspaceId),
+              eq(schema.sessions.id, schema.sessionGoals.sessionId),
+            ),
+          )
+          .where(
+            and(
+              eq(schema.sessionGoals.workspaceId, input.workspaceId),
+              eq(schema.sessionGoals.sessionId, input.sessionId),
+            ),
+          )
+          .limit(1);
+        const lockedParentId =
+          preview && isAgentTasksGoal(preview) ? preview.parentSessionId : null;
         const locks = await lockSessionEventWriteRows(tx, {
           workspaceId: input.workspaceId,
           controlLock: "share",
-          sessionIds: [input.sessionId],
+          sessionIds: [input.sessionId, ...(lockedParentId ? [lockedParentId] : [])],
         });
-        const session = locks.sessions[0];
+        const session = locks.sessions.find((row) => row.id === input.sessionId);
         if (!locks.control || !locks.workspace || !session) {
           throw new Error(`Session not found: ${input.sessionId}`);
         }
@@ -678,6 +704,15 @@ export async function materializeGoalContinuation(
             return { action: "none", events: [] } as const;
           }
         }
+
+        // Its row says when the server made it for tasks. Then it ends with them.
+        const ended =
+          isAgentTasksGoal(goalRead) && session.parentSessionId === lockedParentId
+            ? await keepResultReportedTx(tx, session, () =>
+                endAgentTasksGoal(tx, session, goalRead, session.lastSequence + 1),
+              )
+            : null;
+        if (ended) return { action: "paused", events: [ended] } as const;
 
         // Idle backoff between CONSECUTIVE no-input continuations. This is
         // pacing, not a cap, and it is decided here, before the ledger/cap

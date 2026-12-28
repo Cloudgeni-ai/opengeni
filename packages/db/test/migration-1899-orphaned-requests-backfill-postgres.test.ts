@@ -20,6 +20,7 @@ import {
   initializeSessionStartAtomically,
 } from "../src/index";
 import { migrate } from "../src/migrate";
+import { dropAgentTaskStandIns, standInAgentTasks } from "./fixtures/before-agent-tasks";
 
 const migration = "1899_orphaned_requests_of_finished_turns.sql";
 const realDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
@@ -159,6 +160,7 @@ beforeAll(async () => {
   // Today's advanceWorkspaceGeneration reads the physical reader ID when
   // locking the lease. These pre-1899 requests have no archive in progress.
   await owned.admin`alter table sandbox_leases add column if not exists archive_tar_reader_id uuid`;
+  await standInAgentTasks(owned.admin);
   // Today's claim drops schedule fires from before the session-work cutover,
   // which 1961 records (keeping one that already exists); record it here so
   // the claim runs on the pre-1899 schema. No fixture has a schedule fire.
@@ -182,6 +184,7 @@ beforeAll(async () => {
     await leave(fixture, shape);
     requests[label] = fixture.requestId;
   }
+  await dropAgentTaskStandIns(owned.admin);
   await migrate(owned.ownerUrl);
 }, 900_000);
 

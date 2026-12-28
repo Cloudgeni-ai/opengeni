@@ -654,7 +654,7 @@ export type QueuedSessionClaim = {
  * key or service never belongs to it, so only people count. Read live: access
  * may have come back since.
  */
-async function peopleWhoLeft(
+export async function peopleWhoLeft(
   tx: Database,
   session: Pick<typeof schema.sessions.$inferSelect, "accountId" | "workspaceId">,
   subjects: Iterable<string | null>,

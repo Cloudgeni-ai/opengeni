@@ -126,11 +126,11 @@ describe("session goal clearing", () => {
     const first = await clearSessionGoal(db, ws.workspaceId, sessionId);
     expect(first.cleared).toBe(true);
     expect(first.goal?.text).toBe("ship it");
-    expect(first.event?.type).toBe("goal.cleared");
+    expect(first.events.map((event) => event.type)).toEqual(["goal.cleared"]);
     expect(await getSessionGoal(db, ws.workspaceId, sessionId)).toBeNull();
 
     const second = await clearSessionGoal(db, ws.workspaceId, sessionId);
-    expect(second).toEqual({ cleared: false, goal: null, event: null });
+    expect(second).toEqual({ cleared: false, goal: null, events: [] });
     const events = await listSessionEvents(db, ws.workspaceId, sessionId);
     expect(events.map((event) => event.type)).toEqual(["goal.cleared"]);
   });

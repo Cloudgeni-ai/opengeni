@@ -64,7 +64,8 @@ const decidesWait = sessionInputWaitDecidingTurnSql(
 );
 
 /** The turn in which chat `s` chose to wait, while it still does. */
-const wait = sql`case when s.input_wait_turn_id is not null
+const wait = (over: string | null) => sql`case when s.input_wait_turn_id is not null
+  ${over === null ? sql`` : sql`and s.id <> ${over}`}
   and not exists (select 1 from session_turns t
     where t.workspace_id = s.workspace_id and t.id = s.active_turn_id and ${decidesWait})
   and s.input_wait_turn_id = (select t.id from session_turns t
@@ -76,9 +77,10 @@ const wait = sql`case when s.input_wait_turn_id is not null
 /** A person hasn't answered this chat yet. */
 const WAITING_CARD = sql`(card.workspace_id = s.workspace_id and card.session_id = s.id
   and card.state = 'waiting' and card.kind = 'decision')`;
-const asksPerson = sql`exists (select 1 from decision_cards card where ${WAITING_CARD})`;
+/** Chat `s` waits for a person to answer a decision card. */
+export const asksPerson = sql`exists (select 1 from decision_cards card where ${WAITING_CARD})`;
 
-const chats = sql`(
+const chats = (waitOver: string | null) => sql`(
   select s.workspace_id, s.id, stop.stopped, s.active_turn_id as turn_id,
     array(
       select wait.turn where wait.turn is not null
@@ -87,12 +89,17 @@ const chats = sql`(
         where ${WAITING_CARD} and card.posted_turn_id is not null) as wait_turn_ids,
     case when stop.stopped is null and s.status = 'idle' and s.active_turn_id is null
         and wait.turn is null and s.awaiting_connection_since is null
-        and (goal.status = 'paused' or goal.status = 'active' and (
+        and (goal.status = 'paused'
+          or last.status = 'cancelled' and goal.status is distinct from 'active'
+          or goal.status = 'active' and (
           goal.continuation_suppressed_turn_id = last.id
           or last.status = 'failed' and ${lastEvent(sql`e.type = 'turn.failed'
             and e.payload ->> 'code' = 'context_compaction_failed'`)}))
         and not ${asksPerson}
-      then case when goal.status = 'paused' then concat_ws('.', 'goal:' || goal.version, last.id)
+      then case
+        -- A person stopped it. That stays so if they clear the goal it paused.
+        when last.status = 'cancelled' and goal.status is distinct from 'active' then 'stop:' || last.id
+        when goal.status = 'paused' then concat_ws('.', 'goal:' || goal.version, last.id)
         else 'held:' || last.id end
       end as gave_up
   from sessions s
@@ -102,7 +109,7 @@ const chats = sql`(
     where t.workspace_id = s.workspace_id and t.session_id = s.id and t.finished_at is not null
     order by t.finished_at desc, t.position desc, t.created_at desc limit 1) last on true
   cross join lateral (select ${pause} as pause offset 0) held
-  cross join lateral (select ${wait} as turn offset 0) wait
+  cross join lateral (select ${wait(waitOver)} as turn offset 0) wait
   cross join lateral (select case
     when s.status = 'cancelled' then 'cancelled'
     when s.archived_at is not null then 'archived:' || extract(epoch from s.archived_at)
@@ -150,4 +157,10 @@ const turns = sql`(
   from session_turns t)`;
 
 /** The facts as the chats keep them, for every query of agent tasks. */
-export const AGENT_TASK_CHAT_FACTS: AgentTaskChatFacts = { chats, turns };
+export const AGENT_TASK_CHAT_FACTS: AgentTaskChatFacts = { chats: chats(null), turns };
+
+/** The same when a turn is about to start in this chat that ends the wait it chose. */
+export const agentTaskChatFactsAsWaitEnds = (chatId: string): AgentTaskChatFacts => ({
+  chats: chats(chatId),
+  turns,
+});

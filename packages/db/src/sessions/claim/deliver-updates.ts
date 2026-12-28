@@ -5,7 +5,9 @@ import {
   SessionSystemUpdatePayload,
   sessionSystemUpdateBatchHistoryItem,
 } from "@opengeni/contracts";
-import { and, asc, desc, eq, exists, inArray, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, lte, ne, not, sql } from "drizzle-orm";
+import { isAgentTaskNewsSql } from "../../agent-tasks/deliver";
+import { type AgentTaskNews, tellAgentTaskNews } from "../../agent-tasks/news";
 import { withLosslessContentWriteVersion } from "../../lossless-json";
 import {
   markScheduledTaskRunAuthorityRejectedInTransaction,
@@ -52,8 +54,10 @@ export async function deliverPendingUpdates(
     pendingEventSequenceBeforeOrAt?: number;
     commandOnlyMayRun?: boolean;
     receivingTurn?: typeof schema.sessionTurns.$inferSelect;
-    /** The automation run that interrupts the chat, read before older input. */
+    /** Read before older input: the automation run that interrupts the chat, or the tasks it lost. */
     firstUpdateId?: string | null;
+    /** What each pending message of task news tells (`refreshAgentTaskNews`). */
+    taskNews?: ReadonlyMap<string, AgentTaskNews>;
   } = {},
 ): Promise<{
   receiverContext: typeof schema.sessionTurns.$inferSelect | null;
@@ -188,6 +192,8 @@ export async function deliverPendingUpdates(
               eq(schema.sessionSystemUpdates.state, "pending"),
               ne(schema.sessionSystemUpdates.kind, "agent_steer_instruction"),
               withinPendingUpdateBoundary,
+              // Task news is worked out as a turn starts, so it never joins one that runs.
+              turnAlreadyRuns ? not(isAgentTaskNewsSql) : undefined,
             ),
           )
           .orderBy(
@@ -332,17 +338,26 @@ export async function deliverPendingUpdates(
     }
     validUpdates.push(update);
   }
+  // Tasks the chat lost never start a turn: they come right after what does,
+  // which may have been rejected above.
+  const onlyLoss = (update: DeliveredUpdateRow) => {
+    const told = options.receivingTurn ? undefined : options.taskNews?.get(update.id);
+    return told !== undefined && told.assignments.length + told.groups.length === 0;
+  };
+  const starting = validUpdates.filter((update) => !onlyLoss(update));
   // Command results alone start a turn only under a held wait, and an
   // idle-containment notice never does: when every input that opened
   // the claim was rejected above, the notice waits for the next turn.
   if (
-    validUpdates.every((update) => update.kind === "background_command_result") &&
+    starting.every((update) => update.kind === "background_command_result") &&
     (options.commandOnlyMayRun === false ||
-      (options.commandOnlyMayRun === true && validUpdates.every(isPassiveCommandNotice)))
+      (options.commandOnlyMayRun === true && starting.every(isPassiveCommandNotice)))
   ) {
-    validUpdates.length = 0;
+    starting.length = 0;
   }
-  const planned = await planInboxBatch(tx, session!, validUpdates, options.receivingTurn);
+  const [first, ...rest] = starting;
+  const admitted = first ? [first, ...validUpdates.filter(onlyLoss), ...rest] : [];
+  const planned = await planInboxBatch(tx, session!, admitted, options.receivingTurn);
   const deliverable = planned.updates;
   if (deliverable.length === 0) {
     let sequence = nextSequence - 1;
@@ -522,6 +537,11 @@ export async function deliverPendingUpdates(
         new Error("Video generation terminal update lost its delivery lease"),
       );
     }
+  }
+  const taskScope = { accountId, workspaceId };
+  for (const { id } of deliverable) {
+    const news = options.taskNews?.get(id);
+    if (news) await tellAgentTaskNews(tx, taskScope, { sessionId, turnId }, news, occurredAt);
   }
   const eventId = triggerEventId ?? crypto.randomUUID();
   let sequence = nextSequence - 1;
