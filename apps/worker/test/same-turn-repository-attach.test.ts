@@ -77,6 +77,7 @@ function setup(options: {
   const minted: unknown[] = [];
   const renewed: unknown[] = [];
   const mutations: string[] = [];
+  const order: string[] = [];
   const concurrency = { active: 0, max: 0 };
   let mints = 0;
   let liveBox: unknown =
@@ -131,11 +132,16 @@ function setup(options: {
       concurrency.active -= 1;
       return { ...credentials, gitTokens: { github: `token-for-${repository.uri}` } };
     },
-    attachGitCredentialRenewal: async (_session, renewedCredentials) => {
+    stopGitCredentialRenewal: async () => {
+      order.push("stop renewal");
+    },
+    attachGitCredentialRenewal: async (_session, renewedCredentials, _sandbox, renewal) => {
+      order.push(renewal?.refreshNow ? "renew now" : "renew");
       renewed.push(renewedCredentials);
     },
     runWorkspaceMutationForSandbox: async (_sandbox, operation, mutation) => {
       mutations.push(operation);
+      order.push("clone");
       return await mutation();
     },
     publish: async () => undefined,
@@ -143,7 +149,7 @@ function setup(options: {
   });
   const call = async (output: unknown, toolName = "opengeni__github_repository_attach") =>
     await followUp({ toolName, input: "{}", output });
-  return { call, sent, minted, renewed, mutations, concurrency };
+  return { call, sent, minted, renewed, mutations, order, concurrency };
 }
 
 const mcpText = (value: unknown) => ({ type: "text", text: JSON.stringify(value) });
@@ -152,7 +158,7 @@ const messageOf = (output: unknown) =>
 
 describe("same-turn repository attach", () => {
   test("clones an approved repository into the live sandbox and says push works now", async () => {
-    const { call, sent, minted, renewed, mutations } = setup({ sandbox: "live" });
+    const { call, sent, minted, renewed, mutations, order } = setup({ sandbox: "live" });
     const output = await call(mcpText(apiResult));
     expect(messageOf(output)).toBe(
       "Attached codefreezefi/registration (branch main) and cloned at repos/github.com/codefreezefi/registration; Git can use it in this turn.",
@@ -167,6 +173,8 @@ describe("same-turn repository attach", () => {
       { ...credentials, gitTokens: { github: `token-for-${resource.uri}` } },
     ]);
     expect(mutations).toEqual(["sameTurnRepositoryAttach"]);
+    // A renewal write still under way must not land after the clone's.
+    expect(order).toEqual(["stop renewal", "clone", "renew"]);
     expect(sent.length).toBeGreaterThan(0);
   });
 
@@ -283,10 +291,12 @@ describe("same-turn repository attach", () => {
   });
 
   test("a clone that fails after the mint tells the model", async () => {
-    const { call } = setup({ sandbox: "live", cloneFails: true });
+    const { call, order } = setup({ sandbox: "live", cloneFails: true });
     expect(messageOf(await call(mcpText(apiResult)))).toBe(
       "Attached codefreezefi/registration (branch main), but it could not be cloned at repos/github.com/codefreezefi/registration in this turn (the folder is in the way or the repository is unreachable). The next turn tries again.",
     );
+    // The clone may have failed before it wrote the credentials.
+    expect(order).toEqual(["stop renewal", "clone", "renew now"]);
   });
 
   test("leaves other tools and refusals alone", async () => {

@@ -1,5 +1,6 @@
 import {
   resolveSessionFirstPartyMcpTools,
+  withAgentTaskTools,
   codeSearchDeploymentPolicy,
   resolveModelProviderForTurn,
   resolveFirstPartyDelegationSecret,
@@ -25,6 +26,8 @@ import {
   resolveAgentToolFamilies,
   resolveAgentMediaToolSurface,
   resolveWorkspaceAgentHumanInputEnabled,
+  AGENT_TASK_TOOL_NAMES,
+  resolveWorkspaceDecisionCardsEnabled,
   resolveWorkspaceSessionToolDefaults,
   workspaceSettingsAllowCreditModels,
   type AgentFunctionToolName,
@@ -43,12 +46,14 @@ import {
   hasWorkspaceManagedSkill,
   requireWorkspace,
   sessionsWithSearchableRarelyUsedTools,
+  agentTaskRoots,
   sessionsWithToolRouterHistory,
   type Database,
+  ownPrivateSubject,
 } from "@opengeni/db";
 import { resolveWorkspaceCatalogSettings } from "../model-catalog";
 import { inferenceFeatureRegionAllowed } from "../side-feature-availability";
-import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "./capabilities/runtime-servers";
 
 const MANDATORY_SESSION_MCP_SERVER_IDS = ["opengeni"] as const;
 const PROJECTABLE_REGISTRY_ID = /^[A-Za-z0-9_-]+$/;
@@ -271,19 +276,6 @@ export async function workspaceSessionToolPolicyContext(
   };
 }
 
-/** Current full runtime registry IDs, including configured static servers. */
-export async function workspaceSessionToolPolicyServerIds(
-  db: Database,
-  workspaceId: string,
-  settings: Settings,
-  subjectId?: string,
-): Promise<string[]> {
-  const runtimeSettings = await settingsWithEnabledCapabilityMcpServers(db, workspaceId, settings, {
-    ...(subjectId ? { subjectId } : {}),
-  });
-  return sortedIds(runtimeSettings.mcpServers.map((server) => server.id));
-}
-
 /** Current omitted-tools defaults: every configured runtime MCP is on. */
 export async function workspaceSessionToolPolicyDefaultServerIds(
   db: Database,
@@ -357,6 +349,8 @@ export type SessionEffectiveToolsContext = {
    * (sessionsWithSearchableRarelyUsedTools). Absent keeps them up front.
    */
   rarelyUsedToolsSearchableSessionIds?: ReadonlySet<string>;
+  /** The top-level chat of each, where that decides whether it has tasks (`agentTaskRoots`). */
+  agentTaskRoots?: ReadonlyMap<string, string>;
   /** Resolved once per distinct model in this response page, using its catalog settings. */
   modelProviders?: ReadonlyMap<string, ReturnType<typeof resolveModelProviderForTurn>>;
 };
@@ -400,7 +394,7 @@ export async function workspaceSessionEffectiveToolsContext(
       ? hasWorkspaceManagedSkill(deps.db, {
           accountId: configured[0]!.accountId,
           workspaceId,
-          subjectId,
+          subjectId: ownPrivateSubject(subjectId),
         })
       : Promise.resolve(false),
     deps.settings.sandboxSelfhostedEnabled
@@ -431,8 +425,10 @@ export async function workspaceSessionEffectiveToolsContext(
       configured.map((session) => session.id),
     ),
   ]);
+  const taskRoots = await agentTaskRoots(deps.db, workspaceId, workspace.settings, configured);
   return {
     ...baseline,
+    agentTaskRoots: taskRoots,
     settings: euOnly ? { ...catalog.settings, requiredModelGeography: "eu" } : catalog.settings,
     workspaceSettings: workspace.settings,
     humanInputEnabled: resolveWorkspaceAgentHumanInputEnabled(workspace.settings),
@@ -487,6 +483,21 @@ function sessionHasSkills(session: Session, context: SessionEffectiveToolsContex
 }
 
 const HARNESS_CONTROL_TOOLS: ReadonlySet<string> = new Set(HARNESS_CONTROL_FIRST_PARTY_TOOLS);
+
+/**
+ * Whether a chat's agent has `decision_card`: its workspace has decision cards
+ * on, and no other agent started the chat (such a chat reports to that agent,
+ * which posts the card). The API's tool list and the projection both ask here.
+ */
+export function sessionListsDecisionCards(session: {
+  parentSessionId: string | null;
+  workspaceSettings: unknown;
+}): boolean {
+  return (
+    session.parentSessionId === null &&
+    resolveWorkspaceDecisionCardsEnabled(session.workspaceSettings)
+  );
+}
 
 /** The server can prove attachment policy, not successful future provider calls. */
 export function sessionEffectiveToolProjectionInput(
@@ -578,7 +589,12 @@ export function sessionEffectiveToolProjectionInput(
     session.titleSource !== "user" &&
     (!session.title?.trim() || session.title.trim() === AUTOMATIC_SESSION_TITLE_FALLBACK);
   const selectedFirstPartyMcpTools = context
-    ? resolveSessionFirstPartyMcpTools(context.settings, session, context.workspaceSettings)
+    ? withAgentTaskTools(
+        context.settings,
+        resolveSessionFirstPartyMcpTools(context.settings, session, context.workspaceSettings),
+        context.workspaceSettings,
+        context.agentTaskRoots?.get(session.id) ?? session.id,
+      )
     : [];
   const firstPartyMcpTools =
     context && toolRefs.some((ref) => ref.id === "opengeni")
@@ -587,6 +603,14 @@ export function sessionEffectiveToolProjectionInput(
         })
           .firstPartyTools(selectedFirstPartyMcpTools)
           .filter((name) => name !== "set_session_title" || !needsTitle)
+          .filter(
+            (name) =>
+              name !== "decision_card" ||
+              sessionListsDecisionCards({
+                parentSessionId: session.parentSessionId,
+                workspaceSettings: context.workspaceSettings,
+              }),
+          )
       : [];
   const interactionNames = new Set<string>(FIRST_PARTY_IN_PROCESS_TOOL_NAMES);
   const firstPartyModelNames = new Map<FirstPartyMcpToolName, string>();
@@ -664,6 +688,10 @@ export function sessionEffectiveToolProjectionInput(
     ...firstPartyMcpTools.filter((name) => name === "browser_open" || name === "computer_open"),
     // The harness control tools are in the first request on every path.
     ...firstPartyMcpTools.filter((name) => HARNESS_CONTROL_TOOLS.has(name)),
+    // So are those of tasks, in a chat that began with them.
+    ...firstPartyMcpTools.filter((name) =>
+      (AGENT_TASK_TOOL_NAMES as readonly string[]).includes(name),
+    ),
     ...(toolRefs.some((ref) => ref.id === "opengeni" && ref.eager === true) ||
     !progressiveDisclosure
       ? firstPartyMcpTools.filter((name) => !interactionNames.has(name) || !progressiveDisclosure)

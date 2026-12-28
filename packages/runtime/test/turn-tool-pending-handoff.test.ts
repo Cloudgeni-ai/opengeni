@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
-import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session";
+import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session/errors";
 import { ModalCommandStartNotDispatchedError } from "../src/sandbox/providers/modal-command-router-wire";
 
 const running = (sessionId: number) => `Process running with session ID ${sessionId}\n\nOutput:\n`;

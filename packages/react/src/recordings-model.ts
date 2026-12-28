@@ -6,21 +6,24 @@
 import {
   recordingMicrophoneIsOwner,
   recordingSpeakerDefault,
+  recordingTranscriptImported,
   type Recording,
   type RecordingSpeaker,
   type RecordingTrack,
   type RecordingImageContext,
   type RecordingTranscriptSegment,
   type RecordingTranscriptionModel,
+  type RecordingTranscriptionRequest,
   type RecordingTranscriptVersion,
 } from "@opengeni/contracts/recordings";
 import type { RecorderSnapshot, RecordingUploadStatus } from "@opengeni/sdk/recordings";
 import { createOpenGeniText, type OpenGeniMessageKey, type OpenGeniText } from "./messages/runtime";
+import { formatAbsoluteTime } from "./ui/time-format";
 
 const defaultText = createOpenGeniText();
 
 /** Whether a version is a transcript imported as text: the meeting has no audio. */
-export { recordingTranscriptImported } from "@opengeni/contracts/recordings";
+export { recordingTranscriptImported };
 
 /** "4:07", "1:02:09". Never negative; rounds down to the second. */
 export function formatClock(milliseconds: number): string {
@@ -310,7 +313,9 @@ export function meetingStatusLabel(
  * version ran and its provider, when the caller knows them, so a missing key
  * says which provider isn't connected rather than that none is. Its funding
  * says who can connect it (the deployment's own key is its operator's), and
- * `pinned` that the deployment offers no other model to try instead.
+ * `pinned` that the deployment offers no other model to try instead. With
+ * `showModels` false the text names no model or provider and never suggests
+ * another model, for a host that hides them (`showTranscriptionModels`).
  */
 export function transcriptErrorText(
   code: string | null,
@@ -322,7 +327,12 @@ export function transcriptErrorText(
     pinned?: boolean | undefined;
   } | null,
   showPurchasePrompts = true,
+  showModels = true,
 ): string {
+  if (!showModels) {
+    const text = nameFreeErrorText(code, model?.funding, showPurchasePrompts, msg);
+    if (text !== null) return text;
+  }
   switch (code) {
     case "subscription_plan_required":
       return msg(
@@ -387,6 +397,74 @@ export function transcriptErrorText(
     default:
       return msg("meetings.recordings.errorUnknown");
   }
+}
+
+/**
+ * What a failure says, and asks for, when the reader can't see or choose
+ * models. Null when the ordinary text already does without them.
+ */
+function nameFreeErrorText(
+  code: string | null,
+  funding: string | undefined,
+  showPurchasePrompts: boolean,
+  msg: OpenGeniText,
+): string | null {
+  switch (code) {
+    case "missing_provider_key":
+      return msg(
+        funding === "deployment"
+          ? "meetings.recordings.errorTranscriptionNotSetUp"
+          : "meetings.recordings.errorTranscriptionNotConnected",
+      );
+    case "provider_unauthorized":
+    case "provider_quota_exceeded":
+    case "invalid_audio":
+    case "provider_invalid_audio":
+    case "ffmpeg_failed":
+    case "storage_unavailable":
+    case "region_restricted":
+    case "subscription_plan_required":
+    case "worker_stopped":
+    case "speaker_models_unavailable":
+    case "superseded":
+    case "capture_interrupted":
+    case "no_audio_received":
+      return null;
+    case "subscription_api_unavailable":
+      return msg("meetings.recordings.errorSubscriptionNotUsable");
+    case "provider_too_large":
+      return msg("meetings.recordings.errorRecordingTooLong");
+    case "provider_not_supported":
+    case "model_unavailable":
+      return msg("meetings.recordings.errorTranscriptionUnavailable");
+    case "insufficient_credits":
+      return msg(
+        showPurchasePrompts
+          ? "meetings.recordings.errorOutOfCredits"
+          : "meetings.recordings.errorNotEnoughCredits",
+      );
+    case "allowance_exhausted":
+      return msg("meetings.recordings.errorAllowanceUsedUp");
+    case "monthly_model_cost_limit":
+      return msg("meetings.recordings.errorMonthlyLimitReached");
+    case "policy_blocked":
+      return msg("meetings.recordings.errorTranscriptionNotAllowed");
+    case "timed_out":
+      return msg("meetings.recordings.errorTookTooLong");
+    default:
+      return msg("meetings.recordings.errorTranscribing");
+  }
+}
+
+/**
+ * Options for transcribing a meeting again with the default model: the
+ * server chooses it when the request names none. Null language detects it.
+ */
+export function defaultModelTranscription(
+  options: RecordingTranscriptionRequest | undefined,
+): RecordingTranscriptionRequest {
+  const { providerId: _provider, model: _model, ...rest } = options ?? {};
+  return { ...rest, language: rest.language ?? null };
 }
 
 /**
@@ -755,14 +833,27 @@ export function activeSegmentIndex(
   return found === null ? null : segments[found]!.index;
 }
 
-/** "ElevenLabs Scribe v2 · English · 3 speakers" style facts for a version. */
+/**
+ * "ElevenLabs Scribe v2 · English" style facts for a version. With
+ * `showModel` false the model is never named, not even by its id: the version
+ * says when it was made instead, or that it was imported, so two versions
+ * still read differently.
+ */
 export function versionSummary(
   version: RecordingTranscriptVersion,
   modelName: string | null,
   locale?: string,
   msg?: OpenGeniText,
+  showModel = true,
 ): string[] {
-  const parts = [modelName ?? version.model];
+  const parts = showModel
+    ? [modelName ?? version.model]
+    : [
+        ...(recordingTranscriptImported(version)
+          ? [(msg ?? defaultText)("meetings.detailPage.importedTranscript")]
+          : []),
+        formatAbsoluteTime(version.completedAt ?? version.createdAt, { text: msg ?? defaultText }),
+      ];
   const languages = version.languages
     .map((code) => languageName(code, locale, msg))
     .filter(Boolean);

@@ -11,6 +11,7 @@ import {
   BrowserRecordingSaveResponse,
   BrowserRecordingStartRequest,
   BrowserRecordingSummary,
+  browserDownloadNotSaveable,
   type FileAsset,
   type RecordingVisibility,
 } from "@opengeni/contracts";
@@ -22,6 +23,7 @@ import {
   withBrowserDownloadFileOwner,
 } from "@opengeni/core";
 import {
+  BrowserSessionNotFoundError,
   BrowserSessionStateError,
   InteractionResourceStateError,
   browserDownloadDestinationPathSha256,
@@ -67,6 +69,7 @@ import {
   readyBrowserRecordingOutputs,
   stageBrowserRecordingBundle,
 } from "../../browser-recording-save";
+import { ApiHttpError } from "../../http/api-error";
 import { publishSandboxFileArtifact } from "../../sandbox-file-artifacts";
 import { withChannelA } from "../../sandbox/channel-a";
 import { sanitizeFilename } from "../files";
@@ -109,7 +112,11 @@ export function registerBrowserDownloadRoutes(
       const retained = await retainedDownloadsFor(grant, workspaceId, browserSessionId);
       if (retained.notRunning) {
         if (retained.downloads.length === 0) {
-          throw new BrowserSessionStateError("BrowserSession is not active");
+          throw browserRouteError(
+            new BrowserSessionStateError("BrowserSession is not active", {
+              rejectionReason: "browser_session_not_active",
+            }),
+          );
         }
         return context.json(
           BrowserDownloadListResponse.parse({
@@ -156,7 +163,13 @@ export function registerBrowserDownloadRoutes(
       if (kept && (retained.notRunning || kept.download.status === "completed")) {
         return context.json(BrowserDownload.parse(kept.download));
       }
-      if (retained.notRunning) throw new BrowserSessionStateError("BrowserSession is not active");
+      if (retained.notRunning) {
+        throw browserRouteError(
+          new BrowserSessionStateError("BrowserSession is not active", {
+            rejectionReason: "browser_session_not_active",
+          }),
+        );
+      }
       const result = await withActiveBrowserController(
         context,
         grant,
@@ -292,14 +305,11 @@ export function registerBrowserDownloadRoutes(
               browserSessionId,
               "session.control",
               "browser.read",
-              async ({ sessionClient, record, binding }) => {
+              async ({ sessionClient, record }) => {
                 const download = await sessionClient.download(downloadId);
-                if (
-                  download.status !== "completed" ||
-                  !download.sha256 ||
-                  download.controllerGeneration !== binding.controllerGeneration
-                ) {
-                  throw new InteractionResourceStateError("Browser download is not ready to save");
+                if (download.status !== "completed" || !download.sha256) {
+                  const refusal = browserDownloadNotSaveable(download);
+                  throw new ApiHttpError(409, { code: "conflict", ...refusal });
                 }
                 return { download, sourceSessionId: record.sourceSessionId };
               },
@@ -608,6 +618,10 @@ export function registerBrowserDownloadRoutes(
       accountId: grant.accountId,
       workspaceId,
       browserSessionId,
+    }).catch((error: unknown) => {
+      // Only the missing browser is this route's own answer; a database fault
+      // keeps the central mapping.
+      throw error instanceof BrowserSessionNotFoundError ? browserRouteError(error) : error;
     });
     const notRunning = record.session.lifecycle !== "active" || !record.session.controller;
     // Kept downloads may be private to the chat's owner: authorize the chat

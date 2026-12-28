@@ -16,7 +16,7 @@ import {
   updateOrganizationServiceAccount,
   type DbClient,
 } from "../src";
-import { FORCE_RLS_TABLES, RUNTIME_TABLE_PRIVILEGES } from "../src/runtime-posture";
+import { FORCE_RLS_TABLES, RUNTIME_TABLE_PRIVILEGES } from "../src/runtime-posture/tables";
 
 const budget = 180_000;
 const requireReal = process.env.OPENGENI_REQUIRE_REAL_DB === "1";

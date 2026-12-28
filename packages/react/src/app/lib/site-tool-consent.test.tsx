@@ -10,7 +10,8 @@ import type { SiteToolConsentHost } from "./site-tool-consent";
 registerDom();
 // Radix chooses its layout effect when it is imported: import after the DOM.
 const { SiteToolConsentProvider, useSiteToolConsentHost } = await import("./site-tool-consent");
-const { CONFIRM_ARM_MS, siteToolConsentSummary } = await import("./site-tool-consent-dialog");
+const { CONFIRM_ARM_MS } = await import("./confirm-arm");
+const { siteToolConsentSummary } = await import("./site-tool-consent-dialog");
 
 const work = { serverId: "account-work", toolName: "send_message" };
 const home = { serverId: "account-home", toolName: "send_message" };
@@ -110,6 +111,7 @@ describe("App tool consent dialog", () => {
           to: "anyone@example.test",
           cc: "",
           bcc: "hidden@example.test",
+          replyTo: "elsewhere@example.test",
           subject: "",
           attachments: 2,
         },
@@ -121,6 +123,7 @@ describe("App tool consent dialog", () => {
       rows: [
         { label: "To", value: "anyone@example.test" },
         { label: "Bcc", value: "hidden@example.test" },
+        { label: "Reply to", value: "elsewhere@example.test" },
         { label: "Subject", value: "(No subject)" },
         { label: "Attachments", value: "2" },
       ],

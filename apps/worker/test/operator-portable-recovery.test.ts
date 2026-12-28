@@ -38,7 +38,8 @@ import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { hostShellSession } from "../../../packages/runtime/test/isolated-git-home-fixture";
 import { localModalTarSession } from "../../../packages/runtime/test/local-modal-tar-fixture";
-import { resumeBoxForTurn, sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
+import { resumeBoxForTurn } from "../src/sandbox-resume/resume";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const token = "test-object-version";

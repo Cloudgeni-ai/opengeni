@@ -1,6 +1,6 @@
 import { nestedPostgresSqlState } from "@opengeni/db";
 
-import { isPostClaimDatabaseRecoveryCandidate } from "./errors";
+import { isPostClaimDatabaseRecoveryCandidate } from "./errors/database";
 
 export type SubscriptionCapacityArmingFailurePayload = {
   error: string;

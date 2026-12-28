@@ -179,6 +179,7 @@ async function callSiteDbOnce<T>(
   const body = JSON.stringify({ requestId: crypto.randomUUID(), ...payload });
   const signed = signSiteDbRequest(config, siteId, operation, body);
   let response: Response;
+  let text: string;
   try {
     response = await fetchImpl(signed.url, {
       method: "POST",
@@ -187,6 +188,8 @@ async function callSiteDbOnce<T>(
       redirect: "manual",
       signal: AbortSignal.timeout(config.timeoutMs),
     });
+    // Losing the answer part-way is the same as never getting one.
+    text = await response.text();
   } catch (error) {
     const timedOut = error instanceof DOMException && error.name === "TimeoutError";
     throw new SiteDbCallError(
@@ -198,7 +201,6 @@ async function callSiteDbOnce<T>(
       !READ_ONLY.has(operation),
     );
   }
-  const text = await response.text();
   let parsed: unknown = null;
   try {
     parsed = text ? JSON.parse(text) : null;

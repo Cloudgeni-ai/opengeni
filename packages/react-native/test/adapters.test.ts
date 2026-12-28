@@ -42,6 +42,26 @@ describe("createHydratedPersistenceAdapter", () => {
     expect(values.get("other:two")).toBe("2");
   });
 
+  test("reads the storage again after a failed read", async () => {
+    let failures = 1;
+    const adapter = createHydratedPersistenceAdapter(
+      {
+        getAllKeys: async () => {
+          if (failures-- > 0) throw new Error("storage is locked");
+          return ["opengeni-native:one"];
+        },
+        multiGet: async (keys: readonly string[]) => keys.map((key) => [key, "1"] as const),
+        setItem: async () => undefined,
+        removeItem: async () => undefined,
+      },
+      "opengeni-native",
+    );
+    await expect(adapter.hydrate()).rejects.toThrow("storage is locked");
+    expect(adapter.getItem("one")).toBeNull();
+    await adapter.hydrate();
+    expect(adapter.getItem("one")).toBe("1");
+  });
+
   test("lists its own keys once hydrated, following every write", async () => {
     const values = new Map([
       ["opengeni-native:one", "1"],

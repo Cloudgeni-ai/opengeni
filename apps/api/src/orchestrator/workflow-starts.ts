@@ -49,6 +49,7 @@ export type NonSessionWorkflowClientMethods = Pick<
   | "scheduleSessionArchiveRestore"
   | "startAccountDeletion"
   | "scheduleTransientObjectDeletion"
+  | "startKnowledgeFileRead"
 >;
 
 export type ApiNonSessionWorkflowStarts = {
@@ -126,7 +127,9 @@ export function createApiNonSessionWorkflowStarts(options: {
         temporal.workflow.start("rigVerificationWorkflow", {
           taskQueue: settings.temporalTaskQueue,
           workflowId: workflowId ?? `rig-verification-${targetId}-${crypto.randomUUID()}`,
-          workflowIdReusePolicy: "REJECT_DUPLICATE",
+          // A change keeps its attempt's workflow id while it is `verifying`. A
+          // run whose worker died leaves it there, so asking again starts it anew.
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
           args: [
             {
               workspaceId,
@@ -261,6 +264,17 @@ export function createApiNonSessionWorkflowStarts(options: {
           workflowId: `transient-object-deletion-${workspaceId}-${digest}`,
           startDelay: Math.max(0, deleteAfter.getTime() - Date.now()),
           args: [{ workspaceId, objectKeys: keys }],
+        }),
+      );
+    },
+    startKnowledgeFileRead: async (input) => {
+      await ignoreAlreadyStarted(
+        temporal.workflow.start("knowledgeFileReadWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId: `knowledge-file-read-${input.readId}`,
+          // Asking again restarts a read that failed, and never one that ran to its end.
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
+          args: [input],
         }),
       );
     },

@@ -58,19 +58,52 @@ API key is refused with a message that names the personal one.
 
 ## Freshness and caching
 
-Values are never cached: every read fetches the item and decrypts it. One
-`/sync` per attempt backs listing, and each vault's change token is a hash
-of its items' ids and revision dates, so the metadata mirror updates only
-when something changed. Access tokens are reused per API key until shortly
-before they expire, since sign-in is the rate-limited call; a token the
-server stops accepting is replaced once.
+The server's answers are reused in this process's memory, still encrypted;
+every read decrypts with the key loaded for that use, and no decrypted value
+or key is stored. They are kept apart per connection, workspace and person, and
+callers that ask at the same time share one request.
+
+- **An item** is asked for again after 30 seconds, so a password changed,
+  moved or withdrawn in Bitwarden stops being used within that time. A write
+  through this provider, or a mirror check anywhere (`cacheEpoch`), takes
+  effect at once. A failed read is never reused, and a refused sign-in drops
+  everything the connection had read. Passkeys and writes always read the item
+  live.
+- **The vault** (`/sync`) is reused for at most five minutes, and only while
+  the account's change time (`/accounts/revision-date`) stands, so refreshing
+  twenty linked vaults downloads the account once. A forced refresh reuses only
+  a download from the last five seconds, with the same check.
+
+Each vault's change token is a hash of its items' ids and revision dates, so
+the metadata mirror updates only when something changed. The adapter has no
+request limit per turn: neither server publishes one for reads, and reuse
+bounds the requests by time instead of by commands. Access tokens are reused
+per API key until shortly before they expire, since sign-in is the rate-limited
+call; a token the server stops accepting is replaced once.
+
+The server's refusals are remembered per connection too, so commands that keep
+failing don't use up its limits for other connections:
+
+- **A refused sign-in** is answered from memory for 30 seconds, and so is a new
+  token the server rejects.
+- **A 429** stops every request until its `Retry-After` has passed (one minute
+  without one, at most an hour). What is left of it counts down in the error.
+  Answers read before it are still used for their time.
+- **Connecting again** in Opengeni asks the server at once, and clears both in
+  every process: they are kept for one version of the connection
+  (`connectionState`).
+- **Verifying the connection** also asks the server every time, and a good
+  answer clears both in that process.
+
+An outage or a missing item is asked for again at each use.
 
 ## Errors
 
 Server answers map to the shared `VaultProviderError` codes: a refused API
 key or master password is `provider_auth_invalid`, a signed-out session
 `provider_auth_expired`, 429 `provider_rate_limited` with the server's retry
-time, a 5xx during a write `provider_outcome_unknown`. A user key that no
+time, and a write `provider_outcome_unknown` when it ended in a 5xx, without an
+answer, or with one that can't be read or is too large. A user key that no
 longer opens the account (its encryption key was rotated) asks for a
 reconnect. Accounts on Bitwarden's newer XChaCha20 key format are not
 supported yet and say so.

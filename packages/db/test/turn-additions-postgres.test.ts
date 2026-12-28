@@ -22,7 +22,7 @@ import {
   withWorkspaceSessionActivityRls as withWorkspaceRls,
   withWorkspaceSubjectSessionActivityRls as withWorkspaceSubjectRls,
 } from "../src/index";
-import type { SessionCommandActor } from "../src/session-control";
+import type { SessionCommandActor } from "../src/session-control/types";
 import * as schema from "../src/schema";
 
 let shared: SharedTestDatabase;

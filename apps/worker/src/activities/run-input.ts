@@ -39,7 +39,6 @@ import {
   sniffModelImageType,
   type HeifImageKind,
   projectHistoryForProvider,
-  projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
   hasOpaqueProviderArtifact,
   MODEL_ATTACHMENT_OCCURRENCE_FIELD,
@@ -47,6 +46,12 @@ import {
   type HistoryProviderApi,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
+import { permissionModeLine, type PermissionMode } from "./agent-turn/permission-mode";
+import {
+  mayAnswerWaitingCard,
+  type WaitingCard,
+  waitingCardsLine,
+} from "./agent-turn/waiting-cards-line";
 import { mapConcurrently } from "./concurrently";
 import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt";
 import {
@@ -55,7 +60,10 @@ import {
   retainedAttachmentReadError,
   retainedAttachmentReadFailure,
 } from "./retained-image-unavailable";
-import { historyImagesToOmitForTurn } from "./retained-screenshots";
+import {
+  historyImageOmission,
+  type HistoryImageOmission,
+} from "./retained-screenshots/history-omission";
 import {
   projectTurnHistoryForProvider,
   settleTurnSearchRecords,
@@ -148,17 +156,6 @@ export function projectRejectedProviderArtifacts(
   return out;
 }
 
-/** Build the attempt-local RunState view after an explicit provider rejection. */
-export function resumeRunState(state: {
-  serializedRunState: string;
-  providerArtifactInvalidatedAt?: Date | null;
-}): string {
-  if (!state.providerArtifactInvalidatedAt) {
-    return state.serializedRunState;
-  }
-  return projectRejectedProviderArtifactsFromSerializedRunState(state.serializedRunState);
-}
-
 /** Prepared input and its exact durable-history prefix length for reconciliation. */
 export type PreparedTurnInput = {
   input: Awaited<ReturnType<OpenGeniRuntime["prepareInput"]>>;
@@ -174,7 +171,6 @@ export type PreparedTurnInput = {
   providerArtifactCandidates: {
     knownHistoryItemIds: string[];
     historyItemIds: string[];
-    runStateId?: string;
   };
 };
 
@@ -189,7 +185,6 @@ export type TurnInputOptions = {
   mcpAvailabilityNote?: string;
   codemodeContinuationNote?: string;
   programmaticApprovalAcknowledged?: boolean;
-  knowledgeSourcePreparationNote?: string;
   workspaceRecoveryNote?: string;
   /** The latest save left rebuildable folders out (see `reducedWorkspaceSaveNote`). */
   workspaceSaveNote?: string;
@@ -199,12 +194,18 @@ export type TurnInputOptions = {
   sandboxSizeNote?: string;
   /** The chat's attendance differs from how it started (see `attendanceChangeNote`). */
   attendanceNote?: string;
+  /** Tells the model how app-action changes run (see `permissionModeLine`). */
+  permissionMode?: { offersAppActions: boolean; mode: () => Promise<PermissionMode | undefined> };
+  /** The chat's cards that waited for the person when they wrote (see `waitingCardsLine`). */
+  waitingCards?: (writtenAt: string) => Promise<readonly WaitingCard[]>;
   /**
    * File resources mounted into the sandbox for this turn. The system
    * instructions never list them, so each one must appear in the turn's
    * attachment notice even when it did not come from the message payload.
    */
   mountedFileResources?: readonly ResourceRef[];
+  /** The model's tool output limit, which bounds the replayed history. */
+  toolOutputTruncationTokens: number;
   providerApi: HistoryProviderApi;
   servingProviderId?: string;
   /**
@@ -223,6 +224,9 @@ export type TurnInputOptions = {
   materializeModelHistory?: ModelHistoryMaterializer;
   projectModelHistory?: ModelHistoryAttachmentProjector;
   loadActiveHistory?: ActiveHistoryLoader;
+  /** Where the attempt reads these beside other work; by default they are read here. */
+  loadSystemUpdates?: () => ReturnType<typeof listSessionSystemUpdatesForTurn>;
+  loadSandboxEnvelope?: () => ReturnType<typeof getSandboxSessionEnvelope>;
   /**
    * The recording lines this message carries, if any: the reference to the
    * call or dictation it came from, led once per chat by the notice naming
@@ -386,8 +390,8 @@ export type ModelHistoryAttachmentProjectionOptions = {
 export type ModelHistoryMaterializer = (
   items: Array<Record<string, unknown>>,
   options: {
-    /** Oldest tool-result images to omit, from {@link historyImagesToOmitForTurn}. */
-    historyImagesToOmit: number;
+    /** The images to send as a note, from {@link historyImageOmission}. */
+    historyImages: HistoryImageOmission;
   },
 ) => Promise<Array<Record<string, unknown>>>;
 
@@ -1207,12 +1211,13 @@ export async function turnInput(
     options,
     "system_update_load",
     async () =>
-      await listSessionSystemUpdatesForTurn(
-        db,
-        trigger.workspaceId,
-        trigger.sessionId,
-        options.turnId,
-      ),
+      await (options.loadSystemUpdates?.() ??
+        listSessionSystemUpdatesForTurn(
+          db,
+          trigger.workspaceId,
+          trigger.sessionId,
+          options.turnId,
+        )),
   );
   // A logical turn can receive another atomic batch when an interrupted
   // attempt resumes. Every update must retain its durable receipt, but the
@@ -1232,7 +1237,6 @@ export async function turnInput(
     options.runCredentialsNote,
     options.mcpAvailabilityNote,
     options.codemodeContinuationNote,
-    options.knowledgeSourcePreparationNote,
     options.workspaceRecoveryNote,
     options.workspaceSaveNote,
     options.sandboxStopNote,
@@ -1472,15 +1476,21 @@ async function messageInput(
   internalContext: string | undefined,
   currentAttachments: UserMessageFileAttachment[] = [],
   providerApi: HistoryProviderApi = "responses",
-  projectCanonicalHistory?: ModelHistoryAttachmentProjector,
-  materializeModelHistory?: ModelHistoryMaterializer,
-  projectModelHistory?: ModelHistoryAttachmentProjector,
+  projectCanonicalHistory: ModelHistoryAttachmentProjector | undefined,
+  materializeModelHistory: ModelHistoryMaterializer | undefined,
+  projectModelHistory: ModelHistoryAttachmentProjector | undefined,
   loadActiveHistory: ActiveHistoryLoader = loadActiveHistoryForTurn,
   preparationOptions: Pick<
     TurnInputOptions,
-    "onPreparationPhase" | "servingProviderId" | "omitRemoteCompactionItems" | "searchRecords"
+    | "toolOutputTruncationTokens"
+    | "onPreparationPhase"
+    | "servingProviderId"
+    | "omitRemoteCompactionItems"
+    | "searchRecords"
+    | "permissionMode"
+    | "waitingCards"
   > &
-    Partial<Pick<TurnInputOptions, "turnId" | "recordingMediaContext">> = {},
+    Partial<Pick<TurnInputOptions, "turnId" | "recordingMediaContext" | "loadSandboxEnvelope">>,
 ): Promise<PreparedTurnInput> {
   const currentAttachmentRefs = currentAttachments.map((attachment) => attachment.resource);
   const [activeHistory, envelope] = await Promise.all([
@@ -1488,7 +1498,9 @@ async function messageInput(
       loadActiveHistory(db, trigger.workspaceId, trigger.sessionId),
     ),
     measureHistoryPreparationPhase(preparationOptions, "sandbox_envelope_load", async () =>
-      getSandboxSessionEnvelope(db, trigger.workspaceId, trigger.sessionId),
+      preparationOptions.loadSandboxEnvelope
+        ? preparationOptions.loadSandboxEnvelope()
+        : getSandboxSessionEnvelope(db, trigger.workspaceId, trigger.sessionId),
     ),
   ]);
   const stored = preparationOptions.omitRemoteCompactionItems
@@ -1501,6 +1513,24 @@ async function messageInput(
       earlierTexts: recordingMediaEarlierTexts(stored, preparationOptions.turnId),
     });
     internalContext = joinInternalContext(internalContext, recordingContext);
+  }
+  if (preparationOptions.permissionMode) {
+    const permissionLine = await permissionModeLine({
+      ...preparationOptions.permissionMode,
+      rows: stored,
+      turnId: preparationOptions.turnId,
+      besideOtherNotes: internalContext !== undefined,
+    });
+    internalContext = joinInternalContext(internalContext, permissionLine);
+  }
+  if (preparationOptions.waitingCards && mayAnswerWaitingCard(trigger)) {
+    const cardsLine = waitingCardsLine({
+      rows: stored,
+      turnId: preparationOptions.turnId,
+      cards: await preparationOptions.waitingCards(trigger.occurredAt),
+      besideOtherNotes: internalContext !== undefined,
+    });
+    internalContext = joinInternalContext(internalContext, cardsLine);
   }
   const searchRecords = preparationOptions.searchRecords;
   const storedIds = new Set(stored.map((row) => row.id));
@@ -1575,11 +1605,7 @@ async function messageInput(
       async () =>
         materializeModelHistory
           ? await materializeModelHistory(referencedHistory, {
-              historyImagesToOmit: historyImagesToOmitForTurn(
-                rows,
-                undefined,
-                preparationOptions.turnId,
-              ),
+              historyImages: historyImageOmission(rows, preparationOptions.turnId),
             })
           : referencedHistory,
     );
@@ -1621,6 +1647,7 @@ async function messageInput(
         ...(internalContext ? { internalContext } : {}),
         ...(lastOperationalNotice !== undefined ? { lastOperationalNotice } : {}),
         historyItems: historyItems as any,
+        toolOutputTruncationTokens: preparationOptions.toolOutputTruncationTokens,
         sandboxEnvelope: envelope,
         ...(projectModelHistory ? { modelInputAlreadyProjected: true } : {}),
       });
@@ -1637,6 +1664,7 @@ async function messageInput(
               rowsWithRepositorySkills(stored, turnId, index),
               false,
             )) as any,
+            toolOutputTruncationTokens: preparationOptions.toolOutputTruncationTokens,
             ...(projectModelHistory ? { modelInputAlreadyProjected: true } : {}),
           });
           return Array.isArray(withIndex.input)
@@ -1673,25 +1701,6 @@ async function messageInput(
     historyRecovery: activeHistory.recovery,
     providerArtifactCandidates,
   };
-}
-
-export async function userMessageTextWithAttachments(
-  db: Database,
-  accountId: string,
-  workspaceId: string,
-  subjectId: string | null,
-  text: string,
-  resources: ResourceRef[],
-): Promise<string> {
-  const fileAttachments = await resolveUserMessageFileAttachments(
-    db,
-    accountId,
-    workspaceId,
-    subjectId,
-    resources,
-  );
-  const attachmentContext = userMessageAttachmentsContext(fileAttachments);
-  return attachmentContext ? [text, "", attachmentContext].join("\n") : text;
 }
 
 type UserMessageFileAttachment = {

@@ -41,7 +41,10 @@ newer than any stored copy.
   hand-off, which drains and resizes rely on, is never undone. A wake after
   that cancels the hand-off as an agent restart before its last step
   would: its waiters hear `busy` ("cancelled"), the archive under way is
-  cancelled, and the sandbox runs from its local copy. The service waits
+  cancelled, and the sandbox runs from its local copy. A wake the host has
+  no room for cancels nothing and is refused as before: it could only be
+  told the host is full, and a full owner's hand-off (ADR 38) would start
+  over every two minutes. The service waits
   five minutes for a hand-off, longer than the window, so it hears how one
   ended.
 - **The host says when it is busy with a sandbox.** A `state` frame on the
@@ -57,8 +60,9 @@ newer than any stored copy.
 ## Consequences
 
 - No restart, hand-off or slow store keeps a sandbox from running for more
-  than about two minutes, and the newest copy, its files on its host, is
-  never given up: a cancelled hand-off and a restart both keep it.
+  than about two minutes on a host with room for it, and the newest copy,
+  its files on its host, is never given up: a cancelled hand-off and a
+  restart both keep it.
 - A restarted sandbox stays on its host. Moving one off a struggling host
   is a drain's or a move's job, not a restart's.
 - A drain's hand-off of a sandbox someone keeps using may be cancelled by

@@ -33,7 +33,8 @@ import {
   rememberNewSessionSelectionInTransaction,
   seedNewSessionDraftInTransaction,
 } from "../new-session-drafts";
-import { evaluateSessionControl, lockSessionEventWriteRows } from "../session-control";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { appendGoalReportRequirements } from "../session-goal-reports";
 import { insertSessionTurn } from "../session-turn-creation";
 import { mapSessionTurn, parsedPersonalConnectionDelegations } from "../session-turn-mapping";
@@ -785,8 +786,14 @@ export async function initializeSessionStartAtomically(
                   intent: {
                     ...initialPersonalResourceIntent,
                     expectedAuthorityEpoch: session.authorityEpoch,
+                    // Choosing the machine for a new chat is allowing it there.
+                    explicitAllow: true,
                   },
                 });
+          // Only a renewal can come back empty.
+          if (!acceptedPersonalResources) {
+            throw new Error("a new session's personal resources were not attached");
+          }
           turn = {
             ...turn,
             personalResourceAttachmentSummary: acceptedPersonalResources.summary,

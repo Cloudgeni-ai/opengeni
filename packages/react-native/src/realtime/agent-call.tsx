@@ -20,6 +20,7 @@ import {
   DEFAULT_OPENGENI_NATIVE_CALL_LABELS,
   OpenGeniNativeCallView,
   formatNativeCallDuration,
+  useNativeCallBusyText,
   useNativeCallDuration,
   type OpenGeniNativeCallLabels,
 } from "./call-view";
@@ -729,6 +730,7 @@ function OnCallPill(props: {
   const theme = useNativeTimelineTheme();
   // The same elapsed time as the call screen, from the call's own start.
   const duration = useNativeCallDuration(props.call);
+  const status = useNativeCallBusyText(props.call)?.shown ?? props.status;
   const time =
     duration !== null && !props.call.muted ? ` · ${formatNativeCallDuration(duration)}` : "";
   return (
@@ -738,7 +740,7 @@ function OnCallPill(props: {
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={props.accessibilityLabel(props.status, props.title)}
+        accessibilityLabel={props.accessibilityLabel(status, props.title)}
         onPress={props.onPress}
         style={({ pressed }) => [
           styles.pill,
@@ -759,7 +761,7 @@ function OnCallPill(props: {
           ]}
         />
         <Text numberOfLines={1} style={[styles.pillText, { color: theme.colors.bg }]}>
-          {props.status}
+          {status}
           {time} · {props.title}
         </Text>
       </Pressable>

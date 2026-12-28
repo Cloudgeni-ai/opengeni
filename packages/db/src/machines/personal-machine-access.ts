@@ -3,35 +3,6 @@ import { type Database, rawRows, setSubjectRlsContext, withRlsContext } from "..
 import type { EnrollmentRecord } from "./enrollment-rows";
 import { setMachineAttemptSubject } from "./sandboxes";
 
-export async function assertPersonalMachineForAttempt(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    subjectId: string | null;
-    sessionId: string;
-    turnId: string;
-    attemptId: string;
-    executionGeneration: number;
-    enrollmentId: string;
-    requireActiveSandbox?: boolean;
-  },
-): Promise<boolean> {
-  return await withRlsContext(db, input, async (scopedDb) => {
-    await setMachineAttemptSubject(scopedDb, input.subjectId);
-    const [row] = await rawRows<{ authorized: boolean }>(
-      scopedDb,
-      sql`select assert_session_attempt_personal_machine(
-        ${input.accountId}::uuid, ${input.workspaceId}::uuid,
-        ${input.sessionId}::uuid, ${input.turnId}::uuid,
-        ${input.attemptId}::uuid, ${input.executionGeneration}::integer,
-        ${input.enrollmentId}::uuid, ${input.requireActiveSandbox !== false}
-      ) as authorized`,
-    );
-    return row?.authorized === true;
-  });
-}
-
 /** Resolve one personal Connected Machine's live runner only after the exact
  * accepted attempt and its immutable snapshot/current grant pass pre-use in the
  * same transaction and PostgreSQL snapshot. This is the last DB boundary used

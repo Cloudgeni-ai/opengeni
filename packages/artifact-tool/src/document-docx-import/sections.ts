@@ -32,12 +32,21 @@ export function parseSection(
       "pgSz",
       "pgMar",
       "pgNumType",
+      "cols",
       "titlePg",
       "docGrid",
     ]),
     "section properties",
   );
-  for (const singleton of ["type", "pgSz", "pgMar", "pgNumType", "titlePg", "docGrid"] as const) {
+  for (const singleton of [
+    "type",
+    "pgSz",
+    "pgMar",
+    "pgNumType",
+    "cols",
+    "titlePg",
+    "docGrid",
+  ] as const) {
     if (children(element, singleton).length > 1) {
       throw new DocxImportError(
         "invalid_package",
@@ -81,6 +90,19 @@ export function parseSection(
   const pageNumbering = firstChild(element, "pgNumType");
   assertAllowedAttributes(pageNumbering, new Set(), "section page numbering");
   assertAllowedContentChildren(pageNumbering, new Set(), "section page numbering");
+  // Word states the gap between columns even for ordinary one-column text,
+  // where the gap has no effect. Real columns are not represented.
+  const columns = firstChild(element, "cols");
+  assertAllowedAttributes(columns, new Set(["space", "num", "equalWidth"]), "section columns");
+  assertAllowedContentChildren(columns, new Set(), "section columns");
+  if ((numberAttribute(columns, "num") ?? 1) !== 1) {
+    throw new DocxImportError(
+      "unsupported_feature",
+      "Multi-column sections are not represented",
+      "word/document.xml",
+    );
+  }
+  numberAttribute(columns, "space");
   const documentGrid = firstChild(element, "docGrid");
   assertAllowedAttributes(
     documentGrid,

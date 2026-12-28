@@ -54,8 +54,6 @@ type PresentWait = {
 };
 
 type ToldNotice = {
-  /** Its place among this call's notices, from 1. */
-  ordinal: number;
   sequence: number;
   connectionEpoch: number;
   providerAckedAt: Date | null;
@@ -187,48 +185,54 @@ async function presentWait(
   return { ...wording, turnId: turn.id, model: wording.named ? turn.model : null, resetsAt };
 }
 
-/** Numbered, so the unique operation index finds a call's notices without reading its ledger. */
+/**
+ * Numbered, so the unique operation index finds a call's notices without
+ * reading its ledger. The call's client chooses the operation ids of its own
+ * entries, so one of these ids can hold a client entry: it is skipped, never
+ * read as a notice.
+ */
 function noticeOperationId(realtimeId: string, ordinal: number | SQL): SQL<string> {
   return sql<string>`md5(${realtimeId}::text || ':work_wait:' || (${ordinal})::int::text)::uuid`;
 }
 
-async function lastTold(db: Database, realtimeId: string): Promise<ToldNotice | null> {
-  const has = (ordinal: number | SQL) => sql`exists (
-    select 1 from ${schema.sessionRealtimeEntries}
-    where ${schema.sessionRealtimeEntries.realtimeId} = ${realtimeId}::uuid
-      and ${schema.sessionRealtimeEntries.operationId} = ${noticeOperationId(realtimeId, ordinal)})`;
-  const [count] = await rawRows<{ ordinal: number | string | null }>(
+/** The last notice this call was given, and the first notice id still free. */
+async function lastTold(
+  db: Database,
+  realtimeId: string,
+): Promise<{ told: ToldNotice | null; nextOrdinal: number }> {
+  const entries = schema.sessionRealtimeEntries;
+  const at = (ordinal: number | SQL) => sql`${entries.realtimeId} = ${realtimeId}::uuid
+      and ${entries.operationId} = ${noticeOperationId(realtimeId, ordinal)}`;
+  const notice = sql`${entries.direction} = 'provider_out' and ${entries.kind} = 'session_update'`;
+  const [found] = await rawRows<{ taken: number | string | null; told: number | string | null }>(
     db,
-    sql`with recursive told(ordinal) as (
-        select 1 where ${has(1)}
+    sql`with recursive taken(ordinal, notice) as (
+        select 1, ${notice} from ${entries} where ${at(1)}
         union all
-        select told.ordinal + 1 from told where ${has(sql`told.ordinal + 1`)}
+        select taken.ordinal + 1, ${notice}
+        from taken join ${entries} on ${at(sql`taken.ordinal + 1`)}
       )
-      select max(ordinal) as ordinal from told`,
+      select max(ordinal) as taken, max(ordinal) filter (where notice) as told from taken`,
   );
-  const ordinal = Number(count?.ordinal ?? 0);
-  if (ordinal === 0) return null;
+  const nextOrdinal = Number(found?.taken ?? 0) + 1;
+  const ordinal = Number(found?.told ?? 0);
+  if (ordinal === 0) return { told: null, nextOrdinal };
   const [row] = await db
     .select({
-      sequence: schema.sessionRealtimeEntries.sequence,
-      connectionEpoch: schema.sessionRealtimeEntries.connectionEpoch,
-      providerAckedAt: schema.sessionRealtimeEntries.providerAckedAt,
-      payload: schema.sessionRealtimeEntries.payload,
-      payloadCodecVersion: schema.sessionRealtimeEntries.payloadCodecVersion,
+      sequence: entries.sequence,
+      connectionEpoch: entries.connectionEpoch,
+      providerAckedAt: entries.providerAckedAt,
+      payload: entries.payload,
+      payloadCodecVersion: entries.payloadCodecVersion,
     })
-    .from(schema.sessionRealtimeEntries)
-    .where(
-      and(
-        eq(schema.sessionRealtimeEntries.realtimeId, realtimeId),
-        eq(schema.sessionRealtimeEntries.operationId, noticeOperationId(realtimeId, ordinal)),
-      ),
-    )
+    .from(entries)
+    .where(at(ordinal))
     .limit(1);
-  if (!row) return null;
+  if (!row) return { told: null, nextOrdinal };
   const { workWait } = fromPostgresLosslessJson(row.payload, row.payloadCodecVersion) as {
     workWait: Pick<ToldNotice, "state" | "turnId" | "cause" | "resetsAt">;
   };
-  return { ...row, ...workWait, ordinal };
+  return { told: { ...row, ...workWait }, nextOrdinal };
 }
 
 /** Bookkeeping only: the notice's text stays as it was sent. */
@@ -352,7 +356,7 @@ export async function materializeRealtimeWorkWait(
         lock: "none",
       })
     ).state === "paused";
-  const [wait, told] = [
+  const [wait, { told, nextOrdinal }] = [
     await presentWait(db, input, session, paused, now),
     await lastTold(db, input.realtimeId),
   ];
@@ -419,7 +423,7 @@ export async function materializeRealtimeWorkWait(
     workspaceId: input.workspaceId,
     sessionId: input.sessionId,
     realtimeId: input.realtimeId,
-    operationId: noticeOperationId(input.realtimeId, (told?.ordinal ?? 0) + 1),
+    operationId: noticeOperationId(input.realtimeId, nextOrdinal),
     connectionEpoch: input.connectionEpoch,
     sequence: input.allocateSequence(),
     direction: "provider_out",

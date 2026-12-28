@@ -1,4 +1,4 @@
-import { type SQL, and, desc, eq, isNull } from "drizzle-orm";
+import { type SQL, and, eq, isNull } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withRlsContext, withWorkspaceRls } from "../database";
 
@@ -234,59 +234,4 @@ export async function updatePtySessionActivity(
       return row ? mapOpenPtySession(row) : null;
     },
   );
-}
-
-/** Mark a PTY closed (idempotent — a double close on a closed row is a no-op). */
-export async function closePtySession(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sessionId: string;
-    ptyId: string;
-    identity: SandboxPtyProcessIdentity;
-  },
-): Promise<SandboxPtySessionRow | null> {
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) => {
-      const [row] = await scopedDb
-        .update(schema.sandboxPtySessions)
-        .set({ status: "closed", closedAt: new Date() })
-        .where(
-          and(
-            eq(schema.sandboxPtySessions.workspaceId, input.workspaceId),
-            eq(schema.sandboxPtySessions.sessionId, input.sessionId),
-            eq(schema.sandboxPtySessions.id, input.ptyId),
-            eq(schema.sandboxPtySessions.status, "open"),
-            ...exactPtyIdentityPredicates(input.identity),
-          ),
-        )
-        .returning();
-      return row ? mapPtySession(row) : null;
-    },
-  );
-}
-
-/** List a session's OPEN PTYs (reattach + reap). */
-export async function listOpenPtySessions(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-): Promise<SandboxOpenPtySessionRow[]> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const rows = await scopedDb
-      .select()
-      .from(schema.sandboxPtySessions)
-      .where(
-        and(
-          eq(schema.sandboxPtySessions.workspaceId, workspaceId),
-          eq(schema.sandboxPtySessions.sessionId, sessionId),
-          eq(schema.sandboxPtySessions.status, "open"),
-        ),
-      )
-      .orderBy(desc(schema.sandboxPtySessions.createdAt));
-    return rows.map(mapOpenPtySession);
-  });
 }

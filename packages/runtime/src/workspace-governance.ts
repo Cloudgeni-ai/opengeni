@@ -1,6 +1,5 @@
 import {
   type AgentLearningDefaults,
-  COMPANY_PROFILE_PROMPT_MAX_UTF8_BYTES,
   ORGANIZATION_INSTRUCTION_POLICY_CONTENT_MAX_UTF8_BYTES,
   PREFERENCE_REGISTRY_DESCRIPTOR_MAX_COUNT,
   PREFERENCE_REGISTRY_DESCRIPTOR_MAX_UTF8_BYTES,
@@ -42,19 +41,6 @@ export type WorkspaceGovernanceRenderOptions = {
   /** The shared catalog/reader owns Skill descriptors, not historical registry handles. */
   sharedSkillReader?: boolean;
 };
-
-/** @deprecated The organization profile is retired and no longer rendered, so this is never thrown. */
-export class CompanyProfilePromptLimitError extends Error {
-  readonly name = "CompanyProfilePromptLimitError";
-  readonly code = "COMPANY_PROFILE_PROMPT_LIMIT";
-
-  constructor(
-    readonly actualUtf8Bytes: number,
-    readonly limitUtf8Bytes = COMPANY_PROFILE_PROMPT_MAX_UTF8_BYTES,
-  ) {
-    super(`Company profile prompt is ${actualUtf8Bytes} UTF-8 bytes; limit is ${limitUtf8Bytes}`);
-  }
-}
 
 export class WorkspaceGovernancePromptLimitError extends Error {
   readonly name = "WorkspaceGovernancePromptLimitError";
@@ -227,11 +213,6 @@ function renderAgentLearningPolicy(
     `Knowledge: ${label[policy.effective.knowledge]}. Workspace instructions: ${label[policy.effective.instructions]}. Skills: ${label[policy.effective.skills]}.`,
     `Knowledge destination: ${policy.defaultScope === "personal" ? "personal (Only me)" : "workspace (shared)"}. Frozen for this turn; these settings grant no new access or permission to change learning settings.`,
   ].join("\n\n");
-}
-
-export function appendWorkspaceGovernance(composed: string, governance?: string): string {
-  const trimmed = governance?.trim();
-  return trimmed ? `${composed} ${trimmed}` : composed;
 }
 
 function policyTargetKey(entry: ResolvedWorkspaceInstructionPolicySnapshotEntry): string {

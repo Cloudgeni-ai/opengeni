@@ -27,7 +27,7 @@ import {
   withWorkspaceRls,
   type DbClient,
 } from "../src/index";
-import { listSessionBackgroundCommands } from "../src/session-background-commands";
+import { listSessionBackgroundCommands } from "../src/session-background-commands/commands";
 
 // Who can read a session and who can use its sandbox are separate properties.
 // An Only-me session may share a sandbox group with other sessions: the box

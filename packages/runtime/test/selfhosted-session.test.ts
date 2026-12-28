@@ -1331,6 +1331,40 @@ describe("AgentError → runtime reason mapping (the M3 ruling)", () => {
     detail: {},
   });
 
+  test("an offline Connected Machine names itself for telemetry, a compute sandbox does not", async () => {
+    class ComputeLike extends SelfhostedSession {
+      override readonly backendId = "compute" as const;
+    }
+    const deps = {
+      workspaceId: WS,
+      agentId: AGENT,
+      connectionInstanceId: CONNECTION_INSTANCE,
+      workspaceRoot: "/home/user/project",
+      relay: RELAY,
+      controlRpc: {
+        request: async (_subject: string, req: ControlRequest) => ({
+          requestId: req.requestId,
+          error: err(ErrorCode.ERROR_CODE_AGENT_OFFLINE),
+          result: undefined,
+        }),
+      },
+    };
+    for (const [Session, machine] of [
+      [SelfhostedSession, AGENT],
+      [ComputeLike, null],
+    ] as const) {
+      for (const admission of [{}, { resolveOperationAdmission: async () => null }]) {
+        const error = await new Session({ ...deps, ...admission }).pathExists("a.txt").then(
+          () => null,
+          (thrown) => thrown,
+        );
+        expect(error).toBeInstanceOf(SelfhostedControlError);
+        expect(error.agentOffline).toBe(true);
+        expect(error.offlineConnectedMachineId).toBe(machine);
+      }
+    }
+  });
+
   test("AGENT_OFFLINE → agent_offline, NOT a NotFound", () => {
     const mapped = agentErrorToControlError(err(ErrorCode.ERROR_CODE_AGENT_OFFLINE));
     expect(mapped.reason).toBe("agent_offline");
@@ -1711,6 +1745,90 @@ describe("NatsControlRpc — offline-until-NATS (boot never requires a live NATS
     expect(new TextDecoder().decode(bytes)).toBe("kept");
     expect(Date.now() - startedAt).toBeLessThan(3_000);
     expect(subjects.some((subject) => subject.includes(NEW_INSTANCE))).toBe(true);
+  });
+
+  test("a request that still waits asks the shared check; a failed one asks for itself", async () => {
+    const { NatsControlRpc } = await import("../src/sandbox");
+    const NEW_INSTANCE = "33333333-3333-4333-8333-333333333333";
+    const mock = new MockAgentResponder({ files: { "/home/user/project/a.txt": "kept" } });
+    for (const answers of ["nothing", "no responders"] as const) {
+      let live = CONNECTION_INSTANCE;
+      const asked = { waiting: 0, direct: 0 };
+      const rpc = new NatsControlRpc(async () => ({
+        supportsHeaders: false,
+        request: async (subject: string, payload: Uint8Array) => {
+          if (subject.includes(CONNECTION_INSTANCE)) {
+            live = NEW_INSTANCE;
+            if (answers === "nothing") return await new Promise<never>(() => {});
+            throw Object.assign(new Error("503 no responders"), { code: "503" });
+          }
+          const answer = await mock.request(subject, ControlRequest.decode(payload), {
+            timeoutMs: 1_000,
+          });
+          return { data: ControlResponse.encode(answer).finish() };
+        },
+      }));
+      const session = sessionWith(rpc, 0, undefined, {
+        resolveOperationAdmission: async () => ({
+          connectionInstanceId: live,
+          workspaceRoot: "/home/user/project",
+          operationResourcePolicy: {
+            memoryMaxBytes: null,
+            memoryHighBytes: null,
+            cpuMaxMillicores: null,
+            revision: 0,
+          },
+          operationResourcePolicySupported: false,
+          operationCpuQuotaSupported: false,
+        }),
+        liveConnectionInstance: async () => {
+          asked.direct++;
+          return live;
+        },
+        waitingConnectionInstance: async () => {
+          asked.waiting++;
+          return live;
+        },
+      });
+      const startedAt = Date.now();
+      const bytes = await session.readFile({ path: "/home/user/project/a.txt" });
+      expect(new TextDecoder().decode(bytes)).toBe("kept");
+      expect(Date.now() - startedAt).toBeLessThan(4_000);
+      expect(asked.waiting).toBe(answers === "nothing" ? 1 : 0);
+      if (answers === "no responders") expect(asked.direct).toBeGreaterThan(0);
+    }
+  });
+
+  test("no answer about the machine's connection does not end the wait", async () => {
+    const { NatsControlRpc } = await import("../src/sandbox");
+    const mock = new MockAgentResponder({ files: { "/home/user/project/a.txt": "kept" } });
+    let asked = 0;
+    let sent = 0;
+    const rpc = new NatsControlRpc(async () => ({
+      supportsHeaders: false,
+      request: async (subject: string, payload: Uint8Array) => {
+        sent++;
+        await Bun.sleep(1_500);
+        const answer = await mock.request(subject, ControlRequest.decode(payload), {
+          timeoutMs: 1_000,
+        });
+        return { data: ControlResponse.encode(answer).finish() };
+      },
+    }));
+    // For example an agent whose claim ran out for a moment, or an enrollment
+    // this chat cannot see.
+    const unknown = async () => {
+      asked++;
+      return null;
+    };
+    const session = sessionWith(rpc, 0, undefined, {
+      liveConnectionInstance: unknown,
+      waitingConnectionInstance: unknown,
+    });
+    const bytes = await session.readFile({ path: "/home/user/project/a.txt" });
+    expect(new TextDecoder().decode(bytes)).toBe("kept");
+    expect(asked).toBeGreaterThan(0);
+    expect(sent).toBe(1);
   });
 });
 

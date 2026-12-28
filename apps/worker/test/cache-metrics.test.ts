@@ -1,17 +1,12 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  modelCallAccountContext,
-  recordModelCacheTokens,
-  stableAccountHash,
-} from "../src/observability-metrics";
+import { recordModelCacheTokens } from "../src/observability-metrics/model-usage";
 
 // Prompt-cache efficiency: pin that each per-call cache signal fires with the
 // right series and bounded labels, degrades safely on providers that do not
-// report cached tokens, and that the account-switch log dimension is computed
-// correctly — so the "is the codex prompt cache working" question is a number,
-// and the account-rotation hypothesis is testable from the logs.
+// report cached tokens, so the "is the codex prompt cache working" question is a
+// number.
 
 function worker() {
   return createObservability(testSettings(), { component: "worker" });
@@ -284,76 +279,5 @@ describe("recordModelCacheTokens — prompt-cache efficiency", () => {
     // The worker's no-usage status is excluded from both usage observations.
     expect(alertBlock?.slice(alertBlock.indexOf("expr:"))).not.toContain("no_usage");
     expect(alertBlock).not.toContain("<");
-  });
-});
-
-describe("stableAccountHash — opaque, stable account tag", () => {
-  test("is stable, opaque (never the raw id), and short", () => {
-    const id = "cred_01H8XABCDEF1234567890";
-    const hash = stableAccountHash(id);
-    expect(hash).toBe(stableAccountHash(id)); // stable
-    expect(hash).not.toBe(id); // opaque — never the id verbatim
-    expect(hash).not.toContain(id);
-    expect(hash).toMatch(/^[0-9a-f]{12}$/); // short hex tag
-  });
-
-  test("distinct accounts get distinct tags", () => {
-    expect(stableAccountHash("cred-a")).not.toBe(stableAccountHash("cred-b"));
-  });
-
-  test("a null/absent/empty account tags as 'none'", () => {
-    expect(stableAccountHash(null)).toBe("none");
-    expect(stableAccountHash(undefined)).toBe("none");
-    expect(stableAccountHash("")).toBe("none");
-  });
-});
-
-describe("modelCallAccountContext — account-switch dimension", () => {
-  test("first call of a turn on a NEW account reports a switch", () => {
-    const ctx = modelCallAccountContext({
-      servingCredentialId: "cred-new",
-      priorSessionCredentialId: "cred-old",
-      isFirstCallOfTurn: true,
-    });
-    expect(ctx.accountChangedFromPrevCall).toBe(true);
-    expect(ctx.servingAccountHash).toBe(stableAccountHash("cred-new"));
-  });
-
-  test("first call on the SAME account is not a switch", () => {
-    const ctx = modelCallAccountContext({
-      servingCredentialId: "cred-x",
-      priorSessionCredentialId: "cred-x",
-      isFirstCallOfTurn: true,
-    });
-    expect(ctx.accountChangedFromPrevCall).toBe(false);
-  });
-
-  test("a session's very first call (no prior account) is a cold start, not a switch", () => {
-    const ctx = modelCallAccountContext({
-      servingCredentialId: "cred-x",
-      priorSessionCredentialId: null,
-      isFirstCallOfTurn: true,
-    });
-    expect(ctx.accountChangedFromPrevCall).toBe(false);
-    expect(ctx.servingAccountHash).toBe(stableAccountHash("cred-x"));
-  });
-
-  test("later calls within the same turn never report a switch (account is fixed per turn)", () => {
-    const ctx = modelCallAccountContext({
-      servingCredentialId: "cred-new",
-      priorSessionCredentialId: "cred-old",
-      isFirstCallOfTurn: false,
-    });
-    expect(ctx.accountChangedFromPrevCall).toBe(false);
-  });
-
-  test("a non-codex turn (no serving credential) tags 'none' and never a switch", () => {
-    const ctx = modelCallAccountContext({
-      servingCredentialId: null,
-      priorSessionCredentialId: null,
-      isFirstCallOfTurn: true,
-    });
-    expect(ctx.servingAccountHash).toBe("none");
-    expect(ctx.accountChangedFromPrevCall).toBe(false);
   });
 });

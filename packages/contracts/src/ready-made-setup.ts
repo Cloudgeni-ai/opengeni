@@ -155,8 +155,6 @@ export const ReadyMadeSetup = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type ReadyMadeSetup = z.output<typeof ReadyMadeSetup>;
-export type ReadyMadeSetupInput = z.input<typeof ReadyMadeSetup>;
-
 /** What the readiness check knows about one connection, for the viewer. */
 export const SetupConnectionState = /* @__PURE__ */ defineSchema(() =>
   z.object({

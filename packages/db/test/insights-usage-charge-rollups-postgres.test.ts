@@ -364,9 +364,16 @@ async function spendFuzz(seed: number): Promise<number> {
   const now = new Date();
   const span = 400 * DAY;
   const origin = Math.floor((now.getTime() - span) / DAY) * DAY;
-  const dst = [Date.parse("2026-03-08T00:00Z"), Date.parse("2026-11-01T00:00Z")].filter(
-    (day) => day > origin && day < now.getTime() - DAY,
-  );
+  // New York's clock-change days in the span: the second Sunday of March and
+  // the first of November.
+  const sunday = (year: number, month: number, nth: number) => {
+    const first = new Date(Date.UTC(year, month, 1)).getUTCDay();
+    return Date.UTC(year, month, 1 + ((7 - first) % 7) + (nth - 1) * 7);
+  };
+  const dst = [2, 1, 0]
+    .map((ago) => now.getUTCFullYear() - ago)
+    .flatMap((year) => [sunday(year, 2, 2), sunday(year, 10, 1)])
+    .filter((day) => day > origin && day < now.getTime() - DAY);
   const monthStart = (at: number) =>
     Date.UTC(new Date(at).getUTCFullYear(), new Date(at).getUTCMonth(), 1);
   // A random instant: any minute in the span, or on a DST day or the first
@@ -579,6 +586,10 @@ async function spendFuzz(seed: number): Promise<number> {
       if (to > now.getTime()) to = now.getTime();
       if (from >= to) from = to - DAY - rand(24) * HOUR;
       from = Math.max(from, origin);
+      // A clock-change day and an end near now can lie further apart than a
+      // custom range may span, and an end can lie before the origin.
+      from = Math.max(from, to - 370 * DAY);
+      if (from >= to) to = from + DAY;
       return {
         range: "custom" as const,
         from: new Date(from).toISOString(),

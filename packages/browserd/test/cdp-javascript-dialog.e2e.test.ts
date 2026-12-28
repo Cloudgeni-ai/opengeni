@@ -9,14 +9,14 @@ import {
   type BrowserObservation,
 } from "@opengeni/contracts";
 import { AgentBrowserDriver, ManagedBrowserRunner } from "../src";
-import {
-  AttachedChromeRunner,
-  AttachedChromeCdpConnection,
-  createAttachedChromeDriver,
-  type AttachedBrowserBridgeTransport,
-} from "../src/attached-cdp";
+import { AttachedChromeRunner, AttachedChromeCdpConnection } from "../src/attached-cdp";
+import { createAttachedChromeDriver } from "../src/attached-cdp/launch";
+import { type AttachedBrowserBridgeTransport } from "../src/attached-cdp/bridge";
 import { CdpConnection } from "../src/cdp";
-import { PAGE_NOT_ANSWERING_HIDDEN_MESSAGE, PAGE_NOT_ANSWERING_MESSAGE } from "../src/cdp-driver";
+import {
+  PAGE_NOT_ANSWERING_HIDDEN_MESSAGE,
+  PAGE_NOT_ANSWERING_MESSAGE,
+} from "../src/cdp-driver/page-errors";
 
 const e2e = process.env.OPENGENI_BROWSERD_E2E === "1" ? test : test.skip;
 

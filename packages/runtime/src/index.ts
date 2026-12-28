@@ -67,11 +67,13 @@ export {
   AnthropicProtocolError,
   AnthropicSchemaEnforcementError,
   AnthropicStreamInterruptedError,
+} from "./anthropic-messages/errors";
+export {
   ANTHROPIC_API_KEYS_OUT_OF_CREDITS,
   anthropicApiKeyOrder,
   isAnthropicApiKeyCreditRefusal,
   withAnthropicApiKeyRefusals,
-} from "./anthropic-messages";
+} from "./anthropic-messages/api-key-credits";
 export {
   createModelImageSizer,
   sniffModelImageType,
@@ -132,6 +134,7 @@ export * from "./prompt-epoch";
 export {
   isProviderStreamFailure,
   observeProviderStream,
+  providerInStreamError,
   providerStreamFailureOf,
 } from "./provider-stream-failure";
 export {
@@ -195,17 +198,15 @@ export {
   type ConnectorAttachmentTransferProjectionOptions,
   type ConnectorFileMaterializationRequest,
 } from "./connector-attachments";
+export { GMAIL_REST_API_BASE, OFFICIAL_GMAIL_MCP_URL } from "./gmail-rest-mcp/constants";
 export {
-  GMAIL_REST_API_BASE,
   GMAIL_REST_MCP_TOOLS,
-  GmailRestMcpServer,
-  OFFICIAL_GMAIL_MCP_URL,
   gmailRestToolIsMutation,
-  gmailToolAvailableOnDeployment,
-  gmailToolSupportsScopes,
   isOfficialGmailMcpConfig,
-  type GmailRestMcpServerOptions,
-} from "./gmail-rest-mcp";
+} from "./gmail-rest-mcp/tools";
+export { GmailRestMcpServer } from "./gmail-rest-mcp";
+export { gmailToolAvailableOnDeployment, gmailToolSupportsScopes } from "./gmail-rest-tools";
+export { type GmailRestMcpServerOptions } from "./gmail-rest-mcp/types";
 export {
   GOOGLE_CALENDAR_REST_API_BASE,
   GOOGLE_CALENDAR_REST_MCP_TOOLS,
@@ -221,7 +222,6 @@ export {
   SLACK_REST_MCP_TOOLS,
   SlackRestMcpServer,
   OFFICIAL_SLACK_MCP_URL,
-  slackRestToolIsMutation,
   isOfficialSlackMcpConfig,
   type SlackRestMcpServerOptions,
   type SlackApiRateLimiter,
@@ -310,8 +310,8 @@ export {
   type RuntimeSkillIndexEntry,
   type SessionSkillActivation,
 } from "./runtime-skills";
-export { beforeModelRequest as awaitModelCallAdmission } from "./model-request-capture";
-export type { UnsuccessfulModelResponse } from "./model-request-capture";
+export { beforeModelRequest as awaitModelCallAdmission } from "./model-call-lifecycle";
+export type { UnsuccessfulModelResponse } from "./model-call-lifecycle";
 export {
   classifyModelStreamIdleTimeoutError,
   MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE,
@@ -322,7 +322,6 @@ export {
 export {
   buildPortableSkillArtifact,
   getSkillLibraryEntry,
-  isSkillLibraryEntryId,
   listSkillLibraryEntries,
   loadSkillLibrarySkill,
   PORTABLE_SKILL_MAX_FILE_BYTES,
@@ -341,19 +340,27 @@ export {
   MCP_LIFECYCLE_PHASES,
   MCP_LIFECYCLE_POLICIES,
   MCP_SERVER_ORIGINS,
+  MCP_TOOL_CALL_GROUP_RESULTS,
   MCP_TOOL_CALL_OUTCOMES,
+  MCP_TOOL_CHAT_GROUPS,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
+  MCP_TOOL_SERVER_GROUPS,
   SANDBOX_READINESS_REPLACEMENT_OUTCOMES,
   WORKSPACE_ARCHIVE_TRANSFER_PURPOSES,
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
   mcpServerOriginLabel,
+  mcpToolCallGroupResult,
+  mcpToolCallGroups,
   mcpToolMetricLabel,
   type McpLifecycleOutcome,
   type McpLifecyclePhase,
   type McpLifecyclePolicy,
   type McpServerOrigin,
+  type McpToolCallGroupResult,
+  type McpToolCallGroups,
   type McpToolCallOutcome,
+  type McpToolFailureCause,
   type RuntimeMetricsHooks,
   type SandboxReadinessReplacementOutcome,
   type WorkspaceArchiveTransferPurpose,
@@ -375,8 +382,8 @@ export {
 } from "./model-preparation-diagnostics";
 export {
   CodexSubscriptionUnavailableError,
-  INCOMPLETE_CHAT_COMPLETION_CODE,
-  IncompleteChatCompletionError,
+  INCOMPLETE_MODEL_RESPONSE_CODE,
+  IncompleteModelResponseError,
   OrganizationGatewayUnavailableError,
   OrganizationOpenRouterUnavailableError,
   OrganizationOpperUnavailableError,
@@ -420,8 +427,6 @@ export {
   withInferenceResidency,
 } from "./inference-residency";
 export {
-  appendWorkspaceGovernance,
-  CompanyProfilePromptLimitError,
   hasActiveWorkspaceInstructionPolicy,
   renderWorkspaceGovernanceContext,
   renderPromptPersonaChangeNote,
@@ -429,34 +434,31 @@ export {
   type WorkspaceGovernanceContext,
 } from "./workspace-governance";
 export {
-  buildModelContextSnapshot,
   buildModelContextSnapshotFromRequest,
   buildProviderRequestCapture,
-  createModelVisibleContextCaptureFilter,
   joinPersistentAgentInstructionLayers,
   type ModelContextParts,
   type ModelVisibleContextCapture,
   type PersistentAgentInstructionInspection,
   type PersistentAgentInstructionLayerDraft,
 } from "./model-context-inspector";
+export { createTurnToolCancellationController } from "./sandbox/turn-tool-cancellation";
 export {
-  createTurnToolCancellationController,
   isTurnShellMarkerPath,
   processGroupStopCommand,
   PROCESS_GROUP_STOP_EXIT,
-  TurnSandboxCommandCancelledError,
-} from "./sandbox/turn-tool-cancellation";
+} from "./sandbox/turn-tool-cancellation/shell-scripts";
+export { TurnSandboxCommandCancelledError } from "./sandbox/turn-tool-cancellation/types";
 export type {
   TurnSandboxCommandArgs,
   TurnSandboxCommandSession,
   TurnToolCancellationController,
   TurnToolCancellationFence,
-} from "./sandbox/turn-tool-cancellation";
+} from "./sandbox/turn-tool-cancellation/types";
 export {
   sandboxCommandExitCode,
   sandboxCommandOutput,
   sandboxCommandStillRunning,
-  sandboxCommandStdout,
 } from "./sandbox/command-result";
 export {
   withRetainableSessionImageOutputHook,
@@ -468,17 +470,46 @@ export {
 // barrel surface is unchanged for apps/worker while @opengeni/runtime/sandbox
 // stays importable by the API without the agent loop.
 export * from "./sandbox";
-export * from "./interaction-tools";
+export { createInteractionAttemptToolDefinitions } from "./interaction-tools";
+export {
+  type CreateFirstPartyInteractionAttemptToolsInput,
+  createFirstPartyInteractionAttemptToolDefinitions,
+} from "./interaction-tools/first-party";
+export { openComputerAppWindow } from "./interaction-tools/computer-apps";
+export {
+  type InteractionRequestTargetReading,
+  type InteractionRequestTargetReader,
+  interactionRequestNeedingCurrentTarget,
+  createFirstPartyInteractionRequestTargetReader,
+  readInteractionRequestTarget,
+} from "./interaction-tools/request-target";
+export { launchCarrier, launchReceiptOnAppWindow } from "./interaction-tools/open-computer";
+export {
+  type UserSetupCardPoster,
+  type CardRequiredPoster,
+  sandboxCardRequiredRefusal,
+} from "./interaction-tools/setup-refusals";
+export type { CreateInteractionAttemptToolsInput } from "./interaction-tools/context";
+export {
+  type InteractionToolErrorResult,
+  interactionToolErrorOutput,
+  secretReferenceToolResult,
+} from "./interaction-tools/tool-errors";
+export {
+  INTERACTION_ATTEMPT_TOOL_NAMES,
+  type InteractionAttemptToolName,
+} from "./interaction-tools/tool-names";
+export { BROWSER_OPEN_RESULT_GUIDANCE } from "./interaction-tools/schemas/browser-pages";
+export type { InteractionInterventionResume } from "./interaction-tools/schemas/browser-sessions";
+export { nativeCuaSchema } from "./interaction-tools/tools/native-computer";
 export * from "./mcp-input-requests";
 export {
   boundModelToolOutputsFilterForSettings,
   callModelInputFilterForSettings,
   contextRobustnessFilterForSettings,
   incrementalModelInputProjectionFilter,
-  normalizeComputerCallsFilter,
   projectModelInputForCapabilities,
   projectModelInputForImageSupport,
-  restoreLazyToolProviderHistoryFilter,
   stripProviderItemIdsFilter,
 } from "./model-input";
 export type {
@@ -509,7 +540,6 @@ export {
   type SearchRecordForm,
 } from "./hosted-search-evidence";
 export {
-  compactMcpResultCustomDataRunState,
   OPENGENI_INNER_MCP_CUSTOM_DATA_KEY,
   OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY,
   mcpResultFromCustomData,
@@ -536,9 +566,7 @@ export {
   RETAINED_REPLY_TURN_FIELD,
   MODEL_ATTACHMENT_OCCURRENCE_FIELD,
   hasOpaqueProviderArtifact,
-  projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
-  serializedRunStateHasOpaqueProviderArtifact,
 } from "./history-sanitizer";
 export type { HistoryItem, OpenSuffixMember } from "./history-sanitizer";
 export {
@@ -546,12 +574,14 @@ export {
   OPEN_SUFFIX_MAX_JSON_BYTES,
   assertOpenSuffixResumable,
   extractOpenSuffixFromRunState,
-  extractOpenSuffixFromSerializedRunState,
+  failedToolCallEventOutput,
   functionCallResultItem,
   interruptionKindForCallItem,
   invokePreparedAgentTool,
+  prepareAgentToolInvocation,
   protocolItemsFromGeneratedItems,
   type OpenSuffixInterruptionKind,
+  type PreparedAgentToolResult,
 } from "./open-suffix";
 export {
   normalizeProtocolJsonValue,
@@ -568,6 +598,7 @@ export {
   PROVIDER_QUOTA_RETRY_HINT_MS,
   classifyProviderAccountRefusal,
   classifyProviderAccountRefusalError,
+  isModelWithoutProviderError,
   classifyProviderQuotaError,
   classifyProviderQuotaRefusal,
   providerMessageRetryHintMs,
@@ -598,54 +629,38 @@ export {
   compactionProviderRejectionFromDiagnostics,
   describeCompactionProviderRejection,
   type CompactionProviderRejection,
+  findCompactionNeededError,
+} from "./compaction/errors";
+export {
   buildCompactionPromptInput,
+  prepareCompactionPromptInput,
+  projectRemoteCompactionOverflowRetryInput,
+  renderCompactionPromptInputForChat,
+  omitOpaqueArtifactsFromPortableCompactionHistory,
+} from "./compaction/prompt-input";
+export {
   buildCompactionReplacement,
   buildCompactionReplacementHistory,
-  isSessionContextSnapshot,
-  buildTrimmedCompactionReplacement,
-  buildTrimmedContextCheckpointItem,
-  DETERMINISTIC_TRIM_COMPACTION_IMPLEMENTATION,
-  TRIMMED_CONTEXT_NOTICE,
   type CompactionReplacement,
   type CompactionTurnContext,
-  compactionAttachmentFileIds,
-  type AttachmentUploadTimes,
-  compactionReplacementFingerprint,
-  compactionThresholdTokens,
-  automaticCompactionMinimumNewHistoryTokens,
-  historyTokensSinceCheckpoint,
+} from "./compaction/replacement";
+export {
+  isSessionContextSnapshot,
   isContextCheckpointItem,
-  clampCompactionThresholdRatio,
-  decideCompaction,
-  buildSummaryItem,
-  buildRemoteCompactionV2PromptInput,
-  buildRemoteV2Replacement,
-  buildRemoteV2ReplacementHistory,
-  extractRemoteCompactionV2OutputItem,
-  findCompactionNeededError,
   isCompactionSummary,
   isRemoteCompactionItem,
   isRetainedRemoteV2Message,
-  latestCompactionReplacementFingerprint,
-  PORTABLE_MODEL_SWITCH_COMPACTION_IMPLEMENTATION,
-  prepareCompactionPromptInput,
-  projectRemoteCompactionOverflowRetryInput,
   isUserMessage,
-  estimateTokens,
-  estimateTokensBreakdown,
-  estimateItemTokens,
-  estimateItemTokenBreakdown,
-  estimateOpaqueEncryptedModelVisibleBytes,
-  estimateOpaqueEncryptedTokens,
-  opaqueEncryptedContentLength,
-  estimateNativeImageTokens,
-  estimateCompleteModelInput,
-  estimateCompleteModelInputTokens,
-  estimateSerializedValueTokens,
-  countModelInputImages,
   hasModelGeneratedItem,
-  renderCompactionPromptInputForChat,
-  COMPACTION_SUMMARY_MARKER,
+} from "./compaction/items";
+export {
+  buildTrimmedCompactionReplacement,
+  buildTrimmedContextCheckpointItem,
+} from "./compaction/trimmed-replacement";
+export {
+  DETERMINISTIC_TRIM_COMPACTION_IMPLEMENTATION,
+  TRIMMED_CONTEXT_NOTICE,
+  PORTABLE_MODEL_SWITCH_COMPACTION_IMPLEMENTATION,
   COMPACTION_PROMPT,
   COMPACT_USER_MESSAGE_MAX_TOKENS,
   RETAINED_REPLY_MAX_TOKENS,
@@ -654,25 +669,65 @@ export {
   DEFAULT_COMPACTION_THRESHOLD_RATIO,
   MIN_COMPACTION_THRESHOLD_RATIO,
   MAX_COMPACTION_THRESHOLD_RATIO,
-  omitOpaqueArtifactsFromPortableCompactionHistory,
   SUMMARY_BUFFER_TOKENS,
   compactionSummaryOutputTokens,
   SUMMARY_PREFIX,
   USER_MESSAGE_TRUNCATION_MARKER,
   REMOTE_COMPACTION_TOOL_RESULT_OMISSION,
+} from "./compaction/constants";
+export {
+  compactionAttachmentFileIds,
+  type AttachmentUploadTimes,
+} from "./compaction/attachment-catalog";
+export {
+  compactionReplacementFingerprint,
+  latestCompactionReplacementFingerprint,
+} from "./compaction/fingerprint";
+export {
+  compactionThresholdTokens,
+  automaticCompactionMinimumNewHistoryTokens,
+  historyTokensSinceCheckpoint,
+  clampCompactionThresholdRatio,
+  decideCompaction,
+} from "./compaction/decision";
+export { buildSummaryItem } from "./compaction/summary";
+export {
+  buildRemoteCompactionV2PromptInput,
+  buildRemoteV2Replacement,
+  buildRemoteV2ReplacementHistory,
+  extractRemoteCompactionV2OutputItem,
+} from "./compaction/remote-v2";
+export {
+  estimateTokens,
+  estimateTokensBreakdown,
+  estimateItemTokens,
+  estimateItemTokenBreakdown,
+  estimateOpaqueEncryptedModelVisibleBytes,
+  estimateOpaqueEncryptedTokens,
+  opaqueEncryptedContentLength,
+  estimateCompleteModelInput,
+  estimateCompleteModelInputTokens,
+  estimateSerializedValueTokens,
+} from "./compaction/token-estimates";
+export {
+  estimateNativeImageTokens,
+  countModelInputImages,
   UNKNOWN_IMAGE_TOKENS,
   MAX_NATIVE_IMAGE_TOKENS,
-} from "./context-compaction";
+} from "./compaction/image-tokens";
+export { COMPACTION_SUMMARY_MARKER } from "@opengeni/contracts";
+export type { CompactionDecision } from "./compaction/decision";
+export type { HistoryFootprintCompactionSignal } from "./compaction/errors";
+export type { ModelInputTokenBreakdown } from "./compaction/token-estimates";
 export type {
-  CompactionDecision,
-  HistoryFootprintCompactionSignal,
-  ModelInputTokenBreakdown,
   NativeImageEstimateReason,
   NativeImageTokenEstimate,
-  CompactionItem,
+} from "./compaction/image-tokens";
+export type { CompactionItem } from "./compaction/items";
+export type {
   PreparedCompactionPromptInput,
   RemoteCompactionOverflowRetryInput,
-} from "./context-compaction";
+} from "./compaction/prompt-input";
 export {
   MAX_MODEL_USAGE_TOKEN_COUNT,
   modelCallUsageTelemetry,
@@ -684,21 +739,17 @@ export type {
   ModelCallUsageNormalization,
   ModelCallUsageTelemetry,
 } from "./usage-telemetry";
-export { TURN_OPERATIONAL_NOTICE_PREFIX } from "./context-compaction";
-export {
-  restoreGenericDispatchHistoryItems,
-  isOpeningToolLoadResponse,
-} from "./lazy-tool-transport";
+export { TURN_OPERATIONAL_NOTICE_PREFIX } from "./compaction/constants";
+export { restoreGenericDispatchHistoryItems } from "./lazy-tool-transport/dispatch-history";
+export { isOpeningToolLoadResponse } from "./lazy-tool-transport/constants";
 export {
   isAlwaysVisibleBaseToolName,
   PREPARATION_INDEPENDENT_SANDBOX_TOOL_NAMES,
-} from "./lazy-tool-transport";
-export {
-  REPOSITORY_SKILL_READ_TOOL_NAME,
-  TOOL_SEARCH_NAME,
-  connectableIntegrationsNamedIn,
-} from "./lazy-tool-transport";
+} from "./lazy-tool-transport/constants";
+export { REPOSITORY_SKILL_READ_TOOL_NAME, TOOL_SEARCH_NAME } from "./lazy-tool-transport/constants";
+export { connectableIntegrationsNamedIn } from "./lazy-tool-transport/connectable-integrations";
 export { McpToolListCache, processMcpToolListCache } from "./mcp-tool-list-cache";
+export type { McpToolListFailure, McpToolListFailureReason } from "./mcp/tool-list-failure";
 export { HARNESS_CONTROL_FIRST_PARTY_TOOLS } from "./codex-tool-search";
 export type { LazyToolTransport } from "./lazy-tool-transport";
 export { createToolSelector } from "./tool-discovery-decision";
@@ -716,7 +767,6 @@ export type {
 } from "./tool-discovery-meaning";
 export { MaxTurnsExceededError, ToolCallError } from "@openai/agents";
 export { azureCliLoginCommand } from "./sandbox/azure-cli-config";
-export { createFirstPartyAttemptClient } from "./first-party-client";
 export {
   withClaudeUsageObserver,
   type ClaudeRequestCustody,

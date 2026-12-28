@@ -12,6 +12,7 @@ import {
   prepareConnectorActionApproval,
   recordPendingSessionToolCallResult,
   registerPendingSessionToolCall,
+  startPausedToolCall,
   submitHumanPromptInTransaction,
   upsertConnectorActionPolicy,
   withWorkspaceSubjectSessionActivityRls,
@@ -238,6 +239,36 @@ describe("parallel connector-backed tool calls", () => {
     expect(Number(row?.count)).toBe(12 * 9);
   });
 
+  test("an approved call gets back what the person was shown", async () => {
+    const { identity, serverId } = await claimedAttempt();
+    const call = {
+      approvalId: "approved-with-review",
+      connectionId: `connection-${crypto.randomUUID()}`,
+      serverId,
+      toolName: "delete_event",
+      arguments: { eventId: "e1" },
+      defaultDecision: "ask" as const,
+      reviewContext: {
+        kind: "generic" as const,
+        affected: { facts: [{ label: "Event", value: "Budget" }], sha256: "a".repeat(64) },
+      },
+    };
+    expect(await prepareConnectorActionApproval(client.db, identity, call)).toMatchObject({
+      decision: "ask",
+    });
+    await shared.admin`
+      update connector_action_requests
+      set status = 'approved', decision = 'approve',
+        decision_by_subject_id = ${identity.initiator.subjectId},
+        decision_event_id = ${crypto.randomUUID()}, decided_at = now()
+      where turn_id = ${identity.turnId} and approval_id = ${call.approvalId}`;
+    expect(await beginConnectorActionExecution(client.db, identity, call)).toMatchObject({
+      allowed: true,
+      managed: true,
+      reviewed: { affected: call.reviewContext.affected },
+    });
+  });
+
   test("settlement retries its idempotent transaction after a deadlock", async () => {
     const { identity, connectionId, serverId } = await claimedAttempt();
     const call = {
@@ -270,6 +301,79 @@ describe("parallel connector-backed tool calls", () => {
       select status from connector_action_requests where id = ${admission.requestId}`;
     expect(row?.status).toBe("completed");
   });
+});
+
+describe("an approved call that an earlier attempt started", () => {
+  const cases = [
+    // The person decided and the provider was never reached: it starts again.
+    { status: "approved", inputRound: 0, started: true },
+    { status: "rejected", inputRound: 1, started: true },
+    { status: "executing", inputRound: 0, started: false, closedAs: "uncertain" },
+    // These prove nothing about the started call, and stay as they are.
+    { status: "rejected", inputRound: 0, started: false },
+    { status: "pending", inputRound: 1, started: false },
+    { status: "completed", inputRound: 0, started: false },
+    { status: "failed", inputRound: 0, started: false },
+    { status: "uncertain", inputRound: 0, started: false },
+    { status: "none", inputRound: 0, started: false },
+  ];
+  test.each(cases)(
+    "its action's record decides: $status in round $inputRound",
+    async ({ status, inputRound, started, closedAs }) => {
+      const { identity, connectionId, serverId } = await claimedAttempt();
+      const callId = "approved-call";
+      const input = { ...identity, callId };
+      await registerPendingSessionToolCall(client.db, {
+        ...input,
+        callType: "function_call",
+        callItem: { type: "function_call", callId, name: "pm__send", arguments: "{}" },
+      });
+      if (status !== "none") {
+        const admission = await beginConnectorActionExecution(client.db, identity, {
+          approvalId: callId,
+          connectionId,
+          serverId,
+          toolName: "send",
+          arguments: {},
+          defaultDecision: "allow",
+        });
+        if (!admission.allowed || !admission.managed) throw new Error("explicit Allow was denied");
+        if (inputRound === 1) {
+          await completeConnectorActionExecution(client.db, {
+            accountId: identity.accountId,
+            workspaceId: identity.workspaceId,
+            requestId: admission.requestId,
+            attemptId: identity.attemptId,
+            outcome: "input_required",
+          });
+        }
+        await shared.admin`
+          update connector_action_requests set status = ${status}
+          where turn_id = ${identity.turnId}`;
+      }
+      const record = async () =>
+        (
+          await shared.admin<Array<{ status: string; audited: number }>>`
+            select status, (
+              select count(*)::int from audit_events
+              where target_id = connector_action_requests.id::text
+                and action = 'connector.action.execution_uncertain'
+            ) as audited
+            from connector_action_requests where turn_id = ${identity.turnId}`
+        )[0];
+
+      expect(await startPausedToolCall(client.db, input)).toEqual({
+        accepted: true,
+        started: true,
+      });
+      expect(await startPausedToolCall(client.db, input)).toEqual({ accepted: true, started });
+      expect(await record()).toEqual(
+        status === "none"
+          ? undefined
+          : { status: closedAs ?? status, audited: closedAs === undefined ? 0 : 1 },
+      );
+    },
+  );
 });
 
 describe("a provider that asks the person mid-call", () => {
@@ -431,6 +535,70 @@ describe("a provider that asks the person mid-call", () => {
       "connector.action.execution_completed",
     ]);
     expect(audit[2]?.metadata).toContain("decline_delivery");
+  });
+
+  test("a call that carries the person's answer is recorded and runs once without a saved rule", async () => {
+    const { identity, serverId } = await claimedAttempt();
+    const call = {
+      approvalId: "answered-default-allow",
+      // No rule was saved for this connection, so its default Allow applies.
+      connectionId: `connection-${crypto.randomUUID()}`,
+      serverId,
+      toolName: "send_message",
+      arguments: { chat: "team" },
+      defaultDecision: "allow" as const,
+    };
+    expect(await beginConnectorActionExecution(client.db, identity, call)).toEqual({
+      allowed: true,
+      managed: false,
+    });
+    const answered = await beginConnectorActionExecution(client.db, identity, {
+      ...call,
+      answersInputRound: 1,
+    });
+    if (!answered.allowed || !answered.managed) throw new Error("answered call was not recorded");
+    const row = async () => {
+      const [found] = await shared.admin<Array<{ status: string; input_round: number }>>`
+        select status, input_round from connector_action_requests where id = ${answered.requestId}`;
+      return found;
+    };
+    expect(await row()).toMatchObject({ status: "executing", input_round: 1 });
+    // The server asks again: the next question is the next round.
+    await completeConnectorActionExecution(client.db, {
+      accountId: identity.accountId,
+      workspaceId: identity.workspaceId,
+      requestId: answered.requestId,
+      attemptId: identity.attemptId,
+      outcome: "input_required",
+    });
+    expect(await row()).toMatchObject({ status: "pending", input_round: 2 });
+
+    // The answer was sent, and its result was lost: it is not sent again.
+    const lost = { ...call, approvalId: "answered-result-lost", answersInputRound: 1 };
+    expect(await beginConnectorActionExecution(client.db, identity, lost)).toMatchObject({
+      allowed: true,
+      managed: true,
+    });
+    expect(await beginConnectorActionExecution(client.db, identity, lost)).toMatchObject({
+      allowed: false,
+      reason: "uncertain_retry",
+    });
+
+    // A decline is delivered to the server once too.
+    const declined = {
+      ...call,
+      approvalId: "declined-default-allow",
+      answersInputRound: 1,
+      deliversDecline: true as const,
+    };
+    expect(await beginConnectorActionExecution(client.db, identity, declined)).toMatchObject({
+      allowed: true,
+      managed: true,
+    });
+    expect(await beginConnectorActionExecution(client.db, identity, declined)).toMatchObject({
+      allowed: false,
+      reason: "uncertain_retry",
+    });
   });
 
   test("a round only advances from an executing call to an undecided question", async () => {

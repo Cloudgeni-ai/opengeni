@@ -69,9 +69,9 @@ async function fixture(existingScope?: {
 }
 type Target = Awaited<ReturnType<typeof fixture>>;
 async function target(input: Target) {
-  const [row] = await shared.admin`select coalesce(c.last_sequence,s.last_sequence) as sequence
-    from sessions s left join session_event_cursors c on c.session_id=s.id
-    where s.id=${input.sessionId}`;
+  const [row] = await shared.admin`select c.last_sequence as sequence
+    from session_event_cursors c
+    where c.session_id=${input.sessionId}`;
   return {
     accountId: input.accountId,
     workspaceId: input.workspaceId,

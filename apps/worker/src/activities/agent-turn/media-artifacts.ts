@@ -12,31 +12,34 @@ import {
 } from "@opengeni/runtime";
 import { retainedImageWorkspaceQuotaBytes, type Settings } from "@opengeni/config";
 import type { RetainedSessionScreenshotKind } from "@opengeni/contracts";
-import type { ResumedTurnSandbox } from "../../sandbox-resume";
+import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
 import type { SharedActivityServices } from "../types";
 import {
   assertGeneratedImageHistoryRetained,
   collectGeneratedImageReceipts,
-  compactGeneratedImageRunState,
   generatedImagesFromHistory,
   retainGeneratedImage,
   type GeneratedImageOutput,
   type GeneratedImageReceipt,
 } from "../generated-images";
+import { collectRetainedScreenshotReceipts } from "../retained-screenshots/run-state";
 import {
-  collectRetainedScreenshotReceipts,
-  compactRetainedScreenshotRunState,
   materializeRetainedScreenshotHistory,
-  omitOlderHistoryImages,
   retainComputerScreenshot,
+  unavailableRetainedSessionImage,
+} from "../retained-screenshots/history";
+import {
+  type HistoryImageOmission,
+  omitOlderHistoryImages,
+} from "../retained-screenshots/history-omission";
+import {
   toolOutputContainsInlineImage,
   typedScreenshotFromToolOutput,
-  unavailableRetainedSessionImage,
   type RetainedImageReceipts,
-} from "../retained-screenshots";
+} from "../retained-screenshots/inline-images";
 import { objectStorageForSandboxDownloads } from "./file-resources";
 import { resolveShellPlacement } from "./shell-placement";
-import type { TurnEventPublisher } from "./model-usage";
+import type { TurnEventPublisher } from "./model-usage/events";
 
 export type NativeImageGenerationRetention = {
   providerId: string;
@@ -283,12 +286,6 @@ export class TurnMediaArtifacts {
     assertGeneratedImageHistoryRetained(history, this.generatedImageReceiptsByProviderItemId);
   };
 
-  compactMediaRunState = (serialized: string): string =>
-    compactGeneratedImageRunState(
-      compactRetainedScreenshotRunState(serialized, this.retainedScreenshotReceiptsByCallId),
-      this.generatedImageReceiptsByProviderItemId,
-    );
-
   retainSessionImageAtToolBoundary: RetainableSessionImageOutputHook = async ({
     toolCallId,
     output,
@@ -351,8 +348,8 @@ export class TurnMediaArtifacts {
   materializeScreenshotHistory = async (
     history: Array<Record<string, unknown>>,
     // Required: every request of a chat, compaction included, must omit the
-    // same images, decided once per turn from the stored rows.
-    options: { historyImagesToOmit: number },
+    // same images, decided from the stored rows.
+    options: { historyImages: HistoryImageOmission },
   ) => {
     collectRetainedScreenshotReceipts(history, this.retainedScreenshotReceiptsByCallId);
     if (!this.modelCanReceiveRetainedSessionImages) return history;
@@ -364,7 +361,7 @@ export class TurnMediaArtifacts {
       audioInput: this.recordingAudioReplay,
       // Older images become a note on how to see them again; receipts above
       // still come from the complete history.
-      history: omitOlderHistoryImages(history, { omit: options.historyImagesToOmit }),
+      history: omitOlderHistoryImages(history, options.historyImages),
     });
   };
 }

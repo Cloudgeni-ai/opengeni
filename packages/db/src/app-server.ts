@@ -20,6 +20,7 @@ import {
   recordSitePlatformUsageInTransaction,
   type SitePlatformUsageRecord,
 } from "./site-platform";
+import { storedText } from "./stored-text";
 
 /**
  * App server code (migration 1554, docs/app-server-code.md): the runs log
@@ -62,15 +63,6 @@ function toRun(record: RunRecord): AppServerRun {
     createdAt: new Date(record.created_at).toISOString(),
   };
 }
-
-/**
- * Text as stored: without NUL characters, which PostgreSQL text can't hold
- * (app code can log them, and one would fail the whole write), then clipped.
- */
-const clip = (text: string, max: number) => {
-  const stored = text.includes("\u0000") ? text.replaceAll("\u0000", "") : text;
-  return stored.length <= max ? stored : stored.slice(0, max);
-};
 
 /** What a failed write logs: the error's class and its database cause, never SQL or values. */
 function failureFacts(error: unknown): Record<string, unknown> {
@@ -147,7 +139,7 @@ export async function startAppServerRun(
       sql`insert into app_server_runs (id, account_id, workspace_id, site_id, version_id, trigger,
           target, status, duration_ms, viewer_subject_id, sync_run_id)
         values (${run.id}, ${scope.accountId}, ${scope.workspaceId}, ${run.siteId}, ${run.versionId},
-          ${run.trigger}, ${clip(run.target, 600)}, 'running', 0, ${run.viewerSubjectId}, ${run.syncRunId ?? null})`,
+          ${run.trigger}, ${storedText(run.target, 600)}, 'running', 0, ${run.viewerSubjectId}, ${run.syncRunId ?? null})`,
     );
     return "started";
   });
@@ -207,8 +199,8 @@ async function endAppServerRun(
       sql`update app_server_runs set status = ${run.status},
           http_status = ${run.httpStatus !== null && run.httpStatus >= 100 && run.httpStatus <= 599 ? run.httpStatus : null},
           duration_ms = ${Math.max(0, Math.round(run.durationMs))},
-          error = ${run.error === null ? null : clip(run.error, 2000)},
-          logs = ${clip(run.logs, 8000)}
+          error = ${run.error === null ? null : storedText(run.error, 2000)},
+          logs = ${storedText(run.logs, 8000)}
         where id = ${run.id} and workspace_id = ${scope.workspaceId} and site_id = ${run.siteId}
           and status = 'running'
         returning duration_ms, host_calls, outbound_bytes`,

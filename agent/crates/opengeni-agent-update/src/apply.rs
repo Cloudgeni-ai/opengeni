@@ -20,6 +20,7 @@
 //! [`rollback`] restores the backup over the live path — the local safety net a
 //! failed post-swap startup preflight consumes immediately.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::error::{UpdateError, UpdateResult};
@@ -230,19 +231,31 @@ fn temp_sibling(path: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Writes `bytes` to `path` and marks it executable (unix). On a failure the temp
-/// is removed so a partial write never lingers.
+/// Writes `bytes` to `path`, marks it executable (unix) and flushes it to disk,
+/// so a power loss right after the rename cannot leave an empty or partial
+/// binary under the live name. On a failure the temp is removed so a partial
+/// write never lingers.
 fn write_executable(path: &Path, bytes: &[u8]) -> UpdateResult<()> {
-    std::fs::write(path, bytes).map_err(|e| UpdateError::io(path.display().to_string(), e))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)) {
-            let _ = std::fs::remove_file(path);
-            return Err(UpdateError::io(path.display().to_string(), e));
+    write_executable_with(path, |file| file.write_all(bytes))
+}
+
+fn write_executable_with(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> UpdateResult<()> {
+    let staged = std::fs::File::create(path).and_then(|mut file| {
+        write(&mut file)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
         }
-    }
-    Ok(())
+        file.sync_all()
+    });
+    staged.map_err(|e| {
+        let _ = std::fs::remove_file(path);
+        UpdateError::io(path.display().to_string(), e)
+    })
 }
 
 fn no_parent() -> std::io::Error {
@@ -256,6 +269,18 @@ fn no_parent() -> std::io::Error {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_write_that_fails_part_way_leaves_no_staged_binary() {
+        let dir = tempfile::tempdir().expect("directory");
+        let staged = dir.path().join("agent.new");
+        let failed = write_executable_with(&staged, |file| {
+            file.write_all(b"half")?;
+            Err(std::io::Error::other("disk full"))
+        });
+        assert!(failed.is_err());
+        assert!(!staged.exists());
+    }
 
     fn read(path: &Path) -> Vec<u8> {
         fs::read(path).expect("read")

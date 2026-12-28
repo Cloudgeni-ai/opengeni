@@ -26,6 +26,7 @@ pub(crate) fn kind(request: &Request) -> RequestKind {
         Request::GrowDisk { .. } => RequestKind::GrowDisk,
         Request::Prepare { .. } => RequestKind::Prepare,
         Request::Keep { .. } => RequestKind::Keep,
+        Request::Stay => RequestKind::Stay,
         Request::Capture { .. } => RequestKind::Capture,
     }
 }
@@ -46,7 +47,9 @@ fn about(request: &Request) -> (Option<Id>, Option<u64>) {
         | Request::Hold { id, generation, .. }
         | Request::Release { id, generation, .. }
         | Request::Capture { id, generation, .. } => (Some(*id), *generation),
-        Request::Status | Request::Prepare { .. } | Request::Keep { .. } => (None, None),
+        Request::Status | Request::Prepare { .. } | Request::Keep { .. } | Request::Stay => {
+            (None, None)
+        }
     }
 }
 

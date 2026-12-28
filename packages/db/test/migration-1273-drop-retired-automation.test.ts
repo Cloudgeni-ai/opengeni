@@ -10,12 +10,10 @@ import postgres from "postgres";
 import { bootstrapWorkspace, createDb, createSession, type DbClient } from "../src";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import {
-  assertRuntimeDatabasePosture,
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-  RETIRING_FEATURE_TABLES,
-} from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { RETIRING_FEATURE_TABLES } from "../src/runtime-posture/retiring-features";
 
 const migration = "1273_drop_retired_automation_and_pr_review.sql";
 const sourceDirectory = join(import.meta.dir, "../drizzle");

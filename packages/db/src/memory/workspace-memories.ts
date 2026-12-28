@@ -2,36 +2,24 @@ import {
   type KnowledgeMemory,
   type KnowledgeMemoryKind,
   type KnowledgeSourceRef,
-  type WorkspaceMemoryPromptMode,
-  resolveWorkspaceMemoryEnabled,
-  resolveWorkspaceMemoryPromptMode,
 } from "@opengeni/contracts";
 import { type SQL, and, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { cleanDbString, confidenceToStorage, requireDbString } from "../column-values";
+import { confidenceToStorage } from "../column-values";
 import { type Database, withWorkspaceRls } from "../database";
 import { fromPostgresLosslessText, withLosslessContentWriteVersion } from "../lossless-json";
 import {
   AGENT_VISIBLE_MEMORY_STATUSES,
-  MEMORY_BLOCK_RECORD_LIMIT,
   MEMORY_NEAR_DUP_COSINE_THRESHOLD,
   MEMORY_NEAR_DUP_NEIGHBORS,
-  MEMORY_SEARCH_DEFAULT_LIMIT,
-  MEMORY_SEARCH_MAX_LIMIT,
   MEMORY_TEXT_MAX_CHARS,
   MEMORY_VISIBLE_RECORD_CAP,
-  type MemoryAgentScope,
-  type MemoryBlockRecord,
   type MemoryScopeSpec,
-  WORKSPACE_MEMORY_BLOCK_EMPTY,
   hashMemoryText,
   isMemoryTextTooLong,
-  memoryReadScopesForAgentScope,
   memoryTextForStorage,
-  memoryWriteScopeForAgentScope,
   normalizeMemoryScope,
   normalizeMemoryText,
-  renderWorkspaceMemoryBlock,
 } from "../memory-domain";
 import { mapKnowledgeMemory } from "./rows";
 
@@ -83,42 +71,7 @@ export type SaveWorkspaceMemoryResult = {
   embedded: boolean;
 };
 
-export type CorrectWorkspaceMemoryInput = {
-  accountId: string;
-  workspaceId: string;
-  id: string; // short or full id
-  reason?: string | undefined;
-  replacementText?: string | undefined;
-  sessionId?: string | null | undefined;
-  origin?: WorkspaceMemoryOrigin | undefined;
-  /** Agent read/write context; mutations must remain in its writable layer. */
-  agentScope?: MemoryAgentScope | undefined;
-};
-
-export type CorrectWorkspaceMemoryResult = {
-  action: "archived" | "superseded" | "updated";
-  // the record that was archived, superseded, or updated in place.
-  memory: KnowledgeMemory;
-  // the replacement record when replacementText was supplied, else null.
-  replacement: KnowledgeMemory | null;
-};
-
 export type WorkspaceMemorySearchMode = "hybrid" | "vector" | "keyword";
-
-export type WorkspaceMemorySearchInput = {
-  query: string;
-  kind?: KnowledgeMemoryKind | undefined;
-  limit?: number | undefined;
-  mode?: WorkspaceMemorySearchMode | undefined;
-  /** Agent-only containment. Human audit/search callers omit this. */
-  agentPromptMode?: WorkspaceMemoryPromptMode | undefined;
-  /**
-   * Agent-only typed read layers (migration 0427): the workspace layer plus
-   * the session's own `user` or `session` layer. Human callers omit this and
-   * keep today's workspace-only read.
-   */
-  agentScope?: MemoryAgentScope | undefined;
-};
 
 export type WorkspaceMemorySearchResult = {
   memory: KnowledgeMemory;
@@ -267,12 +220,6 @@ function assertMemoryWriteScope(
   }
 }
 
-export function memoryAgentReadScopes(
-  agentScope: MemoryAgentScope | undefined,
-): MemoryScopeSpec[] | null {
-  return agentScope ? memoryReadScopesForAgentScope(agentScope) : null;
-}
-
 export function isVisibleTextHashUniqueViolation(error: unknown): boolean {
   const candidate = error as {
     code?: unknown;
@@ -321,13 +268,6 @@ export async function findVisibleMemoryByTextHash(
     .orderBy(desc(schema.knowledgeMemories.updatedAt))
     .limit(1);
   return row ?? null;
-}
-
-export function visibleTextHashConflictMessage(
-  existing: Pick<KnowledgeMemory, "id"> | { id: string } | null,
-): string {
-  const suffix = existing ? ` Existing memory id: ${existing.id}.` : "";
-  return `Memory text duplicates an existing visible memory.${suffix} Search memory and update, archive, or supersede the existing record instead.`;
 }
 
 function hasMetadataOrigin(metadata: Record<string, unknown>): boolean {
@@ -776,362 +716,4 @@ export async function saveWorkspaceMemory(
       };
     }),
   );
-}
-
-export async function correctWorkspaceMemory(
-  db: Database,
-  input: CorrectWorkspaceMemoryInput,
-  embedder?: MemoryEmbedder,
-): Promise<CorrectWorkspaceMemoryResult> {
-  const replacementText = input.replacementText;
-  const readScopes = memoryAgentReadScopes(input.agentScope);
-  if (readScopes && readScopes.length === 0) {
-    throw new Error("Memory is disabled for this session.");
-  }
-  const writeScope = input.agentScope ? memoryWriteScopeForAgentScope(input.agentScope) : null;
-  if (replacementText !== undefined) {
-    // Correction WITH a replacement is a full supersede through the one write gate.
-    const [old] = await withWorkspaceRls(db, input.workspaceId, (scopedDb) =>
-      withMemoryScopeRlsContext(scopedDb, readScopes, async () => {
-        const fullId = await resolveWorkspaceMemoryId(scopedDb, input.workspaceId, input.id);
-        if (!fullId) {
-          return [] as (typeof schema.knowledgeMemories.$inferSelect)[];
-        }
-        return await scopedDb
-          .select()
-          .from(schema.knowledgeMemories)
-          .where(
-            and(
-              eq(schema.knowledgeMemories.workspaceId, input.workspaceId),
-              eq(schema.knowledgeMemories.id, fullId),
-            ),
-          )
-          .limit(1)
-          .for("update");
-      }),
-    );
-    if (!old) {
-      throw new Error(`Memory "${input.id}" not found in this workspace.`);
-    }
-    if (input.origin === "agent" && old.status !== "active") {
-      throw new Error(
-        `Autonomous Memory can correct only active agent-writable records; memory "${old.id}" has status "${old.status}". Human-reviewed Knowledge must be changed through its review lifecycle.`,
-      );
-    }
-    if (writeScope) assertMemoryWriteScope(old, requireAgentWritableMemoryScope(writeScope));
-    const result = await saveWorkspaceMemory(
-      db,
-      {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        text: replacementText,
-        kind: old.kind as KnowledgeMemoryKind,
-        pinned: old.pinned,
-        replacesId: old.id,
-        sessionId: input.sessionId ?? null,
-        origin: input.origin,
-        // Rechecked under the replacement target lock by the common save gate.
-        scope: writeScope ?? agentWritableMemoryScopeOfRow(old) ?? { type: "workspace" },
-      },
-      embedder,
-    );
-    if (result.superseded) {
-      return {
-        action: "superseded",
-        memory: result.superseded,
-        replacement: result.memory,
-      };
-    }
-    return {
-      action: "updated",
-      memory: result.memory,
-      replacement: null,
-    };
-  }
-
-  // No replacement → archive the record.
-  return await withWorkspaceRls(db, input.workspaceId, (scopedDb) =>
-    withMemoryScopeRlsContext(scopedDb, readScopes, async () => {
-      const fullId = await resolveWorkspaceMemoryId(scopedDb, input.workspaceId, input.id);
-      if (!fullId) {
-        throw new Error(`Memory "${input.id}" not found in this workspace.`);
-      }
-      const [existing] = await scopedDb
-        .select()
-        .from(schema.knowledgeMemories)
-        .where(
-          and(
-            eq(schema.knowledgeMemories.workspaceId, input.workspaceId),
-            eq(schema.knowledgeMemories.id, fullId),
-          ),
-        )
-        .limit(1)
-        .for("update");
-      if (!existing) {
-        throw new Error(`Memory "${input.id}" not found in this workspace.`);
-      }
-      if (input.origin === "agent" && existing.status !== "active") {
-        throw new Error(
-          `Autonomous Memory can archive only active agent-writable records; memory "${existing.id}" has status "${existing.status}". Human-reviewed Knowledge must be changed through its review lifecycle.`,
-        );
-      }
-      if (writeScope) assertMemoryWriteScope(existing, requireAgentWritableMemoryScope(writeScope));
-      const correctionReason = cleanDbString(input.reason);
-      const [archived] = await scopedDb
-        .update(schema.knowledgeMemories)
-        .set({
-          status: "archived",
-          validUntil: new Date(),
-          updatedAt: new Date(),
-          ...(correctionReason
-            ? { metadata: { ...(existing.metadata ?? {}), correctionReason } }
-            : {}),
-        })
-        .where(
-          and(
-            eq(schema.knowledgeMemories.workspaceId, input.workspaceId),
-            eq(schema.knowledgeMemories.id, fullId),
-          ),
-        )
-        .returning();
-      if (!archived) {
-        throw new Error(`Memory "${input.id}" not found in this workspace.`);
-      }
-      return {
-        action: "archived",
-        memory: mapKnowledgeMemory(archived),
-        replacement: null,
-      };
-    }),
-  );
-}
-
-export async function searchWorkspaceMemories(
-  db: Database,
-  workspaceId: string,
-  input: WorkspaceMemorySearchInput,
-  embedder?: MemoryEmbedder,
-): Promise<WorkspaceMemorySearchResult[]> {
-  const query = requireDbString(input.query, "memory search query");
-  const mode: WorkspaceMemorySearchMode = input.mode ?? "hybrid";
-  const limit = Math.min(
-    Math.max(input.limit ?? MEMORY_SEARCH_DEFAULT_LIMIT, 1),
-    MEMORY_SEARCH_MAX_LIMIT,
-  );
-  const candidateLimit = mode === "hybrid" ? Math.min(limit * 4, 100) : limit;
-
-  const baseConditions: SQL[] = [
-    eq(schema.knowledgeMemories.workspaceId, workspaceId),
-    inArray(schema.knowledgeMemories.status, agentVisibleMemoryStatuses),
-  ];
-  if (input.kind) {
-    baseConditions.push(eq(schema.knowledgeMemories.kind, input.kind));
-  }
-  const readScopes = memoryAgentReadScopes(input.agentScope);
-  if (readScopes) {
-    // Memory off: an agent-scoped search sees nothing rather than the
-    // workspace layer its session was configured not to read.
-    if (readScopes.length === 0) return [];
-    baseConditions.push(memoryScopeVisibilityFilter(readScopes));
-  }
-
-  return await withWorkspaceRls(db, workspaceId, (scopedDb) =>
-    withMemoryScopeRlsContext(scopedDb, readScopes, async () => {
-      const scored = new Map<string, { vectorScore: number | null; keywordScore: number | null }>();
-
-      if (mode === "vector" || mode === "hybrid") {
-        try {
-          if (!embedder) {
-            throw new Error("no embedder configured for vector memory search");
-          }
-          const [vector] = await embedder.embedMany([query]);
-          if (!vector || vector.length === 0) {
-            throw new Error("embedder returned no query vector");
-          }
-          const distance = sql<number>`${schema.knowledgeMemories.embedding} <=> ${memoryVectorLiteral(vector)}::vector`;
-          const rows = await scopedDb
-            .select({ id: schema.knowledgeMemories.id, distance })
-            .from(schema.knowledgeMemories)
-            .where(
-              and(
-                ...baseConditions,
-                eq(schema.knowledgeMemories.embeddingModel, embedder.model),
-                sql`${schema.knowledgeMemories.embedding} is not null`,
-              ),
-            )
-            .orderBy(distance)
-            .limit(candidateLimit);
-          for (const row of rows) {
-            const vectorScore = 1 / (1 + Number(row.distance));
-            scored.set(row.id, {
-              vectorScore,
-              keywordScore: scored.get(row.id)?.keywordScore ?? null,
-            });
-          }
-        } catch (error) {
-          if (mode === "vector") {
-            throw error;
-          }
-          console.warn(
-            "workspace memory hybrid search vector component failed; falling back to keyword",
-            {
-              errorClass: "MemorySearchOperationError",
-              errorCode: "memory_hybrid_vector_failed",
-              origin: "db",
-            },
-          );
-        }
-      }
-
-      if (mode === "keyword" || mode === "hybrid") {
-        const rank = sql<number>`ts_rank_cd(to_tsvector('simple', ${schema.knowledgeMemories.text}), plainto_tsquery('simple', ${query}))`;
-        const rows = await scopedDb
-          .select({ id: schema.knowledgeMemories.id, rank })
-          .from(schema.knowledgeMemories)
-          .where(
-            and(
-              ...baseConditions,
-              sql`to_tsvector('simple', ${schema.knowledgeMemories.text}) @@ plainto_tsquery('simple', ${query})`,
-            ),
-          )
-          .orderBy(desc(rank))
-          .limit(candidateLimit);
-        for (const row of rows) {
-          const rankValue = Number(row.rank);
-          const keywordScore =
-            Number.isFinite(rankValue) && rankValue > 0 ? rankValue / (rankValue + 1) : 0;
-          const prev = scored.get(row.id);
-          scored.set(row.id, {
-            vectorScore: prev?.vectorScore ?? null,
-            keywordScore,
-          });
-        }
-      }
-
-      const ranked = [...scored.entries()]
-        .map(([id, { vectorScore, keywordScore }]) => {
-          const matchType: WorkspaceMemorySearchMode =
-            vectorScore !== null && keywordScore !== null
-              ? "hybrid"
-              : vectorScore !== null
-                ? "vector"
-                : "keyword";
-          const vector = vectorScore ?? 0;
-          const keyword = keywordScore ?? 0;
-          const score =
-            mode === "vector"
-              ? vector
-              : mode === "keyword"
-                ? keyword
-                : Math.min(1, 0.65 * vector + 0.35 * keyword + (matchType === "hybrid" ? 0.1 : 0));
-          return {
-            id,
-            score: Number(score.toFixed(6)),
-            matchType,
-            vectorScore,
-            keywordScore,
-          };
-        })
-        .sort(
-          (left, right) =>
-            right.score - left.score ||
-            (right.vectorScore ?? 0) - (left.vectorScore ?? 0) ||
-            (right.keywordScore ?? 0) - (left.keywordScore ?? 0),
-        )
-        .slice(0, limit);
-
-      if (ranked.length === 0) {
-        return [];
-      }
-
-      // Bump usage_count/last_used_at for the returned rows (NOT updated_at — search
-      // must not reshuffle the working set's recency order). Returns the fresh rows.
-      const ids = ranked.map((entry) => entry.id);
-      const bumped = await scopedDb
-        .update(schema.knowledgeMemories)
-        .set({
-          usageCount: sql`${schema.knowledgeMemories.usageCount} + 1`,
-          lastUsedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(schema.knowledgeMemories.workspaceId, workspaceId),
-            inArray(schema.knowledgeMemories.id, ids),
-          ),
-        )
-        .returning();
-      const byId = new Map(bumped.map((row) => [row.id, row] as const));
-
-      const results: WorkspaceMemorySearchResult[] = [];
-      for (const entry of ranked) {
-        const row = byId.get(entry.id);
-        if (!row) {
-          continue;
-        }
-        results.push({
-          memory: mapKnowledgeMemory(row),
-          score: entry.score,
-          matchType: entry.matchType,
-          vectorScore: entry.vectorScore,
-          keywordScore: entry.keywordScore,
-        });
-      }
-      return results;
-    }),
-  );
-}
-
-// Render the per-turn working-set block for a workspace. Returns null when the
-// workspace's memory setting is off (injection no-ops); the empty-state block
-// when memory is on but there are zero visible records; otherwise the populated
-// block. Pure rendering lives in memory-domain.ts.
-export async function resolveWorkspaceMemoryBlock(
-  db: Database,
-  workspaceId: string,
-): Promise<string | null> {
-  const [workspace] = await db
-    .select({ settings: schema.workspaces.settings })
-    .from(schema.workspaces)
-    .where(eq(schema.workspaces.id, workspaceId))
-    .limit(1);
-  if (
-    !workspace ||
-    !resolveWorkspaceMemoryEnabled(workspace.settings) ||
-    resolveWorkspaceMemoryPromptMode() === "retrieval_only"
-  ) {
-    return null;
-  }
-  const records = await withWorkspaceRls(
-    db,
-    workspaceId,
-    async (scopedDb) =>
-      await scopedDb
-        .select({
-          id: schema.knowledgeMemories.id,
-          kind: schema.knowledgeMemories.kind,
-          text: schema.knowledgeMemories.text,
-          textCodecVersion: schema.knowledgeMemories.textCodecVersion,
-          pinned: schema.knowledgeMemories.pinned,
-        })
-        .from(schema.knowledgeMemories)
-        .where(
-          and(
-            eq(schema.knowledgeMemories.workspaceId, workspaceId),
-            inArray(schema.knowledgeMemories.status, agentVisibleMemoryStatuses),
-            ne(schema.knowledgeMemories.kind, "episodic"),
-          ),
-        )
-        .orderBy(desc(schema.knowledgeMemories.pinned), desc(schema.knowledgeMemories.updatedAt))
-        .limit(MEMORY_BLOCK_RECORD_LIMIT),
-  );
-  if (records.length === 0) {
-    return WORKSPACE_MEMORY_BLOCK_EMPTY;
-  }
-  const blockRecords: MemoryBlockRecord[] = records.map((row) => ({
-    id: row.id,
-    kind: row.kind as KnowledgeMemoryKind,
-    text: fromPostgresLosslessText(row.text, row.textCodecVersion),
-    pinned: row.pinned,
-  }));
-  return renderWorkspaceMemoryBlock(blockRecords) ?? WORKSPACE_MEMORY_BLOCK_EMPTY;
 }

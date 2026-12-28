@@ -21,7 +21,6 @@ import {
   encryptEnvironmentValue,
   grantWorkspaceAccess,
   insertSlackAgent,
-  saveSlackBotUserLink,
   setSlackBotUserUpdatesMuted,
   touchSlackAgentUserState,
   type DbClient,
@@ -42,6 +41,7 @@ import {
   slackLocalTime,
   sweepSlackAgentUpdatesOnce,
 } from "../src/integrations/slack-agent-updates";
+import { saveSlackBotUserLink } from "../../../packages/db/test/helpers/slack-rows";
 
 const DAY = 24 * 60 * 60 * 1_000;
 const DELEGATION_SECRET = "slack-agent-updates-delegation-secret";

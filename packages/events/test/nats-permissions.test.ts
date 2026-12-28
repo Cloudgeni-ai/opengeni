@@ -158,6 +158,29 @@ describe("control request signatures", () => {
     const rsa = generateKeyPairSync("rsa", { modulusLength: 1024 })
       .privateKey.export({ format: "pem", type: "pkcs8" })
       .toString();
-    expect(() => createControlRequestSigner(rsa)).toThrow("Ed25519");
+    expect(() => createControlRequestSigner(rsa)).toThrow(
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY must be an Ed25519 private key",
+    );
+  });
+
+  test("names the setting, and never the key, when the key can't be read", () => {
+    const body = "bm90LWEta2V5LWJ1dC1zZWNyZXQ";
+    for (const bad of [
+      body,
+      `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\n`,
+      pem.replace("-----END PRIVATE KEY-----", ""),
+    ]) {
+      let error: unknown;
+      try {
+        createControlRequestSigner(bad);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(
+        "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY must be an Ed25519 private key (PKCS#8 PEM)",
+      );
+      expect((error as Error).cause).toBeUndefined();
+    }
   });
 });

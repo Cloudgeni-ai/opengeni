@@ -1,6 +1,7 @@
 import type { AuthNeededItem } from "./timeline/types";
 import type { CapabilityCatalogItem } from "@opengeni/sdk";
 import { type OpenGeniText } from "./messages/runtime";
+import { capabilityReconnectConnectionId } from "./auth-needed-presentation";
 
 /** Recovery events identify runtime servers/connections, while recommendation
  * events already carry a catalog id. Never guess among same-domain accounts. */
@@ -38,18 +39,26 @@ export function sessionAuthRecommendation(
       entry.connectionRef?.authoritySource === "host")
   )
     return undefined;
-  return {
-    ...item,
-    capability: {
-      id: entry.id,
-      name: entry.name,
-      kind: entry.kind,
-      source: entry.source,
-      action: "connect",
-      rationale: personalAccess
-        ? t("sessionAuthRecommendation.reviewPermissionToUseYour")
-        : t("sessionAuthRecommendation.reconnectThisIntegrationToUse"),
-      requiredVariables: [],
-    },
+  const capability: NonNullable<AuthNeededItem["capability"]> = {
+    id: entry.id,
+    name: entry.name,
+    kind: entry.kind,
+    source: entry.source,
+    action: "connect",
+    rationale: personalAccess
+      ? t("sessionAuthRecommendation.reviewPermissionToUseYour")
+      : t("sessionAuthRecommendation.reconnectThisIntegrationToUse"),
+    requiredVariables: [],
   };
+  const lapsed = { ...item, capability };
+  // One exact account whose saved sign-in stopped working: say that.
+  return capabilityReconnectConnectionId(lapsed)
+    ? {
+        ...item,
+        capability: {
+          ...capability,
+          rationale: t("sessionAuthRecommendation.signInStoppedWorking"),
+        },
+      }
+    : lapsed;
 }

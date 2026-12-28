@@ -13,8 +13,6 @@ import {
   boundSessionDetailMcp,
   boundSessionEventMcpPage,
   capPayloadValue,
-  capSessionDetail,
-  DEFAULT_SESSION_DETAIL_CHARS,
 } from "../src/mcp/session-view";
 
 const WORKSPACE = "00000000-0000-4000-8000-000000000001";
@@ -165,26 +163,6 @@ describe("boundSessionEventCompactResult", () => {
     expect(bounded.sequence).toBe(77);
     expect(bounded.truncation.truncated).toBeTrue();
     expect(bounded.truncation.fields).toContain("mcp_envelope");
-  });
-});
-
-describe("capSessionDetail", () => {
-  test("preserves small values and clamps unbounded metadata/message fields", () => {
-    const small = {
-      metadata: { k: "v" },
-      initialMessage: "hi",
-      status: "running",
-    };
-    expect(capSessionDetail(small)).toBe(small);
-
-    const large = {
-      metadata: { note: "M".repeat(50_000) },
-      initialMessage: "I".repeat(DEFAULT_SESSION_DETAIL_CHARS + 5_000),
-    };
-    const capped = capSessionDetail(large);
-    expect(capped).not.toBe(large);
-    expect(JSON.stringify(capped).length).toBeLessThan(JSON.stringify(large).length);
-    expect(capped.initialMessage).toContain("model monitoring projection");
   });
 });
 

@@ -6,6 +6,7 @@ import { Button } from "../../ui/button";
 import { ConfirmDialog } from "../../ui/confirm-dialog";
 import { Select } from "../../ui/select";
 import { useAppApi, type AppApiHost } from "./app-api";
+import { CONFIRM_ARM_MS } from "./confirm-arm";
 import { cn } from "./utils";
 
 /**
@@ -116,9 +117,21 @@ export function AppSyncOptInDialogView({
   const accounts = review?.accounts ?? [];
   const chosen = accounts.find((choice) => choice.id === account) ?? accounts[0] ?? null;
   const where = review?.tool.connector ?? review?.tool.toolName ?? "";
+  // An App may ask while the person is typing or clicking elsewhere: the
+  // confirmation is not answerable until it has been on screen briefly.
+  const shown = open && review !== null;
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!shown) return;
+    const timer = setTimeout(() => setArmed(true), CONFIRM_ARM_MS);
+    return () => {
+      clearTimeout(timer);
+      setArmed(false);
+    };
+  }, [shown, review?.syncId]);
   return (
     <ConfirmDialog
-      open={open && review !== null}
+      open={shown}
       onOpenChange={onOpenChange}
       destructive={false}
       title={review ? `Join ${review.name}?` : ""}
@@ -130,7 +143,8 @@ export function AppSyncOptInDialogView({
           : undefined
       }
       confirmLabel="Join"
-      confirmDisabled={!review || review.blocked !== null}
+      confirmDisabled={!armed || !review || review.blocked !== null}
+      cancelAutoFocus
       onConfirm={onConfirm}
     >
       <div data-app-sync-opt-in="" className="flex flex-col gap-2 text-sm">

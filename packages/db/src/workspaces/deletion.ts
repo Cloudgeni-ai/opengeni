@@ -10,7 +10,8 @@ import {
 } from "../database";
 import { requestComputeGroupEndTx } from "../sandbox/compute-groups";
 import type { TemporalScheduleCleanupClaim } from "../scheduled-tasks/temporal-cleanups";
-import { SessionControlInvariantError, lockWorkspaceInferenceControl } from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import {
   type WorkspaceDeletionCleanupClaim,
   recordWorkspaceDeletionCleanups,
@@ -130,6 +131,10 @@ async function authorizeOrganizationWorkspaceDeletion(
       ${input.subjectId}
     )
   `);
+  // The person is set for this check alone. While one is, row security hides
+  // other people's private chats and the turns, processes and schedules that
+  // belong to them, and the deletion has to see every one of those.
+  await tx.execute(sql`select set_config('opengeni.subject_id', '', true)`);
 }
 
 /**
@@ -558,7 +563,9 @@ export async function deleteWorkspaceIfQuiescent(
           // The workspace cascade itself removes every connector/source row.
           // Adopt any earlier task-level receipt by completing its DB-only
           // connector stage before the parent disappears; the surviving row
-          // then owns only the external Temporal deletion.
+          // then owns only the external Temporal deletion. The same routine
+          // records the workspace's stored files for removal and removes the
+          // vaults linked through its connections, as the owner (migration 2247).
           await tx.execute(sql`
             select opengeni_private.complete_workspace_temporal_connector_cleanups(
               ${input.accountId}::uuid,
@@ -604,10 +611,11 @@ export async function deleteWorkspaceIfQuiescent(
               ${input.workspaceId}::uuid
             )
           `);
-          // The workspace row is locked against new children, so this is
-          // every object outside Postgres the cascade below orphans. An
-          // account deletion's closure records the same objects in its own
-          // inventory (beforeClosureCascade) and removes them itself.
+          // The workspace row is locked against new children, so nothing is
+          // missed. These are the objects outside Postgres that the request
+          // removes itself; the connector routine above recorded the workspace's
+          // other files. An account deletion's closure records the same objects
+          // in its own inventory (beforeClosureCascade).
           const closureCascade = Boolean(
             input.beforeClosureCascade &&
             input.accountDeletionRequestId &&
@@ -673,6 +681,11 @@ export async function deleteWorkspaceIfQuiescent(
           await tx.execute(sql`select opengeni_private.defer_workspace_cascade_foreign_keys()`);
           if (closureCascade) {
             await input.beforeClosureCascade?.(tx);
+          }
+          // Nothing is looked for any more, and the record of a connection that
+          // goes with the workspace names who removed it.
+          if (input.organizationAdministratorSubjectId) {
+            await setSubjectRlsContext(tx, input.organizationAdministratorSubjectId);
           }
           const deleted = await tx
             .delete(schema.workspaces)

@@ -18,6 +18,7 @@
  */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { ResolvedSecretValue, SecretResolver } from "@opengeni/contracts";
+import { runInEventLoopSlices } from "@opengeni/observability";
 
 /** Shorter values are not tracked: matching them would block ordinary text. */
 export const SECRET_LEDGER_MIN_CHARS = 8;
@@ -41,6 +42,8 @@ const P = 67_108_859;
  */
 const HASH_BITS = 16;
 const HASH_MASK = (1 << HASH_BITS) - 1;
+/** Positions of one length checked before the scan offers to give way. */
+const SCAN_PIECE_CHARS = 64 * 1024;
 const LEDGER_FORMAT = "ogl2";
 const REPO_MARKER = "OPENGENI-LEAK-REPO ";
 const LEDGER_MARKER = "OPENGENI-LEAK-LEDGER";
@@ -191,23 +194,26 @@ export function serializeSecretLedgerEntry(key: SecretLedgerKey, entry: SecretLe
 export function parseSecretLedger(key: SecretLedgerKey, text: string): SecretLedgerEntry[] {
   const entries: SecretLedgerEntry[] = [];
   for (const line of text.split("\n")) {
-    const parts = line.trim().split(" ");
-    if (parts.length !== 6 || parts[0] !== LEDGER_FORMAT || parts[1] !== key.id) continue;
-    const length = Number.parseInt(parts[2]!, 10);
-    const hash = Number.parseInt(parts[3]!, 10);
-    const mac = parts[4]!;
-    if (!Number.isSafeInteger(length) || length < SECRET_LEDGER_MIN_CHARS) continue;
-    if (!Number.isSafeInteger(hash) || hash < 0 || hash > HASH_MASK) continue;
-    if (!/^[0-9a-f]{32}$/u.test(mac)) continue;
-    let reference: string;
-    try {
-      reference = Buffer.from(parts[5]!, "base64url").toString("utf8");
-    } catch {
-      continue;
-    }
-    entries.push({ length, hash, mac, reference });
+    const entry = parseSecretLedgerLine(key, line);
+    if (entry) entries.push(entry);
   }
   return entries;
+}
+
+function parseSecretLedgerLine(key: SecretLedgerKey, line: string): SecretLedgerEntry | null {
+  const parts = line.trim().split(" ");
+  if (parts.length !== 6 || parts[0] !== LEDGER_FORMAT || parts[1] !== key.id) return null;
+  const length = Number.parseInt(parts[2]!, 10);
+  const hash = Number.parseInt(parts[3]!, 10);
+  const mac = parts[4]!;
+  if (!Number.isSafeInteger(length) || length < SECRET_LEDGER_MIN_CHARS) return null;
+  if (!Number.isSafeInteger(hash) || hash < 0 || hash > HASH_MASK) return null;
+  if (!/^[0-9a-f]{32}$/u.test(mac)) return null;
+  try {
+    return { length, hash, mac, reference: Buffer.from(parts[5]!, "base64url").toString("utf8") };
+  } catch {
+    return null;
+  }
 }
 
 /** One new ledger file holding `entries` (written privately, never appended). */
@@ -222,55 +228,158 @@ export function secretLedgerFile(
   };
 }
 
-/** Exact matching of ledger entries in text. */
+/** `base ** exponent` modulo P, in as many steps as the exponent has bits. */
+function powerModP(base: number, exponent: number): number {
+  let result = 1;
+  let factor = base % P;
+  for (let left = exponent; left > 0; left = Math.floor(left / 2)) {
+    if (left % 2 === 1) result = (result * factor) % P;
+    factor = (factor * factor) % P;
+  }
+  return result;
+}
+
+/** The tracked texts of one length. */
+type LedgerLength = {
+  length: number;
+  /** base^length modulo P: what a hash is multiplied by when `length` characters follow it. */
+  shift: number;
+  byHash: Map<number, SecretLedgerEntry[]>;
+};
+
+/**
+ * Fill `prefix[n]`, the hash of the first n characters of `text`, for n up to
+ * `to`; `prefix[from]` is already there. The hash of any stretch is then one
+ * subtraction away.
+ *
+ * For `a` and `b` below P, `(a * (b / P)) | 0` is exactly the quotient of
+ * a * b / P: the true fraction stays at least 1/P away from a whole number,
+ * more than the double's rounding. The remainder then needs only 32-bit
+ * integers, many times faster than `%` on 52-bit products.
+ */
+function hashPrefixes(
+  text: string,
+  prefix: Int32Array,
+  from: number,
+  to: number,
+  base: number,
+): void {
+  const ratio = base / P;
+  let hash = from === 0 ? 0 : prefix[from]!;
+  for (let index = from; index < to; index += 1) {
+    const quotient = (hash * ratio) | 0;
+    hash = (Math.imul(hash, base) - Math.imul(quotient, P) + text.charCodeAt(index)) | 0;
+    if (hash >= P) hash -= P;
+    prefix[index + 1] = hash;
+  }
+}
+
+/** The first start in [from, to) whose `length` characters have a tracked hash, or `to`. */
+function nextTrackedHash(
+  prefix: Int32Array,
+  tracked: Uint8Array,
+  from: number,
+  to: number,
+  length: number,
+  shift: number,
+): number {
+  const ratio = shift / P;
+  for (let start = from; start < to; start += 1) {
+    const before = prefix[start]!;
+    const quotient = (before * ratio) | 0;
+    const hash = (prefix[start + length]! - Math.imul(before, shift) + Math.imul(quotient, P)) | 0;
+    // Adds P to a negative hash without a branch, which would be a coin toss.
+    if (tracked[(hash + ((hash >> 31) & P)) & HASH_MASK] !== 0) return start;
+  }
+  return to;
+}
+
+/**
+ * Exact matching of ledger entries in text.
+ *
+ * An entry holds only the hash of its whole text, so every length in the
+ * ledger has to be compared at every position. The text is read and hashed
+ * once for all of them; a comparison is then a few integer operations, and
+ * only a position whose 16 bits match looks further.
+ */
 export class SecretLedgerIndex {
-  private readonly byLength = new Map<number, number>();
-  private readonly byHash = new Map<string, SecretLedgerEntry[]>();
+  private readonly byLength = new Map<number, LedgerLength>();
+  /** 1 at the hash of every entry, of whatever length. */
+  private readonly tracked = new Uint8Array(HASH_MASK + 1);
+  private prefix = new Int32Array(1024);
 
   constructor(
     private readonly key: SecretLedgerKey,
-    entries: Iterable<SecretLedgerEntry>,
+    entries: Iterable<SecretLedgerEntry> = [],
   ) {
-    for (const entry of entries) {
-      const hashKey = `${entry.length}:${entry.hash}`;
-      const list = this.byHash.get(hashKey) ?? [];
-      if (list.some((existing) => existing.mac === entry.mac)) continue;
-      list.push(entry);
-      this.byHash.set(hashKey, list);
-      if (!this.byLength.has(entry.length)) {
-        let pow = 1;
-        for (let index = 1; index < entry.length; index += 1) {
-          pow = (pow * key.base) % P;
-        }
-        this.byLength.set(entry.length, pow);
-      }
-    }
+    for (const entry of entries) this.add(entry);
   }
 
-  get size(): number {
-    return this.byHash.size;
+  /** Track one more entry; of entries for the same text the first is kept. */
+  add(entry: SecretLedgerEntry): void {
+    let sameLength = this.byLength.get(entry.length);
+    if (!sameLength) {
+      const shift = powerModP(this.key.base, entry.length);
+      sameLength = { length: entry.length, shift, byHash: new Map() };
+      this.byLength.set(entry.length, sameLength);
+    }
+    const entries = sameLength.byHash.get(entry.hash);
+    if (!entries) sameLength.byHash.set(entry.hash, [entry]);
+    else if (!entries.some((existing) => existing.mac === entry.mac)) entries.push(entry);
+    this.tracked[entry.hash] = 1;
+  }
+
+  get empty(): boolean {
+    return this.byLength.size === 0;
   }
 
   /** References whose tracked text occurs in `text` (each once). */
   match(text: string): string[] {
+    const scan = this.scan(text);
+    for (;;) {
+      const next = scan.next();
+      if (next.done) return next.value;
+    }
+  }
+
+  /** `match`, offering to give way after every piece of the text and every HMAC. */
+  *scan(text: string): Generator<void, string[], void> {
     const found = new Set<string>();
-    for (const [length, pow] of this.byLength) {
+    let hashed = false;
+    for (const { length, shift, byHash } of this.byLength.values()) {
       if (text.length < length) continue;
-      let hash = 0;
-      for (let index = 0; index < text.length; index += 1) {
-        if (index >= length) {
-          const out = text.charCodeAt(index - length);
-          hash = (hash - ((out * pow) % P) + P) % P;
+      if (!hashed) {
+        if (this.prefix.length <= text.length) {
+          // Doubling saves growing it line by line; a huge line gets its own size.
+          const size = Math.max(text.length + 1, Math.min(text.length * 2, 1024 * 1024));
+          this.prefix = new Int32Array(size);
         }
-        hash = (hash * this.key.base + text.charCodeAt(index)) % P;
-        if (index + 1 < length) continue;
-        const candidates = this.byHash.get(`${length}:${hash & HASH_MASK}`);
-        if (!candidates) continue;
-        const mac = Buffer.from(this.key.mac(text.slice(index + 1 - length, index + 1)), "hex");
-        for (const candidate of candidates) {
-          if (timingSafeEqual(mac, Buffer.from(candidate.mac, "hex"))) {
-            found.add(candidate.reference);
+        for (let from = 0; from < text.length; from += SCAN_PIECE_CHARS) {
+          if (from > 0) yield;
+          const to = Math.min(text.length, from + SCAN_PIECE_CHARS);
+          hashPrefixes(text, this.prefix, from, to, this.key.base);
+        }
+        hashed = true;
+      }
+      const { prefix, tracked } = this;
+      const starts = text.length - length + 1;
+      for (let from = 0; from < starts; from += SCAN_PIECE_CHARS) {
+        if (from > 0) yield;
+        const to = Math.min(starts, from + SCAN_PIECE_CHARS);
+        for (let start = from; ; start += 1) {
+          start = nextTrackedHash(prefix, tracked, start, to, length, shift);
+          if (start >= to) break;
+          const before = (prefix[start]! * shift) % P;
+          const hash = (prefix[start + length]! - before + P) % P;
+          const candidates = byHash.get(hash & HASH_MASK);
+          if (!candidates) continue;
+          const mac = Buffer.from(this.key.mac(text.slice(start, start + length)), "hex");
+          for (const candidate of candidates) {
+            if (timingSafeEqual(mac, Buffer.from(candidate.mac, "hex"))) {
+              found.add(candidate.reference);
+            }
           }
+          yield;
         }
       }
     }
@@ -680,26 +789,70 @@ function diffPath(raw: string): string | null {
   return path.startsWith("b/") ? path.slice(2) : path;
 }
 
-/** The ledger lines and the leaks in the helper's output. */
-export function readGitLeakScan(
+/** The lines of `text` from `start` to `end`, cut one at a time. */
+function* linesOf(text: string, start: number, end: number): Generator<string, void, void> {
+  for (let from = start; from <= end;) {
+    const at = text.indexOf("\n", from);
+    const to = at < 0 || at > end ? end : at;
+    yield text.slice(from, to);
+    from = to + 1;
+  }
+}
+
+/** An index per key of the entries in the helper's ledger lines and, first, `known`. */
+function* readLedgerIndexes(
+  output: string,
+  start: number,
+  end: number,
+  key: SecretLedgerKey,
+  known: readonly SecretLedgerEntry[],
+): Generator<void, SecretLedgerIndex[], void> {
+  const keys = [key, ...key.retired];
+  const indexes = keys.map((each) => new SecretLedgerIndex(each));
+  for (const entry of known) indexes[0]!.add(entry);
+  // Each attempt that uses a value stores its entry again, so most lines of
+  // a long-lived ledger are copies.
+  const seen = new Set<string>();
+  for (const line of linesOf(output, start, end)) {
+    if (seen.has(line)) continue;
+    seen.add(line);
+    for (const [at, each] of keys.entries()) {
+      const entry = parseSecretLedgerLine(each, line);
+      if (entry) indexes[at]!.add(entry);
+    }
+    yield;
+  }
+  return indexes.filter((index) => !index.empty);
+}
+
+/**
+ * The leaks in the helper's output, or null when `signal` aborts first. The
+ * output can be megabytes and the ledger thousands of lines, so the event
+ * loop is given back every few milliseconds.
+ */
+export async function readGitLeakScan(
   output: string,
   key: SecretLedgerKey,
   known: readonly SecretLedgerEntry[],
-): SecretLeak[] {
+  signal?: AbortSignal,
+): Promise<SecretLeak[] | null> {
+  return await runInEventLoopSlices("secret leak scan", scanGitLeaks(output, key, known), {
+    signal,
+  });
+}
+
+function* scanGitLeaks(
+  output: string,
+  key: SecretLedgerKey,
+  known: readonly SecretLedgerEntry[],
+): Generator<void, SecretLeak[], void> {
   const ledgerStart = output.indexOf(`${LEDGER_MARKER}\n`);
   const contentStart = output.indexOf(`${CONTENT_MARKER}\n`);
   if (ledgerStart < 0) return [];
-  const ledgerText =
-    contentStart < 0
-      ? output.slice(ledgerStart)
-      : output.slice(ledgerStart, Math.max(ledgerStart, contentStart));
-  const indexes = [
-    new SecretLedgerIndex(key, [...known, ...parseSecretLedger(key, ledgerText)]),
-    ...key.retired.map(
-      (retired) => new SecretLedgerIndex(retired, parseSecretLedger(retired, ledgerText)),
-    ),
-  ].filter((index) => index.size > 0);
-  if (indexes.length === 0 || contentStart < 0) return [];
+  if (contentStart < 0) return [];
+  const ledgerEnd = Math.max(ledgerStart, contentStart);
+  const indexes = yield* readLedgerIndexes(output, ledgerStart, ledgerEnd, key, known);
+  if (indexes.length === 0) return [];
   const leaks = new Map<string, SecretLeak>();
   let repository = "";
   let commit: string | null = null;
@@ -707,14 +860,16 @@ export function readGitLeakScan(
   let newLine = 0;
   let remainingNew = 0;
   let remainingOld = 0;
-  const lines = output.slice(contentStart + CONTENT_MARKER.length + 1).split("\n");
-  for (const line of lines) {
+  const content = contentStart + CONTENT_MARKER.length + 1;
+  for (const line of linesOf(output, content, output.length)) {
+    yield;
     if (remainingNew > 0 || remainingOld > 0) {
       const marker = line[0];
       if (marker === "+" && remainingNew > 0) {
         if (path !== null) {
+          const added = line.slice(1);
           for (const index of indexes) {
-            for (const reference of index.match(line.slice(1))) {
+            for (const reference of yield* index.scan(added)) {
               const leak = { repository, commit, path, line: newLine, reference };
               leaks.set(JSON.stringify(leak), leak);
             }
@@ -880,7 +1035,7 @@ export class SecretLeakGuard {
       if (onAbort) signal?.removeEventListener("abort", onAbort);
     }
     if (output === null) return null;
-    const leaks = readGitLeakScan(output, this.key, this.entries);
-    return leaks.length > 0 ? secretLeakMessage(leaks) : null;
+    const leaks = await readGitLeakScan(output, this.key, this.entries, signal);
+    return leaks && leaks.length > 0 ? secretLeakMessage(leaks) : null;
   }
 }

@@ -6,18 +6,14 @@ import type {
 } from "@opengeni/contracts";
 import { and, eq } from "drizzle-orm";
 import * as schema from "../schema";
-import {
-  getAcceptedSubscriptionParentAuthority,
-  getAcceptedSubscriptionTurnAuthority,
-} from "../accepted-subscription-authority";
+import { getAcceptedSubscriptionTurnAuthority } from "../accepted-subscription-authority";
 import { type Database, withWorkspaceRls } from "../database";
 import {
   parseAcceptedMcpAccountBindings,
   parseConnectionAccountIntent,
 } from "../mcp-account-bindings";
-import { SessionControlInvariantError } from "../session-control";
+import { SessionControlInvariantError } from "../session-control/errors";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
-import type { FrozenXaiExecutionAuthority } from "./system-update-batches";
 
 export const getSessionTurnClaudeProviderAccountAuthoritySnapshot = (
   db: Database,
@@ -25,12 +21,6 @@ export const getSessionTurnClaudeProviderAccountAuthoritySnapshot = (
   sessionId: string,
   turnId: string,
 ) => getAcceptedSubscriptionTurnAuthority(db, "claude", workspaceId, sessionId, turnId);
-
-export const getSessionParentClaudeProviderAccountAuthority = (
-  db: Database,
-  workspaceId: string,
-  childSessionId: string,
-) => getAcceptedSubscriptionParentAuthority(db, "claude", workspaceId, childSessionId);
 
 export async function personalConnectionDelegationsForTurnInTransaction(
   db: Database,
@@ -124,32 +114,6 @@ export async function getSessionTurnConnectionAccountIntent(
   });
 }
 
-export async function getSessionParentMcpAccountBindings(
-  db: Database,
-  workspaceId: string,
-  childSessionId: string,
-): Promise<McpConnectionAccountBinding[] | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [child] = await scopedDb
-      .select({
-        parentSessionId: schema.sessions.parentSessionId,
-        parentTurnId: schema.sessions.parentTurnId,
-      })
-      .from(schema.sessions)
-      .where(
-        and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, childSessionId)),
-      )
-      .limit(1);
-    if (!child?.parentSessionId || !child.parentTurnId) return null;
-    return await mcpAccountBindingsForTurnInTransaction(
-      scopedDb,
-      workspaceId,
-      child.parentSessionId,
-      child.parentTurnId,
-    );
-  });
-}
-
 export async function getSessionTurnXaiProviderAccountAuthoritySnapshot(
   db: Database,
   workspaceId: string,
@@ -176,38 +140,4 @@ export async function getSessionTurnPersonalConnectionDelegations(
         turnId,
       ),
   );
-}
-
-export async function getSessionParentPersonalConnectionDelegations(
-  db: Database,
-  workspaceId: string,
-  childSessionId: string,
-): Promise<McpPersonalConnectionDelegation[]> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [child] = await scopedDb
-      .select({
-        parentSessionId: schema.sessions.parentSessionId,
-        parentTurnId: schema.sessions.parentTurnId,
-      })
-      .from(schema.sessions)
-      .where(
-        and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, childSessionId)),
-      )
-      .limit(1);
-    if (!child?.parentSessionId || !child.parentTurnId) return [];
-    return await personalConnectionDelegationsForTurnInTransaction(
-      scopedDb,
-      workspaceId,
-      child.parentSessionId,
-      child.parentTurnId,
-    );
-  });
-}
-
-export async function getSessionParentXaiProviderAccountAuthority(
-  db: Database,
-  workspaceId: string,
-  childSessionId: string,
-): Promise<FrozenXaiExecutionAuthority> {
-  return getAcceptedSubscriptionParentAuthority(db, "xai", workspaceId, childSessionId);
 }

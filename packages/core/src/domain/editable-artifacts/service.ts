@@ -1,3 +1,4 @@
+import { EDITABLE_ARTIFACT_SERIALIZED_COMMIT_VERSION } from "@opengeni/contracts/editable-artifact-serialized-commit";
 import {
   EditableArtifactCausalChainError,
   EditableArtifactCausalFutureError,
@@ -12,11 +13,12 @@ import {
   EditableArtifactStaleBaseError,
   EditableArtifactUndoTargetError,
 } from "./errors";
+import { hashEditableArtifactCreateRequest, hashEditableArtifactImportRequest } from "./hash";
 import type {
-  EditableArtifactCommitAuthorizer,
   AuthoritativeEditableArtifactKernelPort,
   EditableArtifactAuthorizationPort,
   EditableArtifactClockPort,
+  EditableArtifactCommitAuthorizer,
   EditableArtifactCompactionPort,
   EditableArtifactGenesisPort,
   EditableArtifactKernelState,
@@ -25,34 +27,46 @@ import type {
   EditableArtifactStableIdFactoryPort,
   EditableArtifactStorePort,
 } from "./ports";
-import { hashEditableArtifactCreateRequest, hashEditableArtifactImportRequest } from "./hash";
 import {
-  EDITABLE_ARTIFACT_COMMAND_MAX_BYTES,
-  EDITABLE_ARTIFACT_INTENT_MAX_BYTES,
-  EDITABLE_ARTIFACT_INTENT_PROTOCOL_VERSION,
-  EDITABLE_ARTIFACT_INTENT_MAX_UNDO_TARGETS,
-  EDITABLE_ARTIFACT_INTENT_VERSION,
-  EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES,
-  EDITABLE_ARTIFACT_CODEC_REGISTRY,
-} from "@opengeni/contracts/editable-artifacts";
+  serializedBasisNativeRevision,
+  validateIntentCommands,
+  validateKernelResult,
+  validateSerializedKernelResult,
+  validateSerializedPredecessor,
+} from "./service-kernel-validation";
 import {
-  COMMITTED_TRANSACTION_PROTOCOL_VERSION,
-  MAX_COMMITTED_TRANSACTION_BYTES,
-  MAX_COMMITTED_TRANSACTION_OPERATIONS,
-  decodeCommittedTransactionSummary,
-} from "@opengeni/contracts/editable-artifact-committed-transaction";
+  normalizeBoundaryContext,
+  normalizeMutationIntent,
+  normalizeTransactionEnvelope,
+} from "./service-requests";
 import {
-  EDITABLE_ARTIFACT_SERIALIZED_COMMIT_VERSION,
-  decodeEditableArtifactSerializedCommit,
-  encodeEditableArtifactSerializedCommit,
-} from "@opengeni/contracts/editable-artifact-serialized-commit";
-import { editableArtifactCodecFor } from "@opengeni/contracts/editable-artifact-codec-registry";
+  normalizeCreateRequest,
+  normalizeImportRequest,
+  sameSnapshotRequest,
+  validateSnapshotRequest,
+} from "./service-snapshots";
 import { EditableArtifactSnapshotVerificationError } from "./snapshot-verifier";
 import {
-  assertBoundedArtifactTitle,
-  assertBoundedKernelVersion,
-  assertBoundedOpaqueReference,
-  assertIsoTimestamp,
+  type ApplyEditableArtifactTransactionRequest,
+  type ApplyEditableArtifactTransactionResult,
+  type CreateEditableArtifactRequest,
+  type CreateEditableArtifactResult,
+  type EditableArtifact,
+  type EditableArtifactActor,
+  type EditableArtifactClientTransactionId,
+  type EditableArtifactLiveOutboxRecord,
+  type EditableArtifactOperationRecord,
+  type EditableArtifactPermission,
+  type EditableArtifactReceipt,
+  type EditableArtifactScope,
+  type EditableArtifactSerializedCommittedTransactionRecord,
+  type EditableArtifactSerializedReceipt,
+  type EditableArtifactSnapshotMetadata,
+  type EditableArtifactSpreadsheetCommittedTransactionRecord,
+  type EditableArtifactSpreadsheetReceipt,
+  type ImportEditableArtifactRequest,
+  type PublishEditableArtifactSnapshotRequest,
+  type ValidatedEditableArtifactMutationIntent,
   assertNonnegativeSafeInteger,
   assertPositiveSafeInteger,
   causalCounter,
@@ -61,70 +75,35 @@ import {
   editableArtifactActorKey,
   editableArtifactCausalFrontier,
   editableArtifactClientTransactionId,
-  compareCodeUnits,
-  editableArtifactContentHash,
   editableArtifactId,
-  editableArtifactOperationId,
   editableArtifactOutboxId,
   editableArtifactReceiptId,
-  editableArtifactReplicaId,
-  editableArtifactRequestHash,
-  editableArtifactSnapshotId,
   editableArtifactScope,
-  editableArtifactStateHash,
+  editableArtifactSnapshotId,
   editableArtifactTransactionId,
-  EDITABLE_ARTIFACT_ORIGINAL_IMPORT_MAX_BYTES,
   mergeCausalFrontiers,
-  type ApplyEditableArtifactTransactionRequest,
-  type ApplyEditableArtifactTransactionResult,
-  type CreateEditableArtifactRequest,
-  type EditableArtifactAudience,
-  type CreateEditableArtifactResult,
-  type EditableArtifactOriginalImport,
-  type ImportEditableArtifactRequest,
-  type EditableArtifact,
-  type EditableArtifactActor,
-  type EditableArtifactCausalFrontier,
-  type EditableArtifactClientTransactionId,
-  type EditableArtifactKernelOperation,
-  type EditableArtifactLiveOutboxRecord,
-  type EditableArtifactMutationIntent,
-  type EditableArtifactOperationRecord,
-  type EditableArtifactPermission,
-  type EditableArtifactReceipt,
-  type EditableArtifactScope,
-  type EditableArtifactSnapshotMetadata,
-  type EditableArtifactSerialized,
-  type EditableArtifactSerializedCommittedTransactionRecord,
-  type EditableArtifactSerializedReceipt,
-  type EditableArtifactSpreadsheet,
-  type EditableArtifactSpreadsheetCommittedTransactionRecord,
-  type EditableArtifactSpreadsheetReceipt,
-  type PublishEditableArtifactSnapshotRequest,
-  type ValidatedEditableArtifactMutationIntent,
   validateEditableArtifactActor,
 } from "./types";
 
-export const EDITABLE_ARTIFACT_MAX_OPERATIONS_PER_TRANSACTION =
-  MAX_COMMITTED_TRANSACTION_OPERATIONS;
-export const EDITABLE_ARTIFACT_MAX_UNDO_TARGETS_PER_TRANSACTION = Math.min(
-  EDITABLE_ARTIFACT_INTENT_MAX_UNDO_TARGETS,
-  MAX_COMMITTED_TRANSACTION_OPERATIONS,
-);
-export const EDITABLE_ARTIFACT_MAX_COMMAND_BYTES_PER_TRANSACTION =
-  EDITABLE_ARTIFACT_COMMAND_MAX_BYTES;
-export const EDITABLE_ARTIFACT_MAX_INTENT_BYTES_PER_TRANSACTION =
-  EDITABLE_ARTIFACT_INTENT_MAX_BYTES;
-export const EDITABLE_ARTIFACT_MAX_OPERATION_BYTES_PER_TRANSACTION =
-  MAX_COMMITTED_TRANSACTION_BYTES;
-/** Canonical OGACO envelope bound. Kept as an alias for existing consumers. */
-export const EDITABLE_ARTIFACT_MAX_COMMITTED_TRANSACTION_BYTES =
-  EDITABLE_ARTIFACT_MAX_OPERATION_BYTES_PER_TRANSACTION;
-export const EDITABLE_ARTIFACT_OPERATION_PROTOCOL_VERSION = COMMITTED_TRANSACTION_PROTOCOL_VERSION;
+export {
+  EDITABLE_ARTIFACT_MAX_OPERATIONS_PER_TRANSACTION,
+  EDITABLE_ARTIFACT_MAX_OPERATION_BYTES_PER_TRANSACTION,
+  EDITABLE_ARTIFACT_MAX_COMMITTED_TRANSACTION_BYTES,
+  EDITABLE_ARTIFACT_OPERATION_PROTOCOL_VERSION,
+} from "./service-kernel-validation";
+export {
+  EDITABLE_ARTIFACT_MAX_UNDO_TARGETS_PER_TRANSACTION,
+  EDITABLE_ARTIFACT_MAX_COMMAND_BYTES_PER_TRANSACTION,
+  EDITABLE_ARTIFACT_MAX_INTENT_BYTES_PER_TRANSACTION,
+} from "./service-requests";
+
 export const EDITABLE_ARTIFACT_MAX_COMMIT_ATTEMPTS = 4;
+
 export const EDITABLE_ARTIFACT_READ_BATCH_LIMIT = 8;
+
 /** Compact well before hard replay ceilings so one maximum transaction cannot cross them. */
 export const EDITABLE_ARTIFACT_COMPACTION_TRANSACTION_THRESHOLD = 1_024;
+
 export const EDITABLE_ARTIFACT_COMPACTION_BYTE_THRESHOLD = 16 * 1024 * 1024;
 
 export type EditableArtifactServiceDependencies = Readonly<{
@@ -1505,160 +1484,6 @@ function shouldCompactKernelState(state: EditableArtifactKernelState): boolean {
 
 class EditableArtifactCompactionRaceError extends EditableArtifactSnapshotConflictError {}
 
-function normalizeCreateRequest(
-  input: CreateEditableArtifactRequest,
-): CreateEditableArtifactRequest {
-  const record = plainDataRecord(input, "artifact create request");
-  rejectUnknownKeys(
-    record,
-    ["idempotencyKey", "modality", "title", "audience"],
-    "artifact create request",
-  );
-  const rawIdempotencyKey = dataProperty(record, "idempotencyKey", true);
-  const modality = dataProperty(record, "modality", true);
-  const title = dataProperty(record, "title", true);
-  const audience = normalizeAudience(dataProperty(record, "audience", false));
-  if (
-    typeof rawIdempotencyKey !== "string" ||
-    typeof title !== "string" ||
-    (modality !== "spreadsheet" && modality !== "presentation" && modality !== "document")
-  ) {
-    throw new TypeError("Artifact create request fields are malformed");
-  }
-  assertBoundedArtifactTitle(title);
-  return Object.freeze({
-    idempotencyKey: editableArtifactClientTransactionId(rawIdempotencyKey),
-    modality,
-    title,
-    ...(audience ? { audience } : {}),
-  });
-}
-
-function normalizeImportRequest(
-  input: ImportEditableArtifactRequest,
-): ImportEditableArtifactRequest {
-  const record = plainDataRecord(input, "artifact import request");
-  rejectUnknownKeys(
-    record,
-    ["idempotencyKey", "modality", "title", "originalImport", "snapshot", "audience"],
-    "artifact import request",
-  );
-  const rawIdempotencyKey = dataProperty(record, "idempotencyKey", true);
-  const modality = dataProperty(record, "modality", true);
-  const title = dataProperty(record, "title", true);
-  const rawOriginalImport = dataProperty(record, "originalImport", true);
-  const rawSnapshot = dataProperty(record, "snapshot", true);
-  const audience = normalizeAudience(dataProperty(record, "audience", false));
-  if (
-    typeof rawIdempotencyKey !== "string" ||
-    typeof title !== "string" ||
-    (modality !== "spreadsheet" && modality !== "presentation" && modality !== "document")
-  ) {
-    throw new TypeError("Artifact import request fields are malformed");
-  }
-  assertBoundedArtifactTitle(title);
-  const originalImport = normalizeOriginalImport(rawOriginalImport, modality);
-  const snapshotRecord = plainDataRecord(rawSnapshot, "artifact import snapshot");
-  if (
-    Reflect.ownKeys(snapshotRecord).includes("snapshotId") ||
-    Reflect.ownKeys(snapshotRecord).includes("verifiedAt")
-  ) {
-    throw new TypeError("Artifact import snapshot identity and timestamps are server-assigned");
-  }
-  const candidate = Object.fromEntries(
-    Reflect.ownKeys(snapshotRecord).map((key) => {
-      if (typeof key !== "string") throw new TypeError("Artifact import snapshot has symbols");
-      return [key, dataProperty(snapshotRecord, key, true)];
-    }),
-  );
-  const normalized = validateSnapshotRequest({
-    ...candidate,
-    snapshotId: "00000000000000000000000000000001",
-    verifiedAt: "1970-01-01T00:00:00.000Z",
-  } as PublishEditableArtifactSnapshotRequest);
-  if (normalized.modality !== modality || normalized.coveredHeadSequence !== 0) {
-    throw new TypeError("Artifact import snapshot boundary is malformed");
-  }
-  const {
-    snapshotId: _serverAssignedSnapshotId,
-    verifiedAt: _serverAssignedVerifiedAt,
-    ...snapshot
-  } = normalized;
-  return Object.freeze({
-    idempotencyKey: editableArtifactClientTransactionId(rawIdempotencyKey),
-    modality,
-    title,
-    originalImport,
-    snapshot: Object.freeze(snapshot) as ImportEditableArtifactRequest["snapshot"],
-    ...(audience ? { audience } : {}),
-  });
-}
-
-function normalizeAudience(input: unknown): EditableArtifactAudience | undefined {
-  if (input === undefined) return undefined;
-  const record = plainDataRecord(input, "artifact audience");
-  rejectUnknownKeys(record, ["visibility", "ownerSubjectId"], "artifact audience");
-  const visibility = dataProperty(record, "visibility", true);
-  const ownerSubjectId = dataProperty(record, "ownerSubjectId", true);
-  if (
-    (visibility !== "workspace_shared" && visibility !== "user_private") ||
-    (ownerSubjectId !== null &&
-      (typeof ownerSubjectId !== "string" ||
-        ownerSubjectId.length < 1 ||
-        ownerSubjectId.length > 256 ||
-        ownerSubjectId.trim() !== ownerSubjectId)) ||
-    (visibility === "user_private" && ownerSubjectId === null)
-  ) {
-    throw new TypeError("Artifact audience is malformed");
-  }
-  return Object.freeze({ visibility, ownerSubjectId });
-}
-
-function normalizeOriginalImport(
-  input: unknown,
-  modality: ImportEditableArtifactRequest["modality"],
-): EditableArtifactOriginalImport {
-  const record = plainDataRecord(input, "artifact original import");
-  rejectUnknownKeys(
-    record,
-    ["fileId", "blobReference", "byteSize", "contentHash", "mimeType"],
-    "artifact original import",
-  );
-  const fileId = dataProperty(record, "fileId", true);
-  const blobReference = dataProperty(record, "blobReference", true);
-  const byteSize = dataProperty(record, "byteSize", true);
-  const contentHash = dataProperty(record, "contentHash", true);
-  const mimeType = dataProperty(record, "mimeType", true);
-  const expectedMimeType =
-    modality === "spreadsheet"
-      ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-      : modality === "document"
-        ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        : "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-  if (
-    typeof fileId !== "string" ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(fileId) ||
-    typeof blobReference !== "string" ||
-    typeof byteSize !== "number" ||
-    typeof contentHash !== "string" ||
-    mimeType !== expectedMimeType
-  ) {
-    throw new TypeError("Artifact original import fields are malformed");
-  }
-  assertBoundedOpaqueReference(blobReference, "original import blob reference");
-  assertPositiveSafeInteger(byteSize, "original import byte size");
-  if (byteSize > EDITABLE_ARTIFACT_ORIGINAL_IMPORT_MAX_BYTES) {
-    throw new TypeError("Artifact original import exceeds its byte limit");
-  }
-  return Object.freeze({
-    fileId,
-    blobReference,
-    byteSize,
-    contentHash: editableArtifactContentHash(contentHash),
-    mimeType: expectedMimeType,
-  });
-}
-
 function copyReceipt(receipt: EditableArtifactReceipt): EditableArtifactReceipt {
   if (receipt.modality !== "spreadsheet") {
     return Object.freeze({
@@ -1717,545 +1542,6 @@ function copyCreateResult(
   });
 }
 
-function normalizeBoundaryContext(input: {
-  scope: EditableArtifactScope;
-  artifactId: EditableArtifact["id"];
-  actor: EditableArtifactActor;
-}): Readonly<{
-  scope: EditableArtifactScope;
-  artifactId: EditableArtifact["id"];
-  actor: EditableArtifactActor;
-}> {
-  const scope = editableArtifactScope(input.scope);
-  const artifactId = editableArtifactId(input.artifactId);
-  validateEditableArtifactActor(input.actor);
-  const actor: EditableArtifactActor = Object.freeze({ ...input.actor });
-  return Object.freeze({ scope, artifactId, actor });
-}
-
-function normalizeTransactionEnvelope(
-  request: ApplyEditableArtifactTransactionRequest,
-): ApplyEditableArtifactTransactionRequest {
-  const record = plainDataRecord(request, "mutation envelope");
-  rejectUnknownKeys(record, ["intentBytes", "requestHash", "expectedHead"], "mutation envelope");
-  const rawIntentBytes = dataProperty(record, "intentBytes", true);
-  const rawRequestHash = dataProperty(record, "requestHash", true);
-  const rawExpectedHead = dataProperty(record, "expectedHead", false);
-  if (!(rawIntentBytes instanceof Uint8Array)) {
-    throw new TypeError("Mutation intent bytes must be a Uint8Array");
-  }
-  if (
-    rawIntentBytes.byteLength < 1 ||
-    rawIntentBytes.byteLength > EDITABLE_ARTIFACT_MAX_INTENT_BYTES_PER_TRANSACTION
-  ) {
-    throw new TypeError("Mutation intent bytes exceed the bounded envelope size");
-  }
-  if (typeof rawRequestHash !== "string") {
-    throw new TypeError("Mutation request hash must be a string");
-  }
-  let expectedHead: ApplyEditableArtifactTransactionRequest["expectedHead"];
-  if (rawExpectedHead !== undefined) {
-    const expected = plainDataRecord(rawExpectedHead, "mutation expected head");
-    rejectUnknownKeys(expected, ["sequence", "stateHash"], "mutation expected head");
-    const sequence = dataProperty(expected, "sequence", true);
-    const stateHash = dataProperty(expected, "stateHash", true);
-    if (typeof sequence !== "number" || typeof stateHash !== "string") {
-      throw new TypeError("Mutation expected head fields are malformed");
-    }
-    assertNonnegativeSafeInteger(sequence, "mutation expected head sequence");
-    expectedHead = Object.freeze({
-      sequence,
-      stateHash: editableArtifactStateHash(stateHash),
-    });
-  }
-  return Object.freeze({
-    intentBytes: rawIntentBytes.slice(),
-    requestHash: editableArtifactRequestHash(rawRequestHash),
-    ...(expectedHead ? { expectedHead } : {}),
-  });
-}
-
-function normalizeMutationIntent(
-  input: EditableArtifactMutationIntent,
-): ValidatedEditableArtifactMutationIntent {
-  const record = plainDataRecord(input, "decoded mutation intent");
-  rejectUnknownKeys(
-    record,
-    [
-      "envelopeVersion",
-      "protocolVersion",
-      "modelSchemaVersion",
-      "commandProtocolVersion",
-      "artifactId",
-      "clientTransactionId",
-      "replicaId",
-      "replicaCounter",
-      "previousLocalTransactionId",
-      "observedHeadSequence",
-      "causalBase",
-      "selectiveUndoOperationIds",
-      "commandBytes",
-    ],
-    "decoded mutation intent",
-  );
-  const envelopeVersion = dataProperty(record, "envelopeVersion", true);
-  const protocolVersion = dataProperty(record, "protocolVersion", true);
-  const modelSchemaVersion = dataProperty(record, "modelSchemaVersion", true);
-  const commandProtocolVersion = dataProperty(record, "commandProtocolVersion", true);
-  const rawArtifactId = dataProperty(record, "artifactId", true);
-  const rawClientTransactionId = dataProperty(record, "clientTransactionId", true);
-  const rawReplicaId = dataProperty(record, "replicaId", true);
-  const replicaCounter = dataProperty(record, "replicaCounter", true);
-  const rawPreviousLocalTransactionId = dataProperty(record, "previousLocalTransactionId", true);
-  const observedHeadSequence = dataProperty(record, "observedHeadSequence", true);
-  const rawCausalBase = dataProperty(record, "causalBase", true);
-  const rawUndoTargets = dataProperty(record, "selectiveUndoOperationIds", true);
-  const rawCommandBytes = dataProperty(record, "commandBytes", true);
-  if (
-    typeof envelopeVersion !== "number" ||
-    typeof protocolVersion !== "number" ||
-    typeof modelSchemaVersion !== "number" ||
-    typeof commandProtocolVersion !== "number" ||
-    typeof rawArtifactId !== "string" ||
-    typeof rawClientTransactionId !== "string" ||
-    typeof rawReplicaId !== "string" ||
-    typeof replicaCounter !== "number" ||
-    (rawPreviousLocalTransactionId !== null && typeof rawPreviousLocalTransactionId !== "string") ||
-    typeof observedHeadSequence !== "number" ||
-    !Array.isArray(rawCausalBase) ||
-    !Array.isArray(rawUndoTargets) ||
-    !(rawCommandBytes instanceof Uint8Array)
-  ) {
-    throw new TypeError("Decoded mutation intent fields are malformed");
-  }
-  if (envelopeVersion !== EDITABLE_ARTIFACT_INTENT_VERSION) {
-    throw new TypeError("Mutation intent envelope version is unsupported");
-  }
-  assertPositiveSafeInteger(protocolVersion, "intent protocol version");
-  if (protocolVersion !== EDITABLE_ARTIFACT_INTENT_PROTOCOL_VERSION) {
-    throw new TypeError("Mutation intent protocol version is unsupported");
-  }
-  assertPositiveSafeInteger(modelSchemaVersion, "intent model schema version");
-  assertPositiveSafeInteger(commandProtocolVersion, "intent command protocol version");
-  const artifactId = editableArtifactId(rawArtifactId);
-  const clientTransactionId = editableArtifactClientTransactionId(rawClientTransactionId);
-  const replicaId = editableArtifactReplicaId(rawReplicaId);
-  assertPositiveSafeInteger(replicaCounter, "replica counter");
-  const previousLocalTransactionId =
-    rawPreviousLocalTransactionId === null
-      ? null
-      : editableArtifactClientTransactionId(rawPreviousLocalTransactionId);
-  if (previousLocalTransactionId === clientTransactionId) {
-    throw new TypeError("A transaction cannot name itself as its local predecessor");
-  }
-  assertNonnegativeSafeInteger(observedHeadSequence, "observed head sequence");
-  const causalBase = editableArtifactCausalFrontier(
-    rawCausalBase as EditableArtifactCausalFrontier,
-  );
-  if (rawUndoTargets.length > EDITABLE_ARTIFACT_MAX_UNDO_TARGETS_PER_TRANSACTION) {
-    throw new TypeError("Editable artifact transaction has too many undo targets");
-  }
-  const selectiveUndoOperationIds = rawUndoTargets.map((target) => {
-    if (typeof target !== "string") {
-      throw new TypeError("Selective undo target must be a string");
-    }
-    return editableArtifactOperationId(target);
-  });
-  if (new Set(selectiveUndoOperationIds).size !== selectiveUndoOperationIds.length) {
-    throw new TypeError("Selective undo targets must be unique");
-  }
-  const sortedUndoTargets = [...selectiveUndoOperationIds].sort(compareCodeUnits);
-  if (sortedUndoTargets.some((target, index) => target !== selectiveUndoOperationIds[index])) {
-    throw new TypeError("Selective undo targets must be canonically sorted");
-  }
-  if (
-    rawCommandBytes.byteLength < 1 ||
-    rawCommandBytes.byteLength > EDITABLE_ARTIFACT_MAX_COMMAND_BYTES_PER_TRANSACTION
-  ) {
-    throw new TypeError("Mutation command bytes exceed the transaction limit");
-  }
-  return Object.freeze({
-    envelopeVersion,
-    protocolVersion,
-    modelSchemaVersion,
-    commandProtocolVersion,
-    artifactId,
-    clientTransactionId,
-    replicaId,
-    replicaCounter,
-    previousLocalTransactionId,
-    observedHeadSequence,
-    causalBase,
-    selectiveUndoOperationIds: Object.freeze(selectiveUndoOperationIds),
-    commandBytes: rawCommandBytes.slice(),
-  });
-}
-
-function plainDataRecord(value: unknown, label: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError(`${label} must be a plain object`);
-  }
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) {
-    throw new TypeError(`${label} must be a plain object`);
-  }
-  if (Object.getOwnPropertySymbols(value).length > 0) {
-    throw new TypeError(`${label} must not contain symbol properties`);
-  }
-  return value as Record<string, unknown>;
-}
-
-function rejectUnknownKeys(
-  record: Record<string, unknown>,
-  allowed: readonly string[],
-  label: string,
-): void {
-  const allowedSet = new Set(allowed);
-  const unknown = Object.keys(record).find((key) => !allowedSet.has(key));
-  if (unknown) throw new TypeError(`${label} contains unknown property: ${unknown}`);
-}
-
-function dataProperty(record: Record<string, unknown>, key: string, required: boolean): unknown {
-  const descriptor = Object.getOwnPropertyDescriptor(record, key);
-  if (!descriptor) {
-    if (required) throw new TypeError(`Missing required property: ${key}`);
-    return undefined;
-  }
-  if (!("value" in descriptor)) throw new TypeError(`Accessor property is not allowed: ${key}`);
-  if (descriptor.value === undefined) {
-    throw new TypeError(`Undefined property is not allowed: ${key}`);
-  }
-  return descriptor.value;
-}
-
-function validateIntentCommands(
-  artifact: EditableArtifact,
-  intent: ValidatedEditableArtifactMutationIntent,
-): void {
-  try {
-    const descriptor = editableArtifactCodecFor({
-      durableModality: artifact.modality,
-      modelSchemaVersion: intent.modelSchemaVersion,
-      commandProtocolVersion: intent.commandProtocolVersion,
-    });
-    descriptor.command.assertCanonical(intent.commandBytes);
-    const decoded = descriptor.command.decode(intent.commandBytes);
-    if (artifact.modality !== "spreadsheet" && commandCount(decoded) < 1) {
-      throw new TypeError("serialized command batch must not be empty");
-    }
-  } catch (error) {
-    throw new EditableArtifactInvalidRequestError(
-      `Mutation commands are incompatible with the durable ${artifact.modality} artifact: ${
-        error instanceof Error ? error.message : "invalid command envelope"
-      }`,
-    );
-  }
-}
-
-function commandCount(value: unknown): number {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("command decoder returned an invalid batch");
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(value, "commands");
-  if (!descriptor || !("value" in descriptor) || !Array.isArray(descriptor.value)) {
-    throw new TypeError("command decoder returned an invalid batch");
-  }
-  return descriptor.value.length;
-}
-
-function validateSerializedPredecessor(
-  predecessor: EditableArtifactReceipt | null,
-  replicaId: EditableArtifactReceipt["replicaId"],
-  intent: ValidatedEditableArtifactMutationIntent,
-  modality: "document" | "presentation",
-): void {
-  if (intent.previousLocalTransactionId === null) {
-    if (intent.replicaCounter !== 1) {
-      throw new EditableArtifactCausalChainError(
-        "Only a replica's first transaction may omit its local predecessor",
-      );
-    }
-    return;
-  }
-  if (!predecessor) {
-    throw new EditableArtifactCausalChainError("Previous local transaction is not committed yet");
-  }
-  if (
-    predecessor.modality !== modality ||
-    predecessor.replicaId !== replicaId ||
-    predecessor.replicaCounter + 1 !== intent.replicaCounter
-  ) {
-    throw new EditableArtifactCausalChainError(
-      "Previous local transaction does not match this serialized replica chain",
-    );
-  }
-}
-
-function serializedBasisNativeRevision(
-  state: Extract<
-    import("./ports").EditableArtifactKernelState,
-    { modality: "document" | "presentation" }
-  >,
-  artifact: EditableArtifactSerialized,
-): number {
-  if (
-    state.modality !== artifact.modality ||
-    state.artifact.id !== artifact.id ||
-    state.artifact.stateHash !== artifact.stateHash ||
-    state.artifact.headSequence !== artifact.headSequence
-  ) {
-    throw new Error("Serialized kernel basis disagrees with its artifact head");
-  }
-  let headSequence = 0;
-  assertNonnegativeSafeInteger(state.baseNativeRevision, "serialized kernel base native revision");
-  let nativeRevision = state.baseNativeRevision;
-  let stateHash: EditableArtifact["stateHash"];
-  if (state.snapshot) {
-    if (
-      state.snapshot.modality !== artifact.modality ||
-      state.snapshot.artifactId !== artifact.id
-    ) {
-      throw new Error("Serialized snapshot basis has the wrong modality or identity");
-    }
-    if (state.snapshot.nativeRevision !== state.baseNativeRevision) {
-      throw new Error("Serialized snapshot disagrees with its native revision checkpoint");
-    }
-    headSequence = state.snapshot.coveredHeadSequence;
-    stateHash = state.snapshot.stateHash;
-  } else {
-    stateHash = state.committedTransactionTail[0]?.priorStateHash ?? artifact.stateHash;
-  }
-  for (const committed of state.committedTransactionTail) {
-    if (
-      committed.modality !== artifact.modality ||
-      committed.sequenceStart !== headSequence + 1 ||
-      committed.sequenceEnd !== committed.sequenceStart ||
-      committed.priorNativeRevision !== nativeRevision ||
-      committed.priorStateHash !== stateHash
-    ) {
-      throw new Error("Serialized transaction tail is not contiguous with its snapshot");
-    }
-    headSequence = committed.sequenceEnd;
-    nativeRevision = committed.nativeRevision;
-    stateHash = committed.stateHash;
-  }
-  if (headSequence !== artifact.headSequence || stateHash !== artifact.stateHash) {
-    throw new Error("Serialized kernel basis does not reconstruct its artifact head");
-  }
-  return nativeRevision;
-}
-
-function validateSerializedKernelResult(input: {
-  artifact: EditableArtifactSerialized;
-  intent: ValidatedEditableArtifactMutationIntent;
-  intentBytes: Uint8Array;
-  requestHash: EditableArtifactReceipt["requestHash"];
-  serverTransactionId: EditableArtifactReceipt["serverTransactionId"];
-  priorNativeRevision: number;
-  result: Awaited<ReturnType<AuthoritativeEditableArtifactKernelPort["applyTransaction"]>>;
-}): {
-  committedTransactionBytes: Uint8Array;
-  nativeReceiptBytes: Uint8Array;
-  nativeRevision: number;
-  commandCount: number;
-  stateHash: EditableArtifact["stateHash"];
-  kernelVersion: string;
-  modelSchemaVersion: number;
-} {
-  const { artifact, intent, result } = input;
-  if (result.modality !== artifact.modality) {
-    throw new EditableArtifactKernelContractError(
-      "Kernel result modality does not match the durable artifact",
-    );
-  }
-  if (!(result.nativeReceiptBytes instanceof Uint8Array)) {
-    throw new EditableArtifactKernelContractError(
-      "Kernel returned an invalid native serialized receipt",
-    );
-  }
-  assertPositiveSafeInteger(result.modelSchemaVersion, "kernel model schema version");
-  if (result.modelSchemaVersion !== intent.modelSchemaVersion) {
-    throw new EditableArtifactKernelContractError(
-      "Kernel result model schema does not match the canonical intent",
-    );
-  }
-  try {
-    assertBoundedKernelVersion(result.kernelVersion);
-  } catch {
-    throw new EditableArtifactKernelContractError(
-      `Kernel version must contain 1-${EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES} well-formed UTF-8 bytes`,
-    );
-  }
-  const stateHash = editableArtifactStateHash(result.resultingStateHash);
-  const committedTransactionBytes = encodeEditableArtifactSerializedCommit({
-    modality: artifact.modality,
-    transactionId: input.serverTransactionId,
-    parentHeadSequence: artifact.headSequence,
-    resultHeadSequence: artifact.headSequence + 1,
-    priorNativeRevision: input.priorNativeRevision,
-    priorStateHash: artifact.stateHash,
-    stateHash,
-    intentBytes: input.intentBytes,
-    nativeReceiptBytes: result.nativeReceiptBytes,
-  });
-  const summary = decodeEditableArtifactSerializedCommit(
-    committedTransactionBytes,
-    artifact.modality,
-  );
-  if (summary.requestHash !== input.requestHash) {
-    throw new EditableArtifactKernelContractError(
-      "Serialized commit does not bind the exact verified request hash",
-    );
-  }
-  return Object.freeze({
-    committedTransactionBytes,
-    nativeReceiptBytes: summary.nativeReceiptBytes.slice(),
-    nativeRevision: summary.nativeReceipt.revision,
-    commandCount: summary.nativeReceipt.commandCount,
-    stateHash,
-    kernelVersion: result.kernelVersion,
-    modelSchemaVersion: result.modelSchemaVersion,
-  });
-}
-
-function validateKernelResult(
-  artifact: EditableArtifactSpreadsheet,
-  actor: EditableArtifactActor,
-  intent: EditableArtifactMutationIntent,
-  resolvedCausalBase: EditableArtifactSpreadsheet["causalFrontier"],
-  result: Awaited<ReturnType<AuthoritativeEditableArtifactKernelPort["applyTransaction"]>>,
-): {
-  committedTransactionBytes: Uint8Array;
-  serverTransactionId: EditableArtifactReceipt["serverTransactionId"];
-  dot: EditableArtifactKernelOperation["dot"];
-  operationIds: readonly EditableArtifactKernelOperation["operationId"][];
-  priorStateHash: EditableArtifact["stateHash"];
-  resultingCausalFrontier: EditableArtifactSpreadsheet["causalFrontier"];
-  stateHash: EditableArtifact["stateHash"];
-  kernelVersion: string;
-  modelSchemaVersion: number;
-  operationProtocolVersion: number;
-} {
-  if (result.modality !== "spreadsheet") {
-    throw new EditableArtifactKernelContractError(
-      "Kernel result modality does not match the durable spreadsheet",
-    );
-  }
-  if (
-    !(result.committedTransactionBytes instanceof Uint8Array) ||
-    result.committedTransactionBytes.byteLength < 1 ||
-    result.committedTransactionBytes.byteLength > EDITABLE_ARTIFACT_MAX_COMMITTED_TRANSACTION_BYTES
-  ) {
-    throw new EditableArtifactKernelContractError(
-      "Authoritative kernel returned an invalid canonical OGACO envelope",
-    );
-  }
-  // There is one source of truth: metadata is inspected from the exact whole
-  // Rust-authored envelope. A separately supplied host summary could otherwise
-  // disagree with the bytes ultimately persisted and replayed.
-  const summary = decodeCommittedTransactionSummary(result.committedTransactionBytes);
-  if (
-    summary.operationIds.length < 1 ||
-    summary.operationIds.length > EDITABLE_ARTIFACT_MAX_OPERATIONS_PER_TRANSACTION
-  ) {
-    throw new EditableArtifactKernelContractError(
-      "Authoritative kernel returned an invalid operation count",
-    );
-  }
-  if (summary.operationProtocolVersion !== EDITABLE_ARTIFACT_OPERATION_PROTOCOL_VERSION) {
-    throw new EditableArtifactKernelContractError(
-      "Authoritative kernel returned an unsupported operation protocol version",
-    );
-  }
-  assertPositiveSafeInteger(result.modelSchemaVersion, "kernel model schema version");
-  if (result.modelSchemaVersion !== intent.modelSchemaVersion) {
-    throw new EditableArtifactKernelContractError(
-      "Kernel result model schema does not match the canonical intent",
-    );
-  }
-  try {
-    assertBoundedKernelVersion(result.kernelVersion);
-  } catch {
-    throw new EditableArtifactKernelContractError(
-      `Kernel version must contain 1-${EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES} well-formed UTF-8 bytes`,
-    );
-  }
-  const serverTransactionId = editableArtifactTransactionId(summary.transactionId);
-  const priorStateHash = editableArtifactStateHash(summary.priorStateHash);
-  if (priorStateHash !== artifact.stateHash) {
-    throw new EditableArtifactKernelContractError(
-      "Kernel committed transaction prior state does not match its authoritative basis",
-    );
-  }
-  const stateHash = editableArtifactStateHash(summary.stateHash);
-  const normalizedResolvedBase = editableArtifactCausalFrontier(
-    summary.resolvedCausalBase.map((entry) => ({
-      replicaId: editableArtifactReplicaId(entry.replicaId),
-      counter: entry.counter,
-    })),
-  );
-  if (!causalFrontiersEqual(normalizedResolvedBase, resolvedCausalBase)) {
-    throw new EditableArtifactKernelContractError(
-      "Kernel committed transaction resolved base does not match server authority",
-    );
-  }
-  const resultingCausalFrontier = editableArtifactCausalFrontier(
-    summary.resultingCausalFrontier.map((entry) => ({
-      replicaId: editableArtifactReplicaId(entry.replicaId),
-      counter: entry.counter,
-    })),
-  );
-  const dotFrontier = editableArtifactCausalFrontier([
-    {
-      replicaId: editableArtifactReplicaId(summary.dot.replicaId),
-      counter: summary.dot.counter,
-    },
-  ]);
-  const dot = dotFrontier[0]!;
-  if (dot.replicaId !== actor.replicaId) {
-    throw new EditableArtifactKernelContractError(
-      "Kernel transaction dot is not owned by the submitting replica",
-    );
-  }
-  if (dot.counter !== intent.replicaCounter) {
-    throw new EditableArtifactKernelContractError(
-      "Kernel transaction dot does not match the authored replica counter",
-    );
-  }
-  const seenOperationIds = new Set<string>();
-  const operationIds = summary.operationIds.map((rawOperationId) => {
-    const operationId = editableArtifactOperationId(rawOperationId);
-    if (seenOperationIds.has(operationId)) {
-      throw new EditableArtifactKernelContractError("Kernel returned duplicate operation ids");
-    }
-    seenOperationIds.add(operationId);
-    return operationId;
-  });
-  const expectedFrontier = mergeCausalFrontiers(
-    artifact.causalFrontier,
-    editableArtifactCausalFrontier([
-      { replicaId: actor.replicaId, counter: intent.replicaCounter },
-    ]),
-  );
-  if (!causalFrontiersEqual(resultingCausalFrontier, expectedFrontier)) {
-    throw new EditableArtifactKernelContractError(
-      "Kernel resulting frontier does not exactly match committed operation dots",
-    );
-  }
-  return Object.freeze({
-    committedTransactionBytes: result.committedTransactionBytes.slice(),
-    serverTransactionId,
-    dot,
-    operationIds: Object.freeze(operationIds),
-    priorStateHash,
-    resultingCausalFrontier,
-    stateHash,
-    kernelVersion: result.kernelVersion,
-    modelSchemaVersion: result.modelSchemaVersion,
-    operationProtocolVersion: summary.operationProtocolVersion,
-  });
-}
-
 function transactionOutboxRecord(
   outboxId: ReturnType<typeof editableArtifactOutboxId>,
   receipt: ApplyEditableArtifactTransactionResult["receipt"],
@@ -2301,181 +1587,6 @@ function transactionOutboxRecord(
     deadLetteredAt: null,
     createdAt: receipt.committedAt,
   });
-}
-
-function validateSnapshotRequest(
-  request: PublishEditableArtifactSnapshotRequest,
-): PublishEditableArtifactSnapshotRequest {
-  const record = plainDataRecord(request, "snapshot request");
-  const rawModality = dataProperty(record, "modality", true);
-  if (
-    rawModality !== "spreadsheet" &&
-    rawModality !== "document" &&
-    rawModality !== "presentation"
-  ) {
-    throw new TypeError("Snapshot modality is invalid");
-  }
-  rejectUnknownKeys(
-    record,
-    rawModality === "spreadsheet"
-      ? [
-          "modality",
-          "snapshotId",
-          "blobReference",
-          "byteSize",
-          "contentHash",
-          "mimeType",
-          "coveredHeadSequence",
-          "coveredCausalFrontier",
-          "stateHash",
-          "modelSchemaVersion",
-          "operationProtocolVersion",
-          "kernelVersion",
-          "crdtStateVersion",
-          "verifiedAt",
-        ]
-      : [
-          "modality",
-          "snapshotId",
-          "blobReference",
-          "byteSize",
-          "contentHash",
-          "mimeType",
-          "coveredHeadSequence",
-          "stateHash",
-          "modelSchemaVersion",
-          "kernelVersion",
-          "nativeRevision",
-          "verifiedAt",
-        ],
-    "snapshot request",
-  );
-  const rawSnapshotId = dataProperty(record, "snapshotId", true);
-  const rawBlobReference = dataProperty(record, "blobReference", true);
-  const rawByteSize = dataProperty(record, "byteSize", true);
-  const rawContentHash = dataProperty(record, "contentHash", true);
-  const rawMimeType = dataProperty(record, "mimeType", true);
-  const rawCoveredHeadSequence = dataProperty(record, "coveredHeadSequence", true);
-  const rawStateHash = dataProperty(record, "stateHash", true);
-  const rawModelSchemaVersion = dataProperty(record, "modelSchemaVersion", true);
-  const rawKernelVersion = dataProperty(record, "kernelVersion", true);
-  const rawVerifiedAt = dataProperty(record, "verifiedAt", true);
-  if (
-    typeof rawSnapshotId !== "string" ||
-    typeof rawBlobReference !== "string" ||
-    typeof rawByteSize !== "number" ||
-    typeof rawContentHash !== "string" ||
-    typeof rawCoveredHeadSequence !== "number" ||
-    typeof rawStateHash !== "string" ||
-    typeof rawModelSchemaVersion !== "number" ||
-    typeof rawKernelVersion !== "string" ||
-    typeof rawVerifiedAt !== "string"
-  ) {
-    throw new TypeError("Snapshot request fields are malformed");
-  }
-  if (rawMimeType !== "application/vnd.opengeni.editable-artifact-snapshot") {
-    throw new TypeError("Snapshot MIME type is unsupported");
-  }
-  const snapshotId = editableArtifactSnapshotId(rawSnapshotId);
-  assertBoundedOpaqueReference(rawBlobReference, "snapshot blob reference");
-  assertPositiveSafeInteger(rawByteSize, "snapshot byte size");
-  const contentHash = editableArtifactContentHash(rawContentHash);
-  assertNonnegativeSafeInteger(rawCoveredHeadSequence, "snapshot covered head sequence");
-  const stateHash = editableArtifactStateHash(rawStateHash);
-  assertPositiveSafeInteger(rawModelSchemaVersion, "snapshot model schema version");
-  const currentCodec = EDITABLE_ARTIFACT_CODEC_REGISTRY[rawModality];
-  if (rawModelSchemaVersion !== currentCodec.modelSchemaVersion) {
-    throw new TypeError("Snapshot model schema version is unsupported");
-  }
-  assertBoundedKernelVersion(rawKernelVersion);
-  assertIsoTimestamp(rawVerifiedAt, "snapshot verified timestamp");
-  const common = {
-    modality: rawModality,
-    snapshotId,
-    blobReference: rawBlobReference,
-    byteSize: rawByteSize,
-    contentHash,
-    mimeType: "application/vnd.opengeni.editable-artifact-snapshot",
-    coveredHeadSequence: rawCoveredHeadSequence,
-    stateHash,
-    modelSchemaVersion: rawModelSchemaVersion,
-    kernelVersion: rawKernelVersion,
-    verifiedAt: rawVerifiedAt,
-  } as const;
-  if (rawModality === "spreadsheet") {
-    const rawCoveredCausalFrontier = dataProperty(record, "coveredCausalFrontier", true);
-    const rawOperationProtocolVersion = dataProperty(record, "operationProtocolVersion", true);
-    const rawCrdtStateVersion = dataProperty(record, "crdtStateVersion", true);
-    if (
-      !Array.isArray(rawCoveredCausalFrontier) ||
-      typeof rawOperationProtocolVersion !== "number" ||
-      typeof rawCrdtStateVersion !== "number"
-    ) {
-      throw new TypeError("Spreadsheet snapshot fields are malformed");
-    }
-    assertPositiveSafeInteger(rawOperationProtocolVersion, "snapshot operation protocol version");
-    assertPositiveSafeInteger(rawCrdtStateVersion, "snapshot CRDT state version");
-    if (
-      rawOperationProtocolVersion !== COMMITTED_TRANSACTION_PROTOCOL_VERSION ||
-      rawCrdtStateVersion !== currentCodec.snapshotVersion
-    ) {
-      throw new TypeError("Spreadsheet snapshot version is unsupported");
-    }
-    return Object.freeze({
-      ...common,
-      modality: "spreadsheet",
-      coveredCausalFrontier: editableArtifactCausalFrontier(
-        rawCoveredCausalFrontier as EditableArtifactCausalFrontier,
-      ),
-      operationProtocolVersion: rawOperationProtocolVersion,
-      crdtStateVersion: rawCrdtStateVersion,
-    });
-  }
-  const rawNativeRevision = dataProperty(record, "nativeRevision", true);
-  if (typeof rawNativeRevision !== "number") {
-    throw new TypeError("Serialized snapshot native revision is malformed");
-  }
-  assertNonnegativeSafeInteger(rawNativeRevision, "snapshot native revision");
-  return Object.freeze({
-    ...common,
-    modality: rawModality,
-    nativeRevision: rawNativeRevision,
-  });
-}
-
-function sameSnapshotRequest(
-  existing: EditableArtifactSnapshotMetadata,
-  candidate: PublishEditableArtifactSnapshotRequest,
-): boolean {
-  if (
-    existing.modality !== candidate.modality ||
-    !(
-      existing.snapshotId === candidate.snapshotId &&
-      existing.blobReference === candidate.blobReference &&
-      existing.byteSize === candidate.byteSize &&
-      existing.contentHash === candidate.contentHash &&
-      existing.mimeType === candidate.mimeType &&
-      existing.coveredHeadSequence === candidate.coveredHeadSequence &&
-      existing.stateHash === candidate.stateHash &&
-      existing.modelSchemaVersion === candidate.modelSchemaVersion &&
-      existing.kernelVersion === candidate.kernelVersion &&
-      existing.verifiedAt === candidate.verifiedAt
-    )
-  ) {
-    return false;
-  }
-  if (existing.modality === "spreadsheet" && candidate.modality === "spreadsheet") {
-    return (
-      causalFrontiersEqual(existing.coveredCausalFrontier, candidate.coveredCausalFrontier) &&
-      existing.operationProtocolVersion === candidate.operationProtocolVersion &&
-      existing.crdtStateVersion === candidate.crdtStateVersion
-    );
-  }
-  return (
-    existing.modality !== "spreadsheet" &&
-    candidate.modality !== "spreadsheet" &&
-    existing.nativeRevision === candidate.nativeRevision
-  );
 }
 
 function snapshotOutboxRecord(

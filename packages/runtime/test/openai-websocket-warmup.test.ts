@@ -121,6 +121,19 @@ test("an Azure OpenAI turn's warmed socket carries its first model request", asy
   expect(sockets).toHaveLength(1);
   expect(dispatchCheckpoints).toBe(1);
   expect(httpCalls).toEqual([]);
+
+  // Warming for the same model keeps the connection; another model's turn gets
+  // its own, opened ahead of its first request.
+  await inTurn(() =>
+    warmOpenAIResponsesWebSocket({ provider, client, upstreamModelId: "gpt-fixture" }, settings),
+  );
+  expect(sockets).toHaveLength(1);
+  await inTurn(() =>
+    warmOpenAIResponsesWebSocket({ provider, client, upstreamModelId: "gpt-other" }, settings),
+  );
+  expect(sockets).toHaveLength(2);
+  expect(sockets[0]!.readyState).toBe(3);
+  expect(sockets[1]!.sent).toEqual([]);
 });
 
 test("a warm-up never sends a request over HTTP", async () => {

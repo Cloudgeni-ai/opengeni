@@ -27,6 +27,7 @@ import {
   listSessionEventConversationBookkeeping,
   listSessionEventPage,
   listSessionTurns,
+  readSessionEventStorageGapEnds,
   withDatabaseQueryCancellation,
   withWorkspaceRls,
 } from "@opengeni/db";
@@ -195,7 +196,17 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
             payloadMode: dbPayloadMode,
           })
         : [];
-      return { dbPage, bookkeeping };
+      const events =
+        bookkeeping.length > 0 ? mergeBySequence(dbPage.events, bookkeeping) : dbPage.events;
+      const compacted = compact ? coalesceSessionEventDeltasWithCoverage(events) : null;
+      const compactProjection =
+        compacted && keepsBookkeeping
+          ? await coverStorageGaps(db, workspaceId, sessionId, compacted, {
+              // Where the events the reader already holds begin.
+              before: direction === "before" ? before : undefined,
+            })
+          : compacted;
+      return { dbPage, events, compactProjection };
     };
     // Once the caller has gone, nobody reads this page: cancel its PostgreSQL
     // statements (the driver joins the protocol cancel before the connection
@@ -211,9 +222,7 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
       throw error;
     }
     if (signal.aborted) return new Response(null, { status: 499 });
-    const { dbPage, bookkeeping } = read;
-    const events =
-      bookkeeping.length > 0 ? mergeBySequence(dbPage.events, bookkeeping) : dbPage.events;
+    const { dbPage, events, compactProjection } = read;
     if (resultMode === "compact") {
       const event = events[0];
       c.header("X-OpenGeni-Event-Result-Mode", "compact");
@@ -235,7 +244,6 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
       c.header("X-OpenGeni-Covered-Last", String(result.coveredSequence.last));
       return c.json(result);
     }
-    const compactProjection = compact ? coalesceSessionEventDeltasWithCoverage(events) : null;
     const projected = compactProjection?.events ?? events;
     const forensicExact =
       !compact && mode === "forensic" && payloadMode === "full" && dbPage.fullPayloadsExact;
@@ -304,7 +312,7 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
         !/^\d+$/.test(rawSequence) ||
         !Number.isSafeInteger(sequence) ||
         sequence < 1 ||
-        sequence > 2_147_483_647
+        sequence > EVENT_SEQUENCE_MAX
       )
         throw new HTTPException(400, { message: "Invalid message preview reference" });
 
@@ -386,33 +394,25 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
       throw sessionAuthorizationHttpError(error);
     }
     await assertSessionExists(db, workspaceId, sessionId);
-    const after = Number(c.req.query("after") ?? c.req.header("Last-Event-ID") ?? 0);
-    return sseSessionStream(
-      db,
-      bus,
-      workspaceId,
-      sessionId,
-      Number.isFinite(after) ? after : 0,
-      liveStreamSignal(c),
-      {
-        ...browserSseDeliveryOptions(c.req.query("transport")),
-        observability: deps.observability,
-        actorEpoch: getManagedAuthRequestActorEpoch(c.req.raw) ?? undefined,
-        reauthorizeAfterMs:
-          c.req.header("x-opengeni-site-frame") === "1"
-            ? 2_000
-            : (authorization?.reauthorizeAfterMs ?? SESSION_AUTHORIZATION_DEFAULT_REAUTHORIZE_MS),
-        reauthorize: async () => {
-          await reauthorizeSiteSessionRequest(c.req.raw);
-          const freshGrant = await requireFreshAccessGrant(c, deps, workspaceId, "sessions:read");
-          await requireSessionAuthorization(deps, freshGrant, {
-            sessionId,
-            operation: "session.stream.read",
-            surface: "stream",
-          });
-        },
+    const after = streamResumeSequence(c.req.query("after"), c.req.header("Last-Event-ID"));
+    return sseSessionStream(db, bus, workspaceId, sessionId, after, liveStreamSignal(c), {
+      ...browserSseDeliveryOptions(c.req.query("transport")),
+      observability: deps.observability,
+      actorEpoch: getManagedAuthRequestActorEpoch(c.req.raw) ?? undefined,
+      reauthorizeAfterMs:
+        c.req.header("x-opengeni-site-frame") === "1"
+          ? 2_000
+          : (authorization?.reauthorizeAfterMs ?? SESSION_AUTHORIZATION_DEFAULT_REAUTHORIZE_MS),
+      reauthorize: async () => {
+        await reauthorizeSiteSessionRequest(c.req.raw);
+        const freshGrant = await requireFreshAccessGrant(c, deps, workspaceId, "sessions:read");
+        await requireSessionAuthorization(deps, freshGrant, {
+          sessionId,
+          operation: "session.stream.read",
+          surface: "stream",
+        });
       },
-    );
+    });
   });
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/turns", async (c) => {
@@ -500,17 +500,35 @@ function compactEvents(raw: string | undefined): boolean {
   return raw === "1" || raw === "true";
 }
 
+/** Event sequences are PostgreSQL integers; a cursor past them must not fail the read. */
+const EVENT_SEQUENCE_MAX = 2_147_483_647;
+
+function boundedEventSequence(sequence: number): number {
+  return Math.min(EVENT_SEQUENCE_MAX, Math.max(-EVENT_SEQUENCE_MAX, Math.floor(sequence)));
+}
+
 function eventSequence(raw: string | undefined, fallback: number): number {
   const sequence = Number(raw ?? fallback);
   if (!Number.isFinite(sequence)) {
     return fallback;
   }
-  return Math.floor(sequence);
+  return boundedEventSequence(sequence);
+}
+
+/**
+ * An EventSource reconnects with its original URL plus the last id it saw, so
+ * the furthest cursor wins: a fixed `?after=` must not replay what was read.
+ */
+function streamResumeSequence(after: string | undefined, lastEventId: string | undefined): number {
+  const requested = eventSequence(after, 0);
+  return lastEventId === undefined ? requested : Math.max(requested, eventSequence(lastEventId, 0));
 }
 
 type SessionEventDbPage = Awaited<ReturnType<typeof listSessionEventPage>>;
 
 type SessionHistoryEvent = SessionEventDbPage["events"][number];
+
+type CompactedPage = ReturnType<typeof coalesceSessionEventDeltasWithCoverage>;
 
 /**
  * The bookkeeping rows a conversation page keeps (see
@@ -549,6 +567,38 @@ async function conversationBookkeeping(
   });
 }
 
+/**
+ * A conversation reader takes a missing sequence inside a turn for a step it
+ * can load. Where storage holds nothing (old technical events that were moved
+ * or archived), the event before the gap covers it instead, so no steps are
+ * offered that are not there.
+ */
+async function coverStorageGaps(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  page: CompactedPage,
+  options: { before: number | undefined },
+): Promise<CompactedPage> {
+  const through = (event: SessionHistoryEvent) =>
+    page.coveredThroughBySequence.get(event.sequence) ?? event.sequence;
+  const gaps = page.events.flatMap((event, index) => {
+    const after = through(event);
+    const next = page.events[index + 1]?.sequence ?? options.before;
+    return next !== undefined && next > after + 1 ? [{ after, before: next }] : [];
+  });
+  const ends = await readSessionEventStorageGapEnds(db, workspaceId, sessionId, gaps);
+  if (ends.size === 0) return page;
+  const coveredThroughBySequence = new Map(page.coveredThroughBySequence);
+  const events = page.events.map((event) => {
+    const coveredThrough = ends.get(through(event));
+    if (coveredThrough === undefined) return event;
+    coveredThroughBySequence.set(event.sequence, coveredThrough);
+    return { ...event, coveredThrough };
+  });
+  return { events, coveredThroughBySequence };
+}
+
 function mergeBySequence(
   events: readonly SessionHistoryEvent[],
   extra: readonly SessionHistoryEvent[],
@@ -567,5 +617,5 @@ function optionalEventSequence(raw: string | undefined): number | undefined {
   if (!Number.isFinite(sequence)) {
     return undefined;
   }
-  return Math.floor(sequence);
+  return boundedEventSequence(sequence);
 }

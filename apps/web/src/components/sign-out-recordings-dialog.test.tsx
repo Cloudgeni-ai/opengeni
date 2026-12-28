@@ -124,4 +124,29 @@ describe("SignOutRecordingsDialog", () => {
     expect(await store.listRecordings()).toEqual([]);
     await view.unmount();
   });
+
+  test("recordings that can't be read are asked about without promising an upload", async () => {
+    const view = await mount();
+    const store = {
+      ...createMemoryRecordingChunkStore(),
+      listRecordings: async () => {
+        throw new Error("blocked");
+      },
+    };
+    const staying = prepareRecordingsForSignOut("ola@example.com", { store });
+    await flush();
+    expect(view.container.querySelector("h2")?.textContent).toBe(
+      "Recordings may not have been uploaded",
+    );
+    expect(view.container.querySelector("p")?.textContent).toBe(
+      "Recordings on this device can't be checked right now. Signing out may delete any that haven't been uploaded.",
+    );
+    await view.click("Stay signed in");
+    expect(await staying).toBe(false);
+    const leaving = prepareRecordingsForSignOut("ola@example.com", { store });
+    await flush();
+    await view.click("Discard and sign out");
+    expect(await leaving).toBe(true);
+    await view.unmount();
+  });
 });

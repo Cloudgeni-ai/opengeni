@@ -37,24 +37,37 @@ async function withBusyPage(
       observationMode: "full" | "none",
     ) => BrowserActionCommand;
     clicked: () => string[];
+    /** Makes a page opened with "load" busy, and returns once it is. */
+    makeBusy: () => Promise<void>;
   }) => Promise<void>,
   busyMs = 3_000,
 ): Promise<void> {
   const clicks: string[] = [];
+  const release = Promise.withResolvers<void>();
+  const busy = Promise.withResolvers<void>();
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch(request) {
+    idleTimeout: 0,
+    async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname === "/clicked") {
         clicks.push(url.searchParams.get("button") ?? "");
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === "/make-busy") {
+        await release.promise;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === "/busy") {
+        busy.resolve();
         return new Response(null, { status: 204 });
       }
       const busyNow = busyFrom === "load";
       return new Response(
         `<!doctype html><title>Conversations</title>
         <button onclick="fetch('/clicked?button=open')${busyNow ? "" : `; ${busyLoop(6_000)}`}">Open conversation</button>
-        ${busyNow ? `<script>setTimeout(() => ${busyLoop(busyMs)}, 1000)</script>` : ""}`,
+        ${busyNow ? `<script>fetch('/make-busy').then(() => { ${busyLoop(busyMs)}; fetch('/busy') })</script>` : ""}`,
         { headers: { "content-type": "text/html" } },
       );
     },
@@ -94,6 +107,11 @@ async function withBusyPage(
         action: { type: "click", locator: { kind: "role", role: "button", name, exact: false } },
       }),
       clicked: () => clicks,
+      makeBusy: async () => {
+        release.resolve();
+        await busy.promise;
+        await Bun.sleep(500);
+      },
     });
   } finally {
     await driver.close();
@@ -110,9 +128,8 @@ const clickDeadlineMs = browserActionDeadlineMs({
 e2e(
   "a click on a page too busy to prepare it answers in time and sends nothing",
   async () => {
-    await withBusyPage("load", async ({ controller, initial, click, clicked }) => {
-      // The page starts its busy loop a second after it loaded.
-      await Bun.sleep(1_500);
+    await withBusyPage("load", async ({ controller, initial, click, clicked, makeBusy }) => {
+      await makeBusy();
       const started = Date.now();
       const result = await controller.run(click(initial, "Open conversation", "none"));
       expect(Date.now() - started).toBeLessThan(clickDeadlineMs - 3_000);
@@ -155,8 +172,8 @@ e2e(
   async () => {
     await withBusyPage(
       "load",
-      async ({ driver, initial }) => {
-        await Bun.sleep(1_500);
+      async ({ driver, initial, makeBusy }) => {
+        await makeBusy();
         const started = Date.now();
         const failure = await driver.observe(initial.target.id).then(
           () => null,

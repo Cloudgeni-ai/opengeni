@@ -455,36 +455,6 @@ export async function completeFileUpload(
   );
 }
 
-export async function markFileUploadFailed(
-  db: Database,
-  workspaceId: string,
-  uploadId: string,
-  fileId: string,
-  uploadStatus: "failed" | "expired" = "failed",
-): Promise<void> {
-  const now = new Date();
-  await withWorkspaceRls(
-    db,
-    workspaceId,
-    async (scopedDb) =>
-      await scopedDb.transaction(async (tx) => {
-        await tx
-          .update(schema.fileUploads)
-          .set({ status: uploadStatus, updatedAt: now })
-          .where(
-            and(
-              eq(schema.fileUploads.workspaceId, workspaceId),
-              eq(schema.fileUploads.id, uploadId),
-            ),
-          );
-        await tx
-          .update(schema.files)
-          .set({ status: "failed", updatedAt: now })
-          .where(and(eq(schema.files.workspaceId, workspaceId), eq(schema.files.id, fileId)));
-      }),
-  );
-}
-
 export type FileUploadCleanupClaimResult =
   | { outcome: "claimed" }
   | { outcome: "completed"; file: FileAsset }

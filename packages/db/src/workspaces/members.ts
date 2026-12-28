@@ -2,8 +2,6 @@ import {
   ListWorkspaceMemberCandidatesResponse,
   type Permission,
   type Workspace,
-  type WorkspaceMember,
-  WorkspaceMember as WorkspaceMemberContract,
   type WorkspaceMemberCandidate,
   grantManagesWorkspaceMembers,
 } from "@opengeni/contracts";
@@ -18,7 +16,7 @@ import {
 } from "../database";
 import { grantWorkspaceAccess } from "../workspace-membership-access";
 import { normalizeWorkspaceMembershipPermissions } from "../workspace-membership-permissions";
-import { updateWorkspace, updateWorkspaceSettings } from "./settings";
+import { updateWorkspaceSettings } from "./settings";
 
 export class WorkspaceMemberManagementError extends Error {
   constructor(
@@ -200,36 +198,6 @@ async function withOrganizationSharedWorkspaceAdministration<T>(
   );
 }
 
-/**
- * Organization control-plane metadata update for one shared workspace. This
- * capability never creates a workspace membership or an operational grant for
- * the actor; the database excludes every Personal workspace before mutation.
- */
-export async function updateOrganizationSharedWorkspace(
-  db: Database,
-  input: {
-    organizationId: string;
-    workspaceId: string;
-    actorSubjectId: string;
-    name?: string;
-    slug?: string | null;
-    agentInstructions?: string | null;
-  },
-): Promise<Workspace> {
-  return await withOrganizationSharedWorkspaceAdministration(
-    db,
-    input,
-    async (scopedDb) =>
-      await updateWorkspace(scopedDb, input.workspaceId, {
-        ...(input.name !== undefined ? { name: input.name } : {}),
-        ...(input.slug !== undefined ? { slug: input.slug } : {}),
-        ...(input.agentInstructions !== undefined
-          ? { agentInstructions: input.agentInstructions }
-          : {}),
-      }),
-  );
-}
-
 /** Same authority as metadata administration, preserving the canonical
  * workspace-settings merge and inference-control lock path. */
 export async function updateOrganizationSharedWorkspaceSettings(
@@ -245,42 +213,5 @@ export async function updateOrganizationSharedWorkspaceSettings(
     db,
     input,
     async (scopedDb) => await updateWorkspaceSettings(scopedDb, input.workspaceId, input.patch),
-  );
-}
-
-/** Assign or update one active organization member in one shared workspace. */
-export async function upsertOrganizationSharedWorkspaceMember(
-  db: Database,
-  input: {
-    organizationId: string;
-    workspaceId: string;
-    actorSubjectId: string;
-    targetOrganizationMembershipId: string;
-    subjectLabel?: string | null;
-    role?: string;
-    permissions: Permission[];
-    requireExisting: boolean;
-  },
-): Promise<WorkspaceMember> {
-  return await withRlsContext(
-    db,
-    { accountId: input.organizationId, workspaceId: null },
-    async (scopedDb) => {
-      await setSubjectRlsContext(scopedDb, input.actorSubjectId);
-      const [row] = await rawRows<{ result: unknown }>(
-        scopedDb,
-        sql`select upsert_organization_shared_workspace_member(
-          ${input.organizationId}::uuid,
-          ${input.workspaceId}::uuid,
-          ${input.actorSubjectId},
-          ${input.targetOrganizationMembershipId}::uuid,
-          ${input.subjectLabel ?? null},
-          ${input.role ?? null},
-          ${JSON.stringify(input.permissions)}::jsonb,
-          ${input.requireExisting}
-        ) as result`,
-      );
-      return WorkspaceMemberContract.parse(row?.result);
-    },
   );
 }

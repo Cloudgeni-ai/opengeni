@@ -1,7 +1,20 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createDb, createWorkspace, getScheduledTask, type DbClient } from "@opengeni/db";
+import { signDelegatedAccessToken } from "@opengeni/contracts";
+import {
+  bootstrapWorkspace,
+  createDb,
+  createWorkspace,
+  getScheduledTask,
+  type DbClient,
+} from "@opengeni/db";
+import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { invalidPathIdentifierHttpError } from "../src/http/path-identifier";
+import { createApp } from "../src/app";
+import {
+  invalidPathIdentifierHttpError,
+  invalidQueryIdentifierHttpError,
+} from "../src/http/path-identifier";
 
 /**
  * A client built against a newer API (for example the SDK's
@@ -83,4 +96,81 @@ describe("a non-UUID resource id in the path", () => {
     expect(invalidPathIdentifierHttpError(other, "/v1/workspaces/x")).toBeNull();
     expect(invalidPathIdentifierHttpError(new Error("boom"), "/v1/x")).toBeNull();
   });
+
+  test("the same cast failure for a query value is a 400 that names the parameter", async () => {
+    if (!client) return;
+    const { error } = (await realUuidCastFailure("not-an-id")) as { error: unknown };
+    const mapped = invalidQueryIdentifierHttpError(
+      error,
+      new URLSearchParams({ limit: "5", connectionId: "not-an-id" }),
+    );
+    expect(mapped).toMatchObject({
+      status: 400,
+      code: "validation_failed",
+      retryable: false,
+      details: { code: "invalid_query_identifier" },
+    });
+    expect(mapped?.message).toContain("connectionId");
+    expect(invalidQueryIdentifierHttpError(error, new URLSearchParams({ q: "other" }))).toBeNull();
+  }, 60_000);
+
+  test("a path with malformed percent-encoding is a 404, a server's own URIError is not", () => {
+    const error = new URIError("URI error");
+    expect(invalidPathIdentifierHttpError(error, "/v1/x/%E0%A4%A")?.status).toBe(404);
+    // Well-formed for the router, malformed for a route that decodes again.
+    expect(invalidPathIdentifierHttpError(error, "/v1/x/%25")?.status).toBe(404);
+    expect(invalidPathIdentifierHttpError(error, "/v1/x/100%25%20done")?.status).toBe(404);
+    expect(invalidPathIdentifierHttpError(error, "/v1/x/%E2%82%AC")).toBeNull();
+    expect(invalidPathIdentifierHttpError(error, "/v1/x/a%252Fb")).toBeNull();
+  });
+
+  test("routes that decode a parameter again answer 404 for a percent sign", async () => {
+    if (!client) return;
+    const settings = testSettings({
+      productAccessMode: "managed",
+      delegationSecret: "invalid-path-identifier",
+      sandboxBackend: "none",
+    });
+    const owner = crypto.randomUUID();
+    const access = await bootstrapWorkspace(client.db, {
+      accountExternalSource: "test:path-identifier",
+      accountExternalId: owner,
+      accountName: "Path identifier",
+      workspaceExternalSource: "test:path-identifier",
+      workspaceExternalId: owner,
+      workspaceName: "Path identifier",
+      subjectId: `user:${owner}`,
+    });
+    const grant = access.workspaceGrants[0]!;
+    const app = createApp({
+      settings,
+      db: client.db,
+      bus: new MemoryEventBus(),
+      workflowClient: {} as never,
+      managedAuth: null,
+    });
+    const token = await signDelegatedAccessToken(settings.delegationSecret!, {
+      ...grant,
+      principalKind: "human_session",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    for (const [method, path] of [
+      ["GET", "integrations/%25/instances/main/uninstall-preview"],
+      ["GET", "integrations/api%3Ax/instances/%25/uninstall-preview"],
+      ["DELETE", "integrations/api%3Ax/instances/%25"],
+      ["DELETE", "integrations/api%3Ax/instances/%2525"],
+      ["DELETE", "members/%25"],
+      ["GET", "plugins/%25/uninstall-preview"],
+    ] as const) {
+      const response = await app.request(`/v1/workspaces/${grant.workspaceId}/${path}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        ...(method === "DELETE"
+          ? { body: '{"expectedInstallationVersion":1,"expectedInstanceVersion":1}' }
+          : {}),
+      });
+      expect(`${method} ${path} ${response.status}`).toBe(`${method} ${path} 404`);
+      expect(await response.json()).toMatchObject({ error: { retryable: false } });
+    }
+  }, 60_000);
 });

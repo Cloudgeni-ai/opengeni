@@ -5,7 +5,7 @@ import {
   SessionTurnStatus,
 } from "@opengeni/contracts";
 import { rawRows, setSubjectRlsContext, withRlsContext, type Database } from "./database";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import * as schema from "./schema";
 import { organizationApiKeyAllowsWorkspace } from "./organization-api-key-access";
 export { connectionMetadataMatchesBinding } from "./connection-token-resolver";

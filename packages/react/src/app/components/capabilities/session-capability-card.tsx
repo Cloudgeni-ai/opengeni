@@ -38,6 +38,7 @@ import {
 } from "../../lib/capabilities";
 import { userErrorText } from "../../../ui/api-error";
 import { hasWorkspacePermission } from "../../lib/permissions";
+import { canAdministerOrganization } from "../../lib/workspaces";
 import { inChatCapabilitySetup } from "@opengeni/contracts/personal-integration-setup";
 import { AuthNeededRow } from "../../../components/auth-needed-row";
 import type { CapabilityCatalogItem, ResourceRef } from "../../types";
@@ -811,6 +812,13 @@ function SessionCapabilitySetup({
             workspaceId,
             "documents:manage",
           )}
+          canUpdateOrganizationSkills={canAdministerOrganization({
+            accessContext: context.accessContext,
+            clientConfig: context.clientConfig,
+            accountId: context.accessContext.workspaceGrants.find(
+              (grant) => grant.workspaceId === workspaceId,
+            )?.accountId,
+          })}
           onAction={(action) => void act(action)}
           nobodyToShareWith={nobodyToShareWith}
           onRetryAuthInspection={

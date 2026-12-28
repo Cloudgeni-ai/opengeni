@@ -14,8 +14,6 @@
 
 import { codexPlanKey } from "@opengeni/codex";
 
-export const CODEX_PLAN_ENTITLEMENT_MAX_MODELS = 64;
-
 /** How long one proven refusal keeps an account out of allocation for a model. */
 export const CODEX_PLAN_ENTITLEMENT_EXCLUSION_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -36,40 +34,6 @@ type ExclusionAccount = {
   planType: string | null;
   planEntitlementExclusion?: CodexPlanEntitlementExclusion | null | undefined;
 };
-
-/** Strict reader for the stored jsonb value; malformed state is ignored. */
-export function readCodexPlanEntitlementExclusion(
-  value: unknown,
-): CodexPlanEntitlementExclusion | null {
-  let candidate = value;
-  if (typeof candidate === "string") {
-    try {
-      candidate = JSON.parse(candidate) as unknown;
-    } catch {
-      return null;
-    }
-  }
-  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
-  const record = candidate as Record<string, unknown>;
-  if (typeof record.planType !== "string" || record.planType.length === 0) return null;
-  if (!Array.isArray(record.models)) return null;
-  const byModel = new Map<string, Date>();
-  for (const entry of record.models) {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const { modelId, excludedAt } = entry as Record<string, unknown>;
-    if (typeof modelId !== "string" || modelId.length === 0) continue;
-    if (typeof excludedAt !== "string") continue;
-    const at = new Date(excludedAt);
-    if (Number.isNaN(at.getTime())) continue;
-    const existing = byModel.get(modelId);
-    if (!existing || existing.getTime() < at.getTime()) byModel.set(modelId, at);
-  }
-  const models = [...byModel]
-    .map(([modelId, excludedAt]) => ({ modelId, excludedAt }))
-    .slice(0, CODEX_PLAN_ENTITLEMENT_MAX_MODELS);
-  if (models.length === 0) return null;
-  return { planType: record.planType, models };
-}
 
 /** jsonb value for storage (ISO timestamps, stable model order). */
 export function serializeCodexPlanEntitlementExclusion(exclusion: CodexPlanEntitlementExclusion): {
@@ -112,18 +76,6 @@ export function codexPlanExcludesModel(
   return entry !== null && codexPlanExclusionExpiresAt(entry).getTime() > now.getTime();
 }
 
-/**
- * True when the current plan refused `modelId` before, expired or not. Used
- * only as evidence when the same plan answers the same model with an
- * ambiguous (empty) rejection again.
- */
-export function codexPlanPreviouslyExcludedModel(
-  account: ExclusionAccount,
-  modelId: string | null | undefined,
-): boolean {
-  return exclusionEntry(account, modelId) !== null;
-}
-
 /** Models the current plan excludes right now, for account projections. */
 export function activeCodexPlanExclusions(
   account: ExclusionAccount,
@@ -135,26 +87,4 @@ export function activeCodexPlanExclusions(
     .map((entry) => ({ ...entry, expiresAt: codexPlanExclusionExpiresAt(entry) }))
     .filter((entry) => entry.expiresAt.getTime() > now.getTime())
     .sort((left, right) => left.modelId.localeCompare(right.modelId));
-}
-
-/**
- * Record one proven refusal of `modelId` under `planType` at `now`, replacing
- * any exclusion for another plan. The oldest entries fall off past the bound.
- */
-export function mergeCodexPlanEntitlementExclusion(
-  existing: CodexPlanEntitlementExclusion | null,
-  planType: string | null,
-  modelId: string,
-  now: Date,
-): CodexPlanEntitlementExclusion {
-  const key = codexPlanKey(planType);
-  const retained = existing && existing.planType === key ? existing.models : [];
-  const models = [
-    { modelId, excludedAt: now },
-    ...retained
-      .filter((entry) => entry.modelId !== modelId)
-      .sort((left, right) => right.excludedAt.getTime() - left.excludedAt.getTime()),
-  ].slice(0, CODEX_PLAN_ENTITLEMENT_MAX_MODELS);
-  models.sort((left, right) => left.modelId.localeCompare(right.modelId));
-  return { planType: key, models };
 }

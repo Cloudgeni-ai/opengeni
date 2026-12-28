@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { declarationModuleSpecifiers, runtimeModuleSpecifiers } from "./publish-closure-imports";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  declarationModuleSpecifiers,
+  packageOfSpecifier,
+  reachableDeclarationFiles,
+  runtimeModuleSpecifiers,
+} from "./publish-closure-imports";
 
 describe("publish closure import discovery", () => {
   test("finds static, dynamic, and CommonJS runtime imports", async () => {
@@ -48,5 +56,31 @@ describe("publish closure import discovery", () => {
     expect(() =>
       declarationModuleSpecifiers('import type { A } from "unterminated', "bad.d.ts"),
     ).toThrow("Could not parse bad.d.ts");
+  });
+
+  test("names the package a specifier needs, ignoring files and built-ins", () => {
+    expect(
+      ["zod", "zod/v4", "@scope/name/deep", "./a", "#b", "fs", "node:fs", "bun", "bun:test"].map(
+        packageOfSpecifier,
+      ),
+    ).toEqual(["zod", "zod", "@scope/name", null, null, null, null, null, null]);
+  });
+
+  test("follows only the declarations an entry reaches", () => {
+    const root = mkdtempSync(join(tmpdir(), "publish-closure-imports-"));
+    try {
+      const file = (name: string, text: string) => {
+        writeFileSync(join(root, name), text);
+        return join(root, name);
+      };
+      const index = file("index.d.ts", 'export * from "./a.js";\n');
+      const a = file("a.d.ts", 'export type B = import("./b").B;\nexport * from "./index.js";\n');
+      const b = file("b.d.ts", 'export type { B } from "zod";\n');
+      file("internal.d.ts", 'export type { C } from "undeclared";\n');
+
+      expect([...reachableDeclarationFiles([index])].sort()).toEqual([a, b, index].sort());
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

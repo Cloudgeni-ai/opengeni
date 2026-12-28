@@ -27,6 +27,9 @@ name: Compute Release
 # Tags follow agent-release.yml: compute-v<version> must equal the
 # workspace version in compute/Cargo.toml, and tag pushes publish only once
 # the repository opts in (vars.RELEASE_ENABLED).
+#
+# The image and the bundle are built with the Rust version in
+# compute/rust-toolchain.toml, the one Compute CI tested.
 
 on:
   push:
@@ -49,8 +52,6 @@ permissions:
 env:
   IMAGE: ghcr.io/cloudgeni-ai/opengeni-compute-control
   RUNNER_IMAGE: ghcr.io/cloudgeni-ai/opengeni-compute-github-runner
-  # Also the control image's toolchain (control.Dockerfile's RUST_VERSION).
-  RUST_VERSION: 1.99.1
 
 jobs:
   guard:
@@ -116,7 +117,6 @@ jobs:
           context: compute
           file: compute/docker/control.Dockerfile
           platforms: linux/amd64
-          build-args: RUST_VERSION=${{ env.RUST_VERSION }}
           push: true
           provenance: mode=max
           sbom: true
@@ -224,23 +224,19 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-          targets: x86_64-unknown-linux-musl
+        working-directory: compute
+        run: rustup toolchain install
       - name: Tools
         run: sudo apt-get install -y -qq musl-tools >/dev/null
       - name: Build the bundle
         env:
           VERSION: ${{ needs.guard.outputs.version }}
-          RUSTUP_TOOLCHAIN: ${{ env.RUST_VERSION }}
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/a" compute/deploy/host/bundle.sh
       - name: Build it again elsewhere; the two must match
         env:
           VERSION: ${{ needs.guard.outputs.version }}
-          RUSTUP_TOOLCHAIN: ${{ env.RUST_VERSION }}
         run: |
           set -euo pipefail
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"

@@ -371,6 +371,9 @@ export type SessionMachineAccess = {
   /** Where that message may run: the owner's personal machines it was
    *  approved for. Listed only for its sender; empty for everyone else. */
   queuedTurnApprovedMachines?: SessionApprovedMachine[] | undefined;
+  /** The machine is turned off in this workspace and its owner has not allowed
+   *  it for this chat since. Older servers omit it. */
+  turnedOffHere?: boolean | undefined;
 };
 
 export type SessionApprovedMachine = {

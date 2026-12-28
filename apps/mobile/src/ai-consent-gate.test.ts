@@ -109,6 +109,64 @@ test("Not now sends nothing and grants nothing", async () => {
   expect(await again).toBe(false);
 });
 
+test("known to be missing, the question opens at once, however slow the connection", async () => {
+  const { state, api } = server({ version: V1, granted: false });
+  let answerRead: ((status: AiConsentStatus) => void) | undefined;
+  let slow = false;
+  const gate = createAiConsentGate({
+    ...api,
+    read: () =>
+      slow
+        ? new Promise<AiConsentStatus>((resolve) => (answerRead = resolve))
+        : Promise.resolve(consentStatus(state.version, state.granted)),
+  });
+  await gate.refresh();
+  slow = true;
+  const first = gate.ensure();
+  expect(gate.snapshot().prompt).toMatchObject({ disclosure: { version: V1 } });
+  gate.allow();
+  expect(await first).toBe(true);
+  expect(state.grants).toEqual([V1]);
+
+  // Allowed on another device meanwhile: the question goes away by itself.
+  await gate.withdraw();
+  const second = gate.ensure();
+  expect(gate.snapshot().prompt).not.toBeNull();
+  answerRead!(consentStatus(V1, true));
+  expect(await second).toBe(true);
+  expect(gate.snapshot().prompt).toBeNull();
+  expect(state.grants).toEqual([V1]);
+
+  // What an earlier question read settles nothing for the next one.
+  await gate.withdraw();
+  const third = gate.ensure();
+  const late = answerRead!;
+  gate.dismiss();
+  expect(await third).toBe(false);
+  const fourth = gate.ensure();
+  late(consentStatus(V1, true));
+  await tick();
+  expect(gate.snapshot().prompt).not.toBeNull();
+  gate.dismiss();
+  expect(await fourth).toBe(false);
+});
+
+test("a refusal reads the text again before it asks", async () => {
+  const { state, api } = server({ version: V1, granted: true });
+  const gate = createAiConsentGate(api);
+  await gate.refresh();
+  // The text changed, so what they allowed no longer counts.
+  state.version = V2;
+  state.granted = false;
+  const asked = gate.refused();
+  expect(gate.snapshot().prompt).toBeNull();
+  await tick();
+  expect(gate.snapshot().prompt).toMatchObject({ disclosure: { version: V2 }, changed: false });
+  gate.allow();
+  expect(await asked).toBe(true);
+  expect(state.grants).toEqual([V2]);
+});
+
 test("text that changed while it was open is shown again and never accepted for the person", async () => {
   const { state, api } = server({ version: V1, granted: false });
   const gate = createAiConsentGate(api);

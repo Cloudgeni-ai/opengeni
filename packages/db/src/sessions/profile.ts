@@ -12,7 +12,7 @@ import * as schema from "../schema";
 import { setSessionAgentSetupFields } from "../agents";
 import { type Database, withWorkspaceRls, withWorkspaceSessionActivityRls } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { appendSessionEvents, retryWorkspaceSessionEventActivityPersistence } from "./event-append";
 import { mapEvent } from "./event-rows";
 import { storedSessionAvatar, storedSessionLinks } from "./session-rows";

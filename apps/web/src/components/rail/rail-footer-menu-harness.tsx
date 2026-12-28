@@ -15,6 +15,8 @@ export type RailFooterMenuConfig = {
   pendingInvitations?: number;
   /** Grants billing:read on the workspace's organization, which shows Billing and receipts. */
   canReadBilling?: boolean;
+  /** The page has keyboard shortcuts; this key opens their overview. */
+  shortcutKey?: string;
 };
 
 export async function loadRailFooterMenuHarness() {
@@ -90,6 +92,13 @@ export async function loadRailFooterMenuHarness() {
 
   GlobalRegistrator.register();
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const actions = await import("@opengeni/react/app/lib/actions/actions-provider");
+  mock.module("@opengeni/react/app/lib/actions/actions-provider", () => ({
+    ...actions,
+    useShortcutSheet: () =>
+      footer.shortcutKey ? { label: footer.shortcutKey, open: () => undefined } : null,
+  }));
 
   const { RailFooter } = await import("./rail-footer");
   const { DropdownMenuItem } = await import("@opengeni/react/ui/dropdown-menu");

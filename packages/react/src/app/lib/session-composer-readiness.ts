@@ -1,9 +1,11 @@
 import { useCallback, useLayoutEffect, useMemo, useState } from "react";
-import type { ComposerState } from "../../hooks/use-composer";
+import type { ComposerState } from "../../hooks/use-composer/types";
 import { getComposerSendBlocker, type ComposerSendBlocker } from "./composer-send-blocking";
 
 /** What else an open chat's Send waits on, apart from its model choice. */
 export type SessionSendState = {
+  /** The person's role can't send in this chat. */
+  noPermission?: boolean | undefined;
   uploadPending: boolean;
   repositoryError: string | null;
   personalDecision: boolean;
@@ -33,6 +35,7 @@ export function useSessionSendGate(): SessionSendGate {
   const blocker = useCallback(
     (state: SessionSendState) =>
       getComposerSendBlocker({
+        noPermission: state.noPermission,
         uploadPending: state.uploadPending,
         repositoryError: state.repositoryError,
         policyValid: committedPolicyValid,

@@ -1,5 +1,6 @@
 import { parseBoundedZip } from "./bounded-zip";
 import type { FileBlob } from "./file-blob";
+import { modelOfficeSource } from "./office-model-refusal";
 import {
   Presentation,
   PresentationFidelityError,
@@ -63,6 +64,8 @@ export async function importPresentationPptx(
     entries,
     xmlBudget: { limits, totalBytes: 0, totalNodes: 0 },
     xmlCache: new Map(),
+    xmlNodeCounts: new Map(),
+    projectedParts: new Set(),
     bytesCache: new Map(),
     relationshipsCache: new Map(),
     issues: [],
@@ -71,11 +74,13 @@ export async function importPresentationPptx(
     textCharacters: 0,
     imageBytes: 0,
     chartPoints: 0,
+    chartSeries: 0,
     relationships: 0,
     nestedExpandedBytes: 0,
     nestedEntries: 0,
     retainedBytes: bytes.byteLength,
     themeColors: DEFAULT_THEME_COLORS,
+    layoutPlaceholders: new Map(),
   };
 
   await preflightPackage(context);
@@ -106,18 +111,28 @@ export async function importPresentationPptx(
     );
   }
 
-  const presentation = Presentation.create({ slideSize });
-  const masterByPart = new Map<string, PresentationMaster>();
-  const layoutByPart = new Map<string, PresentationLayout>();
-  importMastersAndLayouts(
-    context,
-    presentation,
-    presentationRoot,
-    presentationRelationshipById,
-    masterByPart,
-    layoutByPart,
+  const presentation = modelOfficeSource(
+    () => {
+      const model = Presentation.create({ slideSize });
+      const masterByPart = new Map<string, PresentationMaster>();
+      const layoutByPart = new Map<string, PresentationLayout>();
+      importMastersAndLayouts(
+        context,
+        model,
+        presentationRoot,
+        presentationRelationshipById,
+        masterByPart,
+        layoutByPart,
+      );
+      importSlides(context, model, presentationRoot, presentationRelationshipById, layoutByPart);
+      return model;
+    },
+    (detail) =>
+      pptxSecurity(
+        `The presentation contains an invalid or unsupported value${detail}`,
+        "invalid-package",
+      ),
   );
-  importSlides(context, presentation, presentationRoot, presentationRelationshipById, layoutByPart);
 
   const deduplicatedIssues = deduplicateIssues(context.issues);
   if (options.unsupportedContent === "error" && deduplicatedIssues.length > 0) {

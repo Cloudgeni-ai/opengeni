@@ -68,6 +68,12 @@ describe("pinned native initialized-worker cleanup limitation", () => {
     expect(result.closeResult).toBe("startup error suppressed native close failure");
   }, 15_000);
 
+  test("a service shutdown waits for a subscription token refresh that is still running", async () => {
+    const result = await probe("refresh-at-shutdown");
+    expect(result.errors).toEqual([]);
+    expect(result.shutdownOrder).toEqual(["token stored", "service closed"]);
+  }, 15_000);
+
   test("run then immediate shutdown reports SDK outstanding-poll state, not server RPC or admission proof", async () => {
     const result = await probe("immediate-shutdown");
     // Neither SDK status nor one server-counter snapshot guarantees no polling.

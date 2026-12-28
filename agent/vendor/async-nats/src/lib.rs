@@ -450,6 +450,17 @@ struct Multiplexer {
     senders: HashMap<String, oneshot::Sender<Message>>,
 }
 
+/// What a PONG settles.
+#[derive(Debug)]
+enum PongObserver {
+    /// A keepalive, or the PING of a whole-client drain.
+    None,
+    RoundTrip(oneshot::Sender<()>),
+    /// The server has handled this subscription's UNSUB, so it sends the
+    /// subscription nothing more.
+    Drained(u64),
+}
+
 /// A connection handler which facilitates communication from channels to a single shared connection.
 pub(crate) struct ConnectionHandler {
     connection: Connection,
@@ -463,10 +474,9 @@ pub(crate) struct ConnectionHandler {
     flush_observers: Vec<oneshot::Sender<()>>,
     publish_flush_observers: Vec<oneshot::Sender<()>>,
     is_draining: bool,
-    drain_pings: VecDeque<u64>,
     /// One entry per PING in flight on this connection, in order: the
     /// server answers PINGs in order, so each PONG settles the front one.
-    pong_observers: VecDeque<Option<oneshot::Sender<()>>>,
+    pong_observers: VecDeque<PongObserver>,
 }
 
 impl ConnectionHandler {
@@ -491,7 +501,6 @@ impl ConnectionHandler {
             flush_observers: Vec::new(),
             publish_flush_observers: Vec::new(),
             is_draining: false,
-            drain_pings: VecDeque::new(),
             pong_observers: VecDeque::new(),
         }
     }
@@ -510,7 +519,13 @@ impl ConnectionHandler {
                 // to a replacement socket that never wrote their PUB bytes.
                 self.handler.publish_flush_observers.clear();
                 // Nor can a replacement socket answer this one's PINGs.
-                self.handler.pong_observers.clear();
+                // A subscription being drained has had all it will get, so it
+                // ends here instead of being subscribed again.
+                for observer in self.handler.pong_observers.drain(..) {
+                    if let PongObserver::Drained(sid) = observer {
+                        self.handler.subscriptions.remove(&sid);
+                    }
+                }
             }
         }
 
@@ -537,7 +552,7 @@ impl ConnectionHandler {
                     Poll::Ready(ExitReason::Disconnected(None))
                 } else {
                     self.handler.connection.enqueue_write_op(&ClientOp::Ping);
-                    self.handler.pong_observers.push_back(None);
+                    self.handler.pong_observers.push_back(PongObserver::None);
 
                     Poll::Pending
                 }
@@ -583,14 +598,6 @@ impl ConnectionHandler {
                             return Poll::Ready(ExitReason::Disconnected(Some(err)))
                         }
                     }
-                }
-
-                // Before handling any commands, drop any subscriptions which are draining
-                // Note: safe to assume subscription drain has completed at this point, as we would have flushed
-                // all outgoing UNSUB messages in the previous call to this fn, and we would have processed and
-                // delivered any remaining messages to the subscription in the loop above.
-                while let Some(sid) = self.handler.drain_pings.pop_front() {
-                    self.handler.subscriptions.remove(&sid);
                 }
 
                 if self.handler.is_draining {
@@ -731,8 +738,14 @@ impl ConnectionHandler {
             ServerOp::Pong => {
                 debug!("received PONG");
                 self.pending_pings = self.pending_pings.saturating_sub(1);
-                if let Some(Some(observer)) = self.pong_observers.pop_front() {
-                    let _ = observer.send(());
+                match self.pong_observers.pop_front() {
+                    Some(PongObserver::RoundTrip(observer)) => {
+                        let _ = observer.send(());
+                    }
+                    Some(PongObserver::Drained(sid)) => {
+                        self.subscriptions.remove(&sid);
+                    }
+                    Some(PongObserver::None) | None => {}
                 }
             }
             ServerOp::Error(error) => {
@@ -879,29 +892,28 @@ impl ConnectionHandler {
                 // Not counted as a keepalive PING: concurrent round trips must
                 // not look like an unresponsive server.
                 self.connection.enqueue_write_op(&ClientOp::Ping);
-                self.pong_observers.push_back(Some(observer));
+                self.pong_observers
+                    .push_back(PongObserver::RoundTrip(observer));
             }
-            Command::Drain { sid } => {
-                let mut drain_sub = |sid: u64| {
-                    self.drain_pings.push_back(sid);
+            Command::Drain { sid: Some(sid) } => {
+                if self.subscriptions.contains_key(&sid) {
                     self.connection
                         .enqueue_write_op(&ClientOp::Unsubscribe { sid, max: None });
-                };
-
-                if let Some(sid) = sid {
-                    if self.subscriptions.get_mut(&sid).is_some() {
-                        drain_sub(sid);
-                    }
-                } else {
-                    // sid isn't set, so drain the whole client
-                    self.connector.events_tx.try_send(Event::Draining).ok();
-                    self.is_draining = true;
-                    for (&sid, _) in self.subscriptions.iter_mut() {
-                        drain_sub(sid);
-                    }
+                    self.connection.enqueue_write_op(&ClientOp::Ping);
+                    // Messages may still be on their way, so keep the
+                    // subscription until the server answers behind the UNSUB.
+                    self.pong_observers.push_back(PongObserver::Drained(sid));
+                }
+            }
+            Command::Drain { sid: None } => {
+                self.connector.events_tx.try_send(Event::Draining).ok();
+                self.is_draining = true;
+                for &sid in self.subscriptions.keys() {
+                    self.connection
+                        .enqueue_write_op(&ClientOp::Unsubscribe { sid, max: None });
                 }
                 self.connection.enqueue_write_op(&ClientOp::Ping);
-                self.pong_observers.push_back(None);
+                self.pong_observers.push_back(PongObserver::None);
             }
             Command::Subscribe {
                 sid,

@@ -4,16 +4,15 @@ import { Manifest } from "@openai/agents/sandbox";
 import { UnixLocalSandboxClient } from "@openai/agents/sandbox/local";
 import { ModalSandboxSession } from "@openai/agents-extensions/sandbox/modal";
 import type { ModalRouterProviderCommand } from "@opengeni/contracts";
-import { SandboxChannelAService, type ChannelASession } from "../src/sandbox/channel-a";
-import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal";
+import { SandboxChannelAService } from "../src/sandbox/channel-a";
+import { type ChannelASession } from "../src/sandbox/channel-a/types";
+import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal/session-policy";
 import {
   installModalCommandSession,
   type installModalCommandSession as InstallModalCommandSession,
 } from "../src/sandbox/providers/modal-command-session";
-import {
-  RoutingSandboxSession,
-  type RoutingRetainedProcess,
-} from "../src/sandbox/routing/routing-session";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import { type RoutingRetainedProcess } from "../src/sandbox/routing/routing-session/types";
 import { WorkspaceTransferJobs } from "./support/workspace-transfer-fake";
 
 type Control = Parameters<typeof InstallModalCommandSession>[1];

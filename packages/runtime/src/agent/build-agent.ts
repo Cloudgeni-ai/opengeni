@@ -30,7 +30,7 @@ import {
   sandboxRepositoryRemovalHooks,
 } from "../repositories/attached-repositories";
 import type { RepositorySkillsContextState } from "../repository-skills-context";
-import { HUMAN_INPUT_TOOL_NAME } from "../run-events";
+import { HUMAN_INPUT_TOOL_NAME, withoutQuestionPriority } from "../run-events";
 import {
   composeRuntimeSkills,
   readRuntimeSkill,
@@ -54,6 +54,7 @@ import {
 } from "../tools/lazy-transport-install";
 import { applyMcpApprovalPolicy } from "../tools/mcp-approval-policy";
 import { installModelArgumentAdmission } from "../tools/model-argument-admission";
+import { onDemandMcpTool } from "../tools/on-demand-tool";
 import {
   installToolPreflightContainment,
   installUnattendedApprovalRefusal,
@@ -95,6 +96,7 @@ import type { BuildAgentOptions } from "./build-options";
 import { buildAgentCapabilitiesFromComposition } from "./capabilities";
 import {
   HUMAN_INPUT_AGENT_DECIDES_NOTE,
+  HUMAN_INPUT_CARDS_DESCRIPTION,
   HUMAN_INPUT_PARENT_DESCRIPTION,
   HUMAN_INPUT_SECRET_DESCRIPTION,
   HUMAN_INPUT_TOOL_DESCRIPTION,
@@ -289,6 +291,7 @@ export function buildOpenGeniAgent(
   const humanInputFeatures: HumanInputQuestionFeatures = {
     secrets: toolFamilies.secrets,
     skillReview: toolFamilies.skills === "manage",
+    decisionCards: options.decisionCards === true,
   };
   const humanInputTool = !toolFamilies.humanInput
     ? null
@@ -307,6 +310,7 @@ export function buildOpenGeniAgent(
               : options.subSession === undefined &&
                 `In a sub-session, y${HUMAN_INPUT_PARENT_DESCRIPTION.slice(1)}`,
             toolFamilies.secrets && HUMAN_INPUT_SECRET_DESCRIPTION,
+            options.decisionCards === true && HUMAN_INPUT_CARDS_DESCRIPTION,
           ]
             .filter((part): part is string => typeof part === "string")
             .join(" "),
@@ -332,13 +336,11 @@ export function buildOpenGeniAgent(
                     "Invalid request_human_input arguments. Call the tool again with valid JSON matching its schema.",
                   );
                 }
-                const parsed = RequestHumanInputToolInput.safeParse(input);
-                if (!parsed.success) {
-                  return ToolGuardrailFunctionOutputFactory.rejectContent(
-                    humanInputArgumentsRejection(input) ??
-                      "Invalid request_human_input arguments. Call the tool again with an object matching its schema.",
-                  );
-                }
+                // Not offered here, so a model that makes it up still gets to ask.
+                if (!humanInputFeatures.decisionCards) input = withoutQuestionPriority(input);
+                const rejection = humanInputArgumentsRejection(input);
+                if (rejection) return ToolGuardrailFunctionOutputFactory.rejectContent(rejection);
+                const parsed = { data: RequestHumanInputToolInput.parse(input) };
                 const approvalRejection = secretApprovalQuestionRejection(parsed.data);
                 if (approvalRejection) {
                   return ToolGuardrailFunctionOutputFactory.rejectContent(approvalRejection);
@@ -465,7 +467,8 @@ export function buildOpenGeniAgent(
     // tool-not-found) settles the timeline tool to "failed" rather than rendering
     // as success. Applies to every MCP server on this agent (session, first-party,
     // capability, codex_apps) since none set a server-level errorFunction.
-    mcpConfig: { errorFunction: mcpToolErrorFunction },
+    // A listed MCP tool becomes a runnable tool only when it is first needed.
+    mcpConfig: { errorFunction: mcpToolErrorFunction, functionToolFactory: onDemandMcpTool },
   } as const;
 
   if (settings.sandboxBackend === "none") {

@@ -78,7 +78,10 @@ export type {
   UseBrowserFrameStreamResult,
 } from "./hooks/use-browser-frame-stream";
 export { BrowserViewer } from "./components/browser-viewer";
-export type { BrowserViewerNotification, BrowserViewerProps } from "./components/browser-viewer";
+export type {
+  BrowserViewerNotification,
+  BrowserViewerProps,
+} from "./components/browser-viewer/types";
 export { InteractionInterventionBanner } from "./components/interaction-intervention-banner";
 export type { InteractionInterventionBannerProps } from "./components/interaction-intervention-banner";
 export { useComputerSessions } from "./hooks/use-computer-sessions";
@@ -101,4 +104,7 @@ export type {
   UseComputerFrameStreamResult,
 } from "./hooks/use-computer-frame-stream";
 export { ComputerViewer } from "./components/computer-viewer";
-export type { ComputerViewerNotification, ComputerViewerProps } from "./components/computer-viewer";
+export type {
+  ComputerViewerNotification,
+  ComputerViewerProps,
+} from "./components/computer-viewer/types";

@@ -4,9 +4,7 @@ import {
   resolveFirstPartyMcpToolPolicy,
 } from "@opengeni/config";
 import {
-  DEFAULT_FIRST_PARTY_MCP_TOOLS,
   type FirstPartyMcpToolName,
-  NO_REPLY_SENTINEL,
   isNoReplyText,
   resolveWorkspaceSessionToolDefaults,
 } from "@opengeni/contracts";
@@ -66,14 +64,6 @@ export const SLACK_SESSION_INSTRUCTIONS = [
   "Not every message needs a reply. When nothing useful remains to say (for example the message is meant for someone else, only acknowledges you, or asks you to stop or stay quiet), make your entire final response exactly NO_REPLY and nothing is posted to Slack.",
 ].join(" ");
 
-/**
- * The final response that ends a Slack task's turn without posting. A model
- * cannot reliably end with blank output, and blank output already means "no
- * result yet" to the delivery pump, so silence is an explicit token. It is the
- * same token that keeps a quiet automation run out of a chat.
- */
-export const SLACK_NO_REPLY_SENTINEL = NO_REPLY_SENTINEL;
-
 /** Whether model text is the no-reply token, tolerating Markdown wrapping. */
 export const isSlackNoReplyText = isNoReplyText;
 
@@ -126,11 +116,6 @@ const SLACK_TASK_READ_FIRST_PARTY_MCP_TOOLS = [
   "slack_bot_file_info",
   "slack_bot_file_content",
   "slack_bot_upload_file",
-] satisfies readonly FirstPartyMcpToolName[];
-
-export const SLACK_TASK_FIRST_PARTY_MCP_TOOLS = [
-  ...DEFAULT_FIRST_PARTY_MCP_TOOLS,
-  ...SLACK_TASK_READ_FIRST_PARTY_MCP_TOOLS,
 ] satisfies readonly FirstPartyMcpToolName[];
 
 /**

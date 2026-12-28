@@ -8,8 +8,8 @@ import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/sessio
 import {
   createModelResponseEventState,
   processModelResponseTerminalEvent,
-  type ModelCallContextSummaryDraft,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/response-terminal";
+import { type ModelCallContextSummaryDraft } from "../src/activities/agent-turn/model-usage/identity";
 useNoSessionUsageLimitForFakeDatabases();
 
 // The chat Details panel scales a request's breakdown to the chat's latest
@@ -76,8 +76,6 @@ async function respond(input: {
     providerApi: "responses",
     model: "gpt-5",
     externallyBilled: true,
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     renewLease: async () => undefined,
     leaseLost: () => false,
     leaseLostMessage: "lease lost",

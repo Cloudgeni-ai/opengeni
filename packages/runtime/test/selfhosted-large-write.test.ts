@@ -12,7 +12,7 @@ import {
 } from "../src/sandbox/selfhosted/control-rpc";
 import { renderSelfhostedFault } from "../src/sandbox/selfhosted/fault-rendering";
 import { applyDiff } from "@openai/agents";
-import { setSelfhostedApplyDiff } from "../src/sandbox/selfhosted/session";
+import { setSelfhostedApplyDiff } from "../src/sandbox/selfhosted/session/apply-diff";
 import { MockAgentResponder, SelfhostedSession } from "../src/sandbox";
 
 test.each([

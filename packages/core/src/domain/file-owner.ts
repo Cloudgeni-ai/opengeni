@@ -1,5 +1,6 @@
 import {
-  requireLiveAgentAttemptAuthorization,
+  requireLiveAgentAttempt,
+  type LiveAgentAttempt,
   SessionAuthorizationDeniedError,
 } from "../session-authorization";
 import {
@@ -9,6 +10,8 @@ import {
   getVisibleSessionAudience,
   isAgentAttemptLivenessFence,
   nestedAuthorityRefusalMessage,
+  readPrivateSubject,
+  type Database,
   type SessionRlsActorContext,
 } from "@opengeni/db";
 import type { AccessGrant, Permission } from "@opengeni/contracts";
@@ -28,6 +31,33 @@ export function agentPrivateFileOwnerSubjectId(
 ): string | null {
   if (slackPrivateOwnerSubjectId) return slackPrivateOwnerSubjectId;
   return learning.defaultScope === "personal" ? learning.subjectId : null;
+}
+
+/**
+ * The private files of an agent request, as its RLS actor carries them. The
+ * owner stays the owner after they left the workspace, so what the chat still
+ * makes is private to them; but nothing of theirs can be named or listed then
+ * (`privateFilesUnreadable`). Files already in the chat stay readable through
+ * the chat itself.
+ */
+export async function agentPrivateFileScope(
+  db: Database,
+  attempt: LiveAgentAttempt,
+  ownerSubjectId: string | null,
+): Promise<Pick<SessionRlsActorContext, "privateFileOwnerSubjectId" | "privateFilesUnreadable">> {
+  const { accountId, workspaceId } = attempt;
+  const readable =
+    ownerSubjectId === null ||
+    ownerSubjectId === attempt.privateSubject ||
+    // Usually the person the turn works for; a private Slack chat's owner can
+    // be someone else, whose access the attempt's own check doesn't cover.
+    (ownerSubjectId !== attempt.actor.initiatingHumanSubjectId &&
+      (await readPrivateSubject(db, { accountId, workspaceId, subjectId: ownerSubjectId })) !==
+        null);
+  return {
+    privateFileOwnerSubjectId: ownerSubjectId,
+    ...(readable ? {} : { privateFilesUnreadable: true }),
+  };
 }
 
 /**
@@ -87,7 +117,8 @@ export async function fileOwnerContextForAgent(
   const sessionId = grant.metadata?.sessionId;
   if (grant.principalKind !== "agent_attempt" || typeof sessionId !== "string")
     throw new Error("File access requires an exact agent attempt");
-  const attempt = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
+  const live = await requireLiveAgentAttempt(deps.db, grant, sessionId);
+  const attempt = live.actor;
   // The policy read goes through the database's own attempt fence. When the
   // turn moves on after the liveness check above passed, that fence refuses
   // instead: the same stale attempt, so the same refusal.
@@ -119,6 +150,15 @@ export async function fileOwnerContextForAgent(
     grant.workspaceId,
     sessionId,
   );
+  const files = await agentPrivateFileScope(
+    deps.db,
+    live,
+    agentPrivateFileOwnerSubjectId(snapshot, slackPrivateOwner),
+  );
+  // A request that only reads makes no file that needs its owner: without one,
+  // PostgreSQL itself hides every private file and generated image or video.
+  if (files.privateFilesUnreadable && permission === "files:read")
+    files.privateFileOwnerSubjectId = null;
   return {
     sessionAttachmentReadAccess: {
       sessionId,
@@ -128,6 +168,6 @@ export async function fileOwnerContextForAgent(
     subjectId: grant.subjectId,
     initiatingHumanSubjectId: attempt.initiatingHumanSubjectId,
     agentRootSessionId: attempt.callerRootSessionId,
-    privateFileOwnerSubjectId: agentPrivateFileOwnerSubjectId(snapshot, slackPrivateOwner),
+    ...files,
   };
 }

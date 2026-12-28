@@ -122,6 +122,8 @@ type Closure =
   | "worker_shutdown"
   | "worker_death"
   | "worker_death_exhausted"
+  | "attempt_returned"
+  | "attempt_returned_exhausted"
   | "deadline_rotation"
   | "setup_outcome_unknown"
   | "failed"
@@ -237,6 +239,20 @@ async function closedAttempt(
       maxRedispatches: closure === "worker_death" ? 3 : 0,
     });
     expect(recovered.action).toBe(closure === "worker_death" ? "recovering" : "exceeded");
+  } else if (closure === "attempt_returned" || closure === "attempt_returned_exhausted") {
+    // The attempt's activity ended without settling its turn.
+    if (closure === "attempt_returned_exhausted")
+      await shared.admin`update session_turns set metadata = metadata || jsonb_build_object(
+        'returnedAttempts', jsonb_build_object('count', 9, 'executionGeneration',
+          ${claim.turn.executionGeneration - 1}::int)) where id = ${claim.turn.id}`;
+    const recovered = await recoverSessionDispatch(client.db, grant.workspaceId, {
+      sessionId: session.id,
+      attemptId,
+      timeoutType: "HEARTBEAT",
+      maxRedispatches: 3,
+      returned: { exitReason: "placement_attempt_fenced" },
+    });
+    expect(recovered.action).toBe(closure === "attempt_returned" ? "recovering" : "exceeded");
   } else {
     const recovery = await requestSessionTurnRecovery(client.db, grant.workspaceId, {
       sessionId: session.id,
@@ -376,6 +392,18 @@ describe("a request left by a turn worker that went away", () => {
       const crashed = await closedAttempt({ operation });
       expect((await crashed.reconcile(true)).action).toBe("quiesced");
       expect(await admission(crashed.requestId)).toEqual({
+        provider_outcome: "rejected",
+        settled: true,
+      });
+    });
+  }
+
+  for (const closure of ["attempt_returned", "attempt_returned_exhausted"] as const) {
+    test(`a request left by an attempt closed as ${closure} is settled after the exit deadline`, async () => {
+      await expectPending(await closedAttempt({ closure, closedAgoMs: EXIT_DEADLINE_MS - 30_000 }));
+      const returned = await closedAttempt({ closure, operation: "editor.createFile" });
+      await returned.reconcile(true);
+      expect(await admission(returned.requestId)).toEqual({
         provider_outcome: "rejected",
         settled: true,
       });

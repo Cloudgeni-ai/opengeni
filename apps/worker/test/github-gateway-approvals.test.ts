@@ -42,5 +42,12 @@ describe("GitHub gateway approvals", () => {
     expect(note).toContain("Run the same command again");
     expect(note).toContain("Declined: Delete branch old");
     expect(note?.split("\n")).toHaveLength(3);
+    expect(
+      githubGatewayContinuationNote([
+        { ...base, status: "rejected", declinedSaying: "Wait for Kari's review." },
+      ])?.split("\n")[1],
+    ).toBe(
+      "- Declined: Merge pull request #12 in acme/app. Do not run the same command again. The person said: Wait for Kari's review.",
+    );
   });
 });

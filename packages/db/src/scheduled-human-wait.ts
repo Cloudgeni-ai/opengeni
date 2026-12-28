@@ -120,19 +120,6 @@ export async function scheduledRunHumanWaitsInRlsContext(
   return rows.map(humanWaitFromRow).filter((wait) => wait !== null);
 }
 
-/** Read-time projection for run listings: run id -> its current human wait. */
-export async function listScheduledRunHumanWaits(
-  db: Database,
-  workspaceId: string,
-  runIds: readonly string[],
-): Promise<Map<string, ScheduledRunHumanWait>> {
-  if (runIds.length === 0) return new Map();
-  const waits = await withWorkspaceRls(db, workspaceId, (scopedDb) =>
-    scheduledRunHumanWaitsInRlsContext(scopedDb, workspaceId, { runIds }),
-  );
-  return new Map(waits.map((wait) => [wait.runId, wait]));
-}
-
 export type ScheduledTaskHumanWaitAttentionRow = ScheduledRunHumanWait & {
   taskId: string;
   taskName: string;

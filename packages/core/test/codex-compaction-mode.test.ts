@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { resolveWorkspaceCodexCompactionDefault } from "@opengeni/contracts";
-import { sessionNeedsPortableModelSwitch } from "../src/domain/sessions";
+import { sessionNeedsPortableModelSwitch } from "../src/domain/sessions/model-policy";
 
 describe("resolveWorkspaceCodexCompactionDefault", () => {
   test("defaults to remote_v2 when unset", () => {

@@ -3,14 +3,30 @@
 // deletes them with the rest of what the account left in flight, so nothing
 // of theirs is sent, or shown, after they leave.
 
+import {
+  DECISION_CARDS_DRAFTS_PREFIX,
+  DECISION_CARDS_UNSENT_PREFIX,
+} from "@opengeni/react/decision-cards-model";
+
 /** The storage this needs: the app's AsyncStorage. */
 export interface UnsentStorage {
   getAllKeys(): Promise<readonly string[]>;
   multiRemove(keys: readonly string[]): Promise<void>;
 }
 
-/** Keys the composer keeps in flight: unsent messages and unconfirmed sends. */
-const IN_FLIGHT_PREFIXES = ["opengeni.optimistic-sends.v1:", "opengeni.pending-composer.v1:"];
+/** Keys kept in flight: unsent messages, unconfirmed sends, and answers and words on cards. */
+const IN_FLIGHT_PREFIXES = [
+  "opengeni.optimistic-sends.v1:",
+  "opengeni.pending-composer.v1:",
+  DECISION_CARDS_UNSENT_PREFIX,
+  DECISION_CARDS_DRAFTS_PREFIX,
+];
+
+/** What signing out says about cards with an answer or words that haven't been sent; empty for none. */
+export function unsentCardsWarning(count: number): string {
+  if (count === 0) return "";
+  return `\n\nWhat you answered or wrote on ${count === 1 ? "1 card" : `${count} cards`} hasn't been sent and will be deleted.`;
+}
 
 /** Delete the account's unsent messages from the device. Never throws. */
 export async function forgetAccountUnsentMessages(

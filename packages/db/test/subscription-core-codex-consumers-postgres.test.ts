@@ -1798,6 +1798,49 @@ describe.skipIf(!realDb)("remaining Codex consumers on the shared core", () => {
     }
   });
 
+  test("Apps use a token that still works while it is being refreshed, and when a refresh fails", async () => {
+    const org = await organization();
+    const connectionId = await sharedConnection(org, "apps-ahead");
+    const scope = { accountId: org.accountId, workspaceId: org.sharedWorkspaceId };
+    await designateSubscriptionCoreCodexApps(client!.db, {
+      ...scope,
+      connectionId,
+      subjectId: org.ownerSubjectId,
+      expectedVersion: 0,
+    });
+    let asked = 0;
+    const token = () =>
+      subscriptionCoreCodexAppsRequestAuth(
+        client!.db,
+        settings,
+        { ...scope, connectionId },
+        {
+          refresh: async () => {
+            asked += 1;
+            throw new Error("provider down");
+          },
+        },
+      ).withAuthorization(async (current) => current);
+    // Inside the five-minute refresh window; another process holds the lease.
+    await shared!.admin`update subscription_connections
+      set expires_at = now() + interval '4 minutes', refresh_lease_owner = gen_random_uuid(),
+        refresh_lease_generation = 1, refresh_lease_expires_at = now() + interval '1 minute'
+      where id = ${connectionId}::uuid`;
+    const held = await token();
+    expect(held.chatgptAccountId).toBe("chatgpt-apps-ahead");
+    expect(asked).toBe(0);
+    await shared!.admin`update subscription_connections
+      set refresh_lease_expires_at = now() - interval '1 second' where id = ${connectionId}::uuid`;
+    // Its own attempt fails, and the next one falls into the pause after it.
+    expect(await token()).toEqual(held);
+    expect(await token()).toEqual(held);
+    expect(asked).toBeGreaterThan(0);
+    // Without a working token the failure is the answer.
+    await shared!.admin`update subscription_connections
+      set expires_at = now() - interval '1 second' where id = ${connectionId}::uuid`;
+    await expect(token()).rejects.toThrow("provider down");
+  });
+
   test("a session pin wakes only that session's waiter; failed wakes are logged (L4)", async () => {
     const org = await organization();
     const connectionId = await sharedConnection(org, "pin-wake");

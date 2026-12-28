@@ -130,7 +130,7 @@ describe("textFieldSelectionColors", () => {
   test("every themed text field takes the theme's caret and selection colors", () => {
     const root = join(import.meta.dir, "../src");
     const files = ["timeline", "meetings"].flatMap((dir) =>
-      readdirSync(join(root, dir))
+      readdirSync(join(root, dir), { recursive: true, encoding: "utf8" })
         .filter((name) => name.endsWith(".tsx"))
         .map((name) => join(root, dir, name)),
     );

@@ -15,8 +15,6 @@ export const APP_ACTIVITY_EVENT_TYPES = [
   "app.record.removed",
   "app.sql.changed",
 ] as const;
-export type AppActivityEventType = (typeof APP_ACTIVITY_EVENT_TYPES)[number];
-
 /** Record data kept on a fact; larger records set `recordTruncated` instead. */
 export const APP_ACTIVITY_RECORD_BYTES = 4096;
 /** Facts one write transaction records at most (a batch has at most 100 operations). */

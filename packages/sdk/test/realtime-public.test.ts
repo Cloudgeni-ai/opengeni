@@ -39,14 +39,13 @@ describe("@opengeni/sdk/realtime", () => {
 
   test("selects the exact transport and owner namespace for every public model", () => {
     for (const model of MODELS) {
-      const expected =
-        model === "opengeni-azure/gpt-live-1"
-          ? "azure-live"
-          : model.startsWith("opengeni-openai/") || model.startsWith("workspace-openai/")
-            ? "gpt-live"
-            : model === "gpt-live-1-boulder-alpha"
-              ? "codex"
-              : "websocket";
+      const expected = model.startsWith("opengeni-azure/")
+        ? "azure-live"
+        : model.startsWith("opengeni-openai/") || model.startsWith("workspace-openai/")
+          ? "gpt-live"
+          : model === "gpt-live-1-boulder-alpha"
+            ? "codex"
+            : "websocket";
       expect(sessionRealtimeTransportKind(model)).toBe(expected);
       expect(sessionRealtimeUsesWebrtc(model)).toBe(expected !== "websocket");
       // Persisted owner keys keep their historical per-provider namespaces.

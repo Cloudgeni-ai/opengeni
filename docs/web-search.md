@@ -442,7 +442,7 @@ result and the worker logs `web search usage settlement failed`.
 Paid tools always cost credit. On a turn whose model Opengeni pays for (cost
 class `credits`) while credit billing is active, hosted search would otherwise
 run free, so one check point, `paidHostedToolsChargeCredits` in
-`packages/config/src/index.ts`, switches such turns to billed tools:
+`packages/config/src/settings/deployment-policies.ts`, switches such turns to billed tools:
 
 - **Provider tools replace hosted search** whenever the turn gets them, as
   with `OPENGENI_WEB_SEARCH_PREFER=provider`.

@@ -16,7 +16,7 @@ import {
   codemodeRefusedBearerKey,
   temporaryCodemodeRefusedBearerStore,
   type AttemptToolDefinition,
-} from "../src";
+} from "../src/index";
 
 const scope = {
   accountId: "11111111-1111-4111-8111-111111111111",
@@ -89,6 +89,44 @@ describe("CodemodeClient", () => {
       expect(authorizations).toEqual(["Bearer transient-attempt-bearer"]);
     } finally {
       server.stop(true);
+    }
+  });
+
+  test("warns about ignored arguments beside a result that stays the tool's own", async () => {
+    const catalog = createAttemptToolEnvironment({
+      scope,
+      generation: 1,
+      definitions: [definition],
+    }).catalog;
+    const operationId = "66666666-6666-4666-8666-666666666666";
+    const note = "Ignored, not arguments of this tool: limt.";
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      for (const settledBy of ["submission", "read"] as const) {
+        warn.mockClear();
+        const headers = { "x-opengeni-ignored-arguments": JSON.stringify(note) };
+        const completed = operation(operationId, catalog.digest, "completed");
+        const client = new CodemodeClient({
+          baseUrl: "https://api.example.test/codemode",
+          token: "token",
+          fetch: (async (input, init) => {
+            if (String(input).endsWith("/catalog")) return Response.json(catalog);
+            if (init?.method !== "POST") return Response.json(completed, { headers });
+            return settledBy === "submission"
+              ? Response.json({ operation: completed, dispatch: "terminal" }, { headers })
+              : Response.json({
+                  operation: operation(operationId, catalog.digest, "running"),
+                  dispatch: "accepted",
+                });
+          }) as typeof fetch,
+          pollIntervalMs: 50,
+        });
+        const result = await client.call(definition.identity, { query: "hello" }, { operationId });
+        expect(result).toEqual({ content: [{ type: "text", text: "found" }] });
+        expect(warn.mock.calls).toEqual([[`[codemode] search: ${note}`]]);
+      }
+    } finally {
+      warn.mockRestore();
     }
   });
 

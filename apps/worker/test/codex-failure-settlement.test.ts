@@ -16,12 +16,12 @@ import {
 } from "@opengeni/runtime";
 import * as parentWake from "../src/activities/parent-wake";
 
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
-  OBJECT_STORAGE_UNAVAILABLE_CODE,
   providerRecoveryResult,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-recovery";
+import { OBJECT_STORAGE_UNAVAILABLE_CODE } from "../src/activities/agent-turn/errors";
 import { retainedAttachmentReadError } from "../src/activities/retained-image-unavailable";
 
 const { CommandStartOutcomeUnknownError } = createRequire(import.meta.resolve("@opengeni/runtime"))(

@@ -8,12 +8,11 @@ import {
 } from "@openai/agents";
 import { getToolSearchExecution, getToolSearchProviderCallId } from "@openai/agents-core/utils";
 import { type ResolvedModelProvider, type Settings, configuredProviders } from "@opengeni/config";
+import { CompactionProviderResponseError, EmptyCompactionSummaryError } from "./errors";
 import {
-  CompactionProviderResponseError,
-  EmptyCompactionSummaryError,
   buildRemoteCompactionV2PromptInput,
   extractRemoteCompactionV2OutputItem,
-} from "../context-compaction";
+} from "./remote-v2";
 import { stripProviderItemId } from "../model-input";
 import { notifyModelRequestCapture, withModelRequestCapture } from "../model-request-capture";
 import { type ModelResponseUsage, modelResponseUsageFromResponse } from "../run-events";

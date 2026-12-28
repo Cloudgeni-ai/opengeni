@@ -90,16 +90,7 @@ export function ConsoleSignInRoute({ search }: { search: ConsoleSignInSearch }) 
               <Button type="button" onClick={() => void handOff()}>
                 Try again
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  // Sign-out returns home; come back here to sign in as
-                  // someone else, and Console's sign-in continues.
-                  const request = window.location.href;
-                  void context.handleManagedSignOut().then(() => window.location.replace(request));
-                }}
-              >
+              <Button type="button" variant="ghost" onClick={() => void context.signOutHere()}>
                 Use another account
               </Button>
             </div>

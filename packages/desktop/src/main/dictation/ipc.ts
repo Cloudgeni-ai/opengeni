@@ -127,6 +127,9 @@ export function parseDictationReport(value: unknown): DesktopDictationReport | n
         phase: "done",
         text: report.text.slice(0, 200_000),
         ...(audio ? { audio } : {}),
+        ...(typeof report.notice === "string" && report.notice.trim()
+          ? { notice: report.notice.slice(0, 300) }
+          : {}),
       };
     }
     case "failed":

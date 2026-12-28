@@ -6,7 +6,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   createRigVerificationActivities,
   RigVerificationTargetNotFoundError,
-} from "../src/activities/rig-verification";
+} from "../src/activities/rig-verification/activities";
 
 // A verification started for a version or change that is not in the workspace
 // it names can neither verify nor record anything. It fails as a named error

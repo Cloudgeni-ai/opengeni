@@ -10,6 +10,7 @@ import {
   API_IMAGE_COMMAND_ENTRIES,
   API_PROCESS_COMMAND_EXTERNALS,
   API_PROCESS_SCRIPT_COMMANDS,
+  API_UNLOADED_FILES,
   BAKED_AGENT_DIRECTORY,
   WORKER_RUNTIME_EXTERNALS,
   WORKER_UNLOADED_DEPENDENCIES,
@@ -238,6 +239,23 @@ test("the worker closure leaves out only the workflow compiler and LiteParse's f
   expect(unloaded("package.json")).toBe(false);
   // The per-platform package, whose build the loader resolves first, is kept whole.
   expect(Object.keys(WORKER_UNLOADED_FILES)).toEqual(["@llamaindex/liteparse"]);
+});
+
+test("the API closure leaves out only ExcelJS's browser bundles", async () => {
+  expect(Object.keys(API_UNLOADED_FILES)).toEqual(["exceljs"]);
+  const unloaded = API_UNLOADED_FILES.exceljs!;
+  expect(unloaded("dist/exceljs.js")).toBe(true);
+  expect(unloaded("dist/exceljs.bare.min.js")).toBe(true);
+  expect(unloaded("dist/es5/index.js")).toBe(false);
+  expect(unloaded("lib/exceljs.nodejs.js")).toBe(false);
+  // The server entry must never point into what is left out.
+  const manifest = JSON.parse(
+    await readFile(
+      join(repositoryRoot, "packages/artifact-tool/node_modules/exceljs/package.json"),
+      "utf8",
+    ),
+  );
+  expect(manifest.main).toBe("./excel.js");
 });
 
 test("both images ship the 1Password SDK as a package, so its WASM core travels with it", () => {

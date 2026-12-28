@@ -1,4 +1,5 @@
 import { CODEX_TRANSPORT_ERROR_HEADER } from "./transport-headers";
+import { CODEX_USAGE_LIMIT_ERROR_TYPE, codexUsageLimitResetSeconds } from "./usage-limit";
 
 const NON_RETRYABLE_SSE_ERROR_CODES = new Set([
   "bio_policy",
@@ -45,6 +46,7 @@ export type CodexSseFailureProjection = {
     event_type?: string;
     response_id?: string;
     response_status?: string;
+    resets_in_seconds?: number;
     diagnostic_truncated?: true;
   };
   headers: Headers;
@@ -94,6 +96,12 @@ export function codexSseFailureProjection(
     (codeField.value?.length ? codeField.value : undefined) ??
     (providerType?.length ? providerType : undefined) ??
     fallbackCode;
+  const resetsInSeconds =
+    code === CODEX_USAGE_LIMIT_ERROR_TYPE || providerType === CODEX_USAGE_LIMIT_ERROR_TYPE
+      ? codexUsageLimitResetSeconds(record)
+      : undefined;
+  const projectedKeys = ["type", "code", "message", "param"];
+  if (resetsInSeconds !== undefined) projectedKeys.push("resets_in_seconds", "resets_at");
   const diagnosticTruncated =
     typeField.truncated ||
     codeField.truncated ||
@@ -102,7 +110,7 @@ export function codexSseFailureProjection(
     eventTypeField.truncated ||
     responseIdField.truncated ||
     responseStatusField.truncated ||
-    Object.keys(record).some((key) => !["type", "code", "message", "param"].includes(key)) ||
+    Object.keys(record).some((key) => !projectedKeys.includes(key)) ||
     (rawError !== null &&
       rawError !== undefined &&
       typeof rawError !== "string" &&
@@ -115,6 +123,7 @@ export function codexSseFailureProjection(
     ...(eventTypeField.value?.length ? { event_type: eventTypeField.value } : {}),
     ...(responseIdField.value?.length ? { response_id: responseIdField.value } : {}),
     ...(responseStatusField.value?.length ? { response_status: responseStatusField.value } : {}),
+    ...(resetsInSeconds !== undefined ? { resets_in_seconds: resetsInSeconds } : {}),
     ...(diagnosticTruncated ? { diagnostic_truncated: true } : {}),
   };
   const status =
@@ -180,6 +189,9 @@ export class CodexStreamingTerminalError extends Error {
       ...(projection.error.response_id ? { response_id: projection.error.response_id } : {}),
       ...(projection.error.response_status
         ? { response_status: projection.error.response_status }
+        : {}),
+      ...(projection.error.resets_in_seconds !== undefined
+        ? { resets_in_seconds: projection.error.resets_in_seconds }
         : {}),
       ...(projection.error.diagnostic_truncated ? { diagnostic_truncated: true } : {}),
     };

@@ -11,6 +11,7 @@
  * run `bun run check:web-bundle-budget`, and replace that page's measurement
  * with the new one in the same PR, saying why in the PR.
  */
+import { appendFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 
@@ -139,6 +140,14 @@ export type PageGraph = Readonly<{
  * 17.5 KB raw (4.6 KB gzip) to the chat page and 3.9 KB raw (0.9 KB gzip) to
  * those Console pages, with no new files; the other pages except members and
  * usage stay inside their headroom.
+ * All Console pages were measured again on 22 Dec 2026, when they stopped
+ * loading the chat's model policy, rail context and machine hooks for the icons
+ * beside them: 57 KB raw (17 KB gzip) and five files less on each.
+ * The two chat pages were measured again on 26 Dec 2026, when a chat learned to
+ * show the decision cards that wait in it. The chip and what counts for it add
+ * about 13-15 KB raw (4 KB gzip). The stack itself loads only once a card waits,
+ * which shifts the entry-aware split and adds two small shared chunks, on main's
+ * 158 and 181 files then, the second already at its limit.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_399_335, gzip: 637_345, files: 54 } },
@@ -148,7 +157,19 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 14 Dec 2026: the shared session view's guided setup card and review (job
     // sources, cloud lines, plan, run now) and the agent setup SDK calls (#8916).
     // Measured again on 15 Dec 2026 with #8971's card checkout.
-    measured: { raw: 5_419_251, gzip: 1_597_778, files: 156 },
+    // 22 Dec 2026: the largest chat hooks and pages became named hooks, whose
+    // property names stay in the bundle: about 68 KB raw (18 KB gzip) here and
+    // on the new-chat page, while the first load every page shares is 42 KB raw
+    // (13 KB gzip) smaller.
+    // 24 Dec 2026: the workspace's own archive time and "Never archive
+    // automatically" in the chat's menus: about 5 KB of code. They also shift
+    // the entry-aware split, which brings a few small meeting and dictation
+    // helpers and longer import lists: in all about 25 KB raw (10 KB gzip) and
+    // three files here and on the new-chat page, on main's 5.48 MB and 5.82 MB
+    // raw then.
+    // 24 Dec 2026: decision cards; their words, rules and the inbox count add 30 KB
+    // raw (10 KB gzip) and two files here, and 10 KB raw (3 KB gzip) to every page.
+    measured: { raw: 5_590_261, gzip: 1_639_446, files: 160 },
   },
   {
     name: "new chat in a workspace",
@@ -158,8 +179,13 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "src/routes/session-route.tsx",
     ],
     // 14 Dec 2026: as chat opened directly, plus the featured agent cards (#8916).
-    // 19 Dec 2026: fits main 1525a248's measurement.
-    measured: { raw: 5_705_963, gzip: 1_691_895, files: 176 },
+    // 22 Dec 2026: as chat opened directly, the named hooks.
+    // 23 Dec 2026: a person's own shortcuts. Their code joins chunks this page
+    // already had, but shifts how entry-aware splitting groups the transcript's
+    // Markdown and motion code: two files more than main's 176, bytes unchanged.
+    // 24 Dec 2026: as chat opened directly, "Never archive automatically".
+    // 24 Dec 2026: decision cards, as above.
+    measured: { raw: 5_930_325, gzip: 1_750_739, files: 183 },
   },
   {
     name: "sign-in page",
@@ -172,19 +198,22 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 14 Dec 2026: the shared session view's guided setup card, its job sources
     // and cloud rows, and the agent setup contract and SDK calls it uses (#8916).
     // 19 Dec 2026: fits main 78fa43e6's measurement.
-    measured: { raw: 2_826_759, gzip: 781_943, files: 85 },
+    // 24 Dec 2026: decision cards, as above.
+    measured: { raw: 2_696_974, gzip: 731_123, files: 78 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
     // 14 Dec 2026: as Console opened directly (#8916).
-    measured: { raw: 2_826_335, gzip: 781_818, files: 84 },
+    // 24 Dec 2026: decision cards, as above.
+    measured: { raw: 2_696_537, gzip: 731_010, files: 77 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
     // 14 Dec 2026: as Console opened directly (#8916).
-    measured: { raw: 2_847_469, gzip: 789_076, files: 86 },
+    // 24 Dec 2026: decision cards, as above.
+    measured: { raw: 2_716_216, gzip: 737_936, files: 79 },
   },
   {
     name: "Console agent opened directly",
@@ -192,7 +221,8 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 14 Dec 2026: the agent page's guided setup (setup review, trigger summary,
     // tool picker and connect cards) and the featured ready-made agents (#8916).
     // 19 Dec 2026: fits main 78fa43e6's measurement.
-    measured: { raw: 2_863_593, gzip: 796_089, files: 89 },
+    // 24 Dec 2026: decision cards, as above.
+    measured: { raw: 2_739_886, gzip: 746_545, files: 82 },
   },
   {
     name: "Console members or usage opened directly",
@@ -208,7 +238,10 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // 19 Dec 2026: the clearer run controls; against main's 2.98 MB raw
     // (838.9 KB gzip, 107 files) then it adds about 19 KB raw (7.1 KB gzip)
     // and two files, which left its gzip headroom.
-    measured: { raw: 3_003_107, gzip: 845_962, files: 109 },
+    // 24 Dec 2026: decision cards. The card screens load on demand; their words
+    // and what the inbox count needs join shared chunks: about 20 KB raw (7 KB
+    // gzip) and four files, on main's 2.84 MB raw (785 KB gzip, 97 files) then.
+    measured: { raw: 2_861_605, gzip: 792_035, files: 101 },
   },
 ];
 
@@ -255,50 +288,90 @@ export function pageFiles(manifest: Manifest, keys: Iterable<string>): Set<strin
 
 export type Size = { raw: number; gzip: number };
 
-export function checkBudgets(input: {
+export type Measurements = {
   pages: ReadonlyMap<string, Size & { files: number }>;
   firstLoadFileGzip: number;
   lazyChunk: Size;
   cssGzip: number;
-}): string[] {
-  const failures: string[] = [];
-  const over = (label: string, actual: number, measured: number, limit: number) => {
-    if (actual > limit) {
-      failures.push(`${label}: ${actual} exceeds ${limit} (measured ${measured} plus headroom)`);
-    }
-  };
+};
+
+type Unit = "raw" | "gzip" | "files";
+export type BudgetLine = {
+  label: string;
+  unit: Unit;
+  actual: number;
+  measured: number;
+  limit: number;
+};
+
+/** Every measured number beside its limit. */
+export function budgetLines(input: Measurements): BudgetLine[] {
+  const lines: BudgetLine[] = [];
+  const bytes = (label: string, unit: "raw" | "gzip", actual: number, measured: number) =>
+    lines.push({ label, unit, actual, measured, limit: budgetFor(measured) });
   for (const page of PAGE_GRAPHS) {
     const actual = input.pages.get(page.name);
     if (!actual) throw new Error(`no measurement for ${page.name}`);
-    over(`${page.name} raw bytes`, actual.raw, page.measured.raw, budgetFor(page.measured.raw));
-    over(`${page.name} gzip bytes`, actual.gzip, page.measured.gzip, budgetFor(page.measured.gzip));
-    if (actual.files > page.measured.files + FILE_HEADROOM) {
-      failures.push(
-        `${page.name} files: ${actual.files} exceeds ${page.measured.files + FILE_HEADROOM} (measured ${page.measured.files} plus ${FILE_HEADROOM})`,
-      );
-    }
+    bytes(`${page.name} raw bytes`, "raw", actual.raw, page.measured.raw);
+    bytes(`${page.name} gzip bytes`, "gzip", actual.gzip, page.measured.gzip);
+    lines.push({
+      label: `${page.name} files`,
+      unit: "files",
+      actual: actual.files,
+      measured: page.measured.files,
+      limit: page.measured.files + FILE_HEADROOM,
+    });
   }
   const files = FILE_MEASUREMENTS;
-  over(
-    "largest first-load file gzip",
-    input.firstLoadFileGzip,
-    files.firstLoadFileGzip,
-    budgetFor(files.firstLoadFileGzip),
+  bytes("largest first-load file gzip", "gzip", input.firstLoadFileGzip, files.firstLoadFileGzip);
+  bytes("largest lazy chunk raw", "raw", input.lazyChunk.raw, files.lazyChunkRaw);
+  bytes("largest lazy chunk gzip", "gzip", input.lazyChunk.gzip, files.lazyChunkGzip);
+  bytes("largest stylesheet gzip", "gzip", input.cssGzip, files.cssGzip);
+  return lines;
+}
+
+export function checkBudgets(input: Measurements): string[] {
+  return budgetLines(input)
+    .filter((line) => line.actual > line.limit)
+    .map((line) => {
+      const headroom = line.unit === "files" ? FILE_HEADROOM : "headroom";
+      return `${line.label}: ${line.actual} exceeds ${line.limit} (measured ${line.measured} plus ${headroom})`;
+    });
+}
+
+/**
+ * Room at or below this is worth a warning. In the 138 batch and main builds of
+ * 20-24 Dec 2026, about three in four builds that grew a page grew it by no more
+ * than this. It stays under the 8 KiB a new measurement starts with, so a page
+ * that hasn't grown never warns.
+ */
+export const LOW_ROOM: Readonly<Record<Unit, number>> = {
+  raw: 8 * KIB - 1,
+  gzip: 2 * KIB,
+  files: 0,
+};
+
+/** The run summary for a build that fits but is close to a limit, or null. */
+export function lowRoomSummary(input: Measurements): string | null {
+  const low = budgetLines(input).filter(
+    (line) => line.actual <= line.limit && line.limit - line.actual <= LOW_ROOM[line.unit],
   );
-  over(
-    "largest lazy chunk raw",
-    input.lazyChunk.raw,
-    files.lazyChunkRaw,
-    budgetFor(files.lazyChunkRaw),
-  );
-  over(
-    "largest lazy chunk gzip",
-    input.lazyChunk.gzip,
-    files.lazyChunkGzip,
-    budgetFor(files.lazyChunkGzip),
-  );
-  over("largest stylesheet gzip", input.cssGzip, files.cssGzip, budgetFor(files.cssGzip));
-  return failures;
+  if (low.length === 0) return null;
+  const shown = (line: BudgetLine, value: number) =>
+    line.unit === "files" ? String(value) : `${(value / KIB).toFixed(1)} KiB`;
+  return [
+    "### Web bundle close to its limit",
+    "",
+    "This build passes. The next pull requests that grow these pages may not fit together.",
+    "",
+    "| Budget | Size | Limit | Room left |",
+    "| --- | ---: | ---: | ---: |",
+    ...low.map(
+      (line) =>
+        `| ${line.label} | ${shown(line, line.actual)} | ${shown(line, line.limit)} | ${shown(line, line.limit - line.actual)} |`,
+    ),
+    "",
+  ].join("\n");
 }
 
 async function main(): Promise<void> {
@@ -367,6 +440,17 @@ async function main(): Promise<void> {
       "If the growth is intended, replace the measurement in scripts/web-bundle-budget.ts and say why in the PR.",
     );
     process.exit(1);
+  }
+  // Only pushes (batches, main and release branches): a pull request's own build
+  // says nothing about what is queued beside it.
+  const { GITHUB_EVENT_NAME, GITHUB_STEP_SUMMARY } = process.env;
+  const lowRoom = lowRoomSummary({ pages, firstLoadFileGzip, lazyChunk, cssGzip });
+  if (lowRoom && GITHUB_STEP_SUMMARY && GITHUB_EVENT_NAME === "push") {
+    try {
+      appendFileSync(GITHUB_STEP_SUMMARY, `${lowRoom}\n`);
+    } catch (error) {
+      console.warn("could not write the run summary", error);
+    }
   }
 }
 

@@ -12,7 +12,7 @@ import { sql } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { ApiHttpError } from "../http/api-error";
-import { managedPasskeySignInOffered } from "../routes/managed-passkeys";
+import { managedPasskeySignInOffered } from "./managed-passkeys";
 
 /* ----------------------------------------------------------------------------
    Admin step-up (CASA 3.3.1). An organization owner or admin, or a workspace

@@ -18,8 +18,8 @@ import {
 } from "@opengeni/sdk/editable-artifacts";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
+import { PresentationProjectionArtifactSurface } from "./presentation-editor";
 import {
-  PresentationProjectionArtifactSurface,
   type PresentationCommit,
   type PresentationCommitHandler,
   type PresentationEditorProjection,
@@ -31,7 +31,7 @@ import {
   type PresentationProjectionRichText,
   type PresentationProjectionTextStyle,
   type PresentationSlideProjection,
-} from "./presentation-editor";
+} from "./presentation-editor/types";
 import { PresentationSlideViewer } from "./presentation-slide-viewer";
 import { cn } from "../../lib/cn";
 import { EditableArtifactDownloadButton, type EditableArtifactDownload } from "./artifact-download";
@@ -706,7 +706,14 @@ function projectPresentationSlide(
     stack.delete(node.id);
     return result;
   };
-  const elements = (children.get(null) ?? []).map(projectNode);
+  // Inherited placeholders are prompts for slide content, so a slide doesn't
+  // show them, as in PowerPoint and in the PowerPoint export.
+  const elements = (children.get(null) ?? []).flatMap((node) => {
+    const element = projectNode(node);
+    return node.inherited && node.content.kind === "shape" && node.content.placeholder !== null
+      ? []
+      : [element];
+  });
   if (visited.size !== scene.nodes.length) {
     throw new Error("Presentation slide contains orphaned hierarchy nodes");
   }

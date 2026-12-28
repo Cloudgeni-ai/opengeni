@@ -95,10 +95,3 @@ export function videoGenerationCapabilitiesForPolicy(input: {
     models,
   });
 }
-
-export function assertKnownVideoGenerationModelIds(modelIds: readonly string[]): void {
-  const known = new Set(VIDEO_GENERATION_MODEL_CATALOG.map((model) => model.modelId));
-  for (const modelId of modelIds) {
-    if (!known.has(modelId)) throw new Error(`Unknown video generation model: ${modelId}`);
-  }
-}

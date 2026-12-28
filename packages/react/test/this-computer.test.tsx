@@ -252,12 +252,16 @@ test("the words come from the host's message catalog, English otherwise", () => 
     messages: {
       "thisComputer.title": "Utiliser cet ordinateur",
       "thisComputer.ready": "Les agents peuvent utiliser {machineName}",
+      "thisComputer.stalledTitle": "Connexion impossible à {machineName}",
+      "thisComputer.computerUse.stalled.server": "{machineName} n'est pas encore visible",
     },
   });
   const labels = defaultThisComputerLabels(french);
   expect(labels.title).toBe("Utiliser cet ordinateur");
   expect(labels.ready("Mac de Léa")).toBe("Les agents peuvent utiliser Mac de Léa");
   expect(labels.turnOn).toBe("Turn on");
+  expect(labels.stalledTitle("Mac de Léa")).toBe("Connexion impossible à Mac de Léa");
+  expect(labels.stalled("server", "Mac de Léa")).toBe("Mac de Léa n'est pas encore visible");
   expect(defaultThisComputerLabels().done("Ada's Mac", "macos")).toBe(
     "Agents can now use Ada's Mac. Pause any time from the menu bar.",
   );
@@ -425,7 +429,7 @@ test("a connection the app can't verify says why, and only a network failure say
       onSetup={() => undefined}
     />,
   );
-  expect(signedOut).toContain("Turning on Kari&#x27;s Mac");
+  expect(signedOut).toContain("Connecting Kari&#x27;s Mac");
   expect(signedOut).toContain("Sign in again");
   expect(signedOut).not.toContain("Couldn&#x27;t reach");
 });

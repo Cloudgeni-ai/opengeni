@@ -935,7 +935,7 @@ export function useSandboxWorkspaceTabs(
               result={terminal}
               terminalCapability={capabilities?.Terminal ?? null}
               onActivate={() => requestWarmIntent("warmTerminal")}
-              onReconnectNeeded={caps.renegotiate}
+              onReconnectNeeded={caps.refreshStreams}
               showHeader
               shell={capabilities?.Terminal.shell ?? undefined}
               liveness={liveness}
@@ -1076,6 +1076,7 @@ export function useSandboxWorkspaceTabs(
     caps.viewerCapReached,
     caps.viewerCapReason,
     caps.renegotiate,
+    caps.refreshStreams,
     filesWarmRequested,
     requestWarmIntent,
     wakeFiles,

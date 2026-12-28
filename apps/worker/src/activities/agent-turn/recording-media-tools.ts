@@ -18,7 +18,7 @@ import type { Database, RecordingMediaIndex } from "@opengeni/db";
 import { RECORDING_EXCERPT_AUDIO_META_KEY } from "@opengeni/runtime";
 import type { ObjectStorage } from "@opengeni/storage";
 import { z } from "zod";
-import { retainSessionScreenshot } from "../retained-screenshots";
+import { retainSessionScreenshot } from "../retained-screenshots/history";
 import {
   cutRecordingAudioExcerpt,
   RECORDING_AUDIO_MAX_DECODE_MILLISECONDS,

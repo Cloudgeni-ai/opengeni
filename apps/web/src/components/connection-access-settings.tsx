@@ -5,8 +5,6 @@ import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from
 import { toast } from "sonner";
 
 import { ModelsFormPage } from "@opengeni/react/app/components/models/models-ui";
-import { RowButton } from "@opengeni/react/ui/page-actions";
-import { Button } from "@opengeni/react/ui/button";
 import { ChoiceCard, ChoiceCards } from "@opengeni/react/ui/choice-cards";
 import { ErrorMessage, TechnicalDetails } from "@opengeni/react/ui/error-message";
 import { CheckboxField, FieldStack } from "@opengeni/react/ui/field";
@@ -30,6 +28,7 @@ import {
   isPermissionDenied,
   userErrorTextWithoutReference,
 } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 
 /* ----------------------------------------------------------------------------
    What one model connection can serve: its models, and at organization scope
@@ -241,11 +240,7 @@ export function ConnectionAccessRows({
       <SettingRow
         label="Models it can serve"
         description="Couldn't load this."
-        control={
-          <RowButton variant="ghost" onClick={() => void access.reload()}>
-            Try again
-          </RowButton>
-        }
+        control={<RetryButton variant="ghost" onRetry={() => access.reload()} />}
       />
     );
   }
@@ -428,11 +423,7 @@ export function ConnectionAccessFormPage({
       ) : (
         <ErrorMessage
           title="Couldn't load what this account can serve."
-          action={
-            <Button type="button" size="sm" variant="outline" onClick={() => void access.reload()}>
-              Try again
-            </Button>
-          }
+          action={<RetryButton onRetry={() => access.reload()} />}
           {...apiErrorDetails(access.error)}
         >
           {apiErrorAdvice(access.error)}

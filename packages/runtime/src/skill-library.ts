@@ -342,11 +342,6 @@ export function listSkillLibraryEntries(): readonly SkillLibraryEntry[] {
   });
 }
 
-/** Return whether an id belongs to the immutable library, even if its artifact is unavailable. */
-export function isSkillLibraryEntryId(id: string): boolean {
-  return skillLibraryEntries.some((entry) => entry.id === id);
-}
-
 /** Resolve an exact immutable library entry by id and version. */
 export function getSkillLibraryEntry(id: string, version?: string): SkillLibraryEntry | null {
   const entry = skillLibraryEntries.find(

@@ -1,7 +1,7 @@
 import { ActivityCancellationType, proxyActivities } from "@temporalio/workflow";
 import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
-import type { RigVerificationWorkflowInput } from "../activities/rig-verification";
+import type { RigVerificationWorkflowInput } from "../activities/rig-verification/activities";
 
 const rigVerificationActivities = proxyActivities<
   Pick<typeof activities, "verifyRigChange" | "verifyRigVersion">

@@ -48,6 +48,7 @@ import {
 } from "@opengeni/react/app/components/window-bar";
 import { desktopPlatform } from "@opengeni/react/app/lib/desktop";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
+import { useSettingsLeave } from "@/lib/settings-return";
 import { cn } from "@opengeni/react/app/lib/utils";
 import { SettingsActionsSlotContext } from "./settings-header-actions";
 import { searchSettings, settingsSearchEntries, type SettingsSearchEntry } from "./settings-search";
@@ -144,6 +145,11 @@ export interface SettingsShellProps {
   label: string;
   /** The link that leaves this area ("Back to sessions"), without children. */
   back: { link: ReactElement; label: string };
+  /**
+   * Where the desktop app's Settings shortcut goes from here: out of settings.
+   * The back link's page, unless that is another settings page.
+   */
+  leave?: NavigateOptions;
   /** The brand link at the top of the rail, without children. */
   home: ReactElement;
   /** The one picker under the back link: the same workspace picker as the main rail. */
@@ -501,6 +507,7 @@ function SettingsSearchResults({
 export function SettingsShell({
   label,
   back,
+  leave,
   home,
   scope,
   sections,
@@ -539,6 +546,7 @@ export function SettingsShell({
   // the scope's kind (its name is in the rail's picker).
   // The crumb opens that settings' first page.
   const navigate = useNavigate();
+  useSettingsLeave(() => void navigate(leave ?? (back.link.props as NavigateOptions)));
   const sectionHome = settingsSectionHome(sections, activeId);
   const sectionHomeRef = useRef(sectionHome);
   useLayoutEffect(() => {
@@ -593,6 +601,7 @@ export function SettingsShell({
         </SheetTrigger>
         <SheetContent
           side="left"
+          data-settings-menu=""
           className="w-[min(20rem,calc(100vw-2rem))] max-w-none gap-0 border-border bg-bg p-0 sm:max-w-none"
         >
           <SheetTitle className="sr-only">{label}</SheetTitle>

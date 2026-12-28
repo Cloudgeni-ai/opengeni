@@ -17,7 +17,7 @@ import {
   ANSWER_IF_FULL_HEADER,
   NO_WAKE_HEADER,
 } from "../src/sandbox/selfhosted/control-replay";
-import { releaseSelfhostedOpOutput } from "../src/sandbox/selfhosted/op-stream";
+import { releaseSelfhostedOpOutput } from "../src/sandbox/selfhosted/op-stream/control";
 
 const subject = "agent.workspace.machine.connection.process.rpc";
 const query = ControlRequest.fromPartial({

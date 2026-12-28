@@ -1,4 +1,5 @@
 import * as primitives from "./primitives";
+import { PortableSessionAvatar, type SessionAvatar } from "./bots";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 import {
@@ -206,6 +207,8 @@ export type AppPackage = {
   app: {
     title: string;
     description: string | null;
+    /** Its icon: an emoji, icon or letters on a hue. Absent when it has none. */
+    avatar?: SessionAvatar | undefined;
     html: string;
     /** Retained editable source; absent for HTML-only apps. */
     source?: z.infer<typeof WorkspaceArtifactSourceBundle> | undefined;
@@ -581,6 +584,8 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
     typeof app.description === "string"
       ? app.description.slice(0, WORKSPACE_ARTIFACT_DESCRIPTION_MAX_CHARS)
       : null;
+  // Only decoration: one this version can't read is left out without a note.
+  const avatar = PortableSessionAvatar.safeParse(app.avatar);
   let assets: SiteAssetBundle | undefined;
   if (app.assets !== undefined && app.assets !== null) {
     const parsed = SiteAssetBundle.safeParse(app.assets);
@@ -797,6 +802,7 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
       app: {
         title,
         description,
+        ...(avatar.success ? { avatar: avatar.data } : {}),
         html: html.data,
         ...(source ? { source } : {}),
         ...(assets ? { assets } : {}),

@@ -738,6 +738,10 @@ export const sandboxWorkspaceMutationAdmissions = pgTable(
     unsettledLease: index("sandbox_workspace_mutation_admissions_unsettled_lease_idx")
       .on(table.accountId, table.workspaceId, table.leaseId)
       .where(sql`${table.settledAt} is null`),
+    // Followed when a chat is deleted (2191-2201).
+    turnLink: index("sandbox_workspace_mutation_admissions_turn_fk_idx")
+      .on(table.workspaceId, table.turnId)
+      .where(sql`${table.turnId} is not null`),
     attempt: index("sandbox_workspace_mutation_admissions_attempt_idx").on(
       table.workspaceId,
       table.attemptId,

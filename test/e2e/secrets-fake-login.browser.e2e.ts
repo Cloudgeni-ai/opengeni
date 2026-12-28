@@ -276,7 +276,8 @@ class ProductBrowser {
         passkeySync: async (request: BrowserPasskeySyncRequest) => {
           const response = await browserdRequest(
             "POST",
-            `${this.base}/passkeys/sync`,
+            // The options the API's own client sends.
+            `${this.base}/passkeys/sync?backupFlags=1&credentialsTag=1`,
             this.controlToken,
             request,
           );

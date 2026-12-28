@@ -1558,16 +1558,20 @@ test("regression: free_plan_credit_eligible without index 1579 exceeds its budge
 
 test("regression: unguarded owner-only definers (before #8214) exceed their budget", async () => {
   await asOwner(async (owner) => {
-    const policies = await owner<{ name: string; qual: string | null; check: string | null }[]>`
-      select polname as name, pg_get_expr(polqual, polrelid) as qual,
+    // Before #8214 these policies were also declared for PUBLIC, not for the owner alone.
+    const policies = await owner<
+      { name: string; roles: string; qual: string | null; check: string | null }[]
+    >`select polname as name, pg_get_expr(polqual, polrelid) as qual,
+        coalesce((select string_agg(quote_ident(rolname), ', ') from pg_roles
+          where oid = any(polroles)), 'public') as roles,
         pg_get_expr(polwithcheck, polrelid) as check
       from pg_policy where polrelid = 'sessions'::regclass`;
     const guard =
       /\(\(\(CURRENT_USER\)::text = ('(?:[^']|'')*'::text)\) AND ((?:session_tenancy_fence_owner_policy_active|scoped_compute_policy_capability_active)\(\(CURRENT_USER\)::text, \1, (?:[^()']|'(?:[^']|'')*'|\([0-9]+\))*\))\)/g;
     const unguard = (expression: string | null) => expression?.replace(guard, "$2") ?? null;
-    const alter = (name: string, qual: string | null, check: string | null) =>
+    const alter = (name: string, roles: string, qual: string | null, check: string | null) =>
       owner.unsafe(
-        `alter policy "${name}" on sessions ${[
+        `alter policy "${name}" on sessions to ${roles} ${[
           qual === null ? "" : `using (${qual})`,
           check === null ? "" : `with check (${check})`,
         ].join(" ")}`,
@@ -1577,11 +1581,12 @@ test("regression: unguarded owner-only definers (before #8214) exceed their budg
     );
     expect(changed.length).toBeGreaterThan(0);
     for (const policy of changed)
-      await alter(policy.name, unguard(policy.qual), unguard(policy.check));
+      await alter(policy.name, "public", unguard(policy.qual), unguard(policy.check));
     try {
       caught("rls_owner_definer_calls", "unguarded sessions policies", await ownerDefinerCalls());
     } finally {
-      for (const policy of changed) await alter(policy.name, policy.qual, policy.check);
+      for (const policy of changed)
+        await alter(policy.name, policy.roles, policy.qual, policy.check);
     }
   });
   within("rls_owner_definer_calls", await ownerDefinerCalls());

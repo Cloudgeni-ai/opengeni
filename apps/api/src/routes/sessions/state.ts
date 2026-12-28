@@ -208,6 +208,7 @@ export function registerSessionStateRoutes(
           ...(parsed.confirmActiveSubChats
             ? { confirmActiveSubChats: parsed.confirmActiveSubChats }
             : {}),
+          ...(parsed.confirmKeepLive ? { confirmKeepLive: parsed.confirmKeepLive } : {}),
           personalWorkspaceOwnerException: hasVerifiedOwningUserAuthorization(authorization),
         },
       );

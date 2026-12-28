@@ -182,6 +182,20 @@ describe("installOpenGeniReactNativeEnvironment", () => {
     }
   });
 
+  test("a window nothing can replace gets the members itself, and its own back afterwards", () => {
+    // React Native 0.88. Such a window can't be taken away again, so this has its own process.
+    const run = Bun.spawnSync([process.execPath, `${import.meta.dir}/fixtures/fixed-window.ts`]);
+    expect(run.stderr.toString()).toBe("");
+    expect(JSON.parse(run.stdout.toString())).toEqual({
+      seen: ["offline", "online", "pageshow", "host-only"],
+      storage: "saved draft",
+      windowKept: true,
+      listenersRestored: true,
+      storageRemoved: true,
+      documentRemoved: true,
+    });
+  });
+
   test("session storage lists the persistence adapter's keys", () => {
     const held = new Map([["opengeni.optimistic-sends.v1:a", "[]"]]);
     const base = adapters();

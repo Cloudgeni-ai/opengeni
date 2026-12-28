@@ -94,11 +94,14 @@ async function buildApi(): Promise<void> {
   await rm(outdir, { recursive: true, force: true });
   await checkedBuild({
     ...sharedBuild,
-    // The native artifact kernel runs on worker threads loaded from a sibling
-    // entrypoint (see apps/api/src/editable-artifact-kernel-pool.ts).
+    // The native artifact kernel runs on worker threads, and Office imports in
+    // their own process, each loaded from a sibling entrypoint (see
+    // apps/api/src/editable-artifact-kernel-pool.ts and
+    // editable-artifact-office-import-runner.ts).
     entrypoints: [
       join(repositoryRoot, "apps/api/src/index.ts"),
       join(repositoryRoot, "apps/api/src/editable-artifact-kernel-thread-entry.ts"),
+      join(repositoryRoot, "apps/api/src/editable-artifact-office-import-process.ts"),
     ],
     outdir,
     external: [

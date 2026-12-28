@@ -41,7 +41,16 @@ import { type AgentServiceStatus, parseAgentServiceStatus } from "./agent-servic
 import { computerName } from "./computer-name";
 import { type AgentChild, HostedAgent } from "./hosted-agent";
 import { browserExtensionIdsEnv } from "./this-computer/browser-extension";
-import { HOST_ENV, type RunResult, killTree, run } from "./this-computer/command";
+import {
+  HOST_ENV,
+  type RunResult,
+  WINDOWS_GOODBYE_MS,
+  askWindowsAgentToStop,
+  killTree,
+  run,
+  waitForExit,
+  windowsConfigDir,
+} from "./this-computer/command";
 import {
   type ComputerState,
   type ListedMachine,
@@ -135,6 +144,16 @@ const NEW_ENROLLMENT_GRACE_MS = 60_000;
 /** A machine read that takes longer says nothing, so status reads stay quick. */
 const MACHINE_READ_TIMEOUT_MS = 10_000;
 
+/** A read that failed is asked again sooner than one the server answered. */
+const MACHINE_UNREAD_CACHE_MS = 1_000;
+
+/**
+ * Once the server has listed this computer online, a read that fails (right
+ * after sleep, before the network is back) says nothing new about it: that
+ * answer stands this long, counted from the first failed read.
+ */
+const MACHINE_UNREAD_GRACE_MS = 60_000;
+
 const REMOVED_MESSAGE =
   "This computer was removed from this workspace. Reconnect it to let agents use it again.";
 
@@ -166,6 +185,16 @@ export class ThisComputer {
     key: string;
     value: MachineReading;
   } | null = null;
+  /**
+   * Per enrollment, the server's last answer while it was that it is online,
+   * and since when the server couldn't be asked again.
+   */
+  private readonly seenOnline = new Map<
+    string,
+    { machine: ListedMachine; unreadSince: number | null }
+  >();
+  /** Asks for a new reading when the last answer no longer stands. */
+  private unreadTimer: NodeJS.Timeout | null = null;
   /** Enrollments this app made, by when, so a not-yet-listed one isn't called removed. */
   private readonly enrolledAt = new Map<string, number>();
   /** Enrollments the server answered it no longer lists: their local connection is stale. */
@@ -301,7 +330,11 @@ export class ThisComputer {
     const read = this.deps.readMachine;
     if (!read) return null;
     const key = JSON.stringify([accountId, baseUrl, workspaceId, connection.agentId]);
-    if (this.machineCache?.key === key && Date.now() - this.machineCache.at < 5_000)
+    if (
+      this.machineCache?.key === key &&
+      Date.now() - this.machineCache.at <
+        (this.machineCache.value.kind === "unread" ? MACHINE_UNREAD_CACHE_MS : 5_000)
+    )
       return this.machineCache.value;
     const readIn = async (workspace: string): Promise<MachineReading> => {
       let timer: NodeJS.Timeout | undefined;
@@ -342,8 +375,51 @@ export class ThisComputer {
       // Another account's view: not listing it there says nothing.
       value = { kind: "unknown" };
     }
+    this.noteSeen(connection.agentId, value);
     this.machineCache = { at: Date.now(), key, value };
     return value;
+  }
+
+  /** Remembers that the server listed the enrollment online, until it says otherwise. */
+  private noteSeen(agentId: string, reading: MachineReading): void {
+    if (reading.kind === "listed" && reading.machine.online) {
+      this.seenOnline.set(agentId, { machine: reading.machine, unreadSince: null });
+    } else if (reading.kind === "listed" || reading.kind === "missing") {
+      this.seenOnline.delete(agentId);
+    }
+  }
+
+  /**
+   * The reading to show: a failed one keeps the server's last answer, that this
+   * computer is online, for a while (see `MACHINE_UNREAD_GRACE_MS`). Only for
+   * showing it; actions go by what the server said now.
+   */
+  private shownReading(
+    reading: MachineReading | null,
+    connection: AgentConnection,
+  ): MachineReading | null {
+    const seen = this.seenOnline.get(connection.agentId);
+    if (reading?.kind !== "unread" || !seen) return reading;
+    if (seen.unreadSince === null) {
+      seen.unreadSince = Date.now();
+      // Nothing else reads again while it shows as on.
+      if (this.unreadTimer) clearTimeout(this.unreadTimer);
+      this.unreadTimer = setTimeout(() => {
+        this.unreadTimer = null;
+        this.deps.onChange();
+      }, MACHINE_UNREAD_GRACE_MS);
+      this.unreadTimer.unref?.();
+    }
+    return Date.now() - seen.unreadSince < MACHINE_UNREAD_GRACE_MS
+      ? { kind: "listed", machine: seen.machine }
+      : reading;
+  }
+
+  /** The agent stops or starts again: that it was online says nothing about now. */
+  private forgetSeen(): void {
+    this.seenOnline.clear();
+    if (this.unreadTimer) clearTimeout(this.unreadTimer);
+    this.unreadTimer = null;
   }
 
   private own(agentId: string, accountId: string): void {
@@ -528,7 +604,10 @@ export class ThisComputer {
         };
       }
       const reading = accountId
-        ? await this.reportedMachine(accountId, baseUrl, workspaceId, connection)
+        ? this.shownReading(
+            await this.reportedMachine(accountId, baseUrl, workspaceId, connection),
+            connection,
+          )
         : null;
       if (this.removedOnServer(reading, connection)) return removed();
       const machine = reading?.kind === "listed" ? reading.machine : null;
@@ -572,14 +651,21 @@ export class ThisComputer {
         // Only a read that failed is an error; a listed machine that is offline
         // is still connecting, and its own reason is unknown here.
         ...(unread && service.enabled && !base.error
-          ? { error: unread.message, errorCode: unread.code }
+          ? {
+              error: unread.message,
+              errorCode: unread.code,
+              ...(waitingOn === "server" ? { serverUnread: true } : {}),
+            }
           : service.enabled
             ? signInStatus
             : {}),
       };
     }
     const reading = accountId
-      ? await this.reportedMachine(accountId, baseUrl, workspaceId, connection)
+      ? this.shownReading(
+          await this.reportedMachine(accountId, baseUrl, workspaceId, connection),
+          connection,
+        )
       : null;
     // The agent keeps running: a removed enrollment gives it no access, and
     // turning on again restarts it with the new one.
@@ -599,12 +685,21 @@ export class ThisComputer {
             ? ("agent" as const)
             : signIn === "renewal_required"
               ? ("sign_in" as const)
-              : reading?.kind === "listed" && !reading.machine.online
+              : // Offline there, not listed yet, or the server couldn't be asked: a
+                // running agent alone doesn't mean agents can use this computer.
+                (reading?.kind === "listed" && !reading.machine.online) ||
+                  reading?.kind === "missing" ||
+                  reading?.kind === "unread"
                 ? ("server" as const)
                 : null;
+    // Why the server couldn't be asked, when that is all it waits for.
+    const unread = waitingOn === "server" && reading?.kind === "unread" ? reading.failure : null;
     return {
       ...base,
       ...signInStatus,
+      ...(unread && !base.error
+        ? { error: unread.message, errorCode: unread.code, serverUnread: true }
+        : {}),
       state: this.state.paused ? "paused" : "connected",
       enrollmentId: connection.agentId,
       ...(permissions
@@ -859,6 +954,7 @@ export class ThisComputer {
 
   async pause(): Promise<void> {
     await this.act(async () => {
+      this.forgetSeen();
       if (this.serviceBacked) {
         if (!this.state.adopted) return;
         await this.serviceAction("stop");
@@ -871,6 +967,7 @@ export class ThisComputer {
 
   async resume(): Promise<void> {
     await this.act(async () => {
+      this.forgetSeen();
       if (this.serviceBacked) {
         if (!this.state.adopted) return;
         // Already running (e.g. Try again while it can't sign in or connect):
@@ -1409,6 +1506,7 @@ export class ThisComputer {
 
   /** Stops the agent with the app. It starts again when the app next opens. */
   async shutdown(): Promise<void> {
+    this.forgetSeen();
     this.stopWatchingForGrants();
     for (const check of this.folderChecks) check.kill("SIGKILL");
     if (this.hosting) await this.hosting.catch(() => undefined);
@@ -1422,14 +1520,19 @@ export class ThisComputer {
   }
 
   /**
-   * The app is ending now: tell a still-running agent to stop, without waiting.
+   * The app is ending now: tell a still-running agent to stop, without waiting
+   * (on Windows for two seconds at most, since it is ended there after that).
    * Otherwise it would outlive the app and hold this computer's single agent.
    */
   shutdownNow(): void {
+    this.forgetSeen();
     this.stopWatchingForGrants();
     for (const check of this.folderChecks) check.kill("SIGKILL");
     const pid = this.childPid;
-    if (pid !== null) killTree(pid, this.deps.platform, false, true);
+    if (pid !== null) {
+      const gone = this.askToStop() && waitForExit(pid, WINDOWS_GOODBYE_MS);
+      if (!gone) killTree(pid, this.deps.platform, false, true);
+    }
     const binary = this.state.hostedService;
     if (!this.handsBackOnQuit || binary === null || this.state.paused || !existsSync(binary)) {
       return;
@@ -1716,6 +1819,8 @@ export class ThisComputer {
     return new Promise((resolve) => {
       const pid = child.pid;
       if (pid === undefined) return resolve();
+      const asked = this.askToStop();
+      const graceMs = asked ? WINDOWS_GOODBYE_MS : STOP_GRACE_MS;
       let done = false;
       const finish = () => {
         if (done) return;
@@ -1727,9 +1832,15 @@ export class ThisComputer {
       const force = setTimeout(() => {
         killTree(pid, this.deps.platform, true);
         setTimeout(finish, 1_000);
-      }, STOP_GRACE_MS);
-      killTree(pid, this.deps.platform, false);
+      }, graceMs);
+      if (!asked) killTree(pid, this.deps.platform, false);
     });
+  }
+
+  /** On Windows, where a signal can't: asks the agent to stop by itself. */
+  private askToStop(): boolean {
+    if (this.deps.platform !== "win32") return false;
+    return askWindowsAgentToStop(windowsConfigDir({ ...process.env, ...this.agentEnv }));
   }
 
   // --- Reading where it stands ------------------------------------------------------------------

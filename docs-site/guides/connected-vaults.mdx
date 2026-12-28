@@ -102,7 +102,8 @@ context. Production endpoints require HTTPS, bounded responses and pinned
 outbound connections. Reconcile uncertain writes rather than blindly
 retrying them.
 
-Native secret ask cards still save to hosted vaults only. If your product must
+Native secret ask cards save to hosted vaults, or for Only me to the connected
+vault the person chose for new secrets. If your product must
 own secret collection, collect in your own UI and expose the saved item
 through your vault provider. Short-lived Git credentials, MCP authorization
 headers, expiry and renewal remain the job of the run-credential provider.

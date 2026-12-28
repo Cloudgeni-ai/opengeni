@@ -1,3 +1,4 @@
+import { markEventLoopStep } from "@opengeni/observability";
 import type { Agent, CallModelInputFilter } from "@openai/agents";
 import {
   agentInputFileMediaTypes,
@@ -11,6 +12,7 @@ import { lazyToolRuntimeForAgent } from "../lazy-tool-transport";
 import {
   buildModelContextSnapshotFromRequest,
   buildProviderRequestCapture,
+  createProviderRequestItemMemo,
 } from "../model-context-inspector";
 import { incrementalModelInputProjectionFilter } from "../model-input";
 import {
@@ -62,6 +64,7 @@ export function measuredModelInputFilter(
 ): CallModelInputFilter | undefined {
   if (!filter) return undefined;
   return async (args) => {
+    markEventLoopStep(phase);
     const startedAt = performance.now();
     let outcome: "completed" | "failed" = "completed";
     try {
@@ -104,12 +107,14 @@ export function bindModelVisibleContextCapture(
     );
   };
   capture.nextProviderRequestIndex = () => nextModelContextCaptureIndex(agent);
+  const itemMemo = createProviderRequestItemMemo();
   capture.onProviderRequest = async (provider, body, unavailableReason, index) => {
     const { snapshot, contextParts } = buildProviderRequestCapture({
       provider,
       body,
       ...(unavailableReason ? { unavailableReason } : {}),
       requestIndex: index ?? nextModelContextCaptureIndex(agent),
+      itemMemo,
       persistentLayers: persistentAgentInstructionInspectionFor(agent).layers,
       genesisTitleDirective: GENESIS_TITLE_DIRECTIVE,
     });

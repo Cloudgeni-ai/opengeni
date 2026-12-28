@@ -1,6 +1,7 @@
 import {
   type McpConnectionAccountBinding,
   ToolReviewContext,
+  type ToolReviewEditedFields,
   type TurnInitiator,
 } from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
@@ -16,7 +17,7 @@ import {
 } from "../connector-action-policy";
 import { type Database, retryRlsPersistence, withRlsContext } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { assertWorkspaceAccountPairInScope } from "../slack/bot-lifecycle";
 
 export type ConnectorActionPolicyDecision = schema.ConnectorActionPolicyDecision;
@@ -60,6 +61,12 @@ export type ConnectorActionInvocation = {
    * the rejected round of a request that asked.
    */
   deliversDecline?: true;
+  /**
+   * This execution carries the person's answer to the question the provider
+   * asked in this round (MCP elicitation). Its outcome can be lost between
+   * attempts, so it is always recorded and runs once.
+   */
+  answersInputRound?: number;
 };
 
 export type PrepareConnectorActionApprovalResult =
@@ -81,6 +88,10 @@ export type BeginConnectorActionExecutionResult =
       managed: true;
       requestId: string;
       actionFingerprint: string;
+      /** What a person approved, when the call runs under their approval. */
+      reviewed?: import("@opengeni/contracts").ToolReviewContext;
+      /** What the person changed before approving: this version runs. */
+      approvedEdits?: ToolReviewEditedFields;
     }
   | {
       allowed: false;
@@ -379,6 +390,10 @@ function connectorActionRequestMatches(
   );
 }
 
+/** The fingerprint of the call the agent wrote, also when a person's version of it was approved. */
+const agentCallFingerprint = (row: typeof schema.connectorActionRequests.$inferSelect) =>
+  row.callFingerprint ?? row.actionFingerprint;
+
 function connectorActionRequestMatchesLogicalCall(
   row: typeof schema.connectorActionRequests.$inferSelect,
   identity: ConnectorActionAttemptIdentity,
@@ -396,7 +411,7 @@ function connectorActionRequestMatchesLogicalCall(
     row.connectionId === invocation.connectionId &&
     row.serverId === invocation.serverId &&
     row.toolName === invocation.toolName &&
-    row.actionFingerprint ===
+    agentCallFingerprint(row) ===
       connectorActionFingerprint({
         workspaceId: identity.workspaceId,
         connectionId: invocation.connectionId,
@@ -415,6 +430,8 @@ async function insertConnectorActionRequest(
     invocation: ReturnType<typeof durableConnectorActionInvocation>;
     resolved: Exclude<ResolvedConnectorActionPolicy, { managed: false }>;
     status: "pending" | "blocked" | "executing";
+    /** The provider question this first recorded execution answers. */
+    inputRound?: number;
   },
 ): Promise<{
   row: typeof schema.connectorActionRequests.$inferSelect;
@@ -452,6 +469,7 @@ async function insertConnectorActionRequest(
       status: input.status,
       ...(input.status === "executing"
         ? {
+            inputRound: input.inputRound ?? 0,
             executionAttemptId: input.identity.attemptId,
             executionAttemptGeneration: input.identity.executionGeneration,
             executionStartedAt: new Date(),
@@ -830,122 +848,6 @@ export async function connectorActionPolicySnapshotForTurn(
   return snapshot;
 }
 
-/**
- * Install a risk-appropriate connector default without overwriting an explicit
- * user choice that already exists for the same immutable connector action.
- */
-export async function ensureConnectorActionPolicyDefault(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    subjectId: string;
-    connectionId: string;
-    serverId: string;
-    toolName: string;
-    actionName: string;
-    policy: ConnectorActionPolicyDecision;
-  },
-): Promise<{
-  policy: typeof schema.connectorActionPolicies.$inferSelect;
-  changed: boolean;
-}> {
-  const scope = {
-    connectionId: boundedConnectorActionText(
-      input.connectionId,
-      "connector connection id",
-      CONNECTOR_ACTION_CONNECTION_ID_MAX,
-    ),
-    serverId: boundedConnectorActionText(
-      input.serverId,
-      "connector server id",
-      CONNECTOR_ACTION_SERVER_ID_MAX,
-    ),
-    toolName: boundedConnectorActionText(
-      input.toolName,
-      "connector tool name",
-      CONNECTOR_ACTION_NAME_MAX,
-    ),
-    actionName: boundedConnectorActionText(
-      input.actionName,
-      "connector action name",
-      CONNECTOR_ACTION_NAME_MAX,
-    ),
-  };
-  const subjectId = boundedConnectorActionText(input.subjectId, "policy actor", 1024);
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) =>
-      await scopedDb.transaction(async (tx) => {
-        await assertWorkspaceAccountPairInScope(tx, input.accountId, input.workspaceId);
-        const [inserted] = await tx
-          .insert(schema.connectorActionPolicies)
-          .values({
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            ...scope,
-            policy: input.policy,
-            createdBySubjectId: subjectId,
-            updatedBySubjectId: subjectId,
-          })
-          .onConflictDoNothing({
-            target: [
-              schema.connectorActionPolicies.workspaceId,
-              schema.connectorActionPolicies.connectionId,
-              schema.connectorActionPolicies.serverId,
-              schema.connectorActionPolicies.toolName,
-              schema.connectorActionPolicies.actionName,
-            ],
-          })
-          .returning();
-        if (!inserted) {
-          const [existing] = await tx
-            .select()
-            .from(schema.connectorActionPolicies)
-            .where(
-              and(
-                eq(schema.connectorActionPolicies.workspaceId, input.workspaceId),
-                eq(schema.connectorActionPolicies.connectionId, scope.connectionId),
-                eq(schema.connectorActionPolicies.serverId, scope.serverId),
-                eq(schema.connectorActionPolicies.toolName, scope.toolName),
-                eq(schema.connectorActionPolicies.actionName, scope.actionName),
-              ),
-            )
-            .limit(1);
-          if (!existing) throw new Error("Failed to reconcile connector action policy default");
-          return { policy: existing, changed: false };
-        }
-        await tx.insert(schema.auditEvents).values(
-          withLosslessContentWriteVersion(
-            {
-              accountId: input.accountId,
-              workspaceId: input.workspaceId,
-              subjectId,
-              action: "connector.action.policy_changed",
-              targetType: "connector_action_policy",
-              targetId: inserted.id,
-              metadata: {
-                connectionId: inserted.connectionId,
-                serverId: inserted.serverId,
-                toolName: inserted.toolName,
-                actionName: inserted.actionName,
-                policy: inserted.policy,
-                version: inserted.version,
-                previousPolicy: null,
-                previousVersion: null,
-                source: "connector_default",
-              },
-            },
-            "metadata",
-            "metadataCodecVersion",
-          ),
-        );
-        return { policy: inserted, changed: true };
-      }),
-  );
-}
-
 /** An already prepared action keeps its original choice across resumed attempts. */
 async function priorConnectorActionPreparation(
   db: Database,
@@ -1188,6 +1090,99 @@ export async function resolveAttemptConnectorToolDecision(
   );
 }
 
+async function markConnectorActionUncertain(tx: Database, requestId: string, subjectId: string) {
+  const [uncertain] = await tx
+    .update(schema.connectorActionRequests)
+    .set({
+      status: "uncertain",
+      outcome: "retry_after_execution_started",
+      executionFinishedAt: new Date(),
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.connectorActionRequests.id, requestId))
+    .returning();
+  if (!uncertain) throw new Error("Executing connector action request disappeared");
+  await insertConnectorActionAudit(tx, {
+    row: uncertain,
+    action: "connector.action.execution_uncertain",
+    subjectId,
+    extra: { outcome: "retry_denied" },
+  });
+  return uncertain;
+}
+
+/**
+ * Whether a paused call that an earlier attempt started, and that left no
+ * result, may start again because its connector action never began. The record
+ * turns `executing` before the provider is reached, so one that still holds
+ * the person's approval, or their undelivered decline of the provider's
+ * question, proves that nothing was sent. An `executing` record is closed as
+ * uncertain. Any other record, or none, proves nothing and stays as it is.
+ */
+export async function connectorActionNeverBeganInTransaction(
+  tx: Database,
+  input: { workspaceId: string; sessionId: string; turnId: string; approvalId: string },
+): Promise<boolean> {
+  const requests = schema.connectorActionRequests;
+  const [row] = await tx
+    .select({
+      id: requests.id,
+      status: requests.status,
+      inputRound: requests.inputRound,
+      subjectId: requests.initiatorSubjectId,
+    })
+    .from(requests)
+    .where(
+      and(
+        eq(requests.workspaceId, input.workspaceId),
+        eq(requests.sessionId, input.sessionId),
+        eq(requests.turnId, input.turnId),
+        eq(requests.approvalId, input.approvalId),
+      ),
+    )
+    .for("update")
+    .limit(1);
+  if (row?.status === "executing") await markConnectorActionUncertain(tx, row.id, row.subjectId);
+  return row?.status === "approved" || (row?.status === "rejected" && row.inputRound > 0);
+}
+
+/**
+ * What the person changed before approving this call, read before it starts so
+ * only the version that runs is put together. Approval sets it once, so it is
+ * the one `beginConnectorActionExecution` admits. Null for every other call.
+ */
+export async function readApprovedConnectorActionEdits(
+  db: Database,
+  identity: ConnectorActionAttemptIdentity,
+  invocation: ConnectorActionInvocation,
+): Promise<ToolReviewEditedFields | null> {
+  const normalized = normalizedConnectorActionInvocation(identity, invocation);
+  if (!normalized.connectionId) return null;
+  const requests = schema.connectorActionRequests;
+  return await withRlsContext(
+    db,
+    { accountId: identity.accountId, workspaceId: identity.workspaceId },
+    async (scopedDb) => {
+      const [row] = await scopedDb
+        .select()
+        .from(requests)
+        .where(
+          and(
+            eq(requests.workspaceId, identity.workspaceId),
+            eq(requests.sessionId, identity.sessionId),
+            eq(requests.turnId, identity.turnId),
+            eq(requests.approvalId, normalized.approvalId),
+            eq(requests.status, "approved"),
+          ),
+        )
+        .limit(1);
+      return row && connectorActionRequestMatchesLogicalCall(row, identity, normalized)
+        ? row.approvedEdits
+        : null;
+    },
+  );
+}
+
 export async function beginConnectorActionExecution(
   db: Database,
   identity: ConnectorActionAttemptIdentity,
@@ -1243,7 +1238,10 @@ export async function beginConnectorActionExecution(
         // A recommended Allow with no explicit rule is ordinary tool use, not
         // a reviewed action: no ledger row, audit pair, or row lock. Every Ask,
         // Block, explicit rule, and connector write keeps its execute-once record.
+        // So does a call that carries the person's answer: a later attempt
+        // resumes it, and must not send an answered action twice.
         if (
+          invocation.answersInputRound === undefined &&
           resolved.source === "default" &&
           connectorActionPolicyDecision(resolved) === "allow" &&
           normalized.approvalMode === "connector"
@@ -1272,6 +1270,9 @@ export async function beginConnectorActionExecution(
           invocation: durable,
           resolved,
           status: decision === "ask" ? "pending" : decision === "block" ? "blocked" : "executing",
+          ...(invocation.answersInputRound !== undefined
+            ? { inputRound: invocation.answersInputRound }
+            : {}),
         });
         row = created.row;
         inserted = created.inserted;
@@ -1285,7 +1286,15 @@ export async function beginConnectorActionExecution(
                   ? "connector.action.blocked"
                   : "connector.action.execution_started",
             subjectId: identity.initiator.subjectId,
-            extra: { outcome: decision === "allow" ? "started" : decision },
+            extra: {
+              outcome:
+                decision !== "allow"
+                  ? decision
+                  : invocation.deliversDecline
+                    ? "decline_delivery"
+                    : "started",
+              ...(row.inputRound > 0 ? { inputRound: row.inputRound } : {}),
+            },
           });
         }
       }
@@ -1314,6 +1323,8 @@ export async function beginConnectorActionExecution(
           managed: true,
           requestId: row.id,
           actionFingerprint: row.actionFingerprint,
+          ...(row.reviewContext ? { reviewed: row.reviewContext } : {}),
+          ...(row.approvedEdits ? { approvedEdits: row.approvedEdits } : {}),
         } as const;
       }
       if (row.status === "rejected" && row.inputRound > 0 && invocation.deliversDecline) {
@@ -1354,23 +1365,11 @@ export async function beginConnectorActionExecution(
             actionFingerprint: row.actionFingerprint,
           } as const;
         }
-        const [uncertain] = await tx
-          .update(schema.connectorActionRequests)
-          .set({
-            status: "uncertain",
-            outcome: "retry_after_execution_started",
-            executionFinishedAt: new Date(),
-            updatedAt: new Date(),
-          })
-          .where(eq(schema.connectorActionRequests.id, row.id))
-          .returning();
-        if (!uncertain) throw new Error("Executing connector action request disappeared");
-        await insertConnectorActionAudit(tx, {
-          row: uncertain,
-          action: "connector.action.execution_uncertain",
-          subjectId: identity.initiator.subjectId,
-          extra: { outcome: "retry_denied" },
-        });
+        const uncertain = await markConnectorActionUncertain(
+          tx,
+          row.id,
+          identity.initiator.subjectId,
+        );
         return {
           allowed: false,
           managed: true,

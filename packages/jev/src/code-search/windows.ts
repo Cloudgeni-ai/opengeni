@@ -430,24 +430,7 @@ export function scoreWindow(
   return kws.reduce((s, k) => s + keywords[k]!.idf, 0) + hitWeight * Math.log(1 + w.hits.length);
 }
 
-/**
- * Windows for one file: window the strongest hit lines (skipping hits already covered), merge,
- * split long ones, score, keep the best windowsPerFile, return in line order.
- */
-export function buildFileWindows(
-  lines: string[],
-  hitLines: HitLine[],
-  keywords: KeywordInfo[],
-  lang: Lang,
-  cfg: CodeSearchConfig,
-  render?: RenderOpts,
-): Window[] {
-  return rankFileWindows(lines, hitLines, keywords, lang, cfg, render)
-    .slice(0, cfg.wave2.windowsPerFile)
-    .sort((a, b) => a.start - b.start);
-}
-
-/** Every hit window of a file, best score first (buildFileWindows keeps the first windowsPerFile). */
+/** Every hit window of a file, best score first. */
 export function rankFileWindows(
   lines: string[],
   hitLines: HitLine[],

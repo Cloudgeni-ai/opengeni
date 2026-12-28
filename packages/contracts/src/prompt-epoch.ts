@@ -14,11 +14,12 @@
  * next epoch and never rewrites what earlier requests of the epoch sent.
  *
  * Revision 1 is the projection every session used when epochs were
- * introduced. A change to how an already-sent item is projected must add a
+ * introduced. Revision 2 replays a tool output at the model's own output
+ * limit, where revision 1 cut it again at the default limit. A change to how an already-sent item is projected must add a
  * revision here and apply only from it (`historyProjectionRevisionAtLeast`);
- * `apps/worker/test/history-projection-revision.test.ts` pins revision 1.
+ * `apps/worker/test/history-projection-revision.test.ts` pins them.
  */
-export const CURRENT_HISTORY_PROJECTION_REVISION = 1;
+export const CURRENT_HISTORY_PROJECTION_REVISION = 2;
 
 /** Whether an epoch on `revision` projects history with the behaviour added in `since`. */
 export function historyProjectionRevisionAtLeast(revision: number, since: number): boolean {

@@ -12,18 +12,6 @@ export type GitHubAppInstallationSummary = {
   suspended: boolean;
 };
 
-export async function listGitHubAppInstallationSummaries(
-  settings: Settings,
-): Promise<GitHubAppInstallationSummary[]> {
-  const missing = githubAppMissingSettings(settings);
-  if (missing.length > 0) {
-    throw new GitHubAppConfigurationError(missing);
-  }
-  const jwt = await createGitHubAppJwt(settings);
-  const installations = await listInstallations(jwt);
-  return installations.map(installationSummaryFromPayload);
-}
-
 export async function getGitHubAppInstallationSummary(
   settings: Settings,
   installationId: number,

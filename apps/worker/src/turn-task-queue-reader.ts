@@ -6,7 +6,7 @@ import {
   type TurnTaskQueueIdentity,
   type TurnTaskQueueReadOptions,
   type TurnTaskQueueStats,
-} from "./observability-metrics";
+} from "./observability-metrics/turn-queue";
 import {
   telemetryInterval,
   telemetryScheduler,

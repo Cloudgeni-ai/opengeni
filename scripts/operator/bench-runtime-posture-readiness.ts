@@ -3,7 +3,7 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createDb } from "../../packages/db/src/index";
-import { runtimeDatabaseReadyCheck } from "../../packages/db/src/runtime-posture";
+import { runtimeDatabaseReadyCheck } from "../../packages/db/src/runtime-posture/readiness";
 
 // Disposable local diagnostic: what the API and worker readiness probe costs
 // the database. It provisions the production posture (non-superuser migration

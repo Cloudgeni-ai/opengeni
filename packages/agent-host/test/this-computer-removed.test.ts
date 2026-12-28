@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -214,6 +214,80 @@ describe.skipIf(process.platform === "win32")("a computer removed on the server"
       expect(status.reconnecting ?? false).toBe(false);
       expect(status.error).toBeNull();
       expect(c.allowed).toContain("a2");
+    });
+  }
+
+  test("the app's own agent running isn't connected until the server sees it online", async () => {
+    const c = computer({ service: false });
+    const app = c.create();
+    await app.resume();
+    const read = async () => {
+      app.invalidate();
+      return await app.status(SERVER, "w1", "me");
+    };
+    const waiting = { state: "connected", reconnecting: true, waitingOn: "server" };
+    c.readings.a1 = { online: false };
+    expect(await read()).toMatchObject(waiting);
+    // A server that can't be asked hasn't said it is online either.
+    c.readings.a1 = new Error("fetch failed");
+    expect(await read()).toMatchObject({ ...waiting, errorCode: "offline", serverUnread: true });
+    c.readings.a1 = { status: 401, message: "API 401: unauthorized" };
+    expect(await read()).toMatchObject({ ...waiting, errorCode: "signed_out", serverUnread: true });
+    c.readings.a1 = { status: 500, message: "API 500: boom" };
+    const failing = await read();
+    expect(failing).toMatchObject({ ...waiting, errorCode: "unknown", serverUnread: true });
+    expect(failing.error).toContain("API 500");
+    c.readings.a1 = { online: true };
+    const online = await read();
+    expect(online.state).toBe("connected");
+    expect(online.reconnecting ?? false).toBe(false);
+    // Just enrolled, and not in the server's list yet.
+    c.readings.a1 = null;
+    expect((await read()).errorCode).toBe("removed");
+    const enrolled = await app.connect("me", SERVER, "w1", { screenControl: true });
+    expect(enrolled).toMatchObject(waiting);
+  });
+
+  for (const service of [true, false]) {
+    const kind = service ? "an existing agent service" : "the app's own agent";
+    test(`with ${kind}: a failed read keeps a computer seen online on for a minute`, async () => {
+      const c = computer({ service });
+      const app = c.create();
+      if (!service) await app.resume();
+      const read = async () => {
+        app.invalidate();
+        const status = await app.status(SERVER, "w1", "me");
+        return {
+          on: status.state === "connected" && !status.reconnecting,
+          code: status.errorCode ?? null,
+        };
+      };
+      const on = { on: true, code: null };
+      const start = Date.now();
+      try {
+        expect(await read()).toEqual(on);
+        // Asleep for hours, then read before the network is back.
+        setSystemTime(new Date(start + 8 * 3_600_000));
+        c.readings.a1 = new Error("fetch failed");
+        expect(await read()).toEqual(on);
+        setSystemTime(new Date(start + 8 * 3_600_000 + 50_000));
+        expect(await read()).toEqual(on);
+        // Still no answer a minute later: that is what it waits for now.
+        setSystemTime(new Date(start + 8 * 3_600_000 + 61_000));
+        expect(await read()).toEqual({ on: false, code: "offline" });
+        // An answer starts it over.
+        c.readings.a1 = { online: true };
+        expect(await read()).toEqual(on);
+        c.readings.a1 = new Error("fetch failed");
+        expect(await read()).toEqual(on);
+        // Once the server says it is offline, a failed read keeps nothing.
+        c.readings.a1 = { online: false };
+        expect(await read()).toEqual({ on: false, code: null });
+        c.readings.a1 = new Error("fetch failed");
+        expect(await read()).toEqual({ on: false, code: "offline" });
+      } finally {
+        setSystemTime();
+      }
     });
   }
 

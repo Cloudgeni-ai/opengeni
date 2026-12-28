@@ -13,6 +13,8 @@ async function publishTransferFixture() {
   const moduleHref = process.argv[2]!;
   // "follower": the fourth call finishes the upload while a request on
   // another replica follows the same job, which is gone by the time it looks.
+  // "expired": an earlier publication of these contents was cleaned up after
+  // its upload expired, and its finished job is still in the box.
   const scenario = process.argv[3] ?? "sequential";
   const apiDirectory = new URL("..", moduleHref).pathname;
   const resolveFromApi = (name: string) => Bun.resolveSync(name, apiDirectory);
@@ -36,9 +38,11 @@ async function publishTransferFixture() {
     objectUpload: null,
     objectUploadedAt: null,
   };
+  let expiredFileId: string | null = null;
+  let expiredJobKey: string | null = null;
   let running = 0;
   let digests = 0;
-  let headFailures = scenario === "follower" ? 0 : 1;
+  let headFailures = scenario === "sequential" ? 1 : 0;
   const fingerprint =
     "7516192768 42 2026-12-20 03:00:00.000000000 +0000 2026-12-20 03:00:00.000000000 +0000";
   mock.module(resolveFromApi("@opengeni/db"), () => ({
@@ -51,7 +55,11 @@ async function publishTransferFixture() {
       scopeSubjectId: null,
     }),
     requireWorkspace: async () => ({ id: workspaceId, accountId }),
-    getFile: async () => file,
+    getFile: async (_db: unknown, _workspaceId: string, fileId: string) => {
+      if (scenario !== "expired") return file;
+      expiredFileId ??= fileId;
+      return fileId === expiredFileId ? { id: fileId, status: "failed" } : file;
+    },
     prepareGeneratedWorkspaceFile: async (_db: unknown, input: Record<string, unknown>) => {
       events.push("prepare");
       file = {
@@ -121,6 +129,10 @@ async function publishTransferFixture() {
     // The job records what it uploads, so a later call needs no digest.
     peekWorkspaceFileExport: async (transferKey: string) => {
       transferKeys.add(transferKey);
+      if (scenario === "expired") {
+        expiredJobKey ??= transferKey;
+        return { state: "done", sizeBytes, sha256, fingerprint, transferredBytes: sizeBytes };
+      }
       return running > 0
         ? { state: "running", sizeBytes, sha256, fingerprint, transferredBytes: running * 1024 }
         : null;
@@ -137,6 +149,10 @@ async function publishTransferFixture() {
     ) => {
       transferKeys.add(request.transferKey);
       waits.push(options.waitMs ?? null);
+      if (request.transferKey === expiredJobKey) {
+        events.push("joined-expired-job");
+        return { state: "completed", digest: { path: "renders/final.mov", sizeBytes, sha256 } };
+      }
       if (running === 0) {
         const target = await request.upload();
         events.push(`upload:${new URL(target.url).pathname}`);
@@ -231,6 +247,7 @@ async function publishTransferFixture() {
         artifact: result.artifact ? "ready" : null,
       })),
       events,
+      expiredFileId,
       transferKeys: transferKeys.size,
       waitsBounded: waits.every((wait) => wait !== null && wait > 0 && wait <= 30_000),
       plan: upload.objectUpload,
@@ -358,6 +375,42 @@ test("a request on another replica that follows the job while it is finalized re
     expect(result.events.filter((event: string) => event.startsWith("upload:"))).toHaveLength(1);
     expect(result.events.filter((event: string) => event === "plan")).toEqual(["plan"]);
     expect(result.events.filter((event: string) => event === "complete")).toEqual(["complete"]);
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await child.exited;
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("a file whose earlier publication expired unfinished can be published again", async () => {
+  const directory = await mkdtemp("/tmp/og-api-publish-transfer-");
+  const script = join(directory, "fixture.ts");
+  await writeFile(script, `(${publishTransferFixture.toString()})()`, { mode: 0o600 });
+  const child = Bun.spawn([process.execPath, "--no-env-file", script, moduleUrl.href, "expired"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  try {
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    const result = JSON.parse(stdout);
+    expect(
+      result.results.map((entry: { state: string | null; artifact: string | null }) =>
+        entry.artifact ? entry.artifact : entry.state,
+      ),
+    ).toEqual(["uploading", "uploading", "ready", "ready", "ready"]);
+    // One new upload, to its own object: the expired publication's object is
+    // still due for deletion, and its finished job says nothing about this one.
+    const uploads = result.events.filter((event: string) => event.startsWith("upload:"));
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]).not.toContain(result.expiredFileId);
+    expect(result.events).not.toContain("joined-expired-job");
+    expect(result.events.filter((event: string) => event === "prepare")).toEqual(["prepare"]);
   } finally {
     if (child.exitCode === null) child.kill();
     await child.exited;

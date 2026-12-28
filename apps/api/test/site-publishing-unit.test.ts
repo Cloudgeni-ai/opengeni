@@ -26,7 +26,6 @@ import {
 } from "../src/site-publishing/agent-model";
 import {
   effectiveSiteLimits,
-  freeSiteLimits,
   normalizedSiteLimitProfileKind,
   siteViewerLimits,
   standardSiteLimits,
@@ -193,7 +192,6 @@ describe("limits", () => {
 
   test("the standard profile is the default; free is its legacy name", () => {
     expect(standardSiteLimits(settings)).toEqual({ ...DEFAULT_SITE_LIMITS });
-    expect(freeSiteLimits(settings)).toEqual({ ...DEFAULT_SITE_LIMITS });
     expect(effectiveSiteLimits(settings, null, null)).toEqual({ ...DEFAULT_SITE_LIMITS });
     expect(effectiveSiteLimits(settings, { kind: "free", overrides: null }, null)).toEqual({
       ...DEFAULT_SITE_LIMITS,

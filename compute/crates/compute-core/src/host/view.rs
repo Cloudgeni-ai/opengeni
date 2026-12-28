@@ -2,7 +2,7 @@
 
 #[cfg(doc)]
 use super::{Failure, Input};
-use super::{Host, Squeeze};
+use super::{Host, KnownCommands, Squeeze};
 use crate::ids::SandboxId;
 use crate::level::{Level, State, Step};
 use crate::sandbox::{Health, Sandbox};
@@ -21,6 +21,9 @@ pub struct SandboxView {
     pub holds: usize,
     /// Its last activity.
     pub last_activity: At,
+    /// What its guest last said of the commands it runs, kept while it
+    /// sleeps; see [`Input::Commands`].
+    pub commands: KnownCommands,
     /// The depth memory pressure demands; [`Level::Running`] means none.
     pub floor: Level,
     /// The depth asked for by [`Input::Sleep`]; [`Level::Running`] means
@@ -57,6 +60,10 @@ pub struct SandboxView {
     /// How many times in a row its steps failed for now (see
     /// [`Failure::Transient`]) since one last succeeded.
     pub failures: u32,
+    /// When its next checkpoint is due by its rules, past or to come, if it
+    /// runs with any. One asked for sooner changes nothing here, as in
+    /// [`crate::Notice::CheckpointLate`].
+    pub checkpoint_due: Option<At>,
 }
 
 impl SandboxView {
@@ -78,6 +85,7 @@ impl Host {
             wants_awake: sandbox.wants_awake(),
             holds: sandbox.holds.len(),
             last_activity: sandbox.last_activity,
+            commands: sandbox.commands,
             floor: sandbox.floor,
             requested: sandbox.requested,
             unsavable: sandbox.health == Health::Unsavable,
@@ -99,6 +107,7 @@ impl Host {
                 0
             },
             failures: sandbox.retry.map_or(0, |retry| retry.failures),
+            checkpoint_due: sandbox.checkpoint_due_by_rules(),
         })
     }
 

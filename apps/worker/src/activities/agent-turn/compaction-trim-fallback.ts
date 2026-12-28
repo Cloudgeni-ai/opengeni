@@ -4,11 +4,9 @@ import {
   PROVIDER_SAFETY_REFUSAL_CODE,
   compactionProviderRejection,
 } from "@opengeni/runtime";
-import {
-  classifyProviderQuotaExhaustionError,
-  isCompactionSummaryFailure,
-  shouldRecoverCompactionProviderFailure,
-} from "./errors";
+import { classifyProviderQuotaExhaustionError } from "./errors/provider-errors";
+import { isCompactionSummaryFailure } from "./errors/compaction";
+import { shouldRecoverCompactionProviderFailure } from "./errors/compaction-recovery";
 import { turnOperationCancellationFailure } from "./sandbox-provision";
 
 /**

@@ -22,7 +22,6 @@ import {
   type AgentCapabilities,
   type CapabilityDescriptor,
   type FirstPartyMcpToolName,
-  type MachineView,
 } from "@opengeni/contracts";
 import type {
   AgentConfigRequest,
@@ -774,32 +773,4 @@ export function managedBackendOptions(): ManagedBackendOption[] {
       chips: descriptorChips(descriptor),
     }));
   return [{ value: "", label: "Deployment default", chips: [] }, ...managed];
-}
-
-/** The capability chips for a connected (selfhosted) machine, reflecting the
- *  SELECTED machine's real capabilities — not the static descriptor.
- *  FileSystem/Terminal/Git are always available, so they show even before a
- *  machine is picked. The static descriptor *proclaims* DesktopStream, but that
- *  is consent-gated at enrollment and absent on a headless machine — so the
- *  "Desktop" chip is shown only when the picked machine actually has a display
- *  (`hasDisplay`). A headless machine therefore never shows "Desktop"; the caller
- *  surfaces a distinct "no display" indicator instead. */
-export function selfhostedCapabilityChips(machine?: MachineView | null): string[] {
-  const descriptor = CAPABILITY_DESCRIPTORS.selfhosted;
-  const chips: string[] = [];
-  if (descriptor.capabilities.FileSystem.available) {
-    chips.push("FileSystem");
-  }
-  if (descriptor.capabilities.Terminal.available) {
-    chips.push("Terminal");
-  }
-  if (descriptor.capabilities.Git.available) {
-    chips.push("Git");
-  }
-  // Per-machine truth, not the proclaimed static descriptor: only a machine that
-  // actually reports a display can offer the desktop stream.
-  if (machine?.hasDisplay) {
-    chips.push("Desktop");
-  }
-  return chips;
 }

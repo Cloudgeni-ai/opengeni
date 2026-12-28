@@ -8,7 +8,9 @@ import {
   isReadOnlyPermissionSet,
   normalizePermission,
   normalizeOrganizationAccessPolicy,
+  organizationAccessPolicyToStore,
   organizationAccessPresetPermissions,
+  readStoredOrganizationAccessPolicy,
 } from "../src";
 
 const first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -156,5 +158,51 @@ describe("organization access policy", () => {
         workspaceScope: { kind: "all" },
       }).success,
     ).toBe(false);
+  });
+
+  test("a policy is stored without the names its broad ones include, and read with them", () => {
+    const all = { kind: "all" } as const;
+    for (const preset of ["full", "read_only"] as const) {
+      const policy = normalizeOrganizationAccessPolicy({
+        preset,
+        permissions: organizationAccessPresetPermissions(preset),
+        workspaceScope: all,
+      });
+      const stored = organizationAccessPolicyToStore(policy);
+      expect(stored.preset).toBe(preset);
+      expect(stored.permissions).not.toContain("connections:personal");
+      expect(stored.permissions).not.toContain("secrets:personal");
+      expect(readStoredOrganizationAccessPolicy(stored)).toEqual(policy);
+    }
+    // Chosen on its own, a narrow name is what the policy gives.
+    const own = {
+      preset: "custom",
+      permissions: ["secrets:personal"],
+      workspaceScope: all,
+    } as const;
+    expect(organizationAccessPolicyToStore({ ...own, permissions: [...own.permissions] })).toEqual({
+      ...own,
+      permissions: [...own.permissions],
+    });
+  });
+
+  test("a stored name this release doesn't know gives nothing and doesn't break the rest", () => {
+    const stored = {
+      preset: "custom",
+      permissions: ["later:permission", "sessions:read"],
+      workspaceScope: { kind: "selected", workspaceIds: [second, first] },
+      later: true,
+    };
+    expect(readStoredOrganizationAccessPolicy(stored)).toEqual({
+      preset: "custom",
+      permissions: ["sessions:read"],
+      workspaceScope: { kind: "selected", workspaceIds: [first, second] },
+    });
+    // A request is still held to the names that exist.
+    expect(OrganizationAccessPolicy.safeParse(stored).success).toBe(false);
+    // Where a policy reaches is never guessed.
+    expect(() =>
+      readStoredOrganizationAccessPolicy({ ...stored, workspaceScope: { kind: "later" } }),
+    ).toThrow();
   });
 });

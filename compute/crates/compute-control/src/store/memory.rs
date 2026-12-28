@@ -17,8 +17,11 @@ use super::{
 };
 
 mod capacity;
+mod drains;
 mod pointers;
 mod templates;
+
+pub use drains::MemoryDrain;
 
 #[derive(Debug)]
 struct Host {
@@ -115,18 +118,19 @@ impl Inner {
     }
 
     /// Whether `row` names as owner a host given up on, or one this store
-    /// does not have, or a draining host that does not own it as stored.
+    /// does not have, or a draining host that does not own it as stored, or
+    /// is given it anew.
     fn owner_lost(&self, row: &SandboxRow) -> bool {
-        let stored = self
-            .sandboxes
-            .get(&row.id)
-            .and_then(|stored| stored.ownership.owner);
+        let kept = self.sandboxes.get(&row.id).is_some_and(|stored| {
+            stored.ownership.owner == row.ownership.owner
+                && stored.ownership.taken == row.ownership.taken
+        });
         row.ownership.owner.is_some_and(|owner| {
             self.hosts
                 .get(&owner)
                 .is_none_or(|host| match host.row.state {
                     HostState::Live => false,
-                    HostState::Draining => stored != Some(owner),
+                    HostState::Draining => !kept,
                     HostState::Lost => true,
                 })
         })
@@ -152,6 +156,7 @@ impl Inner {
 pub struct MemoryStore {
     inner: Arc<Mutex<Inner>>,
     leader: Arc<AtomicBool>,
+    drains: drains::Drains,
     capacity: capacity::Pending,
     calls: Arc<Calls>,
 }
@@ -287,6 +292,7 @@ impl MemoryStore {
         let drained = known.is_some_and(|host| host.drained);
         let leader_drained_ms = known.and_then(|host| host.row.leader_drained_ms);
         let taken_back_ms = known.and_then(|host| host.row.taken_back_ms);
+        let arriving = known.map_or_else(Vec::new, |host| host.row.arriving.clone());
         let changed = inner.change();
         inner.by_name.insert(register.info.name.clone(), id);
         let mut row = HostRow {
@@ -306,6 +312,7 @@ impl MemoryStore {
             changed,
             leader_drained_ms,
             taken_back_ms,
+            arriving,
         };
         // A host registering afresh after a reboot runs its agent again.
         row.ran(register.capacity.run, register.capacity.after_asked_stop);
@@ -474,69 +481,6 @@ impl MemoryStore {
         let hosts = &inner.hosts;
         inner.by_name.retain(|_, id| hosts.contains_key(id));
         u64::try_from(before - inner.hosts.len()).unwrap_or(u64::MAX)
-    }
-
-    fn set_state_now(&self, host: HostId, from: HostState, to: HostState) -> bool {
-        self.set_state_marked(host, from, to, None)
-    }
-
-    /// Moves a host as [`Store::set_state`] does, leaving the take-back
-    /// mark at `taken_back_ms` if given, and none otherwise.
-    fn set_state_marked(
-        &self,
-        host: HostId,
-        from: HostState,
-        to: HostState,
-        taken_back_ms: Option<u64>,
-    ) -> bool {
-        let mut inner = self.lock();
-        if to == HostState::Live && inner.deleting(host) {
-            return false;
-        }
-        let changed = inner.changes + 1;
-        let Some(entry) = inner.hosts.get_mut(&host) else {
-            return false;
-        };
-        let undrained_while_lost = entry.row.state == HostState::Lost
-            && entry.drained
-            && from == HostState::Draining
-            && to == HostState::Live;
-        let marked_apart = entry.row.state == to
-            && (entry.drained != (to == HostState::Draining)
-                || entry.row.leader_drained_ms.is_some()
-                || entry.row.taken_back_ms.is_some() != taken_back_ms.is_some());
-        if entry.row.state != from && !undrained_while_lost && !marked_apart {
-            return false;
-        }
-        if !undrained_while_lost {
-            entry.row.state = to;
-        }
-        entry.drained = to == HostState::Draining;
-        entry.row.leader_drained_ms = None;
-        entry.row.taken_back_ms = taken_back_ms;
-        entry.row.changed = changed;
-        inner.changes = changed;
-        true
-    }
-
-    fn drain_to_remove_now(&self, host: HostId, at_ms: u64) -> bool {
-        let mut inner = self.lock();
-        let changed = inner.changes + 1;
-        let Some(entry) = inner.hosts.get_mut(&host) else {
-            return false;
-        };
-        match entry.row.state {
-            HostState::Live => {}
-            HostState::Draining => return entry.row.leader_drained_ms.is_some(),
-            HostState::Lost => return false,
-        }
-        entry.row.state = HostState::Draining;
-        entry.drained = true;
-        entry.row.leader_drained_ms = Some(at_ms);
-        entry.row.taken_back_ms = None;
-        entry.row.changed = changed;
-        inner.changes = changed;
-        true
     }
 
     fn try_lead_now(&self) -> Option<MemoryLead> {
@@ -764,6 +708,7 @@ mod slots;
 
 impl Store for MemoryStore {
     type Lead = MemoryLead;
+    type Drain = MemoryDrain;
 
     fn register(&self, register: &Register) -> impl Future<Output = Result<Admission>> + Send {
         ready(Ok(self.register_now(register)))
@@ -843,6 +788,10 @@ impl Store for MemoryStore {
 
     fn try_lead(&self) -> impl Future<Output = Result<Option<MemoryLead>>> + Send {
         ready(Ok(self.try_lead_now()))
+    }
+
+    fn try_drain(&self, host: HostId) -> impl Future<Output = Result<Option<MemoryDrain>>> + Send {
+        ready(Ok(self.drains.start(host)))
     }
 
     fn leads(&self, _lead: &mut MemoryLead) -> impl Future<Output = bool> + Send {

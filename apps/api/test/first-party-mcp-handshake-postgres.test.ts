@@ -371,6 +371,73 @@ describe("first-party MCP tool listing", () => {
   });
 });
 
+describe("tasks between chats", () => {
+  test("only a workspace that turned them on lists and runs the tools", async () => {
+    const { bearer, post, grant, sessionId } = await fixture();
+    const without = await bearer();
+    // As the worker of a chat that had them signs it; the workspace may have turned them off since.
+    const authorization = await bearer({
+      firstPartyMcpTools: [...DEFAULT_FIRST_PARTY_MCP_TOOLS, "task_set", "task_read"],
+    });
+    const tools = async (auth: string) =>
+      (
+        (await post(listTools, auth)).body!.result as {
+          tools: Array<{ name: string; inputSchema: unknown }>;
+        }
+      ).tools;
+    const call = async (name: string, args: Record<string, unknown>, _meta = {}) => {
+      const { body } = await post(
+        { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name, arguments: args, _meta } },
+        authorization,
+      );
+      return body!.result as { isError?: boolean; content: Array<{ text: string }> } | undefined;
+    };
+    const rows = async () =>
+      (
+        await shared.admin<{ title: string; owner: string }[]>`
+          select title, owner_session_id as owner from agent_tasks
+          where workspace_id = ${grant.workspaceId} order by number`
+      ).map(({ title, owner }) => ({ title, owner }));
+    const mine = { tasks: [{ title: "Mine" }] };
+
+    const off = await tools(authorization);
+    // Off, no tool and no schema tells of them.
+    expect(JSON.stringify(off)).not.toMatch(/task_set|task_read/);
+    expect(off).toEqual(await tools(without));
+    expect((await call("task_set", mine))?.isError ?? true).toBe(true);
+    expect(await rows()).toEqual([]);
+
+    await shared.admin`update workspaces set settings = settings || '{"agentTasksEnabled": true}'
+      where id = ${grant.workspaceId}`;
+    const on = await tools(authorization);
+    const others = (list: typeof on) =>
+      list.filter(({ name }) => !["task_set", "task_read", "session_create"].includes(name));
+    expect(others(on)).toEqual(others(off));
+    const [startOn, startOff] = [on, off].map((list) =>
+      list.find(({ name }) => name === "session_create"),
+    );
+    // With them, a chat can be started on a task instead of a first message, and that is all.
+    const { task, ...sameFields } = startOn!.inputSchema.properties as Record<string, unknown>;
+    expect(task).toBeDefined();
+    const { properties, required, ...schemaOff } = startOff!.inputSchema;
+    expect(required).toEqual(["initialMessage"]);
+    expect(startOn).toEqual({
+      ...startOff!,
+      inputSchema: { ...schemaOff, properties: expect.anything() },
+    } as never);
+    expect(sameFields).toEqual(properties as never);
+    expect(on.length).toBe(off.length + 2);
+    expect(await tools(without)).toEqual(off);
+    const meta = { opengeniOperationId: crypto.randomUUID() };
+    const made = await call("task_set", mine, meta);
+    expect(made?.isError ?? false, JSON.stringify(made)).toBe(false);
+    // Sent again, it gets the same answer and makes no other.
+    expect(await call("task_set", mine, meta)).toEqual(made);
+    expect(await rows()).toEqual([{ title: "Mine", owner: sessionId }]);
+    expect((await call("task_read", {}))?.content[0]!.text).toBe("#1 Mine. Open, yours.");
+  });
+});
+
 describe("protocol-only message classification", () => {
   test("only handshakes and notifications skip the tool surface", () => {
     expect(isOpenGeniMcpProtocolOnlyMessage(initialize)).toBe(true);

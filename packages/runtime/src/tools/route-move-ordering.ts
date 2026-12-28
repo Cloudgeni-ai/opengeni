@@ -1,4 +1,5 @@
 import type { ApprovalCapableAgent } from "./approval-hooks";
+import { installMcpToolWrapper } from "./mcp-tool-wrappers";
 import { toolCallFamily } from "./tool-families";
 
 /** First-party tools that move this chat to another machine. */
@@ -100,25 +101,14 @@ export function callNamesConnectedMachine(toolCall: { arguments: string }): bool
  * tabs, and every other tool, stay parallel with them. Native CUA tools are
  * of the computer_act family, so they are ordered the same way.
  */
-export function installRouteMoveOrdering(agent: ApprovalCapableAgent): void {
-  const listMcpTools = agent.getMcpTools.bind(agent);
-  agent.getMcpTools = async (resolutionContext: unknown) =>
-    (await listMcpTools(resolutionContext)).map((tool) => {
-      if (tool.type !== "function") return tool;
-      const family = toolCallFamily(agent.mcpServers ?? [], [], tool.name) ?? "";
-      if (ROUTE_MOVING_TOOL_FAMILIES.has(family)) return { ...tool, exclusiveExecution: true };
-      const executionOrderKeys = interactionOrderKeys(family);
-      const ordered = executionOrderKeys ? { ...tool, executionOrderKeys } : tool;
-      if (PLACEMENT_MOVING_TOOL_FAMILIES.has(family))
-        return { ...ordered, exclusiveExecution: callNamesConnectedMachine };
-      return ordered;
-    });
-  const clone = agent.clone?.bind(agent);
-  if (clone) {
-    agent.clone = (config: unknown) => {
-      const cloned = clone(config);
-      installRouteMoveOrdering(cloned);
-      return cloned;
-    };
-  }
+export function installRouteMoveOrdering(target: ApprovalCapableAgent): void {
+  installMcpToolWrapper(target, (agent) => () => (tool) => {
+    const family = toolCallFamily(agent.mcpServers ?? [], [], tool.name) ?? "";
+    if (ROUTE_MOVING_TOOL_FAMILIES.has(family)) return { ...tool, exclusiveExecution: true };
+    const executionOrderKeys = interactionOrderKeys(family);
+    const ordered = executionOrderKeys ? { ...tool, executionOrderKeys } : tool;
+    if (PLACEMENT_MOVING_TOOL_FAMILIES.has(family))
+      return { ...ordered, exclusiveExecution: callNamesConnectedMachine };
+    return ordered;
+  });
 }

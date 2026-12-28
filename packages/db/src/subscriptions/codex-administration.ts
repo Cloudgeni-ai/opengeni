@@ -12,7 +12,10 @@ import {
   assertOrganizationAdministrationAuthority,
   listAllOrganizationAdministrationWorkspaces,
 } from "../organization-membership-lifecycle";
-import { setSubscriptionAdministrationSubject } from "../subscription-core/account-administrator";
+import {
+  resolveSubscriptionAdministration,
+  setSubscriptionAdministrationSubject,
+} from "../subscription-core/account-administrator";
 
 /**
  * The organization membership lifecycle fence in shared mode. Every lifecycle
@@ -30,20 +33,15 @@ async function lockOrganizationMembershipLifecycleShared(
   );
 }
 
-export class CodexSubscriptionSourceChangeBlockedError extends Error {
-  readonly code = "codex_subscription_source_change_blocked";
-
-  constructor() {
-    super("Codex subscription source cannot change while active turns are using it");
-    this.name = "CodexSubscriptionSourceChangeBlockedError";
-  }
-}
-
 export async function withOrganizationCodexAdministrator<T>(
   db: Database,
   input: { organizationId: string; actorSubjectId: string },
   use: (scopedDb: Database) => Promise<T>,
 ): Promise<T> {
+  const administration = await resolveSubscriptionAdministration({
+    accountId: input.organizationId,
+    subjectId: input.actorSubjectId,
+  });
   return await withRlsContext(
     db,
     { accountId: input.organizationId, workspaceId: null },
@@ -58,10 +56,10 @@ export async function withOrganizationCodexAdministrator<T>(
       // An account administrator the request proved (for example the
       // deployment's configured key) has no organization membership for the
       // overview to find; its recorded authority is the check instead.
-      const accountAdministrator = await setSubscriptionAdministrationSubject(scopedDb, {
-        accountId: input.organizationId,
-        subjectId: input.actorSubjectId,
-      });
+      const accountAdministrator = await setSubscriptionAdministrationSubject(
+        scopedDb,
+        administration,
+      );
       if (!accountAdministrator) {
         await assertOrganizationAdministrationAuthority(
           scopedDb,

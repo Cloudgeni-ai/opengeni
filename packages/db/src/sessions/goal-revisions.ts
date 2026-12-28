@@ -12,7 +12,8 @@ import {
   withWorkspaceRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import { SessionControlConflictError, lockSessionEventWriteRows } from "../session-control";
+import { SessionControlConflictError, SessionGoalNotFoundError } from "../session-control/errors";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { mapEvent } from "./event-rows";
 import { assertSessionGoalFieldBytes } from "./goal-snapshots";
 
@@ -189,7 +190,7 @@ export async function rejectSessionGoalRevisionWithEvent(
           )
           .for("update")
           .limit(1);
-        if (!goal) throw new Error("this session has no goal");
+        if (!goal) throw new SessionGoalNotFoundError();
         const [proposal] = await tx
           .select()
           .from(schema.sessionGoalRevisions)

@@ -967,6 +967,7 @@ test("a card for an account that stopped working reconnects that exact account",
   const lapsed = {
     ...connection,
     id: "lapsed-account",
+    label: "Ada at work",
     subjectId: "user:ada",
     status: "needs_reauth",
   } as ConnectionMetadata;
@@ -1018,6 +1019,8 @@ test("a card for an account that stopped working reconnects that exact account",
     expect(document.body.textContent).toContain(
       "Signs in again to the same account. Its settings stay as they were.",
     );
+    // With several accounts, the card says which one it signs in to again.
+    expect(document.body.textContent).toContain("Ada at work");
     expect(document.querySelector('input[type="radio"]')).toBeNull();
     const button = [...document.querySelectorAll("button")].find(
       (candidate) => candidate.textContent === "Continue to Mail",
@@ -1388,6 +1391,34 @@ test("using a connection in the conversation lets the agent continue its request
     // Only after the conversation's tools were updated, and exactly once.
     expect(h.calls).toEqual(["updateSessionToolPolicy", "continueAfterCapabilitySetup"]);
     expect(h.continuations).toEqual([["workspace", "session", { capabilityId: "service" }]]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("an account that works again continues the request of its own reconnect card", async () => {
+  const h = conversationClient();
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="service"
+      name="Example service"
+      returnUrl="https://host.example/"
+      reconnectConnectionId={connection.id}
+      dialogOnly
+    />,
+  );
+  try {
+    await flush();
+    const use = [...document.querySelectorAll("button.og-session-capability-primary")].find(
+      (node) => node.textContent === "Use in this conversation",
+    ) as HTMLButtonElement | undefined;
+    await actRun(() => use!.click());
+    await flush();
+    // The chat's request names the account, not the capability.
+    expect(h.continuations).toEqual([["workspace", "session", { connectionId: connection.id }]]);
   } finally {
     await view.unmount();
   }

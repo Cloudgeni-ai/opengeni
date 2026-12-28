@@ -235,10 +235,11 @@ describe.skipIf(!enabled)("C2 serving recovery on restricted PostgreSQL app role
       { type: "function_call_result", callId: "finished", name: "work", output: "done" },
     ];
     for (const [position, item] of items.entries())
-      await shared.admin`insert into session_history_items(account_id, workspace_id, session_id, turn_id, position, item)
+      await shared.admin`insert into session_history_items(account_id, workspace_id, session_id, turn_id, position, item_ordered)
         values (${org.accountId}::uuid, ${org.workspaceId}::uuid, ${work.identity.sessionId}::uuid,
           ${work.identity.turnId}::uuid, ${100 + position}, ${shared.admin.json(item)}::jsonb)`;
-    const readHistory = () => shared.admin`select id, position, item from session_history_items
+    const readHistory =
+      () => shared.admin`select id, position, item_ordered::jsonb as item from session_history_items
       where turn_id = ${work.identity.turnId}::uuid order by position`;
     const originalHistory = await readHistory();
     const fact = {
@@ -311,7 +312,7 @@ describe.skipIf(!enabled)("C2 serving recovery on restricted PostgreSQL app role
   test("SUB-FAIL-08 history provenance is tenant/session scoped without altering canonical bytes", async () => {
     const { org, work } = await setup();
     const id = crypto.randomUUID();
-    await shared.admin`insert into session_history_items(id, account_id, workspace_id, session_id, turn_id, position, item)
+    await shared.admin`insert into session_history_items(id, account_id, workspace_id, session_id, turn_id, position, item_ordered)
       values (${id}::uuid, ${org.accountId}::uuid, ${org.workspaceId}::uuid, ${work.identity.sessionId}::uuid,
         ${work.identity.turnId}::uuid, 1, '{"type":"message","role":"user","content":"original"}')`;
     const provenance = await readSubscriptionHistoryProvenance(
@@ -342,7 +343,8 @@ describe.skipIf(!enabled)("C2 serving recovery on restricted PostgreSQL app role
         )
       ).turnMetadata.size,
     ).toBe(0);
-    const [row] = await shared.admin`select item from session_history_items where id = ${id}::uuid`;
+    const [row] =
+      await shared.admin`select item_ordered::jsonb as item from session_history_items where id = ${id}::uuid`;
     expect(row!.item).toEqual({ type: "message", role: "user", content: "original" });
   });
 });

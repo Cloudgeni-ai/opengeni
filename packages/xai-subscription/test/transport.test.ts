@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  isXaiSubscriptionStreamInterruptedError,
   isXaiSubscriptionTransportError,
   normalizeXaiResponseEventJson,
   normalizeXaiSubscriptionRequestBody,
@@ -550,6 +551,72 @@ describe("SuperGrok subscription fetch", () => {
         }),
     );
     expect(await response.text()).toContain("[DONE]");
+  });
+
+  const rawStream = async (body: string) => {
+    const phases: string[] = [];
+    const wrapped = xaiSubscriptionFetch(
+      async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+    );
+    const response = await xaiSubscriptionRequestStorage.run(
+      {
+        clientVersion: "1.0.1",
+        sessionId: "session-1",
+        turnId: "turn-1",
+        getToken: async () => ({ accessToken: "access", userId: "user-1" }),
+        refresh: async () => ({ accessToken: "fresh", userId: "user-1" }),
+        resolveModel: (slug) => slug,
+        nextRequestId: () => "request-cut",
+        onModelRequestEvent: (event) => void phases.push(event.phase),
+      },
+      async () =>
+        await wrapped("https://cli-chat-proxy.grok.com/v1/responses", {
+          method: "POST",
+          body: JSON.stringify({ model: "supergrok/grok-4.6", input: "hello" }),
+        }),
+    );
+    const error = await response.text().then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    return { error, phases };
+  };
+
+  test("a stream that ends without a terminal event is a typed interruption", async () => {
+    const { error, phases } = await rawStream(
+      `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "cut" })}\n\n`,
+    );
+    expect(error).toMatchObject({ code: "xai_stream_interrupted", requestId: "request-cut" });
+    expect(isXaiSubscriptionStreamInterruptedError(new Error("wrapped", { cause: error }))).toBe(
+      true,
+    );
+    expect(phases.at(-1)).toBe("failed");
+  });
+
+  test("response.done finishes a stream as response.completed does", async () => {
+    const { error, phases } = await rawStream(
+      `data: ${JSON.stringify({ type: "response.done", response: { id: "r", output: [] } })}\n\n`,
+    );
+    expect(error).toBeUndefined();
+    expect(phases.at(-1)).toBe("completed");
+  });
+
+  test("an incomplete response names its reason", async () => {
+    const { error } = await rawStream(
+      `data: ${JSON.stringify({
+        type: "response.incomplete",
+        response: {
+          id: "r",
+          status: "incomplete",
+          incomplete_details: { reason: "max_output_tokens" },
+        },
+      })}\n\n`,
+    );
+    expect(error).toMatchObject({
+      code: "response_incomplete",
+      message: "The SuperGrok response was incomplete (max_output_tokens)",
+      status: 502,
+    });
   });
 
   test("does not let comments, malformed data, or partial bytes reset stream liveness", async () => {

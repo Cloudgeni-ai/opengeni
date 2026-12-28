@@ -23,7 +23,7 @@ import {
 } from "../src";
 import { withSessionActivityRlsContext } from "../src/database";
 import { appendSessionCommandOutput } from "../src/session-command-output";
-import { backgroundCommandResultOutputInTransaction } from "../src/session-background-commands";
+import { backgroundCommandResultOutputInTransaction } from "../src/session-background-commands/results";
 
 const VALUE = "fake-db-password-7f3a9c21";
 const MARKER = "[redacted secret: Database/password]";

@@ -6,7 +6,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { Field } from "@opengeni/react/ui/field";
 import {
   SecretInput,
-  importableEnvRows,
   normalizeVariableName,
   parseEnvText,
   summarizeEnvRows,
@@ -83,11 +82,6 @@ describe("parseEnvText", () => {
       ["RENOVATE_AUTODISCOVER", "new"],
     ]);
     expect(rows[0]!.message).toBe("Already in this set. Adding replaces its value.");
-    expect(importableEnvRows(rows).map((row) => row.name)).toEqual([
-      "GITHUB_ORG",
-      "RENOVATE_PLATFORM",
-      "RENOVATE_AUTODISCOVER",
-    ]);
     expect(summarizeEnvRows(rows)).toBe("2 new · 1 replaces a value · 1 skipped");
   });
 
@@ -100,7 +94,6 @@ describe("parseEnvText", () => {
       ["=value", "", "invalid"],
     ]);
     expect(rows[2]!.message).toBe("Line 3 isn't NAME=value.");
-    expect(importableEnvRows(rows)).toHaveLength(1);
   });
 
   test("an unterminated double quote stays on its own line", () => {

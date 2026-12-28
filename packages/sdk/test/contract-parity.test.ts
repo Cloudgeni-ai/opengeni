@@ -3,6 +3,7 @@ import {
   AcknowledgeStreamRequest as ContractAcknowledgeStreamRequest,
   AgentTopologyPageResponse as ContractAgentTopologyPageResponse,
   ActivateCodexRealtimeConnectionRequest as ContractActivateCodexRealtimeConnectionRequest,
+  ReleaseSessionRealtimeConnectionRequest as ContractReleaseSessionRealtimeConnectionRequest,
   AcknowledgeStreamResponse as ContractAcknowledgeStreamResponse,
   PutOrganizationWorkspaceMemberRequest as ContractPutOrganizationWorkspaceMemberRequest,
   AddWorkspaceMemberRequest as ContractAddWorkspaceMemberRequest,
@@ -126,6 +127,8 @@ import {
   TurnUsage as ContractTurnUsage,
   SubmitHumanInputResponseRequest as ContractSubmitHumanInputResponseRequest,
   StreamUrlRotatedPayload as ContractStreamUrlRotatedPayload,
+  RenewViewerStreamsRequest as ContractRenewViewerStreamsRequest,
+  RenewViewerStreamsResponse as ContractRenewViewerStreamsResponse,
   ViewerHeartbeatRequest as ContractViewerHeartbeatRequest,
   ViewerHeartbeatResponse as ContractViewerHeartbeatResponse,
   ViewerHolder as ContractViewerHolder,
@@ -171,6 +174,7 @@ import type {
   ListCustomApiOAuthAppsResponse,
   SaveCustomApiOAuthAppRequest,
   ActivateCodexRealtimeConnectionRequest,
+  ReleaseSessionRealtimeConnectionRequest,
   AcknowledgeStreamResponse,
   PutOrganizationWorkspaceMemberRequest,
   AddWorkspaceMemberRequest,
@@ -295,6 +299,8 @@ import type {
   UninstallPluginResult,
   StreamUrlRotatedPayload,
   UpdateWorkspaceMemberRequest,
+  RenewViewerStreamsRequest,
+  RenewViewerStreamsResponse,
   ViewerHeartbeatRequest,
   ViewerHeartbeatResponse,
   ViewerHolder,
@@ -557,6 +563,9 @@ describe("SDK / contracts parity", () => {
     const acceptActivation = (
       value: ActivateCodexRealtimeConnectionRequest,
     ): z.input<typeof ContractActivateCodexRealtimeConnectionRequest> => value;
+    const acceptRelease = (
+      value: ReleaseSessionRealtimeConnectionRequest,
+    ): z.input<typeof ContractReleaseSessionRealtimeConnectionRequest> => value;
     const acceptBegin = (
       value: BeginSessionRealtimeRequest,
     ): z.input<typeof ContractBeginSessionRealtimeRequest> => value;
@@ -590,6 +599,7 @@ describe("SDK / contracts parity", () => {
         acceptResponse,
         acceptRequest,
         acceptActivation,
+        acceptRelease,
         acceptBegin,
         acceptRenew,
         acceptEnd,
@@ -1443,6 +1453,9 @@ describe("SDK / contracts parity", () => {
     const acceptHeartbeatResponse = (
       v: z.infer<typeof ContractViewerHeartbeatResponse>,
     ): ViewerHeartbeatResponse => v;
+    const acceptRenewResponse = (
+      v: z.infer<typeof ContractRenewViewerStreamsResponse>,
+    ): RenewViewerStreamsResponse => v;
     const acceptAckResponse = (
       v: z.infer<typeof ContractAcknowledgeStreamResponse>,
     ): AcknowledgeStreamResponse => v;
@@ -1461,6 +1474,7 @@ describe("SDK / contracts parity", () => {
       acceptAttachResponse,
       acceptContractAttachResponse,
       acceptHeartbeatResponse,
+      acceptRenewResponse,
       acceptAckResponse,
       acceptRotated,
       acceptDesktopCell,
@@ -1473,13 +1487,17 @@ describe("SDK / contracts parity", () => {
       desktop: false,
       terminal: false,
       files: true,
+      renewsStreamTokens: true,
     };
+    const renew: RenewViewerStreamsRequest = { terminalToken: "held" };
     const ack: AcknowledgeStreamRequest = {
       acknowledgeUnredacted: true,
       acknowledgeShared: true,
     };
     const heartbeat: ViewerHeartbeatRequest = { leaseEpoch: 7 };
     expect(ContractAttachViewerRequest.safeParse(attach).success).toBe(true);
+    expect(ContractRenewViewerStreamsRequest.safeParse(renew).success).toBe(true);
+    expect(ContractRenewViewerStreamsRequest.safeParse({}).success).toBe(false);
     expect(ContractAcknowledgeStreamRequest.safeParse(ack).success).toBe(true);
     expect(ContractViewerHeartbeatRequest.safeParse(heartbeat).success).toBe(true);
 

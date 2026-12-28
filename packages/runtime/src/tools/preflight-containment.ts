@@ -11,6 +11,7 @@ import {
   opengeniApprovalHook,
   opengeniApprovalHooks,
 } from "./approval-hooks";
+import { installMcpToolWrapper } from "./mcp-tool-wrappers";
 import { mcpToolErrorOutput } from "./tool-errors";
 
 const TOOL_PREFLIGHT_FAILURE_MESSAGE_MAX_CHARS = 2_000;
@@ -75,11 +76,10 @@ export function installUnattendedApprovalRefusal(
   agent: ApprovalCapableAgent,
   approvedToolCallIds: ReadonlySet<string> = NO_APPROVED_TOOL_CALLS,
 ): void {
-  const refused = new Set<string>();
-  const listMcpTools = agent.getMcpTools.bind(agent);
-  agent.getMcpTools = async (resolutionContext: unknown) =>
-    (await listMcpTools(resolutionContext)).map((tool) => {
-      if (tool.type !== "function" || !opengeniApprovalHooks.has(tool.needsApproval)) return tool;
+  installMcpToolWrapper(agent, () => {
+    const refused = new Set<string>();
+    return () => (tool) => {
+      if (!opengeniApprovalHooks.has(tool.needsApproval)) return tool;
       const needsApproval = tool.needsApproval.bind(tool);
       const invoke = tool.invoke.bind(tool);
       return {
@@ -108,15 +108,8 @@ export function installUnattendedApprovalRefusal(
           return await invoke(runContext, input, details);
         },
       };
-    });
-  const clone = agent.clone?.bind(agent);
-  if (clone) {
-    agent.clone = (config: unknown) => {
-      const cloned = clone(config);
-      installUnattendedApprovalRefusal(cloned, approvedToolCallIds);
-      return cloned;
     };
-  }
+  });
 }
 
 /**
@@ -140,11 +133,10 @@ export function installUnattendedApprovalRefusal(
  * reinstalled on each clone for the same reason as the approval policy.
  */
 export function installToolPreflightContainment(agent: ApprovalCapableAgent): void {
-  const failures = new Map<string, unknown>();
-  const listMcpTools = agent.getMcpTools.bind(agent);
-  agent.getMcpTools = async (resolutionContext: unknown) =>
-    (await listMcpTools(resolutionContext)).map((tool) => {
-      if (tool.type !== "function" || !opengeniApprovalHooks.has(tool.needsApproval)) return tool;
+  installMcpToolWrapper(agent, () => {
+    const failures = new Map<string, unknown>();
+    return () => (tool) => {
+      if (!opengeniApprovalHooks.has(tool.needsApproval)) return tool;
       const needsApproval = tool.needsApproval.bind(tool);
       const invoke = tool.invoke.bind(tool);
       return {
@@ -174,13 +166,6 @@ export function installToolPreflightContainment(agent: ApprovalCapableAgent): vo
           return await invoke(runContext, input, details);
         },
       };
-    });
-  const clone = agent.clone?.bind(agent);
-  if (clone) {
-    agent.clone = (config: unknown) => {
-      const cloned = clone(config);
-      installToolPreflightContainment(cloned);
-      return cloned;
     };
-  }
+  });
 }

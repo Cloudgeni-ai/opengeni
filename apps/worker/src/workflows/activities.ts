@@ -5,7 +5,10 @@ import {
   proxyActivities,
   type ActivityOptions,
 } from "@temporalio/workflow";
-import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
+import {
+  TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
+  WORKFLOW_ACTIVITY_OPTIONS,
+} from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 import { parseTurnFailureDetail, type TurnFailureDetail } from "../turn-failure-detail";
 
@@ -116,7 +119,7 @@ export function turnActivityForTaskQueue(baseTaskQueue: string) {
     // queued activities remain queued truthfully until a capped turn worker
     // accepts them and performs the atomic claim.
     startToCloseTimeout: "30 days",
-    heartbeatTimeout: "2 minutes",
+    heartbeatTimeout: TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
     // Pause/Steer first closes the exact attempt in Postgres, then asks
     // Temporal to deliver cancellation. The workflow must not wait for the
     // Temporal activity promise: a provider cleanup promise can outlive the

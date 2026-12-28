@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { ATTEMPT_TOOL_CATALOG_VERSION, AttemptToolCatalog } from "@opengeni/contracts";
 import { prepareToolGatewayDefinitions } from "@opengeni/tool-gateway";
-import type { AttemptToolDefinition, CodemodeClient, CodemodeToolFunction } from "../src";
+import type { AttemptToolDefinition, CodemodeClient, CodemodeToolFunction } from "../src/index";
 import {
   AttemptToolApprovalRequiredError,
   AttemptToolCatalogIntegrityError,
@@ -13,7 +13,7 @@ import {
   digestAttemptToolCatalog,
   parseVerifiedAttemptToolCatalog,
   verifyAttemptToolCatalog,
-} from "../src";
+} from "../src/index";
 
 const scope = {
   accountId: "11111111-1111-4111-8111-111111111111",
@@ -43,6 +43,30 @@ function definition(
 }
 
 describe("AttemptToolEnvironment", () => {
+  test("a ready environment doesn't keep the definitions it was built from", async () => {
+    // Each layer copies the definition; a closure over the copy would hold
+    // every tool's name, description and schema references once more per turn.
+    const inputs: WeakRef<AttemptToolDefinition>[] = [];
+    const build = () => {
+      const definitions = Array.from({ length: 500 }, (_, index) =>
+        definition("docs", `tool_${index}`),
+      );
+      inputs.push(...definitions.map((entry) => new WeakRef(entry)));
+      return createAttemptToolEnvironment({ scope, generation: 1, definitions });
+    };
+    const environment = build();
+    await Bun.sleep(0);
+    Bun.gc(true);
+    // The collector may still see a few of them on the stack.
+    expect(inputs.filter((ref) => ref.deref()).length).toBeLessThan(50);
+    const result = await environment.callModel({
+      modelName: "docs__tool_499",
+      arguments: { query: "x" },
+      subjectId: "worker:mcp-model",
+    });
+    expect(result.content).toEqual([{ type: "text", text: '{"query":"x"}' }]);
+  });
+
   test("more tools than the catalog holds are left out and reported, not fatal", () => {
     // Before: AttemptToolCatalog.parse rejected all 4,097 entries and the turn failed.
     const warn = spyOn(console, "warn").mockImplementation(() => {});

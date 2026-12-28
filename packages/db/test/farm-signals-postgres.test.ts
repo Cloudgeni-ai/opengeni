@@ -23,10 +23,8 @@ import {
   synchronizeCanonicalHumanLoginBindings,
 } from "../src/canonical-human-identities";
 import { rawRows } from "../src/database";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 // Migration 1740: farm signals (rule farm-signals-v1). Synthetic accounts,
 // synthetic mail domains and synthetic endpoints only.

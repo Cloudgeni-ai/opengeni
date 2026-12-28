@@ -5,7 +5,6 @@ import {
   applyGitHubInstallationRepositoryObservation,
   areGitHubRepositoriesAllowedForWorkspace,
   bindAuthorizedGitHubInstallationRepositories,
-  bindGitHubInstallationRepositories,
   createDb,
   GITHUB_REMOVED_REPOSITORY_HOLD_MS,
   GitHubInstallationAuthorityCommitError,
@@ -17,6 +16,7 @@ import {
   type Database,
   type DbClient,
 } from "../src";
+import { bindGitHubInstallationRepositories } from "./helpers/workspace-rows";
 
 let available = true;
 let shared: SharedTestDatabase | null = null;

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { moduleSource } from "../packages/testing/src/module-source";
 import { readdir, readFile } from "node:fs/promises";
 import { extname, join, relative } from "node:path";
 
@@ -58,14 +59,11 @@ describe("public realtime ownership", () => {
   });
 
   test("dogfoods the public React realtime subpath in both composer routes", async () => {
-    const sessionRoute = await readFile(join(appSourceRoot, "routes/session.tsx"), "utf8");
-    const newSessionRoute = await readFile(
-      join(appSourceRoot, "routes/sessions-index.tsx"),
-      "utf8",
-    );
-    // `../../realtime` is the module behind the public `@opengeni/react/realtime` subpath.
-    expect(sessionRoute).toContain('import("../../realtime")');
-    expect(newSessionRoute).toContain('from "../../realtime"');
+    const sessionRoute = moduleSource("packages/react/src/app/routes/session");
+    const newSessionRoute = moduleSource("packages/react/src/app/routes/sessions-index");
+    // `../../../realtime` is the module behind the public `@opengeni/react/realtime` subpath.
+    expect(sessionRoute).toContain('import("../../../realtime")');
+    expect(newSessionRoute).toContain('from "../../../realtime"');
   });
 
   test("keeps the public React demo on published package imports", async () => {

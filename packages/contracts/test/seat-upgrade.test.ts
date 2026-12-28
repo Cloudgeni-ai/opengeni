@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { seatUpgradePlan, type SeatUpgradeCandidate } from "../src/seat-upgrade";
 
-// Bendik's limits: Free 1, Pro ($20) 2, Max ($100) 10, Enterprise unlimited.
+// Example limits (production's differ): Free 1, Pro 2, Max 10, Enterprise unlimited.
 const plans = [
   { key: "free", label: "Free", monthlyPriceMicros: 0, seatLimit: 1, selfService: false },
   { key: "pro", label: "Pro", monthlyPriceMicros: 20_000_000, seatLimit: 2, selfService: true },

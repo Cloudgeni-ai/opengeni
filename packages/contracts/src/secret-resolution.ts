@@ -7,7 +7,7 @@
  * dispatch (I2); plaintext only ever lives in `ResolvedSecretValue.material`
  * and in delivery locals (I1); TOTP codes are computed at dispatch (I4).
  */
-import type { RequestHumanInputToolInput } from "./index";
+import type { RequestHumanInputToolInput } from "./sessions/human-input";
 import { parseSecretReference, secretNameKey, type SecretReference } from "./secret-references";
 import { totpCodeAtDispatch, type SecretClock, type TotpParams } from "./secret-totp";
 import type { VaultFieldKind, VaultSource } from "./vaults";
@@ -146,6 +146,8 @@ export interface SecretReferenceFailure {
   message: string;
   /** ambiguous: ready references to choose from (Q-49). */
   candidates?: string[];
+  /** provider_rate_limited: this turn's own request limit, not the provider's. */
+  attemptLimit?: number;
 }
 
 export const SECRET_REFERENCE_ERROR_CODE = "secret_reference_error" as const;

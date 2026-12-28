@@ -3,15 +3,15 @@
 //! Each splice direction is metered by a [`LeakyBucket`] keyed by the presenting
 //! token's scope, so one noisy stream can never starve the relay or another tenant
 //! (fate isolation). The bucket meters BYTES (the resource the relay actually
-//! moves): it refills at `refill_bytes_per_sec` up to `capacity_bytes`; a frame
-//! that does not fit is SHED (dropped + counted), never queued unboundedly — the
-//! bounded ring buffer ([`ring`](crate::ring)) is the separate backpressure point
-//! for a momentarily-slow peer, the rate limit is the sustained-abuse ceiling.
+//! moves): it refills at `refill_bytes_per_sec` up to `capacity_bytes`. A picture
+//! that does not fit is SHED (dropped + counted); terminal bytes are held back until
+//! they fit ([`LeakyBucket::ready_in`]). The bounded send queue
+//! ([`outbox`](crate::outbox)) is the separate bound for a momentarily-slow peer.
 //!
 //! The clock is injected (`now`) so tests are deterministic and the production path
 //! uses [`Instant::now`].
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A monotonic byte leaky-bucket. Not `Sync` — each channel direction owns its own
 /// bucket behind the channel's task, so no lock is needed.
@@ -76,13 +76,26 @@ impl LeakyBucket {
             false
         }
     }
+
+    /// How long until [`admit`](Self::admit) accepts a frame of `bytes`; `None` when
+    /// it does now. Debits nothing.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn ready_in(&mut self, bytes: u64, now: Instant) -> Option<Duration> {
+        self.refill(now);
+        let missing = (bytes as f64).min(self.capacity_bytes) - self.available;
+        if missing <= 0.0 {
+            return None;
+        }
+        // At most a second at a time (the caller asks again), and never so short
+        // that rounding makes it spin.
+        let seconds = (missing / self.refill_bytes_per_sec).clamp(0.001, 1.0);
+        Some(Duration::from_secs_f64(seconds))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
     #[test]
     fn admits_within_capacity_then_sheds() {
         let t0 = Instant::now();
@@ -106,6 +119,22 @@ mod tests {
             !b.admit(200, t1),
             "only ~500B refilled; 400 spent, 200 sheds"
         );
+    }
+
+    #[test]
+    fn reports_when_a_frame_fits_without_debiting() {
+        let t0 = Instant::now();
+        let mut b = LeakyBucket::new(1000, 1000, t0);
+        assert_eq!(b.ready_in(1000, t0), None);
+        assert!(b.admit(1000, t0), "asking debits nothing");
+        let wait = b.ready_in(500, t0).expect("empty");
+        assert_eq!(wait, Duration::from_millis(500));
+        assert_eq!(b.ready_in(500, t0 + wait), None);
+        // A frame larger than the burst is ready once the bucket is full.
+        assert!(b.ready_in(5000, t0 + wait).is_some());
+        let full = t0 + Duration::from_secs(2);
+        assert_eq!(b.ready_in(5000, full), None);
+        assert!(b.admit(5000, full));
     }
 
     #[test]

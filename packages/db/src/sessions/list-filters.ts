@@ -139,6 +139,19 @@ export function compareCodePoints(a: string, b: string): number {
 }
 
 /**
+ * Leaves out the chats this person pinned. They are few, so they are read once
+ * and compared by id: a probe per row would make the planner price every run a
+ * folded page might read.
+ */
+export function withoutPinnedSessions(workspaceId: string, subjectId: string): SQL {
+  return sql`not ${schema.sessions.id} = any(array(
+                select fold_pin.session_id from ${schema.sessionPins} fold_pin
+                where fold_pin.workspace_id = ${workspaceId}::uuid
+                  and fold_pin.subject_id = ${subjectId}
+                  and fold_pin.pinned))`;
+}
+
+/**
  * Bound on Site rows per read. Pinned rows are kept first, then by the later of
  * the newest publish and conversation activity, so Sites nobody touched for a
  * long time fall past it; the Artifacts page lists every Site.
@@ -237,14 +250,22 @@ export function sessionFilters(
         : sql`${schema.sessions.siteAccessRootId} is null`,
     );
   }
-  // A chat is archived for everyone, and its sub-chats with it.
-  const archivedRoot = sql`exists (
-    select 1
-    from ${schema.sessions} archive_root
-    where archive_root.workspace_id = ${schema.sessions.workspaceId}
-      and archive_root.id = ${schema.sessions.rootSessionId}
-      and ${sessionArchivedSql(sql`archive_root`)}
-  )`;
+  // A chat is archived for everyone, and its sub-chats with it. A chat without
+  // a parent is its own root, so a list of root chats reads each row's own
+  // state. Any other list looks the root of a sub-chat up by key, as a scalar:
+  // as EXISTS, a plan for the average workspace reread all of a large one's
+  // archived chats for each.
+  const archivedSelf = sessionArchivedSql(sql`${schema.sessions}`);
+  const archivedRoot =
+    options.parentSessionId === null
+      ? archivedSelf
+      : sql`case when ${schema.sessions.rootSessionId} = ${schema.sessions.id} then ${archivedSelf}
+          else coalesce((
+            select ${sessionArchivedSql(sql`archive_root`)}
+            from ${schema.sessions} archive_root
+            where archive_root.workspace_id = ${schema.sessions.workspaceId}
+              and archive_root.id = ${schema.sessions.rootSessionId}
+          ), false) end`;
   const archiveStatus = options.archiveStatus ?? (options.archivedOnly ? "archived" : "active");
   if (archiveStatus !== "all") {
     filters.push(archiveStatus === "archived" ? archivedRoot : sql`not (${archivedRoot})`);
@@ -367,7 +388,7 @@ function scheduledRunFoldSource(activity: boolean) {
  * lateral). The lateral row takes the name `sessions`, so filters written
  * against the unaliased table bind to it. Both tables keep row-level security.
  */
-function scheduledRunFoldActivityFirstSource(): SQL {
+export function scheduledRunFoldActivityFirstSource(): SQL {
   return sql`${schema.sessionEventCursors} cross join lateral (
       select ${schema.sessions}.* from ${schema.sessions}
       where ${schema.sessions.workspaceId} = ${schema.sessionEventCursors.workspaceId}
@@ -652,6 +673,19 @@ export function sessionAuthorizationScopeFilter(scope: SessionAuthorizationListS
     : hostScope;
 }
 
+export function assertSessionAuthorizationScopeSize(
+  scope: Extract<SessionAuthorizationListScope, { kind: "scoped" }>,
+): void {
+  if (
+    scope.rootSessionIds.length > SESSION_AUTHORIZATION_LIST_SCOPE_MAX_IDS ||
+    scope.sessionIds.length > SESSION_AUTHORIZATION_LIST_SCOPE_MAX_IDS
+  ) {
+    throw new RangeError(
+      `Session authorization scope exceeds ${SESSION_AUTHORIZATION_LIST_SCOPE_MAX_IDS} ids per field`,
+    );
+  }
+}
+
 /** A parentless root cannot be another granted root's descendant. */
 function sessionAuthorizationRootScopeFilter(
   scope: SessionAuthorizationListScope,
@@ -659,14 +693,7 @@ function sessionAuthorizationRootScopeFilter(
 ): SQL {
   let hostScope: SQL = sql`true`;
   if (scope.kind === "scoped") {
-    if (
-      scope.rootSessionIds.length > SESSION_AUTHORIZATION_LIST_SCOPE_MAX_IDS ||
-      scope.sessionIds.length > SESSION_AUTHORIZATION_LIST_SCOPE_MAX_IDS
-    ) {
-      throw new RangeError(
-        `Session authorization scope exceeds ${SESSION_AUTHORIZATION_LIST_SCOPE_MAX_IDS} ids per field`,
-      );
-    }
+    assertSessionAuthorizationScopeSize(scope);
     const ids = [...new Set([...scope.rootSessionIds, ...(includeExact ? scope.sessionIds : [])])];
     hostScope = ids.length > 0 ? inArray(schema.sessions.id, ids) : sql`false`;
   }
@@ -677,14 +704,7 @@ function sessionAuthorizationRootScopeFilter(
 
 function sessionAuthorizationHostScopeFilter(scope: SessionAuthorizationListScope): SQL {
   if (scope.kind === "all") return sql`true`;
-  if (
-    scope.rootSessionIds.length > SESSION_AUTHORIZATION_LIST_SCOPE_MAX_IDS ||
-    scope.sessionIds.length > SESSION_AUTHORIZATION_LIST_SCOPE_MAX_IDS
-  ) {
-    throw new RangeError(
-      `Session authorization scope exceeds ${SESSION_AUTHORIZATION_LIST_SCOPE_MAX_IDS} ids per field`,
-    );
-  }
+  assertSessionAuthorizationScopeSize(scope);
   const rootIds = [...new Set(scope.rootSessionIds)];
   const sessionIds = [...new Set(scope.sessionIds)];
   if (rootIds.length === 0 && sessionIds.length === 0) return sql`false`;

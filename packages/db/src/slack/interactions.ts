@@ -1,6 +1,12 @@
 import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
+import {
+  type Database,
+  rawRows,
+  withRlsContext,
+  withWorkspaceRls,
+  readInWorkspace,
+} from "../database";
 import { probeSlackInteractionTenancy } from "../slack-routing";
 import type { SlackInteraction, SlackInteractionInboxEntry } from "./installations";
 import { mapSlackInteractionInbox } from "./interaction-inbox";
@@ -285,36 +291,6 @@ export async function getSlackInteractionByConnectionRoute(
   });
 }
 
-/**
- * Workspace-fenced route lookup.
- *
- * This is NOT the thread-continuation read: `slack_interactions_route_uq` is
- * `(connection_id, route_key)` and therefore connection-global, so a thread that
- * belongs to another workspace this installation can address is invisible here.
- * Use `getSlackInteractionByConnectionRoute` for continuation.
- */
-export async function getSlackInteractionByRoute(
-  db: Database,
-  workspaceId: string,
-  connectionId: string,
-  routeKey: string,
-): Promise<SlackInteraction | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(schema.slackInteractions)
-      .where(
-        and(
-          eq(schema.slackInteractions.workspaceId, workspaceId),
-          eq(schema.slackInteractions.connectionId, connectionId),
-          eq(schema.slackInteractions.routeKey, routeKey),
-        ),
-      )
-      .limit(1);
-    return row ? mapSlackInteraction(row) : null;
-  });
-}
-
 export async function getSlackInteractionById(
   db: Database,
   input: { accountId: string; workspaceId: string; interactionId: string },
@@ -421,29 +397,6 @@ export async function getSlackInteractionForSession(
   });
 }
 
-export async function getSlackInteractionSessionAccess(
-  db: Database,
-  workspaceId: string,
-  rootSessionId: string,
-): Promise<Pick<SlackInteraction, "owningSubjectId" | "visibility"> | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        owningSubjectId: schema.slackInteractions.owningSubjectId,
-        visibility: schema.slackInteractions.visibility,
-      })
-      .from(schema.slackInteractions)
-      .where(
-        and(
-          eq(schema.slackInteractions.workspaceId, workspaceId),
-          eq(schema.slackInteractions.sessionReservationId, rootSessionId),
-        ),
-      )
-      .limit(1);
-    return row ?? null;
-  });
-}
-
 /**
  * The person a private Slack interaction (a bot DM or a private handoff)
  * reserved this session's root for, or null. Session authorization fences such
@@ -456,7 +409,7 @@ export async function getSlackPrivateSessionOwnerSubjectId(
   workspaceId: string,
   sessionId: string,
 ): Promise<string | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await rawRows<{ owning_subject_id: string }>(
       scopedDb,
       sql`

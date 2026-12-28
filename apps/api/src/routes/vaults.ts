@@ -20,15 +20,21 @@ import {
   UpdateVaultRequest,
   VAULT_ERROR_HTTP_STATUS,
   type AccessGrant,
+  type OrganizationWorkspaceScope,
   type VaultApiError,
+  type VaultAvailability,
+  type VaultSummary,
 } from "@opengeni/contracts";
 import {
+  authorizationWorkspaceLimit,
   createVaultService,
   getVaultItemApproval,
   isVaultError,
+  organizationWorkspaceInScope,
   requireAccessGrantAuthorization,
   requireLiteralPermission,
   requirePermission,
+  requireAvailabilityWithinLimit,
   requireSessionAuthorization,
   revokeVaultItemGrant,
   SessionAuthorizationDeniedError,
@@ -36,6 +42,7 @@ import {
   setVaultItemApproval,
   VaultError,
   vaultErrorFromDatabase,
+  vaultWriteAuthority,
   type AccessGrantAuthorization,
   type ApiRouteDeps,
   type VaultRequestActor,
@@ -63,6 +70,12 @@ function actorFor(authorization: AccessGrantAuthorization): VaultRequestActor {
       authorization.canonicalManagedHumanSession || authorization.canonicalLocalHumanSession,
   };
 }
+
+/** An organization vault with no availability set works everywhere. */
+const EVERY_VAULT_WORKSPACE: VaultAvailability = {
+  allowedWorkspaceIds: null,
+  allowPersonalWorkspaces: true,
+};
 
 function isApiKeyGrant(grant: AccessGrant): boolean {
   return grant.principalKind === "api_key" || grant.principalKind === "configured_key";
@@ -100,6 +113,13 @@ function requireRevealForCopiedValues(
   if (payload.fields?.some((field) => field.fromReference !== undefined)) {
     requireRevealAuthority(grant);
   }
+}
+
+/** What `secrets:personal` alone may change. */
+function assertOwnVault(vault: VaultSummary): void {
+  // Only its owner manages a private vault; nobody else reaches one.
+  if (vault.ownerKind !== "user" || !vault.canManage)
+    throw new MissingPermissionRefusal("secrets:write");
 }
 
 function vaultErrorResponse(c: Context, error: VaultError): Response {
@@ -164,7 +184,68 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
     const workspaceId = c.req.param("workspaceId")!;
     const authorization = await requireAccessGrantAuthorization(c, deps, workspaceId);
     requirePermission(authorization.grant, permission);
-    return { workspaceId, actor: actorFor(authorization) };
+    return {
+      workspaceId,
+      actor: actorFor(authorization),
+      limit: authorizationWorkspaceLimit(authorization),
+    };
+  }
+
+  /**
+   * A key or agent limited to selected workspaces only changes an
+   * organization vault that stays in them, before and after.
+   */
+  async function requireVaultWithinLimit(
+    limit: OrganizationWorkspaceScope,
+    actor: VaultRequestActor,
+    workspaceId: string,
+    vaultId: string,
+    requested?: VaultAvailability | null,
+  ) {
+    // Without organization administration the service refuses these changes.
+    if (limit.kind === "all" || !actor.accountAdmin) return;
+    const { vaults: organizationVaults } = await vaults().listOrganization(actor, workspaceId);
+    // The database reads the id in any letter case.
+    const id = vaultId.toLowerCase();
+    const stored = organizationVaults.find((vault) => vault.id === id);
+    if (!stored) {
+      // A workspace or Only me vault has no organization reach to check.
+      if ((await vaults().list(actor, workspaceId)).some((vault) => vault.id === id)) return;
+      throw new VaultError("vault_not_found", "vault not found", { vaultId });
+    }
+    requireAvailabilityWithinLimit(
+      limit,
+      [
+        stored.availability ?? EVERY_VAULT_WORKSPACE,
+        ...(requested === undefined ? [] : [requested ?? EVERY_VAULT_WORKSPACE]),
+      ],
+      "This vault",
+    );
+  }
+
+  /**
+   * Changing what a vault holds, or the vault itself: `secrets:write` reaches
+   * every vault the caller sees, `secrets:personal` only their own.
+   */
+  async function authorizeVaultChange(c: Context) {
+    const workspaceId = c.req.param("workspaceId")!;
+    const authorization = await requireAccessGrantAuthorization(c, deps, workspaceId);
+    const { grant } = authorization;
+    const actor = actorFor(authorization);
+    const { write, own } = vaultWriteAuthority(grant);
+    if (!own) requirePermission(grant, "secrets:write");
+    const requireOwn = async (vaultId: string): Promise<void> => {
+      if (!write) assertOwnVault(await vaults().get(actor, workspaceId, vaultId));
+    };
+    const vaultId = c.req.param("vaultId");
+    if (vaultId !== undefined) await requireOwn(vaultId);
+    return {
+      workspaceId,
+      actor,
+      limit: authorizationWorkspaceLimit(authorization),
+      write,
+      requireOwn,
+    };
   }
 
   /** The item must live in the vault the path names. */
@@ -191,21 +272,38 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
   );
 
   // Every organization vault, wherever it works: the people who manage them
-  // see them all, not only the ones that reach this workspace.
+  // see them all, not only the ones that reach this workspace. A key or agent
+  // limited to selected workspaces sees the ones that work in any of those.
   app.get(`${PREFIX}/organization-vaults`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:list");
+      const { workspaceId, actor, limit } = await authorize(c, "secrets:list");
       if (!actor.accountAdmin) throw new MissingPermissionRefusal("account:admin");
-      return c.json(await vaults().listOrganization(actor, workspaceId));
+      const listed = await vaults().listOrganization(actor, workspaceId);
+      return c.json({
+        ...listed,
+        vaults: listed.vaults.filter(
+          ({ availability }) =>
+            limit.kind === "all" ||
+            !availability?.allowedWorkspaceIds ||
+            availability.allowedWorkspaceIds.some((id) => organizationWorkspaceInScope(limit, id)),
+        ),
+      });
     }),
   );
 
   app.post(`${PREFIX}/vaults`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor, limit, write } = await authorizeVaultChange(c);
       const payload = await parseRequestJson(c, CreateVaultRequest);
-      if (payload.ownerKind === "organization" && !actor.accountAdmin) {
-        throw new MissingPermissionRefusal("account:admin");
+      if (!write && payload.ownerKind !== "user")
+        throw new MissingPermissionRefusal("secrets:write");
+      if (payload.ownerKind === "organization") {
+        if (!actor.accountAdmin) throw new MissingPermissionRefusal("account:admin");
+        requireAvailabilityWithinLimit(
+          limit,
+          [payload.availability ?? EVERY_VAULT_WORKSPACE],
+          "This vault",
+        );
       }
       return c.json(await vaults().create(actor, workspaceId, payload), 201);
     }),
@@ -220,16 +318,24 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.patch(`${PREFIX}/vaults/:vaultId`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor, limit } = await authorizeVaultChange(c);
       const payload = await parseRequestJson(c, UpdateVaultRequest);
+      await requireVaultWithinLimit(
+        limit,
+        actor,
+        workspaceId,
+        c.req.param("vaultId")!,
+        payload.availability,
+      );
       return c.json(await vaults().update(actor, workspaceId, c.req.param("vaultId")!, payload));
     }),
   );
 
   app.delete(`${PREFIX}/vaults/:vaultId`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor, limit } = await authorizeVaultChange(c);
       const payload = await parseRequestJson(c, DeleteVaultRequest);
+      await requireVaultWithinLimit(limit, actor, workspaceId, c.req.param("vaultId")!);
       await vaults().remove(actor, workspaceId, c.req.param("vaultId")!, payload.confirmName);
       return c.body(null, 204);
     }),
@@ -258,7 +364,7 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.post(`${PREFIX}/vaults/:vaultId/items`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor } = await authorizeVaultChange(c);
       const payload = await parseRequestJson(c, CreateVaultItemRequest);
       requireRevealForCopiedValues(actor.grant, payload);
       return c.json(
@@ -284,7 +390,7 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.patch(`${PREFIX}/vaults/:vaultId/items/:itemId`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor } = await authorizeVaultChange(c);
       const payload = await parseRequestJson(c, UpdateVaultItemRequest);
       requireRevealForCopiedValues(actor.grant, payload);
       const itemId = c.req.param("itemId")!;
@@ -302,7 +408,7 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.delete(`${PREFIX}/vaults/:vaultId/items/:itemId`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor } = await authorizeVaultChange(c);
       const itemId = c.req.param("itemId")!;
       await itemInVault(actor, workspaceId, c.req.param("vaultId")!, itemId);
       if (c.req.query("permanent") === "true") {
@@ -316,7 +422,7 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.post(`${PREFIX}/vaults/:vaultId/items/:itemId/restore`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor } = await authorizeVaultChange(c);
       const itemId = c.req.param("itemId")!;
       await itemInVault(actor, workspaceId, c.req.param("vaultId")!, itemId);
       return c.json(await vaults().restoreItem(actor, workspaceId, itemId));
@@ -325,8 +431,9 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.post(`${PREFIX}/vaults/:vaultId/items/:itemId/move`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor, requireOwn } = await authorizeVaultChange(c);
       const payload = await parseRequestJson(c, MoveVaultItemRequest);
+      await requireOwn(payload.targetVaultId);
       const itemId = c.req.param("itemId")!;
       await itemInVault(actor, workspaceId, c.req.param("vaultId")!, itemId);
       // A connected source or target is read, written and archived through this
@@ -430,7 +537,7 @@ export function registerVaultRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.post(`${PREFIX}/vaults/:vaultId/items/:itemId/fields/:fieldId/restore`, (c) =>
     vaultRoute(c, async () => {
-      const { workspaceId, actor } = await authorize(c, "secrets:write");
+      const { workspaceId, actor } = await authorizeVaultChange(c);
       const payload = await parseRequestJson(c, RestoreVaultFieldVersionRequest);
       const itemId = c.req.param("itemId")!;
       await itemInVault(actor, workspaceId, c.req.param("vaultId")!, itemId);

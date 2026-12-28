@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { moduleSource } from "../../../../packages/testing/src/module-source";
 import { ANALYTICS_ACTIONS } from "@opengeni/react/ui/analytics-actions";
 import {
   journeyAction,
@@ -151,8 +152,8 @@ describe("content-free customer journey", () => {
     }
   });
 
-  test("every app route has a page label", async () => {
-    const app = await Bun.file(`${import.meta.dir}/../App.tsx`).text();
+  test("every app route has a page label", () => {
+    const app = moduleSource("apps/web/src/app-routes");
     const routes = Array.from(
       app.matchAll(
         /createRoute\(\{\s*getParentRoute: \(\) => (rootRoute|workspaceRoute),\s*path: "([^"]*)"/g,

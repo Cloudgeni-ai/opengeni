@@ -55,6 +55,120 @@ export function isMcpToolMetricLabel(value: unknown): value is string {
   );
 }
 
+/**
+ * How widely tool calls fail, without naming a chat or a server. Every chat
+ * hashes to one of a fixed number of groups, the same one on every worker, so
+ * an alert can ask whether failures reach beyond a single group: one chat in
+ * a loop never can, however many calls it makes. Servers hash to fixed groups
+ * too, so an outage of one little-used server shows beside busy healthy ones.
+ * Opengeni's own server, which every chat uses, has a group to itself.
+ */
+export const MCP_TOOL_CHAT_GROUP_COUNT = 16;
+export const MCP_TOOL_EXTERNAL_SERVER_GROUP_COUNT = 16;
+export const MCP_TOOL_FIRST_PARTY_SERVER_GROUP = "opengeni";
+
+const groupNumber = (index: number) => String(index).padStart(2, "0");
+export const MCP_TOOL_CHAT_GROUPS: readonly string[] = Array.from(
+  { length: MCP_TOOL_CHAT_GROUP_COUNT },
+  (_, index) => groupNumber(index),
+);
+export const MCP_TOOL_SERVER_GROUPS: readonly string[] = [
+  MCP_TOOL_FIRST_PARTY_SERVER_GROUP,
+  ...Array.from(
+    { length: MCP_TOOL_EXTERNAL_SERVER_GROUP_COUNT },
+    (_, index) => `external-${groupNumber(index)}`,
+  ),
+];
+
+/** The two groups one tool call is counted under. */
+export type McpToolCallGroups = { server: string; chat: string };
+
+/** FNV-1a: stable across processes and releases, which is all a group needs. */
+function stableGroup(value: string, groups: number): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = Math.imul(hash ^ value.charCodeAt(index), 0x01000193) >>> 0;
+  }
+  return groupNumber(hash % groups);
+}
+
+/**
+ * The groups of a chat's calls to one server. A server is its host, so every
+ * workspace's connection to the same vendor counts as one server; a server
+ * without a URL is its registry id.
+ */
+export function mcpToolCallGroups(input: {
+  sessionId: string;
+  firstParty: boolean;
+  serverId: string;
+  url?: string | undefined;
+}): McpToolCallGroups {
+  const host = input.url && URL.canParse(input.url) ? new URL(input.url).host : "";
+  return {
+    server: input.firstParty
+      ? MCP_TOOL_FIRST_PARTY_SERVER_GROUP
+      : `external-${stableGroup(host || input.serverId, MCP_TOOL_EXTERNAL_SERVER_GROUP_COUNT)}`,
+    chat: stableGroup(input.sessionId, MCP_TOOL_CHAT_GROUP_COUNT),
+  };
+}
+
+/**
+ * - `ok`: the call worked.
+ * - `server_fault`: the server didn't answer, or answered that it is failing.
+ * - `tool_error`: the call failed for another reason, so it may be the server
+ *   or the request. A 404 is one too: usually the chat asked for something that
+ *   doesn't exist, but a connector that sends broken requests gets it as well.
+ * - `auth_needed`: the account has to be connected again.
+ */
+export const MCP_TOOL_CALL_GROUP_RESULTS = [
+  "ok",
+  "server_fault",
+  "tool_error",
+  "auth_needed",
+] as const;
+export type McpToolCallGroupResult = (typeof MCP_TOOL_CALL_GROUP_RESULTS)[number];
+
+/** What a failed call's typed error says about the cause. Never its text. */
+export type McpToolFailureCause = { status?: number; code?: string };
+
+const AUTH_CODES: ReadonlySet<string> = new Set([
+  "authentication_required",
+  "connection_auth_needed",
+]);
+const SERVER_FAULT_CODES: ReadonlySet<string> = new Set([
+  "provider_unavailable",
+  "request_failed",
+  "request_timeout",
+]);
+const SERVER_FAULT_OUTCOMES: ReadonlySet<McpToolCallOutcome> = new Set([
+  "timeout",
+  "outcome_uncertain",
+  "thrown_transport_error",
+]);
+
+/**
+ * What a call says about its server, or null when it says nothing: a refusal
+ * or a cancellation.
+ */
+export function mcpToolCallGroupResult(
+  outcome: McpToolCallOutcome,
+  cause: McpToolFailureCause = {},
+): McpToolCallGroupResult | null {
+  if (outcome === "success") return "ok";
+  if (outcome === "rejected" || outcome === "cancelled") return null;
+  if (outcome === "auth_needed") return "auth_needed";
+  const { status, code } = cause;
+  if (status !== undefined) {
+    if (status === 401) return "auth_needed";
+    return status >= 500 ? "server_fault" : "tool_error";
+  }
+  if (code !== undefined && outcome === "provider_declared_error") {
+    if (AUTH_CODES.has(code)) return "auth_needed";
+    if (SERVER_FAULT_CODES.has(code)) return "server_fault";
+  }
+  return SERVER_FAULT_OUTCOMES.has(outcome) ? "server_fault" : "tool_error";
+}
+
 export const MCP_LIFECYCLE_PHASES = ["connect", "close"] as const;
 export const MCP_LIFECYCLE_POLICIES = ["strict", "best_effort"] as const;
 /**
@@ -239,6 +353,11 @@ export type RuntimeMetricsHooks = {
     durationSeconds: number;
     /** Who runs the server; absent from older callers, which means `platform`. */
     origin?: McpServerOrigin;
+    /**
+     * What the call says about its server, by fixed hashed groups of the chat and
+     * server. Absent when it says nothing, and outside a chat's turn.
+     */
+    group?: McpToolCallGroups & { result: McpToolCallGroupResult };
   }) => void;
   /**
    * One physical MCP connection lifecycle operation. Labels stay structural:

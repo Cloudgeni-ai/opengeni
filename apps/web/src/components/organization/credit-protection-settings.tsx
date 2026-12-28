@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RowButton } from "@opengeni/react/ui/page-actions";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import {
   apiErrorAdvice,
@@ -7,6 +6,7 @@ import {
   apiErrorFacts,
   isPermissionDenied,
 } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { CREDIT_BALANCE_CHANGED } from "@opengeni/react/app/lib/credit-balance-events";
 import { AutoTopUpForm, CreditAlertForm, type AutoTopUpView } from "./credit-protection-forms";
 import type { AutoTopUpValues } from "./credit-protection-values";
@@ -273,7 +273,7 @@ function SettingsLoadFailure(props: {
       variant="inline"
       title={props.title}
       announce
-      action={<RowButton onClick={() => void props.resource.refresh()}>Try again</RowButton>}
+      action={<RetryButton onRetry={() => props.resource.refresh()} />}
       {...apiErrorDetails(props.resource.error)}
     >
       {apiErrorAdvice(props.resource.error)}

@@ -12,7 +12,7 @@ import { errorMessage } from "@opengeni/contracts/values";
 import { posix as posixPath } from "node:path";
 import { sandboxCommandExitCode, sandboxCommandOutput } from "../sandbox/command-result";
 import { withSandboxOperationPurpose } from "../sandbox/operation-purpose";
-import { TurnSandboxCommandCancelledError } from "../sandbox/turn-tool-cancellation";
+import { TurnSandboxCommandCancelledError } from "../sandbox/turn-tool-cancellation/types";
 import {
   SANDBOX_LIFECYCLE_COMMAND_TIMEOUT_MS,
   type SandboxLifecycleHookContext,

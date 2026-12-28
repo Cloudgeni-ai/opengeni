@@ -2,7 +2,7 @@
 // primitives. Decisions come from @opengeni/react/timeline-model, styles from the
 // generated web tokens; hosts customize through theme overrides and slots.
 export { MessageTimeline } from "./message-timeline";
-export type { NativeMarkdownRenderer, NativeMessageTimelineProps } from "./message-timeline";
+export type { NativeMarkdownRenderer, NativeMessageTimelineProps } from "./message-timeline/types";
 export { ActivityRow, PresentedToolRow } from "./activity";
 export type {
   NativeActivityOptions,
@@ -58,6 +58,12 @@ export {
   ToolbarButton as ComposerToolbarButton,
 } from "./composer";
 export { ModelPickerSheet } from "./model-picker";
+export {
+  subscriptionAccountChoiceView,
+  useSubscriptionAccountChoice,
+  type SubscriptionAccountChoiceOptions,
+  type SubscriptionAccountChoiceView,
+} from "./subscription-account";
 export { ModelLevelControl } from "./model-level-control";
 export { BottomSheet, BottomSheetScrollView } from "./sheet";
 export {
@@ -73,13 +79,14 @@ export type { SessionAction, SessionActionsClient, SessionActionsProps } from ".
 export type { ModelPickerSheetProps } from "./model-picker";
 export type { ModelLevel, ModelLevelControlProps, ModelLevelFeedback } from "./model-level-control";
 export type { ComposerCall, SessionComposerProps } from "./composer";
-export {
-  ApprovalStrip,
-  defaultApprovalStripMessages,
-  HumanInputCard,
-  useApprovalStripCollapse,
-} from "./decisions";
-export type { ApprovalStripMessages, ApprovalStripProps, HumanInputCardProps } from "./decisions";
+export { ApprovalStrip } from "./decisions";
+export { type NativeToolReviewParts, useToolReviewParts } from "./decisions/tool-review-parts";
+export { UnsentToolReviewNotices } from "./decisions/unsent-reviews";
+export { defaultApprovalStripMessages } from "./decisions/messages";
+export { HumanInputCard } from "./decisions/question-card";
+export { useApprovalStripCollapse } from "./decisions/strip-parts";
+export type { ApprovalStripMessages, ApprovalStripProps } from "./decisions/messages";
+export type { HumanInputCardProps } from "./decisions/question-card";
 export type { ApprovalReviewLoader } from "./approval-reviews";
 export { Button, IconButton } from "./controls";
 export {
@@ -102,15 +109,17 @@ export {
   type NativeInboxClient,
   type NativeInboxListProps,
 } from "./inbox";
-export { nativeInboxHasUpdates } from "./inbox-state";
+export { nativeInboxHasUpdates, nativeInboxUrgentTitle } from "./inbox-state";
 export type { ButtonVariant } from "./controls";
 export { NativeMessageAttachments } from "./message-attachments";
-export { NativeImageViewer } from "./image-viewer";
+export { NativeImageViewer, NativeZoomableImage } from "./image-viewer";
+export { pictureId, useKeptPicture } from "./picture-store";
 export type { NativeImageViewerLabels, NativeViewerImage } from "./image-viewer";
 export { QueueDock } from "./queue-dock";
-export { SessionCommandsList, SessionSignals } from "./session-signals";
+export { SessionCommandsList, SessionSignals, type SessionWaitingCards } from "./session-signals";
 export { FeedbackSheet, TurnFeedbackButtons, useTurnRatings } from "./feedback";
 export type { TurnFeedbackTarget } from "./feedback";
+export { useSessionCreators } from "./session-creators";
 export {
   ModelMark,
   SectionLabel,

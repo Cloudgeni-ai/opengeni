@@ -3,7 +3,7 @@ import type { ClaudeNativeModelProfile, ResolvedModelProvider } from "@opengeni/
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { TOOL_CALL_RESULT_TYPE_BY_CALL_TYPE } from "./history-sanitizer";
 import { toolCallIdFromSdkItem } from "./tool-call-identity";
-import type { CompactionItem } from "./context-compaction";
+import type { CompactionItem } from "./compaction/items";
 import { PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION } from "./prepared-compaction-request";
 
 export type AnthropicCompactionOptions = {
@@ -115,7 +115,7 @@ export function createAnthropicCompactionSizer(
     profile,
   );
   return async (input: CompactionItem[], options: AnthropicCompactionOptions) =>
-    (await transport.measureRequest(anthropicCompactionRequest(input, options))).requestBytes;
+    (await transport.measureRequest(anthropicCompactionRequest(input, options), true)).requestBytes;
 }
 
 /** Cut only between whole assistant/tool batches; never split signed thinking

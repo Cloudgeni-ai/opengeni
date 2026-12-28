@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_WORKSPACE_SLACK_ORCHESTRATION_NOTICE_SETTINGS,
-  resolveWorkspaceMemoryEnabled,
   resolveWorkspaceSlackOrchestrationNoticeSettings,
   UpdateWorkspaceSettingsRequest,
   WorkspaceSettingsSchema,
@@ -80,10 +79,10 @@ describe("Slack orchestration notice workspace settings", () => {
       }),
     ).toEqual({ childRequiresAction: true, goalPaused: false });
     expect(
-      resolveWorkspaceMemoryEnabled({
+      WorkspaceSettingsSchema.parse({
         memoryEnabled: true,
         slackOrchestrationNotices: { childRequiresAction: true, turnFailed: true },
-      }),
+      }).memoryEnabled,
     ).toBe(true);
   });
 
@@ -112,14 +111,5 @@ describe("Slack orchestration notice workspace settings", () => {
     expect(forwardCompatible.data?.slackOrchestrationNotices).toEqual({
       childRequiresAction: true,
     });
-  });
-
-  test("an unrelated setting is unaffected by the notices being absent", () => {
-    expect(
-      resolveWorkspaceMemoryEnabled({
-        memoryEnabled: true,
-        slackOrchestrationNotices: { goalPaused: true },
-      }),
-    ).toBe(true);
   });
 });

@@ -2,55 +2,26 @@ import AxeBuilder from "@axe-core/playwright";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { chromium, type Browser } from "playwright";
-import { freePort } from "@opengeni/testing/compose";
-import { startProcess, type StartedProcess } from "@opengeni/testing/process";
 import { createFleetPolicyCanonicalProof } from "../../packages/react/demo/fleet-policy-canonical-proof";
+import {
+  BUILT_WEB_PREVIEW_TIMEOUT_MS,
+  startBuiltReactDemo,
+  type BuiltWebPreview,
+} from "./built-web-preview";
 
-const repoRoot = new URL("../..", import.meta.url).pathname;
 const evidenceDirectory = "/tmp/fleet-policy-browser-evidence";
 
 describe("fleet policy browser acceptance", () => {
   let browser: Browser;
-  let demo: StartedProcess;
+  let demo: BuiltWebPreview | undefined;
   let baseUrl: string;
 
   beforeAll(async () => {
     await mkdir(evidenceDirectory, { recursive: true });
-    const port = await freePort();
-    baseUrl = `http://127.0.0.1:${port}`;
-    try {
-      browser = await chromium.launch();
-      demo = await startProcess(
-        [
-          "bun",
-          "run",
-          "vite",
-          "dev",
-          "demo",
-          "--host",
-          "127.0.0.1",
-          "--port",
-          String(port),
-          "--strictPort",
-          "--force",
-        ],
-        {
-          cwd: `${repoRoot}/packages/react`,
-          ready: async () =>
-            (
-              await fetch(`${baseUrl}/fleet-policy.html`, {
-                signal: AbortSignal.timeout(2_000),
-              }).catch(() => null)
-            )?.ok === true,
-          timeoutMs: 45_000,
-        },
-      );
-    } catch (error) {
-      await demo?.stop().catch(() => undefined);
-      await browser?.close().catch(() => undefined);
-      throw error;
-    }
-  }, 60_000);
+    browser = await chromium.launch();
+    demo = await startBuiltReactDemo();
+    baseUrl = demo.url;
+  }, BUILT_WEB_PREVIEW_TIMEOUT_MS);
 
   afterAll(async () => {
     await Promise.allSettled([demo?.stop(), browser?.close()]);

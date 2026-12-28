@@ -16,7 +16,7 @@ import { and, desc, eq, gt, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { isDeepStrictEqual } from "node:util";
 import * as schema from "../schema";
 import type { ActiveSessionHistoryFootprint } from "../active-session-history";
-import { type Database, retryRlsPersistence, withWorkspaceRls } from "../database";
+import { type Database, retryRlsPersistence, withWorkspaceRls, readInWorkspace } from "../database";
 import { jsonbNodeCountSql, jsonbPropertyCountSql } from "../jsonb-shape-counts";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
 import {
@@ -187,21 +187,24 @@ export async function appendSessionHistoryItemsInTransaction(
             item: schema.sessionHistoryItems.item,
             itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
             // Measured exactly as the active-history guard measures:
-            // bytes of the ordered JSON text, shape of the jsonb projection
-            // the insert trigger maintains.
+            // bytes of the ordered JSON text, shape of its jsonb decoding.
             jsonBytes: sql<string>`octet_length(${schema.sessionHistoryItems.item}::text)`,
-            jsonNodes: jsonbNodeCountSql(sql`session_history_items.item`),
-            jsonProperties: jsonbPropertyCountSql(sql`session_history_items.item`),
+            // Both counts from one decoding of the row.
+            jsonShape: sql<string>`(select ${jsonbNodeCountSql(sql`decoded.value`)}::text || ',' || ${jsonbPropertyCountSql(sql`decoded.value`)}::text
+              from (select session_history_items.item_ordered::jsonb as value offset 0) decoded)`,
           });
   // Rows skipped by ON CONFLICT were already stored, so only fresh inserts
   // add to the active footprint.
   const appendedFootprint = inserted.reduce<ActiveSessionHistoryFootprint>(
-    (total, row) => ({
-      jsonBytes: total.jsonBytes + Number(row.jsonBytes) + 1,
-      rows: total.rows + 1,
-      jsonNodes: total.jsonNodes + Number(row.jsonNodes),
-      jsonProperties: total.jsonProperties + Number(row.jsonProperties),
-    }),
+    (total, row) => {
+      const [jsonNodes, jsonProperties] = row.jsonShape.split(",").map(Number);
+      return {
+        jsonBytes: total.jsonBytes + Number(row.jsonBytes) + 1,
+        rows: total.rows + 1,
+        jsonNodes: total.jsonNodes + jsonNodes!,
+        jsonProperties: total.jsonProperties + jsonProperties!,
+      };
+    },
     { jsonBytes: 0, rows: 0, jsonNodes: 0, jsonProperties: 0 },
   );
   const saved = inserted.map(({ position, turnId, item, itemCodecVersion }) => ({
@@ -450,7 +453,7 @@ export async function nextSessionHistoryPosition(
   workspaceId: string,
   sessionId: string,
 ): Promise<number> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select({
         maxPosition: sql<number | null>`max(${schema.sessionHistoryItems.position})`,
@@ -501,7 +504,7 @@ export async function getSessionTurnHistoryPage(
     beforePosition?: number;
   },
 ): Promise<Array<{ position: number; item: Record<string, unknown> }>> {
-  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, input.workspaceId, async (scopedDb) => {
     const rows = await scopedDb
       .select({
         position: schema.sessionHistoryItems.position,

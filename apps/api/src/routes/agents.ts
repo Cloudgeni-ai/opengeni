@@ -132,6 +132,7 @@ import { z } from "zod";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
 import { agentCloudIdentitiesForSave, agentCloudIdentityChoices } from "../agent-cloud-identities";
 import { agentRepositoriesForSave, workspaceRepositoryCatalog } from "../agent-repositories";
+import { requireAgentEveryWorkspace } from "../http/acting-person";
 import { ApiHttpError } from "../http/api-error";
 import { personLabel } from "../mcp/notification-tools";
 import { parseRequestJson, readRequestJson } from "../http/request-body";
@@ -412,6 +413,14 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (!agentEditableBy(context.viewer, agent)) throw forbidden(EDIT_REFUSED);
   }
 
+  /**
+   * An agent or key limited to some workspaces changes no agent that the whole
+   * organization uses, as on the organization's own page of agents.
+   */
+  function requireReachOf(c: Context, agent: AgentRecord): void {
+    if (agent.organizationAccess) requireAgentEveryWorkspace(c, "An agent for the organization");
+  }
+
   /** Who can use or edit it, and deleting it: its creator or an admin. */
   function requireManageable(context: RequestContext, agent: AgentRecord): void {
     if (!agentManageableBy(context.viewer, agent)) throw forbidden(MANAGE_REFUSED);
@@ -489,7 +498,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     c.header("cache-control", "private, no-store");
     const filter = AgentListFilter.safeParse(c.req.query("filter") ?? "all");
     const agents = await listAgents(db, context.home, {
-      viewerSubjectId: context.viewer.subjectId,
+      viewerSubjectId: context.viewer.privateSubject,
       filter: filter.success ? filter.data : "all",
     });
     const view = await viewContext(context, agents);
@@ -506,7 +515,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const context = await requestContext(c, "sessions:read");
     c.header("cache-control", "private, no-store");
     const agents = await listAgents(db, context.home, {
-      viewerSubjectId: context.viewer.subjectId,
+      viewerSubjectId: context.viewer.privateSubject,
       filter: "all",
     });
     const readiness = await setupReadinessForMany(
@@ -519,7 +528,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       await agentsReadinessPurposes(
         db,
         context.grant.workspaceId,
-        context.grant.subjectId ?? null,
+        context.viewer.privateSubject,
         agents,
       ),
     );
@@ -726,7 +735,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
                 await agentsReadinessPurposes(
                   db,
                   context.grant.workspaceId,
-                  context.grant.subjectId ?? null,
+                  context.viewer.privateSubject,
                   [agent],
                 )
               )[0] ?? {}),
@@ -1320,6 +1329,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const context = await requestContext(c, "sessions:create");
     const current = await requireVisibleAgent(c, context);
     requireEditable(context, current);
+    requireReachOf(c, current);
     const request = await parseRequestJson(c, UpdateAgentRequest);
     const { grant, viewer, home } = context;
     const access = agentVisibilityRecord(request.visibility ?? agentVisibilityValue(current));
@@ -1472,6 +1482,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const context = await requestContext(c, "sessions:create");
     const agent = await requireVisibleAgent(c, context);
     requireManageable(context, agent);
+    requireReachOf(c, agent);
     const deleted = await deleteAgent(db, context.home, agent.id, (locked) =>
       agentManageableBy(context.viewer, locked),
     ).catch((error: unknown) => {
@@ -1489,7 +1500,9 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const limit = limitParam(c.req.query("limit"), 20);
     const revisions = await listAgentRevisions(db, context.home, {
       agentId: agent.id,
-      beforeRevision: Number.isSafeInteger(before) && before > 0 ? before : null,
+      // Revisions are PostgreSQL integers; a cursor past them must not fail the read.
+      beforeRevision:
+        Number.isSafeInteger(before) && before > 0 ? Math.min(before, 2_147_483_647) : null,
       limit: limit + 1,
     });
     const page = revisions.slice(0, limit);
@@ -1512,7 +1525,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const limit = limitParam(c.req.query("limit"), 30);
     const chats = await listAgentChats(db, context.home, {
       agentId: agent.id,
-      viewerSubjectId: context.viewer.subjectId,
+      viewerSubjectId: context.viewer.privateSubject,
       filter: filter.success ? filter.data : "yours",
       direct: c.req.query("direct") === "true",
       before: decodeChatCursor(c.req.query("cursor")),

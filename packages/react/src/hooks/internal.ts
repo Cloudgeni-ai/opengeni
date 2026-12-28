@@ -8,6 +8,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { EmbeddedSessionEventClientLike } from "../client";
 import { normalizeError } from "../lib/error-message";
+import { listenToPage } from "../lib/page-listener";
 
 const HIDDEN_STREAM_GRACE_MS = 2_000;
 
@@ -23,6 +24,7 @@ export function usePageLiveActivity(hiddenGraceMs = HIDDEN_STREAM_GRACE_MS): boo
 
   useEffect(() => {
     if (typeof document === "undefined") return;
+    const page = document;
     let hiddenTimer: ReturnType<typeof setTimeout> | null = null;
     const cancelHiddenTimer = () => {
       if (hiddenTimer !== null) {
@@ -32,22 +34,22 @@ export function usePageLiveActivity(hiddenGraceMs = HIDDEN_STREAM_GRACE_MS): boo
     };
     const sync = () => {
       cancelHiddenTimer();
-      if (document.visibilityState !== "hidden") {
+      if (page.visibilityState !== "hidden") {
         setActive(true);
         return;
       }
       hiddenTimer = setTimeout(() => {
         hiddenTimer = null;
-        if (document.visibilityState === "hidden") setActive(false);
+        if (page.visibilityState === "hidden") setActive(false);
       }, hiddenGraceMs);
     };
-    document.addEventListener("visibilitychange", sync);
-    window.addEventListener("pageshow", sync);
+    const stopVisibility = listenToPage(page, "visibilitychange", sync);
+    const stopPageShow = listenToPage(window, "pageshow", sync);
     sync();
     return () => {
       cancelHiddenTimer();
-      document.removeEventListener("visibilitychange", sync);
-      window.removeEventListener("pageshow", sync);
+      stopVisibility();
+      stopPageShow();
     };
   }, [hiddenGraceMs]);
 
@@ -355,9 +357,14 @@ export type MutationState = {
  * Shared async mutation runner for the write hooks. `run` resolves with the
  * operation's value, or `null` after capturing the error in `mutationError`
  * (callers then roll back optimistic state).
+ *
+ * Once `identity` changes, an earlier operation no longer touches this state:
+ * by default its result is dropped and a call through an old `run` is not
+ * sent. With `apply`, the operation is always sent and its result returned,
+ * and only `apply` is skipped.
  */
 export function useMutationRunner(identity: unknown = undefined): MutationState & {
-  run: <T>(operation: () => Promise<T>) => Promise<T | null>;
+  run: <T>(operation: () => Promise<T>, apply?: (result: T) => void) => Promise<T | null>;
 } {
   const [mutating, setMutating] = useState(false);
   const [mutationError, setMutationError] = useState<Error | null>(null);
@@ -386,10 +393,17 @@ export function useMutationRunner(identity: unknown = undefined): MutationState 
     }
   }, [identity, stateIdentity]);
   const run = useCallback(
-    async <T>(operation: () => Promise<T>): Promise<T | null> => {
+    async <T>(operation: () => Promise<T>, apply?: (result: T) => void): Promise<T | null> => {
       const ownedIdentity = identity;
       const ownedGeneration = generation.current;
-      if (!Object.is(identityRef.current, ownedIdentity)) return null;
+      if (!Object.is(identityRef.current, ownedIdentity)) {
+        if (!apply) return null;
+        try {
+          return await operation();
+        } catch {
+          return null;
+        }
+      }
       inFlight.current += 1;
       if (mounted.current) {
         setMutating(true);
@@ -402,8 +416,9 @@ export function useMutationRunner(identity: unknown = undefined): MutationState 
           generation.current !== ownedGeneration ||
           !Object.is(identityRef.current, ownedIdentity)
         ) {
-          return null;
+          return apply ? result : null;
         }
+        apply?.(result);
         return result;
       } catch (cause) {
         if (

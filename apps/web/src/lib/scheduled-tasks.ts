@@ -33,8 +33,6 @@ export const CALENDAR_DAY_ORDER = [
 
 const SCHEDULE_DESCRIPTION_METADATA_KEY = "scheduleDescription";
 
-export type ScheduledTaskCadence = "once" | "hourly" | "daily" | "weekly" | "interval";
-
 /**
  * Deduplicated selection in canonical order. Every day fact in this module -
  * the label, the form state, and the spec written back - goes through here, so
@@ -86,6 +84,8 @@ export type ScheduledTaskFormState = {
   machineSandboxId: string;
   workingDir: string;
   overlapPolicy: ScheduledTask["overlapPolicy"];
+  /** With "steer": runs reach the chat at its next step whoever started its turn. */
+  steersAnyTurn: boolean;
   includeOpenGeniTool: boolean;
   mcpServerIds?: string[];
   /**
@@ -209,6 +209,7 @@ export function newScheduledTaskFormState(
     machineSandboxId: machineDefault ? (defaults.defaultMachineSandboxId ?? "") : "",
     workingDir: "",
     overlapPolicy: "steer",
+    steersAnyTurn: false,
     includeOpenGeniTool,
     // A new schedule that starts its own session follows the defaults, like a new chat.
     followsWorkspaceDefaults: true,
@@ -249,6 +250,7 @@ export function recurringSessionTaskFormState(
     runMode: "existing_session",
     targetSessionId: sessionId,
     overlapPolicy: "skip",
+    steersAnyTurn: false,
   };
 }
 
@@ -324,6 +326,7 @@ export function formStateFromScheduledTask(
     machineSandboxId: task.agentConfig.machineTarget?.targetSandboxId ?? "",
     workingDir: task.agentConfig.machineTarget?.workingDir ?? "",
     overlapPolicy: task.overlapPolicy,
+    steersAnyTurn: task.steersAnyTurn === true,
     slackBotConnectionId: task.agentConfig.slackBotConnectionId ?? "",
     slackBotChannelId: task.agentConfig.slackBotChannelId ?? "",
     ...(task.agentConfig.agent?.capabilities !== undefined
@@ -353,78 +356,6 @@ export function taskMetadataFromFormState(
     delete metadata[SCHEDULE_DESCRIPTION_METADATA_KEY];
   }
   return metadata;
-}
-
-/** The clean preset that exactly describes the current wire schedule. */
-export function scheduledTaskCadence(form: ScheduledTaskFormState): ScheduledTaskCadence {
-  if (form.scheduleType === "once") return "once";
-  if (form.scheduleType === "interval") {
-    return form.intervalMinutes === 60 ? "hourly" : "interval";
-  }
-  const days = normalizeCalendarDays(form.calendarDaysOfWeek);
-  if (days.length === 0 || days.length === CALENDAR_DAY_ORDER.length) return "daily";
-  return "weekly";
-}
-
-/** Apply one preset without discarding unrelated form or execution settings. */
-export function applyScheduledTaskCadence(
-  form: ScheduledTaskFormState,
-  cadence: ScheduledTaskCadence,
-): ScheduledTaskFormState {
-  if (cadence === "once") return { ...form, scheduleType: "once" };
-  if (cadence === "hourly") {
-    return { ...form, scheduleType: "interval", intervalMinutes: 60 };
-  }
-  if (cadence === "daily") {
-    return { ...form, scheduleType: "calendar", calendarDaysOfWeek: [] };
-  }
-  if (cadence === "weekly") {
-    const selected = normalizeCalendarDays(form.calendarDaysOfWeek);
-    return {
-      ...form,
-      scheduleType: "calendar",
-      calendarDaysOfWeek:
-        selected.length > 0 && selected.length < CALENDAR_DAY_ORDER.length ? selected : ["MONDAY"],
-    };
-  }
-  return {
-    ...form,
-    scheduleType: "interval",
-    intervalMinutes: form.scheduleType === "interval" ? form.intervalMinutes : 30,
-  };
-}
-
-/**
- * Whole form state in, one spec out. Deliberately not a positional argument
- * list: the calendar branch quietly lost `daysOfWeek` while the caller kept
- * passing the same five values, and every field a schedule carries has to be
- * visible here for that to stay impossible.
- */
-export function scheduleFromFormState(form: ScheduledTaskFormState): ScheduledTaskScheduleSpec {
-  if (form.scheduleType === "interval") {
-    return {
-      type: "interval",
-      everySeconds: Math.max(60, Math.round(form.intervalMinutes * 60)),
-    };
-  }
-  if (form.scheduleType === "calendar") {
-    const [hourRaw, minuteRaw] = form.calendarTime.split(":");
-    const daysOfWeek = normalizeCalendarDays(form.calendarDaysOfWeek);
-    return {
-      type: "calendar",
-      timeZone: form.timeZone,
-      hour: Number(hourRaw ?? 9),
-      minute: Number(minuteRaw ?? 0),
-      // Omitted rather than sent empty: the contract requires at least one day
-      // when the field is present, and no filter is exactly "every day".
-      ...(daysOfWeek.length > 0 ? { daysOfWeek } : {}),
-    };
-  }
-  return {
-    type: "once",
-    runAt: new Date(form.runAt).toISOString(),
-    timeZone: form.timeZone,
-  };
 }
 
 export function agentConfigFromFormState(
@@ -567,6 +498,8 @@ export type ScheduledTaskRunSessionAccess =
   | "open"
   /** The run produced a session, but this viewer may not open it. */
   | "restricted"
+  /** The run's session was deleted; the run stays. */
+  | "deleted"
   /** No session exists to link to. */
   | "none";
 
@@ -588,8 +521,9 @@ export function scheduledTaskRunSessionAccess(
   options: { canReadSessionIds: boolean },
 ): ScheduledTaskRunSessionAccess {
   if (run.sessionId) return "open";
+  if (run.sessionDeleted) return "deleted";
   // With the id readable, a null genuinely means there is no chat to open: the
-  // run never reached dispatch, or its chat was deleted afterwards.
+  // run never reached one.
   if (options.canReadSessionIds) return "none";
   if (run.actionKind !== "agent_turn") return "none";
   return run.status === "dispatched" || run.status === "succeeded" ? "restricted" : "none";

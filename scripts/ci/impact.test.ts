@@ -296,6 +296,7 @@ describe("fail-closed change impact", () => {
     expect(plan.guards).toContain("migration-previous-release");
     expect(plan.guards).toContain("migration-test-budgets");
     expect(plan.guards).toContain("subscription-contract");
+    expect(plan.guards).toContain("path-rules");
     expect(plan.guards).toContain("public-api");
     expect(plan.guards).toContain("development-bootstrap");
     expect(plan.reasons.some((reason) => reason.path === path)).toBe(true);
@@ -397,6 +398,7 @@ describe("fail-closed change impact", () => {
       const plan = createImpactPlan([path]);
       expect(plan.mode, path).toBe("focused");
       expect(plan.guards, path).toContain("subscription-contract");
+      expect(plan.guards, path).toContain("path-rules");
     }
   });
 
@@ -415,6 +417,7 @@ describe("fail-closed change impact", () => {
     expect(sdk.typecheckProjects).toContain("packages/sdk");
     expect(sdk.unitTests).toContain("packages/sdk/test/client.test.ts");
     expect(sdk.e2eTests).toEqual([
+      "packages/react/test/decision-card-html.browser.e2e.ts",
       "packages/react/test/rolling-activity-reel.browser.e2e.ts",
       "packages/react/test/shimmer-text.browser.e2e.ts",
       "packages/react/test/tailwind-bridge-host.browser.e2e.ts",
@@ -425,11 +428,14 @@ describe("fail-closed change impact", () => {
       AI_GATEWAY_CONNECTION_E2E,
       "test/e2e/annotation-scroll.browser.e2e.ts",
       "test/e2e/appearance.browser.e2e.ts",
+      "test/e2e/approval-press.browser.e2e.ts",
       "test/e2e/approval-room.browser.e2e.ts",
       "test/e2e/archived-chat-status.browser.e2e.ts",
       "test/e2e/artifact-desktop.browser.e2e.ts",
       ARTIFACT_LIBRARY_E2E,
       BROWSER_VIEWER_FIT_E2E,
+      "test/e2e/browser.e2e.ts",
+      "test/e2e/capabilities.browser.e2e.ts",
       "test/e2e/capability-catalog.browser.e2e.ts",
       "test/e2e/capability-details.browser.e2e.ts",
       "test/e2e/chat-media-entry.browser.e2e.ts",
@@ -455,11 +461,13 @@ describe("fail-closed change impact", () => {
       "test/e2e/external-vaults.e2e.ts",
       FAILED_SESSION_RECOVERY_E2E,
       FIRST_SEND_REVEAL_E2E,
+      "test/e2e/fleet-policy.browser.e2e.ts",
       "test/e2e/form-page-footer.browser.e2e.ts",
       IOS_PURCHASE_PRESENTATION_E2E,
       "test/e2e/lossless-message.browser.e2e.ts",
       "test/e2e/machine-card.browser.e2e.ts",
       "test/e2e/managed-actor-response.browser.e2e.ts",
+      "test/e2e/meeting-sticky-bars.browser.e2e.ts",
       "test/e2e/member-connection-access.browser.e2e.ts",
       MODAL_LAYER_E2E,
       "test/e2e/new-conversation.browser.e2e.ts",
@@ -475,12 +483,14 @@ describe("fail-closed change impact", () => {
       "test/e2e/project-profile.browser.e2e.ts",
       "test/e2e/project-rename.browser.e2e.ts",
       "test/e2e/react-compiled-css.browser.e2e.ts",
+      "test/e2e/react-demo-mobile.browser.e2e.ts",
       RESTORED_ATTACHMENT_PREVIEW_E2E,
       "test/e2e/secrets-fake-login-suite.browser.e2e.ts",
       "test/e2e/secrets-fake-login.browser.e2e.ts",
       "test/e2e/session-artifact-navigation.browser.e2e.ts",
       "test/e2e/session-capability-cards.browser.e2e.ts",
       "test/e2e/session-conversation-controller.browser.e2e.ts",
+      "test/e2e/session-header.browser.e2e.ts",
       "test/e2e/session-lazy-panels.browser.e2e.ts",
       SESSION_LOADING_STARTUP_E2E,
       SESSION_RAIL_ROW_METADATA_E2E,
@@ -499,7 +509,10 @@ describe("fail-closed change impact", () => {
       "test/e2e/slack-installation-binding.browser.e2e.ts",
       "test/e2e/slack-settings.browser.e2e.ts",
       "test/e2e/teams-approval.browser.e2e.ts",
+      "test/e2e/text-surfaces.browser.e2e.ts",
+      "test/e2e/transcription.browser.e2e.ts",
       "test/e2e/usage-allowances.browser.e2e.ts",
+      "test/e2e/voice-recording-storage.browser.e2e.ts",
       "test/e2e/workspace-pause-timers.browser.e2e.ts",
       WORKSPACE_SWITCHER_TRIGGER_E2E,
     ]);
@@ -532,7 +545,7 @@ describe("fail-closed change impact", () => {
     expect(plan.typecheckProjects).toContain("packages/artifact-tool");
     expect(plan.unitTests).toEqual(
       expect.arrayContaining([
-        "packages/artifact-tool/test/kernel.test.ts",
+        "packages/artifact-tool/test/document.test.ts",
         "packages/artifact-tool/test/native.test.ts",
         "packages/artifact-tool/test/runtime.test.ts",
       ]),
@@ -1119,6 +1132,7 @@ describe("fail-closed change impact", () => {
     const tests = discoverTestFiles();
     expect(tests.integration.length).toBeGreaterThan(0);
     expect(tests.e2e).toEqual([
+      "packages/react/test/decision-card-html.browser.e2e.ts",
       "packages/react/test/rolling-activity-reel.browser.e2e.ts",
       "packages/react/test/shimmer-text.browser.e2e.ts",
       "packages/react/test/tailwind-bridge-host.browser.e2e.ts",
@@ -1129,11 +1143,14 @@ describe("fail-closed change impact", () => {
       AI_GATEWAY_CONNECTION_E2E,
       "test/e2e/annotation-scroll.browser.e2e.ts",
       "test/e2e/appearance.browser.e2e.ts",
+      "test/e2e/approval-press.browser.e2e.ts",
       "test/e2e/approval-room.browser.e2e.ts",
       "test/e2e/archived-chat-status.browser.e2e.ts",
       "test/e2e/artifact-desktop.browser.e2e.ts",
       ARTIFACT_LIBRARY_E2E,
       BROWSER_VIEWER_FIT_E2E,
+      "test/e2e/browser.e2e.ts",
+      "test/e2e/capabilities.browser.e2e.ts",
       "test/e2e/capability-catalog.browser.e2e.ts",
       "test/e2e/capability-details.browser.e2e.ts",
       "test/e2e/chat-media-entry.browser.e2e.ts",
@@ -1159,11 +1176,13 @@ describe("fail-closed change impact", () => {
       "test/e2e/external-vaults.e2e.ts",
       FAILED_SESSION_RECOVERY_E2E,
       FIRST_SEND_REVEAL_E2E,
+      "test/e2e/fleet-policy.browser.e2e.ts",
       "test/e2e/form-page-footer.browser.e2e.ts",
       IOS_PURCHASE_PRESENTATION_E2E,
       "test/e2e/lossless-message.browser.e2e.ts",
       "test/e2e/machine-card.browser.e2e.ts",
       "test/e2e/managed-actor-response.browser.e2e.ts",
+      "test/e2e/meeting-sticky-bars.browser.e2e.ts",
       "test/e2e/member-connection-access.browser.e2e.ts",
       MODAL_LAYER_E2E,
       "test/e2e/new-conversation.browser.e2e.ts",
@@ -1179,12 +1198,14 @@ describe("fail-closed change impact", () => {
       "test/e2e/project-profile.browser.e2e.ts",
       "test/e2e/project-rename.browser.e2e.ts",
       "test/e2e/react-compiled-css.browser.e2e.ts",
+      "test/e2e/react-demo-mobile.browser.e2e.ts",
       RESTORED_ATTACHMENT_PREVIEW_E2E,
       "test/e2e/secrets-fake-login-suite.browser.e2e.ts",
       "test/e2e/secrets-fake-login.browser.e2e.ts",
       "test/e2e/session-artifact-navigation.browser.e2e.ts",
       "test/e2e/session-capability-cards.browser.e2e.ts",
       "test/e2e/session-conversation-controller.browser.e2e.ts",
+      "test/e2e/session-header.browser.e2e.ts",
       "test/e2e/session-lazy-panels.browser.e2e.ts",
       SESSION_LOADING_STARTUP_E2E,
       SESSION_RAIL_ROW_METADATA_E2E,
@@ -1203,7 +1224,10 @@ describe("fail-closed change impact", () => {
       "test/e2e/slack-installation-binding.browser.e2e.ts",
       "test/e2e/slack-settings.browser.e2e.ts",
       "test/e2e/teams-approval.browser.e2e.ts",
+      "test/e2e/text-surfaces.browser.e2e.ts",
+      "test/e2e/transcription.browser.e2e.ts",
       "test/e2e/usage-allowances.browser.e2e.ts",
+      "test/e2e/voice-recording-storage.browser.e2e.ts",
       "test/e2e/workspace-pause-timers.browser.e2e.ts",
       WORKSPACE_SWITCHER_TRIGGER_E2E,
     ]);
@@ -1472,7 +1496,7 @@ describe("orchestrator fault-injection selection", () => {
       "packages/core/src/workflow-activity-options.ts",
       // Names an orchestrator table.
       "packages/db/src/orchestrator-jobs.ts",
-      "packages/db/src/provision-roles.ts",
+      "packages/db/src/provision-roles/job-queue.ts",
       "packages/db/src/scheduled-task-fire-state.ts",
       // A migration selected by what it touches, not its name.
       "packages/db/drizzle/1894_scheduled_task_fire_state.sql",
@@ -1517,6 +1541,7 @@ describe("orchestrator fault-injection selection", () => {
       "e2e-shards": { result: "success" },
       "artifact-runtime": { result: "skipped" },
       "test-suite": { result: "success" },
+      "sandbox-acceptance": { result: "success" },
       "browser-acceptance": { result: "skipped" },
       "browserd-real-e2e": { result: "skipped" },
       "package-contracts": { result: "skipped" },
@@ -1560,6 +1585,7 @@ describe("workflow fail-closed contracts", () => {
       "e2e-shards": { result: "success" },
       "artifact-runtime": { result: "success" },
       "test-suite": { result: "success" },
+      "sandbox-acceptance": { result: "success" },
       "browser-acceptance": { result: "success" },
       "browserd-real-e2e": { result: "success" },
       "package-contracts": { result: "success" },
@@ -1634,6 +1660,7 @@ describe("workflow fail-closed contracts", () => {
           "e2e-shards": { result: "skipped" },
           "artifact-runtime": { result: "skipped" },
           "test-suite": { result: "skipped" },
+          "sandbox-acceptance": { result: "skipped" },
           "browser-acceptance": { result: "skipped" },
           "browserd-real-e2e": { result: "skipped" },
           "package-contracts": { result: "skipped" },
@@ -1699,6 +1726,7 @@ describe("workflow fail-closed contracts", () => {
       "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "test-suite",
+      "sandbox-acceptance",
       "browser-acceptance",
       "browserd-real-e2e",
       "package-contracts",
@@ -1725,6 +1753,7 @@ describe("workflow fail-closed contracts", () => {
       "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "test-suite",
+      "sandbox-acceptance",
       "browser-acceptance",
       "browserd-real-e2e",
       "package-contracts",
@@ -1781,6 +1810,7 @@ describe("workflow fail-closed contracts", () => {
       "e2e-shards",
       "artifact-runtime",
       "test-suite",
+      "sandbox-acceptance",
       "browser-acceptance",
       "browserd-real-e2e",
       "package-contracts",
@@ -1840,6 +1870,7 @@ describe("workflow fail-closed contracts", () => {
       "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "test-suite",
+      "sandbox-acceptance",
       "browser-acceptance",
       "browserd-real-e2e",
       "package-contracts",
@@ -1898,7 +1929,7 @@ describe("workflow fail-closed contracts", () => {
     );
   });
 
-  test("CI runs the compact session-search header regression with real database evidence", () => {
+  test("CI runs every session-search case with real database evidence", () => {
     // ci.yml and pr-ci.yml both call this reusable browser acceptance job.
     const ci = readFileSync(".github/workflows/ci-browser-acceptance.yml", "utf8");
     const step = ci.slice(
@@ -1907,9 +1938,8 @@ describe("workflow fail-closed contracts", () => {
     );
     expect(step).toContain("matrix.lane == 'interaction'");
     expect(step).toContain('OPENGENI_REQUIRE_REAL_DB: "1"');
-    expect(step).toContain(
-      "--test-name-pattern 'desktop expanded header keeps icon-only search inline|restores.*focus|mobile result navigation'",
-    );
+    // The whole file runs: a name filter here once left nine of its tests unrun.
+    expect(step).not.toContain("--test-name-pattern");
     expect(step).toContain("./test/e2e/session-search.browser.e2e.ts");
     expect(ci).toContain("name: session-search-header-evidence");
     expect(ci).toContain("path: /tmp/session-search-header-evidence");

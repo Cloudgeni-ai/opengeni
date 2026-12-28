@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import postgres from "postgres";
+import { ensureTestImage } from "@opengeni/testing/test-image";
 import { assertRuntimeDatabasePosture, createDb, type Database, type DbClient } from "../src/index";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
@@ -79,6 +80,7 @@ beforeAll(async () => {
   if (!EXTERNAL_ROOT_URL) {
     try {
       removeContainer();
+      const image = await ensureTestImage(IMAGE);
       docker([
         "run",
         "--rm",
@@ -88,7 +90,7 @@ beforeAll(async () => {
         ...(USE_DOCKER_HOST_NETWORK ? ["--network", "host"] : ["-p", `${PORT}:5432`]),
         "--name",
         CONTAINER,
-        IMAGE,
+        image,
         ...(USE_DOCKER_HOST_NETWORK ? ["postgres", "-c", `port=${PORT}`] : []),
       ]);
     } catch (error) {

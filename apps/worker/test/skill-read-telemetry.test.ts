@@ -23,7 +23,7 @@ import {
 import { skillArtifactContentSha256 } from "@opengeni/runtime/skill-library";
 import { createWorkspaceSkillTools } from "../src/activities/agent-turn/skill-tools";
 import { loadConfiguredBundledSkills } from "../src/activities/agent-turn/skill-selection";
-import { recordSkillRead } from "../src/observability-metrics";
+import { recordSkillRead } from "../src/observability-metrics/skills";
 import type { SkillReadObservation } from "../src/activities/agent-turn/skill-read";
 
 let shared: SharedTestDatabase | null = null;

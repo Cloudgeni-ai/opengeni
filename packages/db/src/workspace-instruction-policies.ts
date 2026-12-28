@@ -28,12 +28,7 @@ import type {
 } from "@opengeni/contracts";
 import { and, asc, desc, eq, inArray, isNull, lt, notExists, or, sql, type SQL } from "drizzle-orm";
 import type { Database } from "./database";
-import {
-  withRlsContext,
-  withSessionRlsActorContext,
-  withWorkspaceRls,
-  withWorkspaceSubjectRls,
-} from "./database";
+import { withRlsContext, withWorkspaceRls, withWorkspaceSubjectRls } from "./database";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import * as schema from "./schema";
 
@@ -94,19 +89,6 @@ type OnboardingProposalInput = OnboardingProposalRequestInput & {
   requestFingerprint: string;
 };
 
-export type WorkspaceInstructionPolicyKnowledgeProposalInput = WorkspaceInstructionPolicyTarget & {
-  operationId: string;
-  accountId: string;
-  workspaceId: string;
-  content: string;
-  knowledgeProposalId: string;
-  knowledgeProposalContentHash: string;
-  confidenceBps: number;
-  expectedCurrentRevisionId: string | null;
-  expectedActivationVersion: number;
-  createdBySubjectId: string;
-};
-
 export class WorkspaceInstructionPolicyConflictError extends Error {
   readonly name = "WorkspaceInstructionPolicyConflictError";
   readonly code = "WORKSPACE_INSTRUCTION_POLICY_CONFLICT";
@@ -160,16 +142,6 @@ export class WorkspaceInstructionPolicyOnboardingProposalContentError extends Er
     );
   }
 }
-
-/**
- * The exact diagnostic `activate_human_confirmed_learning_decision` raises when
- * a proposal's compare-and-set baseline no longer matches the live head. It is
- * matched by message because the SQLSTATE (40001) is shared with other
- * conflicts. Kept here so the SQL and the code that keys recovery off it cannot
- * drift apart silently - the migration test pins the same string.
- */
-export const INSTRUCTION_POLICY_STALE_BASELINE_DIAGNOSTIC =
-  "instruction-policy proposal baseline is stale";
 
 export class WorkspaceInstructionPolicyOnboardingProposalStaleError extends Error {
   readonly name = "WorkspaceInstructionPolicyOnboardingProposalStaleError";
@@ -316,21 +288,6 @@ function onboardingProposalRequestFingerprint(input: OnboardingProposalRequestIn
     ["content", true, input.content],
     ["sourceId", true, input.sourceId],
     ["sourceVersion", true, input.sourceVersion],
-    ["confidenceBps", true, input.confidenceBps],
-    ["createdBySubjectId", true, input.createdBySubjectId],
-  ]);
-}
-
-function knowledgeProposalRequestFingerprint(input: OnboardingProposalRequestInput): string {
-  return operationRequestFingerprint("create_knowledge_proposal", [
-    ["accountId", true, input.accountId],
-    ["workspaceId", true, input.workspaceId],
-    ["kind", true, input.kind],
-    ["scope", true, input.scope],
-    ["roleKey", true, input.roleKey],
-    ["content", true, input.content],
-    ["knowledgeProposalId", true, input.sourceId],
-    ["knowledgeProposalContentHash", true, input.sourceVersion],
     ["confidenceBps", true, input.confidenceBps],
     ["createdBySubjectId", true, input.createdBySubjectId],
   ]);
@@ -1228,141 +1185,6 @@ export async function createWorkspaceInstructionPolicyOnboardingProposal(
   );
 }
 
-/**
- * Materialize an immutable Knowledge change proposal as an inactive instruction
- * draft. Human activation remains exclusively in the existing lifecycle API.
- */
-export async function createWorkspaceInstructionPolicyKnowledgeProposal(
-  db: Database,
-  input: WorkspaceInstructionPolicyKnowledgeProposalInput,
-): Promise<WorkspaceInstructionPolicyOnboardingProposal> {
-  if (input.content.trim().length === 0) {
-    throw new WorkspaceInstructionPolicyInvalidOperationError(
-      "A Knowledge-backed instruction proposal must contain non-blank content",
-    );
-  }
-  if (input.content.length > WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS) {
-    throw new WorkspaceInstructionPolicyInvalidOperationError(
-      `A Knowledge-backed instruction proposal must not exceed ${WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS} characters`,
-    );
-  }
-  if (!/^[0-9a-f]{64}$/.test(input.knowledgeProposalContentHash)) {
-    throw new WorkspaceInstructionPolicyInvalidOperationError(
-      "Knowledge proposal content hash must be lowercase SHA-256",
-    );
-  }
-  const request: OnboardingProposalRequestInput = {
-    operationId: input.operationId,
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    kind: input.kind,
-    scope: input.scope,
-    roleKey: input.roleKey,
-    content: input.content,
-    sourceId: input.knowledgeProposalId,
-    sourceVersion: input.knowledgeProposalContentHash,
-    confidenceBps: input.confidenceBps,
-    expectedCurrentRevisionId: input.expectedCurrentRevisionId,
-    expectedActivationVersion: input.expectedActivationVersion,
-    createdBySubjectId: input.createdBySubjectId,
-  };
-  return await createWorkspaceInstructionPolicySourceProposal(
-    db,
-    { ...request, requestFingerprint: knowledgeProposalRequestFingerprint(request) },
-    "knowledge_proposal",
-    () => input.knowledgeProposalId,
-  );
-}
-
-/**
- * Add a successor instruction-policy proposal for a knowledge proposal whose
- * existing proposal was left behind by a moved head.
- *
- * This exists for one case: the human already answered "save", and only then
- * did the head move. Re-asking them would be the alternative. The successor
- * reuses the exact immutable source facts of the stranded proposal - same
- * knowledge proposal id, same content hash, same target, same author - so the
- * human's confirmation, which is bound to the knowledge proposal id, still
- * describes precisely what gets activated. Only the compare-and-set baseline
- * and the draft's place in the revision chain move forward.
- *
- * Returns the existing proposal unchanged when it is already current, so a
- * retry of the same confirmation is idempotent.
- */
-export async function rebaselineWorkspaceInstructionPolicyKnowledgeProposal(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    knowledgeProposalId: string;
-    operationId: string;
-    initiatingHumanSubjectId: string;
-  },
-): Promise<WorkspaceInstructionPolicyOnboardingProposal> {
-  const stranded = await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
-    const [row] = await scoped
-      .select()
-      .from(schema.workspaceInstructionPolicyOnboardingProposals)
-      .where(
-        and(
-          eq(schema.workspaceInstructionPolicyOnboardingProposals.workspaceId, input.workspaceId),
-          eq(
-            schema.workspaceInstructionPolicyOnboardingProposals.sourceId,
-            input.knowledgeProposalId,
-          ),
-          eq(schema.workspaceInstructionPolicyOnboardingProposals.status, "proposed"),
-        ),
-      )
-      .orderBy(
-        desc(schema.workspaceInstructionPolicyOnboardingProposals.baselineActivationVersion),
-        desc(schema.workspaceInstructionPolicyOnboardingProposals.createdAt),
-        desc(schema.workspaceInstructionPolicyOnboardingProposals.id),
-      )
-      .limit(1);
-    if (!row) return null;
-    const draft = await getRevisionInTransaction(scoped, input.workspaceId, row.draftRevisionId);
-    return draft ? { row, draft } : null;
-  });
-  if (!stranded) {
-    throw new WorkspaceInstructionPolicyInvalidOperationError(
-      "No inactive instruction-policy proposal exists for this knowledge proposal",
-    );
-  }
-  const target: WorkspaceInstructionPolicyTarget = {
-    kind: stranded.row.kind as WorkspaceInstructionPolicyKind,
-    scope: stranded.row.scope as WorkspaceInstructionPolicyScope,
-    roleKey: stranded.row.roleKey,
-  };
-  const baseline = await getWorkspaceInstructionPolicyBaseline(db, {
-    workspaceId: input.workspaceId,
-    target,
-  });
-  // The draft-validation trigger binds a knowledge-proposal draft to the
-  // initiating human carried in the transaction, exactly as the original write
-  // did through the governed-write authority seam. The successor must be
-  // created under that same frozen human, not the ambient caller.
-  return await withSessionRlsActorContext(
-    {
-      subjectId: input.initiatingHumanSubjectId,
-      initiatingHumanSubjectId: input.initiatingHumanSubjectId,
-    },
-    async () =>
-      await createWorkspaceInstructionPolicyKnowledgeProposal(db, {
-        operationId: input.operationId,
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        ...target,
-        content: stranded.draft.content,
-        knowledgeProposalId: stranded.row.sourceId,
-        knowledgeProposalContentHash: stranded.row.sourceVersion,
-        confidenceBps: stranded.row.confidenceBps,
-        expectedCurrentRevisionId: baseline.expectedCurrentRevisionId,
-        expectedActivationVersion: baseline.expectedActivationVersion,
-        createdBySubjectId: stranded.row.createdBySubjectId,
-      }),
-  );
-}
-
 export async function listWorkspaceInstructionPolicyOnboardingProposals(
   db: Database,
   workspaceId: string,
@@ -1958,41 +1780,4 @@ function snapshotEntryMatchesRevision(
     revision.scope === entry.scope &&
     revision.roleKey === entry.roleKey
   );
-}
-
-/**
- * Current activation baseline for one instruction-policy target: the active
- * head's revision (or null) and the CAS activation version that a new draft
- * proposal must expect. A deactivated-to-null target keeps its monotonic
- * boundary, so the version is the max of the head and latest deactivation.
- * Read-only under workspace RLS; used by `remember` to bind a user-directed
- * rule to the exact current baseline instead of assuming an empty workspace.
- */
-export async function getWorkspaceInstructionPolicyBaseline(
-  db: Database,
-  input: { workspaceId: string; target: WorkspaceInstructionPolicyTarget },
-): Promise<{ expectedCurrentRevisionId: string | null; expectedActivationVersion: number }> {
-  return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
-    const [head] = await scoped
-      .select()
-      .from(schema.workspaceInstructionPolicyHeads)
-      .where(and(...headTargetConditions(input.workspaceId, input.target)))
-      .limit(1);
-    const [deactivation] = await scoped
-      .select()
-      .from(schema.workspaceInstructionPolicyDeactivationEvents)
-      .where(and(...deactivationTargetConditions(input.workspaceId, input.target)))
-      .orderBy(
-        desc(schema.workspaceInstructionPolicyDeactivationEvents.activationVersion),
-        desc(schema.workspaceInstructionPolicyDeactivationEvents.id),
-      )
-      .limit(1);
-    return {
-      expectedCurrentRevisionId: head?.revisionId ?? null,
-      expectedActivationVersion: Math.max(
-        Number(head?.activationVersion ?? 0),
-        Number(deactivation?.activationVersion ?? 0),
-      ),
-    };
-  });
 }

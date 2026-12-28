@@ -1,4 +1,7 @@
-import type { WorkspaceControlEvent, WorkspaceControlEventTruncation } from "./index";
+import type {
+  WorkspaceControlEvent,
+  WorkspaceControlEventTruncation,
+} from "./sessions/control-requests";
 import { sessionEventJsonBytes } from "./event-preview";
 export const WORKSPACE_CONTROL_REASON_MAX_BYTES = 8 * 1024;
 

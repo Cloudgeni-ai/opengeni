@@ -4,6 +4,23 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stageCuaRuntime } from "../scripts/stage-cua-runtime";
 
+/** GitHub's Windows runner can keep a finished executable open for a few
+ * seconds (4 s seen). Wait for that, but fail if the folder stays in use.
+ * Bun ignores rm's own maxRetries. */
+async function removeFolder(folder: string) {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    try {
+      return await rm(folder, { recursive: true, force: true });
+    } catch (error) {
+      const inUse =
+        process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EBUSY";
+      if (!inUse || Date.now() >= deadline) throw error;
+      await Bun.sleep(100);
+    }
+  }
+}
+
 // This can run headless. It does not grant permissions,
 // capture the desktop, discover apps or deliver input.
 test.skipIf(
@@ -83,7 +100,7 @@ test.skipIf(
       expect(absent.exitCode).not.toBe(0);
       expect(absent.stderr).toContain("does not contain the experimental CUA SDK");
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await removeFolder(root);
     }
   },
   120_000,

@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { CodemodeClient, type CodemodeCallOptions, type CodemodeToolFunction } from "./index";
+import { CodemodeClient, type CodemodeCallOptions, type CodemodeToolFunction } from "./client";
 import { temporaryCodemodeRefusedBearerStore } from "./refused-bearers";
 
 export const CODEMODE_ENVIRONMENT = {

@@ -10,8 +10,10 @@ import type {
   SkillActor,
   SkillReviewReference,
 } from "@opengeni/contracts";
+import { privateSubjectFromRow, privateSubjectSql, type PrivateSubjectId } from "./private-subject";
 import { rawRows, withWorkspaceRls, withWorkspaceSubjectRls, type Database } from "./database";
 import { listSharedWorkspaceIdsForAccount } from "./organization-shared-workspaces";
+import { resolveSentTurnFullAccess } from "./session-admin-access";
 
 /** The existing portable artifact framing; never substitutes for a historical content hash. */
 export function skillFilesContentHash(files: readonly SkillFile[]): string {
@@ -73,18 +75,51 @@ function skillLifecycleRefusal(error: unknown): SkillLifecycleRefusedError | nul
   return null;
 }
 
+/**
+ * Whose full access an agent's save of an organization Skill runs with; the
+ * lifecycle applies the change at once for them and otherwise leaves it
+ * waiting for approval. Null for every other write.
+ */
+async function organizationSkillFullAccess(
+  db: Database,
+  context: SkillWriteContext,
+  request: Record<string, unknown>,
+): Promise<string | null> {
+  if (context.actor.kind !== "agent" || request.operation !== "save" || !request.expectedRevisionId)
+    return null;
+  const [head] = await withWorkspaceRls(db, context.workspaceId, (tx) =>
+    rawRows<{ scope: string }>(
+      tx,
+      sql`SELECT scope FROM preference_registry_preferences
+        WHERE account_id=${context.accountId}::uuid AND id=${request.skillId as string}::uuid`,
+    ),
+  );
+  if (head?.scope !== "organization") return null;
+  return await resolveSentTurnFullAccess(db, {
+    accountId: context.accountId,
+    workspaceId: context.workspaceId,
+    sessionId: context.actor.sessionId,
+    turnId: context.actor.turnId,
+  });
+}
+
 /** HTTP authorization must precede this boundary. Agent claims are host-bound, not model input. */
 export async function applySkillLifecycle(
   db: Database,
   context: SkillWriteContext,
   request: Record<string, unknown>,
 ): Promise<SkillWriteReceipt> {
+  const fullAccess = await organizationSkillFullAccess(db, context, request);
   const run = async (tx: Database) => {
+    let person: PrivateSubjectId | null = null;
+    await tx.execute(
+      sql`SELECT set_config('opengeni.skill_full_access_subject', ${fullAccess ?? ""}, true)`,
+    );
     if (context.actor.kind !== "agent") {
       await tx.execute(
         sql`SELECT set_config('opengeni.principal_kind', ${context.actor.principalKind}, true)`,
       );
-    } else await assertSkillReadAttempt(tx, { ...context, actor: context.actor });
+    } else person = await assertSkillReadAttempt(tx, { ...context, actor: context.actor });
     if (request.operation === "confirm_response") {
       const [source] = await rawRows<{ receipt: SkillWriteReceipt }>(
         tx,
@@ -150,7 +185,7 @@ export async function applySkillLifecycle(
       ...request,
       ...(metadata ? { title: metadata.name, description: metadata.description } : {}),
     };
-    const rows = await rawRows<{ receipt: SkillWriteReceipt }>(
+    const rows = await rawRows<{ receipt: SkillWriteReceipt & { removedScope?: string } }>(
       tx,
       sql`
       SELECT skill_apply_lifecycle(${context.accountId}::uuid, ${context.workspaceId}::uuid,
@@ -158,7 +193,19 @@ export async function applySkillLifecycle(
     `,
     );
     if (!rows[0]) throw new Error("Skill lifecycle returned no durable receipt");
-    return rows[0].receipt;
+    const { receipt } = rows[0];
+    // Knowing the exact revision isn't enough to remove a personal Skill of
+    // someone who left; throwing rolls it back. An edit fails to read its base.
+    if (
+      context.actor.kind === "agent" &&
+      person === null &&
+      receipt.removedScope === "user" &&
+      !receipt.replayed
+    )
+      throw new SkillLifecycleRefusedError("42501", "Skill revision unavailable", {
+        cause: undefined,
+      });
+    return receipt;
   };
   try {
     return context.actor.kind !== "agent"
@@ -174,16 +221,37 @@ export async function applySkillLifecycle(
 export type SkillReadContext = {
   accountId: string;
   workspaceId: string;
-  /** Trusted subject enables the existing user-tier visibility; agents share workspace reads. */
-  subjectId?: string;
+  /** The person whose personal Skills are visible too; without one, only shared Skills are. */
+  subjectId?: PrivateSubjectId;
 };
+
+/** Whether this exact revision was ever in use, as opposed to only proposed. */
+export async function skillRevisionWasActive(
+  db: Database,
+  context: SkillReadContext,
+  skillId: string,
+  revisionId: string,
+): Promise<boolean> {
+  const run = async (tx: Database) => {
+    const [row] = await rawRows<{ used: boolean }>(
+      tx,
+      sql`SELECT EXISTS(SELECT 1 FROM preference_registry_events
+        WHERE account_id=${context.accountId}::uuid AND preference_id=${skillId}::uuid
+          AND new_revision_id=${revisionId}::uuid AND type IN ('activated','corrected')) AS used`,
+    );
+    return row!.used;
+  };
+  return context.subjectId
+    ? withWorkspaceSubjectRls(db, context.workspaceId, context.subjectId, run)
+    : withWorkspaceRls(db, context.workspaceId, run);
+}
 
 /** Scope only, for authorizing an exact human deletion retry after the head is gone.
  * The lifecycle still verifies the complete request fingerprint before replay.
  */
 export async function readSkillRemovalScope(
   db: Database,
-  context: SkillReadContext & { subjectId: string },
+  context: SkillReadContext & { subjectId: PrivateSubjectId },
   skillId: string,
   operationId: string,
 ): Promise<"workspace" | "user" | null> {
@@ -202,16 +270,25 @@ export async function readSkillRemovalScope(
   });
 }
 
-/** Recheck the host-bound attempt before any agent-facing Skill read/search. */
+/**
+ * Recheck the host-bound attempt before any agent-facing Skill read/search.
+ * Returns the person whose personal Skills this one call may read: the person
+ * the turn works for, or null when it works for nobody or they have left.
+ */
 export async function assertSkillReadAttempt(
   db: Database,
   context: SkillReadContext & { actor: Extract<SkillActor, { kind: "agent" }> },
-): Promise<void> {
-  await withWorkspaceRls(db, context.workspaceId, async (tx) => {
-    const rows = await rawRows<{ id: string }>(
+): Promise<PrivateSubjectId | null> {
+  return await withWorkspaceRls(db, context.workspaceId, async (tx) => {
+    const rows = await rawRows<{ id: string; person: string | null }>(
       tx,
       sql`
-      SELECT a.id FROM sessions s
+      SELECT a.id, ${privateSubjectSql({
+        accountId: context.accountId,
+        workspaceId: context.workspaceId,
+        subjectId: sql`t.initiating_human_subject_id`,
+      })} AS person
+      FROM sessions s
       JOIN session_turns t ON t.id=s.active_turn_id AND t.session_id=s.id
       JOIN session_turn_attempts a ON a.id=t.active_attempt_id AND a.turn_id=t.id
       WHERE s.account_id=${context.accountId}::uuid AND s.workspace_id=${context.workspaceId}::uuid
@@ -229,6 +306,7 @@ export async function assertSkillReadAttempt(
     `,
     );
     if (!rows.length) throw new Error("Skill access requires the exact live attempt");
+    return privateSubjectFromRow(rows[0]!.person);
   });
 }
 
@@ -356,7 +434,7 @@ export async function listSkillRecords(
     revisionId?: string;
     limit?: number;
     metadataOnly?: boolean;
-    /** Pending revisions authored by this exact session, independent of event retention. */
+    /** Pending revisions this exact session's agent proposed, independent of event retention. */
     sessionId?: string;
     after?: { stableKey: string; id: string };
     /**
@@ -425,7 +503,7 @@ export async function listSkillRecords(
         AND (${options.sessionId ?? null}::uuid IS NULL OR EXISTS (
           SELECT 1 FROM skill_write_receipts origin
           WHERE origin.account_id=h.account_id AND origin.workspace_id=${context.workspaceId}::uuid
-            AND origin.actor->>'kind'='agent' AND origin.actor->>'sessionId'=${options.sessionId ?? null}
+            AND origin.actor->>'sessionId'=${options.sessionId ?? null}
             AND origin.receipt->>'skillId'=h.id::text AND origin.receipt->>'revisionId'=r.id::text
             AND origin.receipt->>'outcome'='pending'
             AND coalesce(origin.receipt->>'pendingReason','approval')='approval'

@@ -68,10 +68,40 @@ describe("embedded postgres server parameters", () => {
   });
 
   test.skipIf(!helm)("rejects a name that could smuggle another flag", async () => {
-    const { code, err } = await render({
-      postgres: { enabled: true, parameters: { "work_mem=1GB -c fsync": "off" } },
+    for (const args of [[], ["-c", "jit=off"]]) {
+      const { code, err } = await render({
+        postgres: { enabled: true, args, parameters: { "work_mem=1GB -c fsync": "off" } },
+      });
+      expect(code).not.toBe(0);
+      expect(err).toContain("is not a valid PostgreSQL setting name");
+    }
+  });
+
+  test.skipIf(!helm)("keeps args on their own", async () => {
+    const { code, resources } = await render({
+      postgres: { enabled: true, args: ["-c", "max_connections=300"] },
     });
-    expect(code).not.toBe(0);
-    expect(err).toContain("is not a valid PostgreSQL setting name");
+    expect(code).toBe(0);
+    expect(postgresArgs(resources)).toEqual(["-c", "max_connections=300"]);
+  });
+
+  test.skipIf(!helm)("renders args and parameters as one list, parameters last", async () => {
+    const { code, err, resources } = await render({
+      postgres: {
+        enabled: true,
+        args: ["-c", "max_connections=300", "-c", "jit=off"],
+        parameters: { max_connections: 400 },
+      },
+    });
+    expect(err).toBe("");
+    expect(code).toBe(0);
+    expect(postgresArgs(resources)).toEqual([
+      "-c",
+      "max_connections=300",
+      "-c",
+      "jit=off",
+      "-c",
+      "max_connections=400",
+    ]);
   });
 });

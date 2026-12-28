@@ -54,10 +54,10 @@ import {
   swapSlackStartMessageButton,
   withWorkspaceLine,
 } from "./start-message";
+import { deterministicUuid } from "../../deterministic-uuid";
 import {
   SLACK_ACTION_ID_BY_KIND,
   boundedOutput,
-  deterministicUuid,
   safePayloadText,
   slackRequesterMention,
 } from "./text";

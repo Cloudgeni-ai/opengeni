@@ -45,6 +45,31 @@ describe("retained artifact load error presentation", () => {
     ).toBe(unavailableCopy.title);
   });
 
+  test("says that a file was deleted only from the typed deleted answer", () => {
+    // As the SDK builds it from the response, which drops any other text.
+    const deletedBody = JSON.stringify({
+      available: false,
+      artifactId: "22222222-2222-4222-8222-222222222222",
+      reason: "deleted",
+    });
+    expect(
+      retainedArtifactLoadErrorPresentation(
+        new OpenGeniApiError(404, deletedBody, { correlationId: "corr-deleted", mutation: false }),
+      ),
+    ).toEqual({
+      title: "This file was deleted",
+      description: "It can't be opened anymore.",
+      retryable: false,
+      // Nothing went wrong, so there is nothing to give support.
+      supportReference: null,
+    });
+    expect(
+      retainedArtifactLoadErrorPresentation(
+        new OpenGeniApiError(404, JSON.stringify({ error: { message: "artifact not found" } })),
+      ).title,
+    ).toBe(unavailableCopy.title);
+  });
+
   test("treats 403 and 404 as the same unavailable copy without retry", () => {
     const forbidden = retainedArtifactLoadErrorPresentation(
       new OpenGeniApiError(403, JSON.stringify({ error: { message: "forbidden" } }), {

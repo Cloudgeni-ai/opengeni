@@ -321,3 +321,20 @@ test("a second cleanup of an identifier leaves it to the dismissal in flight", a
   await Promise.all([first, shown]);
   expect(events).toEqual(["first dismissing", "first dismissed", "shown"]);
 });
+
+test("a card's alert stays while the card waits, whatever else its chat has open", () => {
+  const alert = (identifier: string, cardId: string) => ({
+    identifier,
+    date: 1_000,
+    data: { sessionId: "s1", subjectId: "user:a", rule: "agent", cardId },
+  });
+  const delivered = [alert("waits", "card-1"), alert("answered", "card-2")];
+  const note = [item("s1", "notification")];
+  expect(closedNotifications(delivered, note, "user:a", 2_000, new Set(["card-1"]))).toEqual([
+    "answered",
+  ]);
+  // Until the stack has been read, nothing says a card was answered.
+  expect(closedNotifications(delivered, [], "user:a", 2_000)).toEqual([]);
+  // An alert that came after the read is left to the next one.
+  expect(closedNotifications(delivered, [], "user:a", 500, new Set())).toEqual([]);
+});

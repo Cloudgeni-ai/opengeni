@@ -18,11 +18,9 @@ import {
 } from "../model-policy";
 import { useWorkspaceModelCatalog } from "./use-available-models";
 import { useClientConfigFlags } from "./use-client-config-flags";
-import {
-  FILE_ONLY_MESSAGE_TEXT,
-  type ComposerState,
-  type InitialComposerDraft,
-} from "./use-composer";
+import { FILE_ONLY_MESSAGE_TEXT } from "./use-composer/send-input";
+import { type ComposerState } from "./use-composer/types";
+import { type InitialComposerDraft } from "./use-composer/draft-shadow";
 import { useFileAttachments, usePasteChips } from "./use-file-attachments";
 import { useOpenGeniText } from "../messages/runtime";
 import type { PendingPrompt } from "../lib/session-startup-timeline";

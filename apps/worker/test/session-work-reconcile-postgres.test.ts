@@ -17,6 +17,7 @@ import {
   markSessionSystemUpdateOutboxDeliveredInTransaction,
   markSessionWorkflowWakeDelivered,
   mutateSessionControlInTransaction,
+  reconcileSessionWork,
   requestSessionCompaction,
   withWorkspaceSubjectSessionActivityRls,
 } from "@opengeni/db";
@@ -200,29 +201,31 @@ async function appendCompactionFailure(sessionId: string) {
   await shared.admin`
     with target as (
       select session.account_id, session.workspace_id, session.id as session_id,
-        session.last_sequence + 1 as sequence,
+        cursor.last_sequence + 1 as sequence,
         (select turn.id from session_turns turn
           where turn.session_id = session.id and turn.finished_at is not null
           order by turn.finished_at desc, turn.position desc, turn.created_at desc limit 1) as turn_id
-      from sessions session where session.id = ${sessionId}
-    ), appended as (
-      insert into session_events (account_id, workspace_id, session_id, turn_id, sequence, type, payload)
-      select account_id, workspace_id, session_id, turn_id, sequence, 'turn.failed',
-        '{"code":"context_compaction_failed","retryable":false}'::jsonb
-      from target returning session_id, sequence
+      from sessions session
+      join session_event_cursors cursor on cursor.session_id = session.id
+      where session.id = ${sessionId}
     )
-    update sessions set last_sequence = appended.sequence
-    from appended where sessions.id = appended.session_id`;
+    insert into session_events (account_id, workspace_id, session_id, turn_id, sequence, type, payload)
+    select account_id, workspace_id, session_id, turn_id, sequence, 'turn.failed',
+      '{"code":"context_compaction_failed","retryable":false}'::jsonb
+    from target`;
 }
 
-function services(signals: Array<{ sessionId: string; wakeRevision: number }>): NotifyServices {
+function services(
+  signals: Array<{ sessionId: string; wakeRevision: number }>,
+  errors: unknown[] = [],
+): NotifyServices {
   return {
     db: client.db,
     bus: { publish: async () => undefined } as unknown as EventBus,
     settings: {} as Settings,
     observability: {
       info: () => undefined,
-      error: () => undefined,
+      error: (message: string, attributes: unknown) => errors.push({ message, attributes }),
     } as unknown as NotifyServices["observability"],
     wakeSessionWorkflow: async (wake) => {
       signals.push(wake);
@@ -232,6 +235,46 @@ function services(signals: Array<{ sessionId: string; wakeRevision: number }>): 
       });
     },
   };
+}
+
+/**
+ * One repair and delivery pass that must wake `sessionId` exactly once. The
+ * pass logs its errors instead of throwing them, and leaves a session whose
+ * lock is busy to the next pass without counting it, so a missed wake reports
+ * what the pass did: `inventory.registered` 0 without errors means the session
+ * was not listed, not quiet or its lock was busy; a pending wake row that was
+ * not claimed means it was not due yet by the database clock, or was locked.
+ */
+async function expectOnePassWakes(
+  sessionId: string,
+  signals: Array<{ sessionId: string; wakeRevision: number }>,
+) {
+  const errors: unknown[] = [];
+  const svc = services(signals, errors);
+  let inventory: unknown = null;
+  await repairMissedSessionWorkflowWakes(svc, 100, {
+    reconcileSessionWork: async (...args) => {
+      const result = await reconcileSessionWork(...args);
+      inventory = result;
+      return result;
+    },
+  });
+  const delivery = await reconcilePendingSessionWorkflowWakes(svc, 1000);
+  const woken = signals.filter((wake) => wake.sessionId === sessionId);
+  if (woken.length !== 1) {
+    const testClock = new Date().toISOString();
+    const [wake] = await shared.admin`
+      select clock_timestamp() as database_clock, wake_revision::int, delivered_revision::int,
+        next_attempt_at, updated_at, attempts, reason
+      from session_workflow_wake_outbox where session_id = ${sessionId}`;
+    throw new Error(
+      `Expected one wake, got ${woken.length}: ${JSON.stringify(
+        { errors, inventory, delivery, wake, testClock },
+        null,
+        2,
+      )}`,
+    );
+  }
 }
 
 async function wakeRow(sessionId: string) {
@@ -268,10 +311,7 @@ test("a no-goal child result behind a fully ACKed ended-wait wake is repaired", 
   const updateId = await pendingResult(ctx);
   const before = await wakeRow(ctx.parent.id);
   const signals: Array<{ sessionId: string; wakeRevision: number }> = [];
-  const svc = services(signals);
-  await repairMissedSessionWorkflowWakes(svc);
-  await reconcilePendingSessionWorkflowWakes(svc, 1000);
-  expect(signals.filter((wake) => wake.sessionId === ctx.parent.id)).toHaveLength(1);
+  await expectOnePassWakes(ctx.parent.id, signals);
   expect(await wakeRow(ctx.parent.id)).toEqual({
     wake_revision: before.wake_revision + 1,
     delivered_revision: before.delivered_revision,
@@ -289,6 +329,7 @@ test("a no-goal child result behind a fully ACKed ended-wait wake is repaired", 
       wakeRevision: before.wake_revision + 1,
     }),
   ).toEqual({ action: "pending_admission", blocker: "pending_machine_input" });
+  const svc = services(signals);
   await repairMissedSessionWorkflowWakes(svc);
   await reconcilePendingSessionWorkflowWakes(svc, 1000);
   expect((await wakeRow(ctx.parent.id)).wake_revision).toBe(before.wake_revision + 1);
@@ -317,9 +358,7 @@ test("multiple already-pending child results coalesce into one repair revision",
   await pendingResult(ctx, "two");
   const before = await wakeRow(ctx.parent.id);
   const signals: Array<{ sessionId: string; wakeRevision: number }> = [];
-  await repairMissedSessionWorkflowWakes(services(signals));
-  await reconcilePendingSessionWorkflowWakes(services(signals), 1000);
-  expect(signals.filter((wake) => wake.sessionId === ctx.parent.id)).toHaveLength(1);
+  await expectOnePassWakes(ctx.parent.id, signals);
   expect((await wakeRow(ctx.parent.id)).wake_revision).toBe(before.wake_revision + 1);
 });
 
@@ -382,9 +421,7 @@ test("a child result newer than a compaction failure still repairs the parent wa
   const updateId = await pendingResult(ctx);
   const before = await wakeRow(ctx.parent.id);
   const signals: Array<{ sessionId: string; wakeRevision: number }> = [];
-  await repairMissedSessionWorkflowWakes(services(signals));
-  await reconcilePendingSessionWorkflowWakes(services(signals), 1000);
-  expect(signals.filter((wake) => wake.sessionId === ctx.parent.id)).toHaveLength(1);
+  await expectOnePassWakes(ctx.parent.id, signals);
   expect((await wakeRow(ctx.parent.id)).wake_revision).toBe(before.wake_revision + 1);
   const claimed = await claimSessionWorkForAttempt(client.db, ctx.grant.workspaceId!, {
     sessionId: ctx.parent.id,

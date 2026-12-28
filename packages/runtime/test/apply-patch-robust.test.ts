@@ -4,7 +4,7 @@ import type { Tool } from "@openai/agents";
 import type { Settings } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import {
-  closestContextRegion,
+  closestContextRegion as closestContextRegionSteps,
   PARTIAL_APPLY_NOTE,
   parseRobustPatch,
   reorderHunksByFile,
@@ -14,6 +14,72 @@ import { buildAgentCapabilities } from "../src/index";
 
 type FunctionTool = Extract<Tool<unknown>, { type: "function" }>;
 type Operation = { type: string; path: string; diff?: string; moveTo?: string };
+
+function closestContextRegion(content: string, context: readonly string[], path: string): string {
+  const steps = closestContextRegionSteps(content, context, path);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** The region as it is defined: every start compared in full, one pair of lines at a time. */
+function closestRegionByDefinition(content: string, context: readonly string[], path: string) {
+  const bigrams = (text: string) => {
+    const grams = new Map<string, number>();
+    for (let index = 0; index < text.length - 1; index += 1) {
+      const gram = text.slice(index, index + 2);
+      grams.set(gram, (grams.get(gram) ?? 0) + 1);
+    }
+    return grams;
+  };
+  const similarity = (left: string, right: string) => {
+    const a = left.trim();
+    const b = right.trim();
+    if (a === b) return 1;
+    if (a.length < 2 || b.length < 2) return 0;
+    const gramsA = bigrams(a);
+    let shared = 0;
+    for (const [gram, count] of bigrams(b)) shared += Math.min(count, gramsA.get(gram) ?? 0);
+    return (2 * shared) / (a.length - 1 + (b.length - 1));
+  };
+  const none = `No close match for these context lines in ${path}.`;
+  const file = content.split("\n");
+  if (file.at(-1) === "") file.pop();
+  const probe = context.slice(0, 40);
+  const compared = probe.filter((line) => line.trim() !== "").length;
+  if (!file.length || !compared) return none;
+  const fuzzy = file.length * probe.length <= 400_000;
+  let best = -1;
+  let bestScore = 0;
+  for (let start = 0; start < file.length; start += 1) {
+    let score = 0;
+    for (let offset = 0; offset < probe.length; offset += 1) {
+      const wanted = probe[offset]!;
+      if (wanted.trim() === "") continue;
+      const line = file[start + offset];
+      if (line === undefined) break;
+      score += fuzzy ? similarity(wanted, line) : wanted.trim() === line.trim() ? 1 : 0;
+    }
+    score /= compared;
+    if (score > bestScore) [bestScore, best] = [score, start];
+  }
+  if (best < 0 || bestScore < 0.5) return none;
+  let from = Math.max(0, best - 5);
+  let to = Math.min(file.length, best + probe.length + 5);
+  if (to - from > 40) {
+    from = Math.max(0, best - 2);
+    to = Math.min(file.length, from + 40);
+  }
+  const width = String(to).length;
+  const body = file
+    .slice(from, to)
+    .map(
+      (line, offset) =>
+        `${String(from + offset + 1).padStart(width)}| ${line.length > 240 ? `${line.slice(0, 240)}…` : line}`,
+    );
+  return [`Closest match in ${path} (lines ${from + 1}-${to}):`, ...body].join("\n");
+}
 
 const PY = [
   "def a():",
@@ -133,6 +199,69 @@ describe("closestContextRegion", () => {
     expect(closestContextRegion(PY, ["zzzz qqqq"], "m.py")).toBe(
       "No close match for these context lines in m.py.",
     );
+  });
+});
+
+describe("closestContextRegion on many files", () => {
+  test("gives the region its definition gives", () => {
+    let seed = 20261222;
+    const random = (below: number) => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return (seed >>> 8) % below;
+    };
+    const words = ["a", "if", "return", "føring", "«timer»", "😀", "=>", "", "{", "}", "値", "x1"];
+    const line = () =>
+      " ".repeat(random(5)) +
+      Array.from({ length: random(8) }, () => words[random(words.length)]).join(" ");
+    let close = 0;
+    for (let round = 0; round < 1_500; round += 1) {
+      const file = Array.from({ length: random(60) }, line);
+      const at = random(file.length + 3);
+      const context = Array.from({ length: random(50) }, (_, offset) => {
+        const own = file[at + offset] ?? line();
+        if (random(3) > 0) return own;
+        return random(2) ? line() : `${own.slice(0, random(own.length + 1))}${line()}`;
+      });
+      const content = file.join("\n") + (random(2) ? "\n" : "");
+      const region = closestContextRegion(content, context, "f");
+      expect(region).toBe(closestRegionByDefinition(content, context, "f"));
+      if (region.startsWith("Closest")) close += 1;
+    }
+    expect(close).toBeGreaterThan(300);
+    expect(close).toBeLessThan(1_450);
+  });
+
+  test("a long context line costs a small part of comparing it afresh with every line", () => {
+    const word = (index: number) => `field${(index * 7919) % 9973}`;
+    const long = Array.from({ length: 180 }, (_, index) => word(index)).join(" ");
+    const content = Array.from({ length: 25_000 }, (_, i) =>
+      i === 23_000
+        ? `${long} (old)`
+        : `  ${word(i)}: ${word(i + 1)}(${word(i + 2)}, ${word(i + 3)}),`,
+    ).join("\n");
+    const timed = (region: typeof closestContextRegion) => {
+      const startedAt = performance.now();
+      expect(region(content, [long], "f")).toContain("Closest match in f (lines 22996-23006):");
+      return performance.now() - startedAt;
+    };
+    const afresh = timed(closestRegionByDefinition);
+    // The best of three: a pause elsewhere on the machine is not this search's cost.
+    const once = Math.min(...[0, 1, 2].map(() => timed(closestContextRegion)));
+    expect(once).toBeLessThan(afresh / 5);
+    // Every line is a possible start, so the search gives others a turn on the way.
+    const steps = closestContextRegionSteps(content, [long], "f");
+    let turns = 0;
+    while (!steps.next().done) turns += 1;
+    expect(turns).toBeGreaterThan(500);
+  });
+
+  test("past 400,000 pairs of lines, only equal lines count", () => {
+    const file = Array.from({ length: 40_100 }, (_, index) => `value ${index}`);
+    const context = file.slice(39_000, 39_010).map((line, index) => (index < 3 ? "other" : line));
+    const content = file.join("\n");
+    const region = closestContextRegion(content, context, "f");
+    expect(region).toBe(closestRegionByDefinition(content, context, "f"));
+    expect(region).toContain("Closest match in f (lines 38996-39015):");
   });
 });
 

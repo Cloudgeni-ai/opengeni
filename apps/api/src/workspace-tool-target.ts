@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
+import { UNREAD_RECIPIENTS } from "@opengeni/capabilities";
 import {
   ToolGatewaySiteConsentReview,
   EDITABLE_ARTIFACT_MCP_CODEMODE_PATHS,
   currentFirstPartyToolIdentity,
   firstPartyMcpToolAliasTarget,
   firstPartyMcpToolAliasesOf,
+  ToolGatewayApprovalReviewResponse,
   ToolGatewayInvokeResponse,
   ToolGatewayTargetApprovalResponse,
   ToolGatewaySiteConsentResponse,
@@ -21,6 +23,7 @@ import {
   type ToolGatewayIdentity,
   type ToolGatewayResolveRequest,
   type ToolGatewayInvokeRequest,
+  type ToolGatewayApprovalReviewRequest,
   type ToolGatewayTargetApprovalRequest,
   type ToolGatewayResolvedTool,
   type ToolGatewayManifestRequest,
@@ -504,6 +507,28 @@ export function createTargetFence(
   return fence;
 }
 
+/**
+ * The digest a caller sees for a tool. For a tool that runs on a connected
+ * account it also covers that account, so approving "what I was shown" never
+ * approves the same tool on an account connected since. Renewing the sign-in
+ * keeps it; a tool without an account keeps the plain definition digest.
+ */
+function shownDefinitionDigest(
+  prepared: PreparedWorkspaceToolGateway,
+  entry: ToolGatewayResolvedTool["entry"],
+): string {
+  const definitionDigest = digestToolGatewayDefinition(prepared.toolGatewayCatalog, entry);
+  const account = prepared.connectedAccount?.(entry.identity.serverId);
+  if (!account) return definitionDigest;
+  return digestCanonicalJson({
+    domain: "opengeni.tool-definition-account",
+    version: 1,
+    definitionDigest,
+    connectionId: account.connectionId,
+    connectionAuthorityGeneration: account.connectionAuthorityGeneration,
+  });
+}
+
 function resolvedTool(
   prepared: PreparedWorkspaceToolGateway,
   target: ToolGatewayTarget,
@@ -518,7 +543,7 @@ function resolvedTool(
   return {
     version: 1,
     entry,
-    definitionDigest: digestToolGatewayDefinition(prepared.toolGatewayCatalog, entry),
+    definitionDigest: shownDefinitionDigest(prepared, entry),
   };
 }
 
@@ -645,6 +670,34 @@ export async function resolveWorkspaceToolTarget(
   );
 }
 
+/**
+ * The approval screen's review of one tool: the resolved tool, and the name of
+ * the account it would run on. People only: the name is separate from
+ * `resolve`, which App code can reach.
+ */
+export async function reviewWorkspaceToolApproval(
+  deps: ApiRouteDeps,
+  authorization: AccessGrantAuthorization,
+  request: ToolGatewayApprovalReviewRequest,
+  options: TargetGatewayOptions = {},
+) {
+  requireWorkspaceToolApprovalAuthorization(authorization);
+  return await withTarget(
+    deps,
+    authorization,
+    { target: { identity: request.identity } },
+    options,
+    "approve",
+    async (prepared, tool, fence) => {
+      await fence.check({ retryable: true });
+      return ToolGatewayApprovalReviewResponse.parse({
+        tool,
+        account: prepared.accountName?.(tool.entry.identity.serverId) ?? null,
+      });
+    },
+  );
+}
+
 function assertDefinition(tool: ToolGatewayResolvedTool, expected: string | undefined) {
   if (expected !== undefined && expected !== tool.definitionDigest)
     throw new ApiHttpError(409, {
@@ -702,7 +755,15 @@ export async function invokeWorkspaceToolTarget(
     request,
     options,
     "invoke",
-    async (prepared, tool, fence, routing) => {
+    async (prepared, shown, fence, routing) => {
+      // A call may pin the shown digest (this account) or the plain definition
+      // digest (any account), which older servers returned and callers keep.
+      // The answer repeats the form the caller pinned.
+      const plain = {
+        ...shown,
+        definitionDigest: digestToolGatewayDefinition(prepared.toolGatewayCatalog, shown.entry),
+      };
+      const tool = request.expectedDefinitionDigest === shown.definitionDigest ? shown : plain;
       assertDefinition(tool, request.expectedDefinitionDigest);
       const meta: Record<string, unknown> = {
         approvalConfirmed: true,
@@ -999,11 +1060,12 @@ export async function resolveWorkspaceToolManifest(
     } catch (error) {
       return await fence.settle(error);
     }
-    const catalog = prepared.toolGatewayCatalog;
-    const tools = catalog.entries.map((entry) => ({
+    const { entries } = prepared.toolGatewayCatalog;
+    const manifestGateway = prepared;
+    const tools = entries.map((entry) => ({
       version: 1 as const,
       entry,
-      definitionDigest: digestToolGatewayDefinition(catalog, entry),
+      definitionDigest: shownDefinitionDigest(manifestGateway, entry),
     }));
     return {
       version: 1 as const,
@@ -1071,11 +1133,20 @@ export async function describeWorkspaceSiteToolConsent(
     // The viewer's own connection and its capability, so the frame can offer
     // Reconnect for that same account when it stops working.
     accounts: choices.accounts.map(
-      ({ identity, connector, account, connectionId, canonicalServerId, shared }) => ({
+      ({
         identity,
         connector,
         account,
         connectionId,
+        connectionGeneration,
+        canonicalServerId,
+        shared,
+      }) => ({
+        identity,
+        connector,
+        account,
+        connectionId,
+        ...(connectionGeneration === undefined ? {} : { connectionGeneration }),
         capabilityId: inventory.canonical.get(canonicalServerId)?.capabilityId ?? null,
         shared: shared === true,
       }),
@@ -1121,6 +1192,14 @@ async function reviewSiteToolCall(
     options,
     "resolve",
     async (prepared, tool) => {
+      const unreadable = () =>
+        new ApiHttpError(422, {
+          code: "validation_failed",
+          message: "Opengeni couldn't read what this action would do, so it was not run.",
+          retryable: false,
+          outcomeUnknown: false,
+          details: { code: "site_tool_review_unavailable" },
+        });
       let context: Partial<ToolReviewContext>;
       try {
         context = prepared.review
@@ -1130,25 +1209,26 @@ async function reviewSiteToolCall(
         if (error instanceof ApiHttpError || error instanceof HTTPException) throw error;
         const typed = siteToolReviewRefusal(error);
         if (typed) throw typed;
-        throw new ApiHttpError(422, {
-          code: "validation_failed",
-          message: "Opengeni couldn't read what this action would do, so it was not run.",
-          retryable: false,
-          outcomeUnknown: false,
-          details: { code: "site_tool_review_unavailable" },
-        });
+        throw unreadable();
       }
       // Only an email review changes what the frame shows; other reviews
       // (labels, events) keep the action's own wording.
       const email = context.email;
-      if (!email) return null;
+      if (!email) {
+        // The frame can't say that an email's recipients are unknown.
+        if (context.affected?.unread?.includes(UNREAD_RECIPIENTS)) throw unreadable();
+        return null;
+      }
       return ToolGatewaySiteConsentReview.parse({
-        kind: "gmail",
+        // Gmail's own wording never names another provider's action; every
+        // other reader says what the call reaches in `affected`.
+        kind: context.affected ? "generic" : "gmail",
         email: {
           from: email.from,
           to: email.to,
           cc: email.cc,
           bcc: email.bcc,
+          ...(email.replyTo ? { replyTo: email.replyTo } : {}),
           subject: email.subject,
           attachments: email.attachments.length,
         },

@@ -2,9 +2,6 @@
 import { hasAccountPermission } from "./permissions";
 import type { AccessContext, ClientConfig, Workspace } from "../types";
 
-/** Sentinel <option> value for the "New workspace…" entry in the switcher. */
-export const CREATE_WORKSPACE_OPTION = "__create-workspace__";
-
 /**
  * The account a new workspace would be created under: prefer the account of
  * the active workspace, then the subject's default account, then any account

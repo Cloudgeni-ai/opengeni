@@ -17,11 +17,11 @@ import {
 import { parseClaudeUsageHeaders } from "@opengeni/config";
 import { ClaudeSubscriptionUsage } from "@opengeni/contracts";
 import type { SubscriptionCoreConnectionRead } from "@opengeni/subscriptions";
+import { SUBSCRIPTION_CORE_CLAUDE } from "../src/subscription-core-claude-adapter";
 import {
   decodeSubscriptionCoreClaudeQuota,
-  SUBSCRIPTION_CORE_CLAUDE,
   type SubscriptionCoreClaudeCredential,
-} from "../src/subscription-core-claude-adapter";
+} from "../src/subscription-core-claude-quota";
 import {
   decodeSubscriptionCoreClaudeUsage,
   fetchSubscriptionCoreClaudeUsage,
@@ -39,7 +39,7 @@ import {
   subscriptionCoreOperations,
   subscriptionCoreUsageMergeOptions,
 } from "../src/subscription-core/operations";
-import { decodeSubscriptionQuota } from "../src/subscription-core-repository";
+import { decodeSubscriptionQuota } from "../src/subscription-core/quota-codec";
 import { quotaCapacity } from "@opengeni/subscriptions";
 
 const realFetch = globalThis.fetch;

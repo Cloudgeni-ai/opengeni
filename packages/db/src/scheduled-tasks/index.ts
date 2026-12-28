@@ -5,6 +5,7 @@ export {
   type ScheduledTaskCreatorPolicy,
   scheduledTaskMutationOwnerMatches,
   scheduledTaskViewerSubject,
+  type AudienceSubjects,
   meetingSummarySessionScope,
   requireScheduledTaskIncidentAuthorityInTransaction,
   getScheduledTaskXaiProviderAccountAuthoritySnapshot,
@@ -32,13 +33,15 @@ export {
   isWorkspaceAgentActivityPaused,
   scheduledTaskPreviousRunOverlap,
   markScheduledTaskRunAuthorityRejectedInTransaction,
-  updateScheduledTaskRun,
   settleScheduledTaskRunInTransaction,
   listScheduledTaskRuns,
 } from "./runs";
 export {
-  ScheduledTaskTargetConflictError,
-  requireScheduledTaskTargetInTransaction,
+  decideScheduledTaskRunSteerOutcomeInTransaction,
+  type ScheduledTaskSteerIdentity,
+  scheduledTaskMaySteerSession,
+} from "./steer-outcome";
+export {
   scheduledSessionIds,
   scheduledTaskHasUpcomingRun,
   type SessionScheduleTargets,
@@ -59,7 +62,6 @@ export {
   getScheduledTaskIncludingDeleted,
   getScheduledTaskWithClockIncludingDeleted,
   getScheduledTaskIncludingDeletedForUpdate,
-  requireScheduledTask,
   listScheduledTasks,
   listActiveScheduledTasksWithPinnedAccounts,
   deleteScheduledTask,
@@ -70,3 +72,12 @@ export {
   claimTemporalScheduleCleanups,
   settleTemporalScheduleCleanup,
 } from "./temporal-cleanups";
+export {
+  type NewerScheduledOccurrence,
+  type ReplaceableWaitingScheduledRun,
+  SCHEDULED_RUN_REPLACED_BY_NEWER_RUN,
+  listReplaceableWaitingScheduledRuns,
+  scheduledTurnWasReplacedByNewerRun,
+  skipReplacedWaitingRunInTransaction,
+  withdrawReplacedRunWaitNotice,
+} from "./waiting-runs";

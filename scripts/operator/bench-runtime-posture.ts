@@ -1,6 +1,6 @@
 import { acquireRestrictedRuntimeTestDatabase } from "@opengeni/testing/shared-pg";
 import { createDb } from "../../packages/db/src/database";
-import { inspectRuntimeDatabasePosture } from "../../packages/db/src/runtime-posture";
+import { inspectRuntimeDatabasePosture } from "../../packages/db/src/runtime-posture/inspection";
 import type postgres from "postgres";
 import { deepStrictEqual } from "node:assert";
 import { loadRuntimePostureBaseline } from "../runtime-posture-baseline";

@@ -19,18 +19,21 @@ import {
   withRlsContext,
   withWorkspaceRls,
   withWorkspaceSubjectRls,
+  readInWorkspace,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import {
   boundedLockStep,
-  canonicalSessionCommandHash,
-  lockSessionEventWriteRows,
   lockWorkspaceInferenceControl,
-  reserveSessionCommandReceipt,
-  updateSessionCommandReceiptResult,
   workspaceControlLockBudget,
   workspaceControlRequestLockTimeoutMs,
-} from "../session-control";
+} from "../session-control/workspace-lock";
+import {
+  canonicalSessionCommandHash,
+  reserveSessionCommandReceipt,
+  updateSessionCommandReceiptResult,
+} from "../session-control/command-receipts";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { appendSessionEventToSandboxGroup } from "../sessions/event-append";
 import { transactionNow } from "../transaction-clock";
 import { subjectHasLiveWorkspaceAuthorityInScope } from "../workspace-authority";
@@ -1117,7 +1120,7 @@ export async function getSandboxRecoveryDiscontinuity(
   sessionId: string,
   projection: "all" | "legacy_instructions" | "explicit_notice" = "all",
 ): Promise<string | null> {
-  return withWorkspaceRls(db, workspaceId, async (tx) => {
+  return readInWorkspace(db, workspaceId, async (tx) => {
     const rows = await tx
       .select({
         action: schema.sessionCommandReceipts.action,

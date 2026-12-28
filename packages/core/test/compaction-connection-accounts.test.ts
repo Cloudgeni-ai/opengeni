@@ -20,7 +20,7 @@ import {
   type DbClient,
 } from "@opengeni/db";
 import { seedSenderConnections } from "../../db/test/sender-connection-fixture";
-import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions";
+import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions/accept-message";
 import { expandMcpAccountRoutes } from "../src/domain/mcp-account-routes";
 import { resolveContinuedConnectionAccounts } from "../src/domain/session-connection-accounts";
 

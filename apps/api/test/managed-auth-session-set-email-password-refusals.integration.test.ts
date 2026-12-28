@@ -17,6 +17,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 // Adding an account with email and password in dual or broker session-set mode
 // used to turn every refusal from Better Auth (a wrong password, an address
@@ -162,6 +163,7 @@ for (const mode of ["dual", "broker"] as const) {
           headers: { "content-type": "application/json", origin: "http://opengeni.test" },
           body: JSON.stringify({ name: "Add Account Human", email, password: PASSWORD }),
         });
+        await settleDeferredManagedAuthEmails();
         expect(created.status).toBeLessThan(300);
       }
       await shared.admin`

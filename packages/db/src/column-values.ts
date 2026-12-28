@@ -25,19 +25,6 @@ export function decodeCanonicalBase64(value: unknown): Uint8Array | null {
 export const UUID_TEXT_PATTERN_SQL =
   "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
 
-export function cleanDbString(value: string | undefined | null): string | undefined {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : undefined;
-}
-
-export function requireDbString(value: string, field: string): string {
-  const trimmed = cleanDbString(value);
-  if (!trimmed) {
-    throw new Error(`${field} is required`);
-  }
-  return trimmed;
-}
-
 export function confidenceToStorage(value: number): number {
   if (!Number.isFinite(value)) {
     return 50;

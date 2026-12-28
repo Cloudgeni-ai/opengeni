@@ -185,7 +185,7 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
           </p>
         ) : null}
         {props.loading && !connectors.length ? (
-          <ComposerMenuRowsSkeleton rows={4} label="Loading connectors" />
+          <ComposerMenuRowsSkeleton rows={4} size="connector" label="Loading connectors" />
         ) : null}
         {!props.loading && !connectors.length ? (
           <p className={MENU_NOTE_CLASS}>Connect an app to use it in your conversations.</p>

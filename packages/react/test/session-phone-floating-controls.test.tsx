@@ -6,7 +6,7 @@ import type { AccessContext, ChatSession as Session } from "@opengeni/sdk";
 import { forwardRef, type ComponentProps } from "react";
 
 import type { AppContextValue } from "../src/app/app-context";
-import type { AppStateHost } from "../src/app/app-state";
+import type { AppStateHost } from "../src/app/app-state/types";
 import * as SessionUi from "../src/session-ui";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";

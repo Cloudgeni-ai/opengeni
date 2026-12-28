@@ -98,3 +98,33 @@ test("structured logs keep the closed model-stream failure fields and drop anyth
   expect(rejected).not.toHaveProperty("failureCode");
   expect(rejected).not.toHaveProperty("providerErrorClass");
 });
+
+test("structured logs keep what a subscription account change records", () => {
+  const lines: string[] = [];
+  const originalLog = console.log;
+  console.log = (line: string) => lines.push(line);
+  try {
+    createObservability(
+      { observabilityStructuredLogs: true, serviceName: "opengeni", environment: "test" } as never,
+      { component: "worker" },
+    ).info("subscription account changed since previous model call", {
+      provider: "codex-subscription",
+      model: "codex/gpt-5.5",
+      reason: "failover_same_provider",
+      promptCacheWarm: true,
+      msSincePreviousCall: 20_000,
+      connectionId: "0a258efd-0000-4000-8000-000000000000",
+    });
+  } finally {
+    console.log = originalLog;
+  }
+  const [kept] = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(kept).toMatchObject({
+    provider: "codex-subscription",
+    model: "codex/gpt-5.5",
+    reason: "failover_same_provider",
+    promptCacheWarm: true,
+    msSincePreviousCall: 20_000,
+  });
+  expect(kept).not.toHaveProperty("connectionId");
+});

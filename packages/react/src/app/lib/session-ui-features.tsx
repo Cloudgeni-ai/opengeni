@@ -50,6 +50,18 @@ export type SessionUiFeatures = Readonly<{
    * the model, machine, Find and status, and the panel has a tab strip.
    */
   workbench: boolean;
+  /**
+   * After Claude refused a request, the failed-chat banner names Claude, says
+   * what the person can do and shows Claude's reason under Details. Off, it
+   * says only that the model provider declined the request.
+   */
+  refusalAdvice: boolean;
+  /**
+   * Over the composer, how many of the person's decision cards wait in the
+   * chat and the chats below it, and those cards over the chat. Off, the chat
+   * doesn't keep the person's cards up to date by itself either.
+   */
+  waitingCards: boolean;
 }>;
 
 export type SessionUiPreset = "app" | "companion" | "embed";
@@ -66,10 +78,13 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: true,
     addCredits: true,
     workbench: true,
+    refusalAdvice: true,
+    waitingCards: true,
   },
   /**
    * First-party side panes (the Excel add-in): everything but admin access,
-   * page-wide keyboard shortcuts and the new-chat page's "Add credits" button.
+   * page-wide keyboard shortcuts, the new-chat page's "Add credits" button and
+   * the chat's own decision cards.
    */
   companion: {
     chatList: true,
@@ -81,12 +96,14 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: true,
     addCredits: false,
     workbench: true,
+    refusalAdvice: true,
+    waitingCards: false,
   },
   /**
    * A customer product page (the default): the chat list, chats and composer,
    * without Opengeni's brand and suggested tasks, the session panel, admin
-   * access, share links, page-wide shortcuts or the workbench layout until
-   * the host turns them on.
+   * access, share links, page-wide shortcuts, the workbench layout or the
+   * chat's own decision cards until the host turns them on.
    */
   embed: {
     chatList: true,
@@ -98,6 +115,8 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: false,
     addCredits: true,
     workbench: false,
+    refusalAdvice: false,
+    waitingCards: false,
   },
 };
 

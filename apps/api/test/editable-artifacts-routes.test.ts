@@ -76,6 +76,8 @@ function routeFixture(
     preview?: EditableArtifactPreviewPort;
     /** Formats the deployment's export service serves per artifact type. */
     exportFormats?: Readonly<Record<string, readonly string[] | undefined>>;
+    importLeftOut?: readonly string[];
+    importFormulaValues?: object;
     materializerDeployed?: boolean;
   }> = {},
 ): RecordedApplication {
@@ -142,7 +144,13 @@ function routeFixture(
     readArtifact: async (input) => {
       readCalls.push(input);
       if (failWith.value) throw failWith.value;
-      return artifactResult(modality);
+      return {
+        ...(artifactResult(modality) as object),
+        ...(options.importLeftOut ? { importLeftOut: options.importLeftOut } : {}),
+        ...(options.importFormulaValues
+          ? { importFormulaValues: options.importFormulaValues }
+          : {}),
+      } as never;
     },
     mintLiveTicket: async (input) => {
       calls.push(input);
@@ -651,6 +659,24 @@ describe("editable artifact create/open routes", () => {
     });
   });
 
+  test("says what the Office import left out, only when something was", async () => {
+    const path = `http://api.test/v1/workspaces/${WORKSPACE_ID}/editable-artifacts/${ARTIFACT_ID}?replicaId=${REPLICA_ID}`;
+    const headers = { authorization: await bearer() };
+    const importFormulaValues = {
+      saved: { cells: ["Budget!D2:D50"], more: 3 },
+      empty: { cells: [], more: 0 },
+      dates: { cells: ["Budget!F2"], more: 0 },
+    };
+    const imported = routeFixture({ importLeftOut: ["comments", "charts"], importFormulaValues });
+    expect(await (await imported.app.request(path, { headers })).json()).toMatchObject({
+      importLeftOut: ["comments", "charts"],
+      importFormulaValues,
+    });
+    const plain = await (await routeFixture().app.request(path, { headers })).json();
+    expect(plain).not.toHaveProperty("importLeftOut");
+    expect(plain).not.toHaveProperty("importFormulaValues");
+  });
+
   test("reports the formats a download can produce for each artifact type", async () => {
     const served = { spreadsheet: ["xlsx"], document: ["docx"], presentation: [] };
     for (const [modality, expected] of [
@@ -1023,10 +1049,30 @@ describe("editable artifact Office import route", () => {
     expect((await importArtifact(missing, await bearer())).status).toBe(422);
     expect(missing.importCalls).toHaveLength(0);
 
+    const refused = routeFixture();
+    refused.officeImportError.value = new EditableArtifactOfficeImportError(
+      "unsupported_content",
+      "Spreadsheet pictures are not supported",
+    );
+    const refusedResponse = await importArtifact(refused, await bearer());
+    expect(refusedResponse.status).toBe(422);
+    expect(await refusedResponse.text()).toContain(
+      "cannot be imported as this artifact modality. Reason: Spreadsheet pictures are not supported",
+    );
+
     const changed = routeFixture();
     changed.officeImportError.value = new EditableArtifactOfficeImportError("source_changed");
     expect((await importArtifact(changed, await bearer())).status).toBe(409);
     expect(changed.importCalls).toHaveLength(0);
+
+    for (const code of ["busy", "interrupted"] as const) {
+      const again = routeFixture();
+      again.officeImportError.value = new EditableArtifactOfficeImportError(code, "Try again.");
+      const againResponse = await importArtifact(again, await bearer());
+      expect(againResponse.status).toBe(503);
+      expect(await againResponse.text()).toBe("Try again.");
+      expect(again.importCalls).toHaveLength(0);
+    }
 
     const legacyShape = routeFixture();
     const body = JSON.parse(importBody()) as Record<string, unknown>;

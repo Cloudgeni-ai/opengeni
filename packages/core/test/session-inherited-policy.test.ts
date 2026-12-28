@@ -5,7 +5,7 @@ import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
-import { postUserMessageTurn } from "../src/domain/sessions";
+import { postUserMessageTurn } from "../src/domain/sessions/user-message";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;

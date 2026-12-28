@@ -44,16 +44,18 @@ import { readOrganizationIntegrationPolicyForServing } from "@opengeni/db/organi
 import { HTTPException } from "hono/http-exception";
 import {
   assertRequiredMcpCredentialHeaders,
-  authDeferredMcpConnectivity,
-  isReservedCodexAppsCatalogItem,
-  mcpEndpointRequiresPersonalConnection,
   normalizedMcpCredentialHeaders,
-  organizationCustomCapabilityId,
   perPersonOAuthRefForItem,
   requireCapabilityHeaderEncryption,
+} from "./capabilities/mcp-credentials";
+import {
+  authDeferredMcpConnectivity,
   validateMcpCapabilityConnection,
   type McpCapabilityProbe,
-} from "./capabilities";
+} from "./capabilities/mcp-probe";
+import { isReservedCodexAppsCatalogItem } from "./capabilities/codex-apps";
+import { mcpEndpointRequiresPersonalConnection } from "./capabilities/enable";
+import { organizationCustomCapabilityId } from "./capabilities/custom-items";
 import { assertOrganizationMcpCredentialContentFlowAllowed } from "./mcp-credential-content-flow";
 import {
   ensureOrganizationIdentityIssuer,

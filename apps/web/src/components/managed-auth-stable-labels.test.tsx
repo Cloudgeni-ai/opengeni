@@ -2,6 +2,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { AccountAuthRoute } from "@/routes/account-auth";
+import { ConsoleSignedOutPanel } from "./console-signed-out-panel";
 import { ManagedAuthPanel } from "./managed-auth-panel";
 
 // Sign-in buttons swap their icon for a spinner while they work. Something
@@ -183,5 +185,70 @@ test("a translated passkey button shows its spinner and returns to its icon", as
   } finally {
     await panel.unmount();
     scope.PublicKeyCredential = previous;
+  }
+});
+
+test("a translated Continue button on Console's signed-out page shows its spinner and leaves", async () => {
+  let starts = 0;
+  const page = await mount(
+    <ConsoleSignedOutPanel
+      search=""
+      signedOut
+      lastAutoStartedAt={null}
+      onContinue={() => {
+        starts += 1;
+      }}
+      fallback={null}
+    />,
+  );
+  try {
+    wrapTextLikeATranslator(page.expectButton("Continue", false));
+    await act(async () => page.button("Continue")!.click());
+    expect(page.errors).toEqual([]);
+    expect(starts).toBe(1);
+    const leaving = page.host.querySelector("button")!;
+    expect(leaving.disabled).toBe(true);
+    expect(leaving.querySelector(".animate-spin")).not.toBeNull();
+    // The translator's text goes with the old label, so the new one stands alone.
+    expect(leaving.textContent).toBe("Continuing…");
+  } finally {
+    await page.unmount();
+  }
+});
+
+test("a translated Continue button in the add-account window shows its spinner and returns", async () => {
+  const originalFetch = globalThis.fetch;
+  const pending = deferred();
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (new URL(url, "https://opengeni.test").pathname === "/v1/config/client") {
+      return Response.json({
+        auth: { mode: "managedSession", session: "cookie", socialProviders: [] },
+      });
+    }
+    await pending.promise;
+    return Response.json({});
+  }) as typeof fetch;
+  const page = await mount(
+    <AccountAuthRoute transactionId="00000000-0000-4000-8000-000000000001" />,
+  );
+  try {
+    await act(async () => {
+      setInput(page.host, "account-auth-email", "member@example.test");
+      setInput(page.host, "account-auth-password", "correct-horse-battery");
+    });
+    wrapTextLikeATranslator(page.button("Continue")!);
+    await submitForm(page.host);
+    expect(page.expectButton("Continue", true).disabled).toBe(true);
+    await act(async () => {
+      pending.reject(new TypeError("Unavailable"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(page.errors).toEqual([]);
+    expect(page.button("Continue")!.querySelector(".animate-spin")).toBeNull();
+    expect(page.host.querySelector('[role="alert"]')).not.toBeNull();
+  } finally {
+    await page.unmount();
+    globalThis.fetch = originalFetch;
   }
 });

@@ -12,6 +12,7 @@ import {
   withRlsContext,
   withWorkspaceSubjectRls,
 } from "../database";
+import { readPrivateSubject } from "../private-subject";
 import { managedPersonalWorkspacePermissions } from "../personal-workspace-permissions";
 import { resolveSessionAppActionAuthority } from "../session-admin-access";
 import { namedSubjectPersonalWorkspaceId } from "../slack-routing-personal-workspace";
@@ -119,7 +120,8 @@ export async function turnCanChangeWorkspaceSettings(
 /**
  * How this turn's app actions can change the workspace's settings: "confirm"
  * when each change waits for the person's yes in the chat, "full_access" when
- * changes run straight away, or null when they can't change them.
+ * changes run straight away (everywhere or in this workspace), or null when they
+ * can't change them.
  */
 export async function turnWorkspaceSettingsAccess(
   db: Database,
@@ -141,7 +143,9 @@ export async function turnWorkspaceSettingsAccess(
       (await resolveNamedManagedPersonalWorkspaceGrant(tx, { ...input, subjectId })) !== null
     );
   });
-  return allowed ? authority.kind : null;
+  if (!allowed) return null;
+  // Changing this workspace's settings stays in it, so it runs without asking.
+  return authority.kind === "confirm" ? "confirm" : "full_access";
 }
 
 /**
@@ -169,6 +173,30 @@ export async function namedSubjectHasLiveWorkspaceAuthority(
   db: Database,
   input: { accountId: string; workspaceId: string; subjectId: string },
 ): Promise<boolean> {
+  return await asNamedSubject(db, input, (scopedDb) =>
+    subjectHasLiveWorkspaceAuthorityInScope(scopedDb, input),
+  );
+}
+
+/**
+ * Whether this person provably no longer has access to the workspace: their
+ * organization has a record of them that gives none. Someone it has no record
+ * of (known only from a host's signed token) has not provably left. The same
+ * oracle as {@link namedSubjectHasLiveWorkspaceAuthority}, with its warning.
+ */
+export async function namedSubjectLeftWorkspace(
+  db: Database,
+  input: { accountId: string; workspaceId: string; subjectId: string },
+): Promise<boolean> {
+  return (await readPrivateSubject(db, input)) === null;
+}
+
+/** Runs `read` scoped to the named subject, in its own savepoint. */
+async function asNamedSubject<T>(
+  db: Database,
+  input: { accountId: string; subjectId: string },
+  read: (scopedDb: Database) => Promise<T>,
+): Promise<T> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: null },
@@ -185,7 +213,7 @@ export async function namedSubjectHasLiveWorkspaceAuthority(
       let completed = false;
       try {
         await setSubjectRlsContext(scopedDb, input.subjectId);
-        const result = await subjectHasLiveWorkspaceAuthorityInScope(scopedDb, input);
+        const result = await read(scopedDb);
         completed = true;
         return result;
       } finally {

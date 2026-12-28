@@ -27,6 +27,9 @@ export type ReadinessResult = {
 
 export type WorkerLifecycleState = "starting" | "ready" | "draining" | "stopped" | "failed";
 
+/** How long one readiness probe waits for its checks. */
+export const WORKER_READINESS_PROBE_TIMEOUT_MS = 2_000;
+
 export type WorkerHttpLifecycle = {
   role: "control" | "turn";
   state: () => WorkerLifecycleState;
@@ -44,7 +47,7 @@ export function createWorkerHttpHandler(
   input: WorkerHttpServerInput,
 ): (request: Request) => Promise<Response> {
   const { settings, observability, checks, lifecycle } = input;
-  const timeoutMs = input.timeoutMs ?? 2_000;
+  const timeoutMs = input.timeoutMs ?? WORKER_READINESS_PROBE_TIMEOUT_MS;
   return async (request) => {
     const url = new URL(request.url);
     if (request.method !== "GET") {
@@ -103,7 +106,7 @@ export function startWorkerHttpServer(input: WorkerHttpServerInput): ReturnType<
 
 export async function runReadinessChecks(
   checks: ReadinessChecks,
-  timeoutMs = 2_000,
+  timeoutMs = WORKER_READINESS_PROBE_TIMEOUT_MS,
 ): Promise<ReadinessResult> {
   const entries = await Promise.all(
     (Object.entries(checks) as Array<[ReadinessCheckName, () => Promise<void> | void]>).map(

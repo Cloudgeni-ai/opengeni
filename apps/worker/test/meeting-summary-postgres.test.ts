@@ -45,7 +45,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { meetingSummaryModel, startMeetingSummary } from "../src/activities/meeting-summary";
-import { createRecordingActivities } from "../src/activities/recordings";
+import { createRecordingActivities } from "../src/activities/recordings/activities";
 import { createSessionArchiveActivities } from "../src/activities/session-archive";
 import type { ControlActivityServices } from "../src/activities/types";
 

@@ -35,13 +35,13 @@ import {
   gitRemotePathAliases,
   gitRemoteUriAliases,
   KnowledgeMemorySearchRequest,
-  KnowledgeSearchResponse,
   mergeToolRefs,
   SessionMcpServerInput,
   ToolRef,
   MODEL_CONTEXT_LABEL,
   SESSION_GOAL_CONTEXT_LABEL,
   SCHEDULED_OCCURRENCE_BLOCKER_GUIDANCE,
+  SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE,
   SCHEDULED_OCCURRENCE_QUIET_GUIDANCE,
   SCHEDULED_OCCURRENCE_TASK_LABEL,
   EVENTS_GET_MODEL_TOOL_NAME,
@@ -84,12 +84,7 @@ import {
   numberTimelineAnnotations,
   UpdateSessionMcpApprovalPolicyRequest,
   SelfServiceOrganizationOnboardingStatus,
-  CLEARED_RUN_STATE_BLOB,
-  CLEARED_RUN_STATE_MARKER,
-  isClearedRunStateBlob,
   OPEN_SUFFIX_RUN_STATE_BLOB,
-  OPEN_SUFFIX_RUN_STATE_MARKER,
-  isOpenSuffixRunStateBlob,
   SessionEvent,
   compactSessionEventResult,
   ToolAuthNeededPayload,
@@ -695,6 +690,13 @@ describe("contracts", () => {
       retryable: true,
       recovery: "retry later",
     });
+
+    // Failure codes are an open set: a worker may record one this reader
+    // doesn't know yet, and the event keeps both the code and its text.
+    const newerCode = { error: "What to do next", code: "code_from_a_newer_worker" };
+    const newerFailure = sessionEventFixture("turn.failed", newerCode);
+    expect(SessionEvent.parse(newerFailure).payload).toEqual(newerCode);
+    expect(compactSessionEventResult(newerFailure, "failure").failure).toMatchObject(newerCode);
 
     const checkpoint = compactSessionEventResult(
       sessionEventFixture("session.context.compacted", {
@@ -1809,6 +1811,8 @@ describe("contracts", () => {
     // out of their chat; blockers and questions never do.
     expect(scheduled.content).toContain(SCHEDULED_OCCURRENCE_QUIET_GUIDANCE);
     expect(SCHEDULED_OCCURRENCE_QUIET_GUIDANCE).toContain("exactly NO_REPLY");
+    // Only a run that may interrupt its chat is told to finish what it cut into.
+    expect(scheduled.content).not.toContain(SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE);
     expect(SCHEDULED_OCCURRENCE_QUIET_GUIDANCE).toContain("Never answer NO_REPLY for a blocker");
     expect(scheduled.content).not.toContain("[Opengeni internal updates]");
     expect(scheduled.content).not.toContain("They are not human prompts");
@@ -2994,91 +2998,6 @@ describe("contracts", () => {
       authorityKind: "personal",
       authoritySubjectId: "user:initiator",
     });
-
-    const knowledge = KnowledgeSearchResponse.parse({
-      results: [
-        {
-          record: {
-            id: "document_chunk:00000000-0000-4000-8000-000000000011",
-            kind: "document_chunk",
-            title: "Network policy",
-            content: {
-              format: "markdown",
-              body: "Private endpoints require the approved policy.",
-              summary: null,
-              topics: ["platform"],
-              metadata: { chunkIndex: 0 },
-            },
-            authority: { kind: "personal", subjectId: "must-not-project" },
-            provenance: {
-              source: {
-                kind: "repository",
-                uri: "https://example.test/runbook",
-                externalId: "runbook-1",
-                title: "Network policy",
-                author: "Platform",
-                createdAt: null,
-                updatedAt: null,
-                version: "v1",
-              },
-              indexedAt: "2026-08-13T10:00:00.000Z",
-            },
-            lifecycle: { state: "active", updatedAt: "2026-08-13T10:00:00.000Z" },
-            quality: {
-              trust: "sourced",
-              freshnessAt: "2026-08-13T10:00:00.000Z",
-              conflict: "not_evaluated",
-              correction: "current_source_version",
-            },
-            links: [
-              {
-                relation: "parent",
-                target: {
-                  kind: "knowledge",
-                  id: "document:00000000-0000-4000-8000-000000000013",
-                },
-              },
-            ],
-            projection: { truncated: false, fields: [] },
-          },
-          retrieval: {
-            score: 0.75,
-            semanticScore: 0.74,
-            matchType: "keyword",
-            vectorScore: null,
-            keywordScore: 0.75,
-            relevanceSignals: ["keyword"],
-            freshness: "current",
-            qualityAdjustment: 0.01,
-            duplicateCount: 0,
-          },
-        },
-      ],
-      selection: {
-        relevanceFloor: {
-          policy: "any_signal",
-          vectorScore: 0.52,
-          keywordScore: 0.01,
-        },
-        dedupe: { policy: "exact_textual_content" },
-        candidates: { ranked: 1, rechecked: 1, omittedOnRecheck: 0 },
-        omitted: {
-          belowRelevanceFloor: 0,
-          asDuplicate: 0,
-          forLimit: 0,
-          forResponseBudget: 0,
-        },
-        budget: {
-          maxResults: 50,
-          maxResponseBytes: 65_536,
-          responseBytes: 1_000,
-          tokenEstimateBytesPerToken: 4,
-          estimatedTokens: 250,
-          maxEstimatedTokens: 16_384,
-        },
-      },
-    });
-    expect(knowledge.results[0]?.record.authority).toEqual({ kind: "personal" });
   });
 
   test("accepts knowledge memory contracts", () => {
@@ -3186,59 +3105,8 @@ describe("contracts", () => {
   });
 });
 
-describe("cleared run-state sentinel", () => {
-  test("the canonical blob is recognized as cleared", () => {
-    expect(isClearedRunStateBlob(CLEARED_RUN_STATE_BLOB)).toBe(true);
-    // Tolerant of extra fields so a future sentinel addition can't resurrect context.
-    expect(
-      isClearedRunStateBlob(JSON.stringify({ [CLEARED_RUN_STATE_MARKER]: true, note: "x" })),
-    ).toBe(true);
-  });
-
-  test("real run-state blobs and junk are NOT treated as cleared", () => {
-    // A real Agents-SDK serialized run state (carries $schemaVersion/history).
-    expect(
-      isClearedRunStateBlob(
-        JSON.stringify({
-          $schemaVersion: "1.11",
-          currentTurn: 1,
-          generatedItems: [],
-        }),
-      ),
-    ).toBe(false);
-    expect(isClearedRunStateBlob(null)).toBe(false);
-    expect(isClearedRunStateBlob(undefined)).toBe(false);
-    expect(isClearedRunStateBlob("")).toBe(false);
-    expect(isClearedRunStateBlob("not json")).toBe(false);
-    expect(isClearedRunStateBlob(JSON.stringify({ [CLEARED_RUN_STATE_MARKER]: false }))).toBe(
-      false,
-    );
-    expect(isClearedRunStateBlob("null")).toBe(false);
-  });
-});
-
-describe("open-suffix run-state sentinel", () => {
-  test("the canonical blob is recognized as the leftover-heap placeholder", () => {
-    expect(isOpenSuffixRunStateBlob(OPEN_SUFFIX_RUN_STATE_BLOB)).toBe(true);
-    expect(
-      isOpenSuffixRunStateBlob(JSON.stringify({ [OPEN_SUFFIX_RUN_STATE_MARKER]: true, note: "x" })),
-    ).toBe(true);
-    expect(isClearedRunStateBlob(OPEN_SUFFIX_RUN_STATE_BLOB)).toBe(false);
-  });
-
-  test("real run-state blobs and junk are not treated as the open-suffix sentinel", () => {
-    expect(
-      isOpenSuffixRunStateBlob(
-        JSON.stringify({
-          $schemaVersion: "1.11",
-          currentTurn: 1,
-          generatedItems: [],
-        }),
-      ),
-    ).toBe(false);
-    expect(isOpenSuffixRunStateBlob(null)).toBe(false);
-    expect(isOpenSuffixRunStateBlob(CLEARED_RUN_STATE_BLOB)).toBe(false);
-  });
+test("a pause stores a fixed run state that says it holds none", () => {
+  expect(OPEN_SUFFIX_RUN_STATE_BLOB).toBe('{"$opengeniOpenSuffix":true}');
 });
 
 describe("evaluateWorkspaceModelPolicy", () => {

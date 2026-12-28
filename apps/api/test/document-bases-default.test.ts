@@ -118,7 +118,9 @@ mock.module("@opengeni/documents", () => ({
   }),
   listDocumentAuthorityReclassifications: mock(async (db: unknown, input: unknown) => {
     if (db === fakeDb) reclassificationListInputs.push(input);
-    return db === fakeDb
+    // The real function refuses a malformed cursor before it reads the database.
+    const malformedCursor = (input as { cursor?: string }).cursor === "garbage";
+    return db === fakeDb && !malformedCursor
       ? { receipts: [authorityReceipt], hasMore: false, nextCursor: null }
       : await realDocuments.listDocumentAuthorityReclassifications(db as never, input as never);
   }),
@@ -137,6 +139,12 @@ mock.module("@opengeni/documents", () => ({
       );
     }
     backfillRunListInputs.push(input);
+    if ((input as { cursor?: string }).cursor === "garbage") {
+      return await realDocuments.listDocumentDefaultCollectionBackfillRuns(
+        db as never,
+        input as never,
+      );
+    }
     if ((input as { cursor?: string }).cursor === "domain-error") {
       throw new Error("Failed query: SELECT audit", {
         cause: new Error("invalid document migration audit cursor"),
@@ -455,6 +463,21 @@ test("requires account administration and exposes typed migration audit pages", 
   );
   expect(cursorError.status).toBe(400);
   expect(await cursorError.text()).toContain("invalid document migration audit cursor");
+  // What the real decoders throw, not a stand-in for it.
+  for (const path of [
+    "document-default-collection-backfills",
+    `documents/${DOCUMENT_ID}/authority-reclassifications`,
+  ]) {
+    const garbage = await app.request(`/v1/workspaces/${WORKSPACE_ID}/${path}?cursor=garbage`, {
+      headers: { authorization: adminAuthorization },
+    });
+    expect({ path, status: garbage.status }).toEqual({ path, status: 400 });
+  }
+  const refusedLimit = await app.request(
+    `/v1/workspaces/${WORKSPACE_ID}/documents/${DOCUMENT_ID}/authority-reclassifications?limit=99999`,
+    { headers: { authorization: adminAuthorization } },
+  );
+  expect(refusedLimit.status).toBe(400);
   const missingRun = await app.request(
     `/v1/workspaces/${WORKSPACE_ID}/document-default-collection-backfills/99999999-9999-4999-8999-999999999999`,
     { headers: { authorization: adminAuthorization } },

@@ -17,7 +17,7 @@ import {
   type Database,
   type ClaimSessionWorkForAttemptInput,
 } from "@opengeni/db";
-import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "./capabilities/runtime-servers";
 import { ConnectionAccountReads } from "./connection-account-reads";
 import {
   ConnectionAccountSelectionError,
@@ -25,15 +25,14 @@ import {
   personalConnectionDelegationSourceForGrant,
 } from "./personal-connection-delegations";
 import { personalGitHubRepositoryResources } from "./resources";
-import {
-  sessionToolsForConnectionAccounts,
-  settingsWithSessionMcpServerMetadata,
-} from "./sessions";
+import { sessionToolsForConnectionAccounts } from "./sessions/connector-picks";
+import { settingsWithSessionMcpServerMetadata } from "./sessions/mcp-servers";
 import { workspaceSessionToolPolicyDefaultServerIdsFor } from "./session-tool-policy";
 
 /** Freeze the authenticated request's eligible accounts before starting voice.
  * The resulting lease snapshot, not a later participant or ambient connection,
- * supplies authority to both live delegations and automatic transcript handoff.
+ * supplies authority to both live delegations and automatic transcript handoff,
+ * until the call's owner types a message, whose own accounts then apply.
  * A voice-first chat's creator keeps the account picks of their create request
  * until the chat has a turn; they are checked again here exactly as a
  * follow-up turn's are, against that person's own current accounts. A pick
@@ -88,6 +87,7 @@ export async function freezeSessionRealtimeConnectionAccounts(input: {
       resources: session.resources,
       source,
       targetSessionId: sessionId,
+      unusablePersonalRepositories: "omit",
     });
   if (!staged) return await freeze();
   // The picks resolve exactly as on the creator's follow-up turn: a pick for a
@@ -224,6 +224,8 @@ export async function resolveContinuedConnectionAccounts(input: {
         // A pick that stopped working is left out exactly as on a new message:
         // its connector keeps only the other picks that still work.
         unusableSelections: "omit",
+        // The chat keeps the repository; this turn's Git for it stops.
+        unusablePersonalRepositories: "omit",
       });
       return {
         mcpAccountBindings: resolved.mcpAccountBindings,

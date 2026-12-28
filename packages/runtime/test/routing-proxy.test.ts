@@ -486,9 +486,18 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
     });
 
     const run = {};
+    // Each operation's wall time as its caller sees it: the upper bound of its
+    // busy time, measured by the same clock in the same run.
+    let callerMs = 0;
+    const exec = async (cmd: string) => {
+      const startedAt = performance.now();
+      await proxy.exec({ cmd });
+      callerMs += performance.now() - startedAt;
+    };
     await runToolCallWithSandboxTiming(run, "call-a", async () => {
-      await proxy.exec({ cmd: "first" });
-      await proxy.exec({ cmd: "second" });
+      await exec("first");
+      await Bun.sleep(20);
+      await exec("second");
     });
     await proxy.exec({ cmd: "outside a call" });
 
@@ -514,9 +523,10 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
     const call = takeToolCallSandboxTiming(run, "call-a");
     expect(call?.operations).toBe(2);
     const operationsMs = routed[0]!.durationMs + routed[1]!.durationMs;
-    // Sequential operations: busy time is their wall time.
+    // Sequential operations: busy time is their wall time, without the pause
+    // between them.
     expect(call!.routedMs).toBeGreaterThanOrEqual(operationsMs);
-    expect(call!.routedMs).toBeLessThan(operationsMs + 5);
+    expect(call!.routedMs).toBeLessThanOrEqual(callerMs);
     expect(call!.phasesMs.admission).toBeGreaterThanOrEqual(8);
     expect(call!.phasesMs.settlement).toBeGreaterThanOrEqual(8);
     const named = Object.values(call!.phasesMs).reduce((total, ms) => total + (ms ?? 0), 0);
@@ -3123,6 +3133,40 @@ describe("makeActiveBackendResolver — heterogeneous default/modal/selfhosted d
     for (const subject of subjects) {
       expect(subject.startsWith(`agent.${machineWorkspace}.`)).toBe(true);
     }
+  });
+
+  test("a request that waits on the routed machine asks its shared connection check", async () => {
+    const responder = new MockAgentResponder();
+    const asked: string[] = [];
+    const answers: unknown[] = [];
+    const resolve = makeActiveBackendResolver({
+      workspaceId: WS,
+      defaultBackend: new FakeBackend("group-modal"),
+      defaultKind: "modal",
+      getSandbox: async (id) => sandboxes[id] ?? null,
+      resolveSelfhostedConnection,
+      waitingSelfhostedConnectionInstance: async (sandbox) => {
+        asked.push(sandbox.id);
+        return "another-instance";
+      },
+      controlRpcFactory: () => ({
+        request: async (subject, request, options) => {
+          answers.push(await options.connectionCurrent?.({ waiting: true }));
+          answers.push(await options.connectionCurrent?.());
+          return await responder.request(subject, request, options);
+        },
+      }),
+      relay: RELAY,
+    });
+    const r = await resolve({ activeSandboxId: "sbx-self", activeEpoch: 1 });
+    asked.length = answers.length = 0;
+    await (r.session as SandboxSessionLike)
+      .readFile({ path: "/home/user/project/x" })
+      .catch(() => undefined);
+    // The waiting check saw a successor; the direct one still reads its own.
+    expect(answers.slice(0, 2)).toEqual([false, true]);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(new Set(asked)).toEqual(new Set(["sbx-self"]));
   });
 
   test("null pointer after a home repair uses the current durable backend, not the stale default handle", async () => {

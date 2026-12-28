@@ -9,17 +9,15 @@ import {
 } from "@openai/agents";
 import { z } from "zod";
 import type { ResolvedModelProvider } from "@opengeni/config";
-import {
-  ANTHROPIC_PAUSE_TURN_MAX_REQUESTS,
-  AnthropicMessagesModel,
-  anthropicResponse as parseAnthropicResponse,
-  buildAnthropicRequest,
-} from "../src/anthropic-messages";
+import { ANTHROPIC_PAUSE_TURN_MAX_REQUESTS } from "../src/anthropic-messages/paused-turn";
+import { AnthropicMessagesModel } from "../src/anthropic-messages";
+import { anthropicResponse as parseAnthropicResponse } from "../src/anthropic-messages/response";
+import { buildAnthropicRequest } from "../src/anthropic-messages/request";
 import {
   anthropicSearchAccountScope,
   anthropicWebSearchQueries,
 } from "../src/anthropic-web-search";
-import { renderCompactionPromptInputForChat } from "../src/context-compaction";
+import { renderCompactionPromptInputForChat } from "../src/compaction/prompt-input";
 import { projectHostedSearchEvidence, withSearchRecordForm } from "../src/hosted-search-evidence";
 import { baseModelInputFilterForSettings } from "../src/model-input";
 import { projectHistoryForProvider } from "../src/provider-history-adapter";

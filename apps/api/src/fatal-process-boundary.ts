@@ -3,6 +3,7 @@ import { readdirSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDatabaseConnectionLoss } from "@opengeni/db";
+import { settingNamesInError } from "@opengeni/config";
 import {
   fatalErrorLogCause,
   type Attributes,
@@ -153,9 +154,12 @@ export function installApiFatalProcessBoundary(
     const activeObservability = observability;
     try {
       let cause: ReturnType<typeof fatalErrorLogCause> | undefined;
+      let settingNames: string[] = [];
       if (diagnostic.reasonKind === "error") {
         try {
           cause = fatalErrorLogCause(reason, bundleSources);
+          // Only a start can fail because of a setting the operator got wrong.
+          if (event === "startup_failure") settingNames = settingNamesInError(reason);
         } catch {
           // A failed projection must not suppress the fatal marker or exit.
         }
@@ -175,7 +179,7 @@ export function installApiFatalProcessBoundary(
           // Never replace the required fatal exit with an observer failure.
         }
       }
-      const message = apiFatalMessage(diagnostic, cause);
+      const message = apiFatalMessage(diagnostic, cause, settingNames);
       if (activeObservability) {
         let logged = false;
         try {
@@ -275,13 +279,15 @@ function apiFatalReasonKind(reason: unknown): ApiFatalReasonKind {
 function apiFatalMessage(
   diagnostic: ReturnType<typeof apiFatalDiagnostic>,
   cause: ReturnType<typeof fatalErrorLogCause> | undefined,
+  settingNames: readonly string[],
 ): string {
   return (
     `Opengeni API fatal process failure (${diagnostic.errorCode}; ` +
     `phase=${diagnostic.phase}; reason_kind=${diagnostic.reasonKind}; ` +
     `correlation_id=${diagnostic.correlationId}) ` +
     `cause_class=${cause?.kind ?? "unknown"}; cause_code=${cause?.code ?? "unknown"}; ` +
-    `cause_frames=${cause?.frames.join(",") || "unavailable"}`
+    `cause_frames=${cause?.frames.join(",") || "unavailable"}` +
+    (settingNames.length > 0 ? `; settings=${settingNames.join(",")}` : "")
   );
 }
 

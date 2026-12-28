@@ -805,6 +805,7 @@ describe("createSessionProxyHandler", () => {
       expectedVersion: 1,
       expectedConnectionEpoch: 1,
     };
+    const release = { ...OWNER, operationId: OPERATION_ID };
     const heartbeat = { ...OWNER, expectedVersion: 2 };
     const sync = {
       ...OWNER,
@@ -864,6 +865,19 @@ describe("createSessionProxyHandler", () => {
             REALTIME_ID,
             CONNECTION_ID,
             activate,
+          ),
+      ],
+      [
+        "POST",
+        `realtime/${REALTIME_ID}/connections/${CONNECTION_ID}/release`,
+        release,
+        () =>
+          browser.releaseSessionRealtimeConnection(
+            WORKSPACE_ID,
+            SESSION_ID,
+            REALTIME_ID,
+            CONNECTION_ID,
+            release,
           ),
       ],
       [

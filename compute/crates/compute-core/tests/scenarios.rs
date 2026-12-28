@@ -260,7 +260,8 @@ fn a_use_resumes_a_paused_sandbox_whose_files_are_copied_and_stops_a_copy_under_
     assert!(
         actions.contains(&Action::Cancel {
             sandbox: SandboxId(1),
-            op
+            op,
+            gives_way: false,
         }),
         "{actions:?}"
     );
@@ -389,7 +390,8 @@ fn touch_cancels_a_sleep_step_in_flight() {
         actions,
         vec![Action::Cancel {
             sandbox: SandboxId(1),
-            op
+            op,
+            gives_way: false,
         }]
     );
     // Cancelled in time: still running, nothing more to do but let the
@@ -512,7 +514,8 @@ fn a_wake_during_a_safety_copy_cancels_it_and_resumes() {
         actions,
         vec![Action::Cancel {
             sandbox: SandboxId(1),
-            op
+            op,
+            gives_way: false,
         }]
     );
     let (step, _) = only_start(&rig.finish(1, op, Outcome::Cancelled));
@@ -1165,7 +1168,8 @@ fn removing_a_sandbox_cancels_its_step_and_frees_the_slot_when_it_ends() {
         vec![
             Action::Cancel {
                 sandbox: SandboxId(1),
-                op
+                op,
+                gives_way: false,
             },
             Action::Destroy {
                 sandbox: SandboxId(1)
@@ -1404,7 +1408,8 @@ fn a_sleep_request_waits_for_holds_and_a_touch_cancels_it() {
         rig.touch(1),
         [Action::Cancel {
             sandbox: SandboxId(1),
-            op: save
+            op: save,
+            gives_way: false,
         }]
     );
     assert_eq!(
@@ -1898,7 +1903,8 @@ fn memory_pressure_cancels_an_archive_that_would_hold_it_up() {
         rig.send(Input::Memory { available: GIB }),
         [Action::Cancel {
             sandbox: SandboxId(1),
-            op: archive
+            op: archive,
+            gives_way: false,
         }]
     );
     let (step, drop) = only_start(&rig.finish(1, archive, Outcome::Cancelled));

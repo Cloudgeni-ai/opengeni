@@ -14,7 +14,7 @@ import {
 } from "./database";
 import { setActiveSandbox } from "./active-sandbox";
 import { nestedErrorRecords, nestedPostgresSqlState } from "./persistence-errors";
-import { registerSessionWorkflowWakeInTransaction } from "./session-control";
+import { registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
 import { endSessionRealtimeForPrivateTransitionInTransaction } from "./session-realtime";
 import { copySessionSecretRedactions } from "./session-secret-output-redactions";
 import {

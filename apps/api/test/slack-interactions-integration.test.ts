@@ -25,6 +25,7 @@ import {
   checkWorkspaceAllowance,
   applySessionTurnSettlement,
   appendSessionEvents,
+  transitionSessionVisibility,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createConnection,
@@ -58,7 +59,6 @@ import {
   grantWorkspaceAccess,
   listInboundEvents,
   upsertSlackChannelRoute,
-  saveSlackBotUserLink,
   setWorkspaceAllowance,
   setMemberAllowance,
   settleSessionAttemptInterruptions,
@@ -106,7 +106,10 @@ import {
 } from "../src/integrations/slack-interactions/session-policy";
 import { SLACK_AGENT_SUGGESTION_ASK_ACTION_ID } from "../src/integrations/slack-agents";
 import { proposeSlackAgentFromChat } from "../src/integrations/slack-agent-proposals";
-import { assertSlackTaskUploadTarget } from "../src/integrations/slack-task-file-upload";
+import {
+  assertSlackTaskUploadTarget,
+  uploadSlackTaskFile,
+} from "../src/integrations/slack-task-file-upload";
 import { createApp } from "../src/app";
 import {
   slackMrkdwnFromMarkdown,
@@ -120,6 +123,7 @@ import {
   openSlackAgentGrant,
   openSlackAgentSubjectId,
 } from "../src/integrations/slack-open-agents";
+import { saveSlackBotUserLink } from "../../../packages/db/test/helpers/slack-rows";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const signingMaterial = ["slack", "interaction", crypto.randomUUID()].join("-");
@@ -2833,6 +2837,13 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       select request_digest,status from slack_bot_post_operations
       where connection_id=${value.connectionId} and operation_id=${before!.message_operation_id}`;
     expect(after).toMatchObject({ request_digest: before!.request_digest, status: "completed" });
+    // The first event is still waiting for its own retry. Run it here, or it comes
+    // due during the next test; the card is already posted, so no second one follows.
+    await shared!.admin`
+      update slack_interaction_inbox set retry_at = null
+      where provider_event_id = ${event.eventId} and status = 'pending'`;
+    expect(await drainAll(value.deps)).toBe(1);
+    expect(value.slack.posts).toHaveLength(1);
     expect(await interactions(value.owner.workspaceId)).toHaveLength(0);
     expect(await interactions(value.routed!.workspaceId)).toHaveLength(0);
   });
@@ -5822,6 +5833,281 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     expect(persistence).toEqual({ documents: 0, memories: 0 });
   });
 
+  /** A task the owner started in a channel, and what a member there can send to it. */
+  async function channelChat(options: Parameters<typeof fixture>[0] = {}) {
+    const channelId = "C_CHANNEL_CHAT";
+    const rootTimestamp = "1723000000.000001";
+    const value = await fixture({
+      linkOther: true,
+      grantedScopes: [...OPENGENI_SLACK_BOT_REQUESTED_SCOPES],
+      slackReactionSummon: {
+        enabled: true,
+        emoji: "genie",
+        channelPolicy: { mode: "allowlist", channelIds: [channelId] },
+      },
+      ...options,
+    });
+    await activeOrganizationMember(value.owner.accountId, value.owner.subjectId);
+    let next = 1;
+    const mention = async (user: string, text: string, threaded = true) => {
+      const eventId = `E_CHANNEL_CHAT_${crypto.randomUUID()}`;
+      const timestamp = threaded ? `1723000000.${String((next += 1)).padStart(6, "0")}` : "";
+      expect(
+        (
+          await postEvent(value.app, {
+            teamId: value.teamId,
+            eventId,
+            event: {
+              type: "app_mention",
+              user,
+              channel: channelId,
+              ts: timestamp || rootTimestamp,
+              ...(threaded ? { thread_ts: rootTimestamp } : {}),
+              text: `<@${value.botUserId}> ${text}`,
+            },
+          })
+        ).status,
+      ).toBe(200);
+      await drainAll(value.deps);
+    };
+    const react = async (user: string) => {
+      const timestamp = `1723000000.${String((next += 1)).padStart(6, "0")}`;
+      value.slack.reactionContexts.set(`${channelId}:${timestamp}`, {
+        messages: [
+          { ts: rootTimestamp, user, text: "The task" },
+          { ts: timestamp, thread_ts: rootTimestamp, user, text: "Please look at this too." },
+        ],
+      });
+      const event = reactionEvent({
+        teamId: value.teamId,
+        eventId: `E_CHANNEL_CHAT_${crypto.randomUUID()}`,
+        userId: user,
+        channelId,
+        timestamp,
+      });
+      expect((await postEvent(value.app, event)).status).toBe(200);
+      await drainAll(value.deps);
+    };
+    await mention(value.ownerSlackUserId, "Look into the outage", false);
+    const [route] = await interactions(value.owner.workspaceId);
+    const sessionId = route!.session_id;
+    const answer = async (output: string) => {
+      await appendSessionEvents(client.db, value.owner.workspaceId, sessionId, [
+        { type: "turn.completed", payload: { output } },
+      ]);
+      await drainAll(value.deps);
+    };
+    const share = async (targetVisibility: "user_private" | "workspace_shared") => {
+      const [row] = await shared!.admin<{ epoch: number }[]>`
+        select authority_epoch::int as epoch from sessions where id = ${sessionId}`;
+      await transitionSessionVisibility(client.db, {
+        workspaceId: value.owner.workspaceId,
+        sessionId,
+        actorSubjectId: value.owner.subjectId,
+        targetVisibility,
+        expectedAuthorityEpoch: row!.epoch,
+        operationKey: crypto.randomUUID(),
+        stopActiveWork: true,
+      });
+    };
+    const userMessages = async () =>
+      (
+        await shared!.admin<{ count: number }[]>`
+          select count(*)::int as count from session_events
+          where session_id = ${sessionId} and type = 'user.message'`
+      )[0]!.count;
+    const delivery = async () =>
+      (await interactions(value.owner.workspaceId))[0]!.terminal_delivery_state;
+    const texts = () => value.slack.posts.map((post) => post.text).join("\n");
+    return { value, sessionId, mention, react, answer, share, userMessages, delivery, texts };
+  }
+
+  test("a channel chat made Only me stays out of the channel", async () => {
+    if (!available) return;
+    const chat = await channelChat();
+    const { value } = chat;
+    await chat.answer("Shared answer");
+    expect(chat.texts()).toContain("Shared answer");
+    expect(await chat.delivery()).toBe("completed");
+
+    await chat.share("user_private");
+    await appendSessionEvents(client.db, value.owner.workspaceId, chat.sessionId, [
+      { type: "agent.message.completed", payload: { text: "Private progress" } },
+      { type: "turn.completed", payload: { output: "Private answer one" } },
+    ]);
+    const posts = value.slack.posts.length;
+
+    // Another member's mention or reaction neither reaches the chat nor
+    // restarts its delivery.
+    const messages = await chat.userMessages();
+    await chat.mention(value.otherSlackUserId, "What did you find?");
+    await chat.react(value.otherSlackUserId);
+    await chat.mention(value.otherSlackUserId, "stop");
+    expect(await chat.userMessages()).toBe(messages);
+    expect(await chat.delivery()).toBe("completed");
+    expect(value.slack.posts).toHaveLength(posts);
+
+    // The owner's own mention and reaction are accepted. The thread says once
+    // where the answers are, and carries none of them.
+    await chat.mention(value.ownerSlackUserId, "Anything else?");
+    await chat.react(value.ownerSlackUserId);
+    expect(await chat.userMessages()).toBe(messages + 2);
+    await appendSessionEvents(client.db, value.owner.workspaceId, chat.sessionId, [
+      { type: "turn.failed", payload: { error: "Private failure" } },
+      { type: "turn.completed", payload: { output: "Private answer two" } },
+    ]);
+    await drainAll(value.deps);
+    const later = value.slack.posts.slice(posts).map((post) => post.text);
+    expect(later).toHaveLength(1);
+    expect(later[0]).toContain("This chat is Only me, so its replies stay in Opengeni.");
+    expect(later[0]).toContain(`/sessions/${chat.sessionId}|Open chat>`);
+
+    // Shared again, new answers are posted and the withheld ones are not.
+    await chat.share("workspace_shared");
+    await chat.mention(value.otherSlackUserId, "And now?");
+    expect(await chat.userMessages()).toBe(messages + 3);
+    await chat.answer("Shared again");
+    expect(chat.texts()).toContain("Shared again");
+    expect(chat.texts()).not.toMatch(/Private (?:progress|answer|failure)/u);
+  }, 90_000);
+
+  test("a channel chat made Only me while its delivery is open posts nothing more", async () => {
+    if (!available) return;
+    const chat = await channelChat();
+    const posts = chat.value.slack.posts.length;
+    expect(await chat.delivery()).toBe("open");
+    await chat.share("user_private");
+    await chat.answer("Private answer");
+    expect(chat.value.slack.posts).toHaveLength(posts);
+    expect(await chat.delivery()).toBe("completed");
+  }, 60_000);
+
+  test("the agent of a channel chat made Only me uploads no file to the channel", async () => {
+    if (!available) return;
+    const refusal = async (onlyMe: boolean) => {
+      const chat = await channelChat();
+      const { owner, ownerSlackUserId, deps } = chat.value;
+      await shared!.admin`
+        update workspace_memberships set permissions = permissions || '["files:read"]'::jsonb
+        where workspace_id = ${owner.workspaceId} and subject_id = ${owner.subjectId}`;
+      if (onlyMe) {
+        await chat.share("user_private");
+        await chat.mention(ownerSlackUserId, "Upload the report");
+      }
+      const attemptId = crypto.randomUUID();
+      const claimed = await claimSessionWorkForAttempt(client.db, owner.workspaceId, {
+        sessionId: chat.sessionId,
+        workflowId: `session-${chat.sessionId}`,
+        workflowRunId: crypto.randomUUID(),
+        dispatchId: crypto.randomUUID(),
+        attemptId,
+        trigger: { kind: "next" },
+      });
+      if (claimed.action !== "claimed") throw new Error(`not claimable: ${claimed.reason}`);
+      return await uploadSlackTaskFile(deps, {
+        grant: {
+          accountId: owner.accountId,
+          workspaceId: owner.workspaceId,
+          subjectId: "worker:first-party-mcp",
+          principalKind: "agent_attempt",
+          permissions: ["connections:read", "files:read", "sessions:read"],
+          metadata: {
+            sessionId: chat.sessionId,
+            turnId: claimed.turn.id,
+            attemptId,
+            executionGeneration: claimed.turn.executionGeneration,
+          },
+        } as AccessGrant,
+        sessionId: chat.sessionId,
+        fileId: crypto.randomUUID(),
+        operationId: crypto.randomUUID(),
+        authorize: async () => undefined,
+      }).then(
+        () => "uploaded",
+        (error: Error) => error.message,
+      );
+    };
+    // A shared chat gets as far as looking for the file, which isn't there.
+    expect(await refusal(false)).toContain("not found");
+    expect(await refusal(true)).toBe("This chat is Only me, so its files stay in Opengeni");
+  }, 90_000);
+
+  test("a refused Only me notice does not fail what the owner sent", async () => {
+    if (!available) return;
+    const chat = await channelChat();
+    const { value } = chat;
+    await chat.answer("Shared answer");
+    await chat.share("user_private");
+    const messages = await chat.userMessages();
+    value.slack.failuresByText.set("This chat is Only me", { error: "is_archived" });
+    await chat.mention(value.ownerSlackUserId, "Anything else?");
+    expect(await chat.userMessages()).toBe(messages + 1);
+    const inbox = await shared!.admin<{ status: string; last_error_code: string | null }[]>`
+      select status, last_error_code from slack_interaction_inbox
+      where workspace_id = ${value.owner.workspaceId} order by created_at desc limit 1`;
+    expect(inbox[0]).toEqual({ status: "processed", last_error_code: null });
+    expect(chat.texts()).not.toContain("could not");
+  }, 60_000);
+
+  test("only a member who may continue the chat answers its question from the thread", async () => {
+    if (!available) return;
+    const chat = await channelChat();
+    const { value } = chat;
+    const attemptId = crypto.randomUUID();
+    const claimed = await claimSessionWorkForAttempt(client.db, value.owner.workspaceId, {
+      sessionId: chat.sessionId,
+      workflowId: `session-${chat.sessionId}`,
+      workflowRunId: crypto.randomUUID(),
+      dispatchId: crypto.randomUUID(),
+      attemptId,
+      trigger: { kind: "next" },
+    });
+    if (claimed.action !== "claimed") throw new Error(`not claimable: ${claimed.reason}`);
+    const requestId = crypto.randomUUID();
+    const questions: HumanInputQuestion[] = [
+      { id: "note", kind: "text", prompt: "Which region?", options: [], required: true },
+    ] as unknown as HumanInputQuestion[];
+    const request = { id: requestId, questions, allowSkip: false, expiresAt: null };
+    const settled = await applySessionTurnSettlement(client.db, value.owner.workspaceId, {
+      sessionId: chat.sessionId,
+      turnId: claimed.turn.id,
+      triggerEventId: claimed.turn.triggerEventId,
+      attemptId,
+      turnStatus: "requires_action",
+      sessionStatus: "requires_action",
+      activeTurnId: claimed.turn.id,
+      runState: {
+        serializedRunState: JSON.stringify({ version: 1, interrupted: true }),
+        pendingApprovals: [],
+        humanInputRequests: [{ ...request, toolCallId: "channel-question" }],
+      },
+      events: [
+        { type: "session.humanInput.requested", payload: { request } },
+        { type: "session.status.changed", payload: { status: "requires_action" } },
+      ],
+    });
+    expect(settled.action).toBe("settled");
+    await drainAll(value.deps);
+    const status = async () =>
+      (
+        await shared!.admin<{ status: string; responded_by: string | null }[]>`
+          select status, responded_by from session_human_input_requests where id = ${requestId}`
+      )[0]!;
+
+    await shared!.admin`
+      update workspace_memberships set permissions = '["sessions:read"]'::jsonb
+      where workspace_id = ${value.owner.workspaceId} and subject_id = ${value.otherSubjectId}`;
+    await chat.mention(value.otherSlackUserId, "Europe");
+    expect(await status()).toEqual({ status: "pending", responded_by: null });
+
+    await shared!.admin`
+      update workspace_memberships
+      set permissions = '["sessions:read","sessions:create","sessions:control"]'::jsonb
+      where workspace_id = ${value.owner.workspaceId} and subject_id = ${value.otherSubjectId}`;
+    await chat.mention(value.otherSlackUserId, "Europe");
+    expect(await status()).toEqual({ status: "answered", responded_by: value.otherSubjectId });
+  }, 60_000);
+
   test("preserves a Slack reply as an ordinary message when cancellation wins after the pending read", async () => {
     if (!available) return;
     const value = await fixture();
@@ -8408,6 +8694,129 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     expect(stopNotices(value)).toHaveLength(1);
     expect(value.slack.posts).toHaveLength(postsBefore + 1);
     expect(await deliveryState(value.owner.workspaceId, route.id)).toBe("cancelled");
+  }, 60_000);
+
+  /** Marks the chat's turn as a scheduled run already settled by a newer occurrence. */
+  const replaceScheduledTurn = async (value: SlackFixture, sessionId: string): Promise<string> => {
+    const { accountId, workspaceId } = value.owner;
+    const taskId = crypto.randomUUID();
+    const runId = crypto.randomUUID();
+    // A run already settled by a newer occurrence, written without the admission triggers.
+    return await shared!.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`
+        insert into scheduled_tasks (id, account_id, workspace_id, name, schedule,
+          temporal_schedule_id, agent_config, execution_digest)
+        values (${taskId}, ${accountId}, ${workspaceId}, 'Check the queue', '{"type":"manual"}',
+          ${`schedule-${taskId}`}, '{}', ${"0".repeat(64)})`;
+      await tx`
+        insert into scheduled_task_runs (id, task_id, trigger_type, account_id, workspace_id,
+          action_kind, session_id, status, completed_at, error)
+        values (${runId}, ${taskId}, 'scheduled', ${accountId}, ${workspaceId}, 'agent_turn',
+          ${sessionId}, 'skipped', now(), 'scheduled_replaced_by_newer_run')`;
+      const [turn] = await tx<{ id: string }[]>`
+        update session_turns set scheduled_task_run_id = ${runId}
+        where workspace_id = ${workspaceId} and session_id = ${sessionId} returning id`;
+      return turn!.id;
+    });
+  };
+
+  test("a newer scheduled run replacing a waiting one posts no stop notice and still answers the thread", async () => {
+    if (!available) return;
+    const value = await fixture();
+    const { route, sessionId } = await startStopNoticeTask(
+      value,
+      "D_STOP_NOTICE_REPLACED_RUN",
+      "1760450000.000001",
+    );
+    const { workspaceId } = value.owner;
+    const turnId = await replaceScheduledTurn(value, sessionId);
+    const postsBefore = value.slack.posts.length;
+    await appendSessionEvents(client.db, workspaceId, sessionId, [
+      {
+        type: "turn.cancelled",
+        turnId,
+        turnAssociation: "current",
+        payload: { reason: "stopped" },
+      },
+    ]);
+    await drainAll(value.deps);
+    expect(value.slack.posts).toHaveLength(postsBefore);
+    expect(await deliveryState(workspaceId, route.id)).toBe("open");
+    await appendSessionEvents(client.db, workspaceId, sessionId, [
+      { type: "turn.completed", payload: { output: "The queue is empty." } },
+    ]);
+    await drainAll(value.deps);
+    expect(value.slack.posts.at(-1)!.text).toContain("The queue is empty.");
+    expect(await deliveryState(workspaceId, route.id)).toBe("completed");
+  }, 60_000);
+
+  test("an earlier API's close leaves the thread open for a replaced run's newer answer", async () => {
+    if (!available) return;
+    const value = await fixture();
+    const { route, sessionId } = await startStopNoticeTask(
+      value,
+      "D_EARLIER_API_REPLACED_RUN",
+      "1760450000.000002",
+    );
+    const { workspaceId } = value.owner;
+    // How every API from before the replacement existed settles a thread.
+    const close = async (errorCode: string | null = null, state = "cancelled") => {
+      const before = await deliveredSequence(workspaceId, route.id);
+      await shared!.admin`
+        update slack_interactions
+        set terminal_delivery_state = ${state}, delivery_last_error_code = ${errorCode},
+          last_delivered_session_event_sequence = (
+            select max(sequence) from session_events
+            where workspace_id = ${workspaceId} and session_id = ${sessionId})
+        where workspace_id = ${workspaceId} and id = ${route.id}`;
+      const closed = await deliveryState(workspaceId, route.id);
+      const after = await deliveredSequence(workspaceId, route.id);
+      // Back to before the close, for the next case.
+      await shared!.admin`
+        update slack_interactions
+        set terminal_delivery_state = 'open', delivery_last_error_code = null,
+          last_delivered_session_event_sequence = ${before}
+        where workspace_id = ${workspaceId} and id = ${route.id}`;
+      return { closed, advanced: after > before };
+    };
+    const end = async (
+      type: "turn.cancelled" | "turn.failed" | "turn.completed",
+      payload: Record<string, unknown>,
+      turnId?: string,
+    ) => {
+      await appendSessionEvents(client.db, workspaceId, sessionId, [
+        { type, payload, ...(turnId ? { turnId } : {}) },
+      ]);
+    };
+    const settled = async () => {
+      await shared!.admin`
+        update slack_interactions
+        set last_delivered_session_event_sequence = (
+          select max(sequence) from session_events
+          where workspace_id = ${workspaceId} and session_id = ${sessionId})
+        where workspace_id = ${workspaceId} and id = ${route.id}`;
+    };
+    const [turn] = await shared!.admin<{ id: string }[]>`
+      select id from session_turns
+      where workspace_id = ${workspaceId} and session_id = ${sessionId}`;
+    // An ordinary stop closes the thread.
+    await end("turn.cancelled", { reason: "stopped" }, turn!.id);
+    expect(await close()).toEqual({ closed: "cancelled", advanced: true });
+    await settled();
+
+    const turnId = await replaceScheduledTurn(value, sessionId);
+    await end("turn.cancelled", { reason: "stopped" }, turnId);
+    // The cursor still moves on; only a failed delivery closes.
+    expect(await close()).toEqual({ closed: "open", advanced: true });
+    expect((await close("slack_unavailable")).closed).toBe("cancelled");
+    expect((await close(null, "failed")).closed).toBe("failed");
+    // A turn that ended without an answer doesn't settle the task either.
+    await end("turn.completed", { output: " " });
+    expect((await close()).closed).toBe("open");
+    // Any other end in the same pass does.
+    await end("turn.completed", { output: "Done." });
+    expect((await close()).closed).toBe("cancelled");
   }, 60_000);
 
   test("a session link from another deployment is named as such instead of looked up here", async () => {
@@ -12283,7 +12692,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     });
     await drainAll(value.deps);
     const [route] = await interactions(value.owner.workspaceId);
-    const postsBefore = value.slack.posts.length;
+    let postsBefore = value.slack.posts.length;
     const childSessionId = crypto.randomUUID();
     const childTurnId = crypto.randomUUID();
     const blocked = async (childTurnGeneration: number) => {
@@ -12367,6 +12776,38 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       select progress_count from slack_interactions where id = ${route!.id}`;
     // A notice nobody posts never consumes one of the shared post slots.
     expect(budget?.progress_count).toBe(0);
+
+    // A child that can't start has nothing the answer settled.
+    const why =
+      "it needs a person's approval to use a personal machine or another personal resource. They can give it in the worker's chat, and the worker then starts by itself.";
+    await addSessionSystemUpdate(client.db, {
+      accountId: value.owner.accountId,
+      workspaceId: value.owner.workspaceId,
+      sessionId: route!.session_id,
+      kind: "child_requires_action",
+      classification: "action_required",
+      sourceId: childSessionId,
+      dedupeKey: crypto.randomUUID(),
+      summary: `Worker ${childSessionId} can't start: ${why} No result comes until then.`,
+      payload: {
+        type: "child_requires_action",
+        childSessionId,
+        childTurnId,
+        childTurnGeneration: 2,
+        requests: [],
+        truncated: false,
+      },
+    });
+    await drainAll(value.deps);
+    const [cannotStart] = value.slack.posts.slice(postsBefore);
+    expect(cannotStart!.text).toBe(
+      [
+        "A worker you started can't start.",
+        `> I${why.slice(1)} No result comes until then.`,
+        `<https://app.example.test/workspaces/${value.owner.workspaceId}/sessions/${childSessionId}|Open in Opengeni>`,
+      ].join("\n"),
+    );
+    postsBefore += 1;
 
     // A re-freeze is a new generation and a new block, and it does post.
     await blocked(3);
@@ -12598,7 +13039,19 @@ async function slackOwnLoginApproval(
   value: SlackFixture,
   rootTimestamp: string,
   owner: string | null,
+  call: Pick<
+    Parameters<typeof prepareConnectorActionApproval>[2],
+    "connectionId" | "serverId" | "toolName" | "arguments" | "defaultDecision" | "reviewContext"
+  > = {
+    connectionId: "session-mcp:mail:own-login",
+    serverId: "mail",
+    toolName: "batch_modify_messages",
+    arguments: { messageIds: ["synthetic-a"], addLabelIds: ["TRASH"], removeLabelIds: ["INBOX"] },
+    reviewContext: { kind: "gmail", accountLabel: "fixture-mail@example.test" },
+  },
 ) {
+  const { connectionId } = call;
+  const name = `${call.serverId}__${call.toolName}`;
   await postEvent(value.app, {
     teamId: value.teamId,
     eventId: `E_OWNER_${crypto.randomUUID()}`,
@@ -12627,8 +13080,6 @@ async function slackOwnLoginApproval(
   });
   if (claimed.action !== "claimed") throw new Error("Fixture claim unavailable");
   const approvalId = crypto.randomUUID();
-  const connectionId = "session-mcp:mail:own-login";
-  const args = { messageIds: ["synthetic-a"], addLabelIds: ["TRASH"], removeLabelIds: ["INBOX"] };
   await prepareConnectorActionApproval(
     client.db,
     {
@@ -12640,15 +13091,7 @@ async function slackOwnLoginApproval(
       executionGeneration: claimed.turn.executionGeneration,
       initiator: claimed.turn.initiator,
     },
-    {
-      approvalId,
-      connectionId,
-      serverId: "mail",
-      toolName: "batch_modify_messages",
-      arguments: args,
-      approvalMode: "session_mcp",
-      reviewContext: { kind: "gmail", accountLabel: "fixture-mail@example.test" },
-    },
+    { ...call, approvalId, approvalMode: "session_mcp" },
   );
   // Frozen authority is immutable once accepted, so the fixture skips that
   // trigger to say whose own login this synthetic call runs on.
@@ -12679,7 +13122,7 @@ async function slackOwnLoginApproval(
       {
         type: "session.requiresAction",
         payload: {
-          approvals: [{ id: approvalId, name: "mail__batch_modify_messages", arguments: args }],
+          approvals: [{ id: approvalId, name, arguments: call.arguments }],
         },
       },
       { type: "session.status.changed", payload: { status: "requires_action" } },
@@ -12693,6 +13136,35 @@ async function slackOwnLoginApproval(
     )[0]!.status as string;
   return { card: value.slack.posts.at(-1)!, runsOn, status };
 }
+
+test("a long app action that waited with another title is still answered in Slack", async () => {
+  if (!available) throw new Error("Real database is required");
+  const value = await fixture({ linkOther: true });
+  const rootTimestamp = "1770000000.000301";
+  const { card, status } = await slackOwnLoginApproval(value, rootTimestamp, null, {
+    connectionId: `session-mcp:opengeni:${"0".repeat(64)}`,
+    serverId: "opengeni",
+    toolName: "admin_action_call",
+    arguments: {
+      id: "createSession",
+      pathParameters: { workspaceId: value.owner.workspaceId },
+      body: { initialMessage: "Read the next note.\n".repeat(200) },
+    },
+    defaultDecision: "ask",
+    reviewContext: { kind: "generic", title: "A title an earlier release saved?" },
+  });
+  const rendered = JSON.stringify(card);
+  expect(rendered).toContain("A title an earlier release saved?");
+  expect(rendered).toContain("First message, written by the agent: Read the next note.");
+  await pressSlackButton(value, {
+    post: card,
+    rootTimestamp,
+    actionId: "opengeni.approval.approve",
+    handleId: await pendingHandle(card, "approval_approve"),
+    actionTs: "1770000000.300001",
+  });
+  expect(await status()).toBe("approved");
+}, 60_000);
 
 test("an action on someone else's own login offers Slack only Decline", async () => {
   if (!available) throw new Error("Real database is required");
@@ -12820,6 +13292,45 @@ for (const audience of ["private", "shared"] as const) {
     expect(rendered).toContain("Move to Trash");
     expect(rendered).not.toContain("mcp_");
     const approve = await pendingHandle(post, "approval_approve");
+    // Another version wrote this post's intent with other wording, then
+    // stopped. Either way the person ends up with exactly one card and the
+    // conversation moves on.
+    const [cursor] = await shared!
+      .admin`select last_delivered_session_event_sequence as sequence from slack_interactions where id = ${route.id}`;
+    for (const stopped of ["before Slack was called", "after Slack was called"] as const) {
+      const sent = value.slack.posts.length;
+      if (stopped === "before Slack was called") {
+        value.slack.posts.pop();
+        await shared!.admin`update slack_bot_post_operations
+          set request_digest = repeat('e', 64), status = 'pending', completed_at = null,
+              slack_channel_id = null, slack_message_timestamp = null, claim_mode = null,
+              claim_holder_id = null, claim_expires_at = null
+          where operation_id = ${post.clientMessageId!}`;
+      } else {
+        value.slack.posts.at(-1)!.text = "Another version's wording";
+        await shared!.admin`update slack_bot_post_operations
+          set request_digest = repeat('e', 64), status = 'provider_started', completed_at = null,
+              slack_channel_id = null, slack_message_timestamp = null, claim_mode = 'send',
+              claim_holder_id = ${crypto.randomUUID()}, claim_expires_at = now() - interval '1 second'
+          where operation_id = ${post.clientMessageId!}`;
+      }
+      await shared!.admin`update slack_interactions
+        set last_delivered_session_event_sequence = 0, delivery_claim_holder_id = null,
+            delivery_claim_expires_at = null, delivery_retry_at = null
+        where id = ${route.id}`;
+      await drainAll(value.deps);
+      const [operation] = await shared!
+        .admin`select status from slack_bot_post_operations where operation_id = ${post.clientMessageId!}`;
+      const [after] = await shared!
+        .admin`select last_delivered_session_event_sequence as sequence, delivery_retry_at from slack_interactions where id = ${route.id}`;
+      expect({ stopped, status: operation!.status, sequence: after!.sequence }).toEqual({
+        stopped,
+        status: "completed",
+        sequence: cursor!.sequence,
+      });
+      expect(after!.delivery_retry_at).toBeNull();
+      expect(value.slack.posts.length).toBe(sent);
+    }
     const press = (userId = value.ownerSlackUserId, posted = post) =>
       pressSlackButton(value, {
         post: posted,
@@ -13113,6 +13624,160 @@ describe("Slack event source", () => {
     const [private_] = await shared!.admin`select count(*)::int as count from event_deliveries
       where source_id = ${source.id} and convert_from(body, 'UTF8') like '%Something private%'`;
     expect(private_!.count).toBe(0);
+  }, 90_000);
+
+  test("a callback lost to a brief database failure is sent again without duplicates", async () => {
+    if (!available) return;
+    const channelId = "C_RESEND";
+    const timestamp = "1761300000.000100";
+    const value = await fixture({
+      eventTriggers: true,
+      grantedScopes: [...OPENGENI_SLACK_BOT_REQUESTED_SCOPES],
+      slackReactionSummon: {
+        enabled: true,
+        emoji: "genie",
+        channelPolicy: { mode: "allowlist", channelIds: [channelId] },
+      },
+    });
+    const source = await createSlackEventSource({
+      db: client.db,
+      accountId: value.owner.accountId,
+      workspaceId: value.owner.workspaceId,
+      createdBySubjectId: value.owner.subjectId,
+    });
+    value.slack.reactionContexts.set(`${channelId}:${timestamp}`, {
+      messages: [{ ts: timestamp, user: value.ownerSlackUserId, text: "Why did the export fail?" }],
+    });
+    const failDeliveries = async (sqlState: string) =>
+      await shared!.admin.unsafe(`
+        create or replace function public.test_fail_slack_delivery() returns trigger
+        language plpgsql as $$
+        begin
+          if new.source_id = '${source.id}' then
+            raise exception 'test failure' using errcode = '${sqlState}';
+          end if;
+          return new;
+        end $$;
+        create or replace trigger test_fail_slack_delivery before insert on event_deliveries
+          for each row execute function public.test_fail_slack_delivery();`);
+    const stopFailing = async () =>
+      await shared!.admin.unsafe(`
+        drop trigger if exists test_fail_slack_delivery on event_deliveries;
+        drop function if exists public.test_fail_slack_delivery();`);
+    const recorded = async () => {
+      const [row] = await shared!.admin<{ deliveries: number; events: number; inbox: number }[]>`
+        select
+          (select count(*)::int from event_deliveries where source_id = ${source.id}) as deliveries,
+          (select count(*)::int from inbound_events where source_id = ${source.id}) as events,
+          (select count(*)::int from slack_interaction_inbox
+            where workspace_id = ${value.owner.workspaceId}) as inbox`;
+      return row!;
+    };
+    const summon = reactionEvent({
+      teamId: value.teamId,
+      eventId: "Ev_resend_reaction",
+      userId: value.ownerSlackUserId,
+      channelId,
+      timestamp,
+    });
+    const message = {
+      teamId: value.teamId,
+      eventId: "Ev_resend_message",
+      event: {
+        type: "message",
+        channel: channelId,
+        channel_type: "channel",
+        user: value.otherSlackUserId,
+        text: "Still broken",
+        ts: "1761300001.000100",
+      },
+    };
+    try {
+      await failDeliveries("57P01");
+      expect((await postEvent(value.app, summon)).status).toBe(503);
+      expect((await postEvent(value.app, message)).status).toBe(503);
+      // The person's chat still starts: only the automation event is missing.
+      expect(await recorded()).toEqual({ deliveries: 0, events: 0, inbox: 1 });
+      await drainAll(value.deps);
+      expect(await interactions(value.owner.workspaceId)).toHaveLength(1);
+
+      await stopFailing();
+      for (const callback of [summon, message, summon, message]) {
+        expect((await postEvent(value.app, callback)).status).toBe(200);
+      }
+      await drainAll(value.deps);
+      expect(await recorded()).toEqual({ deliveries: 2, events: 2, inbox: 1 });
+      const started = await interactions(value.owner.workspaceId);
+      expect(started).toHaveLength(1);
+      const [messages] = await shared!.admin<{ count: number }[]>`
+        select count(*)::int as count from session_events
+        where session_id = ${started[0]!.session_id} and type = 'user.message'`;
+      expect(messages!.count).toBe(1);
+
+      // A failure that won't pass is not worth sending again.
+      await failDeliveries("23514");
+      const refused = await postEvent(value.app, { ...message, eventId: "Ev_refused" });
+      expect(refused.status).toBe(200);
+    } finally {
+      await stopFailing();
+    }
+  }, 90_000);
+
+  test("a reaction is recorded with its channel's real kind, and never from a group direct message", async () => {
+    if (!available) return;
+    const value = await fixture({ eventTriggers: true, mpimChannels: ["C_GROUP_DM"] });
+    const source = await createSlackEventSource({
+      db: client.db,
+      accountId: value.owner.accountId,
+      workspaceId: value.owner.workspaceId,
+      createdBySubjectId: value.owner.subjectId,
+    });
+    const react = async (channelId: string, eventId = `Ev_${channelId}`) =>
+      (
+        await postEvent(
+          value.app,
+          reactionEvent({
+            teamId: value.teamId,
+            eventId,
+            userId: value.ownerSlackUserId,
+            channelId,
+            timestamp: "1761400000.000100",
+            reaction: "ticket",
+          }),
+        )
+      ).status;
+    const channels = async () =>
+      (
+        await listInboundEvents(client.db, value.owner.workspaceId, {
+          sourceIds: [source.id],
+          limit: 10,
+        })
+      ).events
+        .map((event) => (event.data as { channel: { id: string; type?: string } }).channel)
+        .sort((left, right) => left.id.localeCompare(right.id));
+
+    expect(await react("C_OPEN")).toBe(200);
+    expect(await react("G_CLOSED")).toBe(200);
+    expect(await react("C_GROUP_DM")).toBe(200);
+    // Slack refuses to say: the reaction may be from a group direct message.
+    value.slack.channelAccessFailures.set("C_REFUSED", { error: "missing_scope" });
+    expect(await react("C_REFUSED")).toBe(200);
+    // Slack can't say right now: it sends the callback again.
+    value.slack.channelAccessFailures.set("C_LATER", { status: 500 });
+    expect(await react("C_LATER")).toBe(503);
+    const beforeRecovery = [
+      { id: "C_OPEN", type: "public" },
+      { id: "G_CLOSED", type: "private" },
+    ];
+    expect(await channels()).toEqual(beforeRecovery);
+    value.slack.channelAccessFailures.delete("C_LATER");
+    expect(await react("C_LATER")).toBe(200);
+    expect(await channels()).toEqual([{ id: "C_LATER", type: "public" }, ...beforeRecovery]);
+    // Nothing about the group direct message is stored.
+    const [group] = await shared!.admin<{ count: number }[]>`
+      select count(*)::int as count from event_deliveries
+      where source_id = ${source.id} and convert_from(body, 'UTF8') like '%C_GROUP_DM%'`;
+    expect(group!.count).toBe(0);
   }, 90_000);
 
   test("reaches the workspaces the organization shares the bot with, until sharing stops", async () => {

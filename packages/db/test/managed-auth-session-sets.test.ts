@@ -31,7 +31,7 @@ import {
 } from "../src/managed-auth-session-sets";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import { FORCE_RLS_TABLES, PROTECTED_NO_DIRECT_DML_TABLES } from "../src/runtime-posture";
+import { FORCE_RLS_TABLES, PROTECTED_NO_DIRECT_DML_TABLES } from "../src/runtime-posture/tables";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let owned: OwnerMigratedTestDatabase | null = null;

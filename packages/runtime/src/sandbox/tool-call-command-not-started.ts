@@ -1,4 +1,4 @@
-import { isModalTaskExecStartPreDispatchUnavailableError } from "./providers/modal";
+import { isModalTaskExecStartPreDispatchUnavailableError } from "./providers/modal/exec-errors";
 
 /** The function tool whose one invocation starts exactly one sandbox command. */
 export const COMMAND_START_TOOL_NAME = "exec_command";

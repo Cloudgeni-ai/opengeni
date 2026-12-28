@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { BROWSER_ACCEPTANCE_TESTS, directTestWorkspaces, type ImpactPlan } from "./impact";
 import { changedTextOfDiff, gitDiff, mentionScores } from "./diff-mentions";
+import { MissingBlobsError } from "./git-blobs";
 import {
   sourceMutatesSharedPostgresRole,
   sourceRequiresExclusiveSharedPostgres,
@@ -81,6 +82,14 @@ export const PR_SHARED_TEST_FAN_IN = 80;
  */
 export const PR_SHARED_SHARD_SECONDS = 100;
 export const PR_SHARED_SHARD_CAP = 6;
+/**
+ * Dependency patches. They reach tests through node_modules, which the
+ * dependency graph does not follow, so a test that a patch breaks looked
+ * unrelated and first failed a whole batch (#9399). A PR that changes one
+ * runs every unit test, in as many shards as ci.yml's unit shards.
+ */
+export const PR_PATCH_DIRECTORY = "patches/";
+export const PR_PATCH_SHARDS = 14;
 /**
  * Estimated seconds one unit file adds to the fast job's unit step, by how
  * run-unit-shard.ts runs it. From Batch CI's per-file times (Batch CI run
@@ -305,19 +314,23 @@ export const PR_CLOSURE_SUITE_DISTANCE = 4;
  * fill at most one shard. Batch still runs the complete impacted set.
  *
  * A shard's measured time has run up to about 1.6 times its profile estimate
- * (slower runners, timings measured on older trees), so the target is half
+ * (slower runners, timings measured on older trees), so the target is under half
  * the shard deadline: a PR shard must not time out on estimate error alone.
  */
 /** At most this many PR E2E shard jobs; Batch uses up to eight. */
 export const PR_E2E_SHARD_CAP = 4;
 /** The E2E shard deadline (ci-e2e-shards.yml `--timeout-seconds`). */
-export const E2E_SHARD_DEADLINE_SECONDS = 720;
+export const E2E_SHARD_DEADLINE_SECONDS = 900;
 /** Target estimated seconds per PR E2E shard. */
-export const PR_E2E_SHARD_TARGET_SECONDS = E2E_SHARD_DEADLINE_SECONDS / 2;
+export const PR_E2E_SHARD_TARGET_SECONDS = 360;
 export const PR_E2E_BUDGET_SECONDS = PR_E2E_SHARD_CAP * PR_E2E_SHARD_TARGET_SECONDS;
 export const PR_E2E_DIRECT_BUDGET_SECONDS = PR_E2E_SHARD_TARGET_SECONDS;
 type Input = Pick<ImpactPlan, "schemaVersion" | "mode" | "changedFiles" | "unitTests" | "reasons"> &
   Partial<Pick<ImpactPlan, "affectedPackages">>;
+
+function sourceTreeTests(areas: readonly string[], tests: readonly string[]) {
+  return tests.map((test) => ({ test, areas }));
+}
 
 /**
  * Cross-package inventory tests that failed batches when a PR changed what
@@ -359,6 +372,16 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
   {
     test: "scripts/check-migration-immutability.test.ts",
     areas: ["packages/db/drizzle/", "scripts/check-migration-immutability"],
+  },
+  // The committed WASM packages carry the hash of the kernel source. Batch rebuilds them byte for
+  // byte; this only compares the hash.
+  {
+    test: "scripts/artifact-kernel-source-identity.test.ts",
+    areas: [
+      "packages/artifact-tool/kernel/",
+      "packages/artifact-kernel-wasm-",
+      "scripts/artifact-kernel-source-identity",
+    ],
   },
   // Database performance budgets (docs/perf-budgets.md): every migration or
   // query change, including migration PRs whose other units Batch defers.
@@ -409,7 +432,7 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
   },
   {
     test: "apps/api/test/channel-a-routes.test.ts",
-    areas: ["apps/api/src/sandbox/channel-a.ts"],
+    areas: ["apps/api/src/sandbox/channel-a.ts", "apps/api/src/sandbox/channel-a/"],
   },
   // Server-image contracts parse docker/opengeni.Dockerfile by stage; a PR
   // that also changes a workflow defers every unit to Batch, which once
@@ -424,6 +447,125 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
     "scripts/fetch-shell-tools.test.ts",
     "scripts/image-layer-reuse-contract.test.ts",
   ].map((test) => ({ test, areas: ["docker/"] })),
+];
+
+/**
+ * Tests that read the source tree itself: a folder's file list, a digest of a
+ * file, a pattern no file may contain. No import leads from a new, moved or
+ * edited file to them, so the graph can't select them. Each takes at most a
+ * few seconds, except the session event writer audit (about 15). Pinned like
+ * the inventory tests.
+ */
+export const PR_SOURCE_TREE_TESTS: readonly { test: string; areas: readonly string[] }[] = [
+  ...sourceTreeTests(
+    ["apps/worker/src/workflows"],
+    [
+      "apps/worker/test/orchestrator-session-workflow-pin.test.ts",
+      "apps/worker/test/orchestrator-job-workflow-pin.test.ts",
+      "apps/worker/test/maintenance-worker-loss-contract.test.ts",
+    ],
+  ),
+  ...sourceTreeTests(
+    [
+      "packages/db/src/",
+      "packages/observability/src/",
+      "packages/storage/src/",
+      "apps/api/src/",
+      "apps/worker/src/activities/",
+      "packages/runtime/src/compaction/",
+      "packages/runtime/src/sandbox/selfhosted/",
+    ],
+    ["packages/observability/test/failure-diagnostic.test.ts"],
+  ),
+  // Checks that the areas above cover every file that test reads.
+  ...sourceTreeTests(["packages/observability/src/"], ["scripts/ci/reviewed-source-pins.test.ts"]),
+  ...sourceTreeTests(
+    ["packages/db/src/"],
+    [
+      "packages/db/test/module-layout.test.ts",
+      "packages/db/test/database-boundary.test.ts",
+      "packages/db/test/mcp-account-binding-propagation.test.ts",
+    ],
+  ),
+  ...sourceTreeTests(
+    ["packages/db/src/sandbox", "apps/worker/src/", "apps/api/src/sandbox/", "packages/core/src/"],
+    ["apps/worker/test/sandbox-reaper-timeout-contract.test.ts"],
+  ),
+  ...sourceTreeTests(
+    ["apps/api/src/"],
+    [
+      "apps/api/test/connect-owner-state-surface.test.ts",
+      "apps/api/test/sandbox-access-import-guard.test.ts",
+      "apps/api/test/user-content-headers.test.ts",
+    ],
+  ),
+  ...sourceTreeTests(
+    ["packages/db/src/schema/", "packages/db/src/workspace-artifacts", "packages/contracts/src/"],
+    ["apps/api/test/workspace-artifact-authority-contract.test.ts"],
+  ),
+  ...sourceTreeTests(
+    ["packages/contracts/"],
+    ["packages/contracts/test/entry-point-identity.test.ts"],
+  ),
+  ...sourceTreeTests(
+    ["packages/orchestrator/src/", "apps/api/src/orchestrator", "apps/worker/src/orchestrator"],
+    ["packages/orchestrator/test/log-attributes.test.ts"],
+  ),
+  ...sourceTreeTests(
+    ["packages/subscriptions/src/"],
+    ["packages/subscriptions/test/policy.test.ts"],
+  ),
+  // Checks that the deliberate mistakes in scripts/ still find their text.
+  ...sourceTreeTests(
+    [
+      "packages/db/src/subscription-core/",
+      "packages/db/test/subscription-core-",
+      "packages/subscriptions/src/eligibility.ts",
+      "packages/contracts/src/turn-serving-policy.ts",
+      "packages/contracts/test/turn-serving-policy.test.ts",
+      "packages/config/src/models/turn-execution-policy.ts",
+      "packages/config/src/settings/model-serving-fields.ts",
+      "packages/config/test/turn-serving-policy.test.ts",
+      "apps/worker/src/activities/run-input.ts",
+      "apps/worker/test/run-input-serving-policy.test.ts",
+    ],
+    ["test/subscription-mutations.test.ts"],
+  ),
+  ...sourceTreeTests(
+    ["apps/web/src/", "packages/react/src/", "packages/react/styles/"],
+    [
+      "apps/web/src/dialog-width-contract.test.ts",
+      "apps/web/src/sidebar-treatment-contract.test.ts",
+      "apps/web/src/style-invalidation-contract.test.ts",
+      "apps/web/src/window-bar-contract.test.ts",
+      "apps/web/test/theme-class-guard.test.ts",
+      "packages/react/src/app/lib/toast.test.tsx",
+      "packages/react/test/no-decorative-gradients.test.ts",
+      "packages/react/test/one-control-per-job.test.ts",
+    ],
+  ),
+  ...sourceTreeTests(
+    ["apps/web/src/", "packages/react/src/", "packages/react/styles/", "packages/react/demo/"],
+    ["test/realtime-public-ownership.test.ts"],
+  ),
+  // It scans every package, app and script; these hold nearly all it lists.
+  // The one other, scripts/dev-seed-design-preview.ts, already selects it.
+  ...sourceTreeTests(
+    ["packages/db/src/", "scripts/operator/"],
+    ["packages/db/test/session-event-writer-audit.test.ts"],
+  ),
+  ...sourceTreeTests(
+    ["apps/", "packages/"],
+    [
+      "scripts/brand-spelling.test.ts",
+      "scripts/integration-definitions-source-contract.test.ts",
+      "scripts/integration-facets-source-contract.test.ts",
+      "scripts/runtime-skills-source-contract.test.ts",
+      "scripts/sandbox-create-admission-boundaries.test.ts",
+      "scripts/typed-array-copy.test.ts",
+      "test/source-hygiene.test.ts",
+    ],
+  ),
 ];
 
 /** Workspaces whose change can break the production web bundle Batch builds. */
@@ -782,12 +924,14 @@ export function selectPrFastPlan<T extends Input>(
   authored.sort(byPath);
   // Inventory tests read other packages' sources, so the impact plan may not
   // list them for a change in their area; they only need to exist.
-  const pinnedInventory = PR_INVENTORY_TESTS.filter(
-    ({ test, areas }) =>
-      !docs &&
-      exists(test) &&
-      plan.changedFiles.some((path) => areas.some((area) => path.startsWith(area))),
-  ).map(({ test }) => test);
+  const pinnedInventory = [...PR_INVENTORY_TESTS, ...PR_SOURCE_TREE_TESTS]
+    .filter(
+      ({ test, areas }) =>
+        !docs &&
+        exists(test) &&
+        plan.changedFiles.some((path) => areas.some((area) => path.startsWith(area))),
+    )
+    .map(({ test }) => test);
   const reachedSuites = docs
     ? []
     : closureSuiteTests(inventory).filter((test) =>
@@ -981,6 +1125,8 @@ export function prSelectionSignals(
       },
     };
   } catch (error) {
+    // A failed download must fail the plan, not narrow the selection.
+    if (error instanceof MissingBlobsError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     return {
       warning: `::warning title=PR test ranking unavailable::Selected by touched packages only: ${message.replaceAll("\n", " ")}`,
@@ -1041,10 +1187,11 @@ export function changedTestFanIn(
  * what the fast job already selects. The least shared module's tests go
  * first; tests past PR_SHARED_SHARD_CAP shards of PR_SHARED_SHARD_SECONDS are
  * deferred to Batch, which runs the whole impacted set anyway (authored ones
- * with deferredAuthoredUnitWarning).
+ * with deferredAuthoredUnitWarning). A PR that changes a dependency patch
+ * defers nothing: every other impacted unit test runs, in PR_PATCH_SHARDS.
  */
 export function selectPrSharedTests(
-  plan: Pick<ImpactPlan, "mode" | "unitTests">,
+  plan: Pick<ImpactPlan, "mode" | "unitTests" | "changedFiles">,
   fastUnitTests: readonly string[],
   signals: Pick<PrSelectionSignals, "directTestDependents"> | undefined,
   seconds: (path: string) => number = (path) => estimatedUnitSeconds(path, readSource(path)),
@@ -1052,13 +1199,15 @@ export function selectPrSharedTests(
 ) {
   const inventory = new Set(plan.unitTests);
   const fast = new Set(fastUnitTests);
+  const patched =
+    plan.mode !== "docs" && plan.changedFiles.some((path) => path.startsWith(PR_PATCH_DIRECTORY));
   const modules =
     plan.mode === "docs"
       ? []
       : [...(signals?.directTestDependents ?? new Map<string, readonly string[]>())]
           .filter(([, tests]) => tests.length <= PR_SHARED_TEST_FAN_IN)
           .sort(([a, x], [b, y]) => x.length - y.length || (a < b ? -1 : a > b ? 1 : 0));
-  const budget = PR_SHARED_SHARD_CAP * PR_SHARED_SHARD_SECONDS;
+  const budget = patched ? Infinity : PR_SHARED_SHARD_CAP * PR_SHARED_SHARD_SECONDS;
   const unitTests: string[] = [];
   const seen = new Set<string>();
   const deferred: string[] = [];
@@ -1077,7 +1226,7 @@ export function selectPrSharedTests(
     authoredCount += 1;
     estimatedSeconds += cost;
   }
-  for (const [, tests] of modules) {
+  for (const tests of patched ? [plan.unitTests] : modules.map((entry) => entry[1])) {
     for (const path of tests) {
       if (seen.has(path) || fast.has(path) || !inventory.has(path)) continue;
       seen.add(path);
@@ -1093,14 +1242,17 @@ export function selectPrSharedTests(
   const shards =
     unitTests.length === 0
       ? 0
-      : Math.min(
-          PR_SHARED_SHARD_CAP,
-          Math.max(1, Math.ceil(estimatedSeconds / PR_SHARED_SHARD_SECONDS)),
-        );
+      : patched
+        ? Math.min(PR_PATCH_SHARDS, unitTests.length)
+        : Math.min(
+            PR_SHARED_SHARD_CAP,
+            Math.max(1, Math.ceil(estimatedSeconds / PR_SHARED_SHARD_SECONDS)),
+          );
   return {
     unitTests: unitTests.sort(),
     matrix: shardMatrix(shards),
     summary: {
+      dependencyPatch: patched,
       fanInCap: PR_SHARED_TEST_FAN_IN,
       authoredCount,
       authoredDeferred,

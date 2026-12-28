@@ -1,5 +1,6 @@
 import type {
   AppServerManifest,
+  SessionAvatar,
   SiteAssetManifest,
   ToolGatewayIdentity,
 } from "@opengeni/contracts";
@@ -51,6 +52,8 @@ export const workspaceArtifacts = pgTable(
     ownerSubjectId: text("owner_subject_id"),
     // Migration 1548: the app package it was installed or last upgraded from.
     packageId: uuid("package_id"),
+    // Migration 2270: how the app looks where it is listed, as for a chat.
+    avatar: jsonb("avatar").$type<SessionAvatar>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

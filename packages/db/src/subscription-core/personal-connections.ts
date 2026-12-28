@@ -23,7 +23,7 @@ import type { Settings } from "@opengeni/config";
 import { subscriptionPersonalAuthorityForProviderV2 } from "@opengeni/contracts";
 import { rawRows, withRlsContext, type Database } from "../database";
 import { namedSubjectPersonalWorkspaceId } from "../slack-routing-personal-workspace";
-import { decodeSubscriptionQuota } from "../subscription-core-repository";
+import { decodeSubscriptionQuota } from "./quota-codec";
 import { withSubscriptionCoreAcceptedTurn } from "../subscription-core-placement-world";
 import { listSubscriptionCorePersonalConnectionRowsInTransaction } from "./administration";
 import {

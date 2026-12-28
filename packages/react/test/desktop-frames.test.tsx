@@ -13,7 +13,7 @@ import {
   StreamOpenAck,
   StreamRole,
 } from "@opengeni/agent-proto";
-import { act } from "react";
+import { act, useState } from "react";
 import { registerDom, renderComponent, flush } from "./render-hook";
 import { fakeCapabilities } from "./sandbox-fixtures";
 import { DesktopViewer } from "../src/components/desktop-viewer";
@@ -210,6 +210,115 @@ describe("DesktopViewer — relay-frames (self-hosted PNG stream)", () => {
     expect(r.container.textContent).toContain("lease fenced");
     expect(r.container.textContent).toContain("Reconnect");
 
+    await r.unmount();
+  });
+
+  test("a renewed token continues the picture on the same socket and canvas", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const factory: DesktopWebSocketFactory = (url) => {
+      sockets.push(new FakeWebSocket(url));
+      return sockets.at(-1)!;
+    };
+    const view = (token: string) => (
+      <DesktopViewer capability={{ ...relayCapability(), token }} webSocketFactory={factory} />
+    );
+    const ack = datagram(
+      TAG_OPENACK,
+      StreamOpenAck.encode({ accepted: true, error: undefined, resumeFromSeq: "0" }).finish(),
+    );
+    const frame = (seq: number) =>
+      datagram(
+        TAG_FRAME,
+        StreamFrame.encode({
+          channelId: "C1",
+          seq: String(seq),
+          data: PNG_1x1,
+          producedAtMs: "0",
+        }).finish(),
+      ).buffer;
+    const r = await renderComponent(view("first"));
+    await flush(5);
+    await dispatch(sockets[0]!, "open");
+    // Renewed before the relay answered: presented once it has.
+    await r.rerender(view("second"));
+    expect(sockets[0]!.sent).toHaveLength(1);
+    await dispatch(sockets[0]!, "message", { data: ack.buffer });
+    await dispatch(sockets[0]!, "message", { data: frame(1) });
+    await flush(5);
+    const canvas = r.container.querySelector("[data-opengeni-desktop-frames]");
+    const surface = r.container.querySelector("[data-opengeni-desktop]")!;
+    for (const [index, token] of ["third", "fourth", "fifth"].entries()) {
+      await r.rerender(view(token));
+      expect(surface.getAttribute("data-state")).toBe("connected");
+      await dispatch(sockets[0]!, "message", { data: frame(index + 2) });
+      await flush(5);
+    }
+    expect(decoded).toBe(4);
+    expect(sockets).toHaveLength(1);
+    expect(r.container.querySelector("[data-opengeni-desktop-frames]")).toBe(canvas);
+    expect(
+      sockets[0]!.sent.map((sent) => StreamOpen.decode(new Uint8Array(sent).subarray(1)).token),
+    ).toEqual(["first", "second", "third", "fourth", "fifth"]);
+
+    // A stream that ended comes back with the next token.
+    await dispatch(sockets[0]!, "close");
+    expect(surface.getAttribute("data-state")).toBe("error");
+    await r.rerender(view("sixth"));
+    await flush(5);
+    expect(sockets).toHaveLength(2);
+    await dispatch(sockets[1]!, "open");
+    await dispatch(sockets[1]!, "message", { data: ack.buffer });
+    await dispatch(sockets[1]!, "message", { data: frame(9) });
+    await flush(5);
+    expect(surface.getAttribute("data-state")).toBe("connected");
+    await r.unmount();
+  });
+
+  test("Reconnect asks for a new attach and shows the stream it opens", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const factory: DesktopWebSocketFactory = (url) => {
+      const socket = new FakeWebSocket(url);
+      sockets.push(socket);
+      return socket;
+    };
+    const next = relayCapability();
+    next.url = next.url!.replace("C1", "C2");
+    function Host() {
+      const [capability, setCapability] = useState(relayCapability());
+      return (
+        <DesktopViewer
+          capability={capability}
+          webSocketFactory={factory}
+          onWarm={() => setCapability(next)}
+        />
+      );
+    }
+    const r = await renderComponent(<Host />);
+    await flush(5);
+    await dispatch(sockets[0]!, "open");
+    await dispatch(sockets[0]!, "close");
+    const reconnect = [...r.container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Reconnect"),
+    );
+    await act(async () => reconnect!.click());
+    await flush(5);
+
+    const live = sockets.at(-1)!;
+    expect(live.url).toBe(next.url!);
+    await dispatch(live, "open");
+    const ack = StreamOpenAck.encode({ accepted: true, error: undefined, resumeFromSeq: "0" });
+    await dispatch(live, "message", { data: datagram(TAG_OPENACK, ack.finish()).buffer });
+    const frame = StreamFrame.encode({
+      channelId: "C2",
+      seq: "1",
+      data: PNG_1x1,
+      producedAtMs: "0",
+    });
+    await dispatch(live, "message", { data: datagram(TAG_FRAME, frame.finish()).buffer });
+    await flush(5);
+    expect(r.container.querySelector("[data-opengeni-desktop]")?.getAttribute("data-state")).toBe(
+      "connected",
+    );
     await r.unmount();
   });
 });

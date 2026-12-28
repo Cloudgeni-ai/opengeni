@@ -13,7 +13,8 @@ import {
 } from "@opengeni/db";
 
 import type { AccessGrantAuthorization } from "../access";
-import { requireLimit } from "../billing/limits";
+import { requireLimit, requireMonthlyAgentRunLimit } from "../billing/limits";
+import { assertReasoningEffortOffered, fitSavedReasoningEffort } from "../default-session-model";
 import type { ApiRouteDeps } from "../dependencies";
 import { withDeveloperSetupCredentialRestriction } from "../developer-setup-credential-ceiling";
 import { lockActiveCustomModelForAdmission, workspaceCustomModelReference } from "../model-catalog";
@@ -24,7 +25,7 @@ import {
   modelUnavailableHttpException,
   requiresAcceptedSubscriptionFunding,
   resolveWorkspaceModelBoundarySettings,
-} from "./sessions";
+} from "./sessions/model-policy";
 
 /**
  * Admit the model, effort and speed of a person's next work in a chat: the
@@ -79,12 +80,14 @@ export async function admitPromptModel<
   }
   const model = canonicalConfiguredModel(settings, picked.model ?? session.model)!;
   await assertWorkspaceModelPolicyAllows(deps.db, settings, workspaceId, model);
+  assertReasoningEffortOffered(settings, model, picked.reasoningEffort);
   const turnExecutionPolicy = withDeveloperSetupCredentialRestriction(
     resolveTurnExecutionPolicyV1(settings, {
       modelId: model,
       requestedModelId: picked.model ?? null,
       modelSource: picked.model == null ? "session" : "explicit",
-      reasoningEffort: picked.reasoningEffort ?? session.reasoningEffort,
+      reasoningEffort:
+        picked.reasoningEffort ?? fitSavedReasoningEffort(settings, model, session.reasoningEffort),
       reasoningSource: picked.reasoningEffort == null ? "session" : "explicit",
       latencyMode: picked.latencyMode ?? session.latencyMode,
       latencyModeSource: picked.latencyMode == null ? "session" : "explicit",
@@ -110,17 +113,26 @@ export async function admitPromptModel<
     requireFunding: async (initiatingHumanSubjectId: string | null): Promise<void> => {
       if (!fundedOnAcceptance) await requireLimit(deps, limit(initiatingHumanSubjectId));
     },
-    /** Inside it, once the exact turn's authority is frozen; a refusal rolls the work back. */
+    /**
+     * Inside it, once the exact turn's authority is frozen; a refusal rolls the
+     * work back. `afterOtherAcceptedWork`: this transaction already accepted
+     * other runs, which the check before it could not count. Of that check,
+     * only the monthly run limit depends on how many runs there are, so that
+     * limit is checked again here, where those runs are visible.
+     */
     requireAcceptedFunding: async (
       tx: Database,
       acceptedTurn: { sessionId: string; turnId: string },
       initiatingHumanSubjectId: string | null,
+      afterOtherAcceptedWork = false,
     ): Promise<void> => {
       if (fundedOnAcceptance)
         await requireLimit(
           { ...deps, db: tx },
           { ...limit(initiatingHumanSubjectId), acceptedTurn },
         );
+      else if (afterOtherAcceptedWork)
+        await requireMonthlyAgentRunLimit({ ...deps, db: tx }, { workspaceId, quantity: 1 });
     },
   };
 }

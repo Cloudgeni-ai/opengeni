@@ -80,20 +80,7 @@ type RevokeWorkspaceProviderApiKeyConnectionsInput = {
   audit?: DisconnectAuditActor | null;
 };
 
-export type UpsertWorkspaceVercelAiGatewayConnectionInput =
-  UpsertWorkspaceProviderApiKeyConnectionInput;
-
-export type RotateWorkspaceVercelAiGatewayConnectionInput =
-  RotateWorkspaceProviderApiKeyConnectionInput;
-
 export type RevokeWorkspaceVercelAiGatewayConnectionsInput =
-  RevokeWorkspaceProviderApiKeyConnectionsInput;
-
-export type UpsertWorkspaceOpenRouterConnectionInput = UpsertWorkspaceProviderApiKeyConnectionInput;
-
-export type RotateWorkspaceOpenRouterConnectionInput = RotateWorkspaceProviderApiKeyConnectionInput;
-
-export type RevokeWorkspaceOpenRouterConnectionsInput =
   RevokeWorkspaceProviderApiKeyConnectionsInput;
 
 export type WorkspaceProviderApiKeyConnectionKind =
@@ -424,49 +411,12 @@ export async function revokeWorkspaceProviderApiKeyConnections(
   );
 }
 
-/** Compatibility wrapper for the existing Vercel AI Gateway create/replay contract. */
-export async function upsertWorkspaceVercelAiGatewayConnection(
-  db: Database,
-  input: UpsertWorkspaceVercelAiGatewayConnectionInput,
-): Promise<ConnectionMetadataWithVerification | null> {
-  return await upsertWorkspaceProviderApiKeyConnection(db, "vercel_gateway", input);
-}
-
-export async function upsertWorkspaceOpenRouterConnection(
-  db: Database,
-  input: UpsertWorkspaceOpenRouterConnectionInput,
-): Promise<ConnectionMetadataWithVerification | null> {
-  return await upsertWorkspaceProviderApiKeyConnection(db, "openrouter", input);
-}
-
-/** Compatibility wrapper for the existing Vercel AI Gateway rotation contract. */
-export async function rotateWorkspaceVercelAiGatewayConnection(
-  db: Database,
-  input: RotateWorkspaceVercelAiGatewayConnectionInput,
-): Promise<ConnectionMetadataWithVerification | null> {
-  return await rotateWorkspaceProviderApiKeyConnection(db, "vercel_gateway", input);
-}
-
-export async function rotateWorkspaceOpenRouterConnection(
-  db: Database,
-  input: RotateWorkspaceOpenRouterConnectionInput,
-): Promise<ConnectionMetadataWithVerification | null> {
-  return await rotateWorkspaceProviderApiKeyConnection(db, "openrouter", input);
-}
-
 /** Compatibility wrapper for the existing Vercel AI Gateway revoke contract. */
 export async function revokeWorkspaceVercelAiGatewayConnections(
   db: Database,
   input: RevokeWorkspaceVercelAiGatewayConnectionsInput,
 ): Promise<ConnectionMetadataWithVerification | null> {
   return await revokeWorkspaceProviderApiKeyConnections(db, "vercel_gateway", input);
-}
-
-export async function revokeWorkspaceOpenRouterConnections(
-  db: Database,
-  input: RevokeWorkspaceOpenRouterConnectionsInput,
-): Promise<ConnectionMetadataWithVerification | null> {
-  return await revokeWorkspaceProviderApiKeyConnections(db, "openrouter", input);
 }
 
 export async function getWorkspaceProviderApiKeyConnectionMetadata(
@@ -555,13 +505,6 @@ export async function workspaceOpperConnectionActive(
   workspaceId: string,
 ): Promise<boolean> {
   return (await getWorkspaceOpperConnectionMetadata(db, workspaceId)) !== null;
-}
-
-export async function workspaceVercelAiGatewayConnectionActive(
-  db: Database,
-  workspaceId: string,
-): Promise<boolean> {
-  return (await getWorkspaceVercelAiGatewayConnectionMetadata(db, workspaceId)) !== null;
 }
 
 export async function workspaceOpenRouterConnectionActive(

@@ -8,6 +8,7 @@ import {
   opengeniApprovalHook,
   opengeniApprovalHooks,
 } from "./approval-hooks";
+import { installMcpToolWrapper } from "./mcp-tool-wrappers";
 
 /**
  * Check a call's arguments against the tool's input schema before any
@@ -30,16 +31,15 @@ import {
  * Installed after every approval wrapper and before unattended refusal and
  * preflight containment, and reinstalled on each clone like them.
  */
-export function installModelArgumentAdmission(agent: ApprovalCapableAgent): void {
-  const listMcpTools = agent.getMcpTools.bind(agent);
-  const ownerOf = (toolName: string) =>
-    (agent.mcpServers ?? []).find(
-      (server): server is ModelArgumentAdmittingServer =>
-        admitsModelArguments(server) && server.ownsModelTool(toolName),
-    );
-  agent.getMcpTools = async (resolutionContext: unknown) =>
-    (await listMcpTools(resolutionContext)).map((tool) => {
-      if (tool.type !== "function" || !opengeniApprovalHooks.has(tool.needsApproval)) return tool;
+export function installModelArgumentAdmission(target: ApprovalCapableAgent): void {
+  installMcpToolWrapper(target, (agent) => {
+    const ownerOf = (toolName: string) =>
+      (agent.mcpServers ?? []).find(
+        (server): server is ModelArgumentAdmittingServer =>
+          admitsModelArguments(server) && server.ownsModelTool(toolName),
+      );
+    return () => (tool) => {
+      if (!opengeniApprovalHooks.has(tool.needsApproval)) return tool;
       const needsApproval = tool.needsApproval.bind(tool);
       return {
         ...tool,
@@ -60,13 +60,6 @@ export function installModelArgumentAdmission(agent: ApprovalCapableAgent): void
           },
         ),
       };
-    });
-  const clone = agent.clone?.bind(agent);
-  if (clone) {
-    agent.clone = (config: unknown) => {
-      const cloned = clone(config);
-      installModelArgumentAdmission(cloned);
-      return cloned;
     };
-  }
+  });
 }

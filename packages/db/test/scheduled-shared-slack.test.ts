@@ -18,7 +18,7 @@ import {
 import { withRlsContext, rawRows } from "../src/database";
 import { availableSlackBotConnectionMetadata } from "../src/organization-slack-bots";
 import { migrate } from "../src/migrate";
-import { assertRuntimeDatabasePosture } from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 import { provisionRoles } from "../src/provision-roles";
 
 test("shared Slack bot schedules admit and recheck exact live sharing under FORCE RLS", async () => {

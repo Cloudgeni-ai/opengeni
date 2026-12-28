@@ -4,26 +4,32 @@ import { join } from "node:path";
 const repo = join(import.meta.dir, "../../..");
 
 /**
- * The files of one module, named by its path from the repository root without
- * `.ts`: `<path>.ts` and those under `<path>/`. Files whose `register…`
- * functions the entry calls come first, in that order, so a route module reads
- * in the order it registers its routes.
+ * The files of one module, named by its path from the repository root, with or
+ * without its extension: `<path>.ts` or `<path>.tsx` and those under `<path>/`.
+ * Files whose `register…` functions the entry calls come first, in that order,
+ * so a route module reads in the order it registers its routes.
  */
-export function moduleFiles(path: string): { path: string; text: string }[] {
-  const read = (name: string) => ({
-    path: name,
-    text: readFileSync(join(repo, name), "utf8"),
+export function moduleFiles(name: string): { path: string; text: string }[] {
+  const path = name.replace(/\.tsx?$/u, "");
+  const read = (file: string) => ({
+    path: file,
+    text: readFileSync(join(repo, file), "utf8"),
   });
-  const entry = existsSync(join(repo, `${path}.ts`)) ? [read(`${path}.ts`)] : [];
+  const entry = [`${path}.ts`, `${path}.tsx`]
+    .filter((file) => existsSync(join(repo, file)))
+    .map(read);
   const files = existsSync(join(repo, path))
     ? readdirSync(join(repo, path), { recursive: true, encoding: "utf8" })
-        .filter((name) => name.endsWith(".ts"))
+        .filter((file) => /\.tsx?$/u.test(file) && !/\.(?:test|e2e)\.tsx?$/u.test(file))
         .sort()
-        .map((name) => read(join(path, name)))
+        .map((file) => read(join(path, file)))
     : [];
+  if (entry.length + files.length === 0) throw new Error(`No module is at: ${name}`);
   const registered = entry
     .flatMap(({ text }) => [...text.matchAll(/^  .*\b(register\w+)\(/gmu)])
-    .flatMap(([, name]) => files.filter(({ text }) => text.includes(`export function ${name}(`)));
+    .flatMap(([, register]) =>
+      files.filter(({ text }) => text.includes(`export function ${register}(`)),
+    );
   return [...entry, ...new Set([...registered, ...files])];
 }
 

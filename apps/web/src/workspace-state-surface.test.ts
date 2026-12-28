@@ -1,14 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { moduleSource } from "../../../packages/testing/src/module-source";
 
 import { documentsRedirectSearch, parseKnowledgeSearch } from "@/lib/knowledge-route";
 
 async function source(path: string): Promise<string> {
-  return Bun.file(`${import.meta.dir}/${path}`).text();
+  return moduleSource(join("apps/web/src", path));
 }
 
 describe("Knowledge surface", () => {
   test("one /state page; Memory and Documents links redirect into it", async () => {
-    const app = await source("App.tsx");
+    const app = await source("app-routes");
     expect(app).toContain('path: "state"');
     expect(app).toContain('import("@/routes/workspace-state")');
     expect(app).toContain("parseKnowledgeSearch(search)");
@@ -57,7 +59,7 @@ describe("Knowledge surface", () => {
         authority: "organization",
       }),
     ).toEqual({ entry: "8f2c1b9e-0d4a-4c1e-9b7a-1f2e3d4c5b6a" });
-    const app = await source("App.tsx");
+    const app = await source("app-routes");
     expect(app).toContain("search={documentsRedirectSearch({ memory, authority })}");
     // The address's scope is the Library's own scope filter.
     const library = await source("components/knowledge/knowledge-library.tsx");

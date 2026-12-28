@@ -16,6 +16,8 @@ export const WORKER_SHUTDOWN_MIN_CHECKPOINT_WINDOW_MS = 10_000;
 export const WORKER_PROCESS_EXIT_MARGIN_MS = 10_000;
 /** Each owned resource gets this long to close before the process exits. */
 export const WORKER_RESOURCE_CLOSE_BUDGET_MS = 5_000;
+/** As long as a subscription token refresh may still try to store its new token. */
+export const SUBSCRIPTION_REFRESH_SETTLE_MS = 55_000;
 
 export type WorkerShutdownTiming = {
   /** Natural completion window after polling stops (Temporal shutdownGraceTime). */

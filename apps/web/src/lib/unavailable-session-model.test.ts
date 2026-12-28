@@ -8,6 +8,7 @@ import {
   isCodexUsageLimitFailure,
   latestTurnFailedOnUsageLimit,
   sessionModelMissingFromCatalog,
+  turnFailedOnCodexUsage,
   unavailableModelName,
   unavailableModelReplacement,
 } from "@opengeni/react/app/lib/unavailable-session-model";
@@ -245,6 +246,33 @@ describe("Codex usage-limit failures", () => {
       latestTurnFailedOnUsageLimit([event("turn.failed", { code: "model_provider_error" })]),
     ).toBe(false);
     expect(latestTurnFailedOnUsageLimit([])).toBe(false);
+  });
+
+  test("a shared capacity failure is Codex's only when its turn ran on Codex", () => {
+    const failed = (sequence: number) => ({
+      type: "turn.failed",
+      sequence,
+      turnId: "turn-1",
+      payload: { code: "subscription_capacity_unavailable" },
+    });
+    const of = (type: string, turnId: string, payload: Record<string, unknown> = {}) =>
+      ({ type, sequence: 1, turnId, payload }) as never;
+    const claudeWait = of("turn.capacity_waiting", "turn-1", { provider: "claude-subscription" });
+    const claudeAccount = of("subscription.account.selected", "turn-1", { provider: "claude" });
+    const codexWait = of("codex.capacity.waiting", "turn-1");
+    const limited = (before: never[]) =>
+      latestTurnFailedOnUsageLimit([...before, failed(9) as never]);
+    expect(limited([claudeWait])).toBe(false);
+    expect(limited([claudeAccount])).toBe(false);
+    expect(limited([codexWait])).toBe(true);
+    // Another turn's provider doesn't count, and without any the model decides.
+    expect(
+      limited([of("turn.capacity_waiting", "turn-0", { provider: "claude-subscription" })]),
+    ).toBe(true);
+    expect(limited([])).toBe(true);
+    const failure = (code: string) => ({ code, turnId: "turn-1" });
+    expect(turnFailedOnCodexUsage(failure("codex_usage_limit_reached"), [claudeWait])).toBe(true);
+    expect(turnFailedOnCodexUsage(failure("model_provider_error"), [codexWait])).toBe(false);
   });
 });
 

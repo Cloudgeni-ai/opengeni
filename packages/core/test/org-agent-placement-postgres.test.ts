@@ -29,9 +29,9 @@ import { testSettings } from "@opengeni/testing/settings";
 import { HTTPException } from "hono/http-exception";
 import postgres from "postgres";
 import type { ApiRouteDeps } from "../src";
-import type { AccessGrantAuthorization } from "../src/access";
+import type { AccessGrantAuthorization } from "../src/access/index";
 import { OrgAgentSessionCreateError } from "../src/domain/org-agents";
-import { createSessionForRequest } from "../src/domain/sessions";
+import { createSessionForRequest } from "../src/domain/sessions/create";
 
 let shared: RestrictedRuntimeTestDatabase;
 let client: DbClient;

@@ -9,11 +9,13 @@ import { createDb, type DbClient } from "../src/database";
 import {
   assertRuntimeDatabasePosture,
   assertRuntimeDatabaseReadiness,
-  evaluateRuntimeDatabasePosture,
+  runtimeDatabaseReadyCheck,
+} from "../src/runtime-posture/readiness";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import {
   inspectRuntimeDatabasePosture,
   RuntimeDatabasePostureError,
-  runtimeDatabaseReadyCheck,
-} from "../src/runtime-posture";
+} from "../src/runtime-posture/inspection";
 import {
   loadRuntimePostureBaseline,
   PRE_COMPATIBILITY_PRODUCTION_SOURCE,

@@ -4,6 +4,7 @@ import {
   type InsightsSiteUsageQuery,
 } from "@opengeni/contracts/insights-usage";
 import { withRlsContext, type Database } from "./database";
+import type { PrivateSubjectId } from "./private-subject";
 import { insightsUsageWindow } from "./insights-unified";
 
 /** Uses the native accounting ledger and frozen model-call price snapshots. */
@@ -13,7 +14,7 @@ export async function readInsightsSiteUsage(
     accountId: string;
     workspaceId: string;
     query: InsightsSiteUsageQuery;
-    viewerSubjectId: string | null;
+    viewerSubjectId: PrivateSubjectId | null;
     now: Date;
   },
 ): Promise<InsightsSiteUsageResponse> {

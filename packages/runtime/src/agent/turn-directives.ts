@@ -1,34 +1,10 @@
-import type { CallModelInputFilter } from "@openai/agents";
-
 // One-shot directive injected into the FIRST model call while the durable
 // session title is absent or still the automatic fallback. Delivered through
 // the authoritative instructions channel so the model reliably obeys;
 // references the prefixed tool name the agent actually sees
 // (opengeni__set_session_title).
 export const GENESIS_TITLE_DIRECTIVE =
-  "This session still needs a semantic display title. Before responding to the user, call opengeni__set_session_title once with a concise 3-7 word topic label for the actual task or subject, then address the request normally. Write a stable noun phrase, not a quote or prefix of the user's message. Omit greetings, request boilerplate such as ‘I want you to’ or ‘please’, URLs, identifiers, credentials, tokens, and other sensitive values.";
-
-/**
- * Inject the missing-title directive into exactly one model request's
- * instructions.
- * @deprecated Live execution puts the directive in the turn's operational
- * notice, a history item, so the system prompt never changes.
- */
-export function oneShotGenesisTitleInputFilter(): CallModelInputFilter {
-  let pending = true;
-  return ({ modelData }) => {
-    if (!pending) {
-      return modelData;
-    }
-    pending = false;
-    return {
-      ...modelData,
-      instructions: modelData.instructions
-        ? `${modelData.instructions} ${GENESIS_TITLE_DIRECTIVE}`
-        : GENESIS_TITLE_DIRECTIVE,
-    };
-  };
-}
+  "This session still needs a semantic display title. If the user's messages hold only a greeting, thanks or small talk, don't set one yet; a later turn will. Otherwise, before responding to the user, call opengeni__set_session_title once with a concise 3-7 word topic label for the actual task or subject, in the language the user writes in, then address the request normally. Write a stable noun phrase, not a quote or prefix of the user's message, and never a description of the message itself, such as its language or tone. Omit greetings, request boilerplate such as ‘I want you to’ or ‘please’, URLs, identifiers, credentials, tokens, and other sensitive values.";
 
 // Generic substrate prompting for programmatic tool calling (codemode). Same
 // text for every host; gated per-turn by appendCodemodeInstructions on the

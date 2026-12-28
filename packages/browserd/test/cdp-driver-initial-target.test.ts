@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { AgentBrowserDriver, type BrowserCdpConnection } from "../src";
+import { protectedFieldsProbeAnswer } from "./fixtures/protected-fields-probe";
 
 test("fresh managed attestation needs one stable CDP browser PID across the OS witness", async () => {
   const process = {
@@ -220,4 +221,116 @@ test("exact owned CDP PID proof precedes configuration; detach never terminates 
   expect(calls).not.toContain("Page.navigate");
   await driver.detach();
   expect(terminated).toBe(0);
+});
+
+test("startup never uses the hidden metadata tab Chrome still lists after closing it", async () => {
+  // Chrome acknowledges Target.closeTarget before the tab is gone. Until then
+  // it lists the tab and auto-attaches to it as an ordinary page, and any
+  // later command to it fails because the tab ends.
+  const sent: Array<{ method: string; sessionId: string | null }> = [];
+  const listeners: Array<{ method: string; listener: (event: never) => void }> = [];
+  let helperClosed = false;
+  const emit = (method: string, params: Record<string, unknown>) => {
+    for (const entry of listeners)
+      if (entry.method === method) entry.listener({ method, params, sessionId: null } as never);
+  };
+  const helper = {
+    targetId: "helper",
+    type: "page",
+    title: "Browser metadata",
+    url: "about:blank",
+  };
+  const startup = { targetId: "startup", type: "page", title: "", url: "about:blank" };
+  const connection: BrowserCdpConnection = {
+    async send<T>(
+      method: string,
+      params: Record<string, unknown> = {},
+      options?: Parameters<BrowserCdpConnection["send"]>[2],
+    ): Promise<T> {
+      const sessionId = options?.sessionId ?? null;
+      sent.push({ method, sessionId });
+      if (helperClosed && sessionId?.startsWith("helper"))
+        throw new Error(`CDP ${method} target session detached`);
+      const probe = protectedFieldsProbeAnswer(method, params);
+      if (probe) return probe as T;
+      switch (method) {
+        case "Browser.getVersion":
+          return { product: "Chrome/151.0.1.2", userAgent: "Synthetic" } as T;
+        case "Target.createTarget":
+          expect(params.hidden).toBe(true);
+          return { targetId: "helper" } as T;
+        case "Target.attachToTarget":
+          return { sessionId: `${String(params.targetId)}-session` } as T;
+        case "Target.closeTarget":
+          expect(params.targetId).toBe("helper");
+          helperClosed = true;
+          return { success: true } as T;
+        case "Target.setAutoAttach":
+          if (sessionId === null)
+            for (const targetInfo of [helper, startup])
+              emit("Target.attachedToTarget", {
+                sessionId: `${targetInfo.targetId}-auto`,
+                targetInfo,
+                waitingForDebugger: false,
+              });
+          return {} as T;
+        case "Target.getTargets":
+          return { targetInfos: [helper, startup] } as T;
+        case "Page.getFrameTree":
+          return {
+            frameTree: { frame: { id: "frame-1", loaderId: "loader-1", url: "about:blank" } },
+          } as T;
+        case "Runtime.evaluate":
+          if (sessionId === "helper-session")
+            return {
+              result: {
+                value: {
+                  brands: [{ brand: "Chromium", version: "151" }],
+                  platform: "Linux",
+                  platformVersion: "",
+                  architecture: "",
+                  model: "",
+                  mobile: false,
+                },
+              },
+            } as T;
+          return { result: { value: "complete" } } as T;
+        case "DOMSnapshot.captureSnapshot":
+          return { strings: [], documents: [] } as T;
+        case "Accessibility.getFullAXTree":
+          return { nodes: [] } as T;
+        default:
+          return {} as T;
+      }
+    },
+    on: (method, listener) => {
+      const entry = { method, listener: listener as (event: never) => void };
+      listeners.push(entry);
+      return () => {
+        const index = listeners.indexOf(entry);
+        if (index >= 0) listeners.splice(index, 1);
+      };
+    },
+    waitForEvent: async (method) => ({ method, params: {}, sessionId: null }) as never,
+    close() {},
+  };
+  const driver = new AgentBrowserDriver({
+    browserSessionId: crypto.randomUUID(),
+    controllerGeneration: "metadata-tab-test",
+    completeClientHints: true,
+    runner: { run: async <T>() => ({ cdpUrl: "ws://localhost/test" }) as T },
+    connect: async () => connection,
+  });
+  try {
+    const observation = await driver.start();
+    expect(helperClosed).toBe(true);
+    expect(observation.target.id).toBe("startup");
+    expect((await driver.listTargets()).map((target) => target.id)).toEqual(["startup"]);
+    const closedAt = sent.findIndex((call) => call.method === "Target.closeTarget");
+    expect(sent.slice(closedAt).filter((call) => call.sessionId?.startsWith("helper"))).toEqual([]);
+    // The page that is really there still gets its own setup.
+    expect(sent.some((call) => call.sessionId === "startup-auto")).toBe(true);
+  } finally {
+    await driver.detach();
+  }
 });

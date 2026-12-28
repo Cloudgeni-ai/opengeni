@@ -32,6 +32,7 @@ import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { Section } from "@opengeni/react/ui/section";
 import { SelectMenu, type SelectOption } from "@opengeni/react/ui/select-menu";
 import { apiErrorDetails, userErrorText } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { apiKeyPolicySummary } from "@/lib/organization-access";
 
 /* ----------------------------------------------------------------------------
@@ -208,7 +209,7 @@ export function ServiceAccounts(props: ServiceAccountsProps) {
         variant="block"
         title="Couldn't load service accounts."
         announce
-        action={<RowButton onClick={() => void refresh()}>Try again</RowButton>}
+        action={<RetryButton onRetry={() => refresh()} />}
         {...apiErrorDetails(error)}
       />
     );

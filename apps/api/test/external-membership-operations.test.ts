@@ -212,6 +212,41 @@ test("lookup is non-provisioning, exact-scoped, and reads inactive membership re
   });
 });
 
+test("a key limited to selected workspaces cannot change membership of the whole organization", async () => {
+  const f = await fixture();
+  await f.add();
+  const token = crypto.randomUUID();
+  await createOrganizationApiKey(db.db, {
+    accountId: f.accountId,
+    name: "Limited service",
+    prefix: "test",
+    keyHash: createHash("sha256").update(token).digest("hex"),
+    policy: {
+      preset: "custom",
+      permissions: ["workspace:read", "members:manage", "account:admin"],
+      workspaceScope: { kind: "selected", workspaceIds: [f.workspace.id] },
+    },
+  });
+  const limited = new OpenGeniClient({
+    baseUrl: "http://fixture",
+    apiKey: token,
+    fetch: async (input, init) => await f.app.request(input, init),
+  });
+  const status = async () =>
+    (
+      await shared.admin`select status from organization_memberships
+        where id = ${f.identity.organizationMembershipId}`
+    )[0]!.status;
+  await expect(
+    limited.updateExternalIdentityMembership(f.accountId, f.identity.organizationMembershipId, {
+      kind: "suspend",
+      expectedAuthorizationRevision: 1,
+      operationId: crypto.randomUUID(),
+    }),
+  ).rejects.toMatchObject({ status: 403 });
+  expect(await status()).toBe("active");
+}, 30_000);
+
 test("grant receipt replay never restores removed or reduced membership", async () => {
   const f = await fixture();
   expect((await f.add()).subjectId).toBe(f.identity.subjectId);

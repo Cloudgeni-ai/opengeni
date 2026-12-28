@@ -13,6 +13,12 @@ export const PUBLISHED_DEP_FIELDS = [
 ] as const;
 export const ALL_DEP_FIELDS = [...PUBLISHED_DEP_FIELDS, "devDependencies"] as const;
 
+/**
+ * The oldest zod our published packages accept from a customer's project.
+ * Raising it is a breaking change; security fixes go in our lockfile.
+ */
+export const OLDEST_SUPPORTED_ZOD = "4.2.1";
+
 type DepField = (typeof ALL_DEP_FIELDS)[number];
 
 /** The one unscoped npm name Opengeni publishes: the `opengeni` CLI. */

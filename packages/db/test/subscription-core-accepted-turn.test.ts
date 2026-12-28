@@ -3,10 +3,11 @@ import { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import {
   assertSubscriptionCoreAcceptedTurn,
+  claimSubscriptionCoreTurnRefresh,
   withSubscriptionCoreAcceptedTurn,
   type SubscriptionCoreAcceptedTurnIdentity,
 } from "../src/subscription-core-placement-world";
-import { withSubscriptionCoreCodexRefreshLock } from "../src/subscription-core-codex-bindings";
+import { SUBSCRIPTION_CORE_CODEX } from "../src/subscription-core-codex-adapter";
 import type { Database } from "../src/database";
 import * as database from "../src/database";
 
@@ -18,6 +19,13 @@ const identity: SubscriptionCoreAcceptedTurnIdentity = {
   sessionOwnerSubjectId: "user:owner",
   sessionOwnerMembershipId: "55555555-5555-4555-8555-555555555555",
   initiatingHumanSubjectId: "user:owner",
+};
+
+const claimRequest = {
+  owner: "77777777-7777-4777-8777-777777777777",
+  observedRefreshGeneration: 4,
+  failuresBefore: undefined,
+  wait: true,
 };
 
 const restores: Array<() => void> = [];
@@ -150,7 +158,7 @@ describe("subscription-core accepted-turn guard", () => {
     expect(scope).toEqual({ accountId: identity.accountId, workspaceId: identity.workspaceId });
   });
 
-  test("serializes refresh only while the exact Codex lease is live", async () => {
+  test("claims a refresh under the refresh lock, only while the exact Codex lease is live", async () => {
     const connectionId = "66666666-6666-4666-8666-666666666666";
     const holderId = "worker:turn-holder";
     const { db, statements, parameters } = transaction([
@@ -167,7 +175,8 @@ describe("subscription-core accepted-turn guard", () => {
       [],
       [],
       [{ current: true }],
-      [{ refresh_generation: "4", credential_encrypted: "v1:current", expires_at: null }],
+      [{ refresh_generation: "4", credential_encrypted: "v1:current" }],
+      [{ result: "claimed:9" }],
     ]);
     const sessionActor = spyOn(database, "withSessionRlsActorContext").mockImplementation(
       async (_value, run) => await run(),
@@ -179,25 +188,22 @@ describe("subscription-core accepted-turn guard", () => {
       () => sessionActor.mockRestore(),
       () => rls.mockRestore(),
     );
-    let operationCalls = 0;
-    let received: unknown;
 
     await expect(
-      withSubscriptionCoreCodexRefreshLock(
+      claimSubscriptionCoreTurnRefresh(
         db,
+        SUBSCRIPTION_CORE_CODEX,
         { ...identity, connectionId, holderId, generation: 7 },
-        async (_tx, credential) => {
-          operationCalls += 1;
-          received = credential;
-          return "refreshed";
-        },
+        claimRequest,
       ),
-    ).resolves.toEqual({ status: "completed", value: "refreshed" });
-    expect(operationCalls).toBe(1);
-    expect(received).toEqual({
-      refreshGeneration: 4,
-      credentialEncrypted: "v1:current",
-      expiresAt: null,
+    ).resolves.toEqual({
+      status: "claimed",
+      lease: {
+        owner: claimRequest.owner,
+        generation: 9,
+        refreshGeneration: 4,
+        credentialEncrypted: "v1:current",
+      },
     });
     expect(
       statements.some((statement) => statement.includes("begin_subscription_core_refresh")),
@@ -209,7 +215,7 @@ describe("subscription-core accepted-turn guard", () => {
     expect(parameters.flat()).toContain(`subscription-refresh:${connectionId}`);
   });
 
-  test("does not enter the refresh callback when the database refuses refresh authorization", async () => {
+  test("claims nothing when the database refuses refresh authorization", async () => {
     const { db } = transaction([
       [{ authorized: true }],
       [
@@ -236,24 +242,20 @@ describe("subscription-core accepted-turn guard", () => {
       () => sessionActor.mockRestore(),
       () => rls.mockRestore(),
     );
-    let operationCalls = 0;
 
     await expect(
-      withSubscriptionCoreCodexRefreshLock(
+      claimSubscriptionCoreTurnRefresh(
         db,
+        SUBSCRIPTION_CORE_CODEX,
         {
           ...identity,
           connectionId: "66666666-6666-4666-8666-666666666666",
           holderId: "worker:refused",
           generation: 3,
         },
-        async () => {
-          operationCalls += 1;
-          return "must not refresh";
-        },
+        claimRequest,
       ),
-    ).resolves.toEqual({ status: "refused" });
-    expect(operationCalls).toBe(0);
+    ).resolves.toEqual({ status: "refused", reason: "refused" });
   });
 
   test("rechecks the lease after waiting for the refresh lock", async () => {
@@ -283,26 +285,22 @@ describe("subscription-core accepted-turn guard", () => {
       () => sessionActor.mockRestore(),
       () => rls.mockRestore(),
     );
-    let operationCalls = 0;
 
     await expect(
-      withSubscriptionCoreCodexRefreshLock(
+      claimSubscriptionCoreTurnRefresh(
         db,
+        SUBSCRIPTION_CORE_CODEX,
         { ...identity, connectionId, holderId: "expired-during-lock", generation: 9 },
-        async () => {
-          operationCalls += 1;
-          return "must not refresh";
-        },
+        claimRequest,
       ),
-    ).resolves.toEqual({ status: "lease_lost" });
-    expect(operationCalls).toBe(0);
+    ).resolves.toEqual({ status: "refused", reason: "lease_lost" });
     expect(statements.some((statement) => statement.includes("pg_advisory_xact_lock"))).toBe(true);
     expect(
       statements.filter((statement) => statement.includes("subscription_leases")),
     ).toHaveLength(2);
   });
 
-  test("does not enter the refresh callback when the lease generation is no longer current", async () => {
+  test("claims nothing when the lease generation is no longer current", async () => {
     const { db, statements } = transaction([
       [{ authorized: true }],
       [
@@ -325,24 +323,20 @@ describe("subscription-core accepted-turn guard", () => {
       () => sessionActor.mockRestore(),
       () => rls.mockRestore(),
     );
-    let operationCalls = 0;
 
     await expect(
-      withSubscriptionCoreCodexRefreshLock(
+      claimSubscriptionCoreTurnRefresh(
         db,
+        SUBSCRIPTION_CORE_CODEX,
         {
           ...identity,
           connectionId: "66666666-6666-4666-8666-666666666666",
           holderId: "lost",
           generation: 8,
         },
-        async () => {
-          operationCalls += 1;
-          return "should not run";
-        },
+        claimRequest,
       ),
-    ).resolves.toEqual({ status: "lease_lost" });
-    expect(operationCalls).toBe(0);
+    ).resolves.toEqual({ status: "refused", reason: "lease_lost" });
     expect(statements.some((statement) => statement.includes("pg_advisory_xact_lock"))).toBe(false);
   });
 });

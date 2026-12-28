@@ -12,6 +12,33 @@ import {
 
 const en = createOpenGeniText();
 
+describe("a call a busy voice service makes wait", () => {
+  test("says it is trying again, and asks the person to only once it gave up", () => {
+    const refused = {
+      error: "Hosted voice connection was rejected",
+      microphone: "active",
+      failureCode: "rate_limited",
+    } as const;
+    const say = (
+      status: "recovering" | "error",
+      busyRetry: { reconnecting: boolean; retryAt: null } | null,
+      t = en,
+    ) => realtimeErrorText(t, { ...refused, status, busyRetry }, "browser");
+    expect(say("recovering", { reconnecting: false, retryAt: null })).toBe(
+      "Voice calls are busy. Trying again…",
+    );
+    expect(say("recovering", { reconnecting: true, retryAt: null })).toBe(
+      "Voice calls are busy. Reconnecting…",
+    );
+    expect(say("error", null)).toBe("Voice calls are busy right now. Try again in a minute.");
+    // A host that translates, but not these words yet, still shows the reason.
+    const nb = createOpenGeniText({ locale: "nb", messages: {} });
+    expect(say("recovering", { reconnecting: false, retryAt: null }, nb)).toBe(
+      "Voice calls are busy. Trying again…",
+    );
+  });
+});
+
 describe("voice call microphone failures read in the host's words", () => {
   test.each([
     [

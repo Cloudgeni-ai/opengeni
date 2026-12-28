@@ -4,7 +4,7 @@ import { SandboxInvalidManifestPathError } from "@openai/agents/sandbox";
 import { testSettings } from "@opengeni/testing/settings";
 import { SandboxFilesystemNotFoundError } from "modal";
 import { buildAgentCapabilities } from "../src/index";
-import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal";
+import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal/session-policy";
 
 const decoder = new TextDecoder();
 

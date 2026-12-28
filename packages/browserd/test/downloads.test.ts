@@ -283,6 +283,7 @@ describe("BrowserDownloadStore", () => {
     const path = join(store.filesDirectory, "report.txt");
     await store.begin({ guid: "first", targetId: null, suggestedFilename: "report.txt" });
     await store.begin({ guid: "second", targetId: null, suggestedFilename: "report.txt" });
+    await allReceived(store, "second");
     // Chromium saved the first file, then the second replaced it before the
     // first completion was handled. Both are five bytes.
     await writeFile(path, "AAAAA");
@@ -318,6 +319,7 @@ describe("BrowserDownloadStore", () => {
       const path = join(store.filesDirectory, "report.txt");
       await store.begin({ guid: "first", targetId: null, suggestedFilename: "report.txt" });
       await store.begin({ guid: "second", targetId: null, suggestedFilename: "report.txt" });
+      await allReceived(store, "second");
       await writeFile(path, "AAAAA");
       await rename(await partial(store, "second", "BBBBB"), path);
       for (const guid of ["first", "second"]) {
@@ -363,6 +365,7 @@ describe("BrowserDownloadStore", () => {
       eventBarrier: () => barrier,
     });
     void store.begin({ guid: "second", targetId: null, suggestedFilename: "report.txt" });
+    void allReceived(store, "second");
     release();
     await Bun.sleep(0);
     expect((await store.get(firstDownloadId))?.status).toBe("in_progress");
@@ -381,11 +384,11 @@ describe("BrowserDownloadStore", () => {
   });
 
   test("an unconfirmed cancellation keeps a held download waiting for its peer", async () => {
-    let free = 1024 ** 4;
-    const { store } = await fixture({ freeDiskBytes: async () => free });
+    const { store } = await fixture();
     const path = join(store.filesDirectory, "report.txt");
     await store.begin({ guid: "first", targetId: null, suggestedFilename: "report.txt" });
     await store.begin({ guid: "second", targetId: null, suggestedFilename: "report.txt" });
+    await allReceived(store, "second");
     await writeFile(path, "AAAAA");
     await rename(await partial(store, "second", "BBBBB"), path);
     await store.progress({
@@ -395,10 +398,6 @@ describe("BrowserDownloadStore", () => {
       totalBytes: 5,
       filePath: path,
     });
-    free = 0;
-    await expect(
-      store.progress({ guid: "second", state: "inProgress", receivedBytes: 9, totalBytes: 9 }),
-    ).resolves.toEqual({ cancelReason: "download_disk_full" });
     // Chromium refused the cancellation, so the second download may still
     // have saved a file.
     await store.reject("second", "download_disk_full", "uncertain");
@@ -423,6 +422,7 @@ describe("BrowserDownloadStore", () => {
     const path = join(store.filesDirectory, "report.txt");
     await store.begin({ guid: "first", targetId: null, suggestedFilename: "report.txt" });
     await store.begin({ guid: "second", targetId: null, suggestedFilename: "REPORT.TXT" });
+    await allReceived(store, "second");
     await writeFile(path, "AAAAA");
     await rename(await partial(store, "second", "BBBBB"), path);
     await store.progress({
@@ -455,6 +455,7 @@ describe("BrowserDownloadStore", () => {
     const path = join(store.filesDirectory, "σ.txt");
     await store.begin({ guid: "first", targetId: null, suggestedFilename: "σ.txt" });
     await store.begin({ guid: "second", targetId: null, suggestedFilename: "ς.txt" });
+    await allReceived(store, "second");
     await writeFile(path, "AAAAA");
     await rename(await partial(store, "second", "BBBBB"), path);
     for (const guid of ["first", "second"]) {
@@ -475,30 +476,110 @@ describe("BrowserDownloadStore", () => {
     await store.close();
   });
 
-  test("a download still receiving data after the barrier does not hold a completion", async () => {
+  // Chromium reports all of a download's bytes received before it renames the
+  // file, so any other last report proves the file was not renamed yet, also
+  // when nothing more is ever heard of that download.
+  for (const [what, reports] of [
+    ["that has received nothing", []],
+    ["still receiving data", [[2, 100]]],
+    ["of unknown size still receiving data", [[5, 0]]],
+    [
+      "that lost its connection and starts again",
+      [
+        [5, 5],
+        [0, 5],
+      ],
+    ],
+    ["of another size with all its bytes", [[6, 6]]],
+  ] as [string, [number, number][]][]) {
+    test(`a silent download ${what} does not hold a completion`, async () => {
+      const { store } = await fixture();
+      await store.begin({ guid: "small", targetId: null, suggestedFilename: "small.txt" });
+      await store.begin({ guid: "other", targetId: null, suggestedFilename: "other.bin" });
+      for (const [receivedBytes, totalBytes] of reports)
+        await store.progress({ guid: "other", state: "inProgress", receivedBytes, totalBytes });
+      await completeSmall(store);
+      expect(await readFile((await store.completedFile(firstDownloadId)).path, "utf8")).toBe(
+        "small",
+      );
+      expect((await store.get(secondDownloadId))?.status).toBe("in_progress");
+      await store.close();
+    });
+  }
+
+  test("a download whose connection never ends stops holding a completion", async () => {
     const { store } = await fixture();
     await store.begin({ guid: "small", targetId: null, suggestedFilename: "small.txt" });
-    await store.begin({ guid: "large", targetId: null, suggestedFilename: "large.bin" });
-    const path = join(store.filesDirectory, "small.txt");
-    await rename(await partial(store, "small", "small"), path);
-    await store.progress({
-      guid: "small",
-      state: "completed",
+    await store.begin({ guid: "other", targetId: null, suggestedFilename: "small.txt" });
+    await allReceived(store, "other");
+    await allReceived(store, "other");
+    await completeSmall(store);
+    // Chromium can report a download once more after renaming its file, so
+    // one report since the bytes were kept proves nothing; two do.
+    expect((await store.get(firstDownloadId))?.status).toBe("in_progress");
+    await allReceived(store, "other");
+    expect((await store.get(firstDownloadId))?.status).toBe("in_progress");
+    await allReceived(store, "other");
+    expect((await store.get(firstDownloadId))?.status).toBe("completed");
+    expect((await store.get(secondDownloadId))?.status).toBe("in_progress");
+    await store.close();
+  });
+
+  test("a held completion is released when its peer turns out to need more data", async () => {
+    const { store } = await fixture();
+    await store.begin({ guid: "small", targetId: null, suggestedFilename: "small.txt" });
+    await store.begin({ guid: "other", targetId: null, suggestedFilename: "small.txt" });
+    await allReceived(store, "other");
+    await completeSmall(store);
+    expect((await store.get(firstDownloadId))?.status).toBe("in_progress");
+    await store.progress({ guid: "other", state: "inProgress", receivedBytes: 0, totalBytes: 5 });
+    expect((await store.get(firstDownloadId))?.status).toBe("completed");
+    await store.close();
+  });
+
+  test("a rejected download that goes on receiving data does not hold a completion", async () => {
+    const { store } = await fixture();
+    await store.begin({ guid: "small", targetId: null, suggestedFilename: "small.txt" });
+    await store.begin({ guid: "other", targetId: null, suggestedFilename: "small.txt" });
+    await allReceived(store, "other");
+    await store.reject("other", "download_disk_full", "uncertain");
+    await completeSmall(store);
+    expect((await store.get(firstDownloadId))?.status).toBe("in_progress");
+    await store.progress({ guid: "other", state: "inProgress", receivedBytes: 1, totalBytes: 5 });
+    expect((await store.get(firstDownloadId))?.status).toBe("completed");
+    await store.close();
+  });
+
+  test("a download that broke off settles and keeps how far it came", async () => {
+    const { store } = await fixture();
+    await store.begin({ guid: "cut", targetId: null, suggestedFilename: "cut.zip" });
+    await store.progress({ guid: "cut", state: "inProgress", receivedBytes: 200, totalBytes: 0 });
+    // Chromium has dropped the bytes by the time it reports the end.
+    await store.progress({ guid: "cut", state: "canceled", receivedBytes: 0, totalBytes: 0 });
+    expect(await store.get(firstDownloadId)).toMatchObject({
+      status: "cancelled",
+      receivedBytes: 200,
+      totalBytes: 0,
+    });
+    await store.close();
+  });
+
+  test("a transfer that starts again can finish with fewer bytes", async () => {
+    const { store } = await fixture();
+    await store.begin({ guid: "small", targetId: null, suggestedFilename: "small.txt" });
+    await store.progress({ guid: "small", state: "inProgress", receivedBytes: 9, totalBytes: 12 });
+    await store.progress({ guid: "small", state: "inProgress", receivedBytes: 0, totalBytes: 12 });
+    expect(await store.get(firstDownloadId)).toMatchObject({
+      status: "in_progress",
+      receivedBytes: 0,
+    });
+    await store.progress({ guid: "small", state: "inProgress", receivedBytes: 9, totalBytes: 12 });
+    await completeSmall(store);
+    expect(await store.get(firstDownloadId)).toMatchObject({
+      status: "completed",
       receivedBytes: 5,
       totalBytes: 5,
-      filePath: path,
     });
-    // Any running download may be saved as the same file, until Chromium
-    // shows it still receiving data.
-    expect((await store.get(firstDownloadId))?.status).toBe("in_progress");
-    await store.progress({
-      guid: "large",
-      state: "inProgress",
-      receivedBytes: 10,
-      totalBytes: 100,
-    });
-    expect(await readFile((await store.completedFile(firstDownloadId)).path, "utf8")).toBe("small");
-    expect((await store.get(secondDownloadId))?.status).toBe("in_progress");
     await store.close();
   });
 
@@ -506,6 +587,7 @@ describe("BrowserDownloadStore", () => {
     const { store } = await fixture();
     await store.begin({ guid: "first", targetId: null, suggestedFilename: "first.txt" });
     await store.begin({ guid: "second", targetId: null, suggestedFilename: "second.txt" });
+    await allReceived(store, "second");
     const firstPath = join(store.filesDirectory, "first.txt");
     const secondPath = join(store.filesDirectory, "second.txt");
     await rename(await partial(store, "first", "first"), firstPath);
@@ -517,17 +599,17 @@ describe("BrowserDownloadStore", () => {
       filePath: firstPath,
     });
     expect((await store.get(firstDownloadId))?.status).toBe("in_progress");
-    await rename(await partial(store, "second", "second"), secondPath);
+    await rename(await partial(store, "second", "other"), secondPath);
     await store.progress({
       guid: "second",
       state: "completed",
-      receivedBytes: 6,
-      totalBytes: 6,
+      receivedBytes: 5,
+      totalBytes: 5,
       filePath: secondPath,
     });
     const read = async (id: string) => await readFile((await store.completedFile(id)).path, "utf8");
     expect(await read(firstDownloadId)).toBe("first");
-    expect(await read(secondDownloadId)).toBe("second");
+    expect(await read(secondDownloadId)).toBe("other");
     await store.close();
   });
 
@@ -536,6 +618,7 @@ describe("BrowserDownloadStore", () => {
     const path = join(store.filesDirectory, "report.txt");
     await store.begin({ guid: "first", targetId: null, suggestedFilename: "report.txt" });
     await store.begin({ guid: "second", targetId: null, suggestedFilename: "report.txt" });
+    await allReceived(store, "second");
     await rename(await partial(store, "first", "AAAAA"), path);
     await store.progress({
       guid: "first",
@@ -555,6 +638,7 @@ describe("BrowserDownloadStore", () => {
     const path = join(store.filesDirectory, "report.txt");
     await store.begin({ guid: "first", targetId: null, suggestedFilename: "report.txt" });
     await store.begin({ guid: "second", targetId: null, suggestedFilename: "report.txt" });
+    await allReceived(store, "second");
     await rename(await partial(store, "first", "AAAAA"), path);
     await store.progress({
       guid: "first",
@@ -705,28 +789,6 @@ describe("BrowserDownloadStore", () => {
       }
     });
   }
-
-  test("a download of unknown size still receiving data does not hold a completion", async () => {
-    const { store } = await fixture();
-    await store.begin({ guid: "small", targetId: null, suggestedFilename: "small.txt" });
-    await store.begin({ guid: "stream", targetId: null, suggestedFilename: "stream.bin" });
-    const path = join(store.filesDirectory, "small.txt");
-    await rename(await partial(store, "small", "small"), path);
-    await store.progress({
-      guid: "small",
-      state: "completed",
-      receivedBytes: 5,
-      totalBytes: 5,
-      filePath: path,
-    });
-    // Nothing received yet, size unknown: it may still be saved as this file.
-    await store.progress({ guid: "stream", state: "inProgress", receivedBytes: 0, totalBytes: 0 });
-    expect((await store.get(firstDownloadId))?.status).toBe("in_progress");
-    await store.progress({ guid: "stream", state: "inProgress", receivedBytes: 7, totalBytes: 0 });
-    expect(await readFile((await store.completedFile(firstDownloadId)).path, "utf8")).toBe("small");
-    expect((await store.get(secondDownloadId))?.status).toBe("in_progress");
-    await store.close();
-  });
 
   test("adopts a named download completed before downloads were kept apart", async () => {
     const rootDirectory = await newRoot();
@@ -1129,6 +1191,32 @@ async function fixture(
 }
 
 /** A partial file as Chromium writes it before renaming it into place. */
+/** Chromium's report that all of a download's bytes are received, which it
+ * makes before renaming the file. */
+async function allReceived(store: BrowserDownloadStore, guid: string, bytes = 5): Promise<void> {
+  await store.progress({
+    guid,
+    state: "inProgress",
+    receivedBytes: bytes,
+    totalBytes: bytes,
+  });
+}
+
+/** Chromium saves and completes the download "small" as five bytes. */
+async function completeSmall(store: BrowserDownloadStore): Promise<void> {
+  const path = join(store.filesDirectory, "small.txt");
+  await rename(await partial(store, "small", "small"), path);
+  await store.progress({
+    guid: "small",
+    state: "completed",
+    receivedBytes: 5,
+    totalBytes: 5,
+    filePath: path,
+  });
+  // The events already queued are the barrier here.
+  await store.list();
+}
+
 async function partial(store: BrowserDownloadStore, guid: string, bytes: string) {
   const path = join(store.filesDirectory, `Unconfirmed ${guid}.crdownload`);
   await writeFile(path, bytes);

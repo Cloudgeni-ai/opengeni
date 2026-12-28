@@ -7,7 +7,7 @@ import {
   AttachedBrowserBridgeClient,
   defaultBrowserBridgeAuthorityFile,
 } from "../src/attached-bridge";
-import { ReconnectingAttachedBridge } from "../src/attached-cdp";
+import { ReconnectingAttachedBridge } from "../src/attached-cdp/bridge";
 
 const DEVICE_ID = "11111111-1111-4111-8111-111111111111";
 const GENERATION = "extension-generation-1";

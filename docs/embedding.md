@@ -367,7 +367,7 @@ A preset decides which features show and single keys switch them:
 | `chatList`: search, filters, projects, pins, archive, subagent rows; on the new-chat page, the project picker and recent chats | on | on | on |
 | `dock`: files, terminal, desktop, browser, artifacts, inspector | on | on | off |
 | `adminAccess`: workspace-admin access indicator and grant | on | off | off |
-| `keyboardShortcuts`: ⌘K menu, shortcut keys and the ⌘/ sheet (`newChatShortcut` is a deprecated alias) | on | off | off |
+| `keyboardShortcuts`: ⌘K menu, shortcut keys and the shortcut sheet (⌘/ or ?) (`newChatShortcut` is a deprecated alias) | on | off | off |
 | `brand`: the Opengeni row at the top of the chat list and the mobile header | on | on | off |
 | `starters`: Opengeni's suggested first tasks under the new-chat composer | on | on | off |
 | `shareLinks`: Share in the chat header, a read-only link anyone holding it can open | on | on | off |
@@ -524,9 +524,12 @@ control (`sessions:control`) plus one of these:
 - `connections:personal`: connect their own account (personal ownership only)
   and, if the integration is not on yet, turn it on for personal accounts. This
   works only for a reviewed catalog integration that signs each person in with
-  OAuth and that the organization's integration policy allows. It never covers
-  custom MCP servers, shared or workspace connections, other people's
-  connections, or removing or reconfiguring an integration, and an
+  OAuth and that the organization's integration policy allows. The person may
+  also rename, renew and remove their own connections, and a host that signs
+  its users in itself may save and renew their OAuth connection for them
+  (`POST` and `PATCH /connections` as that user, with `kind: "oauth2"`). It
+  never covers custom MCP servers, keys, shared or workspace connections,
+  other people's connections, or removing or reconfiguring an integration, and an
   organization can reserve turning integrations on for admins.
 - `connections:write` with `connections:read`: any account, shared or
   personal, turning the integration on if it is not on yet.
@@ -554,7 +557,12 @@ Opengeni user:
 
 `memberPermissions` overrides these defaults either way. The SDK never changes
 an existing member's permissions; use `updateExternalWorkspaceMember` for
-people added earlier. If the organization key's custom policy covers neither
+people added earlier. A chat may do no more than its person's permissions
+allow at that moment, except when they hold exactly these defaults, which say
+nothing about their agent: then the chat may do whatever its own permissions
+allow, for example change shared secrets if it holds `secrets:write`. To limit
+your users too, give them a permission list of your own
+([details](organization-tenancy.md#what-a-turn-may-do-for-its-person)). If the organization key's custom policy covers neither
 `connections:personal` nor `connections:write`, defaulted onboarding falls back
 to the conversation defaults instead of failing. A proxy with a
 `createSession` hook owns each chat's tools, so it reports
@@ -672,7 +680,7 @@ path, not both. Theme, density, and brand overrides remain runtime `--og-*`
 tokens; portalled surfaces copy the effective tokens from their trigger onto
 their own standalone `.og-root`.
 
-**V1: mount the router.** Import `createApp(deps)` from `@opengeni/api-router/app` (`apps/api/src/app.ts`) and mount the returned Hono app under the host's route prefix. The dependency bag is `AppDependencies` from `@opengeni/core` (`packages/core/src/dependencies.ts`): `settings`, `db`, `bus`, and `workflowClient` are required; `documentIndexer`, `documentServices`, `observability`, `managedAuth`, `sessionAuthorization`, `sandboxClient`, and `resumeBoxById` are optional host bindings. The routes remain `/v1/...` inside the mounted app. If the mount prefix makes worker loopback wrong, set `OPENGENI_MCP_INTERNAL_URL` / `settings.opengeniMcpInternalUrl`. `OPENGENI_MCP_URL` remains the sandbox/external route used by Codemode and remote placements; `firstPartyMcpInternalBaseUrl` and `firstPartyMcpBaseUrl` in `packages/config/src/index.ts` own the split.
+**V1: mount the router.** Import `createApp(deps)` from `@opengeni/api-router/app` (`apps/api/src/app.ts`) and mount the returned Hono app under the host's route prefix. The dependency bag is `AppDependencies` from `@opengeni/core` (`packages/core/src/dependencies.ts`): `settings`, `db`, `bus`, and `workflowClient` are required; `documentIndexer`, `documentServices`, `observability`, `managedAuth`, `sessionAuthorization`, `sandboxClient`, and `resumeBoxById` are optional host bindings. The routes remain `/v1/...` inside the mounted app. If the mount prefix makes worker loopback wrong, set `OPENGENI_MCP_INTERNAL_URL` / `settings.opengeniMcpInternalUrl`. `OPENGENI_MCP_URL` remains the sandbox/external route used by Codemode and remote placements; `firstPartyMcpInternalBaseUrl` and `firstPartyMcpBaseUrl` in `packages/config/src/mcp/first-party-server.ts` own the split.
 
 **V2: call core directly.** Import from `@opengeni/core` and call domain helpers without HTTP. The main session surface is:
 
@@ -697,7 +705,7 @@ controlHumanSessionWorkstream(deps, context, {
 });
 ```
 
-The create/message helpers live in `packages/core/src/domain/sessions.ts` and
+The create/message helpers live in `packages/core/src/domain/sessions/` and
 expect the documented dependency slice plus an `AccessGrant`.
 `submitComposerDraftForRequest` lives in
 `packages/core/src/application/composer-submit.ts`; it is the composer-shaped
@@ -716,7 +724,7 @@ and durable session resource set atomically. This avoids a trusted draft PUT sol
 repositories or files. Terminal control lives in
 `packages/core/src/application/session-commands.ts` and uses an explicit
 authenticated command context. Scheduled-task validation/sync helpers live in
-`packages/core/src/domain/scheduled-tasks.ts`. V2 skips Hono parsing/routing,
+`packages/core/src/domain/scheduled-tasks/`. V2 skips Hono parsing/routing,
 but it does not skip Postgres, EventBus, Temporal wakeups, or worker execution.
 
 ### Host prepare → native accept → host project
@@ -770,6 +778,11 @@ not patch or symlink the Agents dependency tree. The published type declarations
 still reference the public Agents types, so the Agents packages remain declared
 dependencies, but Opengeni's executable `dist` contains no external Agents or
 Zod import. The publish-closure guard enforces that boundary.
+
+When you bundle your server, keep every `@opengeni/*` package external.
+`@opengeni/runtime`, `@opengeni/storage` and `@opengeni/api-router` load the
+Modal, object storage and Stripe libraries from files beside them on first use,
+and a single-file bundle leaves those files behind.
 
 ### Agent configuration
 
@@ -921,7 +934,7 @@ There is no separate exported `IdentityResolver` type in this pass. A V1 host bi
 
 ### Immutable turn identity
 
-Canonical sources: `TurnInitiator` in `packages/contracts/src/index.ts`,
+Canonical sources: `TurnInitiator` in `packages/contracts/src/access/principals.ts`,
 `packages/db/src/turn-initiator.ts`, and the producer transitions in
 `packages/db/src/sessions/` / `packages/db/src/session-queue-commands.ts`.
 
@@ -1083,7 +1096,7 @@ publications with the `OpenGeniClient` methods in
 ### Session Authorization
 
 Canonical sources: `SessionAuthorizationPort` in
-`packages/contracts/src/index.ts`, the enforcement helpers in
+`packages/contracts/src/sessions/authorization.ts`, the enforcement helpers in
 `packages/core/src/session-authorization.ts`, and the mounted HTTP/MCP/SSE
 surfaces in `apps/api/src/`.
 
@@ -1197,7 +1210,7 @@ The workspace remains the operational boundary. Route and core code must use the
 
 ### Entitlements / Admit Run
 
-Canonical sources: `EntitlementsPort` in `packages/contracts/src/index.ts`, core `checkLimit`/`requireLimit` in `packages/core/src/billing/limits.ts`, worker-side `ensureRunAllowed` in `apps/worker/src/activities/agent-turn/admission.ts`.
+Canonical sources: `EntitlementsPort` in `packages/contracts/src/billing/limits.ts`, core `checkLimit`/`requireLimit` in `packages/core/src/billing/limits.ts`, worker-side `ensureRunAllowed` in `apps/worker/src/activities/agent-turn/admission.ts`.
 
 `EntitlementsPort` is:
 
@@ -1216,7 +1229,7 @@ When bound on the worker through `ActivityDependencies.entitlements`, `admitRun`
 
 ### Connection Credentials
 
-Canonical sources: `ConnectionCredentialsPort` in `packages/contracts/src/index.ts`,
+Canonical sources: `ConnectionCredentialsPort` in `packages/contracts/src/connections/credentials-port.ts`,
 the worker consumers in `apps/worker/src/activities/`, and the exact attempt
 catalog/dispatcher in `packages/runtime` and
 `apps/worker/src/activities/codemode-dispatcher.ts`.
@@ -1585,7 +1598,7 @@ that the broker audience-checks.
 
 ### Persistence
 
-Canonical sources: `packages/db/src/database.ts`, `packages/db/src/migrate.ts`, `packages/db/src/provision-roles.ts`, and `dbSearchPath` in `packages/config/src/index.ts`.
+Canonical sources: `packages/db/src/database.ts`, `packages/db/src/migrate.ts`, `packages/db/src/provision-roles.ts`, and `dbSearchPath` in `packages/config/src/settings/environment-access.ts`.
 
 Standalone uses `createDb(settings.databaseUrl)` and no search-path override. Embedded hosts can use:
 
@@ -1609,7 +1622,7 @@ principal that created it; Opengeni accepts only the exact non-inheritable,
 non-settable, superuser-granted management edge. PostgreSQL 15 and every
 uncertain or privilege-bearing edge remain fail-closed.
 
-Dedicated-schema deployments use a search path shaped like `<schema>,opengeni_private,public`; `public` stays last so pgcrypto/pgvector symbols resolve. `rlsStrategy: "force"` is the standalone posture: Opengeni connects as a non-owner role and FORCE RLS applies. `rlsStrategy: "scoped"` is the embedded owner-role posture: the host owns the isolation boundary, but Opengeni still emits the `opengeni.account_id` / `opengeni.workspace_id` GUCs on scoped queries.
+Dedicated-schema deployments use a search path shaped like `<schema>,opengeni_private,public`; `public` stays last so extensions an administrator installed there, such as pgcrypto, still resolve. pgvector is the exception: it must be in the dedicated schema, or migrations stop with `type "vector" does not exist`. The migrations install it there when their role may; otherwise an administrator runs `CREATE EXTENSION vector SCHEMA <schema>` before the first migration, and `OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR`, which checks `public`, stays unset. `rlsStrategy: "force"` is the standalone posture: Opengeni connects as a non-owner role and FORCE RLS applies. `rlsStrategy: "scoped"` is the embedded owner-role posture: the host owns the isolation boundary, but Opengeni still emits the `opengeni.account_id` / `opengeni.workspace_id` GUCs on scoped queries.
 
 ### Worker
 
@@ -1671,10 +1684,22 @@ lifecycle endpoints itself, or provide distinct per-process settings/ports.
 host-owned `db` and broker-backed `bus` so readiness and resource ownership are
 unambiguous; the lower-level factory retains standalone defaults.
 
+Readiness probes use the injected `db` unless the host passes another handle.
+`createReadinessPool(open, { probeTimeoutMs })` from `@opengeni/db` gives them a
+connection of their own that is replaced when it stops answering; `open` returns
+a `createDb` handle with `max: 1`, and `probeTimeoutMs` is the probes' timeout
+(2 seconds unless `readinessTimeoutMs` says otherwise). Pass it as
+`http: { readinessPool }` to the worker or `readinessPool` to the API
+dependencies, and close it after they stop. Without it readiness works as before.
+For an API whose requests use another pool, also pass `askShared`, one query on
+that pool: after a replacement, readiness then waits until that pool answers.
+Opengeni's own images patch the `postgres` driver. With the unpatched package a
+replaced connection stays open until its peer closes it; readiness still recovers.
+
 ### Temporal transport
 
 Canonical source: `temporalConnectionOptions(settings)` in
-`packages/config/src/index.ts`. The API workflow client, worker native
+`packages/config/src/settings/temporal.ts`. The API workflow client, worker native
 connection, workflow signaler, and engine schedule clients all use this one
 policy.
 
@@ -1696,7 +1721,7 @@ write them into a sandbox.
 ### Durable host event and usage export
 
 Canonical sources: the `HostEventSink` / `HostUsageSink` contracts in
-`packages/contracts/src/index.ts`, the host-export repository API in
+`packages/contracts/src/host-export/host-export.ts`, the host-export repository API in
 `packages/db/src/host-exports.ts`, migrations `0097_host_export_outbox.sql` and
 `0103_host_export_root_session.sql`, the immutable maintenance backfill in
 `0104_host_export_root_session_backfill.sql`, the forward-only validation and
@@ -1846,7 +1871,7 @@ events in that interval are deliberately not recoverable. Normal deploys must us
 
 Canonical sources: `PRODUCT_LIFECYCLE_FACT_ATTRIBUTES` in
 `packages/contracts/src/product-lifecycle-facts.ts`, the `HostLifecycleFactExport` contract in
-`packages/contracts/src/index.ts`, and migrations `0532_product_lifecycle_fact_export.sql` and
+`packages/contracts/src/host-export/host-export.ts`, and migrations `0532_product_lifecycle_fact_export.sql` and
 `0565_usage_analytics_presence_and_facts.sql`.
 
 A third export kind, `lifecycle_fact`, carries one content-free fact per person-level product

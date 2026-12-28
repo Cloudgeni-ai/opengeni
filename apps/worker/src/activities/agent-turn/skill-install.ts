@@ -2,14 +2,18 @@ import type { AttemptToolDefinition } from "@opengeni/codemode";
 import type { SkillSaveReceipt } from "./skill-save";
 
 /** The installer resolves/pins bytes and persists them through the shared lifecycle. */
-export function createSkillInstallAttemptToolDefinition(input: {
-  authorize: () => Promise<void>;
-  install: (request: {
-    operationId: string;
-    source: string;
-    expectedInstallationVersion?: number;
-    reason: string;
-  }) => Promise<SkillSaveReceipt>;
+export function createSkillInstallAttemptToolDefinition<Reader>(input: {
+  /** Proves the live attempt for this one call; what it answers is whose private Skills the call may read. */
+  authorize: () => Promise<Reader>;
+  install: (
+    request: {
+      operationId: string;
+      source: string;
+      expectedInstallationVersion?: number;
+      reason: string;
+    },
+    reader: Reader,
+  ) => Promise<SkillSaveReceipt>;
 }): AttemptToolDefinition {
   return {
     identity: { serverId: "opengeni", toolName: "skill_install" },
@@ -38,15 +42,18 @@ export function createSkillInstallAttemptToolDefinition(input: {
     source: "opengeni",
     approval: "none",
     execute: async (args) => {
-      await input.authorize();
-      const output = await input.install({
-        operationId: args.operationId as string,
-        source: args.source as string,
-        ...(args.expectedInstallationVersion !== undefined
-          ? { expectedInstallationVersion: args.expectedInstallationVersion as number }
-          : {}),
-        reason: args.reason as string,
-      });
+      const reader = await input.authorize();
+      const output = await input.install(
+        {
+          operationId: args.operationId as string,
+          source: args.source as string,
+          ...(args.expectedInstallationVersion !== undefined
+            ? { expectedInstallationVersion: args.expectedInstallationVersion as number }
+            : {}),
+          reason: args.reason as string,
+        },
+        reader,
+      );
       return {
         isError: false,
         content: [{ type: "text", text: JSON.stringify(output) }],

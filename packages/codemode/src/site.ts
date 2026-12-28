@@ -18,7 +18,8 @@ import {
   SITE_UI_STYLESHEET_PATH,
 } from "@opengeni/sdk/site-ui";
 
-import { CodemodeClient, CodemodeTransportError } from "./index";
+import { CodemodeClient } from "./client";
+import { CodemodeTransportError } from "./errors";
 import { environmentCodemodeClient, type CodemodeClientProvider } from "./environment";
 import { isRecord } from "@opengeni/contracts/values";
 

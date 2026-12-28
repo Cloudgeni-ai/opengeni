@@ -38,7 +38,7 @@ Then open the smallest source files that answer the question:
 
 - API routes: `apps/api/src/routes/`, plus `apps/api/src/app.ts` and `apps/api/src/index.ts`.
 - Core domain/access/billing helpers: `packages/core/src/` (`access/`, `domain/`, `billing/`, and `dependencies.ts`). These moved out of `apps/api`; API routes are HTTP adapters over `@opengeni/core`.
-- Public shapes: `packages/contracts/src/index.ts`, especially workspace, access, billing, usage, session, file, document, schedule, and MCP contracts.
+- Public shapes: the domain folders in `packages/contracts/src/`, especially workspace, access, billing, usage, session, file, document, schedule, and MCP contracts.
 - Organization API-key policy/preset normalization and all/selected shared-workspace scope:
   `packages/contracts/src/organization-access.ts`, then `packages/core/src/access/`
   and `apps/api/src/routes/api-keys.ts`. Explicit policies have exact grants;
@@ -56,7 +56,7 @@ Then open the smallest source files that answer the question:
   them as a parallel framework. Historical tables are not executable authority.
   The request-time gateway uses native connections with live caller checks, not
   fabricated sessions. See `docs/remote-mcp-credentials.md` for cutover status.
-- Config/env: `packages/config/src/index.ts`, `.env.example`, `README.md`, `AGENTS.md`.
+- Config/env: `packages/config/src/settings/`, `.env.example`, `README.md`, `AGENTS.md`.
 - Run lifecycle / goals / memory: `docs/run-lifecycle.md`, `docs/goals.md`, plus `apps/worker/src/workflows/session.ts` and `apps/worker/src/activities/agent-turn/`.
 - Feature subsystems: `docs/secrets.md` (vaults, `{{secret:…}}` references and delivery), `docs/capabilities.md` (Plugins, Skills, and the MCP catalog), and `docs/design/automations-and-events.md` (event sources and event-triggered scheduled tasks).
 - Feedback: `docs/feedback.md`, `apps/api/src/routes/feedback.ts`, and `packages/db/src/feedback.ts` own authenticated general comments and session/turn ratings, separate from agent context.
@@ -77,7 +77,7 @@ Then open the smallest source files that answer the question:
   `packages/db/src/session-background-commands.ts` before diagnosing retention.
 - Parallel title cleanup settles completed results and their separate Codex
   custody before failure recovery; pending/unknown requests remain fenced.
-- Startup telemetry: `apps/worker/src/observability-metrics.ts` separates blocking
+- Startup telemetry: `apps/worker/src/observability-metrics/` separates blocking
   preparation from background MCP work. Phase durations can overlap; use durable
   milestones for elapsed startup latency. Runtime stream initialization is not
   the provider wire-dispatch milestone. See `docs/run-lifecycle.md`.
@@ -195,7 +195,7 @@ Keep these concepts straight while working:
   change runtime wake timing, child-result selection, or approval authority.
 - **Admission block**: a non-transient preclaim persistence rejection parks accepted work without failing or consuming it. Inspect `sessions.admission_block`, the worker classifier and `docs/run-lifecycle.md`; authorized Resume or new Send/Steer explicitly rechecks, never grants missing authority. Operational DB failures retain timed recovery.
 - **Control observation**: unavailable scoped reads are not deletion or idle truth; exact still-owned attempts are not successor admission. Versioned observers wait on signals/bounded control timers, retain outbox obligations, and inspect exact Temporal identity without replacing physical-writer proof. See `docs/run-lifecycle.md` before changing these paths.
-- **Session memory (three stores, three jobs)**: `session_history_items` is exact accepted conversation truth fed to the model (default read path); `agent_run_states` is the serialized RunState blob, used only to resume a turn paused for a human approval; `session_events` is the exact append-only human-audit timeline for accepted payloads and is never fed back to the model. Protocol/size projections are deterministic and must not classify or rewrite content. Sandbox recovery state lives separately in `sandbox_session_envelopes`. See `docs/run-lifecycle.md`.
+- **Session memory (three stores, three jobs)**: `session_history_items` is exact accepted conversation truth fed to the model (default read path); `agent_run_states` holds the pending-approval and human-input snapshots of a turn paused for a person (its open calls are in `session_pending_tool_calls`; no SDK RunState is stored or restored); `session_events` is the exact append-only human-audit timeline for accepted payloads and is never fed back to the model. Protocol/size projections are deterministic and must not classify or rewrite content. Sandbox recovery state lives separately in `sandbox_session_envelopes`. See `docs/run-lifecycle.md`.
 - **Vault**: organization-, workspace-, user- (Only me) or task-owned collection of items with authenticated-encrypted, versioned fields (or a linked 1Password/host provider vault). Agents use values only through `{{secret:…}}` references resolved at the execution boundary under the acting human's reach and the session's vault policy; nothing is injected into sandbox env. Plaintext reveal is a separate `secrets:read` operation with metadata-only audit. See `docs/secrets.md`.
 - **Event log**: append-only session timeline with per-session sequence numbers. It supports replay, SSE reconnect, UI timeline projection, and auditing.
 - **SSE/NATS split**: Postgres is replay/source of truth. NATS is live fanout. If live events are missed, API should backfill from Postgres by sequence.
@@ -214,7 +214,7 @@ Keep these concepts straight while working:
 
 For architecture, documentation, implementation, debugging, or operational work, create a current picture from code:
 
-1. Read `AGENTS.md` and `README.md` for operator intent and warnings.
+1. Read `AGENTS.md` and `README.md` for operator intent and warnings, then the file in `docs/rules/` for the area you change.
 2. Read contracts for names and public shapes.
 3. Read API routes for current endpoints and behavior.
 4. Read DB schema and event append/list code for durable state and ordering.
@@ -346,8 +346,8 @@ The executable contract is `.github/workflows/source-admission.yml` plus
 `scripts/check-source-admission.mjs`: freeze-head admission applies only to
 `hotfix/*` PRs into `production`. Ordinary PRs into `main` use focused CI
 without that workflow. Immutable stale-event hotfix heads remain admissible
-while protected `production` advances. `AGENTS.md` owns the full repository
-delivery invariant.
+while protected `production` advances. `docs/rules/delivery.md` owns the full
+repository delivery invariant.
 
 After edits, run the smallest relevant verification first, then broader checks if behavior crosses boundaries. Common checks are:
 
@@ -544,7 +544,7 @@ Use careful wording:
 - "Agents SDK runs in worker activities" if runtime calls remain in worker activity code.
 - "Sandbox backend is pluggable" if backend selection and SDK client wiring remain configurable.
 - "MCP tools are pluggable" if MCP server config and tool refs remain.
-- "The first-party docs MCP exposes Knowledge retrieval tools" only after verifying the `docs` allowed tool list in `packages/config/src/index.ts`.
+- "The first-party docs MCP exposes Knowledge retrieval tools" only after verifying the `docs` allowed tool list in `packages/config/src/mcp/first-party-server.ts`.
 
 Avoid absolute claims until verified in current code:
 

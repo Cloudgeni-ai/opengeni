@@ -105,6 +105,12 @@ describe("automatic compaction when the fixed request floor is above its trigger
     >["client"];
     const productionRuntime = createProductionAgentRuntime({ model: scriptedModel });
     const toolResults: string[] = [];
+    const stream: {
+      callsBefore: number;
+      contextSignal: NonNullable<
+        Parameters<OpenGeniRuntime["runStream"]>[3]
+      >["contextCompactionSignal"];
+    } = { callsBefore: 0, contextSignal: undefined };
     const runtime: OpenGeniRuntime = {
       ...productionRuntime,
       configure: () => undefined,
@@ -131,6 +137,11 @@ describe("automatic compaction when the fixed request floor is above its trigger
           hostedWebSearch: false,
         },
       }),
+      runStream: async (agent, prepared, settings, options) => {
+        stream.callsBefore = scriptedModel.calls;
+        stream.contextSignal = options?.contextCompactionSignal;
+        return await productionRuntime.runStream(agent, prepared, settings, options);
+      },
       buildAgent: (...args: Parameters<typeof productionRuntime.buildAgent>) => {
         const agent = productionRuntime.buildAgent(...args);
         agent.tools.push(
@@ -139,21 +150,16 @@ describe("automatic compaction when the fixed request floor is above its trigger
             description: "Do one checklist step.",
             parameters: z.object({ step: z.number() }),
             execute: async ({ step }) => {
-              // A real tool takes long enough for the worker to record the
+              // A real tool takes long enough for the worker to keep this
               // response's provider usage before the next request is
-              // prepared; this instant fixture waits for that explicitly.
-              const deadline = Date.now() + 15_000;
-              while (Date.now() < deadline) {
-                const usage = (
-                  await listSessionEvents(client.db, workspaceId, session.id, {
-                    after: 0,
-                    limit: 1_000,
-                  })
-                ).filter((event) => event.type === "agent.model.usage").length;
-                if (usage >= scriptedModel.calls + summaryModel.calls) break;
-                await Bun.sleep(10);
+              // prepared; this instant fixture waits for exactly that. The
+              // usage event is visible earlier, so it is not a safe sign.
+              const responses = scriptedModel.calls - stream.callsBefore;
+              const deadline = Date.now() + 60_000;
+              while ((stream.contextSignal?.()?.revision ?? 0) < responses) {
+                if (Date.now() > deadline) throw new Error("the response's usage never arrived");
+                await Bun.sleep(5);
               }
-              await Bun.sleep(50);
               const result = `Result of checklist step ${step}: ${"observed detail ".repeat(
                 Math.ceil(input.toolOutputChars / 16),
               )}`.slice(0, input.toolOutputChars);

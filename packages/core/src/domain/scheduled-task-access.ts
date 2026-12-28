@@ -65,7 +65,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { hasPermission, requirePermission, type AccessGrantAuthorization } from "../access";
 import type { ObjectStorageDependency } from "../dependencies";
-import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "./capabilities/runtime-servers";
 import { signedOutMcpAccounts, type SignedOutMcpAccount } from "./mcp-account-bindings";
 import {
   availableMcpAccountBindings,
@@ -76,13 +76,11 @@ import {
 import { scheduledTaskRunTools, withWorkspaceDefaultMcpTools } from "./resources";
 import { requireVisibleScheduledTask } from "./scheduled-task-audience";
 import { isSignedInSchedulePerson } from "./scheduled-task-run-as";
-import {
-  assertScheduledTaskMutationOwner,
-  scheduledConnectionTools,
-  updateScheduledTaskForApi,
-  validatedScheduledTaskUpdate,
-} from "./scheduled-tasks";
-import { settingsWithSessionMcpServerMetadata } from "./sessions";
+import { assertScheduledTaskMutationOwner } from "./scheduled-tasks/task-authority";
+import { scheduledConnectionTools } from "./scheduled-tasks/agent";
+import { updateScheduledTaskForApi } from "./scheduled-tasks/update-request";
+import { validatedScheduledTaskUpdate } from "./scheduled-tasks/update";
+import { settingsWithSessionMcpServerMetadata } from "./sessions/mcp-servers";
 
 const ALWAYS_ATTACHED_CONNECTOR = "opengeni";
 

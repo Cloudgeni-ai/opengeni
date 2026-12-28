@@ -14,6 +14,19 @@ const MANAGED_EMAIL_ERROR_CLASS_PATTERN = /^[a-z0-9_-]{1,64}$/;
 
 const MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
+// The request field a provider named in its refusal, only from the fields an
+// email send has; never the provider's message text.
+const MANAGED_EMAIL_PROVIDER_ERROR_FIELDS = new Set([
+  "to",
+  "from",
+  "subject",
+  "html",
+  "text",
+  "reply_to",
+  "tags",
+  "scheduled_at",
+]);
+
 // The SMTP transport's own Message-ID: a digest of the delivery key at the
 // deployment's sender domain, never a recipient or provider-supplied value.
 const MANAGED_EMAIL_MESSAGE_ID_PATTERN = /^<og\.[0-9a-f]{40}@[a-z0-9.-]{1,253}>$/;
@@ -35,6 +48,8 @@ export function projectManagedEmailDeliveryDiagnosticAttributes(
     emailKind,
     emailProvider,
     providerErrorName,
+    providerErrorField,
+    reservedRecipientDomain,
     senderDomain,
     emailMessageId,
     builtInSender,
@@ -58,6 +73,11 @@ export function projectManagedEmailDeliveryDiagnosticAttributes(
     MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN.test(providerErrorName)
       ? { providerErrorName }
       : {}),
+    ...(typeof providerErrorField === "string" &&
+    MANAGED_EMAIL_PROVIDER_ERROR_FIELDS.has(providerErrorField)
+      ? { providerErrorField }
+      : {}),
+    ...(reservedRecipientDomain === true ? { reservedRecipientDomain } : {}),
     ...(typeof senderDomain === "string" && MANAGED_EMAIL_SENDER_DOMAIN_PATTERN.test(senderDomain)
       ? { senderDomain }
       : {}),

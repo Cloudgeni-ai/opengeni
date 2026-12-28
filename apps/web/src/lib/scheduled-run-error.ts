@@ -6,8 +6,11 @@ import { automationRunErrorText } from "@opengeni/react/automations";
  * embeddable Automations panel: a known reason code reads as a sentence that
  * names the fix where there is one, and an unknown code never shows as code.
  */
-export function scheduledRunErrorText(error: string): string {
-  return automationRunErrorText(t, error);
+export function scheduledRunErrorText(
+  error: string,
+  options: { chatDeleted?: boolean | undefined } = {},
+): string {
+  return automationRunErrorText(t, error, options);
 }
 
 /** A recorded skip, not a claim about the chat's live control state. */

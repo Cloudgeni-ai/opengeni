@@ -1,4 +1,4 @@
-import type { ChatClient } from "@opengeni/sdk";
+import type { ChatClient, ToolReviewEdits } from "@opengeni/sdk";
 import type { McpElicitationAnswer, SessionControlResponse, SessionEvent } from "@opengeni/sdk";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { useEmbeddedSession, type EmbeddedSessionClientOverride } from "../session-context";
@@ -13,6 +13,8 @@ export type ApprovalDecisionOptions = {
    * several approvals can tell which ones failed and why. `error` is set either way.
    */
   throwOnError?: boolean | undefined;
+  /** The person's own version of an email they approve (`ToolActionReview.editable`). */
+  edits?: ToolReviewEdits | undefined;
 };
 
 export type UseSessionControlResult = {
@@ -109,7 +111,13 @@ export function useSessionControl(
       if (!sessionId) {
         return null;
       }
-      const decisionKey = JSON.stringify([approvalId, decision, message ?? null, answer ?? null]);
+      const decisionKey = JSON.stringify([
+        approvalId,
+        decision,
+        message ?? null,
+        answer ?? null,
+        decisionOptions.edits ?? null,
+      ]);
       if (pendingApproval.current?.decisionKey !== decisionKey) {
         pendingApproval.current = {
           targetKey: approvalTargetKey,
@@ -126,6 +134,7 @@ export function useSessionControl(
             decision,
             ...(message !== undefined ? { message } : {}),
             ...(answer !== undefined ? answer : {}),
+            ...(decisionOptions.edits ? { edits: decisionOptions.edits } : {}),
             clientEventId,
           });
         } catch (cause) {

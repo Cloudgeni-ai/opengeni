@@ -32,7 +32,7 @@ import type { SandboxFileDownload } from "../sandbox-setup/file-downloads";
 import type { RigSetupDescriptor } from "../sandbox-setup/lifecycle-hooks";
 import type { ManagedCodemodeClientDownload } from "../sandbox/codemode-client";
 import type { CredentialEnvironment } from "../sandbox/credential-profile-delivery";
-import type { TurnToolCancellationFence } from "../sandbox/turn-tool-cancellation";
+import type { TurnToolCancellationFence } from "../sandbox/turn-tool-cancellation/types";
 import type { SkillCatalogDescriptor } from "../skill-catalog";
 import type { ToolOutputSecretRedaction } from "../tool-output-secret-redaction";
 import type { ToolResultFollowUp } from "../tool-result-follow-up";
@@ -109,6 +109,11 @@ export type BuildAgentOptions = {
    * omitted keeps it conditioned on being a sub-session.
    */
   subSession?: boolean;
+  /**
+   * The agent also has `decision_card`: `request_human_input` then says when to
+   * use which, and takes a priority. Omitted or false keeps today's bytes.
+   */
+  decisionCards?: boolean;
   /**
    * The session is unattended (frozen at create): no person will see or answer
    * a question until the task ends. Both compositions say so, and the

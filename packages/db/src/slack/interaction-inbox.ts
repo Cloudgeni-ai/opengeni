@@ -103,42 +103,6 @@ export async function settleSlackInteractionInbox(
   });
 }
 
-export async function saveSlackInteractionInboxReactionCheckpoint(
-  db: Database,
-  input: {
-    entry: Pick<
-      SlackInteractionInboxEntry,
-      "id" | "accountId" | "workspaceId" | "connectionId" | "providerEventId" | "providerMessageId"
-    >;
-    claimHolderId: string;
-    checkpoint: unknown;
-  },
-): Promise<boolean> {
-  return await withRlsContext(db, input.entry, async (scopedDb) => {
-    const rows = await scopedDb
-      .update(schema.slackInteractionInbox)
-      .set({
-        reactionContextCheckpoint: input.checkpoint,
-        updatedAt: sql`now()`,
-      })
-      .where(
-        and(
-          eq(schema.slackInteractionInbox.id, input.entry.id),
-          eq(schema.slackInteractionInbox.accountId, input.entry.accountId),
-          eq(schema.slackInteractionInbox.workspaceId, input.entry.workspaceId),
-          eq(schema.slackInteractionInbox.connectionId, input.entry.connectionId),
-          eq(schema.slackInteractionInbox.providerEventId, input.entry.providerEventId),
-          eq(schema.slackInteractionInbox.providerMessageId, input.entry.providerMessageId),
-          eq(schema.slackInteractionInbox.triggerKind, "reaction"),
-          eq(schema.slackInteractionInbox.claimHolderId, input.claimHolderId),
-          eq(schema.slackInteractionInbox.status, "processing"),
-        ),
-      )
-      .returning({ id: schema.slackInteractionInbox.id });
-    return rows.length === 1;
-  });
-}
-
 export async function releaseSlackInteractionInbox(
   db: Database,
   input: {

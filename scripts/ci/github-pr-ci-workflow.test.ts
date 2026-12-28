@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { GENERATED_ARTIFACT_CHECKS } from "./check-generated-artifacts";
+import { PR_PATCH_SHARDS, PR_SHARED_SHARD_CAP } from "./pr-fast-plan";
 
 const workflow = (name: string) =>
   Bun.YAML.parse(readFileSync(`.github/workflows/${name}.yml`, "utf8")) as any;
@@ -136,7 +137,16 @@ test("PR shared-module tests run the plan's shards through the fast checks' unit
   expect(job.if).toBe(
     "${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.shared_count != '0' }}",
   );
-  expect(job["timeout-minutes"]).toBe(15);
+  // Only a dependency-patch PR has more shards than the ordinary cap; those
+  // are Batch's unit shards and get its limits.
+  expect(PR_PATCH_SHARDS).toBeGreaterThan(PR_SHARED_SHARD_CAP);
+  expect(job["timeout-minutes"]).toBe(workflow("ci").jobs["unit-shards"]["timeout-minutes"]);
+  const shard = job.steps.find((s: any) => s.name === "Test the shared modules' direct unit files");
+  expect(shard.env.SHARD_SECONDS).toBe(
+    `\${{ matrix.total > ${PR_SHARED_SHARD_CAP} && 1200 || 840 }}`,
+  );
+  expect(shard.run).toContain('--timeout-seconds "$SHARD_SECONDS" --');
+  expect(shard.run).toContain('exit "$code"');
   expect(job.strategy["fail-fast"]).toBe(false);
   expect(job.strategy.matrix.include).toBe("${{ fromJSON(needs.plan.outputs.shared_matrix) }}");
   const plan = jobs.plan.steps.find((step: any) => step.id === "plan").run as string;
@@ -154,6 +164,22 @@ test("PR shared-module tests run the plan's shards through the fast checks' unit
   const checkout = (j: any) => j.steps.find((s: any) => s.uses?.startsWith("actions/checkout@"));
   expect(checkout(job).with).toEqual(checkout(jobs.fast).with);
   expect(checkout(job).with["fetch-depth"]).toBe(0);
+  // Complete history without old file contents, which no job may lack silently:
+  // scripts/ci/git-blobs.ts fetches the ones that are read.
+  for (const j of [jobs.plan, jobs.fast, job]) {
+    expect(checkout(j).with["fetch-depth"]).toBe(0);
+    expect(checkout(j).with.filter).toBe("blob:none");
+    // This workflow also runs heads older than git-blobs.ts, whose planners
+    // select less when a read fails: they get the same checkout unfiltered.
+    const older = "${{ hashFiles('scripts/ci/git-blobs.ts') == '' }}";
+    const at = j.steps.indexOf(checkout(j));
+    const [discard, full] = j.steps.slice(at + 1, at + 3);
+    expect(discard).toMatchObject({ if: older, run: "rm -rf .git" });
+    expect(full.if).toBe(older);
+    expect(full.uses).toBe(checkout(j).uses);
+    const { filter: _, ...unfiltered } = checkout(j).with;
+    expect(full.with).toEqual(unfiltered);
+  }
   expect(readFileSync("scripts/ci/pr-fast-plan.ts", "utf8")).toContain(
     "prSharedUnitTests: shared.unitTests",
   );
@@ -482,7 +508,7 @@ test("PR runs Agent CI's PR subset at the exact head when agent paths change", (
   const agent = workflow("agent-ci");
   expect(agent.on.workflow_call.inputs.ref.required).toBe(true);
   expect(agent.on.workflow_call.inputs.pr.default).toBe(false);
-  // The PR subset: fmt + clippy, Rust 1.82, and Linux and Windows test + build.
+  // The PR subset: fmt + clippy, Rust 1.82, and test + build on every OS.
   for (const name of ["lint", "msrv", "test"]) {
     expect(agent.jobs[name].if ?? "").not.toContain("inputs.pr");
     const checkout = agent.jobs[name].steps.find((s: any) =>
@@ -490,7 +516,11 @@ test("PR runs Agent CI's PR subset at the exact head when agent paths change", (
     );
     expect(checkout.with.ref).toBe("${{ inputs.ref }}");
   }
-  expect(agent.jobs.test.strategy.matrix.os).toContain('"ubuntu-24.04","windows-latest"');
+  expect(agent.jobs.test.strategy.matrix.os).toEqual([
+    "ubuntu-24.04",
+    "macos-26",
+    "windows-latest",
+  ]);
   for (const name of ["cua-linux", "cua-windows", "native-command-supervisor", "install-smoke"])
     expect(agent.jobs[name].if).toStartWith("${{ !inputs.pr && ");
 });

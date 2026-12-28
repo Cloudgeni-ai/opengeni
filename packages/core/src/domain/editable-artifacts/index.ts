@@ -10,5 +10,4 @@ export * from "./service";
 export * from "./snapshot-verifier";
 export * from "./snapshot-compaction";
 export * from "./snapshot-verifier-genesis";
-export * from "./snapshot-verifier-materialization";
 export * from "./types";

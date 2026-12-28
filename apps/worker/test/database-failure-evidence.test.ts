@@ -8,10 +8,8 @@ import {
 } from "@opengeni/db";
 import { RoutingMutationOutcomeUnknownError } from "@opengeni/runtime";
 import { MandatoryHistoryPersistenceError } from "../src/activities/agent-turn/quiescence";
-import {
-  agentRunFailurePayload,
-  postClaimDatabaseRecoveryFailure,
-} from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { postClaimDatabaseRecoveryFailure } from "../src/activities/agent-turn/errors/database";
 
 test("unwrapped database failures retain SQLSTATE and identifiers without expanding nested content", () => {
   const driver = Object.assign(

@@ -35,7 +35,8 @@ export function exportTables(worksheet: Worksheet, target: ExcelJS.Worksheet): v
     const values = table.range.values;
     const firstRow = values[0] ?? [];
     const columns = firstRow.map((value, index) => ({
-      name: String(value ?? `Column${index + 1}`),
+      // ExcelJS writes the column names over the header cells.
+      name: exportCellValue(String(value ?? `Column${index + 1}`)) as string,
       filterButton: table.showFilterButton,
     }));
     if (columns.length === 0) continue;

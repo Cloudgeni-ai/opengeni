@@ -1,7 +1,7 @@
 import type { ManagedAccount, Workspace } from "@opengeni/contracts";
 import { and, desc, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withRlsContext, withWorkspaceRls } from "../database";
+import { type Database, withRlsContext, readInWorkspace } from "../database";
 import { joinedWorkspaceIsNotPersonal } from "../personal-workspace-membership";
 import {
   mapAccount,
@@ -22,7 +22,7 @@ export async function getWorkspace(db: Database, workspaceId: string): Promise<W
   if (!row) return null;
   // Bootstrap metadata is not RLS-protected. It does not by itself establish
   // that the complete workspace is readable in the caller's database scope.
-  return await withWorkspaceRls(db, row.id, async (scopedDb) => {
+  return await readInWorkspace(db, row.id, async (scopedDb) => {
     const control = await readWorkspaceControlProjection(scopedDb, row.id);
     if (!control) return null;
     return mapWorkspace(row, control, await readWorkspaceKindProjection(scopedDb, row));

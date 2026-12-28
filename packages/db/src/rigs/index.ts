@@ -6,6 +6,9 @@ export {
   getRigChange,
   updateRigChangeStatus,
   beginRigChangeVerificationAttempt,
+  settleEndedRigChangeVerification,
+  verifyingRigChangesAvailable,
+  listVerifyingRigChanges,
 } from "./changes";
 export {
   type RigProviderImageBuildClaim,
@@ -16,6 +19,8 @@ export {
   RigChangeTransitionError,
   RigActiveVersionChangedError,
   RigChangeAlreadyVerifyingError,
+  RigVerificationSupersededError,
+  type RigVerificationRunIdentity,
   RigImageOverrideUnsupportedError,
   type RigVersionContentInput,
   createRig,
@@ -25,7 +30,6 @@ export {
   getRigByName,
   updateRig,
   deleteRig,
-  deleteRigIfNoActiveSessions,
   updateScopedRig,
   revokeScopedRig,
   type OrganizationComputeReachInput,
@@ -34,7 +38,6 @@ export {
   type OrganizationComputeSummaryRow,
   listOrganizationCompute,
   countRigs,
-  countSessionsUsingRig,
   getWorkspaceDefaultRigId,
 } from "./rigs";
 export {
@@ -46,8 +49,6 @@ export {
   getRigVersion,
   getScheduledScopedRigVersionMetadata,
   materializeRigVersionForAttempt,
-  getRigVersionHealth,
   getRigVersionById,
-  getRigName,
   activateRigVersion,
 } from "./versions";

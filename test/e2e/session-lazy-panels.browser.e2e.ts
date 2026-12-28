@@ -125,9 +125,9 @@ describe("production session conditional loading", () => {
     ).join("\n");
     expect(eagerSource).not.toMatch(/["'`]credit-card["'`]/u);
     expect(eagerSource).not.toMatch(/["'`]fingerprint-pattern["'`]/u);
-    // The composer's Plus glyph shares the existing primitives request.
+    // The composer's Plus glyph shares the request of the helpers every page loads.
     const sharedGlyphs = Object.values(manifest).find(
-      (entry) => entry.name === "session-shared-primitives",
+      (entry) => entry.name === "barrel-shared-helpers",
     )!;
     expect(await readFile(`${repoRoot}/apps/web/dist/${sharedGlyphs.file}`, "utf8")).toMatch(
       /["'`]plus["'`]/u,

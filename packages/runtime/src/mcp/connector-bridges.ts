@@ -19,7 +19,8 @@ import {
   type FinanceOperationsODataMcpBridgeContext,
   isFinanceOperationsMcpConfig,
 } from "../finance-operations-odata-mcp";
-import { GMAIL_REST_MCP_BRIDGE_ADAPTER, type GmailRestMcpBridgeContext } from "../gmail-rest-mcp";
+import { GMAIL_REST_MCP_BRIDGE_ADAPTER } from "../gmail-rest-mcp";
+import { type GmailRestMcpBridgeContext } from "../gmail-rest-mcp/types";
 import {
   GOOGLE_CALENDAR_REST_MCP_BRIDGE_ADAPTER,
   type GoogleCalendarRestMcpBridgeContext,

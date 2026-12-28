@@ -757,10 +757,23 @@ test("inventory includes zero-use and terminal runs; the shared metric increment
   ]);
   const settings = testSettings();
   const metricApp = new Hono();
-  registerPrometheusMetricsRoute(metricApp, { prometheusMetrics: async () => "" }, () =>
+  registerPrometheusMetricsRoute(
+    metricApp,
+    { prometheusMetrics: async () => "" },
     automationRunMetrics(client.db, settings),
   );
-  const metrics = async () => (await metricApp.request("/metrics")).text();
+  // A scrape answers with the last counts read; wait for one read after now.
+  const metrics = async () => {
+    const from = Date.now() / 1000;
+    for (;;) {
+      const text = await (await metricApp.request("/metrics")).text();
+      const refreshed = text.match(
+        /^opengeni_automation_runs_refreshed_timestamp_seconds\S* (.+)$/m,
+      );
+      if (Number(refreshed?.[1] ?? 0) >= from) return text;
+      await Bun.sleep(10);
+    }
+  };
   const count = (text: string, kind: string, outcome: string) =>
     Number(
       text.match(
@@ -954,7 +967,9 @@ test("inventory includes zero-use and terminal runs; the shared metric increment
     pending: false,
     runs: String(count(beforeCompaction, "once", "failed")),
   });
-  expect(await metrics()).toBe(beforeCompaction);
+  const counts = (text: string) =>
+    text.split("\n").filter((line) => line.startsWith("opengeni_automation_runs_total{"));
+  expect(counts(await metrics())).toEqual(counts(beforeCompaction));
   const withoutScheduleRead = await bearer(scope, ["billing:read", "sessions:read"]);
   const noAccess = await app.request(path(scope, true, "usage", "range=24h"), {
     headers: { authorization: withoutScheduleRead },

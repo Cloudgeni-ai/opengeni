@@ -179,35 +179,6 @@ export async function getSiteSqlDatabase(
   });
 }
 
-/** Turn a Site's database on or off; the definitions and data are kept either way. */
-export async function setSiteSqlEnabled(
-  db: Database,
-  scope: SiteSqlScope,
-  enabled: boolean,
-  actor: string,
-): Promise<SiteSqlDatabase> {
-  return scoped(db, scope, async (tx) => {
-    await rawRows(
-      tx,
-      sql`insert into site_sql_databases
-          (account_id, workspace_id, site_id, enabled, created_by, updated_by)
-        values (${scope.accountId}, ${scope.workspaceId}, ${scope.siteId}, ${enabled}, ${actor}, ${actor})
-        on conflict (workspace_id, site_id) do update set
-          enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = now()
-        returning site_id`,
-    );
-    await rawRows(
-      tx,
-      sql`insert into site_sql_usage (account_id, workspace_id, site_id)
-        values (${scope.accountId}, ${scope.workspaceId}, ${scope.siteId})
-        on conflict (workspace_id, site_id) do nothing
-        returning site_id`,
-    );
-    const [row] = await rawRows<DatabaseRow>(tx, selectDatabase(scope, false));
-    return toDatabase(row!);
-  });
-}
-
 /**
  * Turn a Site's database on or off and set who it is for, in one
  * transaction holding the database row lock (which shared-account writes

@@ -44,6 +44,8 @@ const ALLOWED_RUNTIME_SUBPATHS = new Set([
   // Bounded first-party Google Calendar transport adapter, shaped like Gmail's:
   // only an erased MCPServer type import from the Agents SDK.
   "@opengeni/runtime/google-calendar-rest-mcp",
+  // Repairs a tools/list result with one malformed tool. No runtime imports.
+  "@opengeni/runtime/mcp-list-repair",
   "@opengeni/runtime/mcp-network",
   // Stateless single model calls (the Chat Completions endpoint). Exposes one
   // bounded model request, provider binding resolution and usage

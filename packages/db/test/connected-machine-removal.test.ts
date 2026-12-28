@@ -336,13 +336,22 @@ describe("connected machine removal lifecycle", () => {
       update sessions set active_sandbox_id = ${machine.id}, active_epoch = active_epoch + 1
       where id = ${session.id}`;
 
-    const removed = await removeEnrollment(db, {
+    const removal = {
       accountId,
       workspaceId: originWorkspaceId,
       enrollmentId: enrollment.id,
       operationKey: "cross-workspace-detach",
+    };
+    // The caller asks from the machine's workspace, which can't open that chat.
+    expect(await removeEnrollment(db, removal)).toMatchObject({
+      outcome: "removed",
+      removed: true,
+      dependentSessions: [{ id: session.id, title: null }],
     });
-    expect(removed).toMatchObject({
+    // The same removal, asked from the chat's own workspace, names it.
+    expect(
+      await removeEnrollment(db, { ...removal, callerWorkspaceId: targetWorkspace!.id }),
+    ).toMatchObject({
       outcome: "removed",
       removed: true,
       dependentSessions: [{ id: session.id, title: AUTOMATIC_SESSION_TITLE_FALLBACK }],
@@ -512,7 +521,9 @@ describe("connected machine removal lifecycle", () => {
       }[]
     >`
       select id, status, active_turn_id, queue_version, queue_head_position,
-             queue_tail_position, last_sequence
+             queue_tail_position,
+             (select c.last_sequence from session_event_cursors c where c.session_id = sessions.id)
+               as last_sequence
       from sessions where id = ${session.id}`;
     const removedAfterTurn = await removeEnrollment(db, {
       accountId,
@@ -543,7 +554,9 @@ describe("connected machine removal lifecycle", () => {
       }[]
     >`
       select id, active_sandbox_id, active_epoch, sandbox_backend, status, active_turn_id,
-             queue_version, queue_head_position, queue_tail_position, last_sequence
+             queue_version, queue_head_position, queue_tail_position,
+             (select c.last_sequence from session_event_cursors c where c.session_id = sessions.id)
+               as last_sequence
       from sessions where id in (${session.id}, ${secondSession.id}) order by created_at, id`;
     expect(movedSessions.map((row) => [row.id, row.active_sandbox_id, row.active_epoch])).toEqual([
       [session.id, null, routed.pointer!.activeEpoch + 1],

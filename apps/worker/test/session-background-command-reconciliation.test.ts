@@ -12,10 +12,12 @@ import type {
 } from "@opengeni/db/session-background-commands";
 import type { ControlRpc } from "@opengeni/runtime/sandbox";
 import {
+  CONNECTED_COMMAND_LOSS_REASONS,
+  connectedCommandLostReason,
   connectedCommandProofFromStatus,
   probeConnectedMachineBackgroundCommand,
-  replayConnectedCommandOutput,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/connected-commands";
+import { replayConnectedCommandOutput } from "../src/activities/sandbox-lease";
 
 function claim(state: "running" | "stopping"): ConnectedMachineBackgroundCommandClaim {
   return {
@@ -333,5 +335,26 @@ describe("Connected Machine background-command reconciliation", () => {
     expect(() =>
       connectedCommandProofFromStatus(status(OpState.OP_STATE_COMPLETE), new Date()),
     ).toThrow("completed without an exit record");
+  });
+
+  test("every loss reason a runner can report is classified and counted by name", () => {
+    const values = Object.values(OpLostReason).filter(
+      (value): value is OpLostReason => typeof value === "number",
+    );
+    // A runner reason added to the protocol fails here until it is classified.
+    expect(
+      Object.fromEntries(
+        values.map((value) => [OpLostReason[value], connectedCommandLostReason(value)]),
+      ),
+    ).toEqual({
+      OP_LOST_REASON_UNSPECIFIED: "op_lost_unspecified",
+      OP_LOST_REASON_EVICTED: "op_lost_evicted",
+      OP_LOST_REASON_AGENT_RESTARTED: "op_lost_agent_restarted",
+      OP_LOST_REASON_RELEASED: "op_lost_unspecified",
+      OP_LOST_REASON_MACHINE_RESTARTED: "op_lost_machine_restarted",
+    });
+    for (const value of values) {
+      expect(CONNECTED_COMMAND_LOSS_REASONS).toContain(connectedCommandLostReason(value));
+    }
   });
 });

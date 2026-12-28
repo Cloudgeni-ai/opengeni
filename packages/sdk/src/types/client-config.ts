@@ -179,9 +179,9 @@ export type ClientConfig = {
   /** Session proxy sandbox-path download opt-in; absent on native deployments. */
   sandboxFiles?: boolean | undefined;
   /**
-   * `false` when a host's session proxy turns live voice off
-   * (`createSessionProxyHandler({ realtimeVoice: false })`), so UIs hide the
-   * voice button; `true` when the host explicitly offers it to end users
+   * `false` when the host turns live voice off in the client config it serves,
+   * so UIs hide the voice button (this refuses no call: a session proxy does
+   * that with `refuse` on the realtime routes); `true` when the host explicitly offers it to end users
    * (embedded stock UIs then show the button). Otherwise absent: availability
    * comes from the workspace's realtime model catalog.
    */
@@ -237,9 +237,14 @@ export type ClientConfig = {
   inferenceFeatures?: InferenceFeatureAvailability[] | undefined;
   /**
    * Present only when this deployment archives idle sessions: after `idleDays`
-   * without activity a session (unless kept live) becomes read-only.
+   * without activity a session (unless kept live) becomes read-only. That is
+   * the deployment's standard; a workspace's own `sessionArchiveIdleDays`
+   * setting replaces it, up to `maxIdleDays`. Older servers omit `maxIdleDays`
+   * and have no workspace setting.
    */
-  sessionArchive?: { enabled: true; idleDays: number } | undefined;
+  sessionArchive?:
+    | { enabled: true; idleDays: number; maxIdleDays?: number | undefined }
+    | undefined;
   /**
    * Present when the server records and enforces per-task usage limits.
    * `enabled: false` refuses new limits but still enforces and clears existing

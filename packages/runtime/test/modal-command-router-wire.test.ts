@@ -19,7 +19,7 @@ import { ModalCommandStartOutcomeUnknownError } from "../src/sandbox/providers/m
 import {
   isModalCommandStartOutcomeUnknownError,
   isModalTaskExecStartPreDispatchUnavailableError,
-} from "../src/sandbox/providers/modal";
+} from "../src/sandbox/providers/modal/exec-errors";
 import {
   MODAL_ROUTER_READ_PAGE_BYTES,
   ModalCommandRouterWire,

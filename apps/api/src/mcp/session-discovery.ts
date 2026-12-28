@@ -321,7 +321,9 @@ export function capSessionDiscoveryCompactPage(
             }
           : {
               preview: preview.text,
-              ...(preview.truncated ? { previewTruncated: true } : {}),
+              ...(preview.truncated || session.latestMessage.previewTruncated
+                ? { previewTruncated: true }
+                : {}),
             }),
       },
     };
@@ -434,7 +436,8 @@ export function capSessionDiscoveryPage(
               ? {
                   type: session.latestMessage.type,
                   preview: preview!.text,
-                  previewTruncated: preview!.truncated,
+                  previewTruncated:
+                    preview!.truncated || session.latestMessage.previewTruncated === true,
                 }
               : null,
           }

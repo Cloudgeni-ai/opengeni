@@ -17,10 +17,6 @@ export class ModelUnavailableError extends Error {
   }
 }
 
-export function isModelUnavailableError(error: unknown): error is ModelUnavailableError {
-  return error instanceof ModelUnavailableError;
-}
-
 /**
  * `details.code` on a session create refusal when the workspace's model policy
  * does not allow the model. `reason` says which rule: the model uses credits

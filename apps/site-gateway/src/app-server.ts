@@ -403,12 +403,6 @@ export function recalledAppServerCode(key: string): Record<string, string> | nul
   return entry.modules;
 }
 
-/** Forget all kept code (tests). */
-export function resetAppServerCodeCache(): void {
-  codeCache.clear();
-  codeCacheChars = 0;
-}
-
 /**
  * The run with its code: what it carried (kept for later runs), or what the
  * gateway kept from an earlier run of the same version; null when it left

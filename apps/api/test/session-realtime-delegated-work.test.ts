@@ -7,6 +7,7 @@ import {
 import {
   allAgentCapabilities,
   noneAgentCapabilities,
+  SessionRealtimeInboundEntry,
   signDelegatedAccessToken,
 } from "@opengeni/contracts";
 import { CAPACITY_WAIT_REASONS } from "@opengeni/contracts/subscription-capacity-wait";
@@ -15,6 +16,7 @@ import {
   applyCreditLedgerEntry,
   bootstrapWorkspace,
   claimSessionRealtimeConnectionInTransaction,
+  claimSessionWorkForAttempt,
   completeSessionRealtimeConnectionInTransaction,
   connectSubscriptionCoreAntigravityConnection,
   createConnection,
@@ -22,7 +24,9 @@ import {
   createOrganizationModelProviderCustomModel,
   createSession,
   createWorkspaceProviderCustomModel,
+  endSessionRealtimeForPrivateTransitionInTransaction,
   projectSessionRealtimeDelegationTerminalInTransaction,
+  resolveSessionAppActionAuthority,
   upsertOrganizationModelProviderConnection,
   upsertWorkspaceModelPolicy,
   withBillingOriginOverride,
@@ -37,6 +41,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { Hono } from "hono";
 
+import { lockSessionForVisibilityWork } from "../../../packages/db/src/session-visibility-work";
 import { registerSessionRoutes } from "../src/routes/sessions";
 
 const DELEGATION_SECRET = "session-realtime-work-secret-with-32-bytes";
@@ -51,6 +56,9 @@ let workflowClient: SessionWorkflowClient;
 let app: Hono;
 /** The same routes on a deployment that sells credits and offers every subscription. */
 let paidApp: Hono;
+/** Both deployments again, with a monthly limit of two agent runs per workspace. */
+let cappedApp: Hono;
+let cappedPaidApp: Hono;
 
 setDefaultTimeout(60_000);
 
@@ -77,7 +85,7 @@ beforeAll(async () => {
     return hono;
   };
   app = routes(settings);
-  paidApp = routes({
+  const paidSettings: typeof settings = {
     ...settings,
     billingMode: "stripe",
     usageLimitsMode: "managed",
@@ -87,7 +95,11 @@ beforeAll(async () => {
     antigravitySubscriptionModels: ["gemini-3-flash"],
     antigravityClientVersion: "1.2.3",
     antigravityClientBuild: "1000000001",
-  });
+  };
+  paidApp = routes(paidSettings);
+  const runCap = { staticUsageLimitsJson: JSON.stringify({ maxMonthlyAgentRunsPerWorkspace: 2 }) };
+  cappedApp = routes({ ...settings, usageLimitsMode: "static", ...runCap });
+  cappedPaidApp = routes({ ...paidSettings, ...runCap });
 }, 180_000);
 
 afterAll(async () => {
@@ -121,7 +133,7 @@ class Call {
     readonly workspaceId: string,
     readonly sessionId: string,
     readonly subjectId: string,
-    private readonly headers: Record<string, string>,
+    private headers: Record<string, string>,
   ) {}
 
   static async chat(): Promise<Call> {
@@ -163,16 +175,27 @@ class Call {
     );
   }
 
-  private static async headersFor(accountId: string, workspaceId: string, subjectId: string) {
+  private static async headersFor(
+    accountId: string,
+    workspaceId: string,
+    subjectId: string,
+    signedIn = true,
+  ) {
     const token = await signDelegatedAccessToken(DELEGATION_SECRET, {
       accountId,
       workspaceId,
       subjectId,
-      principalKind: "human_session",
+      principalKind: signedIn ? "human_session" : "service",
       permissions: ["sessions:read", "sessions:control", "workspace:read"],
       exp: Math.floor(Date.now() / 1_000) + 3_600,
     });
     return { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  }
+
+  /** The same caller's requests from here on, signed in as the person or not. */
+  async signIn(signedIn: boolean): Promise<void> {
+    const { accountId, workspaceId, subjectId } = this;
+    this.headers = await Call.headersFor(accountId, workspaceId, subjectId, signedIn);
   }
 
   /** Another person in the same shared chat. */
@@ -316,6 +339,60 @@ class Call {
       text: `<realtime_delegation>\n  <input>${words}</input>\n</realtime_delegation>`,
       payload: { inputTranscript: words, transcriptFenceTurnIds: [] },
     };
+  }
+
+  transcript(role: "user" | "assistant", text: string) {
+    return {
+      operationId: crypto.randomUUID(),
+      kind: `${role}_transcript`,
+      role,
+      text,
+      payload: { turnId: crypto.randomUUID() },
+    };
+  }
+
+  /** The person hangs up. */
+  async hangUp(): Promise<void> {
+    await this.request("DELETE", `/realtime/${this.realtimeId}`, {
+      ...this.proof,
+      expectedVersion: this.version,
+      reason: "user_stop",
+    });
+  }
+
+  /** The call's lease is over before its client renews it, and nothing has noticed yet. */
+  async lapse(): Promise<void> {
+    await shared.admin`update session_realtime_modes
+      set last_heartbeat_at = now() - interval '1 minute',
+          lease_expires_at = now() - interval '1 second'
+      where id = ${this.realtimeId}`;
+  }
+
+  async runOut(): Promise<void> {
+    await this.lapse();
+    await this.request("PATCH", `/realtime/${this.realtimeId}/heartbeat`, {
+      ...this.proof,
+      expectedVersion: this.version,
+    }).catch(() => undefined);
+  }
+
+  /** The chat's starter gave it their full access. */
+  async giveFullAccess(): Promise<void> {
+    await shared.admin`insert into organization_agent_admin_access
+      (account_id, session_admin_access_allowed) values (${this.accountId}, true)`;
+    await shared.admin`insert into session_admin_access
+      (session_id, account_id, workspace_id, granted_by_subject_id)
+      values (${this.sessionId}, ${this.accountId}, ${this.workspaceId}, ${this.subjectId})`;
+  }
+
+  async actsAs(turnId: string) {
+    const { accountId, workspaceId, sessionId } = this;
+    return await resolveSessionAppActionAuthority(client.db, {
+      accountId,
+      workspaceId,
+      sessionId,
+      turnId,
+    });
   }
 
   /** A pick in the web or mobile composer: the draft save its client sends at once. */
@@ -556,6 +633,37 @@ describe("a live voice hears that its work waits (sync route, real PostgreSQL)",
     const told = notices((await call.sync()).outbound);
     expect(told).toHaveLength(1);
     expect(told[0]!.text).toStartWith("<session_work_waiting>");
+    expect((await call.sync()).outbound).toEqual([]);
+  });
+
+  test("a refused request is told as replaced once a newer one has read it", async () => {
+    const call = await (await Call.chat()).start();
+    await call.sync({ started: true });
+    const { accepted } = await call.sync({ entries: [call.delegation("Check the report")] });
+    const refusedTurnId = accepted[0]!.entry.turnId!;
+    // What a refused claim leaves.
+    await shared.admin`update session_turns
+      set metadata = metadata || '{"claimRefusal":"refused"}'::jsonb where id = ${refusedTurnId}`;
+    await call.block("personal_resource_grant_required");
+    expect(notices((await call.sync()).outbound)[0]!.text).toContain("waiting_not_running");
+
+    const next = await call.sync({ entries: [call.delegation("Do this instead")] });
+    const nextTurnId = next.accepted[0]!.entry.turnId!;
+    const claimed = await claimSessionWorkForAttempt(client.db, call.workspaceId, {
+      sessionId: call.sessionId,
+      workflowId: `session-${call.sessionId}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+    expect(claimed).toMatchObject({ action: "claimed", turn: { id: nextTurnId } });
+    const [refused] = await shared.admin`select status from session_turns
+      where id = ${refusedTurnId}`;
+    expect(refused!.status).toBe("superseded");
+    await call.run(nextTurnId, 30);
+    const [replaced] = notices((await call.sync()).outbound);
+    expect(replaced!.text).toContain("<status>replaced_and_running</status>");
     expect((await call.sync()).outbound).toEqual([]);
   });
 
@@ -1014,6 +1122,191 @@ describe("a request is admitted alike when typed and when spoken (routes, real P
   });
 });
 
+describe("a voice call acts for the person speaking (routes, real PostgreSQL)", () => {
+  /** The end of a call the voice did not pass on during it. */
+  const rest = (call: Call) => ({ entries: [call.transcript("user", "And archive the old one")] });
+  const lastTurn = async (call: Call) => (await call.turns()).at(-1)!.id;
+
+  test("with the chat's full access, for each request and for what was said last", async () => {
+    const call = await Call.chat();
+    await call.giveFullAccess();
+    await call.start();
+    await call.sync({ started: true });
+    const { accepted } = await call.sync({ entries: [call.delegation("Rename the workspace")] });
+    const requested = accepted[0]!.entry.turnId!;
+    // What they said is their own message.
+    const own = { kind: "full_access", subjectId: call.subjectId, sentByPerson: true } as const;
+    expect(await call.actsAs(requested)).toEqual(own);
+    await call.sync(rest(call));
+    await call.hangUp();
+    const handedOff = await lastTurn(call);
+    expect(handedOff).not.toBe(requested);
+    expect(await call.actsAs(handedOff)).toEqual(own);
+  });
+
+  test("also when the call only had a hand-off, or ran out without a hang-up", async () => {
+    const short = await Call.chat();
+    await short.giveFullAccess();
+    await short.start();
+    await short.sync({ started: true });
+    await short.sync(rest(short));
+    await short.hangUp();
+    expect(await short.actsAs(await lastTurn(short))).toMatchObject({ kind: "full_access" });
+
+    const lost = await Call.chat();
+    await lost.giveFullAccess();
+    await lost.start();
+    await lost.sync({ started: true });
+    const { accepted } = await lost.sync({ entries: [lost.delegation("Rename it")] });
+    await lost.sync(rest(lost));
+    await lost.runOut();
+    const handedOff = await lastTurn(lost);
+    expect(handedOff).not.toBe(accepted[0]!.entry.turnId!);
+    expect(await lost.actsAs(handedOff)).toMatchObject({ kind: "full_access" });
+  });
+
+  test("never with another person's full access", async () => {
+    const owner = await Call.chat();
+    await owner.giveFullAccess();
+    const colleague = await owner.colleague();
+    await shared.admin`insert into workspace_memberships (account_id, workspace_id, subject_id)
+      values (${owner.accountId}, ${owner.workspaceId}, ${colleague.subjectId})`;
+    await colleague.start();
+    await colleague.sync({ started: true });
+    const { accepted } = await colleague.sync({ entries: [colleague.delegation("Rename it")] });
+    expect(await owner.actsAs(accepted[0]!.entry.turnId!)).toMatchObject({
+      kind: "read_only",
+      subjectId: colleague.subjectId,
+    });
+    await colleague.sync(rest(colleague));
+    await colleague.hangUp();
+    expect(await owner.actsAs(await lastTurn(owner))).toMatchObject({
+      kind: "read_only",
+      subjectId: colleague.subjectId,
+    });
+  });
+});
+
+describe("what a call's hand-off may do (routes, real PostgreSQL)", () => {
+  const rest = (call: Call) => ({ entries: [call.transcript("user", "And archive the old one")] });
+  const lastTurn = async (call: Call) => (await call.turns()).at(-1)!.id;
+
+  /** A live call in a chat with full access, whose first request was accepted. */
+  async function requested(signedIn = true): Promise<{ call: Call; turnId: string }> {
+    const call = await Call.chat();
+    await call.giveFullAccess();
+    await call.signIn(signedIn);
+    await call.start();
+    await call.sync({ started: true });
+    const { accepted } = await call.sync({ entries: [call.delegation("Rename the workspace")] });
+    return { call, turnId: accepted[0]!.entry.turnId! };
+  }
+
+  async function refuseNext(call: Call): Promise<void> {
+    await upsertWorkspaceModelPolicy(client.db, {
+      accountId: call.accountId,
+      workspaceId: call.workspaceId,
+      allowedProviders: null,
+      allowedModels: ["gpt-5.6-luna"],
+      updatedBySubjectId: call.subjectId,
+    });
+    const refused = await call.sync({ entries: [call.delegation("And that")] });
+    expect(refused.accepted[0]!.entry.turnId).toBeNull();
+  }
+
+  async function grantOf(turnId: string): Promise<string | null> {
+    const [row] = await shared.admin<{ subject: string }[]>`
+      select subject_id as subject from session_turn_app_action_grants where turn_id = ${turnId}`;
+    return row?.subject ?? null;
+  }
+
+  test("nothing when the chat becomes private, also when the call had already run out", async () => {
+    for (const lapsed of [false, true]) {
+      const { call, turnId } = await requested();
+      expect(await grantOf(turnId)).toBe(call.subjectId);
+      await call.sync(rest(call));
+      if (lapsed) await call.lapse();
+      await withWorkspaceSessionActivityRls(client.db, call.workspaceId, async (tx) => {
+        const lock = await lockSessionForVisibilityWork(tx, call);
+        await endSessionRealtimeForPrivateTransitionInTransaction(tx, lock!.session);
+      });
+      const [ended] = await shared.admin<{ reason: string }[]>`
+        select end_reason as reason from session_realtime_modes where id = ${call.realtimeId}`;
+      expect(ended!.reason).toBe(lapsed ? "lease_expired" : "authority_revoked");
+      const handedOff = await lastTurn(call);
+      expect(handedOff).not.toBe(turnId);
+      expect(await grantOf(handedOff)).toBeNull();
+      expect(await call.actsAs(handedOff)).not.toMatchObject({ kind: "full_access" });
+    }
+  });
+
+  test("the speaker's access when the call's last request was refused", async () => {
+    const { call, turnId } = await requested();
+    await refuseNext(call);
+    await call.sync(rest(call));
+    await call.runOut();
+    const handedOff = await lastTurn(call);
+    expect(handedOff).not.toBe(turnId);
+    expect(await call.actsAs(handedOff)).toEqual({
+      kind: "full_access",
+      subjectId: call.subjectId,
+      sentByPerson: true,
+    });
+  });
+
+  test("nothing when the hang-up itself has no access, whatever an earlier request had", async () => {
+    const { call, turnId } = await requested();
+    await call.sync(rest(call));
+    await call.signIn(false);
+    await call.hangUp();
+    const handedOff = await lastTurn(call);
+    expect(handedOff).not.toBe(turnId);
+    expect(await grantOf(handedOff)).toBeNull();
+    expect(await call.actsAs(handedOff)).not.toMatchObject({ kind: "full_access" });
+  });
+
+  test("never more than the call's own requests had", async () => {
+    // Its only accepted request came without a signed-in person.
+    const { call } = await requested(false);
+    await call.signIn(true);
+    await refuseNext(call);
+    await call.sync(rest(call));
+    await call.runOut();
+    expect(await grantOf(await lastTurn(call))).toBeNull();
+
+    // A colleague's own call takes nothing from the owner's earlier one.
+    const { call: owner } = await requested();
+    await owner.hangUp();
+    const colleague = await owner.colleague();
+    await shared.admin`insert into workspace_memberships (account_id, workspace_id, subject_id)
+      values (${owner.accountId}, ${owner.workspaceId}, ${colleague.subjectId})`;
+    await colleague.start();
+    await colleague.sync({ started: true });
+    await refuseNext(colleague);
+    await colleague.sync(rest(colleague));
+    await colleague.runOut();
+    const handedOff = await lastTurn(owner);
+    expect(await grantOf(handedOff)).toBeNull();
+    expect(await owner.actsAs(handedOff)).not.toMatchObject({ kind: "full_access" });
+  });
+
+  test("nothing from the same person's earlier call in the chat", async () => {
+    const { call, turnId } = await requested();
+    expect(await grantOf(turnId)).toBe(call.subjectId);
+    await call.hangUp();
+    const before = await lastTurn(call);
+    await call.start();
+    await call.sync({ started: true });
+    await refuseNext(call);
+    await call.sync(rest(call));
+    await call.runOut();
+    const handedOff = await lastTurn(call);
+    expect(handedOff).not.toBe(before);
+    expect(await grantOf(handedOff)).toBeNull();
+    expect(await call.actsAs(handedOff)).not.toMatchObject({ kind: "full_access" });
+  });
+});
+
 describe("a voice request counts as one run (sync route, real PostgreSQL)", () => {
   test("once when accepted, never for a retry, a repeat or a refusal", async () => {
     const call = await (await Call.chat()).start();
@@ -1041,6 +1334,118 @@ describe("a voice request counts as one run (sync route, real PostgreSQL)", () =
     const refused = await call.sync({ entries: [call.delegation("And that")] });
     expect(refused.accepted[0]!.entry.turnId).toBeNull();
     expect(await runs()).toEqual([turnId]);
+  });
+
+  test("several requests in one sync each count against the monthly run limit, as typed ones do", async () => {
+    const cases: Array<{ chat: () => Promise<Call>; model: string | null }> = [
+      {
+        // No credits sold: only the run limit applies.
+        chat: async () => Object.assign(await Call.chat(), { server: cappedApp }),
+        model: null,
+      },
+      {
+        chat: async () => Object.assign(await paidChat(true), { server: cappedPaidApp }),
+        model: "gpt-5.6-terra",
+      },
+      {
+        // A subscription whose funding is checked before the transaction.
+        chat: async () => {
+          const call = Object.assign(await paidChat(false), { server: cappedPaidApp });
+          await connectSubscription(call, "claude");
+          return call;
+        },
+        model: CLAUDE_MODEL,
+      },
+      {
+        // Codex is funded on acceptance, so each request was already checked
+        // inside the transaction; it stays so.
+        chat: async () => {
+          const call = Object.assign(await paidChat(false), { server: cappedPaidApp });
+          await connectSubscription(call, "codex");
+          return call;
+        },
+        model: "codex/gpt-6-sol",
+      },
+    ];
+    for (const { chat, model } of cases) {
+      const call = await chat();
+      if (model) await call.pick({ model, reasoningEffort: "medium", latencyMode: "standard" });
+      await call.start();
+      await call.sync({ started: true });
+      const { accepted, outbound } = await call.sync({
+        entries: ["One", "Two", "Three"].map((words) => call.delegation(words)),
+      });
+      expect({ model, accepted: accepted.map(({ entry }) => entry.turnId !== null) }).toEqual({
+        model,
+        accepted: [true, true, false],
+      });
+      const refusals = outbound.flatMap((entry) => REFUSED.exec(entry.text)?.[1] ?? []);
+      expect(refusals).toEqual(["monthly agent run limit reached (2)"]);
+      const [runs] = await shared.admin<{ count: number }[]>`select count(*)::int as count
+        from usage_events where workspace_id = ${call.workspaceId}
+          and event_type = 'agent_run.created'`;
+      expect(runs!.count).toBe(2);
+    }
+  });
+});
+
+describe("a call's own entry on a wait notice's id (sync route, real PostgreSQL)", () => {
+  /** A call whose first notice id its client may also use; about one call in eight. */
+  async function callWhoseClientCanTakeNoticeId(): Promise<{ call: Call; noticeId: string }> {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      const call = await (await Call.chat()).start();
+      const [row] = await shared.admin<{ id: string }[]>`
+        select md5(${call.realtimeId}::text || ':work_wait:1')::uuid::text as id`;
+      const entry = { operationId: row!.id, kind: "interruption" };
+      if (SessionRealtimeInboundEntry.safeParse(entry).success) {
+        return { call, noticeId: row!.id };
+      }
+    }
+    throw new Error("no call whose notice id is a valid client operation id");
+  }
+
+  function claim(noticeId: string, workWait: Record<string, unknown>) {
+    return { operationId: noticeId, kind: "interruption", payload: { workWait } };
+  }
+
+  test("is not taken for a notice the voice heard", async () => {
+    const { call, noticeId } = await callWhoseClientCanTakeNoticeId();
+    await call.sync({ started: true });
+    const { accepted } = await call.sync({ entries: [call.delegation("Check the report")] });
+    const turnId = accepted[0]!.entry.turnId!;
+    await call.sync({
+      entries: [
+        claim(noticeId, {
+          state: "waiting",
+          turnId,
+          cause: "capacity:codex:model_not_allowed",
+          resetsAt: null,
+        }),
+      ],
+    });
+    await call.park(turnId, "model_not_allowed");
+    const told = notices((await call.sync()).outbound);
+    expect(told.map((entry) => entry.payload.channel)).toEqual(["speakable"]);
+    expect((await call.sync()).outbound).toEqual([]);
+    await call.run(turnId, 30);
+    expect(notices((await call.sync()).outbound)[0]!.text).toStartWith("<session_work_continued>");
+    const ids = await shared.admin<{ ordinal: number }[]>`
+      select ordinal from session_realtime_entries, generate_series(1, 4) as ordinal
+      where realtime_id = ${call.realtimeId} and payload->>'source' = 'work_wait'
+        and operation_id = md5(${call.realtimeId}::text || ':work_wait:' || ordinal)::uuid
+      order by ordinal`;
+    expect(ids.map(({ ordinal }) => ordinal)).toEqual([2, 3]);
+  });
+
+  test("taken before the provider started, does not break the call's syncs", async () => {
+    const { call, noticeId } = await callWhoseClientCanTakeNoticeId();
+    await call.sync({
+      entries: [claim(noticeId, { state: "waiting", turnId: "not-a-turn", cause: "x" })],
+    });
+    expect((await call.sync({ started: true })).outbound).toEqual([]);
+    const { accepted } = await call.sync({ entries: [call.delegation("Check the report")] });
+    await call.park(accepted[0]!.entry.turnId!, "model_not_allowed");
+    expect(notices((await call.sync()).outbound)).toHaveLength(1);
   });
 });
 

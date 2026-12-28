@@ -42,7 +42,9 @@ const sources = `@source "../src";
 @source not "../src/**/*.test.tsx";
 @source not "../src/components/artifacts/visualization-assets";
 @source not "../src/components/artifacts/visualization-assets.gen.ts";
-@source not "../src/components/artifacts/visualization-icons.gen.ts";`;
+@source not "../src/components/artifacts/visualization-icons.gen.ts";
+@source not "../src/decision-card-html.ts";
+@source not "../src/testing/decision-cards-html-fixture.ts";`;
 
 /**
  * Tailwind's measurement scale, shared with the host on purpose: a host that

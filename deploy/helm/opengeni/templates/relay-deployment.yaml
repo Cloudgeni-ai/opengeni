@@ -101,8 +101,14 @@ spec:
             # "1.6777216e+07" and the relay's integer arg parser rejects them.
             - name: OPENGENI_RELAY_RING_FRAMES
               value: {{ .Values.relay.tuning.ringFrames | int64 | quote }}
+            - name: OPENGENI_RELAY_RING_BYTES
+              value: {{ .Values.relay.tuning.ringBytes | int64 | quote }}
             - name: OPENGENI_RELAY_SPLICE_BUFFER
               value: {{ .Values.relay.tuning.spliceBuffer | int64 | quote }}
+            - name: OPENGENI_RELAY_SPLICE_BUFFER_BYTES
+              value: {{ .Values.relay.tuning.spliceBufferBytes | int64 | quote }}
+            - name: OPENGENI_RELAY_STALL_TIMEOUT_SECS
+              value: {{ .Values.relay.tuning.stallTimeoutSecs | int64 | quote }}
             - name: OPENGENI_RELAY_RATE_BURST_BYTES
               value: {{ .Values.relay.tuning.rateBurstBytes | int64 | quote }}
             - name: OPENGENI_RELAY_RATE_BYTES_PER_SEC

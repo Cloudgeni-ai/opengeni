@@ -83,16 +83,24 @@ function Host(props: { container: HTMLElement; children: ReactNode }) {
 }
 
 /** The embed's mobile shell: the chat list as a drawer behind "Open navigation". */
-export function EmbeddedSessionShell(props: { container: HTMLElement }) {
+export function EmbeddedSessionShell(props: {
+  container: HTMLElement;
+  /** Turns on the page-wide keys, which embedded pages leave off. */
+  keyboardShortcuts?: boolean;
+  children?: ReactNode;
+}) {
   return (
     <Host container={props.container}>
-      <SessionUiFeaturesProvider preset="embed">
+      <SessionUiFeaturesProvider
+        preset="embed"
+        features={{ keyboardShortcuts: props.keyboardShortcuts ?? false }}
+      >
         <AppContext.Provider value={appContext}>
           <OpenGeniProvider client={client} workspaceId={WORKSPACE_ID}>
             <RailProvider workspaceId={WORKSPACE_ID}>
               <ActionsProvider>
                 <SessionShell>
-                  <main>Session canvas</main>
+                  <main>{props.children ?? "Session canvas"}</main>
                 </SessionShell>
               </ActionsProvider>
             </RailProvider>

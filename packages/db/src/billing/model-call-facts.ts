@@ -6,6 +6,7 @@ import {
   type PromptCacheCallSample,
   type PromptCacheDiagnostics,
   type PromptCacheObservation,
+  PROMPT_CACHE_IDLE_GAP_MS,
   classifyPromptCacheWarmMiss,
   modelCallProcessingResidency,
   parseModelCallProcessingResidency,
@@ -54,6 +55,11 @@ export type ModelCallFact = {
   /** Prompt-cache observation and warm-miss classification, when recorded. */
   promptCacheDiagnostics: PromptCacheDiagnostics | null;
   /**
+   * Set when returned by the fact writer for a call another connection than
+   * the previous call's served; telemetry only, not stored.
+   */
+  accountChange?: ModelCallAccountChange | null;
+  /**
    * Where the route that served the call processed it (no evidence). Null
    * only for calls recorded before calls carried a processing residency.
    */
@@ -74,6 +80,31 @@ export type ModelCallFact = {
   usageEstimated: boolean | null;
   occurredAt: Date;
   recordedAt: Date;
+};
+
+/** Why a chat's subscription account changed, as its binding records it. */
+export const MODEL_CALL_ACCOUNT_CHANGE_REASONS = [
+  "initial",
+  "reselected_cold",
+  "failover_same_provider",
+  "failover_cross_provider",
+  "return_to_preferred",
+  "explicit_choice",
+  "revoked",
+  /** No binding of the chat explains it: it keeps none, or has moved on since. */
+  "unknown",
+] as const;
+export type ModelCallAccountChangeReason = (typeof MODEL_CALL_ACCOUNT_CHANGE_REASONS)[number];
+
+/** Another subscription connection served this call than the previous call of the same model. */
+export type ModelCallAccountChange = {
+  reason: ModelCallAccountChangeReason;
+  gapMs: number;
+  /**
+   * The previous call was within the prompt-cache lifetime the warm-miss
+   * classes use, so the change gave up a cache that was still valid.
+   */
+  warm: boolean;
 };
 
 /** How an unsuccessful provider response ended (see ModelCallFact.responseStatus). */
@@ -315,10 +346,10 @@ export async function recordModelCallFact(
           })
         : null;
       const occurredAt = input.occurredAt ?? new Date();
-      const promptCacheDiagnostics =
+      const { diagnostics: promptCacheDiagnostics, accountChange } =
         input.promptCache === undefined
-          ? null
-          : await promptCacheDiagnosticsForCall(scopedDb, {
+          ? { diagnostics: null, accountChange: null }
+          : await comparisonWithPreviousCall(scopedDb, {
               workspaceId: input.workspaceId,
               sessionId: input.sessionId,
               model: input.model,
@@ -410,19 +441,20 @@ export async function recordModelCallFact(
       if (!row) {
         throw new Error("Failed to record model call fact");
       }
-      return { ...mapModelCallFact(row), turnSurface: turn?.surface ?? null };
+      return { ...mapModelCallFact(row), turnSurface: turn?.surface ?? null, accountChange };
     },
   );
 }
 
 /**
- * The call's prompt-cache observation plus its warm-miss classification
- * against the previous measured prompt of the same model in the same session.
+ * What the previous measured prompt of the same model in the same session says
+ * about this call: its prompt-cache observation with a warm-miss
+ * classification, and whether the subscription account changed in between.
  * An interrupted call can record zero or unknown input. Keep its observation,
  * but use only positive input counts for both the predecessor and the first
  * prompt's shared-prefix baseline. A cache read count is not required.
  */
-async function promptCacheDiagnosticsForCall(
+async function comparisonWithPreviousCall(
   scopedDb: Database,
   input: {
     workspaceId: string;
@@ -430,7 +462,10 @@ async function promptCacheDiagnosticsForCall(
     model: string;
     current: PromptCacheCallSample;
   },
-): Promise<PromptCacheDiagnostics | null> {
+): Promise<{
+  diagnostics: PromptCacheDiagnostics | null;
+  accountChange: ModelCallAccountChange | null;
+}> {
   const earlierMeasuredCalls = and(
     eq(schema.modelCallFacts.workspaceId, input.workspaceId),
     eq(schema.modelCallFacts.sessionId, input.sessionId),
@@ -479,6 +514,51 @@ async function promptCacheDiagnosticsForCall(
     });
   }
   const observation = input.current.observation;
-  if (!observation && !warmMiss) return null;
-  return { ...observation, ...(warmMiss ? { warmMiss } : {}) };
+  return {
+    diagnostics:
+      observation || warmMiss ? { ...observation, ...(warmMiss ? { warmMiss } : {}) } : null,
+    accountChange: await accountChangeBetweenCalls(scopedDb, {
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      previous: previousSample,
+      current: input.current,
+    }),
+  };
+}
+
+/**
+ * The change of subscription connection between two calls, or null. The reason
+ * comes from the chat's binding to the connection that served this call and is
+ * read only when there was a change.
+ */
+async function accountChangeBetweenCalls(
+  scopedDb: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    previous: PromptCacheCallSample | null;
+    current: PromptCacheCallSample;
+  },
+): Promise<ModelCallAccountChange | null> {
+  const { previous, current } = input;
+  if (!previous?.connectionId || !current.connectionId) return null;
+  if (previous.connectionId === current.connectionId) return null;
+  const [binding] = await scopedDb
+    .select({ reason: schema.subscriptionSessionBindings.lastSwitchReason })
+    .from(schema.subscriptionSessionBindings)
+    .where(
+      and(
+        eq(schema.subscriptionSessionBindings.workspaceId, input.workspaceId),
+        eq(schema.subscriptionSessionBindings.sessionId, input.sessionId),
+        eq(schema.subscriptionSessionBindings.connectionId, current.connectionId),
+      ),
+    )
+    .limit(1);
+  const gapMs = Math.max(0, current.occurredAt.getTime() - previous.occurredAt.getTime());
+  return {
+    reason:
+      MODEL_CALL_ACCOUNT_CHANGE_REASONS.find((reason) => reason === binding?.reason) ?? "unknown",
+    gapMs,
+    warm: gapMs <= PROMPT_CACHE_IDLE_GAP_MS,
+  };
 }

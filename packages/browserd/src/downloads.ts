@@ -105,14 +105,15 @@ type Observation = {
  * renames a later download over an earlier file of the same name, and file
  * systems differ in which names are the same. So until every download that
  * could have done that before the bytes were kept has settled without a
- * conflict, or shown it was still receiving data, they may be another
+ * conflict, or shown it had not renamed its file yet, they may be another
  * download's. */
 type HeldCompletion = {
   fileName: string | null;
   sizeBytes: number;
   sha256: string;
-  /** Those downloads, known once the event barrier has passed. */
-  waitFor: Set<string> | null;
+  /** Those downloads, known once the event barrier has passed, each with how
+   * often Chromium has reported all its bytes received since then. */
+  waitFor: Map<string, number> | null;
 };
 
 export type BrowserDownloadStoreOptions = {
@@ -158,6 +159,12 @@ export class BrowserDownloadStore {
   /** Rejected downloads whose cancellation Chromium did not confirm: they
    * may still finish and rename a file until Chromium reports them. */
   private readonly unconfirmed = new Set<string>();
+  /** The byte counts Chromium last reported for each download that may still
+   * finish. */
+  private readonly reported = new Map<
+    string,
+    { receivedBytes: number; totalBytes: number | null }
+  >();
   private observationSequence = 0;
   /** For each running download, the last observation made before Chromium
    * announced it. A download announced after another's finish was observed
@@ -306,6 +313,15 @@ export class BrowserDownloadStore {
       const totalBytes =
         event.totalBytes === null ? null : nonnegativeSafeInteger(event.totalBytes, "totalBytes");
       const row = this.requireRowByGuid(guid);
+      if (
+        event.state === "inProgress" &&
+        !this.observations.has(guid) &&
+        (row.status === "in_progress" || this.unconfirmed.has(guid))
+      ) {
+        this.reported.set(guid, { receivedBytes, totalBytes });
+        this.releaseHeldFrom(guid);
+        await this.resolveHeld();
+      }
       if (row.status !== "in_progress") {
         // A cancellation request can race a final Chromium write. Once this
         // resource settled as anything other than completed, no late event may
@@ -327,9 +343,8 @@ export class BrowserDownloadStore {
         }
         return { cancelReason: null };
       }
-      if (receivedBytes < row.received_bytes) {
-        throw new Error("download byte progress moved backwards");
-      }
+      // The count can go down. Chromium starts a transfer that broke off again
+      // from nothing, and reports none of its bytes when it gives up on one.
       // A held completion's bytes are already kept; Chromium has nothing more.
       if (this.held.has(guid)) return { cancelReason: null };
       if (
@@ -345,10 +360,15 @@ export class BrowserDownloadStore {
         // very space that ran out.
         const free = await this.freeDiskBytes(this.filesDirectory);
         await this.removePhysicalFiles(guid);
+        // How far it came, when Chromium has already dropped the bytes.
+        const [received, total] =
+          receivedBytes < row.received_bytes
+            ? [row.received_bytes, row.total_bytes]
+            : [receivedBytes, totalBytes];
         if (free !== null && free < DISK_RESERVE_BYTES) {
-          this.settle(guid, "failed", receivedBytes, totalBytes, null, DOWNLOAD_DISK_FULL);
+          this.settle(guid, "failed", received, total, null, DOWNLOAD_DISK_FULL);
         } else {
-          this.settle(guid, "cancelled", receivedBytes, totalBytes, null, null);
+          this.settle(guid, "cancelled", received, total, null, null);
         }
         this.diskCheckedAt.delete(guid);
         await this.resolveHeld();
@@ -378,12 +398,6 @@ export class BrowserDownloadStore {
               WHERE guid = ? AND status = 'in_progress'`,
           )
           .run(receivedBytes, totalBytes, guid);
-      }
-      // Chromium sets both counts to the final size once all data is saved,
-      // before it renames the file; an unknown total is reported as 0.
-      if (totalBytes !== null && totalBytes > 0 ? receivedBytes < totalBytes : receivedBytes > 0) {
-        this.clearStillReceiving(guid);
-        await this.resolveHeld();
       }
       return { cancelReason: null };
     });
@@ -426,6 +440,7 @@ export class BrowserDownloadStore {
       this.held.clear();
       this.observations.clear();
       this.unconfirmed.clear();
+      this.reported.clear();
       this.announcedAfter.clear();
       for (const row of rows) {
         await this.removePhysicalFiles(row.guid);
@@ -853,6 +868,7 @@ export class BrowserDownloadStore {
     const existing = this.observations.get(row.guid);
     if (existing) return existing;
     this.unconfirmed.delete(row.guid);
+    this.reported.delete(row.guid);
     const observation: Observation = {
       sequence: ++this.observationSequence,
       identity,
@@ -889,39 +905,66 @@ export class BrowserDownloadStore {
     else this.observe(row, `${facts.dev}:${facts.ino}`, false);
   }
 
-  /** After the event barrier: wait for the same-name downloads that were
-   * still running when this one finished, or finished after it. One that
+  /** After the event barrier: wait for the downloads that may have renamed
+   * their file after this one's and before its bytes were kept. One that
    * finished before it renamed its file before this one's, so it cannot
-   * have replaced this one's bytes. */
+   * have replaced this one's bytes; one still receiving data had not renamed
+   * it yet. */
   private async awaitPeers(guid: string, ordered: boolean): Promise<void> {
     const completion = this.held.get(guid);
     const own = this.observations.get(guid);
     if (!completion || !own) return;
     if (!ordered) own.conflict = true;
-    const waitFor = new Set<string>();
+    const waitFor = new Map<string, number>();
     // Any download may be saved as the same file: file systems differ in
     // which names they treat as one, so names prove nothing. Wait for every
-    // download that may still rename a file (running and not yet observed,
-    // or rejected without a confirmed cancellation) and for every one
-    // observed after this one.
+    // download that may have renamed a file by now (running and not yet
+    // observed, or rejected without a confirmed cancellation) and for every
+    // one observed after this one.
     for (const { guid: peer } of this.database
       .query<{ guid: string }, [string]>(
         "SELECT guid FROM browser_downloads WHERE guid <> ? AND status = 'in_progress'",
       )
       .all(guid))
-      if (!this.observations.has(peer)) waitFor.add(peer);
-    for (const peer of this.unconfirmed) if (peer !== guid) waitFor.add(peer);
+      if (!this.observations.has(peer) && this.reportedAllSaved(peer, completion.sizeBytes))
+        waitFor.set(peer, 0);
+    for (const peer of this.unconfirmed)
+      if (peer !== guid && this.reportedAllSaved(peer, completion.sizeBytes)) waitFor.set(peer, 0);
     for (const [peer, observation] of this.observations)
-      if (peer !== guid && observation.sequence > own.sequence) waitFor.add(peer);
+      if (peer !== guid && observation.sequence > own.sequence) waitFor.set(peer, 0);
     completion.waitFor = waitFor;
     await this.resolveHeld();
   }
 
-  /** A download Chromium reports still receiving data after this one's
-   * event barrier had not renamed its file when this one's was kept: it
-   * renames only once all its data is saved. */
-  private clearStillReceiving(guid: string): void {
-    for (const completion of this.held.values()) completion.waitFor?.delete(guid);
+  /** Whether Chromium's last report leaves open that this download has saved
+   * a complete file of `sizeBytes`. Chromium sets both counts to the final
+   * size and reports them before it renames the file, so after the event
+   * barrier any other last report, or none, proves the file was not renamed
+   * when the held bytes were kept. A download of another size cannot have
+   * replaced them unnoticed, since a completion checks its size. */
+  private reportedAllSaved(guid: string, sizeBytes: number): boolean {
+    const report = this.reported.get(guid);
+    return (
+      report !== undefined &&
+      report.receivedBytes === sizeBytes &&
+      (report.totalBytes === null || report.totalBytes === report.receivedBytes)
+    );
+  }
+
+  /** Stop holding completions for a running download whose newest report
+   * shows that it had not renamed its file when their bytes were kept.
+   * Reports that reach the store after the event barrier were made after that.
+   * Chromium reports a download at most once between renaming its file and
+   * finishing, so one that has all its bytes but goes on being reported is
+   * still waiting for its connection to end. */
+  private releaseHeldFrom(guid: string): void {
+    for (const completion of this.held.values()) {
+      const reports = completion.waitFor?.get(guid);
+      if (reports === undefined) continue;
+      if (reports > 0 || !this.reportedAllSaved(guid, completion.sizeBytes))
+        completion.waitFor?.delete(guid);
+      else completion.waitFor?.set(guid, reports + 1);
+    }
   }
 
   /** Settle held completions whose peers have settled. A conflict in a
@@ -939,7 +982,7 @@ export class BrowserDownloadStore {
           changed = true;
           continue;
         }
-        const peers = [...(completion.waitFor ?? [])];
+        const peers = [...(completion.waitFor?.keys() ?? [])];
         if (own.conflict || peers.some((peer) => this.observations.get(peer)?.conflict)) {
           own.conflict = true;
           this.held.delete(guid);

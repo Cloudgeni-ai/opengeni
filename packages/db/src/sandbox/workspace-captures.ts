@@ -3,7 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withSessionActivityRlsContext, withWorkspaceRls } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { advanceChildIdleEpisodeTx } from "../sessions/child-outbox";
 import { mapEvent } from "../sessions/event-rows";
 

@@ -9,7 +9,7 @@ GlobalRegistrator.register();
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const kit = await import("../../../../../packages/react/test/agents-test-kit");
-const { AgentSlackSection, agentSlackErrorText } = await import("./agent-slack-section");
+const { AgentSlackSection } = await import("./agent-slack-section");
 
 const { makeAgent, appContext, AgentsTestHost } = kit;
 const CONNECTION_ID = "cccccccc-cccc-4ccc-8ccc-000000000001";
@@ -158,12 +158,6 @@ test("a row says why the agent isn't in that Slack workspace", async () => {
     ]),
   });
   expect(invalid.textContent).toContain("Rename it to use it in Slack.");
-  expect(
-    agentSlackErrorText(
-      { details: { code: "agent_slack_name_invalid", problem: "too_short" } },
-      "X",
-    ),
-  ).toBe("Use at least two letters. Rename it first.");
 });
 
 test("without a connected Slack workspace, admins get one way to connect it", async () => {

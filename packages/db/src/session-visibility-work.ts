@@ -1,15 +1,12 @@
 import { createHash } from "node:crypto";
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { rawRows, type Database, type SessionActivityDatabase } from "./database";
-import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth";
+import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth/interventions";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
-import {
-  lockSessionEventWriteRows,
-  type SequencedSessionRow,
-  lockWorkspaceInferenceControl,
-  registerSessionWorkflowWakeInTransaction,
-} from "./session-control";
+import { lockSessionEventWriteRows, type SequencedSessionRow } from "./session-control/write-lock";
+import { lockWorkspaceInferenceControl } from "./session-control/workspace-lock";
+import { registerSessionWorkflowWakeInTransaction } from "./session-control/wakes";
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import { SESSION_GOAL_SUPPRESSION_CLEARED } from "./session-goal-pacing";
 import { closePendingSessionToolCallsInTransaction } from "./session-tool-call-settlement";

@@ -3,11 +3,11 @@ import type { Tool } from "@openai/agents";
 
 import {
   COMMAND_FINISH_FLOOR_MS,
-  createTurnToolCancellationController,
   execCommandForegroundWait,
   looksLikeInputPrompt,
   modelWaitMs,
-} from "../src/sandbox/turn-tool-cancellation";
+} from "../src/sandbox/turn-tool-cancellation/model-wait";
+import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
 
 const runContext = {} as never;
 

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { SESSION_EVENT_STEP_TYPES } from "@opengeni/contracts";
 import type { SessionEvent } from "@opengeni/sdk";
-import { buildTimeline, groupTimeline } from "../src/timeline/projection";
+import { buildTimeline } from "../src/timeline/projection";
+import { groupTimeline } from "../src/timeline/projection/grouping";
 import { cardRequiredFromToolOutput } from "../src/timeline/card-required";
 import { createOpenGeniText } from "../src/messages/runtime";
 

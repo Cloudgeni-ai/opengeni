@@ -18,7 +18,10 @@ import {
   type SubscriptionCoreCodexLeaseRef,
 } from "@opengeni/db";
 import type { QuotaWindow, SubscriptionQuota } from "@opengeni/subscriptions";
-import { codexCredentialCooldownUntil, type CodexCredentialFailure } from "./errors";
+import {
+  codexCredentialCooldownUntil,
+  type CodexCredentialFailure,
+} from "./errors/codex-credentials";
 import type { CodexTurnLease } from "./credential-leases";
 import type { CodexSubscriptionCoreTurn, ProviderTurnState } from "./turn-context";
 

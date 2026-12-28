@@ -16,7 +16,7 @@ import {
   type AutoTopUpIntent,
 } from "../src";
 import { rawRows } from "../src/database";
-import { assertRuntimeDatabasePosture } from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 
 let fixture: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;

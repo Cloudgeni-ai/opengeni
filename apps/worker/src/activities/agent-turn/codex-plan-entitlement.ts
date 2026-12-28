@@ -10,16 +10,12 @@
 import { productLabelForModelId } from "@opengeni/config";
 import {
   codexPlanDisplayName,
-  codexPlanEntitlementLost,
-  codexPlanIsUpgrade,
   codexPlanKey,
   type CodexEntitlementRejection,
 } from "@opengeni/codex";
 import {
   codexPlanExcludesModel,
-  codexPlanPreviouslyExcludedModel,
   connectionModelAllowed,
-  type CodexCredentialPlanRecheck,
   type CodexPlanEntitlementExclusion,
 } from "@opengeni/db";
 
@@ -139,66 +135,6 @@ export class CodexPlanEntitlementError extends Error {
     super(payload.error);
     this.name = "CodexPlanEntitlementError";
   }
-}
-
-export type CodexPlanEntitlementAssessment =
-  | {
-      kind: "entitlement_lost";
-      /**
-       * Plan the exclusion binds to: the freshly observed plan, or the
-       * recorded plan when the provider reported none.
-       */
-      planType: string | null;
-      /** The provider reported the current plan during this re-check. */
-      planObserved: boolean;
-      /** The observed plan was reached by a recorded (non-upgrade) plan change. */
-      planChanged: boolean;
-      credentialVersion: number | null;
-    }
-  | { kind: "unexplained"; planType: string | null };
-
-/** Pure decision over one plan re-check (see `codexPlanEntitlementLost`). */
-export function assessCodexPlanEntitlement(
-  rejection: CodexEntitlementRejection,
-  recheck: CodexCredentialPlanRecheck,
-  modelId: string | null,
-): CodexPlanEntitlementAssessment {
-  const planObserved = recheck.planType !== null;
-  // The persisted change record, or (if that write did not land) the plan
-  // recorded just before this re-check when the fresh observation differs.
-  const planChangedFrom =
-    planObserved &&
-    recheck.previousPlanType !== null &&
-    codexPlanKey(recheck.previousPlanType) !== codexPlanKey(recheck.planType)
-      ? recheck.previousPlanType
-      : recheck.planChangedFrom;
-  const planChanged =
-    planObserved &&
-    planChangedFrom !== null &&
-    codexPlanKey(planChangedFrom) !== codexPlanKey(recheck.planType) &&
-    !codexPlanIsUpgrade(planChangedFrom, recheck.planType);
-  if (
-    codexPlanEntitlementLost({
-      evidence: rejection.evidence,
-      currentPlanType: recheck.planType,
-      planChangedFrom,
-      previouslyExcluded:
-        planObserved &&
-        codexPlanPreviouslyExcludedModel(
-          { planType: recheck.planType, planEntitlementExclusion: recheck.exclusion },
-          modelId,
-        ),
-    })
-  ) {
-    return {
-      kind: "entitlement_lost",
-      planType: planObserved ? recheck.planType : recheck.previousPlanType,
-      planObserved,
-      planChanged,
-      credentialVersion: recheck.credentialVersion,
-    };
-  }
-  return { kind: "unexplained", planType: recheck.planType };
 }
 
 type AdmissionAccount = {

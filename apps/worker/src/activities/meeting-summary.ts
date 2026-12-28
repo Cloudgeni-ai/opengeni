@@ -20,6 +20,7 @@ import {
   loadWorkspaceModelSelectionInput,
   meetingSummaryPrompt,
   recordWorkspaceUsage,
+  reportSessionUsageRecordingFailure,
   resolveCatalogSettings,
   resolveDefaultSessionModelForSelections,
   resolveSessionAgentConfigForCreate,
@@ -251,6 +252,11 @@ export async function startMeetingSummary(
       origin: "system",
       idempotencyKey: `agent_run.created:meeting-summary:${input.versionId}`,
     },
-  ).catch(() => undefined);
+  ).catch((error: unknown) =>
+    reportSessionUsageRecordingFailure(service.observability, error, {
+      workspaceId: input.workspaceId,
+      sessionId: created.session.id,
+    }),
+  );
   return { started: true, sessionId: created.session.id, model: chosen.model };
 }

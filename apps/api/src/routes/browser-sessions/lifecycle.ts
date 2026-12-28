@@ -61,11 +61,6 @@ import {
   deriveBrowserStateDataKey,
   wrapBrowserStateDataKey,
 } from "../../browser-state-authority";
-import {
-  recordSourcePlacementMove,
-  retireFormerPlacementControllers,
-  retireSourceFormerPlacements,
-} from "../../former-placement-retirement";
 import { withInteractionHolderHeartbeat } from "../../interaction-holder-heartbeat";
 import {
   observeBrowserRevisionPublication,
@@ -731,7 +726,9 @@ export function registerBrowserLifecycleRoutes(
     // A restarted controller's binding was cleared when its suspension failed;
     // the generation of that suspension still owns the working copy.
     if (retained ? retained.controllerGeneration !== controllerGeneration : expired.settleable) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+      throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+        rejectionReason: "controller_stale",
+      });
     }
     // Only a private profile has a working copy the controller can adopt.
     if (browserSessionStorageMode(record.session) !== "private_profile") {
@@ -745,15 +742,6 @@ export function registerBrowserLifecycleRoutes(
       await requireSourceSession(deps, workspaceId, record.sourceSessionId),
       "session.control",
     );
-    if (
-      record.session.placement.kind === "connected_machine" &&
-      sourceSession.activeSandboxId !== record.session.placement.sandboxId
-    ) {
-      return {
-        unavailable:
-          "The chat that created it is no longer attached to the machine the browser ran on",
-      };
-    }
     return await withBrowserPlacement(
       sourceSession,
       grant,
@@ -936,7 +924,9 @@ export function registerBrowserLifecycleRoutes(
     });
     const binding = record.session.controller;
     if ((binding?.controllerGeneration ?? null) !== expired.controllerGeneration) {
-      throw new BrowserSessionStateError("BrowserSession controller authority changed");
+      throw new BrowserSessionStateError("BrowserSession controller authority changed", {
+        rejectionReason: "controller_stale",
+      });
     }
     if (binding) {
       browserAuthorityRoot(deps);
@@ -995,7 +985,7 @@ export function registerBrowserEndRoutes(
   deps: ApiRouteDeps,
   placements: BrowserPlacements,
 ): void {
-  const { interactionSecrets, channelServices, withBrowserPlacement } = placements;
+  const { interactionSecrets, withBrowserPlacement } = placements;
   app.post(
     "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/end",
     async (context) => {
@@ -1011,66 +1001,12 @@ export function registerBrowserEndRoutes(
         expectedControllerGeneration: string | null;
       } | null = null;
       try {
-        let before = await getBrowserSessionControlRecord(deps.db, {
+        const before = await getBrowserSessionControlRecord(deps.db, {
           accountId: grant.accountId,
           workspaceId,
           browserSessionId,
         });
         await authorizeSourceSession(deps, grant, before.sourceSessionId, "session.control");
-        // Still live on a machine its task has since moved away from: record
-        // the move now, so the retirement below ends it there in this call.
-        if (
-          before.session.lifecycle !== "lost" &&
-          before.session.controller &&
-          before.session.placement?.kind === "connected_machine" &&
-          (await recordSourcePlacementMove(channelServices, {
-            grant,
-            sourceSessionId: before.sourceSessionId,
-            connectedSandboxId: before.session.placement.sandboxId,
-          }))
-        ) {
-          before = await getBrowserSessionControlRecord(deps.db, {
-            accountId: grant.accountId,
-            workspaceId,
-            browserSessionId,
-          });
-        }
-        if (
-          before.session.lifecycle === "lost" &&
-          before.session.failureCode === "source_placement_changed" &&
-          before.session.controller &&
-          before.session.placement?.kind === "connected_machine"
-        ) {
-          // The task moved away, so its route no longer reaches the machine
-          // this browser still runs on. Stop it there first; the end below
-          // then has no controller left to reach.
-          const retirement = await retireFormerPlacementControllers(channelServices, {
-            grant,
-            sourceSessionId: before.sourceSessionId,
-            connectedSandboxId: before.session.placement.sandboxId,
-            browserSessionIds: [browserSessionId],
-            computerSessionIds: [],
-            origin,
-            waitSignal: context.req.raw.signal,
-          });
-          if (retirement.remaining.length > 0) {
-            throw new BrowserSessionStateError(
-              "This browser still runs on the Connected Machine its task moved away from, and that machine could not stop it now. Try again when the machine is online.",
-            );
-          }
-          // The machine is reachable again: end anything else this task left
-          // on it too, without making this request wait.
-          void retireSourceFormerPlacements(channelServices, {
-            grant,
-            sourceSessionId: before.sourceSessionId,
-            origin: null,
-          });
-          before = await getBrowserSessionControlRecord(deps.db, {
-            accountId: grant.accountId,
-            workspaceId,
-            browserSessionId,
-          });
-        }
         if (before.session.controller) browserAuthorityRoot(deps);
         const prepared = await prepareBrowserSessionEnd(deps.db, {
           accountId: grant.accountId,
@@ -1144,7 +1080,13 @@ export function registerBrowserEndRoutes(
           observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
-        const sourceSession = await requireSourceSession(deps, workspaceId, record.sourceSessionId);
+        const sourceSession = await browserRouteSession(
+          deps,
+          grant,
+          record,
+          await requireSourceSession(deps, workspaceId, record.sourceSessionId),
+          "session.control",
+        );
         const response = await withBrowserPlacement(
           sourceSession,
           grant,

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   AuthRunMutationResponse,
   BrowserActionReceipt,
@@ -13,6 +14,8 @@ import type {
 import { parseInteractionFailureReason } from "@opengeni/contracts";
 import {
   errorCauseAttributes,
+  initializeInteractionOfflineMetrics,
+  INTERACTION_MACHINE_GROUPS,
   interactionAuthMetricObserver,
   interactionInterventionMetricObserver,
   interactionOperationMetricObserver,
@@ -57,6 +60,14 @@ const COMPUTER_FRAME_EVIDENCE_MISMATCH_REASONS = new Set<ComputerFrameEvidenceMi
 // and contains page data, so never read it back to infer the outcome.
 type InteractionFailure = { outcome: string; reason: string; resourceId?: string | undefined };
 const failedReceipts = new WeakMap<Context, InteractionFailure>();
+
+const automatedAttachments = new WeakSet<Context>();
+
+/** The caller of this attachment is a program, so nobody is waiting to join:
+ * the attempt counts under mode "automated" instead of "human". */
+export function markAutomatedInteractionAttachment(context: Context): void {
+  automatedAttachments.add(context);
+}
 
 function observeReceipt(
   observability: Observability | null | undefined,
@@ -347,6 +358,17 @@ export function interactionRouteOperation(
   return INTERACTION_ROUTE_OPERATIONS.get(`${method} ${route}`) ?? null;
 }
 
+/** Every offline series exists from start, so a machine's first failures count. */
+export function initializeInteractionRouteMetrics(observability: Observability): void {
+  initializeInteractionOfflineMetrics(observability, [...INTERACTION_ROUTE_OPERATIONS.values()]);
+}
+
+/** One machine has the same group in every API process. */
+function machineGroup(machineId: string): string {
+  const [byte] = createHash("sha256").update(machineId).digest();
+  return INTERACTION_MACHINE_GROUPS[byte! % INTERACTION_MACHINE_GROUPS.length]!;
+}
+
 /**
  * The operator-only failure reason a browser controller sent beside a
  * refused request, found on the thrown error or any error it wraps.
@@ -431,6 +453,8 @@ export function observeInteractionRouteOutcome(
     rejectionReason?: string | undefined;
     /** The controller's operator-only reason (interactionFailureReasonFromError). */
     failureReason?: InteractionFailureReason | null | undefined;
+    /** The person's own machine that is offline; it becomes a hashed group. */
+    offlineMachineId?: string | undefined;
   },
 ) {
   const operation = interactionRouteOperation(input.method, input.route);
@@ -456,10 +480,11 @@ export function observeInteractionRouteOutcome(
   interactionOperationMetricObserver(observability)({
     resource: operation.resource,
     operation: operation.operation,
-    mode: operation.mode,
+    mode: input.context && automatedAttachments.has(input.context) ? "automated" : operation.mode,
     outcome,
     reason,
     durationMs: input.durationMs,
+    ...(input.offlineMachineId ? { machineGroup: machineGroup(input.offlineMachineId) } : {}),
   });
   if (failed) return interactionFailureAttributes(input.context, operation, { outcome, reason });
 }

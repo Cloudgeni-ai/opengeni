@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { moduleSource } from "../../../packages/testing/src/module-source";
 
 const routeSource = await Bun.file(`${import.meta.dir}/routes/org-settings.tsx`).text();
 // Organization settings pages: the shared directory (reads, mutations and
@@ -59,16 +60,14 @@ const organizationModelProviderSource = await Bun.file(
 const workspaceCodexSource = await Bun.file(
   `${import.meta.dir}/../../../apps/web/src/components/models/codex-models.tsx`,
 ).text();
-const organizationModelsSource = await Bun.file(
-  `${import.meta.dir}/components/models/workspace-models-page.tsx`,
-).text();
+const organizationModelsSource = moduleSource(
+  "apps/web/src/components/models/workspace-models-page.tsx",
+);
 const organizationCodexModelsSource = await Bun.file(
   `${import.meta.dir}/../../../apps/web/src/components/models/organization-codex-models.tsx`,
 ).text();
-const appSource = await Bun.file(`${import.meta.dir}/App.tsx`).text();
-const providerPageSource = await Bun.file(
-  `${import.meta.dir}/components/ai-gateway-connection.tsx`,
-).text();
+const appSource = moduleSource("apps/web/src/app-routes");
+const providerPageSource = moduleSource("apps/web/src/components/ai-gateway-connection.tsx");
 const normalizedRecoverySource = recoverySource.replace(/\s+/gu, " ");
 const workspaceSettingsSource = await Bun.file(
   `${import.meta.dir}/routes/workspace-settings.tsx`,

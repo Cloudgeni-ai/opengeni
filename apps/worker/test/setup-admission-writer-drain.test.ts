@@ -18,7 +18,7 @@ import {
   createSandboxTurnRuntime,
   pendingMutationsCoveredByWriterDrain,
 } from "../src/activities/agent-turn/sandbox-runtime";
-import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 import { createTurnToolCancellationController } from "../../../packages/runtime/src/sandbox/turn-tool-cancellation";
 
 // A worker shutdown can interrupt a turn while its platform setup is still

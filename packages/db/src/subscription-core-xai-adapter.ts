@@ -33,11 +33,12 @@ import {
   XAI_REFRESH_WINDOW_MS,
   XAI_SUBSCRIPTION_PROVIDER_ID,
 } from "@opengeni/xai-subscription";
-import type {
-  SubscriptionCoreAdapter,
-  SubscriptionCoreConnectionBearer,
-  SubscriptionCoreConnectionRead,
-  SubscriptionQuota,
+import {
+  fetchWithinRotation,
+  type SubscriptionCoreAdapter,
+  type SubscriptionCoreConnectionBearer,
+  type SubscriptionCoreConnectionRead,
+  type SubscriptionQuota,
 } from "@opengeni/subscriptions";
 import { subscriptionCoreDefaultErrors } from "./subscription-core/errors";
 import type { SubscriptionCoreProvider } from "./subscription-core/provider";
@@ -243,10 +244,12 @@ export function subscriptionCoreXaiAdapter(
     refresh: {
       windowMs: XAI_REFRESH_WINDOW_MS,
       fallbackMs: XAI_REFRESH_FALLBACK_MS,
-      async rotate(tokens) {
+      async rotate(tokens, call) {
         if (!tokens.refreshToken) throw new XaiSubscriptionReloginRequired(NOT_RENEWABLE_TEXT);
         // The OAuth call is bounded by the package's own operation deadline.
-        const next = await refresh(tokens.refreshToken);
+        const next = await refresh(tokens.refreshToken, {
+          fetch: fetchWithinRotation(globalThis.fetch, call),
+        });
         const rotated = {
           accessToken: next.accessToken,
           // xAI rotates the refresh token; the call keeps the old one when

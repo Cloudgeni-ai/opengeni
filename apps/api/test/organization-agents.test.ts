@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Database } from "@opengeni/db";
 import {
-  agentOpenToOrganization,
   organizationAgentAskerPerson,
   organizationAgentPersonRefusal,
 } from "../src/integrations/organization-agents";
@@ -18,19 +17,6 @@ const unreadDb = new Proxy({} as Database, {
 });
 
 describe("agents anyone in the organization can use", () => {
-  test("only a shared agent with organization access is open", () => {
-    expect(agentOpenToOrganization({ visibility: "workspace", organizationAccess: true })).toBe(
-      true,
-    );
-    expect(agentOpenToOrganization({ visibility: "workspace", organizationAccess: false })).toBe(
-      false,
-    );
-    // An Only me agent is never open, whatever an old flag says.
-    expect(agentOpenToOrganization({ visibility: "private", organizationAccess: true })).toBe(
-      false,
-    );
-  });
-
   test("a linked, active, full member is let through; anyone else is told why", () => {
     expect(
       organizationAgentPersonRefusal({ linkedSubjectId: "user:a", organizationMember: true }),

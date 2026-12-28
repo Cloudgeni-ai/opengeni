@@ -45,6 +45,7 @@ import { DeleteMeetingDialog } from "./delete-meeting-dialog";
 import { nothingRecording, RecorderPanel, useOnline } from "./recorder-panel";
 import { useMeetingRecorder, usePendingMeetingStart } from "./recorder-context";
 import { MeetingsOverlayScope } from "./overlay-scope";
+import { TranscriptionModelNamesProvider } from "./transcription-model-names";
 
 function useDebounced<T>(value: T, delay: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -465,10 +466,21 @@ function MeetingsListPageContent({
   );
 }
 
-export function MeetingsListPage(props: ComponentProps<typeof MeetingsListPageContent>) {
+export function MeetingsListPage({
+  showTranscriptionModels,
+  ...props
+}: ComponentProps<typeof MeetingsListPageContent> & {
+  /**
+   * Whether the recorder's errors may name transcription models and their
+   * providers. Pass the same value to `MeetingDetailPage`. Default: true.
+   */
+  showTranscriptionModels?: boolean;
+}) {
   return (
     <MeetingsOverlayScope>
-      <MeetingsListPageContent {...props} />
+      <TranscriptionModelNamesProvider show={showTranscriptionModels}>
+        <MeetingsListPageContent {...props} />
+      </TranscriptionModelNamesProvider>
     </MeetingsOverlayScope>
   );
 }

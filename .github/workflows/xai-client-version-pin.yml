@@ -82,8 +82,21 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/commits/$1/check-runs?check_name=PR%20CI&filter=all" \
               --jq '[.total_count, ([.check_runs[] | select(.status != "completed")] | length), ([.check_runs[] | select(.conclusion == "success")] | length)] | @tsv'
           }
+          # A pull request that conflicts with main cannot be batched, however it
+          # is queued, so it is refreshed on current main instead of held. Only a
+          # clear answer counts: GitHub works it out again each time main moves,
+          # and a failed lookup reads as not knowing, which holds.
+          conflicted=""
+          if [[ "$pr_state" == OPEN* ]]; then
+            for attempt in 1 2 3; do
+              mergeable="$(gh pr view "$branch" --json mergeable --jq .mergeable || true)"
+              if [ "$mergeable" = CONFLICTING ]; then conflicted=1; fi
+              if [ "$conflicted" = 1 ] || [ "$mergeable" = MERGEABLE ]; then break; fi
+              sleep 10
+            done
+          fi
           mapfile -t changed < <(git diff --name-only HEAD~1 HEAD)
-          if [[ "$pr_state" == OPEN* ]] && git fetch --quiet --depth=2 origin "$branch" &&
+          if [[ "$pr_state" == OPEN* && -z "$conflicted" ]] && git fetch --quiet --depth=2 origin "$branch" &&
             [ "$(git diff --name-only FETCH_HEAD~1 FETCH_HEAD)" = "$(printf '%s\n' "${changed[@]}")" ] &&
             git diff --quiet FETCH_HEAD HEAD -- "${changed[@]}"; then
             head_sha="$(git rev-parse FETCH_HEAD)"
@@ -101,7 +114,7 @@ jobs:
             echo "The pull request is in a running merge batch; leaving it unchanged until the next run."
             exit 0
           else
-            if [[ "$pr_state" == OPEN* && ",${pr_state#* }," =~ ,(queue-ready|auto-merge), ]]; then
+            if [[ -z "$conflicted" && "$pr_state" == OPEN* && ",${pr_state#* }," =~ ,(queue-ready|auto-merge), ]]; then
               git fetch --quiet --depth=1 origin "$branch"
               read -r runs active passed < <(pr_ci "$(git rev-parse FETCH_HEAD)")
               if [ "$passed" != 0 ]; then

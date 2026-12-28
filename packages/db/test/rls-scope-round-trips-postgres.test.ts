@@ -8,6 +8,7 @@ import {
   createDb,
   rawRows,
   withAccountRls,
+  withRestoredSessionActivityRlsContext,
   withRlsContext,
   withWorkspaceRls,
   withWorkspaceSessionActivityRls,
@@ -84,6 +85,8 @@ beforeAll(async () => {
       )
     )`;
   await shared.admin`grant select on rls_scope_probe to opengeni_app`;
+  await shared.admin`create table rls_scope_writes (note text not null)`;
+  await shared.admin`grant select, insert on rls_scope_writes to opengeni_app`;
   for (const seeded of [tenantA, tenantB]) {
     await shared.admin`
       insert into rls_scope_probe values (${seeded.workspaceId}, ${seeded.accountId})`;
@@ -265,6 +268,100 @@ describe("one-statement RLS scope", () => {
         subject: tenantA.subjectId,
       });
       expect((await visibleWorkspaces(outer)).map((row) => row.id)).toEqual([tenantA.workspaceId]);
+    });
+  });
+
+  describe("a session write proves its tenant before it commits", () => {
+    const write = (scoped: Database, note: string) =>
+      scoped.execute(sql`insert into rls_scope_writes values (${note})`);
+    const written = async (note: string) =>
+      (await shared.admin`select 1 from rls_scope_writes where note = ${note}`).length;
+    const elsewhere = () =>
+      [
+        ["another workspace", "opengeni.workspace_id", tenantB.workspaceId],
+        ["another account", "opengeni.account_id", tenantB.accountId],
+        ["no workspace", "opengeni.workspace_id", ""],
+        ["no account", "opengeni.account_id", ""],
+      ] as const;
+
+    test("and commits when it still applies", async () => {
+      const { statements: sent } = await trace(() =>
+        withWorkspaceSessionActivityRls(db, tenantA.workspaceId, (scoped) => write(scoped, "kept")),
+      );
+      expect(sent.map((statement) => statement.split(" ")[0])).toEqual([
+        "begin",
+        "with",
+        "insert",
+        "select",
+        "commit",
+      ]);
+      expect(await written("kept")).toBe(1);
+    });
+
+    test("and rolls back, with COMMIT already sent, when it does not", async () => {
+      // Both the plain driver and the product's own pool.
+      for (const pool of [db, client.db]) {
+        for (const [note, setting, value] of elsewhere()) {
+          const refused = withWorkspaceSessionActivityRls(
+            pool,
+            tenantA.workspaceId,
+            async (scoped) => {
+              await write(scoped, note);
+              await scoped.execute(sql`select set_config(${setting}, ${value}, true)`);
+              return "a result nobody may see";
+            },
+          );
+          await expect(refused).rejects.toThrow("RLS context not applied");
+          expect(await written(note)).toBe(0);
+        }
+        // The pool is usable afterwards.
+        const seen = await withWorkspaceRls(pool, tenantA.workspaceId, visibleWorkspaces);
+        expect(seen).toHaveLength(1);
+      }
+    });
+
+    test("and the refusal names the tenant that was applied", async () => {
+      const refused = withWorkspaceSessionActivityRls(db, tenantA.workspaceId, (scoped) =>
+        scoped.execute(
+          sql`select set_config('opengeni.workspace_id', ${tenantB.workspaceId}, true)`,
+        ),
+      );
+      const error = await refused.then(
+        () => null,
+        (caught: Error) => caught,
+      );
+      expect(Bun.inspect(error)).toContain(`workspace "${tenantB.workspaceId}"`);
+    });
+
+    test("and a nested one answers before its parent goes on", async () => {
+      let after = false;
+      const outer = db.transaction(async (tx) => {
+        const scoped = tx as unknown as Database;
+        await write(scoped, "outer");
+        await withRestoredSessionActivityRlsContext(
+          scoped,
+          { accountId: tenantA.accountId, workspaceId: tenantA.workspaceId },
+          (inner) =>
+            inner.execute(
+              sql`select set_config('opengeni.workspace_id', ${tenantB.workspaceId}, true)`,
+            ),
+        );
+        after = true;
+      });
+      await expect(outer).rejects.toThrow("RLS context not applied");
+      expect(after).toBe(false);
+      expect(await written("outer")).toBe(0);
+      const nested = db.transaction((tx) =>
+        withWorkspaceSessionActivityRls(tx as unknown as Database, tenantA.workspaceId, (inner) =>
+          inner.execute(
+            sql`select set_config('opengeni.workspace_id', ${tenantB.workspaceId}, true)`,
+          ),
+        ).then(() => {
+          after = true;
+        }),
+      );
+      await expect(nested).rejects.toThrow("RLS context not applied");
+      expect(after).toBe(false);
     });
   });
 });

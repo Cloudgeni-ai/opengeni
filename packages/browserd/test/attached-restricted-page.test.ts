@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
 import { InteractionDefiniteDriverError } from "@opengeni/interaction";
 import { AgentBrowserDriver } from "../src";
-import {
-  AttachedChromeCdpConnection,
-  type AttachedBrowserBridgeTransport,
-} from "../src/attached-cdp";
+import { AttachedChromeCdpConnection } from "../src/attached-cdp";
+import { type AttachedBrowserBridgeTransport } from "../src/attached-cdp/bridge";
 
 type Tab = { id: string; title: string; url: string; active: boolean; controllable: boolean };
 

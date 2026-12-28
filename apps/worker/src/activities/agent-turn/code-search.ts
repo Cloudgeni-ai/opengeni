@@ -24,7 +24,10 @@ import {
   isWindowsConnectedMachinePath,
   type SandboxChannelAService,
 } from "@opengeni/runtime/sandbox";
-import { recordCodeSearchCall, type CodeSearchCallOutcome } from "../../observability-metrics";
+import {
+  recordCodeSearchCall,
+  type CodeSearchCallOutcome,
+} from "../../observability-metrics/skills";
 import { configuredDecisionModel, type WorkerDecisionSettings } from "./decision-model";
 import { sideFeatureRouteRunnable } from "@opengeni/runtime";
 import { errorMessage } from "@opengeni/contracts/values";

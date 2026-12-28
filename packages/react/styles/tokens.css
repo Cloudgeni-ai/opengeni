@@ -119,7 +119,8 @@
   --og-color-fg-label: #e3e3e3;
   /* Keeps 4.5:1 on every surface, the selected-row fill included. */
   --og-color-fg-muted: #a6a6a6;
-  /* Quiet meta: 4.5:1 on the canvas, rail and Surface 1-2. */
+  /* Quiet meta: 4.5:1 on the canvas, rail and Surface 1-2. On raised fills the
+     fill utilities show muted instead (index.css). */
   --og-color-fg-subtle: #8c8c8c;
 
   /* Accent - a neutral grey for icons, focus rings, the active tab bar and

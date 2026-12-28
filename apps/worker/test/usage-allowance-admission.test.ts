@@ -65,10 +65,9 @@ describe("worker allowance admission", () => {
         expect(caught).toBeInstanceOf(AllowanceExhaustedError);
         expect((caught as AllowanceExhaustedError).refusal).toEqual(refusal);
         // The post-response valve retains the exact refusal alongside the
-        // existing recoverable budget stop and serialized conversation state.
-        const stop = new BudgetExhaustedError(refusal.message, "checkpoint", refusal);
+        // existing recoverable budget stop.
+        const stop = new BudgetExhaustedError(refusal.message, refusal);
         expect(stop.allowance).toEqual(refusal);
-        expect(stop.serializedRunState).toBe("checkpoint");
       } finally {
         check.mockRestore();
       }

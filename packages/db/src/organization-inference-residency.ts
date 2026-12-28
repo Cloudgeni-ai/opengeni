@@ -1,6 +1,12 @@
 import { eq, sql } from "drizzle-orm";
 
-import { type Database, rawRows, setSubjectRlsContext, withRlsContext } from "./database";
+import {
+  type Database,
+  rawRows,
+  setSubjectRlsContext,
+  withRlsContext,
+  readInRlsContext,
+} from "./database";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import * as schema from "./schema";
 
@@ -77,7 +83,7 @@ export async function isWorkspaceEuOnly(
   db: Database,
   input: { accountId: string; workspaceId: string },
 ): Promise<boolean> {
-  return await withRlsContext(
+  return await readInRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => await isWorkspaceEuOnlyInScope(scopedDb, input),

@@ -25,6 +25,8 @@ import type {
   DuplicateWorkspaceArtifactRequest,
   RollbackWorkspaceArtifactRequest,
   SetWorkspaceArtifactStatusRequest,
+  UpdateWorkspaceArtifactAvatarRequest,
+  UpdateWorkspaceArtifactAvatarResponse,
   UpdateWorkspaceArtifactVisibilityRequest,
   UpdateWorkspaceArtifactVisibilityResponse,
   WorkspaceArtifactCurrentResponse,
@@ -361,6 +363,22 @@ export class WorkspaceArtifactsApi extends WebhooksApi {
     return await this.requestJson<WorkspaceArtifactMutationResponse>(
       "PATCH",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/published-artifacts/${encodeURIComponent(artifactId)}/status`,
+      request,
+      undefined,
+      options,
+    );
+  }
+
+  /** Set an app's icon (an emoji, icon or letters on a hue), or remove it with null. */
+  async updateWorkspaceArtifactAvatar(
+    workspaceId: string,
+    artifactId: string,
+    request: UpdateWorkspaceArtifactAvatarRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<UpdateWorkspaceArtifactAvatarResponse> {
+    return await this.requestJson<UpdateWorkspaceArtifactAvatarResponse>(
+      "PUT",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/published-artifacts/${encodeURIComponent(artifactId)}/avatar`,
       request,
       undefined,
       options,

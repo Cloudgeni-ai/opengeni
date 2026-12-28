@@ -135,7 +135,14 @@ export async function exportSiteSql(
       siteId: string;
       exportedAt: string;
       schema: string[];
-      tables: Record<string, { columns: string[]; rows: Array<Record<string, unknown>> }>;
+      tables: Record<
+        string,
+        {
+          columns: string[];
+          generatedColumns?: string[];
+          rows: Array<Record<string, unknown>>;
+        }
+      >;
     } = { siteId, exportedAt: new Date().toISOString(), schema: [], tables: {} };
     let cursor: string | null = resumed ? (request.cursor as string) : null;
     let nextCursor: string | null = null;
@@ -188,7 +195,11 @@ export async function exportSiteSql(
             }
             for (const row of table.rows) push(siteSqlCsvLine(row));
           } else {
-            const entry = (json.tables[table.name] ??= { columns: table.columns, rows: [] });
+            const entry = (json.tables[table.name] ??= {
+              columns: table.columns,
+              ...(table.generatedColumns ? { generatedColumns: table.generatedColumns } : {}),
+              rows: [],
+            });
             for (const row of siteSqlRowObjects(table)) {
               bytes += Buffer.byteLength(JSON.stringify(row), "utf8") + 1;
               entry.rows.push(row);

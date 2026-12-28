@@ -389,15 +389,6 @@ export function decryptUserKey(protectedKey: string, masterKey: Uint8Array): Sym
   }
 }
 
-/** The server-side login hash (`masterPasswordHash`): one PBKDF2 round of the password over the master key. */
-export function masterPasswordHash(masterKey: Uint8Array, password: string): Promise<string> {
-  return new Promise((resolve, reject) =>
-    pbkdf2(masterKey, new TextEncoder().encode(password), 1, 32, "sha256", (error, key) =>
-      error ? reject(error) : resolve(key.toString("base64")),
-    ),
-  );
-}
-
 /**
  * Decrypts an attachment body: one type byte (2), a 16-byte IV, a 32-byte
  * MAC, then the AES-256-CBC ciphertext.

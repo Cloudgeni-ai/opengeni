@@ -11,6 +11,7 @@ import { createUserPresenceRecorder } from "@opengeni/core";
 
 import { createApp } from "../src/app";
 import { createManagedAuth } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 // The same Better Auth writes that drive the sign-up funnel counters must each
 // leave exactly one durable, content-free lifecycle fact for the host export.
@@ -138,6 +139,7 @@ describe("product lifecycle facts from managed auth", () => {
       headers: requestHeaders(),
       body: JSON.stringify({ name: "Lifecycle Human", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(signUp.status).toBeLessThan(300);
     const subjectId = await subjectFor(email);
     expect(summary(await factsFor(subjectId))).toEqual([["auth.sign_up", "email", null]]);
@@ -148,6 +150,7 @@ describe("product lifecycle facts from managed auth", () => {
       headers: requestHeaders(),
       body: JSON.stringify({ name: "Lifecycle Human", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(await factsFor(subjectId)).toHaveLength(1);
 
     // Only the newest sign-up's link verifies the address.

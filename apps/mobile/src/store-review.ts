@@ -1,15 +1,23 @@
 import * as Application from "expo-application";
-import { Alert, Linking } from "react-native";
+import { Alert, Linking, Platform } from "react-native";
 
-export function isPublicIosApp(applicationId = Application.applicationId): boolean {
-  return applicationId === "ai.opengeni.ios";
+/**
+ * Whether this is the app people install from the App Store or Google Play.
+ * `ai.opengeni.app` is the Play app, but a development build on iOS.
+ */
+export function isStoreApp(
+  applicationId = Application.applicationId,
+  platform: string = Platform.OS,
+): boolean {
+  return applicationId === (platform === "android" ? "ai.opengeni.app" : "ai.opengeni.ios");
 }
 
 export function canOpenLabRoutes(
   development: boolean,
   applicationId = Application.applicationId,
+  platform: string = Platform.OS,
 ): boolean {
-  return development || !isPublicIosApp(applicationId);
+  return development || !isStoreApp(applicationId, platform);
 }
 
 export function openOpengeniPrivacyPolicy(): void {

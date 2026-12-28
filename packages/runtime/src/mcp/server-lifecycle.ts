@@ -1,6 +1,11 @@
 import { type MCPServer, connectMcpServers } from "@openai/agents";
 import type { Settings } from "@opengeni/config";
-import type { McpAccountRouteLabel, ToolDisplayMetadata } from "@opengeni/contracts";
+import type { LocalMcpBridgeMissingAccess } from "@opengeni/capabilities";
+import type {
+  McpAccountRouteLabel,
+  ToolDisplayMetadata,
+  ToolReviewContext,
+} from "@opengeni/contracts";
 import type { McpAccountParameterChoiceError } from "../mcp-account-parameters";
 import type { McpToolReference } from "../mcp-model-tool-name";
 import {
@@ -205,9 +210,18 @@ export class DeferredPreparedMcpServer implements MCPServer {
     return this.preparedTarget?.toolReference(name);
   }
 
+  /** Whether the listed tool the model calls `modelName` says it only reads. */
+  modelToolOnlyReads(modelName: string): boolean {
+    return this.preparedTarget?.modelToolOnlyReads(modelName) === true;
+  }
+
   /** The connected account this server reaches, once prepared. */
   connectedAccountRoute(): McpAccountRouteLabel | undefined {
     return this.preparedTarget?.connectedAccountRoute();
+  }
+
+  missingToolAccess(modelName: string): LocalMcpBridgeMissingAccess | undefined {
+    return this.preparedTarget?.missingToolAccess(modelName);
   }
 
   async reviewContext(
@@ -216,6 +230,14 @@ export class DeferredPreparedMcpServer implements MCPServer {
     options?: ToolReviewReadOptions,
   ) {
     return (await this.preparedTarget?.reviewContext(toolName, args, options)) ?? {};
+  }
+
+  async confirmReviewed(
+    toolName: string,
+    args: Record<string, unknown>,
+    reviewed: ToolReviewContext,
+  ): Promise<"unchanged" | "changed" | "unread"> {
+    return (await this.preparedTarget?.confirmReviewed(toolName, args, reviewed)) ?? "unread";
   }
 
   async accountParameterChoice(

@@ -8,10 +8,10 @@ describe("error text and its reference", () => {
   test("a raw expected refusal loses its status prefix and its reference", () => {
     expect(
       splitErrorText(
-        `API 409: This chat can't be archived. "Keep this chat active" is on. Reference: ${REFERENCE}.`,
+        `API 409: This chat can't be archived. "Never archive automatically" is on. Reference: ${REFERENCE}.`,
       ),
     ).toEqual({
-      text: `This chat can't be archived. "Keep this chat active" is on.`,
+      text: `This chat can't be archived. "Never archive automatically" is on.`,
       reference: undefined,
     });
     expect(splitErrorText(`Opengeni API 403: missing permission Reference: ${REFERENCE}.`)).toEqual(

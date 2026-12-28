@@ -7,11 +7,11 @@ import {
 } from "@opengeni/db/provider-recovery-clock";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
-  OBJECT_STORAGE_UNAVAILABLE_CODE,
-  agentRunFailurePayload,
   providerRecoveryLimit,
   providerRecoveryResult,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-recovery";
+import { OBJECT_STORAGE_UNAVAILABLE_CODE } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import {
   MAX_OBJECT_STORAGE_UNAVAILABLE_DELAY_MS,
   objectStorageWaitDelayMs,

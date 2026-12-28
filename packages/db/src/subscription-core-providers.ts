@@ -17,31 +17,24 @@ import { SUBSCRIPTION_CORE_XAI } from "./subscription-core-xai-adapter";
 import { SUBSCRIPTION_CORE_ANTIGRAVITY } from "./subscription-core-antigravity-adapter";
 
 // Private: callers read through the functions below, so the registry cannot
-// be changed at runtime. Initialize on first use, not module evaluation:
-// adapter usage codecs also import repository helpers, which import this
-// registry. An adapter-first import must not read its unfinished binding.
-let bindings: ReadonlyMap<string, SubscriptionCoreProvider> | undefined;
-function registeredBindings(): ReadonlyMap<string, SubscriptionCoreProvider> {
-  if (!bindings) {
-    const registered: readonly SubscriptionCoreProvider[] = Object.freeze([
-      SUBSCRIPTION_CORE_ANTIGRAVITY as SubscriptionCoreProvider,
-      SUBSCRIPTION_CORE_CODEX as SubscriptionCoreProvider,
-      SUBSCRIPTION_CORE_XAI as SubscriptionCoreProvider,
-      SUBSCRIPTION_CORE_CLAUDE as SubscriptionCoreProvider,
-    ]);
-    bindings = new Map(registered.map((binding) => [binding.adapter.provider, binding]));
-  }
-  return bindings;
-}
+// be changed at runtime.
+const bindings: ReadonlyMap<string, SubscriptionCoreProvider> = new Map(
+  [
+    SUBSCRIPTION_CORE_ANTIGRAVITY as SubscriptionCoreProvider,
+    SUBSCRIPTION_CORE_CODEX as SubscriptionCoreProvider,
+    SUBSCRIPTION_CORE_XAI as SubscriptionCoreProvider,
+    SUBSCRIPTION_CORE_CLAUDE as SubscriptionCoreProvider,
+  ].map((binding) => [binding.adapter.provider, binding]),
+);
 
 /** The registered provider ids, sorted. */
 export function subscriptionCoreProviderIds(): string[] {
-  return [...registeredBindings().keys()].sort();
+  return [...bindings.keys()].sort();
 }
 
 /** The registered binding for a provider id; fails closed for any other id. */
 export function subscriptionCoreProvider(providerId: string): SubscriptionCoreProvider {
-  const binding = registeredBindings().get(providerId);
+  const binding = bindings.get(providerId);
   if (!binding || binding.adapter.provider !== providerId) {
     throw new Error("No subscription-core provider is registered for this id");
   }

@@ -14,6 +14,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
+import type postgres from "postgres";
 import { createApp } from "../src/app";
 import { registerInboxRoutes } from "../src/routes/inbox";
 
@@ -276,5 +277,117 @@ describe("inbox access on a local install", () => {
       headers: await delegated({ ...scope, subjectId: "dev", principalKind: "human_session" }),
     });
     expect(configuredDev.status).toBe(403);
+  });
+
+  test("items other members' agents sent are checked in one read and hide what cannot be opened", async () => {
+    if (!client || !local || !shared) return;
+    const { admin } = shared;
+    const { accountId, workspaceId } = local;
+    const ada = `user:${crypto.randomUUID()}`;
+    const sessionId = async () =>
+      (
+        await createSession(client!.db, {
+          accountId,
+          workspaceId,
+          initialMessage: "Report",
+          resources: [],
+          metadata: {},
+          model: "scripted-model",
+          reasoningEffort: "medium" as const,
+          latencyMode: "standard" as const,
+          sandboxBackend: "none",
+          createdBy: { kind: "subject", subjectId: ada, label: "Ada" },
+          createdByContext: { label: "Ada" },
+        })
+      ).id;
+    const sessions = {
+      own: await sessionId(),
+      open: await sessionId(),
+      alsoOpen: await sessionId(),
+      private: await sessionId(),
+      refusedByHost: await sessionId(),
+      hostFails: await sessionId(),
+    };
+    // Fixture rows skip their foreign keys.
+    await admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set visibility = 'user_private', owner_subject_id = ${ada},
+        owner_organization_membership_id = ${crypto.randomUUID()} where id = ${sessions.private}`;
+    });
+    for (const [key, id] of Object.entries(sessions)) {
+      const sender = key === "own" ? null : ada;
+      await admin`insert into opengeni_private.inbox_items
+        (account_id, workspace_id, session_id, recipient_subject_id, kind, source_key, title,
+         sender_subject_id, sender_label)
+        values (${accountId}, ${workspaceId}, ${id}, 'dev', 'notification', ${`sent-${key}`},
+          ${key}, ${sender}, ${sender && "Ada"})`;
+    }
+    const asked: string[] = [];
+    const app = createApp({
+      db: client.db,
+      settings: testSettings({ productAccessMode: "local", delegationSecret: SECRET }),
+      bus: new MemoryEventBus(),
+      workflowClient: {} as SessionWorkflowClient,
+      sessionAuthorization: {
+        authorizeSession: async ({ target }) => {
+          asked.push(target.sessionId);
+          if (target.sessionId === sessions.hostFails) throw new Error("host is down");
+          return target.sessionId === sessions.refusedByHost
+            ? { allowed: false, reason: "not_found" }
+            : { allowed: true };
+        },
+        resolveListScope: async () => ({ kind: "all" }),
+      },
+    });
+    const available = async () => {
+      const response = await app.request("/v1/inbox");
+      expect(response.status).toBe(200);
+      const { items } = (await response.json()) as {
+        items: { title: string; sessionTitle: string | null; sessionAvailable: boolean }[];
+      };
+      return Object.fromEntries(
+        items
+          .filter((item) => item.title in sessions)
+          .map((item) => [item.title, item.sessionAvailable]),
+      );
+    };
+    const driver = (client.db as unknown as { $client: postgres.Sql }).$client;
+    const statements: string[] = [];
+    driver.options.debug = (_connection, query) => statements.push(query);
+    try {
+      expect(await available()).toEqual({
+        own: true,
+        open: true,
+        alsoOpen: true,
+        private: false,
+        refusedByHost: false,
+        hostFails: false,
+      });
+      expect(statements.filter((query) => query.includes("requested_session_index"))).toHaveLength(
+        1,
+      );
+      // The host decides about each session once; never about the person's own
+      // item, nor about one that is not there for them.
+      expect(asked.sort()).toEqual(
+        [sessions.open, sessions.alsoOpen, sessions.refusedByHost, sessions.hostFails].sort(),
+      );
+
+      // A read that fails hides the sent sessions, and only those.
+      await admin`alter table external_link_turn_authorities rename to external_link_turn_authorities_gone`;
+      try {
+        expect(await available()).toEqual({
+          own: true,
+          open: false,
+          alsoOpen: false,
+          private: false,
+          refusedByHost: false,
+          hostFails: false,
+        });
+      } finally {
+        await admin`alter table external_link_turn_authorities_gone rename to external_link_turn_authorities`;
+      }
+    } finally {
+      driver.options.debug = false;
+    }
   });
 });

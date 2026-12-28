@@ -33,13 +33,13 @@ import type { SlackRouteTenancy } from "../slack-routing";
 import { permanentSlackDeliveryError, slackDeliveryErrorCode } from "./errors";
 import { openSessionText, slackAcknowledgementSessionUrl } from "./links";
 import { slackContinueInstruction, withSlackPreviousContinuationCopy } from "./session-policy";
+import { deterministicUuid } from "../../deterministic-uuid";
 import {
   MAX_SLACK_TEXT_CHARS,
   SLACK_ACTION_ID_BY_KIND,
   SLACK_ACTION_TTL_MS,
   SLACK_INTERACTION_BOT_SUBJECT_ID,
   boundedOutput,
-  deterministicUuid,
   isDirectMessageShortcut,
   slackChannelIsDirectMessage,
   slackRouteKey,

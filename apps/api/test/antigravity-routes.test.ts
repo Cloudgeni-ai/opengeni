@@ -1,25 +1,45 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  type AccessGrant,
+  CreateScheduledTaskRequest,
+  type SessionAuthorizationSurface,
+  UpdateScheduledTaskRequest,
+  organizationAccessPresetPermissions,
+} from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import {
   createDb,
+  createScheduledTask,
   createSession,
+  listScheduledTasks,
   ensureManagedAccessForUser,
   withSessionRlsActorContext,
   type AntigravityFetch,
 } from "@opengeni/db";
 import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-human-identities";
 import {
+  type ApiRouteDeps,
   checkLimit,
   coreRoutedSubscriptionFunding,
+  createValidatedScheduledTask,
   loadAntigravityModelIds,
+  resolveDefaultSessionModel,
+  resolveScheduledTaskDefaultModel,
+  resolveScheduledTaskPreflightModel,
   resolveWorkspaceModelSelection,
+  validatedScheduledTaskUpdate,
 } from "@opengeni/core";
 import { projectWorkspaceModelCatalog } from "../src/model-catalog";
 import { createApp } from "../src/app";
+import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { Hono } from "hono";
+import type { OrganizationMcpCaller } from "../src/organization-mcp/caller";
+import { callOrganizationAction } from "../src/organization-mcp/run";
 import { registerAntigravityRoutes } from "../src/routes/antigravity";
 
 setDefaultTimeout(180_000);
@@ -101,7 +121,7 @@ const send: AntigravityFetch = async (url, init) => {
   throw new Error("Unexpected Google call");
 };
 
-function routes(enabled = true) {
+function api(enabled = true) {
   const deps = {
     bus: new MemoryEventBus(),
     workflowClient: {},
@@ -130,6 +150,10 @@ function routes(enabled = true) {
   // the full app, including the real session middleware and error handler.
   const app = client ? createApp(deps) : new Hono();
   if (!client) registerAntigravityRoutes(app, deps);
+  return app;
+}
+function routes(enabled = true) {
+  const app = api(enabled);
   return async (path: string, method = "GET", body?: unknown, source = origin) =>
     await app.request(origin + path, {
       method,
@@ -297,7 +321,7 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
     expect(exchanges).toBe(0);
   });
 
-  test("only the owner gets the verified models; reconnect is fenced and disconnect removes admission", async () => {
+  test("SUB-ELIG-05: only the owner gets the verified models; reconnect is fenced and disconnect removes admission", async () => {
     const request = routes();
     const context = { accountId, workspaceId, subjectId };
     const clientConfig = async (enabled = true) => {
@@ -348,6 +372,28 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
       });
       return (await result.json()).outcome as string;
     };
+    // A task of the owner that names no model, saved as a person saves one.
+    const scheduledTask = (workspace: string, taskModel?: string) =>
+      createScheduledTask(client!.db, {
+        accountId,
+        workspaceId: workspace,
+        name: "Model default",
+        status: "active",
+        schedule: { type: "interval", everySeconds: 3_600 },
+        temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+        runMode: "new_session_per_run",
+        overlapPolicy: "allow_concurrent",
+        agentConfig: {
+          prompt: "Check in",
+          resources: [],
+          tools: [],
+          metadata: {},
+          ...(taskModel ? { model: taskModel } : {}),
+        },
+        createdBy: { kind: "subject", subjectId },
+        metadata: {},
+      });
+    const savedBeforeConnecting = await scheduledTask(workspaceId);
     const auth = await start(sharedWorkspaceId);
     // The person may paste the code or the whole callback address.
     expect(
@@ -412,6 +458,170 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
     expect(await funded("antigravity/gemini-3-flash")).toBe(false);
     expect(await funded(model, null)).toBe(false);
     expect(await funded(model, "user:someone-else")).toBe(false);
+    // The owner's own new chat in the shared workspace may use the account they
+    // turned on there. A scheduled run there never may, so its default is a
+    // model the run can use.
+    expect(
+      await resolveDefaultSessionModel(client!.db, settings, {
+        ...context,
+        workspaceId: sharedWorkspaceId,
+      }),
+    ).toMatchObject({ model, source: "subscription" });
+    const sharedTask = await scheduledTask(sharedWorkspaceId);
+    expect(await resolveScheduledTaskDefaultModel(client!.db, settings, sharedTask)).toMatchObject({
+      model: settings.openaiModel,
+      source: "deployment",
+    });
+    expect(await resolveScheduledTaskPreflightModel(client!.db, settings, sharedTask)).toBe(
+      settings.openaiModel,
+    );
+    // A model the person chose is never swapped.
+    expect(
+      await resolveScheduledTaskPreflightModel(
+        client!.db,
+        settings,
+        await scheduledTask(sharedWorkspaceId, model),
+      ),
+    ).toBe(model);
+    // Saving a schedule that can only fail is refused at once: a new one, one
+    // moved to that model, and one turned on with it. Other edits still save.
+    const grantFor = (workspace: string): AccessGrant => ({
+      accountId,
+      workspaceId: workspace,
+      subjectId,
+      permissions: ["workspace:admin"],
+    });
+    const save = (
+      workspace: string,
+      taskModel?: string,
+      authorizationSurface: SessionAuthorizationSurface = "http",
+    ) =>
+      createValidatedScheduledTask({
+        settings,
+        db: client!.db,
+        objectStorage: null,
+        grant: grantFor(workspace),
+        payload: CreateScheduledTaskRequest.parse({
+          name: "Saved by a person",
+          schedule: { type: "manual" },
+          agentConfig: { prompt: "Check in", ...(taskModel ? { model: taskModel } : {}) },
+        }),
+        toolsProvided: false,
+        authorizationSurface,
+      });
+    const edit = (existing: Awaited<ReturnType<typeof scheduledTask>>, payload: unknown) =>
+      validatedScheduledTaskUpdate({
+        settings,
+        db: client!.db,
+        objectStorage: null,
+        grant: grantFor(existing.workspaceId),
+        existing,
+        payload: UpdateScheduledTaskRequest.parse(payload),
+        authorizationSurface: "http",
+      });
+    const refused = {
+      status: 422,
+      message:
+        "Only a personal account serves this model here, and this automation's runs can't use it. Choose another model.",
+    };
+    await expect(save(sharedWorkspaceId, model)).rejects.toMatchObject(refused);
+    // The same for an agent, whose tool answers with this message.
+    await expect(save(sharedWorkspaceId, model, "first_party_mcp")).rejects.toMatchObject(refused);
+    const agentChat = await createSession(client!.db, {
+      accountId,
+      workspaceId: sharedWorkspaceId,
+      subjectId,
+      initialMessage: "Work",
+      resources: [],
+      metadata: {},
+      model: settings.openaiModel,
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const server = buildOpenGeniMcpServer(
+      {
+        settings,
+        db: client!.db,
+        bus: new MemoryEventBus(),
+        workflowClient: { syncScheduledTask: async () => undefined },
+        objectStorage: null,
+      } as unknown as ApiRouteDeps,
+      {
+        ...grantFor(sharedWorkspaceId),
+        permissions: ["scheduled_tasks:manage", "sessions:control"],
+        metadata: { sessionId: agentChat.id, firstPartyMcpTools: ["scheduled_tasks_create"] },
+      },
+    );
+    const agent = new Client({ name: "antigravity-routes-test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await agent.connect(clientTransport);
+    const agentSaves = (name: string, taskModel?: string) =>
+      agent.callTool({
+        name: "scheduled_tasks_create",
+        arguments: {
+          name,
+          schedule: { type: "manual" },
+          runMode: "new_session_per_run",
+          agentConfig: { prompt: "Check in", ...(taskModel ? { model: taskModel } : {}) },
+        },
+      });
+    try {
+      // The successful answer is the ordinary receipt, unchanged.
+      const saved = await agentSaves("Saved by an agent");
+      const [receipt] = (saved.content as Array<{ text: string }>).map(({ text }) =>
+        JSON.parse(text),
+      );
+      expect(saved.isError).toBeUndefined();
+      expect(receipt).toEqual({
+        receiptVersion: "mcp-mutation-receipt.v1",
+        operation: "scheduled_tasks_create",
+        committed: true,
+        outcome: "created",
+        changed: true,
+        resource: {
+          type: "scheduled_task",
+          id: expect.any(String),
+          version: expect.any(String),
+          state: "active",
+        },
+        timestamp: expect.any(String),
+        idempotency: { status: "not_supported" },
+        warnings: [],
+        nextAction: { tool: "scheduled_tasks_get", arguments: { id: receipt.resource.id } },
+      });
+      expect(await agentSaves("Refused for an agent", model)).toMatchObject({
+        isError: true,
+        content: [{ type: "text", text: refused.message }],
+      });
+      expect(
+        (await listScheduledTasks(client!.db, sharedWorkspaceId)).map((task) => task.name),
+      ).not.toContain("Refused for an agent");
+    } finally {
+      await Promise.all([agent.close(), server.close()]);
+    }
+    // Saved before this check existed.
+    const unusable = await scheduledTask(sharedWorkspaceId, model);
+    const usable = await save(sharedWorkspaceId);
+    expect(await save(workspaceId, model)).toMatchObject({ agentConfig: { model } });
+    await expect(edit(usable, { agentConfigPatch: { model } })).rejects.toMatchObject(refused);
+    await expect(
+      edit({ ...unusable, status: "paused" }, { status: "active" }),
+    ).rejects.toMatchObject(refused);
+    expect(await edit(unusable, { name: "Renamed" })).toMatchObject({ name: "Renamed" });
+    // In the owner's Personal workspace a task uses the account it froze when
+    // it was saved; one saved before the account was connected froze none.
+    expect(
+      await resolveScheduledTaskDefaultModel(
+        client!.db,
+        settings,
+        await scheduledTask(workspaceId),
+      ),
+    ).toMatchObject({ model, source: "subscription" });
+    expect(
+      await resolveScheduledTaskDefaultModel(client!.db, settings, savedBeforeConnecting),
+    ).toMatchObject({ model: settings.openaiModel, source: "deployment" });
     const listed = await request(`/v1/workspaces/${workspaceId}/own-resources`);
     expect(listed.status).toBe(200);
     expect(await listed.text()).toContain(activeAccountId);
@@ -470,5 +680,117 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
     expect((await request(`${root()}/accounts/${activeAccountId}`, "DELETE")).status).toBe(200);
     expect(await ids()).toEqual([]);
     expect(await funded(model)).toBe(false);
+  });
+
+  test("an agent acting as the owner manages their accounts; signing in stays with the owner", async () => {
+    googleSubject = "google-user-id";
+    const { state } = await start();
+    const connected = await routes()(`${root()}/connect/complete`, "POST", {
+      connectToken: state,
+      code: "fixture-code",
+    });
+    expect(await connected.json()).toEqual({ outcome: "connected" });
+
+    const app = api();
+    type Access = Extract<OrganizationMcpCaller, { kind: "person" }>["access"];
+    const full: Access = {
+      preset: "full",
+      permissions: organizationAccessPresetPermissions("full"),
+      workspaceScope: { kind: "all" },
+    };
+    const asAgentOf =
+      (subject: string, access = full) =>
+      async (id: string, pathParameters: Record<string, string> = {}, body?: unknown) => {
+        const result = await callOrganizationAction(
+          {
+            caller: { kind: "person", accountId, subjectId: subject, access },
+            origin,
+            dispatch: async (request) => await app.fetch(request),
+          },
+          {
+            id,
+            pathParameters: { workspaceId, ...pathParameters },
+            query: {},
+            ...(body ? { body: body as Record<string, unknown> } : {}),
+          },
+        );
+        return (result.content[0] as { text: string }).text;
+      };
+    const agent = asAgentOf(subjectId);
+    const accounts = async () =>
+      (await (await routes()(`${root()}/accounts`)).json()).accounts as {
+        id: string;
+        label: string;
+        allocatorEnabled: boolean;
+        allocatorVersion: number;
+      }[];
+    const [account] = await accounts();
+    const at = { accountId: account!.id };
+    expect(await agent("listAntigravityAccounts")).toContain(account!.id);
+    // Also from a shared workspace the owner is in, as in the browser.
+    expect(await agent("listAntigravityAccounts", { workspaceId: sharedWorkspaceId })).toContain(
+      account!.id,
+    );
+
+    // A colleague with the same role elsewhere in the organization: not theirs.
+    const colleagueId = `antigravity-${crypto.randomUUID()}`;
+    const colleague = `user:${colleagueId}`;
+    const colleagueEmail = `${colleagueId}@example.test`;
+    await shared!.admin`insert into auth_users (id,name,email,email_verified)
+      values (${colleagueId},'Colleague',${colleagueEmail},true)`;
+    await shared!.admin.begin(async (tx) => {
+      const [own] = await tx<{ id: string }[]>`insert into workspaces (account_id,name)
+        values (${accountId}::uuid,'Colleague') returning id::text as id`;
+      await tx`insert into workspace_inference_controls (account_id,workspace_id)
+        values (${accountId}::uuid,${own!.id}::uuid) on conflict do nothing`;
+      await tx`set local session_replication_role = replica`;
+      await tx`insert into organization_memberships (account_id,subject_id,role,status,personal_workspace_id)
+        values (${accountId}::uuid,${colleague},'member','active',${own!.id}::uuid)`;
+      await tx`insert into workspace_memberships (account_id,workspace_id,subject_id,role,permissions)
+        values (${accountId}::uuid,${sharedWorkspaceId}::uuid,${colleague},'member','["workspace:read","connections:write"]'::jsonb)`;
+    });
+    const other = asAgentOf(colleague);
+    const there = { ...at, workspaceId: sharedWorkspaceId };
+    expect(await other("listAntigravityAccounts", { workspaceId: sharedWorkspaceId })).toContain(
+      '"accounts":[]',
+    );
+    expect(await other("disconnectAntigravityAccount", there)).toContain(
+      "Antigravity account not found",
+    );
+    expect(await other("renameAntigravityAccount", there, { label: "Mine" })).toContain(
+      "Antigravity account not found",
+    );
+
+    // An agent the owner limited: to reading, and to a workspace that isn't
+    // the Personal one where the account is kept.
+    const reader = asAgentOf(subjectId, {
+      preset: "custom",
+      permissions: ["account:read", "workspace:read", "connections:read"],
+      workspaceScope: { kind: "all" },
+    } as Access);
+    expect(await reader("disconnectAntigravityAccount", at)).toContain("read only");
+    const elsewhere = asAgentOf(subjectId, {
+      ...full,
+      workspaceScope: { kind: "selected", workspaceIds: [sharedWorkspaceId] },
+    });
+    expect(await elsewhere("disconnectAntigravityAccount", there)).not.toContain('"ok":true');
+    expect(await accounts()).toHaveLength(1);
+
+    // Signing in is the owner's, whoever asks.
+    for (const id of ["antigravityConnectStart", "antigravityConnectComplete"])
+      expect(await agent(id, {}, { connectToken: state, code: "fixture-code" })).toContain(
+        "isn't available to connected agents",
+      );
+
+    await agent("renameAntigravityAccount", at, { label: "Renamed by an agent" });
+    await agent("setAntigravityAccountAllocator", at, {
+      enabled: false,
+      expectedVersion: account!.allocatorVersion,
+    });
+    expect(await accounts()).toMatchObject([
+      { label: "Renamed by an agent", allocatorEnabled: false },
+    ]);
+    expect(await agent("disconnectAntigravityAccount", at)).toContain('"ok":true');
+    expect(await accounts()).toEqual([]);
   });
 });

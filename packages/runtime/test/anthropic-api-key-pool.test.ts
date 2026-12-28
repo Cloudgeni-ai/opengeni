@@ -3,10 +3,10 @@ import { setTracingDisabled, type ModelRequest } from "@openai/agents";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import {
   ANTHROPIC_API_KEYS_OUT_OF_CREDITS,
-  AnthropicMessagesModel,
   anthropicApiKeyOrder,
   withAnthropicApiKeyRefusals,
-} from "../src/anthropic-messages";
+} from "../src/anthropic-messages/api-key-credits";
+import { AnthropicMessagesModel } from "../src/anthropic-messages";
 
 setTracingDisabled(true);
 

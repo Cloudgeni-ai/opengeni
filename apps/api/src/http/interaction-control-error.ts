@@ -157,6 +157,14 @@ export const AGENT_UNSUPPORTED_PLATFORM = "platform";
 const BROWSER_PLATFORM_UNSUPPORTED_MESSAGE =
   "Managed browsers can't run on this computer: its Linux lacks the system loader the browser controller needs. Open the browser on another machine or in the person's own Chrome.";
 
+// The public error drops its cause, so the machine is kept beside it.
+const offlineConnectedMachines = new WeakMap<ApiHttpError, string>();
+
+/** The person's own machine whose offline agent refused this request, if known. */
+export function offlineConnectedMachineId(error: unknown): string | undefined {
+  return error instanceof ApiHttpError ? offlineConnectedMachines.get(error) : undefined;
+}
+
 /**
  * Projects an internal connected-machine control fault into the public API
  * vocabulary. This is deliberately an allowlist: the agent's free-form message
@@ -194,7 +202,7 @@ export function interactionControlApiError(
       : request === "live_view"
         ? publicControlFailureRuling(controlError, surface, controlFailureCode)
         : requestControlFailureRuling(controlError, surface, request, controlFailureCode);
-  return new ApiHttpError(ruling.status, {
+  const failure = new ApiHttpError(ruling.status, {
     code: ruling.code,
     message: ruling.message,
     retryable: controlError.retryable,
@@ -204,6 +212,10 @@ export function interactionControlApiError(
       !controlError.neverSent,
     details,
   });
+  if (controlError.offlineConnectedMachineId) {
+    offlineConnectedMachines.set(failure, controlError.offlineConnectedMachineId);
+  }
+  return failure;
 }
 
 export function publicControlFailureCode(code: AgentErrorCode): InteractionControlFailureCode {

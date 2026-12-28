@@ -10,10 +10,10 @@ import {
 } from "@opengeni/contracts";
 import {
   buildCompactionReplacement,
-  buildRemoteV2Replacement,
-  type CompactionItem,
   type CompactionTurnContext,
-} from "../src/context-compaction";
+} from "../src/compaction/replacement";
+import { buildRemoteV2Replacement } from "../src/compaction/remote-v2";
+import { type CompactionItem } from "../src/compaction/items";
 
 const T1 = "00000000-0000-4000-8000-000000000b01";
 const T2 = "00000000-0000-4000-8000-000000000b02";

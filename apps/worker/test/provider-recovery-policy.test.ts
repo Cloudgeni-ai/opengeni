@@ -7,11 +7,11 @@ import {
   ModelStreamIdleTimeoutError,
   ResponsesStreamingTerminalError,
 } from "@opengeni/runtime";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import {
-  agentRunFailurePayload,
   providerRecoveryResult,
   providerRecoveryJitterMs,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-recovery";
 import {
   providerRecoveryCause,
   readProviderRecoveryObservation,

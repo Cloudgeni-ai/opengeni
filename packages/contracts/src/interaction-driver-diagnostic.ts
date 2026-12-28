@@ -1,20 +1,30 @@
 /**
  * Operator-only context for an interaction driver failure (`driver_failed`):
- * which error class failed and in which function. The controller sends it
- * beside, never inside, the interaction error, so it reaches server logs
- * without changing what a caller or model is shown. Both are code names, never
- * message text.
+ * which error class failed, in which function and, for a browser connection
+ * failure, which one. The controller sends it beside, never inside, the
+ * interaction error, so it reaches server logs without changing what a caller
+ * or model is shown. All are fixed words and code names, never page content,
+ * addresses or a browser's own message text.
  */
 export type InteractionDriverDiagnostic = {
   errorClass: string;
   /** The innermost named function on the failing stack, when there is one. */
   frame?: string;
+  /** Which browser connection failure, such as "CDP connection closed". */
+  reason?: string;
 };
 
 export const INTERACTION_DRIVER_DIAGNOSTIC_MESSAGE_MAX_CHARS = 200;
 const ERROR_CLASS = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
 const FRAME = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$<][A-Za-z0-9_$<>]*){0,3}$/;
 const STACK_FRAME = /^\s+at\s+(?:async\s+)?(?:new\s+)?([^\s(]+)\s+\(/u;
+const CDP_METHOD = "[A-Z][A-Za-z]{1,39}\\.[a-z][A-Za-z]{1,63}";
+/** The connection's own templates: "CDP", then a method or a fixed subject,
+ * then plain lower-case words. Nothing a page or browser wrote fits. */
+const CDP_REASON = new RegExp(
+  `^CDP (?:${CDP_METHOD}|connection|command|pending-command|returned)(?: [a-z]{1,20}){1,8}(?: -?[0-9]{1,6})?$`,
+  "u",
+);
 const REDACTED = "[redacted]";
 
 /** A code identifier, or null for anything that could carry data. */
@@ -52,14 +62,29 @@ export function interactionDriverFrame(value: unknown): string | null {
   return typeof value === "string" && value.length <= 128 && FRAME.test(value) ? value : null;
 }
 
-/** The diagnostic for a thrown value; reads only its name and stack frames. */
+/** A connection failure's reason in the connection's own words, or null. */
+export function interactionDriverReason(value: unknown): string | null {
+  return typeof value === "string" && value.length <= 200 && CDP_REASON.test(value) ? value : null;
+}
+
+/** A browser's refusal has free text, so only its method and code are kept. */
+function thrownReason(errorClass: string, error: Error): string | null {
+  if (errorClass !== "CdpProtocolError") return interactionDriverReason(error.message);
+  const { method, code } = error as Error & { method?: unknown; code?: unknown };
+  return interactionDriverReason(`CDP ${String(method)} refused with code ${String(code)}`);
+}
+
+/** The diagnostic for a thrown value; reads its name and stack frames, and its
+ * message only where that is one of the connection's own templates. */
 export function interactionDriverDiagnostic(error: unknown): InteractionDriverDiagnostic {
   if (!(error instanceof Error)) return { errorClass: "NonError" };
   let name: unknown;
   let stack: unknown;
+  let reason: string | null = null;
   try {
     name = error.name !== "Error" ? error.name : error.constructor?.name;
     stack = error.stack;
+    reason = thrownReason(String(name), error);
   } catch {
     /* Untrusted errors contribute only what could be read. */
   }
@@ -73,6 +98,7 @@ export function interactionDriverDiagnostic(error: unknown): InteractionDriverDi
   return {
     errorClass: interactionDriverErrorClass(name) ?? "Error",
     ...(frame ? { frame } : {}),
+    ...(reason ? { reason } : {}),
   };
 }
 
@@ -85,5 +111,6 @@ export function parseInteractionDriverDiagnostic(
   const errorClass = interactionDriverErrorClass(record.errorClass);
   if (errorClass === null) return null;
   const frame = interactionDriverFrame(record.frame);
-  return { errorClass, ...(frame ? { frame } : {}) };
+  const reason = interactionDriverReason(record.reason);
+  return { errorClass, ...(frame ? { frame } : {}), ...(reason ? { reason } : {}) };
 }

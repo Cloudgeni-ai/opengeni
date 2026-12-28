@@ -1,5 +1,11 @@
 import { sql } from "drizzle-orm";
-import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
+import {
+  type Database,
+  rawRows,
+  withRlsContext,
+  withWorkspaceRls,
+  readInWorkspace,
+} from "../database";
 import { nestedPostgresSqlState } from "../persistence-errors";
 import { waitForSandboxTransition } from "./lease-acquisition";
 import { mapLeaseRow, readLease, recoveryStateFromLeaseRow } from "./lease-rows";
@@ -113,7 +119,7 @@ export async function readSandboxReducedSave(
   workspaceId: string,
   sessionId: string,
 ): Promise<{ capturedAt: string; omittedPaths: string[] } | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const rows = await scopedDb.execute<LeaseRow>(sql`
       select lease.* from sandbox_leases lease
       join sessions session

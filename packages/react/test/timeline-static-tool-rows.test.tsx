@@ -300,3 +300,33 @@ describe("toolRows", () => {
     await r.unmount();
   });
 });
+
+describe("a declined call's row", () => {
+  const declined = toolItem({
+    id: "declined",
+    name: "shop__update_delivery_address",
+    display: { toolName: "update_delivery_address", title: "Update delivery address for order" },
+    approvalRejected: "person",
+  });
+
+  for (const mode of ["expandable", "static"] as const) {
+    test(`shows the whole outcome, on its own line when it must (${mode})`, async () => {
+      const r = await renderRail([declined], (node) => (
+        <ToolRowsProvider value={mode}>{node}</ToolRowsProvider>
+      ));
+      const outcome = [...r.container.querySelectorAll<HTMLElement>("span")].find(
+        (span) => span.childElementCount === 0 && span.textContent === "You declined this",
+      )!;
+      expect(outcome.className).not.toContain("truncate");
+      expect(outcome.className).not.toContain("w-3/5");
+      expect(outcome.parentElement!.className).toContain("flex-wrap");
+      await r.unmount();
+    });
+  }
+
+  test("other rows keep one line", async () => {
+    const r = await renderRail([mcpLookup, failedCommand, openedPage], asStatic);
+    expect(r.container.innerHTML).not.toContain("flex-wrap gap-y-0!");
+    await r.unmount();
+  });
+});

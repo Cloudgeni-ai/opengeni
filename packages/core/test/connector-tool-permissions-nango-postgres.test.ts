@@ -10,7 +10,7 @@ import {
   integrationBackendSettingsCache,
   listConnectorToolPermissionPolicies,
 } from "@opengeni/db";
-import { settingsWithEnabledCapabilityMcpServers } from "../src/domain/capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "../src/domain/capabilities/runtime-servers";
 import {
   getConnectorToolPermissions,
   reviewedConnectorToolCatalog,

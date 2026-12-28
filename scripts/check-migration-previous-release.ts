@@ -7,7 +7,7 @@
  * Judges every migration this head adds (against the merge base with
  * `origin/main`, fetched when missing) by the runtime posture the releases
  * that may still be serving during the rollout declare: the pinned production
- * baseline's `packages/db/src/runtime-posture.ts`, the merge base's (the newest
+ * baseline's `packages/db/src/runtime-posture`, the merge base's (the newest
  * binary that may already be deployed) and every posture revision on main
  * between them, because staging and canaries can run any main commit. A
  * rolling migration may not revoke, drop or rename what any of them declares
@@ -24,16 +24,14 @@ import {
   migrationDroppedTables,
   previousReleaseContract,
 } from "./migration-previous-release";
-import { loadRuntimePostureBaseline, readRuntimePostureBaseline } from "./runtime-posture-baseline";
+import {
+  RUNTIME_POSTURE_SOURCES,
+  loadRuntimePostureBaseline,
+  readRuntimePostureBaseline,
+  readRuntimePostureSources,
+} from "./runtime-posture-baseline";
 
 const MIGRATIONS_DIR = "packages/db/drizzle";
-const LEGACY_ROUTINES = "packages/db/src/runtime-posture-legacy-routines.json";
-/** The files a release's runtime posture is read from. */
-const POSTURE_SOURCES = [
-  "packages/db/src/runtime-posture.ts",
-  LEGACY_ROUTINES,
-  "packages/db/src/role-relationships.ts",
-];
 const UNSHALLOW_HINT = "run `git fetch --unshallow origin` (the guard needs main's history)";
 
 async function git(root: string, ...command: string[]) {
@@ -125,7 +123,7 @@ async function servingReleases(root: string, base: string, pin: string) {
     "--format=%H",
     `${fork.stdout.trim()}..${base}`,
     "--",
-    ...POSTURE_SOURCES,
+    ...RUNTIME_POSTURE_SOURCES,
   );
   if (log.code !== 0) throw new Error(`cannot list posture revisions: ${log.stderr.trim()}`);
   for (const sha of log.stdout.split("\n").filter(Boolean).reverse())
@@ -141,15 +139,18 @@ async function contractAt(
   await ensureCommit(root, sha);
   const { module, cleanup } = await loadRuntimePostureBaseline(root, sha);
   try {
-    const legacy = await git(root, "show", `${sha}:${LEGACY_ROUTINES}`);
-    const source = await git(root, "show", `${sha}:${POSTURE_SOURCES[0]}`);
-    if (source.code !== 0)
-      throw new Error(`cannot read ${POSTURE_SOURCES[0]} at ${sha}: ${source.stderr.trim()}`);
+    const sources = readRuntimePostureSources(root, sha);
+    const legacy = sources.find(({ path }) =>
+      path.endsWith("runtime-posture-legacy-routines.json"),
+    );
     return previousReleaseContract(
       label,
       module as unknown as Record<string, unknown>,
-      legacy.code === 0 ? JSON.parse(legacy.stdout) : null,
-      source.stdout,
+      legacy ? JSON.parse(legacy.text) : null,
+      sources
+        .filter(({ path }) => path.includes("/runtime-posture") && path.endsWith(".ts"))
+        .map(({ text }) => text)
+        .join("\n"),
     );
   } finally {
     await cleanup();

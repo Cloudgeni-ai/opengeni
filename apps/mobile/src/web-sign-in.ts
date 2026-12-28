@@ -4,6 +4,7 @@ import Constants from "expo-constants";
 import * as Crypto from "expo-crypto";
 import * as WebBrowser from "expo-web-browser";
 import { Platform } from "react-native";
+import { HOSTED_CLIENT, HOSTED_CLIENT_PARAM } from "@/web-links";
 
 /** The app's registered callback (app.json `scheme`). */
 export const NATIVE_REDIRECT_URI = "opengeni://auth/callback";
@@ -61,6 +62,7 @@ export async function signInThroughWeb(baseUrl: string): Promise<WebSignInResult
     code_challenge: challenge,
     state,
     platform: Platform.OS === "android" ? "android" : "ios",
+    [HOSTED_CLIENT_PARAM]: HOSTED_CLIENT,
     ...(deviceName ? { device_name: deviceName.slice(0, 80) } : {}),
   });
   const result = await WebBrowser.openAuthSessionAsync(

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { Permission } from "@opengeni/contracts";
+import type { Permission } from "@opengeni/contracts";
 import {
   ExternalIdentity,
   ExternalIdentityReference,
@@ -9,7 +9,7 @@ import {
   organizationApiKeyAllowsWorkspace,
   organizationApiKeyWorkspaceAllowedSql,
 } from "./organization-api-key-access";
-export * from "./external-membership-operations";
+import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
 
 /** Pass an open transaction to retain the key lock through the protected write. */
 export async function lockActiveExternalOrganizationKey(
@@ -57,7 +57,7 @@ export async function lockActiveExternalOrganizationKeyAuthority(
     )
       return null;
     return {
-      permissions: Permission.array().parse(row.permissions),
+      permissions: normalizeWorkspaceMembershipPermissions(row.permissions),
       permissionMode: row.permission_mode,
     };
   });
@@ -93,7 +93,7 @@ export async function readActiveExternalOrganizationKeyAuthority(
     );
     if (!row) return null;
     return {
-      permissions: Permission.array().parse(row.permissions),
+      permissions: normalizeWorkspaceMembershipPermissions(row.permissions),
       permissionMode: row.permission_mode,
     };
   });

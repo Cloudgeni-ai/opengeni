@@ -1,4 +1,5 @@
 import type { McpConnectionAccountBinding, ToolAuthNeededPayload } from "@opengeni/contracts";
+import { accountIdentity } from "@opengeni/core";
 
 export function accountRouteAuthNeededPayload(
   payload: ToolAuthNeededPayload,
@@ -10,6 +11,8 @@ export function accountRouteAuthNeededPayload(
         ...payload,
         canonicalServerId: binding.canonicalServerId,
         connectionSubjectScope: binding.subjectScope,
+        // Several accounts of one service fail alike: the card says which.
+        accountLabel: accountIdentity(binding),
       }
     : payload;
 }

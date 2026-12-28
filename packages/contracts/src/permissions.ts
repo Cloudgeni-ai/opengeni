@@ -34,8 +34,8 @@ export const Permission = /* @__PURE__ */ defineSchema(() =>
     "connections:read",
     "connections:write",
     /**
-     * Connect, use and remove one's own accounts, turn on a reviewed OAuth
-     * integration for personal accounts, and add it to one's own chats.
+     * Connect, use, change and remove one's own accounts, turn on a reviewed
+     * OAuth integration for personal accounts, and add it to one's own chats.
      * `connections:write` includes it.
      */
     "connections:personal",
@@ -60,6 +60,11 @@ export const Permission = /* @__PURE__ */ defineSchema(() =>
     /** Literal plaintext read through a tool or API key (agents lack it by default). */
     "secrets:read",
     "secrets:write",
+    /**
+     * Save, change, move and delete one's own private logins (Only me), never
+     * a shared vault or anyone else's. `secrets:write` includes it.
+     */
+    "secrets:personal",
     /**
      * Use secrets by reference. People also reveal items they may see: their
      * own, ones they saved, or ones where they administer (docs/secrets.md).

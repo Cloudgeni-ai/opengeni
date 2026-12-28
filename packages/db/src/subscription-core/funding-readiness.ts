@@ -7,12 +7,15 @@
  * model (shared pools; the subject's own personal connection in their own
  * Personal workspace, or a personal-only plan they turned on here).
  */
+import type { SubscriptionPersonalAuthorityV2 } from "@opengeni/contracts";
 import type { Database } from "../database";
 import { subscriptionCoreProvider } from "../subscription-core-providers";
 import {
   listSubscriptionCoreServingConnections,
+  personalAccountsAuthorized,
   subscriptionCoreConnectionAllowlist,
   subscriptionCoreConnectionAllowsModel,
+  type SubscriptionCoreServingScope,
 } from "./catalog";
 import { subscriptionCoreTurns } from "./turns";
 
@@ -50,12 +53,40 @@ export async function readSubscriptionCoreFunding(
 }
 
 /**
+ * Whether the model is served here only by the person's own connection, which
+ * work on this frozen authority may not use. A shared connection that may
+ * serve it answers false in any state: one that is broken, limited or turned
+ * off for now is a passing fault, not a choice that can never work.
+ */
+export async function subscriptionModelNeedsPersonalConnection(
+  db: Database,
+  input: Omit<Scope, "subjectId"> & {
+    subjectId: string;
+    productModelId: string;
+    acceptedPersonalAuthority: SubscriptionPersonalAuthorityV2;
+  },
+): Promise<boolean> {
+  const binding = subscriptionCoreProvider(input.provider);
+  const { accountId, workspaceId, subjectId } = input;
+  if (personalAccountsAuthorized(binding, input.acceptedPersonalAuthority)) return false;
+  const serving = (
+    await listSubscriptionCoreServingConnections(db, binding, {
+      accountId,
+      workspaceId,
+      subjectId,
+      sharedInAnyState: true,
+    })
+  ).filter((connection) => subscriptionCoreConnectionAllowsModel(connection, input.productModelId));
+  return serving.length > 0 && serving.every((connection) => connection.ownership === "personal");
+}
+
+/**
  * The provider's catalog readiness here and the union of its serving
  * connections' model allowlists (null: every model).
  */
 export async function readSubscriptionCoreReadiness(
   db: Database,
-  input: Scope,
+  input: SubscriptionCoreServingScope & { provider: string },
 ): Promise<{ ready: boolean; allowedModelIds: string[] | null }> {
   const serving = await listSubscriptionCoreServingConnections(
     db,

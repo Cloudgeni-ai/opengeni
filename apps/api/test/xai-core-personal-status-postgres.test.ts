@@ -32,6 +32,7 @@ import { subscriptionCoreXaiProvider } from "../../../packages/db/src/subscripti
 import { encryptEnvironmentValue } from "../../../packages/db/src/environment-crypto";
 import { rawRows } from "../../../packages/db/src/database";
 import { installNetworkDenialGuard } from "../../../packages/db/test/fixtures/subscription-core-fake-api-key";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 setDefaultTimeout(180_000);
 
@@ -711,6 +712,7 @@ describe("the status route: only the verified owning person reads a personal acc
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "SuperGrok Owner", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const signedIn = await api.request("/v1/auth/sign-in/email", {
       method: "POST",

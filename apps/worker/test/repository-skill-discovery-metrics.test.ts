@@ -1,11 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  recordModelPreparationPhase,
-  recordRepositorySkillDiscoveryFailure,
-  runtimeMetricsHooksForObservability,
-} from "../src/observability-metrics";
+import { recordModelPreparationPhase } from "../src/observability-metrics/turn-startup";
+import { recordRepositorySkillDiscoveryFailure } from "../src/observability-metrics/skills";
+import { runtimeMetricsHooksForObservability } from "../src/observability-metrics/runtime-hooks";
 
 function workerObservability() {
   return createObservability(testSettings(), { component: "worker" });

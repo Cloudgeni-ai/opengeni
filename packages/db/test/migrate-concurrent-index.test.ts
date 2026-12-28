@@ -17,11 +17,35 @@ describe("concurrent-index migration parsing", () => {
     const statement =
       'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "new_index" ON "records" ("id");';
     expect(parseConcurrentIndexMigration("0105_new_index.sql", header + statement)).toEqual({
+      action: "create",
       indexName: "new_index",
       tableSchema: null,
       lockTimeout: "5s",
       statement,
     });
+  });
+
+  test("accepts an idempotent drop of one unqualified index", () => {
+    const parse = (statement: string) =>
+      parseConcurrentIndexMigration("0106_old_index.sql", header + statement);
+    const statement = 'DROP INDEX CONCURRENTLY IF EXISTS "Old ""x"" index";';
+    expect(parse(statement)).toEqual({
+      action: "drop",
+      indexName: 'Old "x" index',
+      tableSchema: null,
+      lockTimeout: "5s",
+      statement,
+    });
+    expect(parse("drop index concurrently if exists Old_Index")?.indexName).toBe("old_index");
+    expect(() => parse("DROP INDEX CONCURRENTLY old_index;")).toThrow("requires IF EXISTS");
+    for (const refused of [
+      "DROP INDEX IF EXISTS old_index;",
+      "DROP INDEX CONCURRENTLY IF EXISTS one, two;",
+      "DROP INDEX CONCURRENTLY IF EXISTS app.old_index;",
+      "DROP INDEX CONCURRENTLY IF EXISTS old_index CASCADE;",
+      "DROP INDEX CONCURRENTLY IF EXISTS one; DROP INDEX CONCURRENTLY IF EXISTS two;",
+    ])
+      expect(() => parse(refused)).toThrow("requires exactly one");
   });
 
   test("records the table's schema, where the index lives", () => {

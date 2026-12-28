@@ -7,7 +7,6 @@ import type { ConnectionHealth } from "@opengeni/react/app/lib/capabilities";
 import type { CapabilityCatalogItem, ConnectionMetadata } from "@opengeni/react/app/types";
 
 import { CapabilityTile } from "./capability-tile";
-import { FeaturedConnectorTile } from "./featured-connectors";
 
 beforeAll(() => {
   GlobalRegistrator.register();
@@ -104,22 +103,15 @@ async function render(node: React.ReactNode) {
 
 describe("CapabilityTile", () => {
   test("the name and plus use the same full-row setup action", async () => {
-    const onQuickConnect = mock(() => {});
     const onOpen = mock(() => {});
     const rendered = await render(
       <>
-        <CapabilityTile
-          item={item()}
-          logoSrc={null}
-          onOpen={onOpen}
-          onQuickConnect={onQuickConnect}
-        />
+        <CapabilityTile item={item()} logoSrc={null} onOpen={onOpen} />
         <CapabilityTile
           item={item({ id: "mcp:notion", name: "Notion", enabled: true })}
           logoSrc={null}
           health={CONNECTED}
           onOpen={() => {}}
-          onQuickConnect={onQuickConnect}
         />
       </>,
     );
@@ -137,7 +129,6 @@ describe("CapabilityTile", () => {
           .dispatchEvent(new MouseEvent("click", { bubbles: true })),
       );
       expect(onOpen).toHaveBeenCalledTimes(2);
-      expect(onQuickConnect).not.toHaveBeenCalled();
       expect(tiles[1]!.querySelector(".lucide-check")).not.toBeNull();
     } finally {
       await rendered.unmount();
@@ -202,40 +193,6 @@ describe("CapabilityTile", () => {
       expect(tiles[0]!.textContent).not.toContain("Issue tracking");
       expect(tiles[1]!.textContent).toContain("Issue tracking");
       expect(tiles[1]!.textContent).not.toContain("From ");
-    } finally {
-      await rendered.unmount();
-    }
-  });
-});
-
-describe("FeaturedConnectorTile", () => {
-  test("featured tiles reuse the same single-action catalog row", async () => {
-    const onQuickConnect = mock(() => {});
-    const rendered = await render(
-      <>
-        <FeaturedConnectorTile
-          item={item()}
-          logoSrc={null}
-          onOpen={() => {}}
-          onQuickConnect={onQuickConnect}
-        />
-        <FeaturedConnectorTile
-          item={item({ id: "mcp:notion", name: "Notion", enabled: true })}
-          logoSrc={null}
-          health={CONNECTED}
-          onOpen={() => {}}
-          onQuickConnect={onQuickConnect}
-        />
-      </>,
-    );
-    try {
-      const tiles = [...rendered.container.querySelectorAll("[data-featured-connector]")];
-      expect(tiles).toHaveLength(2);
-      expect(tiles[0]!.querySelector("button")!.className).toContain("og-capability-catalog-row");
-      expect(tiles[0]!.querySelectorAll("button")).toHaveLength(1);
-      expect(tiles[1]!.querySelectorAll("button")).toHaveLength(1);
-      expect(tiles[1]!.querySelector(".lucide-check")).not.toBeNull();
-      expect(tiles[1]!.textContent).toContain("Connected");
     } finally {
       await rendered.unmount();
     }

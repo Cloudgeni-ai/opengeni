@@ -18,10 +18,8 @@ import {
   type DbClient,
   type SignupNetworkVelocityChanges,
 } from "../src";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 // Migration 1566: Heedeo signup scoring's operator mode (through the 1494
 // network velocity setter) and its verdict table. Synthetic ids only.

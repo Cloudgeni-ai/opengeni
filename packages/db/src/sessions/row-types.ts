@@ -1,6 +1,6 @@
 import type { Session, SessionWaitingOn } from "@opengeni/contracts";
 import type * as schema from "../schema";
-import type { SequencedSessionRow } from "../session-control";
+import type { SequencedSessionRow } from "../session-control/write-lock";
 
 export type SessionEventInsertWithPayload = typeof schema.sessionEvents.$inferInsert & {
   payload: unknown;

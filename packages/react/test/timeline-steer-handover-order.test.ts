@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
 import { coalesceSessionEventDeltas } from "@opengeni/events";
-import { buildTimeline, groupTimeline } from "../src/timeline/projection";
+import { buildTimeline } from "../src/timeline/projection";
+import { groupTimeline } from "../src/timeline/projection/grouping";
 import type { TimelineGroup, TimelineItem } from "../src/timeline/types";
 import { createOpenGeniText } from "../src/messages/runtime";
 import recorded from "./fixtures/steer-into-new-turn.json";

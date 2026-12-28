@@ -132,6 +132,12 @@ describe("spreadsheet formulas", () => {
       "=B2+$B$1+D$1+$D2+\"A1\"+'O''Brien'!F6",
     );
     expect(translateFormula("=XFD1", 0, 1)).toBe("=#REF!");
+    expect(translateFormula("=SUM(A:A)+SUM($B:C)+SUM(S!2:$3)+SUM(A1:B2)", 1, 1)).toBe(
+      "=SUM(B:B)+SUM($B:D)+SUM(S!3:$3)+SUM(B2:C3)",
+    );
+    expect(translateFormula("=SUM(Jan:Mar!A1)", 1, 0)).toBe("=SUM(Jan:Mar!A2)");
+    expect(translateFormula("=YTD1+A1", 1, 0)).toBe("=YTD1+A2");
+    expect(translateFormula("=SUM(Table1[Q1])+'Q1'!A1", 1, 0)).toBe("=SUM(Table1[Q1])+'Q1'!A2");
 
     const doubleQuotedSheet = `='A"B'!A1&"A1"`;
     expect(referencesInFormula(doubleQuotedSheet)).toEqual([
@@ -255,6 +261,24 @@ describe("spreadsheet range mutations", () => {
       ["name", "value"],
       ["alpha", null],
       ["beta", 2],
+    ]);
+
+    const marked = await Workbook.fromCSV('\ufeff"Name",Total\nA,1');
+    expect(marked.worksheets.getActiveWorksheet().getRange("A1:B2").values).toEqual([
+      ["Name", "Total"],
+      ["A", 1],
+    ]);
+
+    const identifiers = await Workbook.fromCSV(
+      "12345678901234567890,-9007199254740993,1e999,9007199254740992,1e21,0.1",
+    );
+    expect(identifiers.worksheets.getActiveWorksheet().getRange("A1:F1").values).toEqual([
+      ["12345678901234567890", "-9007199254740993", "1e999", 9007199254740992, 1e21, 0.1],
+    ]);
+
+    const leadingZeros = await Workbook.fromCSV("0150,007,-01.5,00,0,0.5,-0.5,0e3,10");
+    expect(leadingZeros.worksheets.getActiveWorksheet().getRange("A1:I1").values).toEqual([
+      ["0150", "007", "-01.5", "00", 0, 0.5, -0.5, 0, 10],
     ]);
 
     const empty = await Workbook.fromCSV("");

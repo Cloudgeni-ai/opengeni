@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { AzureLiveDataChannel } from "../src/azure-live-transport";
 import { createCodexRealtimeV3Bridge } from "../src/codex-realtime-v3";
-import { parseCodexRealtimeV3Event } from "../src/codex-realtime-v3-wire";
+import { parseCodexRealtimeV3Event } from "@opengeni/contracts/codex-realtime-v3";
 import type { SyncSessionRealtimeLedgerRequest } from "../src/types";
 class Wire extends EventTarget {
   readyState = "open";
@@ -130,8 +130,18 @@ test("quiet and speakable context preserve the exact delegation identity", () =>
     }),
   );
   expect(raw.sent).toEqual([
-    { type: "session.thinking.append", content: "context", delegation_id: null },
-    { type: "session.commentary.append", content: "Done", delegation_id: "task-1" },
+    {
+      type: "session.thinking.append",
+      event_id: expect.stringMatching(/^context_/),
+      content: "context",
+      delegation_id: null,
+    },
+    {
+      type: "session.commentary.append",
+      event_id: expect.stringMatching(/^context_/),
+      content: "Done",
+      delegation_id: "task-1",
+    },
   ]);
   channel.close();
 });
@@ -176,6 +186,7 @@ test("replayed delegation IDs from another provider session become general conte
   );
   expect(raw.sent[0]).toEqual({
     type: "session.thinking.append",
+    event_id: expect.stringMatching(/^context_/),
     content: "Previous task finished",
     delegation_id: null,
   });

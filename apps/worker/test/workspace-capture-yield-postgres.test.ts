@@ -44,7 +44,19 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import {
+  createSandboxClientForBackend,
+  normalizeRunCredentialsResolution,
+  runCredentialRoot,
+} from "@opengeni/runtime";
+import { materializeRunCredentials } from "@opengeni/runtime/sandbox";
 import { testSettings } from "@opengeni/testing/settings";
+import { createTurnCredentialLeases } from "../src/activities/agent-turn/credential-leases";
+import {
+  finalizeTurnAttempt,
+  type TurnFinalizationDeps,
+} from "../src/activities/agent-turn/finalization";
+import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import {
   keepChildResultReportedOnce,
   reportChildResultAtTurnEnd,
@@ -640,6 +652,173 @@ async function markChildIdle(child: Turn): Promise<void> {
   );
 }
 
+/** Runs the production finalizer of a turn that ended idle, on a sandbox that
+ * stops answering while `held` waits on it: that wait ends with `answer`.
+ * `reached` resolves once the finalizer waits there. With a `box`, the held
+ * cleanup then runs its real command in it. */
+function finalizeOnSilentSandbox(
+  turn: Turn,
+  held: "credential renewal" | "credential cleanup",
+  box: object = {
+    // Answers as a sandbox that ran the command.
+    exec: async () => ({
+      stdout: "__OPENGENI_RUN_CREDENTIAL_COMMAND_OK__",
+      stderr: "",
+      exitCode: 0,
+    }),
+  },
+) {
+  let answer!: () => void;
+  let reach!: () => void;
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const reached = new Promise<void>((resolve) => {
+    reach = resolve;
+  });
+  const waitForSandbox = async () => {
+    reach();
+    await answered;
+  };
+  const settings = { ...testSettings(), workspaceCaptureEnabled: false };
+  const context = createTurnContext({ settings, cancellationRequestedAt: null });
+  context.control.activityStatus = "idle";
+  context.control.turnMetricOutcome = "completed";
+  context.attempt.turnId = turn.turnId;
+  context.attempt.executionGeneration = turn.executionGeneration;
+  if (held === "credential renewal") {
+    context.renewals.runCredentialRenewal = {
+      stop: waitForSandbox,
+    } as unknown as typeof context.renewals.runCredentialRenewal;
+  } else {
+    context.renewals.runCredentialSession = box;
+  }
+  const services = notifyServices();
+  const observability = {
+    ...services.observability,
+    incrementCounter: () => undefined,
+    incrementGauge: () => undefined,
+    setGauge: () => undefined,
+    observeHistogram: () => undefined,
+    warn: () => undefined,
+    recordWorkerActivity: () => undefined,
+  } as unknown as TurnFinalizationDeps["observability"];
+  const finished = finalizeTurnAttempt({
+    ...context,
+    ...services,
+    observability,
+    settings,
+    input: {
+      accountId: turn.accountId,
+      workspaceId: turn.workspaceId,
+      sessionId: turn.sessionId,
+      attemptId: turn.attemptId,
+    },
+    activityStarted: performance.now(),
+    activitySpan: { end: () => undefined },
+    sandboxResumeController: new AbortController(),
+    cancellationSignal: new AbortController().signal,
+    activityContext: { heartbeat: () => undefined },
+    requestWorkerDrain: () => undefined,
+    leases: createTurnCredentialLeases({
+      db: app.db,
+      observability,
+      accountId: turn.accountId,
+      workspaceId: turn.workspaceId,
+      codexWorkspaceKey: turn.workspaceId,
+      getTurnId: () => turn.turnId,
+    }),
+    // Recorded once the sandbox answers, after an early report.
+    machineOpObserver: {
+      drainEvents: () => [
+        {
+          type: "machine.op.recovered",
+          payload: { op: "exec", faultClass: "unknown", attempts: 2 },
+        },
+      ],
+    },
+    stopLeaseHeartbeat: () => undefined,
+    turnCompletionMemoryCollector: { schedule: () => undefined },
+    noteCancellationRequested: () => undefined,
+    requireResolvedSandboxForMutation: () => ({}),
+    runWorkspaceMutationForSandbox: async (
+      _sandbox: unknown,
+      _operation: string,
+      write: () => Promise<unknown>,
+    ) => {
+      await waitForSandbox();
+      return await write();
+    },
+  } as unknown as TurnFinalizationDeps);
+  return { answer, reached, finished };
+}
+
+type LocalBox = {
+  exec: (args: { cmd: string }) => Promise<{ stdout: string }>;
+  close: () => Promise<void>;
+};
+
+/** Runs `use` on a real box of the local backend. */
+async function withLocalBox(use: (box: LocalBox) => Promise<void>): Promise<void> {
+  const client = createSandboxClientForBackend(
+    "local",
+    testSettings({ sandboxBackend: "local" }),
+  ) as unknown as { create: (manifest: object) => Promise<LocalBox> };
+  const box = await client.create({});
+  try {
+    await use(box);
+  } finally {
+    await box.close();
+  }
+}
+
+/** Writes a turn's run credentials as its setup does: the first write of an
+ * attempt removes every earlier attempt's. */
+async function writeCredentials(box: LocalBox, turn: Turn, token: string): Promise<void> {
+  const owner = {
+    accountId: turn.accountId,
+    workspaceId: turn.workspaceId,
+    sessionId: turn.sessionId,
+  };
+  await materializeRunCredentials(
+    box as never,
+    normalizeRunCredentialsResolution(
+      {
+        status: "ok",
+        ...owner,
+        environment: { TOKEN: token },
+        files: [{ path: "cloud/token", content: token, mode: "0400" }],
+        fileEnvironment: {},
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      owner,
+    ),
+    {
+      sessionId: turn.sessionId,
+      attemptId: turn.attemptId,
+      executionGeneration: turn.executionGeneration,
+      pruneOtherAttempts: true,
+    },
+  );
+}
+
+/** The tokens in the files of every run credential version a chat has. */
+async function credentialTokens(box: LocalBox, turn: Turn): Promise<string[]> {
+  const { stdout } = await box.exec({
+    cmd: `find ${runCredentialRoot(turn.sessionId)}/versions -path '*/files/cloud/token' -exec sh -c 'cat "$1"; echo' _ {} \\; 2>/dev/null || :`,
+  });
+  return stdout.split("\n").filter(Boolean).sort();
+}
+
+/** The version its next commands read, or an empty string. */
+async function activeToken(box: LocalBox, turn: Turn): Promise<string> {
+  const root = runCredentialRoot(turn.sessionId);
+  const { stdout } = await box.exec({
+    cmd: `cat "${root}/versions/$(cat ${root}/current 2>/dev/null)/files/cloud/token" 2>/dev/null || :`,
+  });
+  return stdout.trim();
+}
+
 async function childResultsFor(parent: Turn, child: Turn): Promise<number> {
   const updates = await listOutstandingSessionSystemUpdates(
     app.db,
@@ -1019,6 +1198,151 @@ describe("the turn-end work does not hold back the next turn", () => {
       { db: app.db },
       { workspaceId: child.workspaceId, sessionId: child.sessionId, episodeKey: episodeKey! },
     );
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(1);
+  });
+
+  test.each(["credential renewal", "credential cleanup"] as const)(
+    "a %s waiting on a silent sandbox does not hold a finished child's result",
+    async (held) => {
+      const parent = await runningTurn();
+      const child = await runningTurn({ parent });
+      await completeTurn(child);
+      const finalizer = finalizeOnSilentSandbox(child, held);
+      await finalizer.reached;
+      try {
+        expect(await childResultsFor(parent, child)).toBe(1);
+      } finally {
+        finalizer.answer();
+        await finalizer.finished;
+      }
+      await markChildIdle(child);
+      expect(await childResultsFor(parent, child)).toBe(1);
+    },
+  );
+
+  test("a cleanup that runs after the report removes only its own attempt's credentials", async () => {
+    await withLocalBox(async (box) => {
+      const parent = await runningTurn();
+      const child = await runningTurn({ parent });
+      await completeTurn(child);
+      await writeCredentials(box, child, "child-first");
+      const finalizer = finalizeOnSilentSandbox(child, "credential cleanup", box);
+      await finalizer.reached;
+      let next: Turn;
+      try {
+        expect(await childResultsFor(parent, child)).toBe(1);
+        // The parent acts on the report while that cleanup still waits: it
+        // works in the same sandbox, and messages the child again.
+        await writeCredentials(box, parent, "parent");
+        await queueMessage(child);
+        next = await claimNextTurn(child);
+        await writeCredentials(box, next, "child-next");
+      } finally {
+        finalizer.answer();
+        await finalizer.finished;
+      }
+      expect(await credentialTokens(box, next)).toEqual(["child-next"]);
+      expect(await activeToken(box, next)).toBe("child-next");
+      expect(await activeToken(box, parent)).toBe("parent");
+    });
+  });
+
+  test("a cleanup after the report still removes its attempt's credentials", async () => {
+    await withLocalBox(async (box) => {
+      const parent = await runningTurn();
+      const child = await runningTurn({ parent });
+      await completeTurn(child);
+      await writeCredentials(box, child, "child-first");
+      const finalizer = finalizeOnSilentSandbox(child, "credential cleanup", box);
+      await finalizer.reached;
+      expect(await childResultsFor(parent, child)).toBe(1);
+      expect(await credentialTokens(box, child)).toEqual(["child-first"]);
+      finalizer.answer();
+      await finalizer.finished;
+      expect(await credentialTokens(box, child)).toEqual([]);
+      expect(await activeToken(box, child)).toBe("");
+    });
+  });
+
+  test("a worker lost between the report and the cleanup leaves the credentials to the next turn", async () => {
+    await withLocalBox(async (box) => {
+      const parent = await runningTurn();
+      const child = await runningTurn({ parent });
+      await completeTurn(child);
+      await writeCredentials(box, child, "child-first");
+      // Never answered while the test looks: this worker is gone.
+      const lost = finalizeOnSilentSandbox(child, "credential cleanup", box);
+      await lost.reached;
+      try {
+        expect(await childResultsFor(parent, child)).toBe(1);
+        await markChildIdle(child);
+        expect(await childResultsFor(parent, child)).toBe(1);
+        // Nothing else removes them while the child is idle, whether the
+        // report went out before the cleanup or after it.
+        expect(await credentialTokens(box, child)).toEqual(["child-first"]);
+        await queueMessage(child);
+        const next = await claimNextTurn(child);
+        await writeCredentials(box, next, "child-next");
+        expect(await credentialTokens(box, next)).toEqual(["child-next"]);
+      } finally {
+        lost.answer();
+        await lost.finished;
+      }
+    });
+  });
+
+  test.each([false, true])(
+    "a finalizer that runs again after a lost worker does not report again (parent read it: %p)",
+    async (consumed) => {
+      const parent = await runningTurn();
+      const child = await runningTurn({ parent });
+      if (consumed) {
+        await waitForInput(parent);
+        await completeTurn(parent);
+      }
+      await completeTurn(child);
+      const lost = finalizeOnSilentSandbox(child, "credential cleanup");
+      await lost.reached;
+      try {
+        expect(await childResultsFor(parent, child)).toBe(1);
+        if (consumed) await completeTurn(await claimNextTurn(parent));
+        const outstanding = consumed ? 0 : 1;
+        expect(await childResultsFor(parent, child)).toBe(outstanding);
+        const again = finalizeOnSilentSandbox(child, "credential cleanup");
+        await again.reached;
+        expect(await childResultsFor(parent, child)).toBe(outstanding);
+        again.answer();
+        await again.finished;
+        await markChildIdle(child);
+        expect(await childResultsFor(parent, child)).toBe(outstanding);
+      } finally {
+        lost.answer();
+        await lost.finished;
+      }
+      const [sent] = await fixture.admin`select count(*)::int as n from session_system_updates
+        where session_id = ${parent.sessionId} and source_id = ${child.sessionId}
+          and kind = 'child_terminal_result'`;
+      expect(sent!.n).toBe(1);
+    },
+  );
+
+  test("a child whose own write is still open reports once that write settled", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await completeTurn(child);
+    await leaveUnknownWrite(child);
+    const finalizer = finalizeOnSilentSandbox(child, "credential renewal");
+    await finalizer.reached;
+    try {
+      expect(await childResultsFor(parent, child)).toBe(0);
+      await fixture.admin`delete from sandbox_workspace_mutation_admissions
+        where session_id = ${child.sessionId}`;
+    } finally {
+      finalizer.answer();
+      await finalizer.finished;
+    }
+    expect(await childResultsFor(parent, child)).toBe(1);
     await markChildIdle(child);
     expect(await childResultsFor(parent, child)).toBe(1);
   });

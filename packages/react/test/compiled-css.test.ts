@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, type AtRule, type Declaration, type Node } from "postcss";
 import selectorParser, { type Selector } from "postcss-selector-parser";
@@ -146,7 +146,7 @@ describe("compiled CSS contract", () => {
     parsed.walkRules((rule) => {
       if (!rule.selector.includes('[hidden]:not([hidden="until-found"])')) return;
       rule.walkDecls("display", (decl) => {
-        hidden = decl.value === "none" && decl.important;
+        hidden = decl.value === "none" && decl.important === true;
       });
     });
     expect(hidden).toBe(true);
@@ -286,8 +286,10 @@ describe("compiled CSS contract", () => {
     // calm management pages' list header, borderless lists and status lines,
     // with a batch 10 bytes over 690 KB: ~690 KB; the header's subscription
     // account pill moving inside a 44px touch box, its hover, open and focus
-    // states as group variants, with main ~1.9 KB under 700 KB: ~700 KB).
-    expect(Buffer.byteLength(compiled)).toBeLessThan(710_000);
+    // states as group variants, with main ~1.9 KB under 700 KB: ~700 KB; the
+    // This computer panel's narrow layout, with main ~400 bytes under 710 KB:
+    // ~710 KB).
+    expect(Buffer.byteLength(compiled)).toBeLessThan(720_000);
   });
 
   test("never treats a root named inside :not() as scoping a host-page rule", () => {
@@ -478,4 +480,16 @@ describe("compiled CSS contract", () => {
       ),
     ).toBe(true);
   });
+});
+
+test("every setup-card class the capability components render has a compiled rule", async () => {
+  const directory = join(packageRoot, "src/app/components/capabilities");
+  const used = new Set<string>();
+  for (const file of await readdir(directory)) {
+    if (!file.endsWith(".tsx")) continue;
+    const source = await readFile(join(directory, file), "utf8");
+    for (const [name] of source.matchAll(/session-capability-card__[a-z-]+/g)) used.add(name);
+  }
+  expect(used.size).toBeGreaterThan(0);
+  expect([...used].filter((name) => selectorsForUtility(name).length === 0)).toEqual([]);
 });

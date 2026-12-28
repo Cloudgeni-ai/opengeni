@@ -46,6 +46,7 @@ export const KNOWN_PERMISSIONS = [
   "secrets:list",
   "secrets:read",
   "secrets:write",
+  "secrets:personal",
   "secrets:use",
   "mcp_servers:attach",
   "codemode:call",

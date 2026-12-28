@@ -27,6 +27,7 @@ import {
   totpRemainingMs,
   parseTotpInput,
   generatePassword,
+  secretNameKey,
   VAULT_DEFAULT_PRIMARY_FIELD,
 } from "@opengeni/contracts";
 import type { VaultItemSummary, VaultSummary } from "@opengeni/react";
@@ -442,6 +443,7 @@ function routes(state: MockState): Route[] {
           ...(body.name !== undefined ? { name: body.name } : {}),
           ...(body.description !== undefined ? { description: body.description } : {}),
           ...(body.availability !== undefined ? { availability: body.availability } : {}),
+          ...(body.takesNewSecrets !== undefined ? { takesNewSecrets: body.takesNewSecrets } : {}),
           generation: vault.generation + 1,
           updatedAt: new Date().toISOString(),
         });
@@ -588,10 +590,31 @@ function routes(state: MockState): Route[] {
         }
         if (body.websites) found.websites = body.websites;
         if (body.expiresAt !== undefined) found.expiresAt = body.expiresAt;
-        for (const input of body.fields ?? []) {
-          const existing = found.fields.find(
-            (field) => field.id === input.fieldId || field.name === input.name,
-          );
+        const changes: any[] = body.fields ?? [];
+        // As the server does: a name another change frees is a new field, added last.
+        const freed = new Set(
+          found.fields
+            .filter((field) =>
+              changes.some(
+                (input) =>
+                  (input.fieldId === field.id &&
+                    secretNameKey(input.name) !== secretNameKey(field.name)) ||
+                  (input.remove &&
+                    (input.fieldId === field.id ||
+                      secretNameKey(input.name) === secretNameKey(field.name))),
+              ),
+            )
+            .map((field) => secretNameKey(field.name)),
+        );
+        const addsLast = (input: any) =>
+          !input.remove &&
+          !found.fields.some((field) => field.id === input.fieldId) &&
+          freed.has(secretNameKey(input.name));
+        const last = changes.filter(addsLast);
+        for (const input of [...changes.filter((each) => !last.includes(each)), ...last]) {
+          const existing =
+            found.fields.find((field) => field.id === input.fieldId) ??
+            found.fields.find((field) => secretNameKey(field.name) === secretNameKey(input.name));
           if (input.remove && existing) {
             found.fields = found.fields.filter((field) => field !== existing);
             continue;

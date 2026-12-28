@@ -2,7 +2,9 @@
 
 Status: Accepted, 2026-11-02. Amends
 [14](0014-requests-limits-and-admission.md): what local disk a create,
-adopt or wake may count as free.
+adopt or wake may count as free. Amended 2026-12-23: a wake from object
+storage uses its image, and by [52](0052-a-checkpoint-gives-way.md):
+running checkpoints count too, after everything here.
 
 ## Context
 
@@ -33,7 +35,14 @@ had the equivalent for long: idle saved VMs a wake may end count as room
   measured every half minute: only the blocks a file holds alone, nothing
   of a file with another link. Copies only saved locally, awake sandboxes,
   anything in use and what has not been measured count for nothing, so
-  nothing is promised twice.
+  nothing is promised twice. A cached image that a local sandbox's disk
+  was copied from counts only if removing it frees at least half of what
+  it holds: it mostly shares its blocks with that disk, so removing it
+  would free little and cost the next create of it the whole download.
+  A disk fetched from object storage is cloned from its image too
+  ([8](0008-lazy-wake-with-a-working-set.md)): its image counts for nothing
+  while the fetch runs, and the fetch counts as a use of it, so images
+  that only wakes need are not the first to go.
 - **Admission counts it.** A create, adopt or wake that fits only with
   relief is taken as one that fits after the next reading is: it books
   what it needs (`Wants`), so nothing else takes that room, and waits.
@@ -49,7 +58,9 @@ had the equivalent for long: idle saved VMs a wake may end count as room
 - **The fleet sees it.** A host reports what relief could free for a new
   sandbox (`disk_reclaimable_mib`, missing and so zero from earlier
   hosts), and placement counts it as free disk. Every removal is an event,
-  `compute.disk.freed`, with its kind, the bytes measured and why.
+  `compute.disk.freed`, with its kind, the bytes measured and why. What
+  running checkpoints would free is reported apart, since ending one loses
+  its work ([ADR 52](0052-a-checkpoint-gives-way.md)).
 - **The week rule stays** for templates and images nothing needed room
   from.
 
@@ -64,5 +75,10 @@ had the equivalent for long: idle saved VMs a wake may end count as room
 - Sizes are lower bounds: blocks a template shares with its sandboxes, or
   a compressed extent, count for nothing. Relief may therefore free more
   than it counted, never less.
+- An image whose sandboxes are all in object storage shares its blocks
+  with nothing, so relief may remove it, and the next wake of one of them
+  then writes its whole disk. That trade is right while something needs
+  the room at once; how often it is made shows as fetches that say the
+  image was missing.
 - Host groups judge hosts by memory and processors only, so disk relief
   does not change how a group scales.

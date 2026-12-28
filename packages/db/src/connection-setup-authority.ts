@@ -1,17 +1,8 @@
 import { sql } from "drizzle-orm";
-import { Permission } from "@opengeni/contracts";
+import type { Permission } from "@opengeni/contracts";
 import { rawRows, withRlsContext, type Database } from "./database";
 import { organizationApiKeyAllowsWorkspace } from "./organization-api-key-access";
-
-/** Callback authority for a server-signed API-key principal. No bearer is stored
- * in OAuth state. Organization keys remain shared-workspace-only; workspace keys
- * remain bound to their original workspace. Hold the row lock through commit. */
-export async function lockConnectionSetupKey(
-  db: Database,
-  input: { accountId: string; workspaceId: string; subjectId: string },
-): Promise<Permission[] | null> {
-  return (await lockConnectionSetupKeyAuthority(db, input))?.permissions ?? null;
-}
+import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
 
 export async function lockConnectionSetupKeyAuthority(
   db: Database,
@@ -57,7 +48,7 @@ export async function lockConnectionSetupKeyAuthority(
       )
         return null;
       return {
-        permissions: Permission.array().parse(row.permissions),
+        permissions: normalizeWorkspaceMembershipPermissions(row.permissions),
         permissionMode: row.permission_mode,
       };
     },

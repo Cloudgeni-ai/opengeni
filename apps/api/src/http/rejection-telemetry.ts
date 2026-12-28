@@ -7,11 +7,7 @@ import {
   type DelegatedAccessTokenPayload,
   type VerificationSecrets,
 } from "@opengeni/contracts";
-import {
-  messageFingerprint,
-  normalizeFingerprintMessage,
-  turnExecutionTelemetryKey,
-} from "@opengeni/observability";
+import { messageFingerprint, turnExecutionTelemetryKey } from "@opengeni/observability";
 import { SITE_GATEWAY_REFUSAL_REASONS } from "../site-publishing/gateway-signature";
 
 /**
@@ -312,11 +308,6 @@ export function rejectedCredentialTelemetryKey(credential: string): string {
 
 export function rejectionFingerprint(message: string): string {
   return messageFingerprint(message);
-}
-
-/** Identifiers, quoted values, and numbers never distinguish two fingerprints. */
-export function normalizeRejectionMessage(message: string): string {
-  return normalizeFingerprintMessage(message);
 }
 
 export function rejectionReasonFromMessage(message: string | undefined): string | null {

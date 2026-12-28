@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Attributes } from "@opengeni/observability";
+import { getSettings } from "@opengeni/config";
 import { installApiFatalProcessBoundary } from "../src/fatal-process-boundary";
 
 type FatalEvent = "unhandledRejection" | "uncaughtException";
@@ -245,6 +246,34 @@ describe("API fatal process boundary", () => {
     expect(fallbackLogs[0]).toContain("cause_class=Error; cause_code=unknown;");
     expect(fallbackLogs[0]).toContain("cause_frames=apps/api/src/index.ts:55:2");
     expect(fallbackLogs[0]).not.toMatch(/canary/i);
+  });
+
+  test("names the setting that stopped a start, and never its value", async () => {
+    let refused: unknown;
+    try {
+      getSettings({ OPENGENI_NATS_CLUSTER_SIZE: "SECRET_VALUE_CANARY" });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(Error);
+    const lines: string[] = [];
+    const starting = fakeProcess();
+    await installApiFatalProcessBoundary({
+      process: starting.process,
+      fallbackLog: (message) => lines.push(message),
+    }).reportStartupFailure(refused);
+    const running = fakeProcess();
+    installApiFatalProcessBoundary({
+      process: running.process,
+      fallbackLog: (message) => lines.push(message),
+    });
+    running.emit("uncaughtException", refused);
+    await running.exit;
+
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/; settings=(\w+,)*OPENGENI_NATS_CLUSTER_SIZE(,\w+)*$/);
+    expect(lines[1]).not.toContain("settings=");
+    expect(lines.join("\n")).not.toMatch(/canary/i);
   });
 
   test("bounds a hung telemetry flush and reports only the first fatal event", async () => {

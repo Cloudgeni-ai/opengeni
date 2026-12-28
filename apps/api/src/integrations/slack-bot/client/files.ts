@@ -129,6 +129,8 @@ export class SlackBotFiles extends SlackBotDirectory {
     threadTimestamp: string;
     fileId: string;
     title: string;
+    /** Records that Slack may have the file. Runs once every earlier refusal is ruled out. */
+    beforeSend: () => Promise<void>;
   }) {
     this.requireFileUploadScope();
     return this.withAudit("file.upload", async (authority) => {
@@ -137,11 +139,16 @@ export class SlackBotFiles extends SlackBotDirectory {
         input.channelId,
         input.privateRecipientSlackUserId,
       );
-      const payload = await this.call(authority, "files.completeUploadExternal", {
-        files: JSON.stringify([{ id: input.fileId, title: input.title }]),
-        channel_id: input.channelId,
-        thread_ts: input.threadTimestamp,
-      });
+      const payload = await this.call(
+        authority,
+        "files.completeUploadExternal",
+        {
+          files: JSON.stringify([{ id: input.fileId, title: input.title }]),
+          channel_id: input.channelId,
+          thread_ts: input.threadTimestamp,
+        },
+        input.beforeSend,
+      );
       if (
         !Array.isArray(payload.files) ||
         !payload.files.some((file) => slackRecord(file)?.id === input.fileId)

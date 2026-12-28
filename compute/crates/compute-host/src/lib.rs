@@ -16,6 +16,7 @@ mod chunked;
 pub mod client;
 pub mod cpu_share;
 mod disk_growth;
+mod extent_map;
 pub mod fleet;
 pub mod guest_ports;
 pub mod host_memory;
@@ -42,8 +43,8 @@ mod threads;
 mod working_set;
 
 pub use agent::{
-    BusyRule, DiskGauge, GoingDownSaves, GuestChecks, Handle, HostAgent, HostConfig, HostError,
-    Lease, PagerConfig,
+    BusyRule, CommandAsks, DiskGauge, Going, GoingDownSaves, GuestChecks, Handle, HostAgent,
+    HostConfig, HostError, Lease, PagerConfig,
 };
 pub use capture::CaptureProgress;
 pub use chunked::{CHUNK_BYTES, Chunked};
@@ -54,7 +55,7 @@ pub use layout::check_filesystem;
 pub use pool::{Keep, PoolConfig, Shape};
 pub use server::serve;
 pub use store::{
-    Archive, Claimed, Directory, FetchInto, FetchedMemory, JailedFile, NoStore, Owned, OwnerEpoch,
-    Prefilled, Receipt, SavedFiles, SavedImage, Stamp, Store,
+    Archive, Claimed, Directory, FetchInto, FetchedMemory, ImageSize, JailedFile, NoSeed, NoStore,
+    Owned, OwnerEpoch, Prefilled, Receipt, SavedFiles, SavedImage, Stamp, Store,
 };
 pub use threads::Threads;

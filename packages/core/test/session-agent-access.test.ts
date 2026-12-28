@@ -4,7 +4,7 @@ import {
   agentAccessListScopeForViewer,
   agentAccessPermitsCrossTreeAccess,
 } from "../src/session-authorization";
-import { resolveSessionCreateScope } from "../src/domain/sessions";
+import { resolveSessionCreateScope } from "../src/domain/sessions/create-scope";
 
 const acme = "user:acme";
 const other = "user:other";

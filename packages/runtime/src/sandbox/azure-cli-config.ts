@@ -5,7 +5,7 @@ import type { ExecCommandArgs, SandboxClient, SandboxSessionLike } from "@openai
 import {
   ROUTING_COMMAND_DISPATCH_OPTIONS,
   type RoutingCommandDispatchOptions,
-} from "./routing/routing-session";
+} from "./routing/routing-session/types";
 import { runWithSecretCarryForRewrittenCommand } from "./secret-delivery";
 
 /**

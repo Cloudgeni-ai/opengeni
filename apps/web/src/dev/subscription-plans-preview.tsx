@@ -33,7 +33,7 @@ export const previewPlans: BillingSubscriptionCatalog["plans"] = [
   {
     key: "pro",
     label: "Pro",
-    monthlyPriceMicros: 20_000_000,
+    monthlyPriceMicros: 100_000_000,
     monthlyCreditMicros: 100_000_000,
     seatLimit: 5,
     freeCredit: false,
@@ -43,7 +43,7 @@ export const previewPlans: BillingSubscriptionCatalog["plans"] = [
   {
     key: "max",
     label: "Max",
-    monthlyPriceMicros: 100_000_000,
+    monthlyPriceMicros: 300_000_000,
     monthlyCreditMicros: 500_000_000,
     seatLimit: 10,
     freeCredit: false,
@@ -65,7 +65,7 @@ export const previewPlans: BillingSubscriptionCatalog["plans"] = [
 /** Every kind of payment, including an automatic top-up and refunds. */
 export const previewReceipts: BillingReceipt[] = [
   previewReceipt("ch_preview_auto", "2026-11-10T08:12:00.000Z", "auto_top_up", 2750),
-  previewReceipt("ch_preview_plan", "2026-11-01T00:04:00.000Z", "plan", 2000, {
+  previewReceipt("ch_preview_plan", "2026-11-01T00:04:00.000Z", "plan", 10000, {
     invoiceUrl: "https://invoice.stripe.com/i/preview",
     invoicePdfUrl: "https://pay.stripe.com/invoice/preview/pdf",
   }),

@@ -27,11 +27,11 @@ import { DetailSection, DetailSkeleton } from "@opengeni/react/ui/detail-sheet";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { Field, FieldStack } from "@opengeni/react/ui/field";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
-import { RowButton } from "@opengeni/react/ui/page-actions";
 import { formatAbsoluteTime, RelativeTime } from "@opengeni/react/ui/relative-time";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { UsageMeterGroup } from "@opengeni/react/ui/usage-meter";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { SecretInput } from "@/components/ui/secret-field";
 import {
   SubscriptionAccountPage,
@@ -143,7 +143,7 @@ export function AntigravityAccountRows({
         <ErrorMessage
           variant="inline"
           title="Couldn't load your Google Antigravity accounts."
-          action={<RowButton onClick={() => void pool.refresh()}>Try again</RowButton>}
+          action={<RetryButton onRetry={() => pool.refresh()} />}
         >
           {pool.loadError}
         </ErrorMessage>
@@ -301,7 +301,7 @@ export function AntigravityConnectPage({
           <ErrorMessage
             variant="inline"
             title="Couldn't load your Google Antigravity accounts."
-            action={<RowButton onClick={() => void pool.refresh()}>Try again</RowButton>}
+            action={<RetryButton onRetry={() => pool.refresh()} />}
           >
             {pool.loadError}
           </ErrorMessage>

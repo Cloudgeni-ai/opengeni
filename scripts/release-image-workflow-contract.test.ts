@@ -2450,12 +2450,17 @@ describe("release image workflow contract", () => {
     expect(agentRelease).toContain(
       'ditto -c -k --keepParent "${{ matrix.asset }}" "$NOTARY_ARCHIVE"',
     );
-    expect(agentRelease).toContain(
-      'rcodesign notary-submit --api-key-path /tmp/asc.json --wait "$NOTARY_ARCHIVE"',
-    );
+    // Submits once, asks again after a failed status request, and passes only
+    // what Apple accepted (scripts/notarize-apple-archive.test.ts).
+    for (const archive of ['"$NOTARY_ARCHIVE"', '"OpenGeni-Agent.app.zip"']) {
+      expect(agentRelease).toContain(
+        `bash scripts/notarize-apple-archive.sh /tmp/asc.json ${archive}`,
+      );
+    }
     expect(agentRelease).not.toContain(
-      'rcodesign notary-submit --api-key-path /tmp/asc.json --wait "${{ matrix.asset }}"',
+      'notarize-apple-archive.sh /tmp/asc.json "${{ matrix.asset }}"',
     );
+    expect(agentRelease).not.toContain("rcodesign notary-");
     const macHelperBuild = agentRelease.slice(
       agentRelease.indexOf("Build interaction helpers (macOS universal)"),
       agentRelease.indexOf("Intel cargo test (macOS coverage)"),

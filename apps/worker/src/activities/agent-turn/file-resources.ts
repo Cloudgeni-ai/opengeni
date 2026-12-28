@@ -6,6 +6,7 @@ import {
 import { type SandboxFileDownload, type SandboxFileDownloadFailure } from "@opengeni/runtime";
 import { type Settings } from "@opengeni/config";
 import { mergeResourceRefs } from "../common";
+import { MessageFileUnavailableError } from "./errors/attachments";
 import {
   gitHubTokenAuthorizationSelections,
   type GitHubTokenMintAuthorization,
@@ -81,7 +82,7 @@ export async function assertFileResourcesRemainAuthorized(
     fileIds,
   });
   if (authorized.length !== new Set(fileIds).size) {
-    throw new Error("One or more file resources are unavailable or no longer authorized");
+    throw new MessageFileUnavailableError();
   }
 }
 

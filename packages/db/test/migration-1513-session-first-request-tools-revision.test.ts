@@ -62,7 +62,8 @@ describe.skipIf(!realDatabase)("1513 session first-request tools revision", () =
       await admin.begin(async (tx) => {
         await tx`
           select set_config('opengeni.account_id', ${accountId}, true),
-            set_config('opengeni.workspace_id', ${workspaceId}, true)`;
+            set_config('opengeni.workspace_id', ${workspaceId}, true),
+            set_config('opengeni.session_variable_set_attachments_v1', '1', true)`;
         const [row] = await tx<{ id: string }[]>`
           insert into sessions (
             account_id, workspace_id, initial_message, model, reasoning_effort, latency_mode,

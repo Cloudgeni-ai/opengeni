@@ -5,7 +5,7 @@ import {
   type SessionEvent,
   type SessionGoal,
 } from "@opengeni/sdk";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEmbeddedGoal, type EmbeddedGoalClientOverride } from "../session-context";
 import { normalizeError } from "../lib/error-message";
 import { deniesRetainedView, useRetainedSessionView } from "./session-view-cache";
@@ -70,6 +70,16 @@ export type UseGoalResult = {
   clearMutationError: () => void;
 };
 
+/** What a goal command needs to know about the conversation it was issued in. */
+type GoalAim = {
+  goal: SessionGoal | null;
+  /** The retained goal on screen while the first read is in flight. */
+  shownRetained: SessionGoal | null;
+  /** The hook moved to another conversation or unmounted. */
+  left: boolean;
+  waiters: Array<() => void>;
+};
+
 /**
  * The session's goal: state, the autonomy counters (`autoContinuations`,
  * `noProgressStreak`), and pause/resume control. A goal-less session yields
@@ -92,7 +102,11 @@ export function useGoal(
   const [error, setError] = useState<Error | null>(null);
   // The latest read (or a delete) established that this conversation has no goal.
   const [readAbsent, setReadAbsent] = useState(false);
-  const { run, mutating, mutationError, clearMutationError } = useMutationRunner();
+  // A pause, resume or clear belongs to the conversation it was sent for: its
+  // result must not land on another one opened meanwhile.
+  const { run, mutating, mutationError, clearMutationError } = useMutationRunner(
+    `${workspaceId}\u0000${sessionId ?? ""}`,
+  );
   const generation = useRef(0);
   const targetKeyRef = useRef<string | null>(null);
   // True after the server answered that no goal exists. Only a goal event can
@@ -301,54 +315,53 @@ export function useGoal(
   // A retained goal is shown before this open's read lands. A command issued
   // then waits for that read and runs only if the goal it was aimed at is
   // still the current objective; another actor may have replaced it meanwhile.
-  const goalRef = useRef(goal);
-  const shownRetainedRef = useRef<SessionGoal | null>(null);
-  const readWaitersRef = useRef<Array<() => void>>([]);
+  // Each conversation has its own record, so a command kept from an earlier one
+  // is never judged against the goal of the one open now.
+  const aim = useMemo<GoalAim>(
+    () => ({ goal: null, shownRetained: null, left: false, waiters: [] }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one record per conversation
+    [workspaceId, sessionId],
+  );
   useLayoutEffect(() => {
-    goalRef.current = goal;
-    shownRetainedRef.current = loading && goal === null ? retainedGoal : null;
+    aim.goal = goal;
+    aim.shownRetained = loading && goal === null ? retainedGoal : null;
   });
   useEffect(() => {
     if (loading) return;
-    const waiters = readWaitersRef.current;
-    readWaitersRef.current = [];
-    for (const resolve of waiters) resolve();
-  }, [loading]);
-  useEffect(
-    () => () => {
+    for (const resolve of aim.waiters.splice(0)) resolve();
+  }, [aim, loading]);
+  useEffect(() => {
+    aim.left = false;
+    return () => {
       // Leaving the conversation settles waiting commands as not applicable.
-      goalRef.current = null;
-      const waiters = readWaitersRef.current;
-      readWaitersRef.current = [];
-      for (const resolve of waiters) resolve();
-    },
-    [workspaceId, sessionId],
-  );
+      aim.left = true;
+      for (const resolve of aim.waiters.splice(0)) resolve();
+    };
+  }, [aim]);
   const aimedAtCurrentGoal = useCallback(async (): Promise<boolean> => {
-    const shown = shownRetainedRef.current;
+    const shown = aim.shownRetained;
     if (!shown) return true;
-    await new Promise<void>((resolve) => readWaitersRef.current.push(resolve));
-    const fresh = goalRef.current;
+    if (!aim.left) await new Promise<void>((resolve) => aim.waiters.push(resolve));
+    if (aim.left) return false;
+    const fresh = aim.goal;
     return (
       fresh !== null && fresh.id === shown.id && fresh.objectiveRevision === shown.objectiveRevision
     );
-  }, []);
+  }, [aim]);
 
   const pause = useCallback(
     async (rationale?: string): Promise<SessionGoal | null> => {
       if (!sessionId || !(await aimedAtCurrentGoal())) {
         return null;
       }
-      const result = await run(() =>
-        client.updateGoal(workspaceId, sessionId, {
-          status: "paused",
-          ...(rationale !== undefined ? { rationale } : {}),
-        }),
+      return await run(
+        () =>
+          client.updateGoal(workspaceId, sessionId, {
+            status: "paused",
+            ...(rationale !== undefined ? { rationale } : {}),
+          }),
+        setGoal,
       );
-      if (result) {
-        setGoal(result);
-      }
-      return result;
     },
     [client, workspaceId, sessionId, run, aimedAtCurrentGoal],
   );
@@ -357,32 +370,29 @@ export function useGoal(
     if (!sessionId || !(await aimedAtCurrentGoal())) {
       return null;
     }
-    const result = await run(() => client.updateGoal(workspaceId, sessionId, { status: "active" }));
-    if (result) {
-      setGoal(result);
-    }
-    return result;
+    return await run(
+      () => client.updateGoal(workspaceId, sessionId, { status: "active" }),
+      setGoal,
+    );
   }, [client, workspaceId, sessionId, run, aimedAtCurrentGoal]);
 
   const clearGoal = useCallback(async (): Promise<void> => {
     if (!sessionId || !(await aimedAtCurrentGoal())) {
       return;
     }
-    // deleteGoal resolves void, so distinguish success (a truthy sentinel) from
-    // mutation.run's null-on-failure. Only a SUCCESSFUL delete hides the goal:
-    // a failed one leaves the pill up so its mutationError renders. And invalidate
-    // any in-flight load first so a slower getGoal started before the delete can't
-    // commit and repopulate the just-cleared goal.
-    const ok = await run(async () => {
-      await client.deleteGoal(workspaceId, sessionId);
-      return true as const;
-    });
-    if (ok) {
-      retireLoads();
-      setReadAbsent(true);
-      setGoal(null);
-      setError(null);
-    }
+    // Only a SUCCESSFUL delete hides the goal: a failed one leaves the pill up
+    // so its mutationError renders. And invalidate any in-flight load first so a
+    // slower getGoal started before the delete can't commit and repopulate the
+    // just-cleared goal.
+    await run(
+      () => client.deleteGoal(workspaceId, sessionId),
+      () => {
+        retireLoads();
+        setReadAbsent(true);
+        setGoal(null);
+        setError(null);
+      },
+    );
   }, [client, workspaceId, sessionId, run, retireLoads, aimedAtCurrentGoal]);
 
   return {

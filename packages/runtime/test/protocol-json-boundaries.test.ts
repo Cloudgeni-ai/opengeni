@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { toJsonSafeValue } from "@opengeni/contracts/json-safe";
 import { fingerprint, hostileGraph, isStrictJson } from "../../contracts/test/hostile-values";
-import { estimateSerializedValueTokens } from "../src/context-compaction";
+import { estimateSerializedValueTokens } from "../src/compaction/token-estimates";
 import { McpResultCustomDataBridge } from "../src/mcp-result-custom-data";
 import { functionCallResultItem } from "../src/open-suffix";
 import { normalizeSdkEvent, serializeApprovals } from "../src/run-events";

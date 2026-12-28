@@ -203,6 +203,37 @@ without requiring OCR; their empty source text carries `retention: "reference"`.
 Reference files still require nonempty extracted text. Opening a file source
 shows its original preview first with extracted text collapsed below it.
 
+An API without the document parser, as in the hosted images, has a worker read
+PDF, Office and image files. Text files are read by the API itself. The request
+(`POST /v1/workspaces/:workspaceId/knowledge/files/:fileId/prepare`, or the tool)
+waits about 35 seconds and then saves the text with the caller's current access
+and learning settings. If the read isn't finished, nothing is saved and the
+answer says so: ask again in a moment, and that request saves it. Every request
+checks access to the file first.
+
+Answers that may pass later are HTTP 503 `upstream_unavailable` with
+`retryable: true` and the reason in `details.code`; the tool returns the same
+code as an error:
+
+| Code | Meaning |
+| --- | --- |
+| `knowledge_file_reading` | The file is still being read. |
+| `knowledge_file_busy` | Other files are being read first. |
+| `knowledge_file_interrupted` | Reading stopped unexpectedly. |
+
+The SDK reports these errors and does not repeat the request by itself. Trying
+again means a new call: a script that reuses a Codemode call ID gets the answer
+stored for that call. A file that can't be read, or wasn't read in the time
+allowed (`knowledge_file_timeout`, under an hour), is refused with HTTP 422 and
+the reason. A refusal is kept for a while so the same file isn't read over and
+over; after `knowledge_file_timeout`, asking again starts a new read.
+
+The worker keeps the text beside the original in the same object storage, under
+the parser's version, until it is saved. It is never listed or downloadable, and
+is deleted with the file or workspace, and in any case by a deletion scheduled
+before the read starts. An API whose host offers no worker for this answers
+`knowledge_file_not_read_here`.
+
 ### Preparing a save
 
 `knowledge_prepare_save` and
@@ -250,18 +281,35 @@ receives a compact copy, projected in the worker at the per-caller seam
 (`projectAttemptToolResultForCaller` with
 `packages/runtime/src/knowledge-model-projection.ts`), never in the API tool.
 Search returns discovery cards: entry `id`, title, kind, scope, revision outcome,
-and at most 200 Unicode code points of the best content excerpt (or preview when
-there is no excerpt). Nondefault archive/change state is preserved. Search mode,
-fallback reason and a non-null pagination cursor remain visible. Use
-`knowledge_get` to read full text, revision IDs for citations, and the current
-version before updating. A snippet is a relevance hint, not the complete finding.
+and a snippet of the best content excerpt (or the preview when there is no
+excerpt). The excerpt is one whole index chunk (up to 1,200 characters). The
+first cards of a response show it whole, up to 1,200 Unicode code points each,
+until the response has spent 2,400 code points on such snippets; every later
+card shows its first 200 code points. A shortened snippet ends at a word
+boundary (text without a space within 40 code points of the limit is cut at the
+limit) and the card says `truncated: true`; a card without it shows the whole
+excerpt or preview the search returned, which is still only part of a longer
+entry. A snippet is always the exact start of its excerpt, so its offset stays
+true. Nondefault archive/change state is preserved. Search mode, fallback reason
+and a non-null pagination cursor remain visible. Use `knowledge_get` to read
+full text, revision IDs for citations, and the current version before updating.
 Pending results remain explicitly `outcome: "pending"`.
+
+The sizes come from `scripts/knowledge-retrieval-eval/card-budget.ts`, which
+reprojects saved search responses under candidate budgets. On the 50-question
+synthetic eval (deterministic embeddings, first five results), cards that show
+at least half of the expected passage went from 27% to 92% of the questions
+whose entry was returned in keyword mode, and from 35% to 68% in hybrid mode;
+the median model copy grew from about 1,130 to 1,580 tokens (keyword) and from
+540 to 930 (hybrid). Longer snippets past the first two results, or longer
+`more` snippets, added no coverage there. This was not yet checked on the BEIR
+datasets or with a real embedding model.
 
 A card also says where in the entry its passage is. When the snippet comes from
 a matching passage that does not start the entry, the card carries `at`, the
 passage's character offset, which `knowledge_get` accepts as `offset`. Up to two
 further matching passages follow in `more` as `{ at, snippet }` (at most 120
-code points each); a passage that overlaps one already shown is left out,
+code points each, cut and marked `truncated` the same way); a passage that overlaps one already shown is left out,
 because neighbouring index chunks share text. A snippet taken from the start of
 the entry or from the preview has no `at`.
 
@@ -738,12 +786,14 @@ can raise is classified by its exact message in one registry,
 - A fence is a stale, interrupted or re-scoped attempt or host context. The
   change was not judged and is retried under current authority; no one sees a
   notice.
-- A refusal is a genuine decision: Agent learning Off, or not permitted. The
-  agent is asked to tell the person, and the timeline shows "Not saved"
-  through the content-free `_meta` fact the model never sees.
+- A refusal is a genuine decision, carried by a content-free `_meta` fact the
+  model never sees. When Agent learning is Off, the agent is asked to tell the
+  person and the timeline shows "Not saved" with the way to the setting. When
+  the change isn't permitted, the agent learns why and tells the person if they
+  asked for it; the timeline shows nothing, also for older events.
 
-A message missing from the registry is shown as not permitted, so no refusal is
-lost silently. `packages/db/test/learning-refusal-audit-postgres.test.ts` walks
+A message missing from the registry reads as not permitted, so the agent always
+learns of a refusal. `packages/db/test/learning-refusal-audit-postgres.test.ts` walks
 every routine and trigger reachable from the write routines in the migrated
 schema and fails on an unclassified 42501 message, so a new one is classified
 in the same change that adds it.
@@ -805,17 +855,47 @@ Memory opt-outs map to Knowledge Off. Historical per-record learning source
 exceptions remain in the frozen old policy history: they are not new task/chat
 policies. The old evidence-to-behavior proposal writers are retired. Configure any
 future workflow exception on its chat or scheduled task in Agent learning.
-Already accepted legacy confirmations still use their original immutable proof.
+The tool that finished the old confirmations (`remember_confirm`) is retired too:
+a tool selection may still name it, and gets nothing for it.
 
 Pending native instruction proposals remain attached to their original inactive
-revisions. Already answered exact instruction confirmations can recover once
-through their original lifecycle. Old pending workspace preference proposals
+revisions. Old pending workspace preference proposals
 become inactive Skill folder revisions linked to the unchanged original revision;
 the converted folder needs normal Skill review, not the old text-only confirmation.
 
 Workspace State and guidance OKF export use bounded canonical published metadata,
 not old Memory counts. They are not full-content Knowledge exports. Original file
 downloads and entry/history reads retain their ordinary permission checks.
+
+### Documents imported by the old Google Drive source sync
+
+Files that the removed source sync imported from Google Drive stayed unreadable,
+and Knowledge entries made from them followed the source's access, because only
+the sync knew who could open the originals. Migration 2152 removes that rule
+together with the reads of the old tables. An installation that still has such
+files or entries stops at 2152 with their number, and nothing changes.
+
+To continue, decide who may read them. Archive the entries and delete the
+documents that not everyone in their workspace may see. Then let the rest follow
+the ordinary access rules, as the owner of the database's tables:
+
+```sql
+BEGIN;
+ALTER TABLE knowledge_entries NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_document_versions NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_document_versions
+  DISABLE TRIGGER knowledge_document_versions_immutable;
+UPDATE knowledge_entries SET legacy_document_version_id = NULL
+WHERE legacy_document_version_id IS NOT NULL;
+UPDATE knowledge_document_versions SET file_id = NULL WHERE file_id IS NOT NULL;
+ALTER TABLE knowledge_document_versions
+  ENABLE TRIGGER knowledge_document_versions_immutable;
+ALTER TABLE knowledge_document_versions FORCE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_entries FORCE ROW LEVEL SECURITY;
+COMMIT;
+```
+
+Run the migrations again afterwards.
 
 ## Code ownership
 

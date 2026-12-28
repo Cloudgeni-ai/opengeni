@@ -95,6 +95,58 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
           <button class="og-realtime-primary" data-ends-call id="wide-end-call">End call</button>
         </div>
       </div>
+      <div class="og-root">
+        <div class="og-composer" data-og-responsive-basis="container" style="width: 395px">
+          <div class="og-composer-footer flex" data-footer-realtime-attention id="call-footer">
+            <div class="og-composer-actions ml-auto flex">
+              <div
+                class="og-realtime-control inline-flex"
+                data-model-menu="split-desktop"
+                data-call-open
+                id="call-capsule"
+              >
+                <span data-realtime-attention id="call-words">Reconnecting…</span>
+                <button class="og-realtime-primary rounded-full" data-ends-call id="compact-end-call">
+                  End call
+                </button>
+              </div>
+              <button id="call-send" style="width: 44px">Send</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="og-root">
+        <div
+          class="og-composer"
+          data-og-responsive-basis="container"
+          id="notice-composer"
+          style="width: 395px"
+        >
+          <div class="og-composer-footer flex" data-footer-realtime-attention>
+            <div class="og-composer-actions ml-auto flex">
+              <div
+                class="og-realtime-control inline-flex"
+                data-model-menu="split"
+                data-call-open
+                data-live-notice="sound"
+                id="notice-control"
+              >
+                <div class="og-realtime-mutes inline-flex">
+                  <div class="inline-flex">
+                    <button id="notice-mute-microphone">Mute</button>
+                    <button id="notice-mute-output">Silence</button>
+                  </div>
+                </div>
+                <span data-realtime-attention>No sound from your microphone</span>
+                <button class="og-realtime-primary rounded-full" data-ends-call id="notice-end-call">
+                  <span class="og-realtime-end-label" id="notice-end-label">End call</span>
+                </button>
+                <button class="og-realtime-model-trigger" id="notice-arrow"></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
       <div class="border backdrop-blur shadow-og-tw-lg" id="outside"></div>
     `);
   });
@@ -328,6 +380,80 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
     }));
     expect(widths.voice).toBe(32);
     expect(widths.endCall).not.toBe("32px");
+  });
+
+  test("in a wide composer the voice button is square only where an arrow follows it", async () => {
+    const radius = await page.evaluate(() => {
+      const primary = document.getElementById("wide-realtime-primary")!;
+      const arrow = document.getElementById("wide-realtime-trigger")!;
+      const read = () => Number.parseFloat(getComputedStyle(primary).borderTopRightRadius);
+      const besideArrow = read();
+      arrow.remove();
+      const alone = read();
+      primary.after(arrow);
+      return { alone, besideArrow };
+    });
+    expect(radius.alone).toBeGreaterThan(0);
+    expect(radius.besideArrow).toBe(0);
+  });
+
+  test("in a narrow composer a call that says what is wrong gives the words room", async () => {
+    const shown = await page.evaluate(() => {
+      const composer = document.getElementById("notice-composer")!;
+      const control = document.getElementById("notice-control")!;
+      const read = (width: number, notice: string, longEndLabel = false) => {
+        composer.style.width = `${width}px`;
+        control.setAttribute("data-live-notice", notice);
+        control.toggleAttribute("data-long-end-label", longEndLabel);
+        return ["mute-microphone", "mute-output", "end-call", "end-label", "arrow"].filter(
+          (id) => document.getElementById(`notice-${id}`)!.getClientRects().length > 0,
+        );
+      };
+      return {
+        phone: read(395, "sound"),
+        longEndLabel: read(395, "sound", true),
+        camera: read(395, "camera"),
+        narrow: read(300, "sound"),
+        narrowMenuOpen: (() => {
+          control.setAttribute("data-voice-menu-open", "");
+          const visible = read(300, "sound");
+          control.removeAttribute("data-voice-menu-open");
+          return visible;
+        })(),
+        narrowCamera: read(300, "camera"),
+        wide: read(700, "camera", true),
+      };
+    });
+    expect(shown).toEqual({
+      phone: ["mute-microphone", "end-call", "end-label", "arrow"],
+      longEndLabel: ["mute-microphone", "end-call", "arrow"],
+      camera: ["mute-microphone", "end-call", "arrow"],
+      narrow: ["mute-microphone", "end-call"],
+      // The menu hangs from its arrow.
+      narrowMenuOpen: ["mute-microphone", "end-call", "arrow"],
+      narrowCamera: ["end-call"],
+      wide: ["mute-microphone", "mute-output", "end-call", "end-label", "arrow"],
+    });
+  });
+
+  test("in a narrow composer a call's round capsule is as wide as what it holds", async () => {
+    const call = await page.evaluate(() => {
+      const box = (id: string) => document.getElementById(id)!.getBoundingClientRect();
+      const end = document.getElementById("compact-end-call")!;
+      return {
+        footer: box("call-footer").width,
+        capsule: box("call-capsule").width,
+        held: box("call-words").width + box("compact-end-call").width,
+        beforeSend: box("call-send").left - box("call-capsule").right,
+        halfHeight: end.offsetHeight / 2,
+        radius: Number.parseFloat(getComputedStyle(end).borderTopRightRadius),
+      };
+    });
+    expect(call.capsule).toBeCloseTo(call.held, 0);
+    expect(call.capsule).toBeLessThan(call.footer - 100);
+    // Beside Send, with the empty room before it.
+    expect(call.beforeSend).toBeLessThan(10);
+    expect(call.radius).toBeGreaterThanOrEqual(call.halfHeight);
   });
 });
 

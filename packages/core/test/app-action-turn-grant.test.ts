@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test";
 import type { AccessGrant } from "@opengeni/contracts";
 import type { AccessGrantAuthorization } from "../src/access";
-import { turnAppActionGrant } from "../src/app-action-turn-grant";
+import {
+  authorizationContexts,
+  type DelegatedHumanAuthorization,
+} from "../src/access/access-context";
+import {
+  delegatedHumanContexts,
+  workspaceExternalPersonProofs,
+} from "../src/access/delegated-human";
+import { actsWithAccessGivenByPerson, turnAppActionGrant } from "../src/app-action-turn-grant";
 
 // What a message may do through app actions is frozen when it is accepted:
 // changes need a person signed in to the app itself (or a deployment that
@@ -92,6 +100,76 @@ test("an embed's host-issued token can only read, capped by that token", () => {
       workspaceSettings: false,
     }),
   ).toEqual({ subjectId: member, changes: "confirm", permissions: ["workspace:read"] });
+});
+
+test("a person's own key or agent limited to selected workspaces never turns changes on", () => {
+  const value = grant();
+  const sentWith = (
+    workspaceScope: DelegatedHumanAuthorization["workspaceScope"],
+    external = false,
+  ) => {
+    const request = authorization(value);
+    const context = {} as Parameters<typeof delegatedHumanContexts.set>[0];
+    const proof = { workspaceScope } as DelegatedHumanAuthorization;
+    authorizationContexts.set(request, context);
+    delegatedHumanContexts.set(context, proof);
+    if (external) workspaceExternalPersonProofs.add(proof);
+    return turnAppActionGrant({
+      grant: value,
+      authorization: request,
+      delegatedSignInChangesEnabled: true,
+      workspaceSettings: false,
+    })?.changes;
+  };
+  expect(sentWith({ kind: "selected", workspaceIds: ["ws-1"] })).toBe("none");
+  expect(sentWith({ kind: "all" })).toBe("confirm");
+  // A product's own end user belongs to one workspace; that is not a limit.
+  expect(sentWith({ kind: "selected", workspaceIds: ["ws-1"] }, true)).toBe("confirm");
+});
+
+test("a key, connected agent, chat agent or Site acts with access the person gave it", () => {
+  const value = grant();
+  const context = {} as Parameters<typeof delegatedHumanContexts.set>[0];
+  const signedIn = authorization(value, { canonicalManagedHumanSession: true });
+  expect(actsWithAccessGivenByPerson(signedIn)).toBe(false);
+  // Signed in to the app, or with an embed's token: resolved without such access.
+  authorizationContexts.set(signedIn, context);
+  expect(actsWithAccessGivenByPerson(signedIn)).toBe(false);
+  for (const external of [false, true]) {
+    const request = authorization(value);
+    const own = {} as Parameters<typeof delegatedHumanContexts.set>[0];
+    const proof = { workspaceScope: { kind: "all" } } as DelegatedHumanAuthorization;
+    authorizationContexts.set(request, own);
+    delegatedHumanContexts.set(own, proof);
+    if (external) workspaceExternalPersonProofs.add(proof);
+    expect(actsWithAccessGivenByPerson(request)).toBe(true);
+  }
+});
+
+test("a credential limited to selected workspaces passes on no organization administration", () => {
+  const value = grant();
+  const permissionsWith = (workspaceScope: DelegatedHumanAuthorization["workspaceScope"]) => {
+    const request = authorization(value, {
+      accountGrant: {
+        accountId: "org-1",
+        subjectId: member,
+        permissions: ["account:admin", "billing:read"],
+      },
+    });
+    const context = {} as Parameters<typeof delegatedHumanContexts.set>[0];
+    authorizationContexts.set(request, context);
+    delegatedHumanContexts.set(context, { workspaceScope } as DelegatedHumanAuthorization);
+    return turnAppActionGrant({
+      grant: value,
+      authorization: request,
+      delegatedSignInChangesEnabled: false,
+      workspaceSettings: false,
+    })?.permissions;
+  };
+  const limited = permissionsWith({ kind: "selected", workspaceIds: ["ws-1"] });
+  expect(limited).not.toContain("account:admin");
+  expect(limited).toContain("billing:read");
+  expect(permissionsWith({ kind: "all" })).toContain("account:admin");
 });
 
 test("workspace settings are recorded exactly when the request itself could change them", () => {

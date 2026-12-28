@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { registeredApiRoutes } from "../../../scripts/public-api/action-catalog";
 import surface from "../../../scripts/public-api/surface.gen.json";
 import { moduleSource, sourceUnit } from "@opengeni/testing/module-source";
+import type { AccessGrant } from "@opengeni/contracts";
 import { connectedInteractionRouteSession } from "../src/connected-interaction-route";
 import { computerRouteError } from "../src/routes/computer-sessions/requests";
 import { registerComputerSessionRoutes } from "../src/routes/computer-sessions";
@@ -134,6 +135,17 @@ describe("ComputerSession route discipline", () => {
     expect(active.indexOf("touchComputerSessionController(deps.db")).toBeLessThan(
       active.indexOf("return await withComputerPlacement("),
     );
+    // It also counts as using the browsers on that desktop.
+    expect(active).toContain("...interactionUse(grant),");
+    // A saved login typed there marks those browsers first, on both routes.
+    const typed = source.split("if (usesSecretValues(secretValues)) {").slice(1);
+    expect(typed).toHaveLength(2);
+    for (const after of typed) {
+      expect(after.indexOf("await recordBrowserSignIn(deps.db, {")).toBeGreaterThan(0);
+      expect(after.indexOf("await recordBrowserSignIn(deps.db, {")).toBeLessThan(
+        after.indexOf("await sessionClient."),
+      );
+    }
     expect(source).toContain("holderId: interactionHolderId(computerSessionId)");
     expect(source).toContain("return `computer-session:${computerSessionId}`");
     expect(source).toContain("expectedPlacementInstanceId");
@@ -161,61 +173,36 @@ describe("ComputerSession route discipline", () => {
     expect(source).toContain('operation === "computer.end" && expectedPlacementInstanceId');
   });
 
-  test("keeps a Desktop its task left on another machine, with a final 409 that says where it is", async () => {
+  test("reaches a Desktop on its own machine wherever its task works, except when opening it", async () => {
     const source = moduleSource("apps/api/src/routes/computer-sessions");
     const placement = sourceUnit(source, "async function withComputerPlacement");
-    const active = sourceUnit(
-      source,
-      "async function withActiveComputerController<",
-      "async function withActiveComputerControllerReads<",
+    expect(placement).toContain(
+      'expectedPlacement?.kind === "connected_machine" && operation !== "computer.create"',
     );
-    // Using it while the task runs elsewhere must not end or retire it: the
-    // task gets it back when it returns to that machine.
-    expect(placement).toContain("sourcePlacementElsewhereApiError(");
-    expect(active).toContain("sourcePlacementElsewhereApiError(");
-    expect(source).not.toContain("terminalizeStaleConnectedInteractionPlacement");
-    expect(source).toContain('interactionFailureCode: "source_placement_elsewhere"');
-    expect(source).toContain("retryable: false");
+    expect(placement).toContain("machineSandboxId: expectedPlacement.sandboxId");
+    // Which machine a chat works on now decides nothing for an open Desktop.
+    expect(source).not.toContain("sourceSession.activeSandboxId");
+    expect(source).not.toContain("source_placement_elsewhere");
   });
 
-  test("another agent chat on the Desktop's machine uses it by its own route", async () => {
-    const mac = "machine-mac";
-    const opener = { id: "opener", activeSandboxId: "elsewhere" };
-    const child = { id: "child", activeSandboxId: mac };
-    // Both work there: the agent using it goes by its own route, since its
-    // per-chat permission for a personal machine belongs to its own chat.
-    expect(
-      connectedInteractionRouteSession(mac, { ...opener, activeSandboxId: mac }, child)?.id,
-    ).toBe("child");
-    // The agent works elsewhere: the chat that opened it keeps it.
-    expect(
-      connectedInteractionRouteSession(
-        mac,
-        { ...opener, activeSandboxId: mac },
-        { ...child, activeSandboxId: "other" },
-      )?.id,
-    ).toBe("opener");
-    expect(
-      connectedInteractionRouteSession(mac, { ...opener, activeSandboxId: mac }, null)?.id,
-    ).toBe("opener");
-    // It moved away: a chat working on that machine now reaches it.
-    expect(connectedInteractionRouteSession(mac, opener, child)?.id).toBe("child");
-    // Neither works there: the Desktop stays where it is, refused.
-    expect(
-      connectedInteractionRouteSession(mac, opener, { ...child, activeSandboxId: "other" }),
-    ).toBeNull();
-    expect(connectedInteractionRouteSession(mac, opener, null)).toBeNull();
-    const source = moduleSource("apps/api/src/routes/computer-sessions");
-    const active = sourceUnit(source, "async function withActiveComputerControllerReads");
-    // The routed chat is authorized for the request and carries it.
-    expect(active).toContain("connectedInteractionRouteSession(machineId, sourceSession, caller)");
-    // The calling agent chat is read even while the opener works there.
-    expect(active).toContain("callerId !== null && callerId !== record.sourceSessionId");
-    expect(active).not.toContain("sourceSession?.activeSandboxId !== machineId &&");
-    expect(active).toContain(
-      "authorizeSourceSession(deps, grant, routed.id, authorizationOperation)",
-    );
-    expect(active).toContain("sourceSession = routed;");
+  test("an agent uses a browser or Desktop on a machine as its own chat, a person as its opener", async () => {
+    const opener = { id: "opener" };
+    const loaded: string[] = [];
+    const load = async (id: string) => {
+      loaded.push(id);
+      return { id };
+    };
+    const agent = (sessionId: string) =>
+      ({ principalKind: "agent_attempt", metadata: { sessionId } }) as unknown as AccessGrant;
+    const person = { principalKind: "human_session" } as unknown as AccessGrant;
+    // Its per-chat permission for a personal machine belongs to its own chat.
+    expect(await connectedInteractionRouteSession(agent("child"), opener, load)).toEqual({
+      id: "child",
+    });
+    expect(loaded).toEqual(["child"]);
+    expect(await connectedInteractionRouteSession(agent("opener"), opener, load)).toBe(opener);
+    expect(await connectedInteractionRouteSession(person, opener, load)).toBe(opener);
+    expect(loaded).toEqual(["child"]);
   });
 
   test("reports a request for another machine before the routed machine's desktop state", async () => {
@@ -226,9 +213,6 @@ describe("ComputerSession route discipline", () => {
     // the request named.
     expect(routed.indexOf("wrongInteractionPlacementMessage(")).toBeGreaterThan(-1);
     expect(routed.indexOf("wrongInteractionPlacementMessage(")).toBeLessThan(
-      routed.indexOf("assertConnectedMachineComputerAccess("),
-    );
-    expect(routed.indexOf("sourcePlacementElsewhereApiError(")).toBeLessThan(
       routed.indexOf("assertConnectedMachineComputerAccess("),
     );
   });

@@ -1,5 +1,6 @@
 import { ACTION_CATALOG } from "./app-action-catalog.gen";
 import type { ActionCatalogEntry } from "./app-action-catalog-types";
+import { appActionKnownToBeHarmless } from "./approvable-unseen";
 import {
   toolReviewBeforeValues,
   toolReviewChangeFacts,
@@ -67,9 +68,9 @@ export function appActionChangesState(entry: ActionCatalogEntry): boolean {
 }
 
 /**
- * Whether an admin_action_call with these arguments needs the person's
- * confirmation when the session lacks full access: true for every change, and
- * for anything that can't be recognised as a read (unknown action, bad input).
+ * Whether an admin_action_call with these arguments can change anything: true
+ * for every change, and for anything that can't be recognised as a read
+ * (unknown action, bad input).
  */
 export function appActionCallChangesState(args: unknown): boolean {
   const id = callArguments(args)?.id;
@@ -117,14 +118,14 @@ export function appActionNeedsConfirmation(entry: ActionCatalogEntry): boolean {
 }
 
 /**
- * The same, for an admin_action_call's arguments: also true for anything that
- * can't be recognised (unknown action, bad input).
+ * The same, for an admin_action_call's arguments. A call that names no action
+ * (unknown id, bad input) is refused whatever the answer, so nobody is asked to
+ * allow it. The API checks the confirmation of every change it knows itself.
  */
 export function appActionCallNeedsConfirmation(args: unknown): boolean {
   const id = callArguments(args)?.id;
-  if (typeof id !== "string") return true;
-  const entry = findAppAction(id);
-  return entry === undefined || appActionNeedsConfirmation(entry);
+  const entry = typeof id === "string" ? findAppAction(id) : undefined;
+  return entry !== undefined && appActionNeedsConfirmation(entry);
 }
 
 /**
@@ -229,6 +230,11 @@ function mapFilledAt(value: unknown, path: string, visit: (value: unknown) => un
   return next === object[key] ? value : { ...object, [key]: next };
 }
 
+/** Whether a call's body has a non-empty value at a field path such as ".agent.toolServers". */
+export function appActionBodyFills(body: unknown, path: string): boolean {
+  return filledAt(body, path);
+}
+
 /** Whether a body has a non-empty value at a catalog field path such as ".mcpServers[].headers". */
 function filledAt(value: unknown, path: string): boolean {
   if (path === "") return filled(value);
@@ -269,10 +275,22 @@ export type AppActionTarget = {
   kind: string;
   /** Its name as the app shows it ("Gmail", "Daily digest"); absent when it wasn't found. */
   name?: string | undefined;
+  /** It has no name of its own: `name` is what the app calls any such record ("New conversation"). */
+  unnamed?: true | undefined;
   /** The account or person it belongs to, when that tells it apart ("anna@example.com"). */
   account?: string | undefined;
-  /** More facts that tell it apart from similar ones, in display order. */
-  facts?: ReadonlyArray<{ label: string; value: string }> | undefined;
+  /**
+   * More facts that tell it apart from similar ones, in display order. A `text`
+   * fact is the content itself (the lines a change adds): it's shown at length,
+   * and says how much is left out when it's too long for the card.
+   */
+  facts?: ReadonlyArray<{ label: string; value: string; text?: boolean | undefined }> | undefined;
+  /**
+   * Why the action would change nothing, as one sentence of the server's own
+   * ("It was already dismissed."); the question says it in place of what the
+   * action does.
+   */
+  noEffect?: string | undefined;
   /**
    * Its current values by the request field that sets them, for an update's
    * approval to show what changes, and its version then. A nested field is
@@ -283,7 +301,16 @@ export type AppActionTarget = {
     | undefined;
 };
 
-/** Targets by the path parameter that names them ("connectionId", "workspaceId"). */
+/**
+ * The key of what an action changes when no id in its route names it (the
+ * person's one Teams link in a workspace).
+ */
+export const APP_ACTION_ROUTE_TARGET = "$route" as const;
+
+/**
+ * Targets by the path parameter that names them ("connectionId",
+ * "workspaceId"), or `APP_ACTION_ROUTE_TARGET`.
+ */
 export type AppActionTargets = Readonly<Record<string, AppActionTarget>>;
 
 /**
@@ -330,8 +357,8 @@ export function appActionCallPathIds(
   return { entry, ids };
 }
 
-/** A stored name made safe to quote in a question: one line, bounded. */
-function plainName(text: string | undefined): string | undefined {
+/** Stored text made safe to show in a question: one line, without control characters. */
+function plainLine(text: string | undefined): string | undefined {
   const line = text
     ?.replace(/[\p{Cc}\u2028\u2029]/gu, " ")
     // Format characters (bidi overrides, zero-width) could reorder the
@@ -341,10 +368,34 @@ function plainName(text: string | undefined): string | undefined {
     .replace(/[“”„‟«»‹›＂〝〞″‶˝〃]/gu, '"')
     .replace(/\s+/g, " ")
     .trim();
+  return line || undefined;
+}
+
+/** A stored name made safe to quote in a question: one line, bounded. */
+function plainName(text: string | undefined): string | undefined {
+  const line = plainLine(text);
   if (!line) return undefined;
   // By code point, so a cut never leaves half an emoji (invalid JSON text).
   const points = Array.from(line);
   return points.length > 80 ? `${points.slice(0, 79).join("").trimEnd()}…` : line;
+}
+
+/** What one row of the card holds, which every client shows whole. */
+const FACT_TEXT_MAX = 240;
+
+/** Stored text shown at length, saying how much of it the card leaves out. */
+function plainText(text: string | undefined): string | undefined {
+  const line = plainLine(text);
+  if (!line || line.length <= FACT_TEXT_MAX) return line;
+  const points = Array.from(line);
+  let shown = "";
+  let count = 0;
+  for (const point of points) {
+    if (shown.length + point.length > FACT_TEXT_MAX - 40) break;
+    shown += point;
+    count += 1;
+  }
+  return `${shown.trimEnd()}… (${(points.length - count).toLocaleString("en-US")} more characters)`;
 }
 
 /** "Gmail · anna@example.com": a target's name and account, as one quoted label. */
@@ -353,6 +404,15 @@ function targetLabel(target: AppActionTarget): string | undefined {
   if (!name) return undefined;
   const account = plainName(target.account);
   return account && account !== name ? `${name} · ${account}` : name;
+}
+
+/** One target's name and account as a question quotes them, or undefined when it wasn't read. */
+export function appActionTargetLabel(
+  targets: AppActionTargets,
+  parameter: string,
+): string | undefined {
+  const target = targets[parameter];
+  return target ? targetLabel(target) : undefined;
 }
 
 function capitalized(text: string): string {
@@ -386,8 +446,8 @@ export function appActionTargetFacts(
     return new RegExp(`(^|[\\s“·])${escaped}($|[\\s”·?])`, "u").test(title);
   };
   const facts: Array<{ label: string; value: string }> = [];
-  const add = (label: string, value: string | undefined) => {
-    const text = plainName(value);
+  const add = (label: string, value: string | undefined, content = false) => {
+    const text = content ? plainText(value) : plainName(value);
     if (text && facts.length < 12)
       facts.push({ label: capitalized(label).slice(0, 64), value: text });
   };
@@ -398,7 +458,7 @@ export function appActionTargetFacts(
       if (!said(primary.name)) add(primary.kind, primary.name);
       if (primary.account && !said(primary.account)) add("Account", primary.account);
     }
-    for (const fact of primary.facts ?? []) add(fact.label, fact.value);
+    for (const fact of primary.facts ?? []) add(fact.label, fact.value, fact.text);
   }
   for (const [name, target] of Object.entries(targets)) {
     if (name === parameter || !(name in call.ids)) continue;
@@ -479,6 +539,17 @@ export function appActionChangeKind(args: unknown): "create" | "update" | "delet
 }
 
 /**
+ * Whether an app action's whole request is known to be harmless, so that a
+ * notification may offer to approve it. A read always is; a deletion never.
+ */
+export function appActionKnownHarmless(args: unknown): boolean {
+  const call = callArguments(args);
+  const entry = typeof call?.id === "string" ? findAppAction(call.id) : undefined;
+  if (!entry || appActionChangeKind(args) === "delete") return false;
+  return !appActionChangesState(entry) || appActionKnownToBeHarmless(entry.id, call?.body);
+}
+
+/**
  * The question the person answers before a change runs, in plain words, from
  * the action, its checked arguments and the `targets` the server read for its
  * ids; never text the agent wrote. `here` is the chat asking, so "this chat"
@@ -507,7 +578,12 @@ export function appActionConfirmationTitle(
     path?.sessionId === here.sessionId && path?.workspaceId === here.workspaceId
       ? "this chat"
       : named("sessionId", "chat", "another chat");
+  const kept =
+    entry.id === "updateSessionArchive" ? keptChatsArchived(body, path?.sessionId) : null;
+  if (kept) return `Archive ${chat}, although “Never archive automatically” is on for ${kept}?`;
   switch (entry.id) {
+    case "updateSessionArchive":
+      return body?.archived === false ? `Take ${chat} out of the archive?` : `Archive ${chat}?`;
     case "createOrganizationInvitation": {
       const email = typeof body?.email === "string" ? body.email : "";
       const who = PLAIN_EMAIL.test(email) ? email : "someone";
@@ -526,10 +602,27 @@ export function appActionConfirmationTitle(
         : body?.visibility === "private"
           ? `Make ${chat} visible only to you?`
           : `Change who can see ${chat}?`;
+    case "deleteFile": {
+      // Final, unlike most removals, so the question itself says so.
+      const elsewhere = path?.workspaceId === here.workspaceId ? "" : ` in ${workspace}`;
+      return `Delete ${named("fileId", "the file", "a file")}${elsewhere}? It can't be restored.`;
+    }
     case "createSessionShareLink":
       return `Create a link to ${chat}? Anyone with the link can read the conversation up to now.`;
     case "revokeSessionShareLink":
       return `Stop sharing ${chat}? Its link will stop working.`;
+    case "createSession":
+      return `Start a new chat${workspace === "this workspace" ? "" : ` in ${workspace}`}?`;
+    case "grantSessionAdminAccess":
+      return `Give ${chat} full access everywhere?`;
+    case "revokeSessionAdminAccess":
+      return `Turn off full access for ${chat}?`;
+    case "grantSessionWorkspaceAccess":
+      return `Give ${chat} full access in ${workspace}?`;
+    case "updateSessionAccessDefault":
+      return body?.workspaceAccess === true
+        ? `Give chats you start in ${workspace} full access there from the start?`
+        : `Let chats you start in ${workspace} ask before each change?`;
     case "updateWorkspaceSettings":
       return `Change ${workspace}'s settings?`;
     case "updateOrganizationModelDefaults":
@@ -550,6 +643,33 @@ export function appActionConfirmationTitle(
         : `Turn off video for every chat in ${workspace}?`;
     }
     default: {
+      const inOther = path?.workspaceId === here.workspaceId ? "" : ` in ${workspace}`;
+      if (entry.path.includes("/antigravity/accounts/:accountId")) {
+        const account = named(
+          "accountId",
+          "your Google Antigravity account",
+          "your Google Antigravity account",
+        );
+        if (entry.method === "DELETE") return `Disconnect ${account}?`;
+        if (!entry.path.endsWith("/allocator")) return `Rename ${account}?`;
+        return body?.enabled === true
+          ? `Use ${account} for new work?`
+          : body?.enabled === false
+            ? `Stop using ${account} for new work?`
+            : `Change ${account}?`;
+      }
+      if (entry.path.endsWith("/integrations/teams/bot") && entry.method === "DELETE")
+        return `Disconnect the Teams bot from ${workspace}? ${targets?.[APP_ACTION_ROUTE_TARGET]?.noEffect ?? "It stops accepting work there; existing chats remain."}`;
+      if (entry.path.endsWith("/integrations/teams/link") && entry.method === "DELETE")
+        return `Unlink your Teams account${inOther}? ${targets?.[APP_ACTION_ROUTE_TARGET]?.noEffect ?? "The bot stops accepting work as you until you link it again."}`;
+      if (entry.path.endsWith("/personal-instructions/changes/:revisionId/undo"))
+        return targets?.revisionId?.noEffect
+          ? `Undo a change to your personal instructions${inOther}? ${targets.revisionId.noEffect}`
+          : `Undo the latest change to your personal instructions${inOther}?`;
+      if (entry.path.endsWith("/personal-instructions/changes/:revisionId/dismiss"))
+        return targets?.revisionId?.noEffect
+          ? `Dismiss a change to your personal instructions${inOther}? ${targets.revisionId.noEffect}`
+          : `Dismiss the suggested change to your personal instructions${inOther}?`;
       if (entry.path.endsWith("/codex/accounts/:accountId/reset-credits/redeem")) {
         const account = targets?.accountId ? targetLabel(targets.accountId) : undefined;
         return `Redeem a usage-limit reset for ${account ? `“${account}”` : "this ChatGPT account"}?`;
@@ -559,7 +679,8 @@ export function appActionConfirmationTitle(
       const parameter = appActionTargetParameter(entry);
       const target = parameter ? targets?.[parameter] : undefined;
       const label = target ? targetLabel(target) : undefined;
-      const action = sentence(entry);
+      const sessionWords = sentence(entry);
+      const action = inChatWords(sessionWords, typeof path?.sessionId === "string");
       const where =
         typeof path?.sessionId === "string"
           ? ` for ${chat}`
@@ -569,9 +690,9 @@ export function appActionConfirmationTitle(
               ? " in your organization"
               : "";
       // The action is on the chat or workspace itself: "Delete chat “Q3 plan”?"
-      const itself = / (session|workspace)$/.exec(action);
+      const itself = / (session|workspace)$/.exec(sessionWords);
       if (itself && parameter === (itself[1] === "session" ? "sessionId" : "workspaceId"))
-        return `${action.slice(0, itself.index)} ${itself[1] === "session" ? chat : workspace}?`;
+        return `${sessionWords.slice(0, itself.index)} ${itself[1] === "session" ? chat : workspace}?`;
       if (!label || parameter === "workspaceId" || parameter === "sessionId") {
         // A route-named action never puts its request line beside a name.
         if (!/^[a-z][A-Za-z0-9]*$/.test(entry.id) && where.includes("“"))
@@ -593,6 +714,21 @@ export function appActionConfirmationTitle(
       return `${targetAction(entry, action, parameter!, target!)} “${label}”${elsewhere}?`;
     }
   }
+}
+
+/** Which kept chats an Archive takes: only those the call names (`confirmKeepLive`). */
+function keptChatsArchived(
+  body: Record<string, unknown> | null,
+  sessionId: unknown,
+): string | null {
+  if (body?.archived !== true || !Array.isArray(body.confirmKeepLive)) return null;
+  const kept = new Set<unknown>(body.confirmKeepLive);
+  if (kept.size === 0) return null;
+  const own = kept.has(sessionId);
+  const count = kept.size - (own ? 1 : 0);
+  if (count === 0) return "it";
+  const subChats = count === 1 ? "one of its sub-chats" : `${count} of its sub-chats`;
+  return own ? `it and ${subChats}` : subChats;
 }
 
 /** Route segments that act on what precedes them ("…/:taskId/pause"), so it is named directly. */
@@ -712,6 +848,18 @@ function sentence(entry: ActionCatalogEntry): string {
     return words.charAt(0).toUpperCase() + words.slice(1);
   }
   return `Run ${entry.method} ${entry.path}`;
+}
+
+/**
+ * People read "chat" where the API says "session". Beside "for this chat" the
+ * word is left out: "Update pin for this chat?". Browser, computer and billing
+ * sessions are something else and keep their name.
+ */
+function inChatWords(action: string, onChat: boolean): string {
+  if (/\b(browser|computer|billing)\b/i.test(action)) return action;
+  return onChat
+    ? action.replace(/ session(?= \w)/, "")
+    : action.replace(/\bsession(s?)\b/g, "chat$1");
 }
 
 function record(value: unknown): Record<string, unknown> | null {

@@ -1,6 +1,7 @@
 import type { SessionTurn } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import type { ComposerOptimisticMessage, ComposerState } from "./use-composer";
+import type { ComposerOptimisticMessage } from "./use-composer/operation-memory";
+import type { ComposerState } from "./use-composer/types";
 import type { QueueMutationKind, UseTurnQueueResult } from "./use-turn-queue";
 
 /** What one Up-arrow recall did. `unavailable` leaves the composer untouched. */

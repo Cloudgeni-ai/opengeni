@@ -14,6 +14,7 @@ import {
 } from "@opengeni/db";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { isAgentActingAsPerson } from "../../http/acting-person";
 import {
   TeamsAdminProofError,
   type TeamsAdminSignInConfig,
@@ -40,6 +41,15 @@ export async function browserHuman(c: Context, deps: ApiRouteDeps) {
   if (!authorization.canonicalManagedHumanSession)
     throw new HTTPException(403, { message: "A signed-in human account is required." });
   return authorization.grant;
+}
+
+/**
+ * The signed-in person removing Teams, or an agent acting as them. Removing
+ * proves nothing at Microsoft, so the workspace grant each route requires next
+ * decides, as for the browser.
+ */
+export async function requireTeamsRemover(c: Context, deps: ApiRouteDeps): Promise<void> {
+  if (!isAgentActingAsPerson(c)) await browserHuman(c, deps);
 }
 
 /**

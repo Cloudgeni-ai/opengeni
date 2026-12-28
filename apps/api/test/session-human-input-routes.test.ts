@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { createHash } from "node:crypto";
 import {
   createSecretResolver,
+  syncLinkedProviderVault,
   type ApiRouteDeps,
   type SessionWorkflowClient,
 } from "@opengeni/core";
@@ -18,10 +19,14 @@ import {
   ensureDefaultVault,
   ensureTaskVault,
   getSession,
+  getVault,
   getVaultItem,
   grantWorkspaceAccess,
+  linkProviderVault,
   listHumanInputSecretSaveTargets,
+  setSessionVaultPolicy,
   submitHumanPromptInTransaction,
+  updateVault,
   updateWorkspaceSettings,
   upsertVaultItem,
   withWorkspaceSubjectSessionActivityRls,
@@ -36,6 +41,15 @@ import {
   type HumanInputQuestion,
   type Permission,
 } from "@opengeni/contracts";
+import {
+  createProviderCallBudget,
+  createVaultProviderRegistry,
+  generateSshKeyPair,
+  providerOperations,
+  VaultProviderError,
+  type VaultProvider,
+} from "@opengeni/vaults";
+import { createFakeVaultProvider } from "@opengeni/vaults/testing/fake-provider";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -73,6 +87,8 @@ let shared: SharedTestDatabase;
 let client: DbClient;
 let app: Hono;
 let approvalSignals = 0;
+/** The connected vaults of the embedding host, as the routes see them. */
+let hostVaults: VaultProvider | null = null;
 
 setDefaultTimeout(30_000);
 
@@ -104,6 +120,11 @@ beforeAll(async () => {
     objectStorage: null,
     documentIndexer: { indexDocument: noop },
     getDocumentServices: () => ({}) as never,
+    connectionCredentials: {
+      get vaultProvider() {
+        return hostVaults;
+      },
+    },
   } as unknown as ApiRouteDeps;
   registerSessionRoutes(app, deps);
   registerVaultRoutes(app, deps);
@@ -119,6 +140,7 @@ async function frozenFixture(
     optionalText?: boolean;
     skillReview?: boolean;
     secretQuestion?: "saved-logins-on" | "saved-logins-off";
+    secretQuestions?: HumanInputQuestion[];
     externalAsker?: boolean;
     asChild?: boolean;
     allowSkip?: boolean;
@@ -193,41 +215,43 @@ async function frozenFixture(
   });
   if (claimed.action !== "claimed") throw new Error(`fixture claim failed: ${claimed.reason}`);
   const requestId = crypto.randomUUID();
-  const questions = options.secretQuestion
-    ? [
-        external
-          ? { ...SECRET_QUESTION, secret: { ...SECRET_QUESTION.secret!, saveTo: "user" } }
-          : SECRET_QUESTION,
-      ]
-    : options.skillReview
-      ? skillReviewHumanInput({
-          sourceOperationId: crypto.randomUUID(),
-          skillId: crypto.randomUUID(),
-          revisionId: crypto.randomUUID(),
-          expectedRevisionId: null,
-          expectedScopeVersion: 1,
-        }).questions
-      : options.optionalText
-        ? [
-            {
-              id: "note",
-              kind: "text" as const,
-              prompt: "Anything else?",
-              options: [],
-              required: false,
-              allowOther: false,
-            },
-          ]
-        : [
-            {
-              id: "environment",
-              kind: "single_select" as const,
-              prompt: "Which environment?",
-              options: [{ id: "staging", label: "Staging" }],
-              required: true,
-              allowOther: false,
-            },
-          ];
+  const questions = options.secretQuestions
+    ? options.secretQuestions
+    : options.secretQuestion
+      ? [
+          external
+            ? { ...SECRET_QUESTION, secret: { ...SECRET_QUESTION.secret!, saveTo: "user" } }
+            : SECRET_QUESTION,
+        ]
+      : options.skillReview
+        ? skillReviewHumanInput({
+            sourceOperationId: crypto.randomUUID(),
+            skillId: crypto.randomUUID(),
+            revisionId: crypto.randomUUID(),
+            expectedRevisionId: null,
+            expectedScopeVersion: 1,
+          }).questions
+        : options.optionalText
+          ? [
+              {
+                id: "note",
+                kind: "text" as const,
+                prompt: "Anything else?",
+                options: [],
+                required: false,
+                allowOther: false,
+              },
+            ]
+          : [
+              {
+                id: "environment",
+                kind: "single_select" as const,
+                prompt: "Which environment?",
+                options: [{ id: "staging", label: "Staging" }],
+                required: true,
+                allowOther: false,
+              },
+            ];
   const allowSkip = options.allowSkip ?? false;
   const expiresAt = options.expiresAt ?? null;
   await applySessionTurnSettlement(client.db, grant.workspaceId!, {
@@ -1111,6 +1135,582 @@ describe("structured human-input HTTP surface (real PostgreSQL)", () => {
     expect(await repeatedExpiry.json()).toMatchObject({
       payload: { requestId: expired.requestId, response: { outcome: "expired" } },
     });
+  });
+});
+
+/** One question about "Example login" that goes to Only me, unless told otherwise. */
+function onlyMeQuestion(
+  id: string,
+  secret: Partial<NonNullable<HumanInputQuestion["secret"]>> = {},
+): HumanInputQuestion {
+  return {
+    ...SECRET_QUESTION,
+    id,
+    secret: { ...SECRET_QUESTION.secret!, saveTo: "user", allowGenerate: true, ...secret },
+  };
+}
+
+const inChosenVault = (field: string) =>
+  formatSecretReference({ vault: "Chosen", item: "Example login", field });
+
+/** The value the agent gets for the reference an accepted answer gave it. */
+async function valueOf(
+  f: Awaited<ReturnType<typeof chosenVaultFixture>>,
+  accepted: {
+    body: { payload: { response: { answers: Array<{ secret: { reference: string } }> } } };
+  },
+) {
+  const resolved = await createSecretResolver(
+    { db: client.db, encryptionKey: ENCRYPTION_KEY },
+    { ...f.context, kind: "human", verifiedHuman: true, viaApiKey: false },
+    {
+      capabilityEnabled: true,
+      providersForSubject: () => createVaultProviderRegistry({ host: async () => f.fake }),
+    },
+  ).resolve([parseSecretReference(accepted.body.payload.response.answers[0]!.secret.reference)], {
+    surface: "mcp",
+    toolName: "example_login",
+  });
+  const [entry] = resolved.values();
+  return (entry!.material as { value: string }).value;
+}
+
+/** A person whose chat asks `questions`, and who has a connected vault named Chosen. */
+async function chosenVaultFixture(
+  questions: HumanInputQuestion[],
+  takesNewSecrets = true,
+  expiresAt: Date | null = null,
+) {
+  const fixture = await frozenFixture({
+    secretQuestion: "saved-logins-on",
+    secretQuestions: questions,
+    externalAsker: true,
+    expiresAt,
+  });
+  const { accountId, workspaceId, sessionId, subjectId, requestId } = fixture;
+  const context = { kind: "subject" as const, accountId, workspaceId, subjectId };
+  const writable = providerOperations(createFakeVaultProvider().capabilities());
+  const fake = createFakeVaultProvider({
+    vaults: [
+      { externalVaultId: "chosen", name: "Chosen" },
+      { externalVaultId: "theirs", name: "Theirs" },
+    ],
+    // Bitwarden's kinds of items that a card can ask for.
+    capabilities: {
+      operations: { ...writable, createItemTypes: [...writable.createItemTypes, "ssh_key"] },
+    },
+  });
+  hostVaults = fake;
+  /** Links one of the two vaults for a person, and makes it take their new secrets. */
+  const link = async (who: typeof context, name: string, takes: boolean) => {
+    const linked = await linkProviderVault(client.db, who, {
+      ownerKind: "user",
+      name,
+      source: "host",
+      providerVaultRef: name.toLowerCase(),
+      mode: "read_write",
+    });
+    await syncLinkedProviderVault({
+      db: client.db,
+      context: who,
+      vaultId: linked.id,
+      providers: createVaultProviderRegistry({ host: async () => fake }),
+      force: true,
+    });
+    if (takes) {
+      const { generation } = await getVault(client.db, who, { vaultId: linked.id });
+      await updateVault(client.db, who, {
+        vaultId: linked.id,
+        expectedGeneration: generation,
+        takesNewSecrets: true,
+      });
+    }
+    return linked;
+  };
+  const linked = await link(context, "Chosen", takesNewSecrets);
+  const organizationKey = await vaultHostToken(accountId, externalVaultPermissions);
+  let authorization = organizationKey;
+  const headers = (actor = fixture.external!) => ({
+    authorization,
+    "x-opengeni-external-actor": actor.header,
+    "content-type": "application/json",
+  });
+  /** From now on requests come with a host key that has only these permissions. */
+  const limitTo = async (permissions: Permission[]) => {
+    authorization = await vaultHostToken(accountId, permissions);
+  };
+  const session = `http://x/v1/workspaces/${workspaceId}/sessions/${sessionId}`;
+  const card = async (actor?: Awaited<ReturnType<typeof externalVaultActor>>) =>
+    await (
+      await app.request(`${session}/human-input-requests/${requestId}`, {
+        headers: headers(actor),
+      })
+    ).json();
+  const answer = async (
+    secretAnswers: Array<Record<string, unknown>>,
+    actor?: Awaited<ReturnType<typeof externalVaultActor>>,
+    answers: Array<Record<string, unknown>> = [],
+  ) => {
+    const response = await app.request(`${session}/events`, {
+      method: "POST",
+      headers: headers(actor),
+      body: JSON.stringify({
+        type: "user.humanInputResponse",
+        payload: { requestId, response: { outcome: "answered", answers }, secretAnswers },
+      }),
+    });
+    const text = await response.text();
+    const json = response.headers.get("content-type")?.includes("json");
+    return { status: response.status, text, body: json ? JSON.parse(text) : null };
+  };
+  const ctx = { connectionId: null, budget: createProviderCallBudget(1_000) };
+  const inChosen = async () =>
+    await Promise.all(
+      (await fake.listItems(ctx, "chosen")).map(async (item) => {
+        const read = await fake.readFields(
+          ctx,
+          "chosen",
+          item.externalItemId,
+          item.fields.map((field) => field.externalFieldId),
+        );
+        return {
+          name: item.name,
+          type: item.type,
+          fields: Object.fromEntries(
+            item.fields.map((field, index) => [
+              field.name,
+              (read[index]!.material as { value: string }).value,
+            ]),
+          ),
+        };
+      }),
+    );
+  /** Items in Opengeni's own vaults of this organization. */
+  const inOpengeni = async () =>
+    (
+      await shared.admin<Array<{ name: string; owner: string }>>`
+        select item.name, vault.owner_kind as owner from vault_items item
+        join vaults vault on vault.id = item.vault_id
+        where vault.account_id = ${accountId}::uuid and vault.source = 'opengeni'
+        order by item.name`
+    ).map(({ name, owner }) => `${owner}:${name}`);
+  /** Whether a value reached the chat's events or its stored question. */
+  const inChat = async (value: string) => {
+    const [row] = await shared.admin<Array<{ hits: number }>>`
+      select (select count(*)::int from session_events
+          where session_id = ${sessionId}::uuid and payload::text like ${`%${value}%`})
+        + (select count(*)::int from session_human_input_requests request
+          where request.session_id = ${sessionId}::uuid
+            and request::text like ${`%${value}%`}) as hits`;
+    return row!.hits > 0;
+  };
+  const writes = () => fake.calls.filter((call) => call.op === "writeItem").length;
+  return {
+    ...fixture,
+    context,
+    fake,
+    vaultId: linked.id,
+    link,
+    limitTo,
+    card,
+    answer,
+    inChosen,
+    inOpengeni,
+    inChat,
+    writes,
+  };
+}
+
+describe("answers to secret questions follow the vault chosen for new secrets", () => {
+  test("an Only me answer is saved there, and only its reference reaches the chat", async () => {
+    const f = await chosenVaultFixture([
+      onlyMeQuestion("password"),
+      onlyMeQuestion("pin", { field: "pin" }),
+      onlyMeQuestion("for-chat", { item: "Chat login", saveTo: "task" }),
+    ]);
+    expect(await f.card()).toMatchObject({
+      secretSaveTargets: ["user", "task", "workspace"],
+      newSecretsVault: {
+        name: "Chosen",
+        questionIds: ["password", "pin", "for-chat"],
+        problem: null,
+      },
+    });
+    // Another person sees nothing of the choice.
+    expect((await f.card(await externalVaultActor(f))).newSecretsVault).toBeUndefined();
+
+    const value = `canary-${crypto.randomUUID()}`;
+    const accepted = await f.answer([
+      { questionId: "password", saveTo: "user", value, username: "octo@example.test" },
+      { questionId: "pin", saveTo: "user", value: `${value}-pin` },
+      { questionId: "for-chat", saveTo: "task", value: `${value}-chat` },
+    ]);
+    expect(accepted.status).toBe(202);
+    expect(accepted.text).not.toContain(value);
+    expect(await f.inChat(value)).toBe(false);
+    expect(await f.inChat("octo@example.test")).toBe(true);
+    // Two fields of one item are one item, and the answer for the chat stays its own.
+    expect(await f.inChosen()).toEqual([
+      {
+        name: "Example login",
+        type: "login",
+        fields: { username: "octo@example.test", password: value, pin: `${value}-pin` },
+      },
+    ]);
+    expect(f.writes()).toBe(1);
+    expect(await f.inOpengeni()).toEqual(["task:Chat login"]);
+    const answers = accepted.body.payload.response.answers;
+    expect(answers[0].secret).toEqual({
+      reference: inChosenVault("password"),
+      username: "octo@example.test",
+      vaultName: "Chosen",
+      itemName: "Example login",
+      saveTo: "user",
+    });
+    expect(answers[1].secret.reference).toBe(inChosenVault("pin"));
+
+    // The reference it gave resolves to the value.
+    expect(await valueOf(f, accepted)).toBe(value);
+  });
+
+  test("a generated password and an SSH key are saved whole", async () => {
+    const f = await chosenVaultFixture([
+      onlyMeQuestion("generated"),
+      onlyMeQuestion("key", { item: "Deploy key", itemType: "ssh_key", field: "private key" }),
+    ]);
+    const generatedKey = await f.answer([
+      { questionId: "generated", saveTo: "user", generate: {} },
+      { questionId: "key", saveTo: "user", generate: {} },
+    ]);
+    expect(generatedKey.status).toBeGreaterThanOrEqual(400);
+    expect(await f.inChosen()).toEqual([]);
+
+    const { privateKey } = generateSshKeyPair();
+    const accepted = await f.answer([
+      { questionId: "generated", saveTo: "user", generate: { length: 24 } },
+      { questionId: "key", saveTo: "user", value: privateKey },
+    ]);
+    expect(accepted.status).toBe(202);
+    const [login, key] = await f.inChosen();
+    expect(login!.fields.password).toHaveLength(24);
+    expect(accepted.text).not.toContain(login!.fields.password!);
+    expect(key!.type).toBe("ssh_key");
+    expect(key!.fields["private key"]).toBe(privateKey);
+    expect(key!.fields["public key"]).toStartWith("ssh-ed25519 ");
+    expect(key!.fields.fingerprint).toStartWith("SHA256:");
+  });
+
+  test("what Private already has stays there, and without a choice everything does", async () => {
+    const f = await chosenVaultFixture([
+      onlyMeQuestion("old", { item: "Old login" }),
+      onlyMeQuestion("new", { item: "New login" }),
+    ]);
+    const mine = await ensureDefaultVault(client.db, f.context, {
+      workspaceId: f.workspaceId,
+      ownerKind: "user",
+    });
+    await upsertVaultItem(client.db, f.context, {
+      vaultId: mine.id,
+      name: "Old login",
+      type: "login",
+      fields: [
+        {
+          name: "password",
+          kind: "concealed",
+          valueSize: 3,
+          valueEncrypted: encryptEnvironmentValue(ENCRYPTION_KEY, "old"),
+        },
+      ],
+    });
+    expect((await f.card()).newSecretsVault.questionIds).toEqual(["new"]);
+    const accepted = await f.answer([
+      { questionId: "old", saveTo: "user", value: "changed" },
+      { questionId: "new", saveTo: "user", value: "new" },
+    ]);
+    expect(accepted.status).toBe(202);
+    expect(
+      accepted.body.payload.response.answers.map(
+        (given: { secret: { vaultName: string } }) => given.secret.vaultName,
+      ),
+    ).toEqual(["Private", "Chosen"]);
+    expect((await f.inChosen()).map((item) => item.name)).toEqual(["New login"]);
+    expect(await f.inOpengeni()).toEqual(["user:Old login"]);
+
+    const plain = await chosenVaultFixture([onlyMeQuestion("password")], false);
+    expect((await plain.card()).newSecretsVault).toBeUndefined();
+    const saved = await plain.answer([{ questionId: "password", saveTo: "user", value: "v" }]);
+    expect(saved.body.payload.response.answers[0].secret.vaultName).toBe("Private");
+    expect(await plain.inChosen()).toEqual([]);
+  });
+
+  test("an unusable vault is said on the card, and the answer is refused and saved nowhere", async () => {
+    const f = await chosenVaultFixture([onlyMeQuestion("password")]);
+    const value = `canary-${crypto.randomUUID()}`;
+    const send = () => f.answer([{ questionId: "password", saveTo: "user", value }]);
+    const refused = async (reason: string, problem: string | null) => {
+      expect((await f.card()).newSecretsVault.problem).toBe(problem);
+      const response = await send();
+      expect(response.status).toBe(422);
+      expect(response.text).toContain(
+        `Example login was not saved. You chose Chosen for new secrets, and it can't be used now: ${reason}. What you typed is still here: try again, or choose another place under Save to.`,
+      );
+      expect(response.text).toContain('"code":"secret_answer_not_saved"');
+      expect(response.text).not.toContain(value);
+      expect(await f.inChat(value)).toBe(false);
+      expect((await f.card()).status).toBe("pending");
+      expect(await f.inOpengeni()).toEqual([]);
+    };
+
+    const setPolicy = async (policy: Parameters<typeof setSessionVaultPolicy>[2]["policy"]) =>
+      await setSessionVaultPolicy(client.db, f.context, { sessionId: f.sessionId, policy });
+    await setPolicy({ mode: "selected", vaultIds: [] });
+    await refused("this chat's own list of vaults leaves it out", "not_in_chat_list");
+    await setPolicy({ mode: "all" });
+
+    await shared.admin`update vaults set mode = 'read_only' where id = ${f.vaultId}::uuid`;
+    await refused("it is read-only", "read_only");
+    await shared.admin`update vaults set mode = 'read_write', allowed_workspace_ids = '{}'
+      where id = ${f.vaultId}::uuid`;
+    await refused(
+      "it isn't available in this workspace. You can add this workspace under Available in… on the vault's page",
+      "not_available_here",
+    );
+    await shared.admin`update vaults set allowed_workspace_ids = null
+      where id = ${f.vaultId}::uuid`;
+
+    hostVaults = {
+      ...f.fake,
+      writeItem: async () => {
+        throw new VaultProviderError("provider_unavailable", "The server did not answer.");
+      },
+    };
+    await refused("The server did not answer", null);
+    expect(await f.inChosen()).toEqual([]);
+
+    // A vault that never confirmed may still have saved it, and says so.
+    hostVaults = {
+      ...f.fake,
+      writeItem: async () => {
+        throw new Error("socket closed");
+      },
+    };
+    const unknown = await send();
+    expect(unknown.status).toBe(422);
+    expect(unknown.text).toContain(
+      "Chosen did not confirm saving Example login. It may have been applied: check the vault before trying again. What you typed is still here.",
+    );
+    expect(unknown.text).toContain('"code":"secret_answer_not_saved"');
+    expect((await f.card()).status).toBe("pending");
+
+    // Once the vault answers, the same answer goes through.
+    hostVaults = f.fake;
+    expect((await send()).status).toBe(202);
+    expect((await f.inChosen()).map((item) => item.name)).toEqual(["Example login"]);
+    // A second answer to a settled question saves nothing more.
+    const writes = f.writes();
+    await send();
+    expect(f.writes()).toBe(writes);
+  });
+
+  test("a vault that needs sign-in is tried, and an answer saved but not listed yet counts", async () => {
+    const f = await chosenVaultFixture([onlyMeQuestion("password")]);
+    await shared.admin`update vaults set sync_status = 'auth_expired'
+      where id = ${f.vaultId}::uuid`;
+    expect((await f.card()).newSecretsVault.problem).toBe("needs_sign_in");
+    const unlessWritten = async <T>(read: () => Promise<T>) => {
+      if (f.writes() > 0) throw new VaultProviderError("provider_unavailable", "down");
+      return await read();
+    };
+    hostVaults = {
+      ...f.fake,
+      listItems: (...args) => unlessWritten(() => f.fake.listItems(...args)),
+      listVaults: (...args) => unlessWritten(() => f.fake.listVaults(...args)),
+    };
+    const accepted = await f.answer([{ questionId: "password", saveTo: "user", value: "v" }]);
+    expect(accepted.status).toBe(202);
+    expect(accepted.body.payload.response.answers[0].secret.reference).toBe(
+      inChosenVault("password"),
+    );
+    expect(await f.inChosen()).toHaveLength(1);
+    expect(await f.inOpengeni()).toEqual([]);
+  });
+
+  test("the reference is for the item that got the answer, however the vault changed meanwhile", async () => {
+    const only = (value: string) => [{ questionId: "password", saveTo: "user", value }];
+    const inVault = (value: string) => ({
+      name: "Example login",
+      type: "login" as const,
+      websites: [],
+      fields: [{ name: "password", kind: "concealed" as const, value }],
+    });
+    const ctx = { connectionId: null, budget: createProviderCallBudget(1_000) };
+
+    // Added in the vault itself since the last sync.
+    const added = await chosenVaultFixture([onlyMeQuestion("password")]);
+    await added.fake.writeItem(ctx, "chosen", inVault("old"));
+    const typed = await added.answer(only("typed"));
+    expect(typed.status).toBe(202);
+    expect(await valueOf(added, typed)).toBe("typed");
+    expect((await added.inChosen()).map((item) => item.fields.password)).toEqual(["typed"]);
+
+    // Saved, but never confirmed; then the person corrects the value.
+    const unconfirmed = await chosenVaultFixture([onlyMeQuestion("password")]);
+    hostVaults = {
+      ...unconfirmed.fake,
+      writeItem: async (...args) => {
+        await unconfirmed.fake.writeItem(...args);
+        throw new Error("socket closed");
+      },
+    };
+    expect((await unconfirmed.answer(only("wrong"))).status).toBe(422);
+    hostVaults = unconfirmed.fake;
+    const right = await unconfirmed.answer(only("right"));
+    expect(await valueOf(unconfirmed, right)).toBe("right");
+    expect(await unconfirmed.inChosen()).toHaveLength(1);
+
+    // Added in the vault just before the save: two items share the name.
+    const raced = await chosenVaultFixture([onlyMeQuestion("password")]);
+    hostVaults = {
+      ...raced.fake,
+      writeItem: async (...args) => {
+        await raced.fake.writeItem(ctx, "chosen", inVault("other"));
+        return await raced.fake.writeItem(...args);
+      },
+    };
+    const mine = await raced.answer(only("mine"));
+    expect(await raced.inChosen()).toHaveLength(2);
+    expect(await valueOf(raced, mine)).toBe("mine");
+  });
+
+  test("answers sent at the same time are saved one by one, as one item", async () => {
+    const f = await chosenVaultFixture([onlyMeQuestion("password")]);
+    let running = 0;
+    let most = 0;
+    hostVaults = {
+      ...f.fake,
+      writeItem: async (...args) => {
+        most = Math.max(most, ++running);
+        await Bun.sleep(300);
+        running -= 1;
+        return await f.fake.writeItem(...args);
+      },
+    };
+    const values = ["one", "two", "three"];
+    const sent = await Promise.all(
+      values.map((value) => f.answer([{ questionId: "password", saveTo: "user", value }])),
+    );
+    const accepted = sent.filter((response) => response.status === 202);
+    expect(accepted).toHaveLength(1);
+    expect(most).toBe(1);
+    expect(f.writes()).toBe(1);
+    expect(await f.inChosen()).toHaveLength(1);
+    expect(await valueOf(f, accepted[0]!)).toBe(values[sent.indexOf(accepted[0]!)]!);
+
+    // A save whose process stopped holds the question only for a while.
+    const g = await chosenVaultFixture([onlyMeQuestion("password")]);
+    await shared.admin`update session_human_input_requests
+      set saving_answer_id = ${crypto.randomUUID()}::uuid, saving_answer_until = now() + interval '2 seconds'
+      where id = ${g.requestId}::uuid`;
+    const started = Date.now();
+    const later = await g.answer([{ questionId: "password", saveTo: "user", value: "later" }]);
+    expect(later.status).toBe(202);
+    expect(Date.now() - started).toBeGreaterThan(1_000);
+    const [left] = await shared.admin`select saving_answer_id from session_human_input_requests
+      where id = ${g.requestId}::uuid`;
+    expect(left!.saving_answer_id).toBeNull();
+  });
+
+  test("a vault whose items can't be listed is refused before anything is written", async () => {
+    const f = await chosenVaultFixture([onlyMeQuestion("password")]);
+    hostVaults = {
+      ...f.fake,
+      listItems: async () => {
+        throw new VaultProviderError("provider_unavailable", "The server did not answer.");
+      },
+    };
+    const refused = await f.answer([{ questionId: "password", saveTo: "user", value: "v" }]);
+    expect(refused.status).toBe(422);
+    expect(refused.body.message).toBe(
+      "Example login was not saved. You chose Chosen for new secrets, and it can't be used now: The server did not answer. What you typed is still here: try again, or choose another place under Save to.",
+    );
+    expect(f.writes()).toBe(0);
+    hostVaults = f.fake;
+    expect((await f.answer([{ questionId: "password", saveTo: "user", value: "v" }])).status).toBe(
+      202,
+    );
+  });
+
+  test("an answer refused after the save says that the vault has it", async () => {
+    const f = await chosenVaultFixture([
+      onlyMeQuestion("password"),
+      onlyMeQuestion("chat", { item: "Chat login", saveTo: "task" }),
+    ]);
+    const only = { questionId: "password", saveTo: "user", value: "v" };
+    const missing = await f.answer([
+      only,
+      { questionId: "chat", saveTo: "task", vaultId: crypto.randomUUID(), value: "c" },
+    ]);
+    expect(missing.status).toBe(404);
+    expect(missing.body.message).toBe(
+      "Example login is already saved in Chosen, but your answer was not accepted: vault not found. What you typed is still here.",
+    );
+    expect(missing.body.details.code).toBe("secret_answer_not_saved");
+    expect((await f.card()).status).toBe("pending");
+
+    await shared.admin`update sessions set status = 'idle' where id = ${f.sessionId}::uuid`;
+    const late = await f.answer([only, { questionId: "chat", saveTo: "task", value: "c" }]);
+    expect(late.status).toBe(409);
+    expect(late.text).toContain(
+      "Example login is already saved in Chosen, but your answer was not accepted: this question can't be answered right now. What you typed is still here.",
+    );
+    // Sending again updates the same item.
+    expect(await f.inChosen()).toHaveLength(1);
+  });
+
+  test("an answer that can't be accepted, or names its own vault, never touches the chosen vault", async () => {
+    const only = { questionId: "password", saveTo: "user", value: "v" };
+    const expired = await chosenVaultFixture(
+      [onlyMeQuestion("password")],
+      true,
+      new Date(Date.now() - 1_000),
+    );
+    expect((await expired.answer([only])).body.payload.response).toEqual({ outcome: "expired" });
+    expect(expired.writes()).toBe(0);
+
+    const f = await chosenVaultFixture([onlyMeQuestion("password")]);
+    const invalid = await f.answer([only], undefined, [{ questionId: "unknown", values: ["x"] }]);
+    expect(invalid.status).toBe(422);
+    expect(f.writes()).toBe(0);
+
+    const mine = await ensureDefaultVault(client.db, f.context, {
+      workspaceId: f.workspaceId,
+      ownerKind: "user",
+    });
+    expect((await f.answer([{ ...only, vaultId: mine.id }])).status).toBe(202);
+    expect(f.writes()).toBe(0);
+    expect(await f.inOpengeni()).toEqual(["user:Example login"]);
+
+    // Without the right to save to Only me, the card doesn't offer the choice either.
+    const limited = await chosenVaultFixture([onlyMeQuestion("password")]);
+    await limited.limitTo(externalVaultPermissions.filter((each) => each !== "secrets:write"));
+    const card = await limited.card();
+    expect(card.newSecretsVault).toBeUndefined();
+    expect(card.secretSaveTargets).not.toContain("user");
+    expect((await limited.answer([only])).status).toBe(403);
+    expect(limited.writes()).toBe(0);
+  });
+
+  test("another person's answer and one for this chat never touch the chosen vault", async () => {
+    const f = await chosenVaultFixture([onlyMeQuestion("password")]);
+    const other = await externalVaultActor(f);
+    // Their own choice counts for their own chats, not for an answer to someone else's.
+    await f.link({ ...f.context, subjectId: other.identity.subjectId }, "Theirs", true);
+    expect((await f.card(other)).newSecretsVault).toBeUndefined();
+    const only = { questionId: "password", saveTo: "user", value: "v" };
+    expect((await f.answer([only], other)).status).toBe(403);
+    expect((await f.answer([{ ...only, saveTo: "task" }])).status).toBe(202);
+    expect(f.writes()).toBe(0);
+    expect(await f.inOpengeni()).toEqual(["task:Example login"]);
   });
 });
 

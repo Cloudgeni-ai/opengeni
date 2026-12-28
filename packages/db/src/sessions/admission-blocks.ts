@@ -1,5 +1,5 @@
 import type { SessionEvent, SessionStatus } from "@opengeni/contracts";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import {
   type Database,
@@ -12,14 +12,61 @@ import {
   StoredSessionAdmissionBlock,
   projectSessionAdmissionBlock,
 } from "../session-admission-block";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
+import { registerSessionWorkflowWakeInTransaction } from "../session-control/wakes";
+import { CLAIM_REFUSAL_METADATA_KEY } from "../steer-order";
 import {
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-  registerSessionWorkflowWakeInTransaction,
-} from "../session-control";
+  enqueueChildAdmissionBlockedOutboxTx,
+  lockChildLifecycleOutboxWriteRowsTx,
+} from "./child-outbox";
 import { mapEvent } from "./event-rows";
+import { markSteersRefused, selectQueuedSessionClaimBatch } from "./system-update-batches";
 
-/** Park only the exact pre-dispatch snapshot; late failures cannot block new work. */
+/**
+ * The message whose claim was refused. A claim takes the chat's active message
+ * if there is one, else the queued ones it names in `turnIds`. An empty list
+ * means that it took an update, which has no message until it starts: then the
+ * chat's newest one that ran. A worker of an earlier release names nothing, so
+ * the chat's next message is as close as we get.
+ */
+async function blockedTurn(
+  tx: Database,
+  workspaceId: string,
+  session: { id: string; activeTurnId: string | null },
+  turnIds: readonly string[] | undefined,
+) {
+  const turns = schema.sessionTurns;
+  const [turn] = await tx
+    .select({ id: turns.id, executionGeneration: turns.executionGeneration })
+    .from(turns)
+    .where(
+      and(
+        eq(turns.workspaceId, workspaceId),
+        eq(turns.sessionId, session.id),
+        session.activeTurnId
+          ? eq(turns.id, session.activeTurnId)
+          : turnIds?.length
+            ? inArray(turns.id, [...turnIds])
+            : undefined,
+      ),
+    )
+    .orderBy(
+      turnIds?.length === 0
+        ? asc(sql`${turns.status} = 'queued'`)
+        : desc(sql`${turns.status} = 'queued'`),
+      sql`case when ${turns.status} = 'queued' then ${turns.position} end`,
+      desc(turns.createdAt),
+    )
+    .limit(1);
+  return turn;
+}
+
+/**
+ * Park only the exact pre-dispatch snapshot; late failures cannot block new work.
+ * A parent chat learns that its child can't start, in the same transaction.
+ * `stale` tells the workflow to read the queue again and claim what is next.
+ */
 export async function blockSessionWorkBeforeAttemptClaim(
   db: Database,
   workspaceId: string,
@@ -35,8 +82,16 @@ export async function blockSessionWorkBeforeAttemptClaim(
     wakeRevision?: number;
     reason: StoredSessionAdmissionBlock["reason"];
     sqlState: string | null;
+    /** The queued turns whose claim failed. Omitted by a worker of an earlier
+     * release: then no Steer is marked refused and the chat is parked. */
+    turnIds?: readonly string[];
   },
-): Promise<{ action: "blocked" | "stale" | "terminal"; events: SessionEvent[] }> {
+): Promise<{
+  action: "blocked" | "stale" | "terminal";
+  events: SessionEvent[];
+  /** The notice to the parent chat that this block wrote, to deliver at once. */
+  parentNoticeKey?: string;
+}> {
   return retrySessionActivityRls(
     db,
     workspaceId,
@@ -47,14 +102,24 @@ export async function blockSessionWorkBeforeAttemptClaim(
     },
     async (scopedDb) =>
       scopedDb.transaction(async (tx) => {
-        const locks = await lockSessionEventWriteRows(tx as unknown as Database, {
+        const [exists] = await tx
+          .select({ id: schema.sessions.id })
+          .from(schema.sessions)
+          .where(
+            and(
+              eq(schema.sessions.workspaceId, workspaceId),
+              eq(schema.sessions.id, input.sessionId),
+            ),
+          )
+          .limit(1);
+        if (!exists) return { action: "stale", events: [] };
+        const locks = await lockChildLifecycleOutboxWriteRowsTx(
+          tx as unknown as Database,
           workspaceId,
-          controlLock: "share",
-          sessionIds: [input.sessionId],
-        });
-        const session = locks.sessions[0];
+          { sessionId: input.sessionId },
+        );
+        const { session } = locks;
         if (
-          !session ||
           session.accountId !== input.accountId ||
           (session.temporalWorkflowId !== null && session.temporalWorkflowId !== input.workflowId)
         ) {
@@ -102,6 +167,25 @@ export async function blockSessionWorkBeforeAttemptClaim(
             .limit(1);
           if ((wake ? Number(wake.wakeRevision) : 0) !== input.wakeRevision)
             return { action: "stale", events: [] };
+        }
+        // Only the turns whose claim failed are refused. This call may repeat, or
+        // follow another claimer's, so what is next now may never have been
+        // tried: then nothing is parked and the workflow claims it.
+        const failed = new Set(input.turnIds);
+        if (failed.size > 0) {
+          const txDb = tx as unknown as Database;
+          await markSteersRefused(txDb, workspaceId, [...failed]);
+          const { batch, agentSteerId, interruptingRunUpdateId } =
+            await selectQueuedSessionClaimBatch(txDb, session);
+          const untried =
+            batch.length > 0
+              ? batch.some(
+                  (turn) => !failed.has(turn.id) && !(CLAIM_REFUSAL_METADATA_KEY in turn.metadata),
+                )
+              : // The Agent Steer that the refused Steers yielded to is next, or
+                // the automation run that interrupts the chat.
+                agentSteerId !== null || interruptingRunUpdateId !== null;
+          if (untried) return { action: "stale", events: [] };
         }
         const now = new Date();
         const block = StoredSessionAdmissionBlock.parse({
@@ -151,7 +235,27 @@ export async function blockSessionWorkBeforeAttemptClaim(
               eq(schema.sessions.id, input.sessionId),
             ),
           );
-        return { action: "blocked", events: [mapEvent(event!)] };
+        let parentNoticeKey: string | null = null;
+        if (session.parentSessionId) {
+          const txDb = tx as unknown as Database;
+          const turn = await blockedTurn(txDb, workspaceId, session, input.turnIds);
+          if (turn)
+            parentNoticeKey = await enqueueChildAdmissionBlockedOutboxTx(
+              txDb,
+              workspaceId,
+              session,
+              {
+                turnId: turn.id,
+                turnGeneration: turn.executionGeneration,
+                reason: input.reason,
+              },
+            );
+        }
+        return {
+          action: "blocked",
+          events: [mapEvent(event!)],
+          ...(parentNoticeKey ? { parentNoticeKey } : {}),
+        };
       }),
   );
 }

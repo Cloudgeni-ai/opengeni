@@ -142,6 +142,27 @@ test("server image system packages are byte-reproducible layers", async () => {
   expect(normalize.indexOf("fc-cache -f")).toBeGreaterThan(normalize.indexOf('\nstamp "$@"\n'));
 });
 
+// The same bytes under two names cost the image twice, and LibreOffice's
+// gallery and presentation templates are read only by its editor.
+test("server image system packages hold no known duplicate or unread files", async () => {
+  const normalize = await read("docker/normalize-system-layer.sh");
+  expect(normalize).toContain("for program in git git-shell scalar; do");
+  expect(normalize).toContain('ln -f "/usr/bin/$program" "/usr/lib/git-core/$program"');
+  // Linking changes directory time stamps, so it comes before they are fixed.
+  expect(normalize.indexOf("ln -f")).toBeLessThan(normalize.indexOf('\nstamp "$@"\n'));
+
+  const worker = stage(await read("docker/opengeni.Dockerfile"), "worker");
+  expect(worker).toContain(
+    "-name eng.traineddata -exec ln {} /opt/opengeni/tessdata/eng.traineddata",
+  );
+  const install = runs(worker).find((run) => run.includes("apt-get install"))!;
+  for (const path of ["gallery", "template/common/presnt"]) {
+    const exclude = `path-exclude=/usr/lib/libreoffice/share/${path}/*`;
+    expect(install).toContain(exclude);
+    expect(install.indexOf(exclude)).toBeLessThan(install.indexOf("apt-get install"));
+  }
+});
+
 // The installed npm packages change only with the lockfile; the rest of the
 // runtime (bundles, workspace packages) changes with every commit.
 test("API and worker images carry their npm packages in their own reproducible layer", async () => {

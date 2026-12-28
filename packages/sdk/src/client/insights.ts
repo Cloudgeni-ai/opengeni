@@ -13,11 +13,11 @@ import {
   insightsUsageQueryString,
 } from "../insights-usage";
 import type { InsightsRange, WorkspaceInsightsResponse } from "../types";
-import { InboxApi } from "./inbox";
+import { DecisionCardsApi } from "./decision-cards";
 import type { OpenGeniRequestOptions } from "./options";
 
 /** Usage and cost insights for a workspace or an organization. @internal */
-export class InsightsApi extends InboxApi {
+export class InsightsApi extends DecisionCardsApi {
   async getWorkspaceInsights(
     workspaceId: string,
     options: {

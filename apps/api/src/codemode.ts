@@ -48,7 +48,12 @@ import {
   siteRequestHeaders,
   siteSessionPath,
 } from "@opengeni/contracts/site-session-http";
-import { permissionsRequiredByFirstPartyTools } from "@opengeni/contracts";
+import {
+  CODEMODE_IGNORED_ARGUMENTS_HEADER,
+  FIRST_PARTY_TOOL_IGNORED_ARGUMENTS_META_KEY,
+  ignoredToolArgumentsNote,
+  permissionsRequiredByFirstPartyTools,
+} from "@opengeni/contracts";
 import { isPreparedMcpConnectPath, preparedMcpProxyPermissions } from "./prepared-mcp-permissions";
 
 /** The REST authority a Codemode SDK proxy token may ever carry. */
@@ -545,6 +550,40 @@ export async function readCodemodeOperation(
   if (!operation || options.durableApproval) return operation;
   const { durableApproval: _capability, approvalRequestId: _requestId, ...legacy } = operation;
   return legacy;
+}
+
+/**
+ * What a client gets of an operation: the result without the mark that names
+ * ignored arguments, and that sentence apart, for the client to print. A
+ * script's result is so the same whether or not an argument was ignored.
+ */
+export function codemodeOperationResponse(operation: CodemodeOperation): {
+  operation: CodemodeOperation;
+  headers: Record<string, string>;
+} {
+  const meta = operation.result?._meta;
+  if (!meta || !Object.hasOwn(meta, FIRST_PARTY_TOOL_IGNORED_ARGUMENTS_META_KEY))
+    return { operation, headers: {} };
+  const { [FIRST_PARTY_TOOL_IGNORED_ARGUMENTS_META_KEY]: _mark, ...rest } = meta;
+  const { _meta: _marked, ...result } = operation.result!;
+  const note = ["opengeni", "files", "docs"].includes(operation.identity.serverId)
+    ? ignoredToolArgumentsNote(meta)
+    : null;
+  return {
+    operation: {
+      ...operation,
+      result: Object.keys(rest).length > 0 ? { ...result, _meta: rest } : result,
+    },
+    headers: note ? { [CODEMODE_IGNORED_ARGUMENTS_HEADER]: asciiJson(note) } : {},
+  };
+}
+
+/** A header value holds ASCII only. */
+function asciiJson(value: string): string {
+  return JSON.stringify(value).replace(
+    /[^\x20-\x7e]/g,
+    (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
 }
 
 function terminal(operation: CodemodeOperation): boolean {

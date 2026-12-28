@@ -79,7 +79,7 @@ export {
   resolveSandboxComputeStanding,
   resetSandboxPersonStandingCache,
 } from "./compute-standing";
-export { reArmDrainingLease, confirmDrainCold } from "./drain";
+export { confirmDrainCold } from "./drain";
 export {
   type EndedEpochBlockerTuple,
   listEndedEpochWorkspaceBlockers,
@@ -123,14 +123,10 @@ export {
 } from "./lease-errors";
 export {
   releaseLeaseHolder,
-  type LeaseHolderHeartbeatFence,
   type LeaseHolderHeartbeatStatus,
   type LeaseHolderHeartbeatRenewal,
   heartbeatLeaseHolderStatus,
   heartbeatSessionViewerHolderStatus,
-  heartbeatLeaseHolder,
-  type ReinstateTurnLeaseHolderResult,
-  reinstateTurnLeaseHolder,
   touchLeaseHolder,
   reapStaleLeaseHolders,
 } from "./lease-holders";
@@ -165,7 +161,6 @@ export type {
   SandboxArchiveAvailability,
   SandboxRestoreStatus,
   SandboxWorkspaceReadiness,
-  SandboxTarArchiveRevision,
   SandboxNativeSnapshotRevision,
   SandboxArchiveRevision,
   SandboxRecoveryState,
@@ -193,14 +188,12 @@ export {
   recordRecoveredModalProviderCreate,
 } from "./modal-provider-creates";
 export {
-  ORGANIZATION_WARM_SANDBOX_COUNTS_ROUTINE,
   SANDBOX_EMBEDDED_PLAN_TIER,
   sandboxPlanTierExemptFromViewerOnlyBounds,
   SANDBOX_NEW_PLAN_TIER,
   SELF_SERVE_ACCOUNT_SOURCES,
   resolveSandboxPlanTier,
   type SandboxPlanStanding,
-  resetOrganizationPurchasedCreditCache,
   resolveSandboxPlanStanding,
   sandboxPlanLimitFor,
   resolveSandboxPlanTierInWorkspace,
@@ -217,8 +210,6 @@ export {
   insertPtySession,
   getOpenPtySession,
   updatePtySessionActivity,
-  closePtySession,
-  listOpenPtySessions,
 } from "./pty-sessions";
 export {
   readPublicSandboxRecovery,

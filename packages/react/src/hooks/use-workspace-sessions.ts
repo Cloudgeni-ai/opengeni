@@ -4,6 +4,8 @@ import type {
   Session as FullSession,
   OpenGeniClient,
   SessionListEntry,
+  SessionListPageOptions,
+  SessionListResponse,
   SessionListTotals,
   SiteConversationGroup,
 } from "@opengeni/sdk";
@@ -96,6 +98,37 @@ export function useWorkspaceSessions(
   options: UseWorkspaceSessionsOptions<ChatClient> = {},
 ): UseWorkspaceSessionsResult<Session | SessionListEntry> {
   const { client, workspaceId } = useOpenGeni(options);
+  const { projection } = options;
+  const readPage = useCallback(
+    async (query: SessionPageQuery): Promise<SessionPage<Session | SessionListEntry>> => {
+      if (projection !== "summary") return await client.listSessionPage(workspaceId, query);
+      if (client.listSessionSummaryPage)
+        return await client.listSessionSummaryPage(workspaceId, query);
+      const full = await client.listSessionPage(workspaceId, query);
+      const { sessionListEntry } = await import("@opengeni/sdk/session-list-entries");
+      return {
+        ...full,
+        pinned: full.pinned.map(sessionListEntry),
+        sessions: full.sessions.map(sessionListEntry),
+      };
+    },
+    [client, workspaceId, projection],
+  );
+  return useSessionPages(readPage, workspaceId, options);
+}
+
+type SessionPageQuery = SessionListPageOptions & { signal?: AbortSignal | undefined };
+type SessionPage<T extends Session | SessionListEntry> = Omit<
+  SessionListResponse,
+  "pinned" | "sessions"
+> & { pinned: T[]; sessions: T[] };
+
+/** {@link useWorkspaceSessions} over the given read, which must keep its identity. */
+export function useSessionPages<T extends Session | SessionListEntry>(
+  readPage: (query: SessionPageQuery) => Promise<SessionPage<T>>,
+  workspaceId: string,
+  options: Omit<UseWorkspaceSessionsOptions<ChatClient>, "client" | "workspaceId">,
+): UseWorkspaceSessionsResult<T> {
   const projection = options.projection;
   const includeTotals = options.includeTotals;
   const needsYouOnly = options.needsYouOnly;
@@ -161,19 +194,7 @@ export function useWorkspaceSessions(
         ...(scheduledRuns ? { scheduledRuns } : {}),
         signal,
       };
-      const page =
-        projection === "summary"
-          ? client.listSessionSummaryPage
-            ? await client.listSessionSummaryPage(workspaceId, query)
-            : await client.listSessionPage(workspaceId, query).then(async (full) => {
-                const { sessionListEntry } = await import("@opengeni/sdk/session-list-entries");
-                return {
-                  ...full,
-                  pinned: full.pinned.map(sessionListEntry),
-                  sessions: full.sessions.map(sessionListEntry),
-                };
-              })
-          : await client.listSessionPage(workspaceId, query);
+      const page = await readPage(query);
       return {
         queryKey,
         page,
@@ -183,9 +204,7 @@ export function useWorkspaceSessions(
     },
     [
       beginRead,
-      client,
-      workspaceId,
-      projection,
+      readPage,
       includeTotals,
       needsYouOnly,
       contentArchivedOnly,

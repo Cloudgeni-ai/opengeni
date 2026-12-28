@@ -23,6 +23,7 @@ import {
 } from "../src";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
+import { dropAgentTaskStandIns, standInAgentTasks } from "./fixtures/before-agent-tasks";
 
 // The first file of the change: the database stops before the column exists.
 const firstMigration = "2065_session_attempt_tool_catalogs_entry_set_digest.sql";
@@ -46,6 +47,17 @@ beforeAll(async () => {
   // Today's session code counts only visible background commands, which
   // 2075's purpose column marks.
   await owned.admin`alter table session_background_commands add column if not exists purpose text`;
+  // Today's claim asks whether an automation run interrupts the chat, which
+  // 2184's columns record. No fixture has a run.
+  await owned.admin`alter table scheduled_tasks
+    add column if not exists steers_any_turn boolean not null default false`;
+  await owned.admin`alter table scheduled_task_runs add column if not exists steer_outcome text`;
+  // It also stores history rows, whose image_note 2208 adds.
+  await owned.admin`alter table session_history_items add column if not exists image_note text`;
+  // And its attempts, whose provider_refusal 2278 adds.
+  await owned.admin`alter table session_turn_attempts
+    add column if not exists provider_refusal jsonb`;
+  await standInAgentTasks(owned.admin);
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";
@@ -146,6 +158,7 @@ describe.skipIf(!realDatabase)("2065-2070 tool catalog entry sets", () => {
         where attempt.session_id = ${session.id}`;
     });
 
+    await dropAgentTaskStandIns(owned!.admin);
     await migrate(owned!.ownerUrl);
 
     const rows = await admin<

@@ -6,7 +6,7 @@ import { useContext, type ReactNode } from "react";
 
 import { useRail } from "./rail-context";
 import { RAIL_BRAND_LINK_CLASS, RailBrandMark, RailBrandRow } from "./rail-surface";
-import { NewSessionLink } from "./session-list";
+import { NewSessionLink } from "./session-list/open-to-side";
 import { SessionShellSlotsContext, type SessionShellSlots } from "./session-shell-slots";
 import { Button } from "../../../ui/button";
 import { useActionShortcut } from "../../lib/actions/actions-provider";

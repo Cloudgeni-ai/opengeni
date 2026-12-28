@@ -4,7 +4,10 @@ import type { Database } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 
 import { resolveWorkspaceCatalogSettings } from "../model-catalog";
-import { assertWorkspaceModelPolicyAllows, canonicalConfiguredModel } from "./sessions";
+import {
+  assertWorkspaceModelPolicyAllows,
+  canonicalConfiguredModel,
+} from "./sessions/model-policy";
 
 /** An agent's own model and reasoning level; each is null when it follows the default. */
 export type AgentModelSetting = { model: string | null; reasoningEffort: ReasoningEffort | null };

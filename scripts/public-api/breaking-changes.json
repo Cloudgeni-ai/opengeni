@@ -500,5 +500,15 @@
     ],
     "securityException": true,
     "reason": "Privilege-escalation fix (PR8591): an agent's token exercised whatever organization powers its chat carried (account:read, account:admin, workspace:create, billing:read, billing:manage, api_keys:manage, members:manage, usage_allowances:manage), even when the person who started its turn holds none of them; a Workspace admin who isn't the owner could give a chat api_keys:manage, and chats made before PR8581 could carry more, so its agent could list, revoke or mint the organization's keys, change billing or manage members. Each power now counts at the organization only if the live turn's initiator holds it literally or holds account:admin; organization routes answer 403 otherwise, and a token whose turn has ended, or was started by a key, for an external user, or under a service name a key caller asserted, holds none (key-started turns are recorded like asserted names, so neither is read as an identity). A child chat keeps a power from its parent only while the creating token still carries it literally (403 for an explicit list; an omitted list inherits without it). The owner's agents, workspace-level api_keys:manage and members:manage, and local and configured access are unchanged. Read-only production measurement on 2026-12-07: of 33,530 sessions (15,413 with an explicit permission list), none carries any organization power; no turn in the last 30 days (23,134) ran on such a session; none of the 41 active schedules carries one. No caller is affected. Recorded in docs/design/api-compatibility-policy.md."
+  },
+  {
+    "ids": [
+      "semantic:organization-routes:credential-workspace-limit-applies",
+      "semantic:PATCH /v1/workspaces/{workspaceId}/connections/{connectionId}:moving-token-endpoint-needs-new-credential",
+      "semantic:DELETE /v1/workspaces/{workspaceId}/connections/{connectionId}:organization-onepassword-needs-organization-administration",
+      "semantic:DELETE /v1/workspaces/{workspaceId}/api-keys/{apiKeyId}:unknown-key-answers-404"
+    ],
+    "securityException": true,
+    "reason": "Authorization fix (PR9396): a credential limited to selected workspaces (an organization key, a personal key or a connected agent) is now limited to them on organization routes too, and answers 403 beyond them. Changing where a shared connection sends its stored credential needs a new credential. Removing an organization's 1Password connection through the general connection route needs organization administration and secrets:write, as its own route does. Revoking a workspace API key that doesn't exist answers 404. A chat message sent with a limited credential gets no organization administration in app actions. It never turns on app-action changes, and a limited organization key can't change an external user's membership. Apart from the token endpoint, 1Password removal and 404 changes, which apply to every caller, credentials for every workspace, signed-in people and what a person confirms in their own chat are unchanged. Recorded in docs/design/api-compatibility-policy.md."
   }
 ]

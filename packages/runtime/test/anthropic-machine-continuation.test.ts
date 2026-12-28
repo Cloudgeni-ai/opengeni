@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
 import type { ModelRequest } from "@openai/agents";
-import {
-  AnthropicMessagesModel,
-  buildAnthropicRequest,
-  FOLDED_SYSTEM_TEXT,
-} from "../src/anthropic-messages";
+import { AnthropicMessagesModel } from "../src/anthropic-messages";
+import { buildAnthropicRequest } from "../src/anthropic-messages/request";
+import { FOLDED_SYSTEM_TEXT } from "../src/anthropic-messages/system-messages";
 import type { ResolvedModelProvider } from "@opengeni/config";
 
 const project = (input: ModelRequest["input"], stream: boolean, model = "claude-opus-5-5") =>

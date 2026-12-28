@@ -10,7 +10,18 @@ import {
   directModelConnectionSpec,
   isDirectModelId,
 } from "@opengeni/contracts";
-import { type SQL, and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import {
+  type SQL,
+  and,
+  asc,
+  desc,
+  eq,
+  getTableColumns,
+  inArray,
+  isNull,
+  ne,
+  sql,
+} from "drizzle-orm";
 import * as schema from "../schema";
 import { resolveAcceptedConnectionUse } from "../connection-authority";
 import {
@@ -22,6 +33,7 @@ import { parseConnectionOAuthClient } from "../connection-oauth-client";
 import {
   type ConnectionBrokerDeps,
   type ConnectionCredentialForBroker,
+  type ConnectionTokenRefreshInput,
   type ConnectionTokenResolverOptions,
   buildConnectionTokenResolver as buildConnectionTokenResolverCore,
   refreshOAuthConnectionCredential as refreshOAuthConnectionCredentialCore,
@@ -35,6 +47,7 @@ import { decryptEnvironmentValue, encryptEnvironmentValue } from "../environment
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { oauthGrantReauthSiblings } from "../oauth-grant-siblings";
 import { assertModelConnectionAllowsTurn } from "../workspace-model-connection-access";
+import { connectionAddedByPerson, recordConnectionCredentialRefusal } from "./credential-refusal";
 import { connectionExactSubject, personalSlackCanonicalConnectionOrder } from "./connections";
 import { upsertConnectorActionPolicy } from "./connector-actions";
 
@@ -96,7 +109,10 @@ export async function loadConnectionCredentialForBroker(
         input.providerDomain === "slack.com" &&
         input.kind === "oauth2";
       const [row] = await scopedDb
-        .select()
+        .select({
+          ...getTableColumns(schema.connections),
+          addedByPerson: connectionAddedByPerson(),
+        })
         .from(schema.connections)
         .where(and(...conditions))
         .orderBy(
@@ -141,6 +157,7 @@ export async function loadConnectionCredentialForBroker(
         authorityGeneration: row.authorityGeneration,
         metadata: row.metadata,
         lastError: row.lastError,
+        addedByPerson: row.addedByPerson,
         oauthClient: parseConnectionOAuthClient(row.oauthClient),
       };
     },
@@ -149,17 +166,7 @@ export async function loadConnectionCredentialForBroker(
 
 export async function recordConnectionTokenRefresh(
   db: Database,
-  input: {
-    id: string;
-    version: number;
-    workspaceId: string;
-    credentialEncrypted: string;
-    expiresAt: Date | null;
-    grantedScopes?: string[];
-    metadata?: Record<string, unknown>;
-    lastRefreshAt: Date;
-    subjectId?: string | null;
-  },
+  input: ConnectionTokenRefreshInput,
 ): Promise<boolean> {
   return await withConnectionSubjectRls(
     db,
@@ -176,6 +183,13 @@ export async function recordConnectionTokenRefresh(
         updatedAt: new Date(),
         ...(input.grantedScopes !== undefined ? { grantedScopes: input.grantedScopes } : {}),
         ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+        ...(input.lease
+          ? {
+              refreshLeaseOwner: null,
+              refreshLeaseExpiresAt: null,
+              refreshLeaseFailures: 0,
+            }
+          : {}),
       };
       const updated = await scopedDb
         .update(schema.connections)
@@ -184,7 +198,13 @@ export async function recordConnectionTokenRefresh(
           and(
             eq(schema.connections.id, input.id),
             eq(schema.connections.workspaceId, input.workspaceId),
-            eq(schema.connections.version, input.version),
+            input.lease
+              ? and(
+                  eq(schema.connections.refreshLeaseOwner, input.lease.owner),
+                  eq(schema.connections.refreshLeaseGeneration, input.lease.generation),
+                  sql`md5(${schema.connections.credentialEncrypted}) = ${input.lease.credentialDigest}`,
+                )
+              : eq(schema.connections.version, input.version),
             connectionExactSubject(input.subjectId),
             // A refresh may only ever renew a live credential; revoked/errored rows
             // stay dead even if a status change somewhere forgot to bump version.
@@ -289,7 +309,7 @@ export async function recordConnectionDiagnostic(
   return await withConnectionSubjectRls(db, workspaceId, guard.subjectId, async (scopedDb) => {
     const updated = await scopedDb
       .update(schema.connections)
-      .set({ lastError })
+      .set({ lastError, credentialRefusedAt: null })
       .where(
         and(
           eq(schema.connections.workspaceId, workspaceId),
@@ -315,6 +335,7 @@ function connectionBrokerDeps(): ConnectionBrokerDeps {
     setStatus: setConnectionStatus,
     recordUsed: recordConnectionUsed,
     recordDiagnostic: recordConnectionDiagnostic,
+    recordCredentialRefusal: recordConnectionCredentialRefusal,
     refresh: refreshOAuthConnectionCredentialCore,
     findGrantReauthSiblings: oauthGrantReauthSiblings,
     encrypt: encryptEnvironmentValue,

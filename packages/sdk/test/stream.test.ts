@@ -142,6 +142,94 @@ describe("streamSessionEvents", () => {
     expect(sequences(recovered)).toEqual([1]);
     expect(recoveredTransport.openedAfter).toEqual([0, 0]);
   });
+  test("a failed reconciliation closes its connection before the stream reconnects", async () => {
+    const cancelled: number[] = [];
+    let opens = 0;
+    let reconciliations = 0;
+    const working = scriptedTransport([{ events: [makeEvent(1)] }]);
+    for await (const event of streamSessionEvents(
+      {
+        ...working,
+        openStream: async (after, signal) => {
+          const attempt = ++opens;
+          if (attempt === 2) return await working.openStream(after, signal);
+          return new ReadableStream<Uint8Array>({ cancel: () => void cancelled.push(attempt) });
+        },
+      },
+      {
+        ...FAST,
+        beforeLive: () => {
+          reconciliations += 1;
+          if (reconciliations === 1) throw new TypeError("fetch failed");
+        },
+      },
+    )) {
+      expect(event.sequence).toBe(1);
+      break;
+    }
+    expect(opens).toBe(2);
+    expect(cancelled).toEqual([1]);
+  });
+  test("a reconciliation that always fails uses up the reconnect attempts", async () => {
+    const transport = scriptedTransport(Array.from({ length: 8 }, () => ({ events: [] })));
+    const states: string[] = [];
+    let reconciliations = 0;
+    const failure = await collect(
+      streamSessionEvents(transport, {
+        ...FAST,
+        maxReconnectAttempts: 2,
+        onStateChange: (state) => states.push(state),
+        beforeLive: () => {
+          reconciliations += 1;
+          throw reconciliations > 6 ? new Error("retried forever") : new TypeError("fetch failed");
+        },
+      }),
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(OpenGeniStreamError);
+    expect((failure as Error).message).toContain("gave up after 2 consecutive failed");
+    expect(transport.openedAfter).toEqual([0, 0, 0]);
+    expect(states).toEqual(["connecting", "reconnecting", "reconnecting"]);
+  });
+  test("a reconciliation that keeps failing waits longer before each reconnect", async () => {
+    const transport = scriptedTransport(Array.from({ length: 4 }, () => ({ events: [] })));
+    const reconciledAt: number[] = [];
+    const failure = await collect(
+      streamSessionEvents(transport, {
+        reconnectDelayMs: 20,
+        maxReconnectDelayMs: 80,
+        reconnectJitterRatio: 0,
+        maxReconnectAttempts: 3,
+        beforeLive: () => {
+          reconciledAt.push(performance.now());
+          throw new TypeError("fetch failed");
+        },
+      }),
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(OpenGeniStreamError);
+    expect(reconciledAt).toHaveLength(4);
+    // Lower bounds only: a slow machine can lengthen a wait, never shorten it.
+    expect(reconciledAt[2]! - reconciledAt[1]!).toBeGreaterThan(35);
+    expect(reconciledAt[3]! - reconciledAt[2]!).toBeGreaterThan(70);
+  });
+  test("going live restores the full reconnect budget", async () => {
+    // Every other connection fails to reconcile, each time after a live one.
+    const transport = scriptedTransport(
+      [1, 1, 2, 2, 3, 3].map((sequence) => ({ events: [makeEvent(sequence)] })),
+    );
+    const seen: number[] = [];
+    for await (const event of streamSessionEvents(transport, {
+      ...FAST,
+      maxReconnectAttempts: 1,
+      beforeLive: () => {
+        if (transport.openedAfter.length % 2 === 1) throw new TypeError("fetch failed");
+      },
+    })) {
+      seen.push(event.sequence);
+      if (seen.length === 3) break;
+    }
+    expect(seen).toEqual([1, 2, 3]);
+    expect(transport.openedAfter).toEqual([0, 0, 1, 1, 2, 2]);
+  });
   test("reconnects when an established stream stops delivering heartbeat bytes", async () => {
     const controller = new AbortController();
     const transport = scriptedTransport([

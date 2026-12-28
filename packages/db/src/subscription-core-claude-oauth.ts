@@ -35,6 +35,7 @@ export class ClaudeSubscriptionRefreshUnavailable extends Error {
 }
 
 type ClaudeCredential = z.infer<typeof ClaudeSubscriptionCredential>;
+type ClaudeOAuthFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 /**
  * One OAuth refresh. A 401 or `invalid_grant`, or a response missing a
@@ -43,7 +44,7 @@ type ClaudeCredential = z.infer<typeof ClaudeSubscriptionCredential>;
  */
 export async function requestClaudeTokenRefresh(
   bundle: ClaudeCredential,
-  fetchImpl: typeof fetch = globalThis.fetch,
+  fetchImpl: ClaudeOAuthFetch = globalThis.fetch,
 ) {
   const oauth = bundle.oauth;
   if (!oauth) throw new ClaudeSubscriptionReconnectRequired();
@@ -127,7 +128,7 @@ export function claudeRefreshedCredential(
 export async function requestClaudeProfilePlan(
   token: string,
   scopes: readonly string[],
-  fetchImpl: typeof fetch = globalThis.fetch,
+  fetchImpl: ClaudeOAuthFetch = globalThis.fetch,
 ): Promise<string | null> {
   if (!scopes.includes("user:profile")) return null;
   try {

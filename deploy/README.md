@@ -190,7 +190,27 @@ install a host by hand as [bootstrap/README.md](bootstrap/README.md) says.
   (`docs/self-hosting.md#check-that-it-works`).
 
 Upgrades: change the tfvars (commit, images, bundle) and apply; machines
-re-apply in place within 5 minutes and are never replaced. `terraform
-destroy` removes everything a root created. Chart upgrades, backups and
+re-apply in place within 5 minutes and are never replaced. The machine doesn't
+stop Opengeni or back up its database first. So before you apply a commit that
+skips releases, stop Opengeni and back up the database yourself (steps 1 and 2
+of `docs/self-hosting.md#upgrade-and-roll-back`; here the Helm release is `og`,
+and names start with `og-opengeni-` instead of `opengeni-`).
+
+If an upgrade fails or is interrupted, the machine tries again about every 5
+minutes until it finishes. It never goes back to the old version by itself. If
+you set the old commit and images again and the unfinished upgrade had already
+changed the database, the machine doesn't install them: the log
+(`/var/log/opengeni-stack-init.log`) says so and what to do. Apply the newer version
+again, or restore the backup from before the upgrade. Before you restore
+anything, run `sudo systemctl stop opengeni-sync.timer` and wait until
+`systemctl is-active opengeni-sync.service` says `inactive` or `failed`. Start
+the timer again only once the applied settings name the version you want.
+
+If the log says the machine can't check the database, PostgreSQL usually isn't
+running: look at `sudo kubectl -n opengeni describe pod
+og-opengeni-postgres-0` and get that pod running first, for example by freeing
+disk space. The next run then checks the database and continues by itself.
+
+`terraform destroy` removes everything a root created. Chart upgrades, backups and
 troubleshooting: `docs/self-hosting.md#upgrade-and-roll-back`,
 `#back-up` and `#troubleshooting`.

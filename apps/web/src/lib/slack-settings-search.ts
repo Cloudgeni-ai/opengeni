@@ -21,6 +21,7 @@ export function slackSettingsSearch(search: Record<string, unknown>): {
               "http_409",
               "http_422",
               "installation_failed",
+              "browser_mismatch",
             ].includes(search.reason)
               ? search.reason
               : "installation_failed",

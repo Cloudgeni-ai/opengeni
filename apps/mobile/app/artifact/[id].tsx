@@ -2,24 +2,18 @@ import {
   Button,
   fontStyle,
   IconButton,
+  NativeZoomableImage,
+  pictureId,
+  SessionHeaderTitle,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
+import { isDeletedArtifactError } from "@opengeni/react-native/timeline/previews";
 import type { ArtifactCatalogItem, ArtifactCatalogKind } from "@opengeni/sdk";
 import * as Crypto from "expo-crypto";
 import * as Haptics from "expo-haptics";
 import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  Image,
-  Linking,
-  Platform,
-  ScrollView,
-  Share,
-  Text,
-  View,
-} from "react-native";
+import { ActivityIndicator, Alert, Linking, Platform, Share, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useAccount } from "@/account";
@@ -50,6 +44,7 @@ import {
 import { signInWebViews } from "@/artifact-web-session";
 import { copyText } from "@/clipboard";
 import { NativeMenu, type MenuAction } from "@/native-menu";
+import { refreshSidebarLayout, sidebarLayoutKey } from "@/sidebar-layout";
 import { AppThemeProvider } from "@/theme";
 import { hostedUrl, openOnWeb } from "@/web-links";
 
@@ -97,6 +92,7 @@ function ArtifactViewer() {
     workspaceId ? cachedArtifact(client, workspaceId, kind, params.id) : null,
   );
   const [problem, setProblem] = useState<string | null>(null);
+  const [deleted, setDeleted] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [webFileMissing, setWebFileMissing] = useState(false);
   /* One download at a time, stopped when the screen loses focus (Open chat
@@ -108,10 +104,12 @@ function ArtifactViewer() {
     if (!workspaceId) return;
     let active = true;
     setProblem(null);
+    setDeleted(false);
     void loadArtifactItem(client, workspaceId, item?.kind ?? kind, params.id, params.title)
       .then((next) => active && setItem(next))
       .catch((caught: unknown) => {
         if (!active) return;
+        setDeleted(isDeletedArtifactError(caught));
         // A row already shown stays; only a first open says it couldn't.
         setProblem(caught instanceof Error ? caught.message : "This artifact couldn't open.");
       });
@@ -158,6 +156,13 @@ function ArtifactViewer() {
           const next = { ...item, pinned };
           setItem(next);
           artifactChanged(client, workspaceId, item, next);
+          // The side menu's Pinned apps follow at once.
+          if (account && item.kind === "site")
+            void refreshSidebarLayout(
+              client,
+              sidebarLayoutKey(account.id, workspaceId),
+              workspaceId,
+            );
           void Haptics.selectionAsync();
           return;
         }
@@ -212,7 +217,7 @@ function ArtifactViewer() {
         }
       }
     },
-    [client, item, setItem, startDownload, url, workspaceId],
+    [account, client, item, setItem, startDownload, url, workspaceId],
   );
   const runAction = useRef(run);
   runAction.current = run;
@@ -238,10 +243,21 @@ function ArtifactViewer() {
     [menuKey, share, busy],
   );
 
+  // An app with an icon shows it beside its name, as a chat does.
+  const appTitle = item?.avatar
+    ? themed(
+        <SessionHeaderTitle
+          title={item.title}
+          status={null}
+          avatar={{ avatar: item.avatar, name: item.title, workspaceId, seed: item.id }}
+        />,
+      )
+    : null;
   const header = (
     <Stack.Screen
       options={{
         title: item?.title ?? params.title ?? "",
+        ...(appTitle ? { headerTitle: () => appTitle } : {}),
         headerStyle: { backgroundColor: c.bg },
         headerTintColor: c.fg,
         headerShadowVisible: false,
@@ -277,7 +293,9 @@ function ArtifactViewer() {
 
   let content: React.ReactNode;
   if (!item) {
-    content = problem ? (
+    content = deleted ? (
+      <Problem message="This file was deleted. It can't be opened anymore." />
+    ) : problem ? (
       <Problem message={problem} onRetry={() => setAttempt((value) => value + 1)} />
     ) : (
       <ActivityIndicator style={{ marginTop: 48 }} color={c["fg-muted"]} />
@@ -558,31 +576,36 @@ function useDownloadUrl(workspaceId: string, item: ArtifactCatalogItem) {
   return state;
 }
 
-/** An image, fitted to the screen and zoomable. */
+/** An image, fitted to the screen and zoomable: the picture its card already showed. */
 function ImageView({ workspaceId, item }: { workspaceId: string; item: ArtifactCatalogItem }) {
   const theme = useNativeTimelineTheme();
-  const link = useDownloadUrl(workspaceId, item);
-  if (!link)
-    return <ActivityIndicator style={{ marginTop: 48 }} color={theme.colors["fg-muted"]} />;
-  if ("failed" in link) return <Problem message="This image couldn't load." />;
+  const { client } = useAccount();
+  const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  const { file } = item;
+  if (!file) return <Problem message="This image couldn't load." />;
   return (
-    <ScrollView
+    <View
+      onLayout={({ nativeEvent: { layout } }) =>
+        setBox({ width: layout.width, height: layout.height })
+      }
       style={{ flex: 1 }}
-      contentContainerStyle={{ flexGrow: 1 }}
-      maximumZoomScale={4}
-      minimumZoomScale={1}
-      centerContent
-      bouncesZoom
-      showsVerticalScrollIndicator={false}
-      showsHorizontalScrollIndicator={false}
     >
-      <Image
-        accessibilityLabel={item.title}
-        source={{ uri: link.url }}
-        resizeMode="contain"
-        style={{ flex: 1, minHeight: 320 }}
-      />
-    </ScrollView>
+      {box ? (
+        <NativeZoomableImage
+          key={file.artifactId}
+          image={{
+            url: "",
+            alt: item.title,
+            id: pictureId(client, workspaceId, file.artifactId),
+            link: async () =>
+              (await client.createRetainedArtifactDownloadUrl(workspaceId, file)).url,
+          }}
+          width={box.width}
+          height={box.height}
+          color={theme.colors["fg-muted"]}
+        />
+      ) : null}
+    </View>
   );
 }
 

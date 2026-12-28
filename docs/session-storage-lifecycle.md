@@ -113,7 +113,8 @@ stores its values as before. A run's content cache checks each body from the
 previous one: when it keeps the previous body's start into a top-level array
 (the history) and its end from that array's `]`, only the items in between are
 parsed. It also reuses the previous request's locator while the field and its
-body member's text repeat.
+body member's text repeat. Between requests the cache keeps lengths and digests
+of the previous body's chunks, never its text, which is as large as the chat.
 
 `packages/db/src/session-content-blobs.ts` is the only encoder and hydrator.
 Every reader selects `content_refs` and hydrates; a NULL value is the legacy
@@ -221,7 +222,8 @@ compaction, within the same deadline. Discovery is the SECURITY DEFINER
 `opengeni_private.session_content_garbage_candidates_v1(limit)`, which returns
 routing ids of live sessions whose snapshots changed since their last
 collection (never-collected sessions first, each revisited at most every ten
-minutes). For each one the worker calls
+minutes), and since migration 2117 once more a week after a complete pass that
+a later snapshot followed. For each one the worker calls
 `opengeni_private.collect_session_content_garbage_v1(workspace, session, limit)`
 in the session's workspace scope. It deletes up to `limit` blobs of the live
 session that no model-context snapshot (`instructions`, `layers`, `tools`,
@@ -230,21 +232,67 @@ are older than ten minutes, and records how far the session is collected in
 `opengeni_private.session_content_collections` once a call deletes fewer than
 `limit` rows.
 
-Collection is lossless. Every blob writer and every snapshot reader holds the
+A session keeps one snapshot per attempt, and before migration 2146 those of
+its earlier attempts stayed until it was archived. The one place that shows a
+snapshot, `GET .../sessions/:sessionId/model-context`, chooses the latest from
+the 16 most recently captured (`getLatestSessionModelContext`) and never reads
+the others, yet each of them kept its body chunks. Now, once a session holds 32
+snapshots, a call first deletes those captured before the 16th most recent one
+(one captured at the same time as that stays), so what a reader chooses from is
+unchanged. What they named can be older than any horizon described below, so the
+session's collection record goes too: the pass judges every blob, and the
+session stays due until a pass has finished. Waiting for 32 makes that one
+trim in 16 attempts. Discovery lists every session that holds 32, also one that
+has been quiet since it was collected or came back from an archive. Deleted
+snapshots can't be brought back, and an archive made later holds only the ones
+left.
+
+Collection of blobs is lossless. Every blob writer and every snapshot reader holds the
 session's content advisory lock shared for its whole transaction. The collector
 chooses its candidates without that lock, so writers and readers never wait
 while it reads the session's references: in one statement it lists the
-unreferenced blobs older than the cutoff (up to the batch) and the row version
-of every snapshot and tool catalog row it judged them by. Only when there are
-candidates does it take the lock, exclusively and only if it is free (otherwise
-it returns 0 and tries again on a later pass), and then it deletes the
-candidates that no row changed since then names. A writer that found a blob
+unreferenced blobs older than the cutoff (up to the batch), the row each is
+stored in, and the place and writing transaction of each of the session's
+snapshot and catalog rows it read. Only when there are candidates does it take
+the lock, exclusively and only if it is free (otherwise it returns 0 and tries
+again on a later pass), and then it deletes the candidates that no other
+snapshot or catalog row names (migration 2134). A writer that found a blob
 present and referred to it after the candidates were chosen has committed a new
 row version by the time the lock is free, so its references are read and those
-blobs stay. The lock is held for about as long as deleting one batch, and a
-session with nothing to collect never takes it. A reader never sees a snapshot
-whose blobs were deleted between two statements. Archived and archiving
-sessions are skipped; their blobs leave with the archive purge.
+blobs stay: even where it is stored in the place of a row the choice read,
+another transaction wrote it. Each candidate is deleted only from the row it
+was chosen from and only while that row still holds it. Under the lock the pass
+checks the place and transaction of the session's snapshot and catalog rows,
+reads what the ones written since the choice name, and then finds the
+candidates' blobs by place or key. If the statistics show the session with next
+to no blobs, or are missing, it can read all the session's blobs (or a table
+small enough for that to look cheaper) instead, once, never once per candidate.
+A transaction left open elsewhere adds no references to read. A session with
+nothing to collect never takes the lock. A reader never sees a snapshot whose
+blobs were deleted between two statements. Archived and archiving sessions are
+skipped; their blobs leave with the archive purge.
+
+A pass reads what was written since an earlier one, not the whole session
+(migration 2117). Each recorded pass keeps the transaction horizon it ran at
+in `session_content_collections.horizons`. A later pass picks one of them and
+judges the blobs whose transaction id is at or past that horizon's `xmax`
+against the snapshot and catalog rows at or past its `xmin`. No other row can
+name such a blob: a row names only what its transaction wrote or saw
+committed, and the blob was not committed at the horizon. So no clock decides
+what is deleted. Timestamps only choose the horizon, the newest one before
+both the last collected point and the start of every attempt whose row changed
+since the last pass (only a changed row stops naming a blob). A session whose
+record has no such horizon is judged completely, and so is each session once a
+week, for the rare blob an older attempt dropped or a wrong clock left behind;
+until then such a blob only takes space. Discovery lists a quiet session once
+more for that pass. `written_by` names the transaction that wrote the record.
+A restored dump writes it under another one, where the stored horizons mean
+nothing, and the next pass is complete. `blobs_file` names the file of
+`session_content_blobs`: a rewrite of the table (`pg_repack`, some `ALTER
+TABLE` forms) gives every blob a new transaction id, and the next pass is
+complete then too. An `UPDATE` of a blob, or inserting a missing one by hand,
+does the same to one blob without changing the file, so delete the session's
+row in `session_content_collections` afterwards.
 
 A tool catalog names one blob per tool, hundreds per catalog, and nearly
 every attempt of a session carries the same catalog. Since migration 2065
@@ -296,6 +344,26 @@ backlog is drained, for example with `pg_repack`, which rewrites online and
 needs free disk roughly equal to the compacted table size. `VACUUM FULL` also
 works but holds an exclusive lock for the duration.
 
+## Model history stored once
+
+`session_history_items.item_ordered` (json) holds each model history item as the
+exact bytes the model is sent, keys in their original order. Drizzle's
+`sessionHistoryItems.item` maps to it. Raw SQL that needs jsonb decodes
+`item_ordered::jsonb` once per row in a `LATERAL (SELECT … OFFSET 0)`, or uses
+json operators where they give the same as jsonb (top-level `->>`, including the
+last of duplicate keys).
+
+Until migration 2291 a column `item` held the same item again as jsonb, about
+half of the table's row bytes. It went in three steps: every reader moved to
+`item_ordered` (2207), nothing stored the copy any more (2290), and the column
+was dropped (2291). A release from before 2207 can't run after 2290. The way back
+to one is to add the column again, fill it from `item_ordered`, which holds
+everything, and restore the triggers.
+
+Dropping the column frees nothing by itself: rows written before 2290 keep the
+old copy on disk until the table is rewritten (see "Returning disk space"
+above).
+
 ## Idle-session archive
 
 On by default. Turn it off per deployment to keep every session in PostgreSQL:
@@ -304,12 +372,40 @@ On by default. Turn it off per deployment to keep every session in PostgreSQL:
 | --- | --- | --- |
 | `OPENGENI_SESSION_ARCHIVE_ENABLED` | `sessionArchive.enabled` | `true` |
 | `OPENGENI_SESSION_ARCHIVE_IDLE_DAYS` | `sessionArchive.idleDays` | `30` |
+| `OPENGENI_SESSION_ARCHIVE_MAX_IDLE_DAYS` | `sessionArchive.maxIdleDays` | the idle days |
 
 The archive requires the deployment's object storage; a deployment without it
 never archives (the worker logs a warning each pass). The same maintenance
 Schedule runs it after content compaction; each pass keeps archiving batches
 of eligible sessions until its ten-minute budget ends or none remain, so a
 backlog drains steadily after the archive is first enabled.
+
+### A workspace's own idle time
+
+The idle days are the deployment's standard. A workspace may choose its own in
+Settings > General > Chats, or with `sessionArchiveIdleDays` in
+`PATCH /v1/workspaces/:workspaceId/settings`, from 1 day to the deployment's
+maximum; the API answers 422 above it. Null, or never set, follows the
+standard, also when that changes. "Never" is not offered for a workspace.
+
+The maximum bounds how much live content a deployment keeps. Unset, it is the
+standard itself, so workspaces can only choose a shorter time until an operator
+raises it. It is applied again whenever a chat is archived: lowering it takes
+effect on the next pass, and stored choices stay as they are.
+
+`opengeni_private.session_archive_candidates` (migration 2156) reads each
+workspace's time once and compares every chat with its own workspace's cutoff,
+both when the worker lists candidates and in the check under the session lock.
+The worker passes its standard as the argument and its maximum in the
+transaction setting `opengeni.session_archive_max_idle_seconds`. Workers from
+before 2156 call the same function without a maximum, so during a rolling
+update they follow longer workspace times too and never archive a chat early.
+The partial index `sessions_archive_candidates_idx` (migration 2157) holds only
+live content, so a listing does not read chats that are already stored.
+
+`GET /v1/workspaces/:workspaceId/session-archive-preview?idleDays=N` counts the
+top-level chats already idle that long (up to 1,000), so the settings page can
+say what a shorter time archives before it is saved.
 
 ### Archiving a chat
 
@@ -339,9 +435,10 @@ accepted and ignored.
 Archive also refuses while a sub-chat is still in use, because archiving the
 root stops every sub-chat with it. A sub-chat is in use when it is running
 (an active turn, queued work or a running background command), waiting for
-input or a person's answer, working on an active goal, or was messaged
-directly by a person in the last 14 days (a prompt sent through the web app,
-Slack, the API and the like; an agent's message does not count). Then the
+input or a person's answer (to a question or a decision card), working on an
+active goal, or was messaged directly by a person in the last 14 days (a prompt
+sent through the web app, Slack, the API and the like; an agent's message does
+not count). Then the
 409 `session_archive_blocked` lists one blocker per such sub-chat,
 `{ "kind": "active_sub_chat", "sessionId", "title", "reason": "running" |
 "waiting" | "goal" | "messaged" }`, and the message names them with how many.
@@ -387,7 +484,9 @@ archived by a person qualifies when all of these hold for the idle period:
   sessions;
 - it is not marked keep-live, is not an imported archive, and has no session
   wait;
-- it has no pending human input request, active goal, pending machine input
+- it has no pending human input request, waiting decision on a
+  [card](decision-cards.md) (an FYI doesn't count, nor a card in a workspace
+  that turned cards off), active goal, pending machine input
   that can start a turn, inbound outbox delivery, running background command,
   scheduled task that reuses it, or site-authentication maintenance binding.
   A finished background command's pending result does not block: without a
@@ -565,31 +664,41 @@ turn or a debugger reads; the turn and queued messages the stop step
 cancelled; goals it paused (they stay paused, so the agent does not start
 again on its own); and one-time automations it retired.
 
-### Keep-live
+### Keep-live ("Never archive automatically")
 
 `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/retention` with
 `{ "keepLive": true }`, `keepLive: true` on session create, or the SDK's
-`updateSessionRetention`, exempts a session permanently. It is workspace-wide
-and keeps the chat Archive action from starting. It cannot change once a
-session is archived.
+`updateSessionRetention`, exempts a session from the idle archive until it is
+turned off. It is workspace-wide and cannot change once a session is archived.
+
+It does not stop a person's own Archive. The API answers 409
+`session_archive_blocked` with a `keep_live` blocker, so an agent or script does
+not archive such a chat by accident; repeating the request with
+`confirmKeepLive` listing the chats archives them. The app confirms the chat
+itself at once and asks only about sub-chats that are kept. Archiving never
+clears the mark: the archiver stores the chat, and after Undo or a later restore
+it is kept from idle archiving again, until someone turns the mark off.
 
 ### In the web app
 
 - Archive (in a chat's row, menu, header and the command menu) takes the chat
   out of the list at once and shows a notice with Undo for ten seconds, saying
   the chat moves to long-term storage and can be restored from Archived. When
-  sub-chats are still in use, nothing is archived: a notice says how many and
-  names them, and "Archive all" archives them with the chat.
+  sub-chats are still in use or never archived automatically, nothing is
+  archived: a notice says how many and names them, and "Archive all" ("Archive
+  both" for one) archives them with the chat.
 - An archived chat opens normally with a notice above its timeline that it is
   archived, a "Restore chat" button for a root chat the person can archive,
   and a "Continue in a new chat" button, which opens a new chat with a message
   pointing at it; the composer is not shown. While a restore runs, the notice
   says the content is coming back, and the chat opens for new messages once
   it is live.
-- The chat's Settings tab has a "Keep this chat active" switch (keep-live) under
-  Storage, shown only when the deployment archives idle sessions
-  (`ClientConfig.sessionArchive`, present when archiving is enabled and object
-  storage is configured).
+- "Never archive automatically" (keep-live) is next to Archive in a chat's menu
+  and right-click menu with a check mark when on, in the command menu, and as a
+  switch under Storage in the chat's Settings tab. A chat that has it on shows a
+  quiet icon beside its title. It is offered only when the deployment archives
+  idle sessions (`ClientConfig.sessionArchive`, present when archiving is enabled
+  and object storage is configured) to people with session control.
 - The session list's view menu links to the Archived page
   (`/workspaces/:id/archived`; the old `read-only-chats` path redirects), which
   lists every archived root chat in the workspace with title search, a project
@@ -643,6 +752,117 @@ manifest after an error can mean the swap committed and a restore has already
 queued the new objects for recovery. If the manifest disappears between the
 live and archive passes, the run reports `archive_manifest_changed`: retry
 the scrub to include the newly restored rows and release the old copies.
+
+## Answers of finished code calls
+
+A call an agent makes from code (`session_attempt_codemode_calls`) keeps its
+answer in `result`. The program reads it while the turn runs: the API answers
+code-mode requests only for the running turn, attempt and generation. Once the
+turn has ended, only the archive, the secret scrub and deletion touch it, so it
+need not stay in PostgreSQL. It is off by default:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `OPENGENI_CODE_CALL_ANSWER_STORAGE` | `off` | `compare` writes and checks the copies; `move` then also empties the rows |
+| `OPENGENI_CODE_CALL_ANSWER_AFTER_HOURS` | 24 | Hours since both the turn and the call ended |
+| `OPENGENI_CODE_CALL_ANSWER_RETENTION_DAYS` | 60 | Days a copy is kept |
+
+Only turns that have ended for good count: `completed`, `failed`, `cancelled`,
+`superseded` and `withdrawn_for_edit`. One that waits for an approval, an answer
+or capacity, or that is recovering, keeps its answers. Everything else in the row
+(the call, its arguments, state and times) stays.
+
+**How it is proved.** The storage maintenance run takes a chat's answers, oldest
+first, up to about 4 MB as stored or 64 million characters at a time, and writes them
+to one compressed file (`code-call-answers/<workspace>/<session>/<id>.jsonl.zst`),
+each as the exact text PostgreSQL gives for it. Then it downloads the file and compares every answer with
+its row, text and codec version. Only when all are equal do the rows get the
+file's id (`result_file_id`) and the file `compared_at`. `compare` ends there, and
+the rows still hold their answers. `move` downloads the file again and empties the
+rows in a transaction that compares each of them once more. If one answer differs,
+no row changes, the file is discarded and a later pass writes a new one. Each pass
+logs its counts, `differentAnswers` among them. With storage missing or
+unavailable, the answers stay in the database.
+
+**Turning it on.** Grant the runtime role
+`opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, uuid[], integer)`,
+which migration 2298 withholds; until then the pass does nothing. Run `compare`
+until its passes find nothing more, check the counts, and only then use `move`.
+Each step writes a new version of the row, so vacuum has work to do. Rewrite the
+table afterwards (see "Returning disk space") to give the space back. After `move`
+has run, don't roll back to a release without migrations 2297 and 2298: it would archive a
+chat without its moved answers, and its scrub wouldn't reach them.
+
+**How long copies are kept.** 60 days after a file was written it is deleted, and
+its rows get `result_expired_at`. That also happens when the setting is `off`
+again. An answer still in its row stays. A chat's archive holds everything by
+itself: the bundle gets the moved answers back into their rows, the files are
+queued for deletion when the purge ends (after the recovery window of a replaced
+archive, but never later than their own time), and a restore puts the answers back
+into the rows. If a file can't be read, the chat isn't archived.
+
+**Deletion and secrets.** Deleting a file's row, also by deleting its chat or
+workspace, queues the object for deletion in the same transaction. The secret
+scrub rewrites a matching file under a new key and queues the old object; it
+reports them as `code_call_answer_files`. A file that was never finished is
+removed after two hours.
+
+## Old technical events
+
+Some events are read only while their turn runs: `agent.model.request`,
+`turn.startup.phase.started`, `turn.startup.phase.completed`, and the
+`agent.message.delta` pieces of a message whose `agent.message.completed` is
+stored. An archived chat keeps them in its bundle alone. Live chats can lose them
+from PostgreSQL too, once they are old. It is off by default:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `OPENGENI_TECHNICAL_EVENT_STORAGE` | `off` | `compare` writes and checks the copies; `move` then also deletes the rows |
+| `OPENGENI_TECHNICAL_EVENT_AFTER_DAYS` | 14 | Age of an event before it may be written |
+
+Event lists and streams then step over the missing sequence numbers, as they do
+in an archived chat. In a compact conversation read, the event before such a gap
+covers it with `coveredThrough`, so the web chat doesn't offer steps that are not
+there. These stay in the database:
+
+- `turn.event.rejected_late`, which counts towards credit totals
+- `codex.credential.selected`, which usage facts are repaired from
+- `system.update.*`, which later deliveries and duplicate checks read
+- `agent.reasoning.delta` and `sandbox.command.output.delta`, the only copy of
+  text that people see
+- a delta whose message was never completed
+- `turn.startup.phase.failed`, every `agent.model.request` with the phase `failed` or
+  `timed_out`, and all requests of a turn that the model never answered: the web chat
+  shows why the turn has no answer
+
+**How it is proved.** The storage maintenance run walks each chat's events in
+order, 20,000 at a time. It stops before the first event that is too young, and
+before a technical event whose turn has not ended for good. It writes the
+technical events among them, up to about 4 MB as stored, to one compressed file
+(`session-events/<workspace>/<session>/<id>.jsonl.zst`), each as its whole row.
+Then it downloads the file and compares every row. Only when all are equal does
+the file get `compared_at`, and the chat's `session_event_storage.stored_through`
+moves on. `compare` ends there. `move` downloads the file again and deletes the
+rows with a statement that compares each of them once more. If one differs, none
+of the file's rows goes, and they are written again. Each pass logs its counts,
+`differentEvents` among them. Fewer than 200 events at the end of a chat wait for
+more; the chat is looked at again after a week.
+
+**Turning it on.** Grant the runtime role
+`opengeni_private.list_session_event_file_work_v1(timestamptz, boolean, uuid[], integer)`,
+which migration 2302 withholds; until then the pass does nothing. Run `compare`
+until its passes find nothing more, check the counts, and only then use `move`.
+After `move` has run, don't roll back to a release without migration 2302: its
+secret scrub wouldn't reach the files.
+
+**Keeping, deletion and secrets.** The files belong to the chat and are kept as
+long as it is. Archiving and restoring leave them alone, so the bundle of a chat
+whose events had moved doesn't contain those. A file that was only compared is
+deleted when the archive's purge ends: the bundle has its events, and a restore
+doesn't put such rows back. Deleting a file's row, also by
+deleting its chat or workspace, queues the object for deletion in the same
+transaction. The secret scrub rewrites a matching file under a new key and queues
+the old object; it reports them as `technical_event_files`.
 
 ## Streamed text deltas
 

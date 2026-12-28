@@ -1,6 +1,7 @@
 // A live chat for request-level tests: a unix_local box, the real Claude and
 // Responses wire adapters over fake SSE fetch, and the worker's way of keeping
 // durable history and publishing the repository Skill index.
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach } from "bun:test";
@@ -148,6 +149,7 @@ export function chat(
       // The worker's input: stored history, projected, plus this turn's notice.
       const loaded = [...rows];
       const prepared = await prepareRunInput(agent, {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         kind: "message",
         historyItems: project(rows.map((row) => row.item)),
         ...(options.internalContext ? { internalContext: options.internalContext } : {}),

@@ -17,6 +17,12 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
  * (postgres.js coalesces the writes of one tick) arrive as one flight, while
  * each wait for a reply starts a new one. It is the number of serial waits a
  * code path pays under network latency.
+ *
+ * Where reads run at the same time on several connections, `serialWaits` is
+ * that number instead: the longest chain of writes in which each was sent only
+ * after a reply to the one before it had arrived. It needs a `delayMs` well
+ * above the client's own work between two statements, so that writes that do
+ * not wait for each other overlap.
  */
 export type PgWireCounts = { roundTrips: number; statements: number };
 
@@ -27,6 +33,8 @@ export type PgWireProxy = {
   counts(): PgWireCounts;
   /** Client socket writes since the last `reset` (see above). */
   flights(): number;
+  /** The longest chain of client writes that waited for each other since the last `reset`. */
+  serialWaits(): number;
   /** Statement texts since the last `reset`, in order (only while tracing). */
   statements(): string[];
   reset(): void;
@@ -50,6 +58,9 @@ export async function startPgWireProxy(
   let counts: PgWireCounts = { roundTrips: 0, statements: 0 };
   let flights = 0;
   let texts: string[] = [];
+  let answeredDepth = 0;
+  let depth = 0;
+  let epoch = 0;
   const sockets = new Set<Socket>();
 
   const server: Server = createServer((client) => {
@@ -58,6 +69,9 @@ export async function startPgWireProxy(
     sockets.add(upstream);
     let buffered = Buffer.alloc(0);
     let started = false;
+    // Writes on this connection whose reply has not arrived.
+    const unanswered: Array<{ depth: number; epoch: number }> = [];
+    let forwarded = 0;
     const prepared = new Map<string, string>();
     // Messages leave in order: each chunk waits for the one before it.
     let sendChain = Promise.resolve();
@@ -109,14 +123,23 @@ export async function startPgWireProxy(
     };
     client.on("data", (chunk: Buffer) => {
       flights += 1;
+      unanswered.push({ depth: answeredDepth + 1, epoch });
+      depth = Math.max(depth, answeredDepth + 1);
       observe(chunk);
-      const wait = delayMs;
+      // Latency, not bandwidth: writes sent together also arrive together.
+      const due = performance.now() + delayMs;
       sendChain = sendChain.then(async () => {
+        const wait = due - performance.now();
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+        forwarded += 1;
         if (!upstream.destroyed) upstream.write(chunk);
       });
     });
     upstream.on("data", (chunk: Buffer) => {
+      for (const write of unanswered.splice(0, forwarded)) {
+        if (write.epoch === epoch) answeredDepth = Math.max(answeredDepth, write.depth);
+      }
+      forwarded = 0;
       if (!client.destroyed) client.write(chunk);
     });
     client.on("close", close);
@@ -137,11 +160,15 @@ export async function startPgWireProxy(
     url: url.toString(),
     counts: () => ({ ...counts }),
     flights: () => flights,
+    serialWaits: () => depth,
     statements: () => [...texts],
     reset: () => {
       counts = { roundTrips: 0, statements: 0 };
       flights = 0;
       texts = [];
+      answeredDepth = 0;
+      depth = 0;
+      epoch += 1;
     },
     setDelayMs: (value) => {
       delayMs = value;

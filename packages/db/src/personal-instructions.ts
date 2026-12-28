@@ -7,6 +7,7 @@ import type {
 } from "@opengeni/contracts";
 import type { Database } from "./database";
 import { withWorkspaceSubjectRls } from "./database";
+import type { PrivateSubjectId } from "./private-subject";
 import * as schema from "./schema";
 
 /**
@@ -14,7 +15,7 @@ import * as schema from "./schema";
  * workspace. Every read and write runs as that person (RLS: own subject
  * only), so no other subject, admins included, can read or change them.
  */
-type PersonKey = { workspaceId: string; subjectId: string };
+type PersonKey = { workspaceId: string; subjectId: PrivateSubjectId };
 
 /** The head moved since the caller read it (or a change is no longer current). */
 export class PersonalInstructionsConflictError extends Error {
@@ -55,6 +56,7 @@ function mapRevision(row: RevisionRow): PersonalInstructionRevision {
     reason: row.reason,
     createdAt: row.createdAt.toISOString(),
     decidedAt: row.decidedAt?.toISOString() ?? null,
+    ...(row.undoneByAgent ? { undoneByAgent: true } : {}),
   };
 }
 
@@ -183,8 +185,7 @@ export async function readPersonalInstructionsForPrompt(
   const state = await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, (tx) =>
     readHead(tx, input, false),
   );
-  const content = state?.content.trim();
-  return content ? content : null;
+  return state?.content.trim() || null;
 }
 
 export async function listPersonalInstructionHistory(
@@ -270,6 +271,7 @@ export async function savePersonalInstructions(
         operationId: input.operationId ?? null,
         reason: input.reason ?? null,
         decidedAt: input.status === "applied" ? new Date() : null,
+        acceptedByPerson: input.source === "agent" && input.status === "applied" ? false : null,
       })
       .returning();
     if (!row) throw new Error("personal instructions were not saved");
@@ -281,11 +283,18 @@ export async function savePersonalInstructions(
 
 /**
  * Undo one applied change while it is still current: the text it replaced
- * becomes current again, as a new revision.
+ * becomes current again, as a new revision. An agent undoes only what an agent
+ * changed without the person: never their own edit, nor a suggestion they
+ * accepted or may have accepted (older rows don't say).
  */
 export async function undoPersonalInstructionChange(
   db: Database,
-  input: PersonKey & { accountId: string; revisionId: string },
+  input: PersonKey & {
+    accountId: string;
+    revisionId: string;
+    /** An agent undoes it for the person; saved with the Undo. */
+    byAgent?: boolean;
+  },
 ): Promise<PersonalInstructionChange> {
   await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
     const head = await readHead(tx, input, true);
@@ -294,6 +303,10 @@ export async function undoPersonalInstructionChange(
     if (head?.revisionId !== target.id)
       throw new PersonalInstructionsConflictError(
         "This change is no longer current, so it can't be undone here. Edit your instructions instead.",
+      );
+    if (input.byAgent && (target.source !== "agent" || target.acceptedByPerson !== false))
+      throw new PersonalInstructionsConflictError(
+        "An agent can only undo a change an agent made, when it is certain that the person didn't approve it. The person can undo this one in the app: in History, under Knowledge > Instructions > Personal.",
       );
     const base = target.baseRevisionId
       ? await readRevision(tx, input, target.baseRevisionId)
@@ -307,6 +320,7 @@ export async function undoPersonalInstructionChange(
         subjectId: input.subjectId,
         content: base?.content ?? "",
         source: "undo",
+        undoneByAgent: input.byAgent ? true : null,
         status: "applied",
         baseRevisionId: target.id,
         decidedAt: new Date(),
@@ -335,7 +349,11 @@ export async function decidePendingPersonalInstruction(
       );
     await tx
       .update(schema.personalInstructionRevisions)
-      .set({ status: input.decision === "apply" ? "applied" : "dismissed", decidedAt: new Date() })
+      .set({
+        status: input.decision === "apply" ? "applied" : "dismissed",
+        decidedAt: new Date(),
+        ...(input.decision === "apply" ? { acceptedByPerson: true } : {}),
+      })
       .where(
         and(
           personWhere(schema.personalInstructionRevisions, input),
@@ -347,11 +365,14 @@ export async function decidePendingPersonalInstruction(
   return await getPersonalInstructionChange(db, input);
 }
 
-/** One change as its chat receipt shows it. */
+/**
+ * One change as its chat receipt shows it. `acceptedByPerson` stays on the
+ * server: null when nobody can tell whether they accepted it.
+ */
 export async function getPersonalInstructionChange(
   db: Database,
   input: PersonKey & { revisionId: string },
-): Promise<PersonalInstructionChange> {
+): Promise<PersonalInstructionChange & { acceptedByPerson: boolean | null }> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
     const target = await readRevision(tx, input, input.revisionId);
     if (!target) throw new PersonalInstructionNotFoundError();
@@ -392,6 +413,11 @@ export async function getPersonalInstructionChange(
             : undo
               ? "undone"
               : "superseded";
-    return { revision: mapRevision(target), state, previousContent: base?.content ?? "" };
+    return {
+      revision: mapRevision(target),
+      state,
+      previousContent: base?.content ?? "",
+      acceptedByPerson: target.acceptedByPerson,
+    };
   });
 }

@@ -6,7 +6,7 @@ import { renderToString } from "react-dom/server";
 import * as Composer from "../src/composer";
 import { ChatComposer } from "../src/components/chat-composer";
 import type { SlashCommand } from "../src/commands/types";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import type { UseFileAttachmentsResult } from "../src/hooks/use-file-attachments";
 import type { SlashCommandContext } from "../src/hooks/use-slash-commands";
 import { OpenGeniApiError } from "@opengeni/sdk";

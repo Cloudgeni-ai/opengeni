@@ -281,6 +281,11 @@ export const modelCallFacts = pgTable(
       table.sessionId,
       table.occurredAt,
     ),
+    // A chat's previous and first call of one model (2115). In a chat that
+    // switched models the index above passes every call of the other models.
+    workspaceSessionModelOccurred: index(
+      "model_call_facts_workspace_session_model_occurred_idx",
+    ).on(table.workspaceId, table.sessionId, table.model, table.occurredAt),
     // Recent calls filtered on a payer the workspace's calls rarely have (1975).
     workspaceBillingOccurred: index("model_call_facts_workspace_billing_occurred_idx").on(
       table.workspaceId,

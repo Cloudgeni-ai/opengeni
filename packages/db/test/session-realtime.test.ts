@@ -34,7 +34,7 @@ import {
 } from "../src/index";
 import { mirrorSessionRealtimeContextInTransaction } from "../src/session-realtime-mirror";
 import * as schema from "../src/schema";
-import { selectSequencedSessionRows } from "../src/session-control";
+import { selectSequencedSessionRows } from "../src/session-control/write-lock";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;

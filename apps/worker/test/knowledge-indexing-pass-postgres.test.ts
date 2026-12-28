@@ -764,18 +764,25 @@ test("shutdown during a rate wait ends the pass at once", async () => {
   const context = await organization("Shutdown while waiting");
   const saved = await entry(context, "Depot terms", LONG);
   const shutdown = new AbortController();
+  // Real time, set to the start of one of the cap's 15-second steps: a pass
+  // that begins just before the end of a step earns its chunk at once and has
+  // nothing to wait for.
+  const startedAt = Date.now();
+  const now = () => 1_500_000 + (Date.now() - startedAt);
   const { worker, requests, ended, warnings } = harness(
     {
       knowledgeIndexChunksPerRequest: 8,
-      // Four chunks per minute: the request waits up to 15 seconds, on the
-      // real clock, for its one chunk of the cap.
+      // Four chunks per minute: the request waits 15 seconds for its one chunk
+      // of the cap.
       knowledgeIndexMaxChunksPerMinute: 4,
       knowledgeIndexPassBudgetMs: 240_000,
     },
-    { activity: { cancellationSignal: shutdown.signal } },
+    {
+      // The wait follows the claim.
+      afterClaim: () => void setTimeout(() => shutdown.abort(), 200),
+      activity: { cancellationSignal: shutdown.signal, now },
+    },
   );
-  setTimeout(() => shutdown.abort(), 200);
-  const startedAt = Date.now();
   await worker.indexKnowledge();
   expect(Date.now() - startedAt).toBeLessThan(10_000);
   // The wait comes before the request: nothing was sent, and the claimed job

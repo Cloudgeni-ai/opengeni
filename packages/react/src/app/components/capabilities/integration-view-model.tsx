@@ -1,11 +1,11 @@
 /**
  * The one shape every Opengeni-run integration renders through.
  *
- * `IntegrationRow` and `IntegrationSheet` know nothing about Slack, GitHub,
+ * `IntegrationRow` and `IntegrationPage` know nothing about Slack, GitHub,
  * Google Drive, or Atlassian: each provider has an adapter hook that maps its
  * own data into this plain view-model, choosing the facts, access list,
  * options, and footer for the viewer's role. Empty blocks are omitted by the
- * sheet; the frame itself never varies.
+ * page; the frame itself never varies.
  */
 
 import type { ReactNode } from "react";

@@ -24,10 +24,11 @@ import {
 // cursor): admissions run concurrently, and an append waits only for the
 // admissions holding the row at that moment.
 //
-// The per-turn active-operation budget still serializes the admission of new
-// operations. Its mutex comes before the fence: a submit that waits for it
-// holds no row lock, so a burst of parallel calls queued on the budget cannot
-// hold off the session's event appends.
+// New operations consume the per-turn active-operation budget. While it has
+// room for every admission that can be under way, they share its lock; the last
+// places are given out one at a time. The lock comes before the fence: a submit
+// that waits for it holds no row lock, so a burst of parallel calls queued on
+// the budget cannot hold off the session's event appends.
 
 const HOLD_MS = 300;
 const PARALLEL = 8;
@@ -135,8 +136,9 @@ function codemodeCall(catalogDigest: string) {
 }
 
 /**
- * Hold the turn's budget mutex in another transaction, as an in-flight
- * admission does between its count and its commit, until `release` is called.
+ * Hold the turn's whole budget in another transaction, as the admission to one
+ * of its last places does (and every admission of the release before the budget
+ * was shared), until `release` is called.
  */
 async function holdTurnBudget(scope: { workspaceId: string; turnId: string }) {
   let release!: () => void;
@@ -193,8 +195,22 @@ function settlesWithin<T>(promise: Promise<T>, ms: number): Promise<"settled" | 
  * Give every claim of this turn a fixed hold: the queued -> running update
  * sleeps inside the claim transaction, after its fence is taken.
  */
-async function slowClaimsFor(turnId: string): Promise<() => Promise<void>> {
-  const name = `codemode_slow_claim_${turnId.replaceAll("-", "")}`;
+const slowClaimsFor = (turnId: string) =>
+  slowRowsFor(
+    turnId,
+    "update",
+    `old.state = 'queued' and new.state = 'running' and new.turn_id = '${turnId}'`,
+  );
+/** The same for every submit: its insert sleeps between the budget's count and the commit. */
+const slowSubmitsFor = (turnId: string) =>
+  slowRowsFor(turnId, "insert", `new.turn_id = '${turnId}'`);
+
+async function slowRowsFor(
+  turnId: string,
+  write: "insert" | "update",
+  when: string,
+): Promise<() => Promise<void>> {
+  const name = `codemode_slow_${write}_${turnId.replaceAll("-", "")}`;
   await admin.db.execute(
     sql.raw(`
       create function ${name}() returns trigger language plpgsql as $$
@@ -202,9 +218,9 @@ async function slowClaimsFor(turnId: string): Promise<() => Promise<void>> {
         perform pg_sleep(${HOLD_MS / 1000});
         return new;
       end $$;
-      create trigger ${name} before update on session_attempt_codemode_calls
+      create trigger ${name} before ${write} on session_attempt_codemode_calls
         for each row
-        when (old.state = 'queued' and new.state = 'running' and new.turn_id = '${turnId}')
+        when (${when})
         execute function ${name}();
     `),
   );
@@ -305,6 +321,57 @@ describe("Codemode admission fence", () => {
       where turn_id = ${scope.turnId} and state in ('queued', 'running', 'waiting_for_approval')
     `)) as unknown as Array<{ active: number }>;
     expect(row?.active).toBe(128);
+  }, 120_000);
+
+  test("parallel submits are admitted side by side, not one behind the other", async () => {
+    if (!available) return;
+    const { scope, catalog } = await runningTurn();
+    const parallel = createDb(shared!.appUrl, { max: 2 * PARALLEL });
+    const dropSlowSubmits = await slowSubmitsFor(scope.turnId);
+    try {
+      const startedAt = performance.now();
+      const submitted = await Promise.all(
+        Array.from({ length: 2 * PARALLEL }, () =>
+          submitCodemodeOperation(parallel.db, { ...scope, call: codemodeCall(catalog.digest) }),
+        ),
+      );
+      expect(submitted.every((result) => result.created)).toBe(true);
+      // One at a time these take 16 holds. Side by side they take one, and two
+      // or three where operation ids share a lane.
+      expect(performance.now() - startedAt).toBeLessThan(HOLD_MS * PARALLEL);
+    } finally {
+      await dropSlowSubmits();
+      await parallel.close();
+    }
+  }, 60_000);
+
+  // 90 places are taken: the first of these admissions share the budget and the
+  // last ones go through it alone. Every admission is held between its count and
+  // its commit, so a count that misses the ones beside it would admit too many.
+  test("the budget stays exact when a burst crosses from shared to single admission", async () => {
+    if (!available) return;
+    const { scope, catalog } = await runningTurn();
+    const submit = (db: typeof client.db) =>
+      submitCodemodeOperation(db, { ...scope, call: codemodeCall(catalog.digest) });
+    const burst = createDb(shared!.appUrl, { max: 60 });
+    let dropSlowSubmits = async () => {};
+    try {
+      await Promise.all(Array.from({ length: 90 }, () => submit(burst.db)));
+      dropSlowSubmits = await slowSubmitsFor(scope.turnId);
+      const results = await Promise.allSettled(Array.from({ length: 60 }, () => submit(burst.db)));
+      const refused = results.filter((result) => result.status === "rejected");
+      expect(refused.map((result) => result.reason.name)).toEqual(
+        Array.from({ length: 22 }, () => "CodemodeOperationLimitError"),
+      );
+      const [row] = (await admin.db.execute(sql`
+        select count(*)::int as active from session_attempt_codemode_calls
+        where turn_id = ${scope.turnId} and state in ('queued', 'running', 'waiting_for_approval')
+      `)) as unknown as Array<{ active: number }>;
+      expect(row?.active).toBe(128);
+    } finally {
+      await dropSlowSubmits();
+      await burst.close();
+    }
   }, 120_000);
 
   test("a submit queued on the turn's budget holds no row lock an event append needs", async () => {

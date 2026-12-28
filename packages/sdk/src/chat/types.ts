@@ -154,6 +154,11 @@ export type ChatReply = {
   emptyFinalReply?: true;
   /** Display this informational notice when emptyFinalReply is present. */
   notice?: string;
+  /**
+   * Set by `chat.respond` when this answer to a question was not used: somebody else `answered`
+   * first, or the question expired or was withdrawn (`closed`). The reply is to the earlier answer.
+   */
+  answerNotUsed?: "answered" | "closed";
   /** Every event consumed while folding this turn. */
   events: SessionEvent[];
   toString(): string;

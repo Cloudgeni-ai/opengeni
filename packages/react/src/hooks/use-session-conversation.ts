@@ -13,7 +13,8 @@ import {
 } from "../session-status-model";
 import { useWorkspaceModelCatalog } from "./use-available-models";
 import { useClientConfigFlags } from "./use-client-config-flags";
-import { useComposer, type UseComposerOptions } from "./use-composer";
+import { useComposer } from "./use-composer";
+import { type UseComposerOptions } from "./use-composer/types";
 import {
   sessionUploadScopeCurrent,
   pasteUploadsGate,

@@ -26,14 +26,17 @@ import {
   identityFieldName,
   mapItem,
 } from "./mapping";
-import { nameKey, safeSecretName, totpUri } from "./naming";
 import { decodeProtonPasskey } from "./passkeys";
 import {
-  VAULT_TYPE_MARKER_FIELD,
   encodeItemTypeMarker,
+  nameKey,
   parseCardExpiry,
   restrictToOperations,
+  safeSecretName,
+  sameSshKeyDetail,
   sshPublicKeyFromPrivateKey,
+  totpUri,
+  VAULT_TYPE_MARKER_FIELD,
 } from "@opengeni/vaults";
 import { standardVaultFieldName } from "@opengeni/contracts";
 import {
@@ -442,11 +445,15 @@ function identityPlan(title: string, fields: readonly ProviderWriteField[]): Cre
 
 function sshKeyPlan(title: string, fields: readonly ProviderWriteField[]): CreatePlan {
   let privateKey: string | null = null;
+  const details: Array<{ field: ProviderWriteField; part: "publicKey" | "fingerprint" }> = [];
   for (const field of fields) {
     const standard = standardVaultFieldName("ssh_key", field.name);
     // Proton derives the public key from the private key, and Opengeni the
-    // fingerprint from the public key (core already checked they match).
-    if (standard === "public key" || standard === "fingerprint") continue;
+    // fingerprint from the public key; checked below against the private key.
+    if (standard === "public key" || standard === "fingerprint") {
+      details.push({ field, part: standard === "public key" ? "publicKey" : "fingerprint" });
+      continue;
+    }
     if (standard !== "private key") {
       refuse(
         `Proton Pass SSH keys created from here hold only the key pair; "${field.name}" has no place in one`,
@@ -456,6 +463,15 @@ function sshKeyPlan(title: string, fields: readonly ProviderWriteField[]): Creat
   }
   if (!privateKey?.trim()) refuse('A Proton Pass SSH key needs its "private key"');
   const derived = sshPublicKeyFromPrivateKey(privateKey);
+  for (const { field, part } of details) {
+    const value = textOnly(field, field.name);
+    if (value.trim() && !sameSshKeyDetail(part, value, derived)) {
+      throw new VaultProviderError(
+        "provider_conflict",
+        `Proton Pass works out "${field.name}" from the private key and cannot store this one; leave it out`,
+      );
+    }
+  }
   return {
     kind: "ssh-key",
     template: { title, private_key: privateKey },

@@ -2,7 +2,7 @@ import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 
-import { ConnectionMetadata } from "./index";
+import { ConnectionMetadata } from "./connections/connections";
 
 export const PERSONAL_GITHUB_PROVIDER_DOMAIN = "github.com" as const;
 export const PERSONAL_GITHUB_PROVIDER_FAMILY = "github" as const;

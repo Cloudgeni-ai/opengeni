@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { ResumedTurnSandbox } from "../src/sandbox-resume";
+import { moduleSource } from "@opengeni/testing/module-source";
+import type { ResumedTurnSandbox } from "../src/sandbox-resume/services";
 import type { SandboxRuntimeState } from "../src/activities/agent-turn/turn-context";
 import {
   ownedTurnSandboxForAgent,
@@ -20,10 +21,8 @@ function resumedSandbox(session: object, leaseEpoch: number): ResumedTurnSandbox
 
 describe("turn sandbox access", () => {
   test("model-stream binding uses the same routed-owner selector", async () => {
-    const source = await Bun.file(
-      new URL("../src/activities/agent-turn/stream-attempt.ts", import.meta.url),
-    ).text();
-    expect(source).toContain("const ownedEstablished = ownedTurnSandboxForAgent(sandboxState)");
+    const source = moduleSource("apps/worker/src/activities/agent-turn/stream-attempt");
+    expect(source).toContain("this.ownedEstablished = ownedTurnSandboxForAgent(sandboxState)");
     expect(source).not.toContain(
       "sandboxState.resolvedSandbox?.established ?? sandboxState.lazyOwnedSandbox",
     );

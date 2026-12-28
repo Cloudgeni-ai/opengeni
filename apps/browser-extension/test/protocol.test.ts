@@ -39,6 +39,7 @@ describe("attached browser extension protocol", () => {
         autoDiscardable: true,
         groupId: -1,
         frozen: false,
+        lastAccessed: 0,
       }),
     ).toEqual(
       expect.objectContaining({
@@ -69,6 +70,7 @@ describe("attached browser extension protocol", () => {
         autoDiscardable: true,
         groupId: -1,
         frozen: false,
+        lastAccessed: 0,
       })?.url,
     ).toBe("https://opengeni.ai/loading");
   });

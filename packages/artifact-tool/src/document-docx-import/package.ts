@@ -1,6 +1,5 @@
 import { type BoundedZipFailure, parseBoundedZip } from "../bounded-zip";
 import type { DocumentOpaqueContentType, DocumentOpaqueRelationship } from "../document-docx-api";
-import { booleanValue } from "./attribute-values";
 import { type Relationship, type ZipEntry, limitError } from "./context";
 import {
   DEFAULT_LIMITS,
@@ -8,23 +7,19 @@ import {
   type DocxImportErrorCode,
   type DocxImportLimits,
 } from "./contract";
-import { assertAllowedAttributes, assertAllowedContentChildren } from "./unsupported";
 import { compareStrings } from "./values";
 import {
   type XmlElement,
   assertExactAttributes,
   attribute,
-  children,
   elementChildren,
   exactAttribute,
-  firstChild,
   requireDefaultNamespaceTree,
   requireLeafElement,
   requireLocalName,
   requireWordNamespace,
   requiredAttribute,
   requiredExactAttribute,
-  singletonChild,
 } from "./xml";
 
 export const WORD_RELATIONSHIP_BASE =
@@ -32,6 +27,16 @@ export const WORD_RELATIONSHIP_BASE =
 
 const PACKAGE_RELATIONSHIP_BASE =
   "http://schemas.openxmlformats.org/package/2006/relationships/metadata/";
+
+const STYLES_WITH_EFFECTS_PART = "word/stylesWithEffects.xml";
+
+const STYLES_WITH_EFFECTS_RELATIONSHIP =
+  "http://schemas.microsoft.com/office/2007/relationships/stylesWithEffects";
+
+const STYLES_WITH_EFFECTS_CONTENT_TYPE = "application/vnd.ms-word.stylesWithEffects+xml";
+
+/** The file-manager preview. It holds no document content and is never decoded. */
+const THUMBNAIL_PART = /^docProps\/thumbnail\.(?:jpe?g|png)$/i;
 
 const CONTENT_TYPES_NAMESPACE = "http://schemas.openxmlformats.org/package/2006/content-types";
 
@@ -177,6 +182,10 @@ export function validatePartNames(parts: readonly ZipEntry[]): Set<string> {
 
 function isSafeOpaquePartName(partName: string): boolean {
   return (
+    // A copy of styles.xml that Word 2010 keeps for its own effects and that
+    // later versions ignore. The document itself never refers to it.
+    partName === STYLES_WITH_EFFECTS_PART ||
+    THUMBNAIL_PART.test(partName) ||
     /^customXml\/item\d+\.xml$/.test(partName) ||
     /^customXml\/itemProps\d+\.xml$/.test(partName) ||
     /^customXml\/_rels\/item\d+\.xml\.rels$/.test(partName) ||
@@ -345,6 +354,12 @@ export function isSafeOpaqueContentType(partName: string, contentType: string): 
   if (partName.endsWith(".rels")) {
     return contentType === "application/vnd.openxmlformats-package.relationships+xml";
   }
+  if (THUMBNAIL_PART.test(partName)) {
+    return contentType === (/\.png$/i.test(partName) ? "image/png" : "image/jpeg");
+  }
+  if (partName === STYLES_WITH_EFFECTS_PART) {
+    return contentType === STYLES_WITH_EFFECTS_CONTENT_TYPE;
+  }
   return (
     /^(?:application|text)\/xml$/i.test(contentType) ||
     /^(?:application|text)\/[A-Za-z0-9!#$&^_.+-]+\+xml$/i.test(contentType)
@@ -457,7 +472,10 @@ export function validateRelationships(
       "endnotes",
     ]
       .map((suffix) => `${WORD_RELATIONSHIP_BASE}${suffix}`)
-      .concat(["http://schemas.microsoft.com/office/2011/relationships/commentsExtended"]),
+      .concat([
+        "http://schemas.microsoft.com/office/2011/relationships/commentsExtended",
+        STYLES_WITH_EFFECTS_RELATIONSHIP,
+      ]),
   );
   const seenSingletons = new Set<string>();
   for (const relationship of relationships) {
@@ -477,6 +495,12 @@ export function validateRelationships(
 
 function isSafeOpaqueRelationship(relationship: Relationship): boolean {
   const { sourcePart, type, partName } = relationship;
+  if (type === STYLES_WITH_EFFECTS_RELATIONSHIP) {
+    return sourcePart === "word/document.xml" && partName === STYLES_WITH_EFFECTS_PART;
+  }
+  if (type === `${PACKAGE_RELATIONSHIP_BASE}thumbnail`) {
+    return sourcePart === "" && THUMBNAIL_PART.test(partName);
+  }
   if (type === `${WORD_RELATIONSHIP_BASE}customXml`) {
     return sourcePart === "word/document.xml" && /^customXml\/item\d+\.xml$/.test(partName);
   }
@@ -606,76 +630,6 @@ export function validateEmptyNotePart(
       );
     }
   }
-}
-
-export function validateSettings(root: XmlElement): {
-  evenAndOddHeaders: boolean;
-  trackRevisions: boolean;
-} {
-  requireLocalName(root, "settings", "word/settings.xml");
-  requireWordNamespace(root, "word/settings.xml");
-  assertAllowedContentChildren(
-    root,
-    new Set([
-      "displayBackgroundShape",
-      "evenAndOddHeaders",
-      "trackRevisions",
-      "compat",
-      "documentProtection",
-      "writeProtection",
-    ]),
-    "document settings",
-  );
-  for (const protectedFeature of ["documentProtection", "writeProtection"] as const) {
-    if (firstChild(root, protectedFeature)) {
-      throw new DocxImportError(
-        "unsupported_feature",
-        `DOCX ${protectedFeature} is not preserved by import`,
-        "word/settings.xml",
-      );
-    }
-  }
-  const background = singletonChild(root, "displayBackgroundShape", "document settings");
-  const evenAndOdd = singletonChild(root, "evenAndOddHeaders", "document settings");
-  const trackRevisions = singletonChild(root, "trackRevisions", "document settings");
-  const compat = singletonChild(root, "compat", "document settings");
-  assertAllowedAttributes(background, new Set(["val"]), "display-background-shape setting");
-  assertAllowedAttributes(evenAndOdd, new Set(["val"]), "even-and-odd-headers setting");
-  assertAllowedAttributes(trackRevisions, new Set(["val"]), "track-revisions setting");
-  assertAllowedAttributes(compat, new Set(), "compatibility settings");
-  assertAllowedContentChildren(background, new Set(), "display-background-shape setting");
-  assertAllowedContentChildren(evenAndOdd, new Set(), "even-and-odd-headers setting");
-  assertAllowedContentChildren(trackRevisions, new Set(), "track-revisions setting");
-  const tracksRevisions = booleanValue(trackRevisions, false);
-  assertAllowedContentChildren(compat, new Set(["compatSetting"]), "compatibility settings");
-  const seenCompat = new Set<string>();
-  for (const setting of children(compat, "compatSetting")) {
-    assertAllowedAttributes(setting, new Set(["name", "uri", "val"]), "compatibility setting");
-    assertAllowedContentChildren(setting, new Set(), "compatibility setting");
-    const name = attribute(setting, "name");
-    const uri = attribute(setting, "uri");
-    const value = attribute(setting, "val");
-    const key = `${uri ?? ""}\u0000${name ?? ""}`;
-    if (seenCompat.has(key))
-      throw new DocxImportError(
-        "invalid_package",
-        "Duplicate compatibility setting",
-        "word/settings.xml",
-      );
-    seenCompat.add(key);
-    if (
-      name !== "compatibilityMode" ||
-      uri !== "http://schemas.microsoft.com/office/word" ||
-      value !== "15"
-    ) {
-      throw new DocxImportError(
-        "unsupported_feature",
-        "Document compatibility setting is not represented",
-        "word/settings.xml",
-      );
-    }
-  }
-  return { evenAndOddHeaders: booleanValue(evenAndOdd, false), trackRevisions: tracksRevisions };
 }
 
 function relationshipSourcePart(relationshipPart: string): string {

@@ -481,16 +481,6 @@ function stripMcpResultMarkerFromCustomData(customData: unknown): boolean {
   return true;
 }
 
-function compactSerializedRunItem(item: unknown): boolean {
-  if (!isPlainRecord(item) || item.type !== "tool_call_output_item") return false;
-  const customData = item.customData;
-  if (!stripMcpResultMarkerFromCustomData(customData)) return false;
-  if (isPlainRecord(customData) && Object.keys(customData).length === 0) {
-    delete item.customData;
-  }
-  return true;
-}
-
 /**
  * Release Opengeni's duplicate full-result marker from the live SDK run item
  * after its normalized event has crossed the durable append boundary. The SDK
@@ -509,49 +499,6 @@ export function releaseMcpResultCustomDataFromSdkEvent(event: unknown): boolean 
     delete runItem.customData;
   }
   return true;
-}
-
-/**
- * Remove only Opengeni's redundant full-result marker from an approval
- * RunState after the worker has durably recorded the exact event output. The
- * SDK's model-visible output, protocol raw item, and any inner custom data stay
- * intact, so approval resume behavior is unchanged without triplicating a
- * near-limit MCP result inside the 3 MiB approval-state envelope.
- */
-export function compactMcpResultCustomDataRunState(serialized: string): string {
-  let parsed: Record<string, unknown>;
-  try {
-    const value: unknown = JSON.parse(serialized);
-    if (!isPlainRecord(value)) return serialized;
-    parsed = value;
-  } catch {
-    return serialized;
-  }
-
-  let changed = false;
-  const compactItems = (items: unknown): void => {
-    if (!Array.isArray(items)) return;
-    for (const item of items) {
-      if (compactSerializedRunItem(item)) changed = true;
-    }
-  };
-  compactItems(parsed.generatedItems);
-  if (isPlainRecord(parsed.lastProcessedResponse)) {
-    compactItems(parsed.lastProcessedResponse.newItems);
-  }
-
-  if (isPlainRecord(parsed.pendingAgentToolRuns)) {
-    for (const [key, nested] of Object.entries(parsed.pendingAgentToolRuns)) {
-      if (typeof nested !== "string") continue;
-      const compacted = compactMcpResultCustomDataRunState(nested);
-      if (compacted !== nested) {
-        parsed.pendingAgentToolRuns[key] = compacted;
-        changed = true;
-      }
-    }
-  }
-
-  return changed ? JSON.stringify(parsed) : serialized;
 }
 
 export function mcpResultFromCustomData(customData: unknown): AttemptToolResultValue | null {

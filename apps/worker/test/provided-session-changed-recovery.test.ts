@@ -53,9 +53,9 @@ import {
   isProvidedSessionManifestRefusal,
   ProvidedSandboxSessionChangedError,
   sandboxRouteTransitionCode,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/sandbox-failures";
 import { createProvidedSessionMoveTracker } from "../src/activities/agent-turn/turn-sandbox-access";
-import { UNPROVISIONED_BACKEND_KIND } from "../src/sandbox-routing";
+import { UNPROVISIONED_BACKEND_KIND } from "../src/sandbox-routing/wrap-lazy-turn-box";
 
 const agentsCoreEntry = import.meta.resolve("@openai/agents-core");
 const { applyManifestToProvidedSession } = (await import(

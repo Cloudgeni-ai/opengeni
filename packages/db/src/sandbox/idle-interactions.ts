@@ -2,7 +2,7 @@ import { BROWSER_WAIT_HOLD_MAX_MS } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { browserDeadlineCheckpoint } from "../browser-deadline-checkpoints";
 import { type Database, rawRows, withRlsContext } from "../database";
-import { lockWorkspaceInferenceControl } from "../session-control";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import {
   leaseDrainCaptureIsPointInTime,
   sandboxGroupIdleForCommandContainmentTx,

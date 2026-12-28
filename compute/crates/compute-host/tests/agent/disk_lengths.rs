@@ -153,14 +153,14 @@ async fn create(lab: &Lab, sandbox: compute_host::protocol::Id, disk_mib: u32) -
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_vm_left_running_books_its_own_disk_not_todays_image() {
     const LONG: u64 = 1 << 40;
-    retained_disk_booking(54, LONG, |disk| {
+    Box::pin(retained_disk_booking(54, LONG, |disk| {
         std::fs::OpenOptions::new()
             .write(true)
             .open(disk)
             .unwrap()
             .set_len(LONG)
             .unwrap();
-    })
+    }))
     .await;
 }
 
@@ -169,7 +169,10 @@ async fn a_vm_left_running_books_its_own_disk_not_todays_image() {
 /// than any disk holds until its removal ends it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_vm_left_running_without_its_disk_file_books_an_unknown_length() {
-    retained_disk_booking(55, 1 << 60, |disk| std::fs::remove_file(disk).unwrap()).await;
+    Box::pin(retained_disk_booking(55, 1 << 60, |disk| {
+        std::fs::remove_file(disk).unwrap();
+    }))
+    .await;
 }
 
 /// Leaves sandbox `n`'s VM running, unadoptable and unending, with a

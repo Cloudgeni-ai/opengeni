@@ -16,7 +16,8 @@ import { createWorkspaceGraph, type WorkspaceGraph } from "./workspace";
  *   A named directory, or a path inside one that is not in the tree (build
  *   output such as `apps/web/dist`), stands for the files directly in that
  *   directory: a test that builds or reads `apps/web` depends on
- *   `apps/web/vite.config.ts` and `apps/web/package.json`.
+ *   `apps/web/vite.config.ts` and `apps/web/package.json`. A test that reads
+ *   a module through `moduleSource` depends on the module's whole folder.
  *
  * It only ranks and adds tests for PR CI; Batch still runs the complete
  * workspace impact, so an edge this misses costs a batch, never coverage.
@@ -83,6 +84,8 @@ const ROOT_DOTFILE_REFERENCE = /["'`](\.[\w.-]+)["'`]/g;
 const JOIN_CALL =
   /\b(?:join|resolve)\(\s*([\w.$]+|["'`][^"'`]*["'`])\s*((?:,\s*["'`][^"'`$]*["'`]\s*)+)\)/g;
 const QUOTED = /["'`]([^"'`]*)["'`]/g;
+/** A reader of whole modules (@opengeni/testing/module-source): `x.ts` with everything below `x/`. */
+const MODULE_SOURCE_READER = /\bmodule(?:Source|Files)\(/;
 
 /**
  * The tokens that may hold `//` or `/*` without starting a comment (a string,
@@ -125,6 +128,8 @@ function depth(path: string) {
 type Resolver = {
   files: ReadonlySet<string>;
   children: ReadonlyMap<string, readonly string[]>;
+  /** The source files below `x/` for a module `x.ts`. */
+  moduleParts: (path: string) => readonly string[];
 };
 
 /** A named path: the file, or the files directly in the directory it names. */
@@ -372,18 +377,23 @@ class GraphBuilder {
     }
     const imports = new Set(dependencies);
     const directory = posix.dirname(from);
+    const readsModules = MODULE_SOURCE_READER.test(source);
+    const named = (paths: readonly string[]) => {
+      add(paths);
+      if (readsModules) for (const path of paths) add(this.resolver.moduleParts(path));
+    };
     for (const match of source.matchAll(RELATIVE_REFERENCE)) {
       if (/^[./]*$/.test(match[1]!)) continue; // "../.." is a root variable, not a dependency.
-      add(resolveReference(this.resolver, posix.join(directory, match[1]!), true));
+      named(resolveReference(this.resolver, posix.join(directory, match[1]!), true));
     }
     for (const match of source.matchAll(ROOTED_REFERENCE)) {
-      add(resolveReference(this.resolver, match[1]!, true));
+      named(resolveReference(this.resolver, match[1]!, true));
     }
     for (const match of source.matchAll(ROOT_DOTFILE_REFERENCE)) {
       if (this.resolver.files.has(match[1]!)) add([match[1]!]);
     }
     for (const reference of joinReferences(from, source)) {
-      add(resolveReference(this.resolver, reference, false));
+      named(resolveReference(this.resolver, reference, false));
     }
     return { all: dependencies, imports };
   }
@@ -415,8 +425,24 @@ export function createFileDependencyGraph(
     entries.push(file);
     children.set(parent, entries);
   }
+  const directories = [...children.keys()];
+  const parts = new Map<string, readonly string[]>();
+  const moduleParts = (path: string) => {
+    let below = parts.get(path);
+    if (!below) {
+      const folder = path.replace(/\.[cm]?[jt]sx?$/, "");
+      below =
+        folder === path
+          ? []
+          : directories
+              .filter((entry) => entry === folder || entry.startsWith(`${folder}/`))
+              .flatMap((entry) => children.get(entry)!.filter((file) => SOURCE_PATTERN.test(file)));
+      parts.set(path, below);
+    }
+    return below;
+  };
   const builder = new GraphBuilder(
-    { files, children },
+    { files, children, moduleParts },
     options.workspaces ?? createWorkspaceGraph(),
     read,
   );

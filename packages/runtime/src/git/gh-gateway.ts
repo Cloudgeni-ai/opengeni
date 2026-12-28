@@ -97,9 +97,10 @@ export const CLI_WRAPPER_EXEC_REAL_TOOL_LINES: readonly string[] = [
 
 /**
  * `gh` as the person: when the session has a personal GitHub connection and
- * no attached App credential is selected (by OPENGENI_GIT_BINDING or the
- * repository's origin), run the real `gh` against a per-command local proxy
- * to the Opengeni gateway. Its Git operations use the gateway's Git routes.
+ * no attached App credential is selected (by OPENGENI_GIT_BINDING, the
+ * attached repository the command names, or the folder's origin), run the real
+ * `gh` against a per-command local proxy to the Opengeni gateway. Its Git
+ * operations use the gateway's Git routes.
  */
 const GH_GATEWAY_WRAPPER_LINES = [
   "real_tool_path() {",
@@ -120,13 +121,16 @@ const GH_GATEWAY_WRAPPER_LINES = [
   "  return 1",
   "}",
   "run_gh_gateway() {",
+  // The pass of the chat this command runs for (set by the wrapper on PATH).
+  '  gw_pass="$opengeni_git_session_dir/$gh_gateway_binding-token"',
+  // No access: the reason is in the pass's place, and comes before anything
+  // the box may lack.
+  '  [ -s "$gw_pass" ] || ! cat "$gw_pass-missing" >&2 2>/dev/null || return 2',
   '  gw_gh="$(real_tool_path)" || { printf \'%s\\n\' "gh: real command not found on PATH" >&2; return 127; }',
   "  if command -v node >/dev/null 2>&1; then gw_js=node",
   "  elif command -v bun >/dev/null 2>&1; then gw_js=bun",
   "  else printf '%s\\n' 'gh: Node.js or Bun is needed to use gh as you' >&2; return 127",
   "  fi",
-  // The pass of the chat this command runs for (set by the wrapper on PATH).
-  '  gw_pass="$opengeni_git_session_dir/$gh_gateway_binding-token"',
   '  gw_dir="$(mktemp -d "${TMPDIR:-/tmp}/opengeni-gh.XXXXXX")"',
   '  gw_sock="$gw_dir/gateway.sock"',
   "  cat > \"$gw_dir/proxy.cjs\" <<'GH_GATEWAY_PROXY_EOF'",
@@ -171,7 +175,7 @@ const GH_GATEWAY_WRAPPER_LINES = [
   '  if [ -n "${OPENGENI_GIT_BINDING:-}" ]; then',
   '    [ "$(hash_binding_id "$OPENGENI_GIT_BINDING")" != "$gh_gateway_binding" ] || gh_gateway=1',
   "  else",
-  '    gw_origin="$(git config --get remote.origin.url 2>/dev/null || true)"',
+  '    gw_origin="${named_origin:-$(git config --get remote.origin.url 2>/dev/null || true)}"',
   '    if [ -z "$gw_origin" ] || origin_is_brokered "$gw_origin" || ! binding_hash_for_origin "$gw_origin" >/dev/null 2>&1; then',
   "      gh_gateway=1",
   "    fi",

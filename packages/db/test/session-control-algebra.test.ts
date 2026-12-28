@@ -24,10 +24,8 @@ import {
   settleConnectedMachineSessionBackgroundCommand,
   withWorkspaceSessionActivityRls as withWorkspaceRls,
 } from "../src/index";
-import {
-  listSessionBackgroundCommands,
-  UNREACHABLE_MACHINE_STOP_REQUESTER,
-} from "../src/session-background-commands";
+import { listSessionBackgroundCommands } from "../src/session-background-commands/commands";
+import { UNREACHABLE_MACHINE_STOP_REQUESTER } from "../src/session-background-commands/admission";
 import * as schema from "../src/schema";
 
 let shared: SharedTestDatabase;

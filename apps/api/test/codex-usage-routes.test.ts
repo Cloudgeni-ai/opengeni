@@ -228,7 +228,7 @@ describe("GET /codex/accounts/:id/usage — single-account live read", () => {
 });
 
 describe("GET /codex/usage — back-compat, repointed through the refreshing wrapper", () => {
-  test("reads the active account via fetchCodexUsageForAccount (no stale-token 401)", async () => {
+  test("reads the active account through the refreshing usage read (no stale-token 401)", async () => {
     spyAccounts([account(ID_A)]);
     spyUsage({ [ID_A]: payload("ok") });
     const res = await app().request(`/v1/workspaces/${WS}/codex/usage`, {

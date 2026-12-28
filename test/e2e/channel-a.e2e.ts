@@ -215,6 +215,23 @@ describe("Channel-A structured services e2e (real Docker box, API-direct)", () =
     expect(batched.results[0]?.diff?.files.some((entry) => entry.path === "code.txt")).toBe(true);
     expect(batched.results[1]?.status.isRepo).toBe(false);
     expect(batched.results[1]?.diff).toBeUndefined();
+
+    // Git reads a ref that starts with `-` as an option, such as a file to write.
+    const option = "--output=/tmp/channel-a-ref";
+    const refused = await Promise.all([
+      channelA("/git/diff", { path: "repo", fromRef: option }),
+      channelA("/git/log", { path: "repo", ref: option }),
+      channelA("/git/show", { path: "repo", ref: option }),
+    ]);
+    expect(refused.map((response) => response.status)).toEqual([400, 400, 400]);
+    const written = await channelAOk("/terminal/exec", {
+      command: "ls /tmp/channel-a-ref* 2>/dev/null | wc -l",
+      cwd: "",
+    });
+    expect(((await written.json()) as { stdout: string }).stdout.trim()).toBe("0");
+    const log = await channelAOk("/git/log", { path: "repo", ref: "HEAD" });
+    expect(JSON.stringify(await log.json())).toContain("base");
+    await channelAOk("/git/show", { path: "repo", ref: "HEAD", filePath: "code.txt" });
   }, 120_000);
 
   test("terminal exec 'echo $DISPLAY' streams output + a sandbox.command.output.delta", async () => {

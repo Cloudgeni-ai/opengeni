@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_AGENT_INSTRUCTIONS } from "@opengeni/config";
 import {
-  AGENT_CAPABILITY_PROMPT_MODULES,
   AGENT_PROMPT_MODULE_IDS,
   allAgentCapabilities,
   noneAgentCapabilities,
@@ -145,26 +144,22 @@ describe("modular composer: module selection (AC12)", () => {
     }
   });
 
-  const capabilityCases: Array<[AgentCapabilityId, keyof typeof MARKERS]> = [
-    ["goals", "goals"],
-    ["knowledge", "knowledge"],
-    ["subagents", "subagents"],
-    ["artifacts", "artifacts"],
-    ["media", "media"],
-    ["workspaceAdmin", "admin"],
+  const capabilityCases: Array<[AgentCapabilityId, keyof typeof MARKERS, string]> = [
+    ["goals", "goals", "goals"],
+    ["knowledge", "knowledge", "knowledge"],
+    ["subagents", "subagents", "subagents"],
+    ["artifacts", "artifacts", "artifacts"],
+    ["media", "media", "media"],
+    ["workspaceAdmin", "admin", "admin"],
   ];
-  for (const [capability, marker] of capabilityCases) {
+  for (const [capability, marker, promptModule] of capabilityCases) {
     test(`${capability} toggles only its own text`, () => {
       const off = { ...allAgentCapabilities(), [capability]: false };
       const on = { ...noneAgentCapabilities(), skills: false as const, [capability]: true };
       expect(compose(off, ALL_RESOURCES).composed).not.toMatch(MARKERS[marker]!);
       const enabled = compose(on, NO_RESOURCES);
       expect(enabled.composed).toMatch(MARKERS[marker]!);
-      expect(moduleIds(enabled)).toEqual([
-        "base_behavior",
-        "runtime_mechanics",
-        ...(AGENT_CAPABILITY_PROMPT_MODULES[capability] ?? []),
-      ]);
+      expect(moduleIds(enabled)).toEqual(["base_behavior", "runtime_mechanics", promptModule]);
     });
   }
 
@@ -264,6 +259,41 @@ describe("modular composer: module selection (AC12)", () => {
     expect(
       agentPromptResourcesFor(testSettings({ sandboxBackend: "none" }), [], {}),
     ).not.toHaveProperty("commandCompletionDelivery");
+  });
+
+  test("a chat with decision cards is told to ask on one, and nothing else changes", () => {
+    const reply = "End the turn with a question only when the step is destructive,";
+    const card = "Ask the user only when the step is destructive,";
+    const rule =
+      " Unless you are just talking something through with them, ask with decision_card, never at the end of a reply, even while they are in the chat, then carry on or end your turn.";
+    for (const capabilities of [allAgentCapabilities(), noneAgentCapabilities()]) {
+      const without = compose(capabilities, NO_RESOURCES).composed;
+      const withCards = compose(capabilities, { ...NO_RESOURCES, decisionCards: true }).composed;
+      expect(without).toContain(reply);
+      expect(without).not.toContain("decision_card");
+      expect(withCards.replace(card, reply).replace(rule, "")).toBe(without);
+      expect(withCards.length).toBe(without.length + card.length - reply.length + rule.length);
+    }
+    const settings = testSettings({ sandboxBackend: "docker" });
+    expect(agentPromptResourcesFor(settings, [], { decisionCards: true })).toHaveProperty(
+      "decisionCards",
+      true,
+    );
+    expect(agentPromptResourcesFor(settings, [], { decisionCards: false })).toEqual(
+      agentPromptResourcesFor(settings, [], {}),
+    );
+  });
+
+  test("a chat that can't get decision_card is told nothing about it", () => {
+    const prompt = (decisionCards: boolean) =>
+      composeModularAgentInstructions({
+        capabilities: allAgentCapabilities(),
+        renderer: "opengeni",
+        identity: DEFAULT_AGENT_IDENTITY,
+        resources: { ...NO_RESOURCES, ...(decisionCards ? { decisionCards } : {}) },
+        toolAvailability: { unavailable: ["decision_card"] },
+      }).composed;
+    expect(prompt(true)).toBe(prompt(false));
   });
 
   test("sandbox guidance appears for a Connected Machine alone", () => {

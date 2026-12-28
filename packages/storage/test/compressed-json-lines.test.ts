@@ -63,6 +63,34 @@ describe("compressed JSON lines", () => {
     }
   });
 
+  test("only a newline ends a line, whatever other separators the text holds", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "compressed-json-lines-"));
+    try {
+      const lines = [
+        JSON.stringify({ text: "one\u2028two\u2029three\u0085four" }),
+        JSON.stringify({ text: "\u2028" }),
+        "",
+        // Longer than one decompressed chunk, with characters of 3 and 4 bytes.
+        JSON.stringify({ text: "a\u2028\u{1f600}é".repeat(60_000) }),
+        JSON.stringify({ end: true }),
+      ];
+      const spool = await writeCompressedJsonLines(join(directory, "a.zst"), async (write) => {
+        for (const line of lines) await write(line);
+      });
+      const read: string[] = [];
+      for await (const line of readCompressedJsonLines(spool.path)) read.push(line);
+      expect(read.length).toBe(lines.length);
+      expect(read.every((line, index) => line === lines[index])).toBe(true);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("a file that cannot be read fails the read", async () => {
+    const read = readCompressedJsonLines(join(tmpdir(), `missing-${crypto.randomUUID()}.zst`));
+    await expect(read.next()).rejects.toMatchObject({ code: "ENOENT" });
+  }, 5_000);
+
   test("content repeated far apart is stored about once, and a default decoder reads it back", async () => {
     const directory = await mkdtemp(join(tmpdir(), "compressed-json-lines-"));
     try {

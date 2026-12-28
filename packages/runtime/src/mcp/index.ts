@@ -27,5 +27,4 @@ export {
   isMcpRequestTimeoutError,
   classifyMcpTransportTimeout,
   mcpTransportErrorWithRetryMetadata,
-  safeMcpTransportError,
 } from "./transport-errors";

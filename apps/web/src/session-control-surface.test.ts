@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { moduleSource, sourceUnit } from "../../../packages/testing/src/module-source";
 
 async function source(path: string): Promise<string> {
-  return Bun.file(`${import.meta.dir}/${path}`).text();
+  return moduleSource(join("apps/web/src", path));
 }
 
 describe("session control surface architecture", () => {
@@ -29,8 +31,8 @@ describe("session control surface architecture", () => {
     expect(route).toContain("newSessionDraft.flushForSend(submittedSnapshot)");
     expect(route).toContain("<NewSessionDraftSyncNotice />");
     expect(route).toContain("newSessionDraft.isCurrentSignature(visibleSignature)");
-    expect(route).toContain("suspendAutosave: submitting");
-    expect(route).toContain("disabled={newSessionDraft.loading || submitting}");
+    expect(route).toContain("suspendAutosave: submitting || cannotStart");
+    expect(route).toContain("disabled={newSessionDraft.loading || submitting || cannotStart}");
     expect(route).toContain("if (!outcomeUnknown) await preserveNewerLocalDraft()");
     // Send is never checked against the draft, so there is no retry loop. Only
     // an older server can still refuse it; that one attempt must not leave
@@ -56,11 +58,11 @@ describe("session control surface architecture", () => {
     expect(route).toContain(
       "{ unavailable: connectionAccounts.unavailable, maintenance: connectionAccounts.maintenance }",
     );
-    expect(route).toContain(
-      "error: newSessionDraft.unavailable || newSessionDraft.conflict ? null : newSessionDraft.error",
+    expect(route).toMatch(
+      /error:\s*cannotStart \|\|\s*createFailureMessage !== null \|\|\s*newSessionDraft\.unavailable \|\|\s*newSessionDraft\.conflict\s*\? null\s*: newSessionDraft\.error,/,
     );
     expect(route).toContain("newSessionDraft.reportUnavailable(error)");
-    expect(route).toContain('"Couldn\'t send your message. Try again."');
+    expect(route).toContain('"Couldn\'t load your connected accounts."');
     expect(route).not.toContain("Couldn't check connected accounts. Retry to send your message.");
   });
 
@@ -290,26 +292,20 @@ describe("session control surface architecture", () => {
 
   test("keeps manual folder selection from retriggering launch selection", async () => {
     const route = await source("../../../packages/react/src/app/routes/sessions-index.tsx");
-    const selectionStart = route.indexOf("const selectedChannelIdRef = useRef(selectedChannelId);");
-    const selectionEnd = route.indexOf(
-      "useEffect(() => {\n    resetSessionView();",
-      selectionStart,
-    );
-    const selection = route.slice(selectionStart, selectionEnd);
+    const selection = sourceUnit(route, "const selectProject = useLatestCallback(");
 
-    expect(selectionStart).toBeGreaterThan(-1);
-    expect(selectionEnd).toBeGreaterThan(selectionStart);
     expect(selection).toContain("const selectProject = useLatestCallback(");
     expect(selection).toContain("const previousChannelId = selectedChannelIdRef.current;");
     expect(selection).toContain("setSelectedProjectChannelId(channelId);");
-    expect(selection).not.toContain("const selectProject = useCallback(");
-    expect(selection).not.toContain("[defaultSandboxBackend, selectedChannelId, selectionHistory]");
+    expect(route).toContain("const selectedChannelIdRef = useRef(selectedChannelId);");
+    expect(route).not.toContain("const selectProject = useCallback(");
+    expect(route).not.toContain("[defaultSandboxBackend, selectedChannelId, selectionHistory]");
     expect(route).toContain(
       "const previousLaunchChannelIdRef = useRef<string | null | undefined>(launchChannelId);",
     );
     expect(route).toContain("const launchProjectIntentRef = useRef(");
-    expect(route).toContain(
-      'const useCommitSynchronousEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;',
+    expect(route).toMatch(
+      /const useCommitSynchronousEffect =\s*typeof window === "undefined" \? useEffect : useLayoutEffect;/,
     );
     expect(route).toContain("useCommitSynchronousEffect(() => {");
     expect(route).toContain("nextNewSessionProjectLaunchIntent(");

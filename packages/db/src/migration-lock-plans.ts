@@ -41,4 +41,7 @@ export const LOCK_FIRST_MIGRATIONS: Readonly<Record<string, readonly string[]>> 
   // The session_opening_search FK (SHARE ROW EXCLUSIVE on sessions), then two
   // owner policies on sessions (ACCESS EXCLUSIVE).
   "1890_session_opening_search.sql": ["sessions"],
+  // DROP TRIGGER IF EXISTS (no lock: the trigger is new), CREATE TRIGGER
+  // (SHARE ROW EXCLUSIVE), then ALTER TABLE (ACCESS EXCLUSIVE).
+  "1941_session_turn_live_subscription_authority.sql": ["session_turns"],
 };

@@ -17,8 +17,6 @@ const matrixSchema = z
     versions: z.array(z.object({ version, reason: z.string().min(1) }).strict()).min(1),
   })
   .strict();
-export type SdkCompatibilityMatrix = z.infer<typeof matrixSchema>;
-
 export function sdkCompatibilityFailures(candidate: unknown, previous?: unknown): string[] {
   const parsed = matrixSchema.safeParse(candidate);
   if (!parsed.success) return [`SDK compatibility matrix is invalid: ${parsed.error.message}`];

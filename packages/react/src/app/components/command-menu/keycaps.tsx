@@ -1,6 +1,22 @@
 import { chordKeys, chordLabel, type Chord, type ChordPlatform } from "../../lib/actions/chords";
 import { cn } from "../../lib/utils";
 
+/** One key, drawn as its cap. Its text is for the eye; whoever shows caps names the chord. */
+export function Keycap(props: { children: string }) {
+  return (
+    <kbd
+      aria-hidden="true"
+      className={cn(
+        "inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] border border-og-border bg-og-surface-2 px-1 font-og-sans text-[11px] leading-none font-medium text-og-fg-muted",
+        // Mac symbols read better a touch larger than letters.
+        props.children.length === 1 && /[⌘⇧⌥⌃↩⇥⌫↑↓←→]/.test(props.children) ? "text-[12px]" : null,
+      )}
+    >
+      {props.children}
+    </kbd>
+  );
+}
+
 /**
  * A chord as small keycaps: ⌘ ⇧ O on Mac, Ctrl Shift O elsewhere. Screen
  * readers hear the whole chord once ("⌘⇧O") instead of each cap.
@@ -25,17 +41,7 @@ export function Keycaps(props: {
       aria-label={props.ariaLabel ?? chordLabel(props.chord, props.platform)}
     >
       {keys.map((key) => (
-        <kbd
-          key={key}
-          aria-hidden="true"
-          className={cn(
-            "inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] border border-og-border bg-og-surface-2 px-1 font-og-sans text-[11px] leading-none font-medium text-og-fg-muted",
-            // Mac symbols read better a touch larger than letters.
-            key.length === 1 && /[⌘⇧⌥⌃↩⇥⌫↑↓←→]/.test(key) ? "text-[12px]" : null,
-          )}
-        >
-          {key}
-        </kbd>
+        <Keycap key={key}>{key}</Keycap>
       ))}
     </span>
   );

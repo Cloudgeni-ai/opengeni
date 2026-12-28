@@ -1,10 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
-import {
-  buildTimeline,
-  creditExhaustedFromEvents,
-  groupTimeline,
-} from "../src/timeline/projection";
+import { buildTimeline } from "../src/timeline/projection";
+import { creditExhaustedFromEvents } from "../src/timeline/projection/usage-limits";
+import { groupTimeline } from "../src/timeline/projection/grouping";
 import { CREDIT_EXHAUSTION_MESSAGE } from "../src/lib/format";
 import { createOpenGeniText } from "../src/messages/runtime";
 

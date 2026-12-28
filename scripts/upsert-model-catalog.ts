@@ -2,6 +2,7 @@
 import {
   applyModelCatalogDocument,
   dbSearchPath,
+  assertDatabaseUrl,
   getSettings,
   modelCatalogResidencyProblems,
   modelCatalogStorageDocument,
@@ -92,6 +93,12 @@ export async function runModelCatalogUpsert(
   const databaseUrl =
     env.OPENGENI_MIGRATIONS_DATABASE_URL?.trim() || env.OPENGENI_DATABASE_ADMIN_URL?.trim();
   if (!databaseUrl) usage();
+  assertDatabaseUrl(
+    databaseUrl,
+    env.OPENGENI_MIGRATIONS_DATABASE_URL?.trim()
+      ? "OPENGENI_MIGRATIONS_DATABASE_URL"
+      : "OPENGENI_DATABASE_ADMIN_URL",
+  );
 
   let raw: unknown;
   try {

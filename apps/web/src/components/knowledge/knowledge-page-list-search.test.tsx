@@ -98,8 +98,10 @@ function Knowledge() {
 const routes = [{ path: "/workspaces/$workspaceId/state", render: () => <Knowledge /> }];
 const statePath = `/workspaces/${workspaceId}/state`;
 
+/** Waits up to five seconds: parts of the page load their code when they open. */
 async function waitFor(check: () => boolean) {
-  for (let round = 0; round < 20 && !check(); round += 1) await settle(1);
+  const deadline = Date.now() + 5_000;
+  while (!check() && Date.now() < deadline) await settle(1);
 }
 
 test("Knowledge previews a new curator and reopens the installed agent after Add", async () => {

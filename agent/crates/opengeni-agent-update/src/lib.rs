@@ -141,6 +141,9 @@ impl HttpSource {
             // Bounds connection/headers and each blocking body read, not the
             // complete artifact. Large updates may keep progressing indefinitely.
             .timeout(Duration::from_secs(30))
+            // How a download arrives. What may be installed is decided by the
+            // signature over it, never by the server's certificate.
+            .use_preconfigured_tls(opengeni_agent_tls::http_client_config())
             .build()
             .map_err(|e| UpdateError::Download {
                 url: "client".to_string(),
@@ -152,10 +155,7 @@ impl HttpSource {
 
 impl Source for HttpSource {
     fn fetch(&self, url: &str) -> UpdateResult<Vec<u8>> {
-        let mut resp = self
-            .client
-            .get(url)
-            .send()
+        let mut resp = opengeni_agent_tls::retry_untrusted_blocking(|| self.client.get(url).send())
             .and_then(reqwest::blocking::Response::error_for_status)
             .map_err(|e| UpdateError::Download {
                 url: url.to_string(),

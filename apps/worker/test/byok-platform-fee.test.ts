@@ -27,10 +27,12 @@ import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/sessio
 import { recordModelUsageAndDebitCredits } from "../src/activities/agent-turn";
 import {
   createCompactionModelUsageEventState,
-  createModelResponseEventState,
   processCompactionModelUsageEvent,
+} from "../src/activities/agent-turn/model-usage/auxiliary-calls";
+import {
+  createModelResponseEventState,
   processModelResponseTerminalEvent,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/response-terminal";
 import { ensureRunAllowedBetweenModelCalls } from "../src/activities/agent-turn/admission";
 
 // Fake databases have no per-task usage limit state.
@@ -429,8 +431,6 @@ describe("own-key fee on the turn's real response paths", () => {
     chargesOpenGeniCredits: false,
     countsTowardTokenCap: false,
     ...(byok !== undefined ? { byok } : {}),
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     renewLease: async () => undefined,
     leaseLost: () => false,
     leaseLostMessage: "lease lost",

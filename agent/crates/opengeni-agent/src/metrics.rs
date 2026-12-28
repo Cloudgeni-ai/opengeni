@@ -46,9 +46,11 @@
 //! host dependency — bounds, the null-when-absent contract, the CPU delta, and
 //! the disk fragment-size unit are all deterministic.
 
-#[cfg(any(target_os = "linux", windows))]
-use std::time::Duration;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::io::Read as _;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opengeni_agent_proto::v1::{GpuSample, MetricsSample};
 
@@ -387,26 +389,82 @@ fn disk_used_total(fragment_size: u64, blocks: u64, blocks_available: u64) -> (u
 
 // ── gpu (best-effort nvidia-smi) ─────────────────────────────────────────────
 
+/// The longest one `nvidia-smi` run may take. A healthy one can need a few seconds
+/// when the driver has to wake several cards.
+const GPU_CHECK_LIMIT: Duration = Duration::from_secs(10);
+const GPU_CHECK_POLL: Duration = Duration::from_millis(25);
+
 /// Best-effort per-GPU samples via `nvidia-smi`. Returns an EMPTY vec when no
 /// GPU / no `nvidia-smi` (the wire contract: absence == not reported, never a
-/// real zero). Never fails the sample — a missing binary or a non-zero exit is
-/// simply "no GPUs".
+/// real zero). Never fails the sample — a missing binary, a non-zero exit or a
+/// run that does not finish in time is simply "no GPUs".
 fn read_gpus() -> Vec<GpuSample> {
-    let output = std::process::Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=name,utilization.gpu,memory.used,memory.total",
-            "--format=csv,noheader,nounits",
-        ])
-        .stdin(opengeni_agent_platform::discarded_stdio())
-        .output();
-    let Ok(output) = output else {
-        return Vec::new();
-    };
-    if !output.status.success() {
+    static STUCK: AtomicBool = AtomicBool::new(false);
+    let mut check = Command::new("nvidia-smi");
+    check.args([
+        "--query-gpu=name,utilization.gpu,memory.used,memory.total",
+        "--format=csv,noheader,nounits",
+    ]);
+    run_gpu_check(check, GPU_CHECK_LIMIT, &STUCK)
+}
+
+/// Run one check, giving up after `limit`. A driver that hangs can leave a check that
+/// not even a kill ends; `stuck` stays set until it is gone, so they cannot pile up.
+fn run_gpu_check(
+    mut check: Command,
+    limit: Duration,
+    stuck: &'static AtomicBool,
+) -> Vec<GpuSample> {
+    if stuck.load(Ordering::Acquire) {
         return Vec::new();
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    parse_nvidia_smi(&text)
+    let started = Instant::now();
+    let child = check
+        .stdin(opengeni_agent_platform::discarded_stdio())
+        .stdout(Stdio::piped())
+        .stderr(opengeni_agent_platform::discarded_stdio())
+        .spawn();
+    let Ok(mut child) = child else {
+        return Vec::new();
+    };
+    // Read on a thread of its own: a full pipe would keep the check from finishing.
+    let (answer, answered) = mpsc::channel();
+    let stdout = child.stdout.take();
+    let reader = std::thread::Builder::new()
+        .name("gpu-check-reader".to_string())
+        .spawn(move || {
+            let mut output = Vec::new();
+            if stdout.is_some_and(|mut pipe| pipe.read_to_end(&mut output).is_ok()) {
+                let _ = answer.send(output);
+            }
+        });
+    let output = answered.recv_timeout(limit);
+    while let Ok(output) = &output {
+        if let Ok(Some(status)) = child.try_wait() {
+            return if status.success() {
+                parse_nvidia_smi(&String::from_utf8_lossy(output))
+            } else {
+                Vec::new()
+            };
+        }
+        if started.elapsed() >= limit {
+            break;
+        }
+        std::thread::sleep(GPU_CHECK_POLL);
+    }
+    stuck.store(true, Ordering::Release);
+    let _ = child.kill();
+    // If no thread starts, the check stays marked as stuck and is not run again.
+    let _ = std::thread::Builder::new()
+        .name("gpu-check-reaper".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+            if let Ok(reader) = reader {
+                let _ = reader.join();
+            }
+            stuck.store(false, Ordering::Release);
+        });
+    Vec::new()
 }
 
 /// Parse the CSV `nvidia-smi --query-gpu` output (one GPU per line:
@@ -560,6 +618,46 @@ mod tests {
     // f64 results (50.0, 0.0, 100.0) — an epsilon dance would only obscure intent.
     #![allow(clippy::float_cmp)]
     use super::*;
+
+    #[cfg(unix)]
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gpu_check_that_hangs_does_not_hold_up_the_sample() {
+        static STUCK: AtomicBool = AtomicBool::new(false);
+        let started = Instant::now();
+        let gpus = run_gpu_check(shell("exec sleep 20"), Duration::from_millis(200), &STUCK);
+        assert_eq!(gpus, Vec::new());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // The killed check is gone, so the next one runs again.
+        while STUCK.load(Ordering::Acquire) {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(GPU_CHECK_POLL);
+        }
+        let answer = shell("echo 'NVIDIA A100, 50, 1, 2'");
+        assert_eq!(run_gpu_check(answer, GPU_CHECK_LIMIT, &STUCK).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gpu_check_with_more_output_than_a_pipe_holds_is_read_in_full() {
+        static STUCK: AtomicBool = AtomicBool::new(false);
+        let answer = shell("yes 'NVIDIA A100, 50, 1, 2' | head -n 20000");
+        assert_eq!(run_gpu_check(answer, GPU_CHECK_LIMIT, &STUCK).len(), 20_000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_gpu_check_starts_while_an_earlier_one_cannot_be_ended() {
+        static STUCK: AtomicBool = AtomicBool::new(true);
+        let answer = shell("echo 'NVIDIA A100, 50, 1, 2'");
+        assert_eq!(run_gpu_check(answer, GPU_CHECK_LIMIT, &STUCK), Vec::new());
+    }
 
     #[test]
     fn sample_is_timestamped() {

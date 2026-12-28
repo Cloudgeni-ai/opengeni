@@ -2,14 +2,17 @@ import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { zstdDecompressSync } from "node:zlib";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { DecisionCardDraft } from "@opengeni/contracts";
 import { secretRedactionMatcherForValue } from "@opengeni/core";
 import {
   SESSION_ARCHIVE_FORMAT_VERSION,
   SESSION_ARCHIVE_PURGE_TABLES,
   SESSION_ARCHIVE_RESTORE_TABLES,
   SESSION_ARCHIVE_TRANSCRIPT_FORMAT,
+  abandonSessionArchive,
   applySessionTurnSettlement,
+  beginSessionArchive,
   bootstrapWorkspace,
   claimSessionArchiveObjectDeletions,
   claimSessionWorkForAttempt,
@@ -23,14 +26,17 @@ import {
   listSessionArchiveCandidates,
   listScheduledTaskRuns,
   peekSessionWork,
+  postDecisionCardInTransaction,
   persistModelContextSnapshot,
   readSessionArchiveTranscriptEvents,
   requestSessionArchive,
   scrubSessionSecretHistory,
+  settleDecisionCardInTransaction,
   submitHumanPromptInTransaction,
   toPostgresLosslessJson,
   unarchiveSession,
   withWorkspaceSessionActivityRls,
+  withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import { writeCompressedJsonLines } from "@opengeni/storage";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -42,7 +48,7 @@ import {
   createSessionArchiveActivities,
   type ArchiveIdleSessionsResult,
 } from "../src/activities/session-archive";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
 let shared: SharedTestDatabase;
@@ -109,11 +115,40 @@ async function idleSession(into?: { accountId: string; workspaceId: string; subj
   );
   const turnId = await completeNextTurn(scope);
   await shared.admin`insert into session_history_items
-    (id, account_id, workspace_id, session_id, turn_id, position, item, created_at, active)
+    (id, account_id, workspace_id, session_id, turn_id, position, item_ordered, created_at, active)
     values (${crypto.randomUUID()}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId},
       ${turnId}, 1, ${shared.admin.json({ type: "message", role: "assistant", content: "Report written." })}, now(), true)`;
   await ageSession(scope);
   return scope;
+}
+
+async function setCards(scopes: { workspaceId: string }[], decisionCardsEnabled: boolean) {
+  await shared.admin`
+    update workspaces set settings = settings || ${shared.admin.json({ decisionCardsEnabled })}
+    where id = any(${scopes.map((scope) => scope.workspaceId)}::uuid[])`;
+}
+
+/** A decision the chat's agent asks its person for. */
+async function postCard(scope: Awaited<ReturnType<typeof idleSession>>) {
+  const cardId = crypto.randomUUID();
+  await withWorkspaceSubjectRls(client.db, scope.workspaceId, scope.subjectId, (tx) =>
+    postDecisionCardInTransaction(tx, {
+      ...scope,
+      cardId,
+      key: "ship",
+      draft: DecisionCardDraft.parse({
+        kind: "decision",
+        title: "Ship it?",
+        body: "",
+        suggestion: { pick: "Yes" },
+        ifYouWait: "Nothing ships",
+      }),
+      deciders: [scope.subjectId],
+      replaces: null,
+      eventSequence: 1,
+    }),
+  );
+  return { cardId };
 }
 
 /**
@@ -324,6 +359,7 @@ function inMemoryArchive(
   objects: Map<string, Uint8Array>,
   idleDays = 30,
   warnings: Record<string, unknown>[] = [],
+  maxIdleDays?: number,
 ) {
   return createSessionArchiveActivities(
     async () =>
@@ -336,7 +372,11 @@ function inMemoryArchive(
           warn: (message: string, details: Record<string, unknown>) =>
             void warnings.push({ message, ...details }),
         } as never,
-        settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: idleDays }),
+        settings: testSettings({
+          sessionArchiveEnabled: true,
+          sessionArchiveIdleDays: idleDays,
+          sessionArchiveMaxIdleDays: maxIdleDays,
+        }),
       }) as unknown as ActivityServices,
     {
       upload: async (_storage, key, spool) => {
@@ -369,6 +409,39 @@ async function contentState(sessionId: string) {
 }
 
 describe("idle-session archive worker", () => {
+  test("each workspace's own idle time decides, and a lowered maximum takes effect", async () => {
+    // Every chat has been idle for 40 days.
+    const [standard, shorter, longer] = [
+      await idleSession(),
+      await idleSession(),
+      await idleSession(),
+    ];
+    const chooseDays = async (scope: { workspaceId: string }, days: number) =>
+      await shared.admin`update workspaces
+        set settings = settings || jsonb_build_object('sessionArchiveIdleDays', ${days}::int)
+        where id = ${scope.workspaceId}`;
+    await chooseDays(shorter, 20);
+    await chooseDays(longer, 90);
+    const states = async () =>
+      await Promise.all(
+        [standard, shorter, longer].map(
+          async (scope) => (await contentState(scope.sessionId)).content_archive_state,
+        ),
+      );
+    const objects = new Map<string, Uint8Array>();
+
+    expect((await inMemoryArchive(objects, 50, [], 365).archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual([null, "archived", null]);
+
+    // The standard shortens: only the workspace that follows it is affected.
+    expect((await inMemoryArchive(objects, 30, [], 365).archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual(["archived", "archived", null]);
+
+    // No maximum set: the standard is the most any workspace gets.
+    expect((await inMemoryArchive(objects, 30).archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual(["archived", "archived", "archived"]);
+  }, 120_000);
+
   /**
    * The transcript as the archive wrote it before making it from the bundle's
    * rows (a second read of every kept event, 500 at a time), decompressed.
@@ -667,6 +740,48 @@ describe("idle-session archive worker", () => {
       const session = await getSession(client.db, scope.workspaceId, scope.sessionId);
       expect(session?.retention?.archive?.state).toBe("archived");
     }
+  }, 120_000);
+
+  test("a stalled archive that wakes up leaves the attempt that replaced it alone", async () => {
+    const scope = await idleSession();
+    const replacement = [`archive/${scope.sessionId}/b`, `archive/${scope.sessionId}/t`];
+    let replaced = false;
+    const activities = createSessionArchiveActivities(
+      async () =>
+        ({
+          db: client.db,
+          objectStorage: { deleteObject: async () => undefined } as never,
+          observability: { info: () => undefined, warn: () => undefined } as never,
+          settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: 30 }),
+        }) as unknown as ActivityServices,
+      {
+        upload: async () => {
+          if (replaced) return;
+          replaced = true;
+          // While this upload hung, recovery gave up on it and another worker began again.
+          expect(await abandonSessionArchive(client.db, scope)).toBe(true);
+          expect(
+            await beginSessionArchive(client.db, scope, {
+              idleSeconds: 60,
+              maxIdleSeconds: 60,
+              objectKeys: replacement,
+            }),
+          ).toBe(true);
+        },
+        candidatesPerPass: 1,
+      },
+    );
+    const result = await activities.archiveIdleSessions();
+    expect(replaced).toBe(true);
+    expect(result.archived).toBe(0);
+    expect(await contentState(scope.sessionId)).toMatchObject({
+      content_archive_state: "archiving",
+      content_archive: { objectKeys: replacement },
+    });
+    await abandonSessionArchive(client.db, scope);
+    await shared.admin`update sessions set updated_at = now() where id = ${scope.sessionId}`;
+    await shared.admin`update session_turns set updated_at = now()
+      where session_id = ${scope.sessionId}`;
   }, 120_000);
 
   test("a pass keeps heartbeating through a slow upload, with its counts as details", async () => {
@@ -1002,6 +1117,125 @@ describe("restoring an archived chat from long-term storage", () => {
     for (const key of keys) expect(objects.has(key)).toBe(false);
   }, 180_000);
 
+  test("a bundle stored while model history had its jsonb copy restores without it", async () => {
+    const objects = new Map<string, Uint8Array>();
+    const activities = inMemoryArchive(objects);
+    const scope = await idleSession();
+    const before = (await restorableRows(scope)).session_history_items!;
+    expect(before.length).toBeGreaterThan(0);
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect((await restorableRows(scope)).session_history_items).toEqual([]);
+
+    // Until 2291 every stored history row also had the column item.
+    const [stored] = await shared.admin<
+      { manifest: { bundle: { key: string; bytes: number; sha256: string }; sha256: string } }[]
+    >`select content_archive as manifest from sessions where id = ${scope.sessionId}`;
+    const manifest = stored!.manifest;
+    let copies = 0;
+    const older = lines(objects.get(manifest.bundle.key)!).map((line) => {
+      if (line.table !== "session_history_items") return JSON.stringify(line);
+      const row = line.row as Record<string, unknown>;
+      expect(row).not.toHaveProperty("item");
+      copies += 1;
+      return JSON.stringify({ ...line, row: { ...row, item: row.item_ordered } });
+    });
+    expect(copies).toBe(before.length);
+    const bytes = new Uint8Array(zstdCompressSync(`${older.join("\n")}\n`));
+    const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    objects.set(manifest.bundle.key, bytes);
+    await shared.admin.begin(async (sql) => {
+      // The manifest of an archived chat is read-only.
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set content_archive = ${sql.json({
+        ...manifest,
+        sha256,
+        bundle: { ...manifest.bundle, bytes: bytes.byteLength, sha256 },
+      })} where id = ${scope.sessionId}`;
+    });
+
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    expect((await restorableRows(scope)).session_history_items).toEqual(before);
+  }, 180_000);
+
+  test("a stored chat's waiting card returns to the person's stack when it is restored", async () => {
+    const scope = await idleSession();
+    const { cardId } = await postCard(scope);
+    const place = async () => {
+      const [row] = await shared.admin<{ open: boolean }[]>`
+        select open from decision_card_places where card_id = ${cardId}`;
+      return row!.open;
+    };
+    expect(await place()).toBe(true);
+    await requestSessionArchive(client.db, scope, new Date(Date.now() - 600_000));
+    const activities = inMemoryArchive(new Map());
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect((await contentState(scope.sessionId)).content_archive_state).toBe("archived");
+    expect(await place()).toBe(false);
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await place()).toBe(false);
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    expect(await place()).toBe(true);
+  }, 180_000);
+
+  test("a chat stays while a card in it waits, also where the workspace chose a shorter time", async () => {
+    const asking = [await idleSession(), await idleSession()];
+    const cards = [await postCard(asking[0]!), await postCard(asking[1]!)];
+    await setCards(asking, true);
+    // One workspace follows the deployment's thirty days, the other has its own.
+    await shared.admin`update workspaces
+      set settings = settings || '{"sessionArchiveIdleDays": 5}'::jsonb
+      where id = ${asking[1]!.workspaceId}`;
+    const activities = inMemoryArchive(new Map(), 30, [], 365);
+    const states = async () =>
+      await Promise.all(
+        asking.map(async (scope) => (await contentState(scope.sessionId)).content_archive_state),
+      );
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual([null, null]);
+    const open = async () =>
+      (
+        await shared.admin<{ open: boolean }[]>`select open from decision_card_places
+          where card_id = any(${cards.map((card) => card.cardId)}::uuid[])`
+      ).map((row) => row.open);
+    expect(await open()).toEqual([true, true]);
+    for (const [index, { cardId }] of cards.entries()) {
+      const scope = asking[index]!;
+      await withWorkspaceSubjectRls(client.db, scope.workspaceId, scope.subjectId, (tx) =>
+        settleDecisionCardInTransaction(tx, {
+          ...scope,
+          cardId,
+          revision: 1,
+          answerId: crypto.randomUUID(),
+          answer: "yes",
+          said: "Yes",
+        }),
+      );
+    }
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect(await states()).toEqual(["archived", "archived"]);
+  }, 180_000);
+
+  test("an FYI holds nothing back, nor does a decision where cards were turned off", async () => {
+    const scope = await idleSession();
+    const other = await idleSession();
+    const news = await idleSession();
+    await postCard(scope);
+    const { cardId: fyi } = await postCard(news);
+    await shared.admin`update decision_cards set kind = 'fyi' where id = ${fyi}`;
+    await setCards([scope, other, news], true);
+    const activities = inMemoryArchive(new Map(), 30, [], 365);
+    const state = async (sessionId = scope.sessionId) =>
+      (await contentState(sessionId)).content_archive_state;
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect(await state()).toBeNull();
+    expect(await state(news.sessionId)).toBe("archived");
+    // Only its own workspace's setting counts.
+    await setCards([scope], false);
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect(await state()).toBe("archived");
+  }, 180_000);
+
   test("a scrub clears earlier recovery copies without queuing the new archive", async () => {
     const objects = new Map<string, Uint8Array>();
     const activities = inMemoryArchive(objects);
@@ -1111,6 +1345,7 @@ describe("restoring an archived chat from long-term storage", () => {
 
     const candidates = await listSessionArchiveCandidates(client.db, {
       idleSeconds: 14 * 24 * 60 * 60,
+      maxIdleSeconds: 14 * 24 * 60 * 60,
       limit: 100,
     });
     expect(candidates.map(({ sessionId }) => sessionId)).toContain(commandOnly.sessionId);
@@ -1192,6 +1427,23 @@ describe("restoring an archived chat from long-term storage", () => {
     expect(await updateRecord()).toEqual([legacy]);
   }, 180_000);
 
+  test("a stored chat whose text holds Unicode line separators comes back unchanged", async () => {
+    const activities = inMemoryArchive(new Map<string, Uint8Array>());
+    const scope = await idleSession();
+    await shared.admin`update session_history_items
+      set item_ordered = ${shared.admin.json({ type: "message", role: "assistant", content: "One\u2028two\u2029three" })}
+      where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId} and position = 1`;
+    const before = await restorableRows(scope);
+    expect(JSON.stringify(before.session_history_items)).toContain("One\u2028two\u2029three");
+    await activities.archiveIdleSessions();
+    expect((await contentState(scope.sessionId)).content_archive_state).toBe("archived");
+
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    expect((await contentState(scope.sessionId)).content_archive_state).toBeNull();
+    expect(await restorableRows(scope)).toEqual(before);
+  }, 180_000);
+
   test("a stored chat and its sub-chat come back with every row they had, and stay live", async () => {
     const objects = new Map<string, Uint8Array>();
     const activities = inMemoryArchive(objects);
@@ -1203,10 +1455,14 @@ describe("restoring an archived chat from long-term storage", () => {
           root_session_id = ${parent.sessionId}
         where workspace_id = ${child.workspaceId} and id = ${child.sessionId}`;
     });
+    // How the history's images are sent is part of the row, too.
+    await shared.admin`update session_history_items set image_note = 'older'
+      where session_id = ${parent.sessionId}`;
     const before = {
       parent: await restorableRows(parent),
       child: await restorableRows(child),
     };
+    expect(before.parent.session_history_items![0]).toMatchObject({ image_note: "older" });
     expect(before.parent.session_history_items!.length).toBeGreaterThan(0);
     expect(before.parent.session_attempt_model_context_snapshots!.length).toBeGreaterThan(0);
     // One person's Archive of the chat took the sub-chat with it.

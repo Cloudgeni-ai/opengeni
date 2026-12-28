@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { destinationLoadFailureReason } from "../src/cdp-driver";
+import { destinationLoadFailureReason } from "../src/cdp-driver/navigation";
 
 test("names page load errors that are the website's own", () => {
   for (const [errorText, reason] of [

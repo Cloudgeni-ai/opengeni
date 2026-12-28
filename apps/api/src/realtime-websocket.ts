@@ -37,8 +37,10 @@ import {
 } from "@opengeni/db";
 import {
   XAI_CLIENT_MODE,
-  XAI_CLIENT_VERSION,
   XAI_PUBLIC_API_BASE_URL,
+  XaiSubscriptionClientOutdatedError,
+  readBoundedXaiErrorText,
+  sendWithXaiClientVersion,
   type XaiProxyAuthContext,
 } from "@opengeni/xai-subscription";
 
@@ -494,18 +496,21 @@ async function mintXaiClientSecret(input: {
   fetchImpl: SubscriptionCoreFetch;
 }): Promise<{ token: string; expiresAt: number | null }> {
   const request = async (accessToken: string) =>
-    await input.fetchImpl(`${XAI_PUBLIC_API_BASE_URL}/realtime/client_secrets`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${accessToken}`,
-        "content-type": "application/json",
-        "user-agent": `opengeni/${XAI_CLIENT_VERSION}`,
-        "x-grok-client-version": XAI_CLIENT_VERSION,
-        "x-grok-client-identifier": "opengeni",
-        "x-grok-client-mode": XAI_CLIENT_MODE,
-      },
-      body: JSON.stringify({ expires_after: { seconds: CLIENT_SECRET_TTL_SECONDS } }),
-    });
+    await sendWithXaiClientVersion(
+      async (clientVersion) =>
+        await input.fetchImpl(`${XAI_PUBLIC_API_BASE_URL}/realtime/client_secrets`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            "content-type": "application/json",
+            "user-agent": `opengeni/${clientVersion}`,
+            "x-grok-client-version": clientVersion,
+            "x-grok-client-identifier": "opengeni",
+            "x-grok-client-mode": XAI_CLIENT_MODE,
+          },
+          body: JSON.stringify({ expires_after: { seconds: CLIENT_SECRET_TTL_SECONDS } }),
+        }),
+    );
   let response: Response;
   try {
     let token = await input.context.getToken();
@@ -521,6 +526,13 @@ async function mintXaiClientSecret(input: {
     throw new RealtimeWebsocketBrokerError("provider_error", "xAI realtime token request failed");
   }
   if (!response.ok) {
+    // A refused client version is no fault of the connected account.
+    const outdated = XaiSubscriptionClientOutdatedError.fromText(
+      await readBoundedXaiErrorText(response),
+      response.status,
+    );
+    if (outdated)
+      throw new RealtimeWebsocketBrokerError("provider_error", outdated.message, response.status);
     const rejected = response.status === 401 || response.status === 403;
     throw new RealtimeWebsocketBrokerError(
       rejected ? "credential_unavailable" : "provider_error",

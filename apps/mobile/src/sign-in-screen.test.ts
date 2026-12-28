@@ -15,10 +15,10 @@ mock.module("react", () => React);
 mock.module("react/jsx-dev-runtime", () => JsxDevRuntime);
 mock.module("react/jsx-runtime", () => JsxRuntime);
 const { act, createElement } = React;
-let isPublicIosApp = false;
+let isStoreApp = false;
 const opened: string[] = [];
 mock.module("@/store-review", () => ({
-  isPublicIosApp: () => isPublicIosApp,
+  isStoreApp: () => isStoreApp,
   openOpengeniPrivacyPolicy: () => opened.push("privacy policy"),
 }));
 type HostProps = {
@@ -118,7 +118,7 @@ beforeEach(() => {
   retried.length = 0;
   routes.length = 0;
   opened.length = 0;
-  isPublicIosApp = false;
+  isStoreApp = false;
   params = {};
 });
 mock.module("@/account", () => ({
@@ -144,8 +144,8 @@ const switchRows = (container: HTMLElement) =>
 const button = (container: HTMLElement, label: string) =>
   [...container.querySelectorAll("button")].find((each) => each.textContent === label);
 
-test("the public iOS privacy policy is accessible before sign-in", async () => {
-  isPublicIosApp = true;
+test("a store app shows the privacy policy before sign-in", async () => {
+  isStoreApp = true;
   const view = await renderComponent(createElement(SignInScreen, { target: null }));
   try {
     const link = view.container.querySelector<HTMLButtonElement>('[data-role="link"]');

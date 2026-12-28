@@ -2,6 +2,7 @@ import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
 import { Permission, normalizePermission } from "./permissions";
+import { withIncludedPermissions, withoutIncludedPermissions } from "./personal-integration-setup";
 
 export const OrganizationAccessPreset = /* @__PURE__ */ defineSchema(() =>
   z.enum(["read_only", "full", "custom"]),
@@ -89,15 +90,20 @@ const OrganizationAccessPolicyInput = /* @__PURE__ */ defineSchema(() =>
 
 export type OrganizationAccessPolicy = z.infer<typeof OrganizationAccessPolicyInput>;
 
+/** The stored shape. Its preset is only a label, derived again from the names. */
+const StoredOrganizationAccessPolicy = /* @__PURE__ */ defineSchema(() =>
+  z.object({ permissions: z.array(z.string()), workspaceScope: OrganizationWorkspaceScope }),
+);
+
 /** Canonical ordering, alias mapping and labels; never adds an unrequested grant. */
 export function normalizeOrganizationAccessPolicy(
   policy: OrganizationAccessPolicy,
 ): OrganizationAccessPolicy {
   const parsed = OrganizationAccessPolicyInput.parse(policy);
-  const requested = new Set(parsed.permissions.map(canonicalName));
-  // `connections:write` includes connecting one's own accounts, so a policy
-  // saved before the narrow permission existed keeps its exact meaning.
-  if (requested.has("connections:write")) requested.add("connections:personal");
+  // `connections:write` includes one's own accounts and `secrets:write` one's
+  // own logins, so a policy stored without the narrow names keeps its exact
+  // meaning.
+  const requested = new Set(withIncludedPermissions(parsed.permissions.map(canonicalName)));
   const { canonical, readOnly } = sets();
   const permissions = canonical.filter((permission) => requested.has(permission));
   const same = (candidate: readonly Permission[]) =>
@@ -111,6 +117,34 @@ export function normalizeOrganizationAccessPolicy(
         ? { kind: "selected", workspaceIds: [...parsed.workspaceScope.workspaceIds].sort() }
         : { kind: "all" },
   };
+}
+
+/**
+ * A policy as it is stored: what was chosen, without the narrow names a broad
+ * one includes. During a rollout, or after going back a release, an older
+ * release reads the same rows, and it refuses a policy with a name it doesn't
+ * know. `readStoredOrganizationAccessPolicy` adds the narrow names back.
+ */
+export function organizationAccessPolicyToStore(
+  policy: OrganizationAccessPolicy,
+): OrganizationAccessPolicy {
+  const normalized = normalizeOrganizationAccessPolicy(policy);
+  return { ...normalized, permissions: withoutIncludedPermissions(normalized.permissions) };
+}
+
+/**
+ * Read a stored policy. A permission name this release doesn't know, stored by
+ * a newer one, gives nothing here: one such key must not break the others.
+ */
+export function readStoredOrganizationAccessPolicy(stored: unknown): OrganizationAccessPolicy {
+  const { permissions, workspaceScope } = StoredOrganizationAccessPolicy.parse(stored);
+  return normalizeOrganizationAccessPolicy({
+    preset: "custom",
+    permissions: permissions.filter(
+      (name): name is Permission => Permission.safeParse(name).success,
+    ),
+    workspaceScope,
+  });
 }
 
 export const OrganizationAccessPolicy = /* @__PURE__ */ defineSchema(() =>

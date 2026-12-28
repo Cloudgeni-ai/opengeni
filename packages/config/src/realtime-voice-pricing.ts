@@ -40,6 +40,8 @@ const RealtimeVoicePricingSchema = z
 
 /** Model id of the deployment-hosted Azure GPT Live voice. */
 export const AZURE_LIVE_REALTIME_MODEL_ID = "opengeni-azure/gpt-live-1" as const;
+/** The same route with a GPT Live 1.2 deployment. */
+export const AZURE_LIVE_1_2_REALTIME_MODEL_ID = "opengeni-azure/gpt-live-1.2" as const;
 
 function parseJson(raw: string, env: string): unknown {
   try {

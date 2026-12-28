@@ -132,10 +132,17 @@ export function recordRuntimeMcpToolCallMetric(
   tool: string,
   startedAt: number,
   origin: McpServerOrigin = "platform",
+  group?: Parameters<NonNullable<RuntimeMetricsHooks["onMcpToolCall"]>>[0]["group"],
 ): void {
   const durationSeconds = Math.max(0, (performance.now() - startedAt) / 1_000);
   try {
-    runtimeMetricsHooks?.onMcpToolCall?.({ outcome, tool, durationSeconds, origin });
+    runtimeMetricsHooks?.onMcpToolCall?.({
+      outcome,
+      tool,
+      durationSeconds,
+      origin,
+      ...(group ? { group } : {}),
+    });
   } catch {
     // Metrics emission must never affect an MCP call or rewrite its result.
   }
@@ -1189,7 +1196,16 @@ export function instrumentedModelFetch(
     // this process can place request bytes on the network.
     await recordModelTransportStarted();
     const capture = captureProviderRequestBody(provider, input, init);
-    observePromptCacheRequestBody(init?.body);
+    // Both inspections parse the whole body, so they wait until the request is
+    // on its way; one that never left is inspected when it fails.
+    const requestBody = init?.body;
+    let inspected = false;
+    const inspectRequest = () => {
+      if (inspected) return;
+      inspected = true;
+      observePromptCacheRequestBody(requestBody);
+      setImmediate(() => void capture.inspect());
+    };
     const started = performance.now();
     // Errors thrown by the physical fetch itself. Only these can be the
     // endpoint being unreachable; a failed dispatch checkpoint (our own
@@ -1200,7 +1216,9 @@ export function instrumentedModelFetch(
     const checkpointFailures = new Set<unknown>();
     const physicalFetch = async (requestInit: RequestInit | undefined): Promise<Response> => {
       try {
-        return await inner(input, requestInit);
+        const response = inner(input, requestInit);
+        inspectRequest();
+        return await response;
       } catch (error) {
         endpointFailures.add(error);
         throw error;
@@ -1299,6 +1317,7 @@ export function instrumentedModelFetch(
       }
       return response;
     } catch (error) {
+      inspectRequest();
       capture.cancel();
       recordModelCallMetric(
         provider,

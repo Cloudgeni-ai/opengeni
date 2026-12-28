@@ -242,9 +242,13 @@ export function useNativeVoiceInput(input: {
     setLevel(null);
     // A rollover in progress hands over its segment before the final stop.
     while (rolling.current) await wait(20);
+    if (ticket !== generation.current) return;
     try {
       const recording = await recorder.stop();
-      if (ticket !== generation.current) return;
+      if (ticket !== generation.current) {
+        if (recording) recorder.discard?.(recording);
+        return;
+      }
       if (recording && recording.durationSeconds >= 0.3) {
         segments.current.push({ recording, text: null });
       } else if (recording) {
@@ -270,6 +274,10 @@ export function useNativeVoiceInput(input: {
     rolling.current = true;
     try {
       const recording = await recorder.stop();
+      if (ticket !== generation.current) {
+        if (recording) recorder.discard?.(recording);
+        return;
+      }
       if (recording) {
         capturedBefore.current += recording.durationSeconds;
         const segment: Segment = { recording, text: null };
@@ -277,8 +285,10 @@ export function useNativeVoiceInput(input: {
         // Start transcribing now; failures are retried again at the end.
         void transcribeSegment(segment).catch(() => undefined);
       }
-      if (ticket !== generation.current || statusRef.current !== "recording") return;
+      if (statusRef.current !== "recording") return;
       await recorder.start();
+      // Cancelled while the microphone reopened: nothing else would close it.
+      if (ticket !== generation.current) await recorder.cancel().catch(() => undefined);
     } catch {
       if (ticket !== generation.current) return;
       // The microphone could not restart: keep what was captured and transcribe it.
@@ -314,6 +324,9 @@ export function useNativeVoiceInput(input: {
           update("error");
           return;
         }
+        // A cancelled dictation may still be closing the microphone.
+        while (rolling.current) await wait(20);
+        if (ticket !== generation.current) return;
         await recorder.start();
         if (ticket !== generation.current) {
           await recorder.cancel();

@@ -82,11 +82,7 @@ import {
   selectedAvailableCapabilityToolIds,
   type RepoDraft,
 } from "@opengeni/react/app/lib/session-tools";
-import {
-  agentConfigFromFormState,
-  formStateFromScheduledTask,
-  scheduleFromFormState,
-} from "./lib/scheduled-tasks";
+import { agentConfigFromFormState, formStateFromScheduledTask } from "./lib/scheduled-tasks";
 import { entitlementEntries, formatEntitlementValue } from "@opengeni/react/app/lib/format";
 import { listViewState } from "./lib/load-state";
 import { upsertWorkspace, workspaceCreationAccountId } from "@opengeni/react/app/lib/workspaces";
@@ -2154,22 +2150,17 @@ describe("scheduled task form helpers", () => {
     const form = formStateFromScheduledTask(task);
 
     expect(form.scheduleType).toBe("once");
-    expect(scheduleFromFormState(form)).toEqual(task.schedule);
   });
 
-  test("hydrates and serializes interval schedules", () => {
+  test("hydrates interval schedules", () => {
     const task = scheduledTask({ type: "interval", everySeconds: 1800 });
     const form = formStateFromScheduledTask(task);
 
     expect(form.scheduleType).toBe("interval");
     expect(form.intervalMinutes).toBe(30);
-    expect(scheduleFromFormState(form)).toEqual({
-      type: "interval",
-      everySeconds: 1800,
-    });
   });
 
-  test("hydrates and serializes calendar schedules", () => {
+  test("hydrates calendar schedules", () => {
     const task = scheduledTask({
       type: "calendar",
       timeZone: "Europe/Oslo",
@@ -2180,12 +2171,6 @@ describe("scheduled task form helpers", () => {
 
     expect(form.scheduleType).toBe("calendar");
     expect(form.calendarTime).toBe("09:05");
-    expect(scheduleFromFormState(form)).toEqual({
-      type: "calendar",
-      timeZone: "Europe/Oslo",
-      hour: 9,
-      minute: 5,
-    });
   });
 
   test("initializes Opengeni tool checkbox from existing tools", () => {

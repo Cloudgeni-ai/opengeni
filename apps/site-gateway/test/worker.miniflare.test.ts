@@ -1284,16 +1284,22 @@ describe("site gateway in workerd", () => {
       const response = await get("counted", "/robots.txt");
       await response.text();
     }
-    const reported = async (): Promise<Received[]> =>
+    const reported = (): Received[] =>
       received
         .filter((entry) => entry.path.endsWith("/platform/requests"))
         .slice(reportsBefore)
         .filter((entry) => entry.body.includes(`counted.${DOMAIN}`));
+    const requestsIn = (report: Received): number =>
+      (JSON.parse(report.body) as { hosts: { host: string; requests: number }[] }).hosts.find(
+        (item) => item.host === `counted.${DOMAIN}`,
+      )?.requests ?? 0;
+    const total = (reports: Received[]) =>
+      reports.reduce((sum, report) => sum + requestsIn(report), 0);
+    // A flush that falls between the requests splits them over two reports.
     const deadline = Date.now() + 8_000;
-    while ((await reported()).length === 0 && Date.now() < deadline) await Bun.sleep(100);
-    const reports = await reported();
+    while (total(reported()) < 3 && Date.now() < deadline) await Bun.sleep(100);
+    const reports = reported();
     expect(reports.length).toBeGreaterThan(0);
-    let counted = 0;
     for (const report of reports) {
       expect(report.verified).toBe(true);
       expect(report.method).toBe("POST");
@@ -1302,12 +1308,10 @@ describe("site gateway in workerd", () => {
       const body = JSON.parse(report.body) as {
         v: number;
         reportId: string;
-        hosts: { host: string; requests: number }[];
       };
       expect(body.v).toBe(1);
       expect(body.reportId).toMatch(/^[A-Za-z0-9_-]{8,64}$/u);
-      counted += body.hosts.find((item) => item.host === `counted.${DOMAIN}`)?.requests ?? 0;
     }
-    expect(counted).toBe(3);
+    expect(total(reports)).toBe(3);
   });
 });

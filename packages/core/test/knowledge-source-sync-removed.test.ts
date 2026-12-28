@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { CreateScheduledTaskRequest, type AccessGrant } from "@opengeni/contracts";
 import { KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE } from "@opengeni/contracts/knowledge-source-sync-retirement";
 import { testSettings } from "@opengeni/testing/settings";
-import { createValidatedScheduledTask } from "../src/domain/scheduled-tasks";
+import { createValidatedScheduledTask } from "../src/domain/scheduled-tasks/create";
 
 const workspaceId = "11111111-1111-4111-8111-111111111111";
 const subjectId = "user:removed-sync";

@@ -21,14 +21,16 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import {
   createCompactionModelUsageEventState,
-  createModelResponseEventState,
   createSessionTitleModelUsageEventState,
-  emitModelCallUsage,
   processCompactionModelUsageEvent,
-  processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
-  type TurnEventPublisher,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/auxiliary-calls";
+import {
+  createModelResponseEventState,
+  processModelResponseTerminalEvent,
+} from "../src/activities/agent-turn/model-usage/response-terminal";
+import { emitModelCallUsage } from "../src/activities/agent-turn/model-usage/settlement";
+import { type TurnEventPublisher } from "../src/activities/agent-turn/model-usage/events";
 
 const PROVIDER = "organization-claude-subscription";
 const MAIN_MODEL = `${PROVIDER}/claude-sonnet-5-5`;
@@ -145,8 +147,6 @@ function terminalInput(turn: Awaited<ReturnType<typeof claimedTurn>>, responseId
     providerApi: "anthropic-messages" as const,
     metricProvider: PROVIDER,
     externallyBilled: true,
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     renewLease: async () => {},
     leaseLost: () => false,
     leaseLostMessage: "fixture lease lost",
@@ -370,8 +370,6 @@ test("the session-event writer keeps the canonical event's worker-set purpose", 
     provider: PROVIDER,
     providerApi: "anthropic-messages" as const,
     externallyBilled: true,
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     renewLease: async () => undefined,
     leaseLost: () => false,
     leaseLostMessage: "lease lost",

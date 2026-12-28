@@ -1,12 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmod, copyFile, link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  AgentBrowserCommandError,
-  inspectOwnedManagedBrowserProcess,
-  ManagedBrowserRunner,
-  type ManagedBrowserRunnerOptions,
-} from "../src/runner";
+import { AgentBrowserCommandError, type ManagedBrowserRunnerOptions } from "../src/runner/types";
+import { inspectOwnedManagedBrowserProcess } from "../src/runner/managed-processes";
+import { ManagedBrowserRunner } from "../src/runner";
 
 const native = process.platform === "linux" || process.platform === "darwin";
 

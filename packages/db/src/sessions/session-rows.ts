@@ -35,11 +35,9 @@ import { fromPostgresLosslessText } from "../lossless-json";
 import { readOrgAgentKeysInTransaction } from "../organization-agent-runtime";
 import { projectSessionAdmissionBlock } from "../session-admission-block";
 import { sessionRetentionFromRow } from "../session-archive";
-import {
-  type WorkspaceControlRow,
-  evaluateSessionControls,
-  serializeEffectiveSessionControl,
-} from "../session-control";
+import { type WorkspaceControlRow } from "../session-control/types";
+import { evaluateSessionControls } from "../session-control/effective-control";
+import { serializeEffectiveSessionControl } from "../session-control/discovery-control";
 import { withEffectiveSessionPolicy } from "../session-execution-policy";
 import { requireSessionSkills, sessionSkillsColumn } from "../session-skill-sets";
 import { anyOf } from "../sql-arrays";
@@ -163,26 +161,29 @@ export async function canonicalSessionRowsFromEventCursors<
 ): Promise<Array<Row & { lastSequence: number; meaningfulSequence: number }>> {
   if (rows.length === 0) return [];
   const sessionIds = [...new Set(rows.map((row) => row.id))];
-  const cursors = await db
-    .select({
-      accountId: schema.sessionEventCursors.accountId,
-      workspaceId: schema.sessionEventCursors.workspaceId,
-      sessionId: schema.sessionEventCursors.sessionId,
-      lastSequence: schema.sessionEventCursors.lastSequence,
-      meaningfulSequence: schema.sessionEventCursors.lastMeaningfulSequence,
-      activityAt: schema.sessionEventCursors.activityAt,
-      activityXid: schema.sessionEventCursors.activityXid,
-    })
-    .from(schema.sessionEventCursors)
-    .where(
-      and(
-        eq(schema.sessionEventCursors.workspaceId, workspaceId),
-        anyOf(schema.sessionEventCursors.sessionId, sessionIds),
+  // One statement each, none needing another's rows.
+  const [cursors, handledFailures, questionsWithAgent] = await Promise.all([
+    db
+      .select({
+        accountId: schema.sessionEventCursors.accountId,
+        workspaceId: schema.sessionEventCursors.workspaceId,
+        sessionId: schema.sessionEventCursors.sessionId,
+        lastSequence: schema.sessionEventCursors.lastSequence,
+        meaningfulSequence: schema.sessionEventCursors.lastMeaningfulSequence,
+        activityAt: schema.sessionEventCursors.activityAt,
+        activityXid: schema.sessionEventCursors.activityXid,
+      })
+      .from(schema.sessionEventCursors)
+      .where(
+        and(
+          eq(schema.sessionEventCursors.workspaceId, workspaceId),
+          anyOf(schema.sessionEventCursors.sessionId, sessionIds),
+        ),
       ),
-    );
+    sessionIdsWithHandledFailure(db, workspaceId, rows),
+    sessionIdsWithQuestionsWithAgent(db, workspaceId, rows),
+  ]);
   const cursorBySessionId = new Map(cursors.map((cursor) => [cursor.sessionId, cursor]));
-  const handledFailures = await sessionIdsWithHandledFailure(db, workspaceId, rows);
-  const questionsWithAgent = await sessionIdsWithQuestionsWithAgent(db, workspaceId, rows);
   const active = rows.map((row) => {
     const cursor = cursorBySessionId.get(row.id);
     if (!cursor || cursor.accountId !== row.accountId || cursor.workspaceId !== row.workspaceId) {

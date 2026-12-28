@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { moduleSource } from "../../../../../testing/src/module-source";
 import { readFileSync } from "node:fs";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { Root } from "react-dom/client";
@@ -67,7 +68,7 @@ test("the header and new-chat page show them only in a Personal workspace", () =
   expect(slot).toMatch(
     /isPersonalWorkspace\([\s\S]{0,200}\)\s*\)\s*\{[\s\S]{0,200}return <PrivateSessionIndicator \/>/,
   );
-  const index = readFileSync(new URL("../../routes/sessions-index.tsx", import.meta.url), "utf8");
+  const index = moduleSource("packages/react/src/app/routes/sessions-index.tsx");
   expect(index).toContain("{personalWorkspace ? <PrivateWorkspaceNote /> : null}");
   expect(index).toContain("Private: only you can see chats here.");
 });

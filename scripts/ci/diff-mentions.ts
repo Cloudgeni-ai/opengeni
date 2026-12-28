@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { ensureDiffBlobs } from "./git-blobs";
 
 /**
  * Tests that mention what a change touched: a symbol on a changed line (a
@@ -100,6 +101,7 @@ export function changedTextOfDiff(diff: string): ChangedText {
 
 /** `git diff` of a PR, as `gitChangedFiles` compares it (merge base to head). */
 export function gitDiff(base: string, head: string): string {
+  ensureDiffBlobs(process.cwd(), base, head);
   return execFileSync(
     "git",
     ["diff", "--unified=0", "--no-color", "--no-ext-diff", `${base}...${head}`],

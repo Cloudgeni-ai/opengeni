@@ -6,12 +6,10 @@ import {
 } from "@opengeni/contracts";
 import type { BuildAgentOptions } from "../agent/build-options";
 import { HARNESS_CONTROL_MCP_SERVER_ID } from "../codex-tool-search";
-import {
-  type ConnectedToolAccount,
-  catalogConnectCardRequest,
-  catalogConnectableIntegrationLookup,
-  installLazyToolRuntime,
-} from "../lazy-tool-transport";
+import { type ConnectedToolAccount } from "../lazy-tool-transport/connected-accounts";
+import { catalogConnectCardRequest } from "../lazy-tool-transport/discovery-card";
+import { catalogConnectableIntegrationLookup } from "../lazy-tool-transport/connectable-integrations";
+import { installLazyToolRuntime } from "../lazy-tool-transport";
 import type { McpToolReference } from "../mcp-model-tool-name";
 import { AttemptDefinitionMcpServer } from "../mcp/attempt-definition-server";
 import { PrefixedMcpServer } from "../mcp/prefixed-mcp-server";
@@ -156,6 +154,7 @@ export function maybeInstallLazyToolTransport(
           ...(route.kind ? { kind: route.kind } : {}),
           ...(route.providerDomain ? { providerDomain: route.providerDomain } : {}),
           ...(route.defaultAccount ? { isDefault: route.defaultAccount === route.model } : {}),
+          missingAccess: (name) => server.missingToolAccess(name),
         };
         for (const name of server.modelToolNames()) accounts.set(name, account);
       }

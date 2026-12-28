@@ -1,7 +1,7 @@
 import { turnExecutionTelemetryKey, type Observability } from "@opengeni/observability";
 import type { TurnHeartbeatDetails } from "../../op-journal";
 import { armTurnQuiescenceWatchdog } from "./quiescence";
-import type { WarmWorkspaceSnapshotPromise } from "../../sandbox-resume";
+import type { WarmWorkspaceSnapshotPromise } from "../../sandbox-resume/workspace-snapshot";
 import type { TurnToolCancellationFence } from "@opengeni/runtime";
 
 export const TURN_FINALIZATION_STAGES = [

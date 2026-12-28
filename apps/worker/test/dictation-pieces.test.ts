@@ -7,7 +7,7 @@ import {
   readPcmWav,
 } from "../src/activities/dictation-pieces";
 import { mapConcurrently } from "../src/activities/concurrently";
-import { dictationPieceLimitMilliseconds } from "../src/activities/recordings";
+import { dictationPieceLimitMilliseconds } from "../src/activities/recordings/piece-transcription";
 import type { DictationProvider } from "@opengeni/core/transcription-service";
 
 const RATE = 16_000;

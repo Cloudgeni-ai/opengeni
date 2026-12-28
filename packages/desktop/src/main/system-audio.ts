@@ -261,7 +261,8 @@ export class SystemAudioCaptures {
         settle(lastError);
         this.finish(capture, lastError);
       });
-      child.on("exit", (code) => {
+      // "close", not "exit": the last samples and the reason it ended can still be in the pipes.
+      child.on("close", (code) => {
         const error =
           capture.stopping && code === 0
             ? null

@@ -31,6 +31,8 @@ mock.module(new URL("../src/meetings/meeting-photos.ts", import.meta.url).pathna
       throw new Error("no camera in tests");
     },
     send: async () => true,
+    retry: () => undefined,
+    remove: () => undefined,
   }),
   meetingPhotoSender: () => null,
   forgetMeetingPhotos: () => undefined,

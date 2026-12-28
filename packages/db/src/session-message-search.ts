@@ -310,11 +310,22 @@ const SEARCH_BUDGET_MS = 1_500;
 // the literal (plus losslessly encoded text, which only the decoding reader can
 // test), and lets the trigram index serve it. A query PostgreSQL text cannot
 // hold (NUL or a lone surrogate) leaves the pattern empty: only encoded text.
-async function setSearchPattern(db: Database, query: string) {
+//
+// Every search statement except the workspace-wide index lookup reads by an
+// ordered key: one chat's messages, one turn's completions. The planner prices
+// those reads at a few rows, so a bitmap scan looks as cheap, but it collects
+// its whole index range first: every match in the workspace for a search
+// inside one chat, or every event of a long chat for each hit's copy check.
+// So bitmap scans are ruled out for the search transaction, unless
+// `workspaceIndex` says the statements need the trigram index (GIN has no
+// other scan).
+async function setSearchPattern(db: Database, query: string, workspaceIndex: boolean) {
   await db.execute(
     sql`select pg_catalog.set_config('opengeni.session_message_search_pattern', ${
       sessionMessagePostgresPattern(query) ?? ""
-    }, true)`,
+    }, true)${
+      workspaceIndex ? sql`` : sql`, pg_catalog.set_config('enable_bitmapscan', 'off', true)`
+    }`,
   );
 }
 
@@ -375,7 +386,8 @@ async function scanInKeyOrder(
   let exhausted = false;
   const e = schema.sessionEvents;
   const c = schema.sessionMessageSearchTexts;
-  await setSearchPattern(db, request.query);
+  // A workspace cursor from before the recency traversal has no chat to read.
+  await setSearchPattern(db, request.query, !request.sessionId);
   // Bounded candidate windows in key order. Each statement reads at most
   // SESSION_MESSAGE_SEARCH_WINDOW eligible candidates, each joined to its
   // canonical event under that table's own policies and the list filters;
@@ -838,7 +850,7 @@ async function scanRecentWorkspace(
   let order = recencyOrder(newest, byActivity, phase === "changed" ? since : null);
   let position: RecentPosition | null = start;
   let exhausted = false;
-  await setSearchPattern(db, request.query);
+  await setSearchPattern(db, request.query, false);
 
   /** Scans one candidate message from the current position. `next`: go on
    * with the chat's following candidate. `session`: the grouped hit, skip the
@@ -1399,14 +1411,19 @@ const HIT_COLUMNS = sql`hit_event.turn_id as "turnId", hit_event.type as type,
  * there are more than one ranking reads or the index cannot answer quickly. */
 async function probeCandidates(db: Database, workspaceId: string): Promise<Candidates | null> {
   const c = schema.sessionMessageSearchTexts;
-  const list = await withStatementTimeout(db, PROBE_TIMEOUT_MS, async (tx) => [
-    ...(await tx.execute<{ sessionId: string; sequence: number; encoded: boolean }>(sql`
+  const list = await withStatementTimeout(db, PROBE_TIMEOUT_MS, async (tx) => {
+    // The one statement that needs the trigram index (see setSearchPattern).
+    // A timed-out probe rolls this back with its savepoint.
+    await tx.execute(sql`select pg_catalog.set_config('enable_bitmapscan', 'on', true)`);
+    const rows = await tx.execute<{ sessionId: string; sequence: number; encoded: boolean }>(sql`
       select ${c.sessionId} as "sessionId", ${c.sequence} as sequence, ${c.encoded} as encoded
       from ${c}
       where ${c.workspaceId} = ${workspaceId}
       limit ${SPARSE_CANDIDATE_LIMIT + 1}
-    `)),
-  ]);
+    `);
+    await tx.execute(sql`select pg_catalog.set_config('enable_bitmapscan', 'off', true)`);
+    return [...rows];
+  });
   if (!list || list.length > SPARSE_CANDIDATE_LIMIT) return null;
   return {
     sessionIds: list.map((row) => row.sessionId),

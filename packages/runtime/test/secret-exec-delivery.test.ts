@@ -16,8 +16,8 @@ import { join } from "node:path";
 import { createStaticSecretResolver } from "@opengeni/vaults/testing";
 import { testSettings } from "@opengeni/testing/settings";
 import { createSandboxClientForBackend } from "../src/index";
+import { cancellableShellCommand } from "../src/sandbox/turn-tool-cancellation/shell-scripts";
 import {
-  cancellableShellCommand,
   createTurnToolCancellationController,
   wrapCapabilityToolsForTurnCancellation,
 } from "../src/sandbox/turn-tool-cancellation";

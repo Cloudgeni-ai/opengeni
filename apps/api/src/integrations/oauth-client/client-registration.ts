@@ -660,9 +660,30 @@ export async function clientForState(
       stored.issuer !== state.issuer ||
       stored.authorizationServer !== state.authorizationServer
     ) {
-      throw new HTTPException(400, {
-        message: "OAuth client registration is no longer available",
-      });
+      // Another sign-in replaced the stored client, for example one that asked
+      // for other permissions. The provider still knows the client this sign-in
+      // started with. States from releases that did not carry its secret cannot
+      // finish with it.
+      if (state.tokenEndpointAuthMethod !== "none" && !state.encryptedClientSecret) {
+        throw new HTTPException(400, {
+          message: "OAuth client registration is no longer available",
+        });
+      }
+      return {
+        method: "dcr",
+        issuer: state.issuer,
+        authorizationServer: state.authorizationServer,
+        clientId: state.clientId,
+        ...(state.encryptedClientSecret
+          ? {
+              clientSecret: decryptEnvironmentValue(
+                requireEnvironmentEncryption(settings),
+                state.encryptedClientSecret,
+              ),
+            }
+          : {}),
+        tokenEndpointAuthMethod: state.tokenEndpointAuthMethod,
+      };
     }
     return {
       method: "dcr",

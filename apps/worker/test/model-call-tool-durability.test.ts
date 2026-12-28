@@ -4,6 +4,7 @@ import { ScriptedModel, assistantMessage, functionCall } from "@opengeni/testing
 import {
   createModelCallAdmission,
   createResponseItemBundle,
+  repeatsTerminalResponse,
   responseSettlementOverlaps,
   settlesAlongsideResponseItems,
 } from "../src/activities/agent-turn/model-call-admission";
@@ -158,6 +159,22 @@ test("only a response's own pre-tool items settle alongside its usage", () => {
     ),
   ).toBe(false);
   expect(responseSettlementOverlaps({ type: "raw_model_stream_event" })).toBe(false);
+});
+
+test("only the provider's own terminal event repeats a response that is settling", () => {
+  const raw = (type: string) => ({
+    type: "raw_model_stream_event",
+    data: { type: "model", event: { type } },
+  });
+  expect(repeatsTerminalResponse(raw("response.completed"))).toBe(true);
+  expect(repeatsTerminalResponse(raw("response.incomplete"))).toBe(true);
+  for (const type of ["response.created", "response.failed", "message_stop"])
+    expect(repeatsTerminalResponse(raw(type))).toBe(false);
+  expect(
+    repeatsTerminalResponse({ type: "raw_model_stream_event", data: { type: "response_done" } }),
+  ).toBe(false);
+  expect(repeatsTerminalResponse({ type: "raw_model_stream_event" })).toBe(false);
+  expect(repeatsTerminalResponse({ type: "run_item_stream_event" })).toBe(false);
 });
 
 test("a response's items close for its usage commit once every streamed item is read", async () => {

@@ -19,6 +19,7 @@ import {
   readWorkspaceInsightsUsageBundle,
   requireWorkspace,
   type Database,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 
 import { measureInsightsPhase, type InsightsPhaseObserver } from "./insights-timing";
@@ -86,7 +87,7 @@ export type GetWorkspaceInsightsInput = {
    * list leaves out other people's Only me schedules; their usage stays in the
    * per-person private totals.
    */
-  viewerSubjectId?: () => Promise<string | null>;
+  viewerSubjectId?: () => Promise<PrivateSubjectId | null>;
   now?: Date;
 };
 

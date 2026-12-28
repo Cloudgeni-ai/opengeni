@@ -1,63 +1,64 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { withWorkspaceRls, type Database } from "./database";
+import type { Database } from "./database";
 import * as schema from "./schema";
-import { getExternalLinkTurnAuthorization } from "./external-link-work";
+import {
+  authorizeSelectedExternalLinkTurn,
+  externalLinkTurnSnapshotColumn,
+} from "./external-link-work";
 
-/** Shared physical-attempt fence. Does not mutate goal/execution snapshots. */
+/** Shared physical-attempt fence. Does not mutate goal/execution snapshots.
+ * The caller already owns this workspace's RLS transaction. */
 export async function getLiveSessionAttemptTurn(
-  db: Database,
+  tx: Database,
   workspaceId: string,
   sessionId: string,
   attemptId: string,
 ) {
-  return withWorkspaceRls(db, workspaceId, async (tx) => {
-    const [row] = await tx
-      .select({ turn: schema.sessionTurns })
-      .from(schema.sessionTurnAttempts)
-      .innerJoin(
-        schema.sessionTurns,
-        and(
-          eq(schema.sessionTurns.workspaceId, schema.sessionTurnAttempts.workspaceId),
-          eq(schema.sessionTurns.id, schema.sessionTurnAttempts.turnId),
-        ),
-      )
-      .innerJoin(
-        schema.sessions,
-        and(
-          eq(schema.sessions.workspaceId, schema.sessionTurnAttempts.workspaceId),
-          eq(schema.sessions.id, schema.sessionTurnAttempts.sessionId),
-        ),
-      )
-      .where(
-        and(
-          eq(schema.sessionTurnAttempts.workspaceId, workspaceId),
-          eq(schema.sessionTurnAttempts.sessionId, sessionId),
-          eq(schema.sessionTurnAttempts.id, attemptId),
-          inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
-          eq(schema.sessionTurns.activeAttemptId, attemptId),
-          eq(schema.sessions.activeTurnId, schema.sessionTurns.id),
-          inArray(schema.sessionTurns.status, [
-            "running",
-            "requires_action",
-            "recovering",
-            "waiting_capacity",
-          ]),
-          sql`not exists (
+  const [row] = await tx
+    .select({
+      turn: schema.sessionTurns,
+      externalLink: externalLinkTurnSnapshotColumn(schema.sessionTurns),
+    })
+    .from(schema.sessionTurnAttempts)
+    .innerJoin(
+      schema.sessionTurns,
+      and(
+        eq(schema.sessionTurns.workspaceId, schema.sessionTurnAttempts.workspaceId),
+        eq(schema.sessionTurns.id, schema.sessionTurnAttempts.turnId),
+      ),
+    )
+    .innerJoin(
+      schema.sessions,
+      and(
+        eq(schema.sessions.workspaceId, schema.sessionTurnAttempts.workspaceId),
+        eq(schema.sessions.id, schema.sessionTurnAttempts.sessionId),
+      ),
+    )
+    .where(
+      and(
+        eq(schema.sessionTurnAttempts.workspaceId, workspaceId),
+        eq(schema.sessionTurnAttempts.sessionId, sessionId),
+        eq(schema.sessionTurnAttempts.id, attemptId),
+        inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
+        eq(schema.sessionTurns.activeAttemptId, attemptId),
+        eq(schema.sessions.activeTurnId, schema.sessionTurns.id),
+        inArray(schema.sessionTurns.status, [
+          "running",
+          "requires_action",
+          "recovering",
+          "waiting_capacity",
+        ]),
+        sql`not exists (
           select 1 from ${schema.sessionAttemptInterruptions} interruption
           where interruption.workspace_id = ${workspaceId}
             and interruption.attempt_id = ${attemptId}
             and interruption.state in ('pending', 'delivered', 'acknowledged')
         )`,
-        ),
-      )
-      .limit(1);
-    if (!row) return null;
-    const linked = await getExternalLinkTurnAuthorization(
-      tx,
-      { accountId: row.turn.accountId, workspaceId },
-      row.turn.id,
-    );
-    if (linked && !linked.authorized) return null;
-    return row.turn;
-  });
+      ),
+    )
+    .limit(1);
+  if (!row) return null;
+  const linked = await authorizeSelectedExternalLinkTurn(tx, row.externalLink);
+  if (linked && !linked.authorized) return null;
+  return row.turn;
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ScheduledTaskAgentConfig } from "@opengeni/contracts";
-import { scheduledGeneratedChatSettings } from "../src/activities/scheduled-tasks";
+import { scheduledGeneratedChatSettings } from "../src/activities/scheduled-tasks/session-policy";
 
 // A chat a schedule starts gets the task's chat settings, never wider than
 // what the task's creator had.

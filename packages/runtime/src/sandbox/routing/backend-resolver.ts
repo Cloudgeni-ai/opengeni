@@ -20,23 +20,23 @@
 // target is established via the injected `establishModalTarget` resolver (the
 // API/worker pass a resume-by-id closure for the sibling box's lease).
 
+import { buildSelfhostedBackendSession } from "../selfhosted/session/client";
 import {
-  buildSelfhostedBackendSession,
   type SelfhostedBackgroundCommandAdoption,
   type SelfhostedOpStreamDeps,
   type SelfhostedOperationAdmission,
   type SelfhostedRelayConfig,
   type SelfhostedSessionDeps,
-} from "../selfhosted/session";
+} from "../selfhosted/session/types";
 import type { SelfhostedOpObserver } from "../selfhosted/op-observer";
-import type { OpStreamOutputFrame } from "../selfhosted/op-stream";
+import type { OpStreamOutputFrame } from "../selfhosted/op-stream/types";
 import type { ControlRpc } from "../selfhosted/control-rpc";
 import { resolveConnectedMachineWorkspaceRoot } from "../selfhosted/workspace-path";
 import type {
   ActivePointer,
   RoutableBackendSession,
   ResolvedActiveBackend,
-} from "./routing-session";
+} from "./routing-session/types";
 
 /** The structural slice of a first-class sandbox the resolver reads (mirror of
  *  `@opengeni/db`'s `SandboxRecord`; structural so the leaf does not import DB). */
@@ -107,6 +107,9 @@ export interface ActiveBackendResolverDeps {
   resolveSelfhostedConnection: (
     sandbox: RoutableSandbox,
   ) => Promise<SelfhostedConnectionBinding | null>;
+  /** The machine's live connection instance, for a request that still waits for
+   *  its reply; see SelfhostedSessionDeps.waitingConnectionInstance. */
+  waitingSelfhostedConnectionInstance?: (sandbox: RoutableSandbox) => Promise<string | null>;
   /** The relay-URL shape config for selfhosted stream endpoints. */
   relay: SelfhostedRelayConfig;
   /** Establish (resume-by-id) a NON-DEFAULT modal target's box session for a swap.
@@ -439,6 +442,12 @@ export function makeActiveBackendResolver(
             ),
           };
         },
+        ...(deps.waitingSelfhostedConnectionInstance !== undefined
+          ? {
+              waitingConnectionInstance: async () =>
+                await deps.waitingSelfhostedConnectionInstance!(sandbox),
+            }
+          : {}),
         // The turn's declared environment → the session's manifest.environment, so
         // the agent's manifest describes the routed machine.
         ...(deps.environment !== undefined ? { environment: deps.environment } : {}),

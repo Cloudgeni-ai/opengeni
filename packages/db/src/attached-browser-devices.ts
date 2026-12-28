@@ -56,6 +56,16 @@ const CONSISTENT_READ = {
 
 export class AttachedBrowserDeviceNotFoundError extends Error {
   readonly name = "AttachedBrowserDeviceNotFoundError";
+
+  /** `machine` is set when the id asked for belongs to a connected machine
+   *  this viewer can use, and only then: an id of anything else, also of a
+   *  machine hidden from the viewer, fails exactly like an unknown one. */
+  constructor(
+    message: string,
+    readonly machine: { sandboxId: string; machineName: string } | null = null,
+  ) {
+    super(message);
+  }
 }
 
 export class AttachedBrowserInventoryConflictError extends Error {
@@ -179,6 +189,20 @@ async function visibleEnrollments(
     }
     return visibility;
   });
+}
+
+/** The viewer's usable machine an id names, by its sandbox or enrollment. */
+function usableMachine(
+  visibility: EnrollmentVisibility,
+  id: string,
+): { sandboxId: string; machineName: string } | null {
+  const wanted = id.toLowerCase();
+  for (const enrollmentId of visibility.active) {
+    const machine = visibility.machines.get(enrollmentId);
+    if (machine?.sandboxId && (machine.sandboxId === wanted || enrollmentId === wanted))
+      return { sandboxId: machine.sandboxId, machineName: machine.machineName };
+  }
+  return null;
 }
 
 /** Run `read` once per workspace holding visible machines, the viewer's own
@@ -1222,7 +1246,11 @@ export async function getAttachedBrowserDevice(
         visibility,
         input.workspaceId,
       ).addressed;
-      if (!device) throw new AttachedBrowserDeviceNotFoundError("Attached browser not found");
+      if (!device)
+        throw new AttachedBrowserDeviceNotFoundError(
+          "Attached browser not found",
+          usableMachine(visibility, input.deviceId),
+        );
       return device;
     },
     CONSISTENT_READ,

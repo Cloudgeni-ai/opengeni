@@ -2,6 +2,7 @@ import type { ChatClient } from "@opengeni/sdk";
 import { expect, test } from "bun:test";
 import { useMemo } from "react";
 import type { WorkspaceSessionListEvent } from "@opengeni/sdk";
+import { withPendingSessionListHint } from "../src/lib/session-list-hint";
 import { OpenGeniContext, type OpenGeniContextValue } from "../src/session-context";
 import { useSessionListHintRefresh } from "../src/app/lib/use-session-list-hint-refresh";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
@@ -50,6 +51,12 @@ function harness(options?: { siteConversations: boolean }) {
   }
   return { counter, Harness };
 }
+
+test("a waiting hint joins a later one, but not another workspace's", () => {
+  expect(withPendingSessionListHint(hint(["a"]), hint(["b"]))).toEqual(hint(["a", "b"]));
+  const elsewhere = { ...hint(["b"]), workspaceId: "00000000-0000-4000-8000-00000000ffff" };
+  expect(withPendingSessionListHint(hint(["a"]), elsewhere)).toEqual(elsewhere);
+});
 
 test("hints that only name Site conversations do not refetch ordinary lists", async () => {
   const { counter, Harness } = harness();

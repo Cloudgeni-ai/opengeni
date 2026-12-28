@@ -5,10 +5,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
-import {
-  RoutingSandboxSession,
-  RoutingMutationOutcomeUnknownError,
-} from "../src/sandbox/routing/routing-session";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session/errors";
 import { withNativeSynchronousCommandCollection } from "../src/sandbox/native-synchronous-collection";
 import {
   executeSynchronousCommand,

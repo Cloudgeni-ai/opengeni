@@ -15,6 +15,7 @@
  */
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import type { ResolvedSecretValue } from "@opengeni/contracts";
+import { cutText } from "./item-names";
 
 /**
  * Shorter values are never redacted: matching them would hide ordinary text.
@@ -376,16 +377,6 @@ function percentEncode(value: string): string | null {
   }
 }
 
-/**
- * The texts matched for one value: the value and its trimmed form, each long
- * line of a multi-line value, and the value JSON-escaped, percent-encoded
- * and base64-encoded (standard and URL alphabets, alone or inside longer
- * encoded data, and wrapped at 64 or 76 characters).
- */
-export function secretRedactionTexts(value: string): string[] {
-  return secretRedactionForms(value).map((form) => form.text);
-}
-
 type SecretRedactionForm = {
   text: string;
   base64: boolean;
@@ -458,7 +449,7 @@ function secretRedactionForms(value: string): SecretRedactionForm[] {
 export function secretRedactionLabel(value: Pick<ResolvedSecretValue, "itemName" | "fieldName">) {
   const name = value.fieldName ? `${value.itemName}/${value.fieldName}` : value.itemName;
   const clean = name.replace(/[{}[\]\r\n]/gu, "").trim();
-  return (clean.length > 0 ? clean : "secret").slice(0, MAX_LABEL_CHARS);
+  return cutText(clean.length > 0 ? clean : "secret", MAX_LABEL_CHARS);
 }
 
 /** Whether a resolved value is redacted: text of a concealed field (or of unknown kind). */
@@ -595,11 +586,11 @@ export class SecretOutputRedactor {
       if (!group.shapes.includes(edges)) group.shapes.push(edges);
       group.tails.add(entry.tail);
       group.labels.set(entry.mac, {
-        label: entry.label.slice(0, MAX_LABEL_CHARS),
+        label: cutText(entry.label, MAX_LABEL_CHARS),
         wordBounded: entry.wordBounded,
       });
       if (!entry.wordBounded) group.allWordBounded = false;
-      this.markers.add(secretRedactionMarker(entry.label.slice(0, MAX_LABEL_CHARS)));
+      this.markers.add(secretRedactionMarker(cutText(entry.label, MAX_LABEL_CHARS)));
       this.anchors[entry.anchor] = 1;
       this.count += 1;
       added += 1;

@@ -46,6 +46,25 @@ const row = (title: string): ArtifactCatalogItem => ({
   status: "active",
 });
 
+test("an app opened from a link knows the app's pin, so its menu can change it", async () => {
+  const app = async (pinned?: boolean) => {
+    const client = siteClient("Usage");
+    const read = client.getWorkspaceArtifact.bind(client);
+    client.getWorkspaceArtifact = async (...args) => {
+      const detail = await read(...args);
+      return {
+        ...detail,
+        artifact: { ...detail.artifact, ...(pinned === undefined ? {} : { pinned }) },
+      };
+    };
+    return await loadArtifactItem(client, "workspace", "site", "site-1", undefined);
+  };
+  expect((await app(true)).pinned).toBe(true);
+  expect((await app(false)).pinned).toBe(false);
+  // An older server doesn't say, and the menu then leaves Pin out.
+  expect((await app()).pinned).toBeUndefined();
+});
+
 test("a row on screen never stays after the account changes", async () => {
   const a = {};
   const b = {};

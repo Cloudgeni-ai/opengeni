@@ -14,12 +14,11 @@ import {
   withRlsContext,
   withWorkspaceRls,
   withWorkspaceSubjectRls,
+  readInWorkspace,
 } from "../database";
 import { runIdempotentPersistenceTransaction } from "../persistence-errors";
-import {
-  lockWorkspaceInferenceControl,
-  mutateSessionControlInTransaction,
-} from "../session-control";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
+import { mutateSessionControlInTransaction } from "../session-control/session-mutation";
 import { normalizeEventLimit, normalizeEventSequence } from "./event-pages";
 import { mapEvent } from "./event-rows";
 
@@ -28,7 +27,7 @@ export async function getSessionEvent(
   workspaceId: string,
   eventId: string,
 ): Promise<SessionEvent | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select()
       .from(schema.sessionEvents)

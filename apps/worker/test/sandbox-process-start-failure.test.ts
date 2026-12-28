@@ -6,7 +6,7 @@ import {
   ComputeSandboxSession,
   offlineAgentError,
 } from "@opengeni/runtime/sandbox";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { TurnAttemptFencedError } from "../src/activities/turn-attempt-fenced";
 import {
   createSandboxSetupReplayGuard,

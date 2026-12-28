@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use compute_core::Host;
+use compute_core::{Host, HostPolicy};
 
 use crate::layout::{self, Images};
 use crate::net::{NetworkConfig, Networks};
@@ -29,8 +29,12 @@ async fn claim(path: PathBuf, root: PathBuf) -> Result<std::fs::File, HostError>
 pub(super) async fn open_root(
     config: &HostConfig,
 ) -> Result<(Host, Records, Vec<Stray>, Images), HostError> {
-    let core =
-        Host::new(config.policy).map_err(|error| HostError::Invalid(format!("{error:?}")))?;
+    // Every guest listens on the notice port, and is asked what it runs.
+    let policy = HostPolicy {
+        asks_commands: config.restore_notice_port.is_some(),
+        ..config.policy
+    };
+    let core = Host::new(policy).map_err(|error| HostError::Invalid(format!("{error:?}")))?;
     check_config(config).map_err(HostError::Invalid)?;
     let host_lock = match config.host_lock.clone() {
         Some(path) => Some(claim(path, config.root.clone()).await?),

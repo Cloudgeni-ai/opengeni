@@ -1,26 +1,6 @@
 import { useAppContext } from "@opengeni/react/app/app-context";
-import type { AccessContext, ClientConfig, ConnectionMetadata } from "@opengeni/react/app/types";
-import { canManageIntegrationReach, IntegrationReachSection } from "./integration-reach-section";
-
-/**
- * Who may share a workspace's Slack bot with other workspaces: an
- * organization owner or admin who also manages this workspace's
- * integrations, the same rule the server applies.
- */
-export function canShareSlackBotWithOrganization(input: {
-  accessContext: AccessContext;
-  clientConfig: Pick<ClientConfig, "productAccessMode"> & {
-    auth: Pick<ClientConfig["auth"], "mode">;
-  };
-  connection: Pick<ConnectionMetadata, "accountId" | "workspaceId">;
-}): boolean {
-  return canManageIntegrationReach({
-    accessContext: input.accessContext,
-    clientConfig: input.clientConfig,
-    accountId: input.connection.accountId,
-    workspaceId: input.connection.workspaceId,
-  });
-}
+import type { ConnectionMetadata } from "@opengeni/react/app/types";
+import { IntegrationReachSection } from "./integration-reach-section";
 
 /**
  * Where a workspace's Slack bot works in Opengeni. It belongs to the workspace

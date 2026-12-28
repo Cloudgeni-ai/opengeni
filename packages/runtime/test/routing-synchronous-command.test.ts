@@ -1,18 +1,17 @@
 import { expect, test } from "bun:test";
 import type { ModalRouterProviderCommand } from "@opengeni/contracts";
-import { SandboxChannelAService, type ChannelASession } from "../src/sandbox/channel-a";
+import { SandboxChannelAService } from "../src/sandbox/channel-a";
+import { type ChannelASession } from "../src/sandbox/channel-a/types";
 import { installModalCommandSession } from "../src/sandbox/providers/modal-command-session";
 import { ModalCommandControl } from "../src/sandbox/providers/modal-command-control";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
 import {
-  RoutingSandboxSession,
   RoutingMutationOutcomeUnknownError,
   RoutingMutationOutputRejectedError,
-  type RoutingRetainedProcess,
-} from "../src/sandbox/routing/routing-session";
-import {
-  executeSynchronousCommand,
-  SynchronousCommandOutcomeUnknownError,
-} from "../src/sandbox/synchronous-command";
+} from "../src/sandbox/routing/routing-session/errors";
+import { type RoutingRetainedProcess } from "../src/sandbox/routing/routing-session/types";
+import { executeSynchronousCommand } from "../src/sandbox/synchronous-command";
+import { SynchronousCommandOutcomeUnknownError } from "../src/sandbox/errors";
 import { WorkspaceTransferJobs, workspaceTransferStep } from "./support/workspace-transfer-fake";
 
 function deferred() {

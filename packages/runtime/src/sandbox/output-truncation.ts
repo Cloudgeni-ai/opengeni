@@ -48,8 +48,20 @@ export function fastTruncateOutput(
   if (outputBytes <= maxBytes) {
     return { text: output };
   }
+  return truncateMeasured(output, maxBytes, outputBytes, countLineBreaks(output) + 1);
+}
+
+/** Shorten an output of `outputBytes` (over `maxBytes`) and `totalLines`.
+ *  `output` may leave out part of its middle, as long as the head and tail it
+ *  keeps each hold more than `maxBytes` UTF-16 units: the scans below never
+ *  reach past them. */
+function truncateMeasured(
+  output: string,
+  maxBytes: number,
+  outputBytes: number,
+  totalLines: number,
+): TruncatedOutput {
   const originalTokenCount = approximateTokenCountFromBytes(outputBytes);
-  const totalLines = countLines(output);
   const fullMarker = formatTruncationMarker(originalTokenCount);
   let lineCountPrefix = `Total output lines: ${totalLines}\n\n`;
   let preservedNotice = PRESERVED_LEADING_NOTICE.exec(output)?.[0] ?? "";
@@ -86,6 +98,135 @@ export function fastTruncateOutput(
     text: `${lineCountPrefix}${preservedNotice}${truncatedBody.prefix}${marker}${truncatedBody.suffix}`,
     originalTokenCount,
   };
+}
+
+/** Units kept beyond the shown size, for a leading truncation notice. */
+const BOUNDED_OUTPUT_MARGIN_UNITS = 4_096;
+/** The tail is cut back once it is this much longer than what must be kept, or
+ *  as much again when more is kept, so a long output is not copied for each
+ *  of its pieces. */
+const BOUNDED_OUTPUT_TAIL_SLACK_UNITS = 64 * 1024;
+
+/**
+ * How many UTF-16 units a `BoundedOutput` must keep at each end so that
+ * `truncateBoundedOutput(output, maxOutputTokens)` equals `truncateOutput` of
+ * the whole output. `undefined` when only the whole output will do: nothing is
+ * to be cut, or the SDK's own implementation is switched on.
+ */
+export function boundedOutputUnits(maxOutputTokens?: number | null): number | undefined {
+  if (maxOutputTokens == null || process.env.OPENGENI_SANDBOX_SDK_OUTPUT_TRUNCATION === "1") {
+    return undefined;
+  }
+  const maxBytes = Math.max(0, maxOutputTokens) * APPROX_BYTES_PER_TOKEN;
+  return Number.isFinite(maxBytes) ? Math.ceil(maxBytes) + BOUNDED_OUTPUT_MARGIN_UNITS : undefined;
+}
+
+/**
+ * A command's output while it streams in: its first and last `keepUnits`
+ * UTF-16 units and the exact size and line count of everything, so what it
+ * costs to hold does not grow with what the command prints. An output that
+ * fits is kept whole. Pieces must not split a surrogate pair (a `TextDecoder`
+ * never does).
+ */
+export class BoundedOutput {
+  private head = "";
+  private tail = "";
+  private leftOut = false;
+  private units = 0;
+  private bytes = 0;
+  private lineBreaks = 0;
+  private endsWithCarriageReturn = false;
+  private onlyWhitespace = true;
+
+  constructor(private readonly keepUnits: number) {}
+
+  append(piece: string): void {
+    if (!piece) return;
+    this.bytes += utf8ByteLength(piece);
+    // A CR LF split over two pieces is one line break.
+    this.lineBreaks +=
+      countLineBreaks(piece) -
+      (this.endsWithCarriageReturn && piece.charCodeAt(0) === 0x0a ? 1 : 0);
+    this.endsWithCarriageReturn = piece.charCodeAt(piece.length - 1) === 0x0d;
+    this.onlyWhitespace &&= !/\S/.test(piece);
+    this.units += piece.length;
+    const toHead = Math.min(piece.length, this.keepUnits - this.head.length);
+    if (toHead > 0) this.head += toHead === piece.length ? piece : piece.slice(0, toHead);
+    if (toHead < piece.length) this.appendTail(toHead > 0 ? piece.slice(toHead) : piece);
+  }
+
+  private appendTail(piece: string): void {
+    this.tail += piece;
+    const slack = Math.max(this.keepUnits, BOUNDED_OUTPUT_TAIL_SLACK_UNITS);
+    if (this.tail.length <= this.keepUnits + slack) return;
+    this.tail = this.tail.slice(this.tail.length - this.keepUnits);
+    this.leftOut = true;
+  }
+
+  /** The part of the output that is held: all of it, unless `omitted`. */
+  get text(): string {
+    return this.head + this.tail;
+  }
+
+  /** Some of the middle is no longer held. */
+  get omitted(): boolean {
+    return this.leftOut;
+  }
+
+  get length(): number {
+    return this.units;
+  }
+
+  get byteLength(): number {
+    return this.bytes;
+  }
+
+  get lineCount(): number {
+    return this.units === 0 ? 0 : this.lineBreaks + 1;
+  }
+
+  get blank(): boolean {
+    return this.onlyWhitespace;
+  }
+
+  clone(): BoundedOutput {
+    return Object.assign(new BoundedOutput(this.keepUnits), this);
+  }
+
+  /** This output, a line feed, then `next`, which keeps the same amount. */
+  joinedWith(next: BoundedOutput): BoundedOutput {
+    const joined = this.clone();
+    joined.append("\n");
+    if (!next.leftOut) {
+      // In one piece: the cut between head and tail may be inside a pair.
+      joined.append(next.text);
+      return joined;
+    }
+    joined.head += next.head.slice(0, Math.max(0, joined.keepUnits - joined.head.length));
+    joined.tail = next.tail;
+    joined.leftOut = true;
+    joined.units += next.units;
+    joined.bytes += next.bytes;
+    joined.lineBreaks += next.lineBreaks;
+    joined.endsWithCarriageReturn = next.endsWithCarriageReturn;
+    joined.onlyWhitespace &&= next.onlyWhitespace;
+    return joined;
+  }
+}
+
+/** `truncateOutput` of the whole output, from what a `BoundedOutput` made with
+ *  `boundedOutputUnits(maxOutputTokens)` holds of it. */
+export function truncateBoundedOutput(
+  output: BoundedOutput,
+  maxOutputTokens?: number | null,
+): TruncatedOutput {
+  if (!output.omitted) return truncateOutput(output.text, maxOutputTokens);
+  return truncateMeasured(
+    output.text,
+    Math.max(0, maxOutputTokens ?? 0) * APPROX_BYTES_PER_TOKEN,
+    output.byteLength,
+    output.lineCount,
+  );
 }
 
 /** Head and tail of `output.slice(start)` within `maxBytes`, cut on code point
@@ -216,25 +357,22 @@ export function utf8ByteLength(value: string): number {
   return bytes;
 }
 
-/** `output.split(/\r\n|\r|\n/).length` without building the array. */
-function countLines(output: string): number {
-  if (output.length === 0) {
-    return 0;
-  }
-  let lines = 1;
+/** `output.split(/\r\n|\r|\n/).length - 1` without building the array. */
+function countLineBreaks(output: string): number {
+  let breaks = 0;
   const length = output.length;
   for (let index = 0; index < length; index += 1) {
     const code = output.charCodeAt(index);
     if (code === 0x0a) {
-      lines += 1;
+      breaks += 1;
     } else if (code === 0x0d) {
-      lines += 1;
+      breaks += 1;
       if (output.charCodeAt(index + 1) === 0x0a) {
         index += 1;
       }
     }
   }
-  return lines;
+  return breaks;
 }
 
 function truncateUtf8(output: string, maxBytes: number): string {

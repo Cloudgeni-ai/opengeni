@@ -6,7 +6,7 @@ import {
   installManagedShellTools,
   loadManagedShellTools,
 } from "../sandbox/shell-tools";
-import { TurnSandboxCommandCancelledError } from "../sandbox/turn-tool-cancellation";
+import { TurnSandboxCommandCancelledError } from "../sandbox/turn-tool-cancellation/types";
 import {
   SANDBOX_LIFECYCLE_COMMAND_TIMEOUT_MS,
   type SandboxLifecycleHookContext,

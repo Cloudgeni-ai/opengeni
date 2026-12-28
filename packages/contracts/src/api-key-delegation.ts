@@ -253,13 +253,6 @@ export function workspaceKeyLiteralRefusal(
   return `cannot delegate missing literal permissions: ${missing.join(", ")}${creator ? `. ${creator}` : ""}`;
 }
 
-/**
- * Why an organization admin who isn't the owner can't create an organization
- * key: keys holding people, key or billing administration are the owner's.
- */
-export const OWNER_LEVEL_API_KEY_CREATOR_SENTENCE =
-  "Only the organization owner can create a key that manages people, keys or billing.";
-
 /** The server's refusal when an organization admin changes an owner-level key or service account. */
 export const OWNER_LEVEL_API_KEY_MESSAGE =
   "Only the organization owner can manage keys and service accounts that manage people, keys or billing.";

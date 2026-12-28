@@ -11,14 +11,48 @@ import {
   WorkClaimSubjectType,
   normalizeWorkClaimCanonicalKey,
   normalizeWorkClaimNamespace,
+  type SessionListCountsRequest,
 } from "@opengeni/contracts";
+import { SESSION_LIST_COUNTS_MAX_IDS } from "@opengeni/contracts/session-list-counts";
 import {
   SESSION_LIST_MAX_SESSION_IDS,
+  SESSION_PROJECT_PREVIEW_MAX_CHATS,
+  SESSION_PROJECT_PREVIEW_MAX_PROJECTS,
   type SessionDiscoveryCursor,
   decodeSessionListCursor,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+
+/** The parameters of `view=project_chats`: which projects, and how many chats of each. */
+export function sessionProjectChatsQuery(query: Record<string, string>): {
+  channelIds: string[];
+  limit: number;
+} {
+  const ids = (query.channelIds ?? "").split(",");
+  if (
+    ids.length > SESSION_PROJECT_PREVIEW_MAX_PROJECTS ||
+    ids.some((id) => !z.string().uuid().safeParse(id).success)
+  )
+    throw new HTTPException(400, {
+      message: `channelIds must be 1 to ${SESSION_PROJECT_PREVIEW_MAX_PROJECTS} comma-separated project ids`,
+    });
+  const limit = z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(SESSION_PROJECT_PREVIEW_MAX_CHATS)
+    .default(SESSION_PROJECT_PREVIEW_MAX_CHATS)
+    .safeParse(query.limit);
+  if (!limit.success)
+    throw new HTTPException(400, {
+      message: `limit must be 1 to ${SESSION_PROJECT_PREVIEW_MAX_CHATS} chats per project`,
+    });
+  return {
+    channelIds: [...new Set(ids.map((id) => id.toLowerCase()))],
+    limit: limit.data,
+  };
+}
 
 export function sessionListQuery(
   query: Record<string, string>,
@@ -36,6 +70,8 @@ export function sessionListQuery(
   pinsOnly: boolean;
   includePinned: boolean;
   includeTotals: boolean;
+  counts: SessionListCountsRequest | undefined;
+  treeStats: "children" | undefined;
   needsYouOnly: boolean;
   contentArchivedOnly: boolean;
   mineOnly: boolean;
@@ -311,6 +347,8 @@ export function sessionListQuery(
     pinsOnly,
     includePinned,
     includeTotals,
+    counts: sessionListCountsQuery(query, includeTotals),
+    treeStats: query.treeStats === "children" ? query.treeStats : undefined,
     needsYouOnly,
     contentArchivedOnly,
     mineOnly,
@@ -332,6 +370,40 @@ export function sessionListQuery(
     sessionIds,
     hasPageFilters,
   };
+}
+
+/** Counts take the place of totals, so only a page that asks for totals has them. */
+function sessionListCountsQuery(
+  query: Record<string, string>,
+  includeTotals: boolean,
+): SessionListCountsRequest | undefined {
+  const { counts } = query;
+  if (query.treeStats !== undefined && query.treeStats !== "children")
+    throw new HTTPException(400, { message: 'treeStats must be "children"' });
+  if (counts === undefined) return undefined;
+  if (counts !== "all" && counts !== "changed")
+    throw new HTTPException(400, { message: 'counts must be "all" or "changed"' });
+  if (!includeTotals) throw new HTTPException(400, { message: "counts requires includeTotals" });
+  if (counts === "all") return counts;
+  const after = z.string().datetime().safeParse(query.countsAfter);
+  if (!after.success)
+    throw new HTTPException(400, { message: "countsAfter must come from an earlier answer" });
+  const ids = (name: "countsChanged" | "countsTrees") => {
+    const listed = query[name] ? query[name].split(",") : [];
+    if (listed.some((id) => !z.string().uuid().safeParse(id).success))
+      throw new HTTPException(400, { message: `${name} must be comma-separated session ids` });
+    return [...new Set(listed.map((id) => id.toLowerCase()))];
+  };
+  const request = {
+    after: after.data,
+    changed: ids("countsChanged"),
+    trees: ids("countsTrees"),
+  };
+  if (request.changed.length + request.trees.length > SESSION_LIST_COUNTS_MAX_IDS)
+    throw new HTTPException(400, {
+      message: `counts names at most ${SESSION_LIST_COUNTS_MAX_IDS} sessions; read "all" instead`,
+    });
+  return request;
 }
 
 export type AgentTopologyCursorEnvelope = {

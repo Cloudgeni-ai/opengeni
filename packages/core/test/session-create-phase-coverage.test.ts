@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { parseSync } from "oxc-parser";
 import { measureSessionStartPhase } from "../src/domain/session-start-timing";
+import { moduleSource } from "@opengeni/testing/module-source";
 
-const source = readFileSync(new URL("../src/domain/sessions.ts", import.meta.url), "utf8");
+const source = moduleSource("packages/core/src/domain/sessions");
 const parsed = parseSync("sessions.ts", source);
 expect(parsed.errors).toEqual([]);
 

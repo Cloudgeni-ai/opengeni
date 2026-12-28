@@ -1,6 +1,9 @@
 import { withDatabaseTimingObserver, type DatabaseTimingObservation } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
-import { recordTurnStartupPhase, type TurnStartupPhase } from "../../observability-metrics";
+import {
+  recordTurnStartupPhase,
+  type TurnStartupPhase,
+} from "../../observability-metrics/turn-startup";
 
 const phases = {
   transaction_admission: "claim_transaction_admission",

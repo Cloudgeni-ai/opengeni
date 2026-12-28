@@ -349,4 +349,30 @@ describe("video generation workspace routes", () => {
       await deleteWorkspace(client.db, workspace.workspaceId);
     }
   });
+
+  test("refuses a policy the workspace could never store", async () => {
+    const workspace = await workspaceFixture();
+    try {
+      const authorization = await bearer(workspace, ["workspace:read", "workspace:admin"]);
+      const put = async (change: Record<string, unknown>) => {
+        const response = await app.request(`${settingsUrl(workspace.workspaceId)}/policy`, {
+          method: "PUT",
+          headers: { authorization, "content-type": "application/json" },
+          body: JSON.stringify({
+            expectedRevision: 0,
+            fundingSource: "workspace_gateway",
+            enabledModelIds: [],
+            defaultModelId: null,
+            ...change,
+          }),
+        });
+        return response.status;
+      };
+      expect(await put({ defaultModelId: MODEL_ID })).toBe(422);
+      expect(await put({ expectedRevision: Number.MAX_SAFE_INTEGER })).toBe(409);
+      expect(await put({})).toBe(200);
+    } finally {
+      await deleteWorkspace(client.db, workspace.workspaceId);
+    }
+  });
 });

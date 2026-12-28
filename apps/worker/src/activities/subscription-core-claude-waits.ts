@@ -12,7 +12,7 @@ import {
   wakeSubscriptionCoreProviderCapacityWaiters,
   type SubscriptionCoreProvider,
 } from "@opengeni/db";
-import type { CoreWaitBinding } from "./subscription-core-codex-waits";
+import type { CoreWaitBinding } from "./subscription-core-codex-wait-binding";
 import { refreshBlockedCoreQuotaBeforeReconcile } from "./subscription-core-usage-recheck";
 
 const CLAUDE = SUBSCRIPTION_CORE_CLAUDE as SubscriptionCoreProvider;

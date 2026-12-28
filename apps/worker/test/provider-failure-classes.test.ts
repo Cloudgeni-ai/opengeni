@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { AnthropicRequestError, CompactionProviderResponseError } from "@opengeni/runtime";
 import { APIConnectionError, APIError } from "openai";
+import { PROVIDER_UNREACHABLE_RECOVERY_CODE } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import {
-  PROVIDER_UNREACHABLE_RECOVERY_CODE,
-  agentRunFailurePayload,
   isProviderUnreachableFailure,
   isTransientProviderError,
   providerRecoveryCode,
-  providerRecoveryResult,
-  shouldRecoverCompactionProviderFailure,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-errors";
+import { providerRecoveryResult } from "../src/activities/agent-turn/errors/provider-recovery";
+import { shouldRecoverCompactionProviderFailure } from "../src/activities/agent-turn/errors/compaction-recovery";
 import {
   configureWorkerConnectivityProbe,
   probeWorkerConnectivity,

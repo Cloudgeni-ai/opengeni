@@ -6,8 +6,8 @@ import { checkLimit, requireLimit } from "../src/billing/limits";
 import {
   creationInitiatorForGrant,
   initiatingHumanForAllowance,
-  retryFailedSession,
-} from "../src/domain/sessions";
+} from "../src/domain/sessions/initiator";
+import { retryFailedSession } from "../src/domain/sessions/start";
 import type { ApiRouteDeps } from "../src/dependencies";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 // Fake databases have no per-task usage limit state.

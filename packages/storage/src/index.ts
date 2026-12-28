@@ -29,7 +29,6 @@ export type {
 } from "./workspace-archive-spool";
 export * from "./contract";
 export type { ObjectStorageOptions } from "./multipart";
-export { bytesToDataUrl } from "./object-values";
 export { prepareObjectStorageProvider } from "./provider-sdks";
 export * from "./uploads";
 

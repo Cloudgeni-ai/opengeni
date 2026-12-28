@@ -18,6 +18,13 @@
 //! while it sleeps at any level; a restarted agent opens them again when it
 //! checks each network.
 //!
+//! While no agent runs (a restart, an upgrade, a crash) nothing listens,
+//! and the sandbox's own firewall keeps the kernel's refusals from the
+//! guest ([`super::NetworkConfig::sandbox_rules`]): its resolver hears
+//! nothing and asks again, a second later over TCP and a few seconds later
+//! over UDP (5 s with glibc), when the next agent answers. No socket is
+//! kept for it, so none can outlive its sandbox.
+//!
 //! Queries take UDP and TCP (for answers too large for UDP), each forwarded
 //! the same way it came, trying each upstream in turn. An upstream that
 //! answers with a server failure or a refusal has the next one asked, as
@@ -693,12 +700,38 @@ mod tests {
         serving.abort();
     }
 
+    /// UDP and TCP on one local port: `port`, or any other when it is 0 or
+    /// taken. A port free on UDP can be in use on TCP.
+    async fn udp_and_tcp(mut port: u16) -> (UdpSocket, TcpListener) {
+        for _ in 0..100 {
+            let bound = async {
+                let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).await?;
+                let tcp = TcpListener::bind(udp.local_addr()?).await?;
+                std::io::Result::Ok((udp, tcp))
+            };
+            match bound.await {
+                Ok(both) => return both,
+                Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse, "{error}"),
+            }
+            port = 0;
+        }
+        panic!("no port was free on both UDP and TCP");
+    }
+
+    #[tokio::test]
+    async fn an_upstream_takes_another_port_when_its_tcp_port_is_taken() {
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let taken = other.local_addr().unwrap();
+        let (udp, tcp) = udp_and_tcp(taken.port()).await;
+        assert_eq!(udp.local_addr().unwrap(), tcp.local_addr().unwrap());
+        assert_ne!(tcp.local_addr().unwrap(), taken);
+    }
+
     /// An upstream on UDP and TCP that answers every query with answer
     /// code `code` and `marker` after it.
     async fn upstream_answering(code: u8, marker: &'static [u8]) -> SocketAddr {
-        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let (udp, tcp) = udp_and_tcp(0).await;
         let at = udp.local_addr().unwrap();
-        let tcp = TcpListener::bind(at).await.unwrap();
         let answer = move |query: &[u8]| {
             let mut answer = query.to_vec();
             answer[2] |= 0x80;

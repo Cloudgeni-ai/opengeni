@@ -18,7 +18,7 @@ import {
   recordConsumedChildAnswers,
 } from "@opengeni/db";
 import { exactAgentAttemptClaims } from "../sandbox/agent-fleet-context";
-import type { SessionAdminReach } from "./session-admin-access-tools";
+import type { ElsewhereCall, SessionAdminReach } from "./session-admin-access-tools";
 import {
   type OtherWorkspaceSessionTool,
   reachSessionInOtherWorkspace,
@@ -51,7 +51,11 @@ export function createSessionToolHelpers(
   // A not-found-or-denied answer tells an agent how a chat in another
   // workspace is reached, never whether this one exists anywhere else.
   const denialHint =
-    callerSessionId !== null ? sessionToolDenialHint(sessionAdminReach !== null) : undefined;
+    callerSessionId !== null
+      ? sessionToolDenialHint(
+          sessionAdminReach && (sessionAdminReach.inWorkspaceOnly ? "workspace" : "everywhere"),
+        )
+      : undefined;
 
   const explainDenial = (error: unknown): unknown => {
     if (
@@ -71,6 +75,7 @@ export function createSessionToolHelpers(
   const inThisWorkspaceOr =
     <A extends { workspaceId?: string | undefined }, E, R>(
       toolName: OtherWorkspaceSessionTool,
+      toolInput: ElsewhereCall["input"],
       handler: (args: Omit<A, "workspaceId">, extra: E) => Promise<R>,
       adjust?: (value: unknown, args: Omit<A, "workspaceId">) => Promise<unknown>,
     ) =>
@@ -84,6 +89,7 @@ export function createSessionToolHelpers(
           workspaceId,
           toolName,
           arguments: rest as Record<string, unknown>,
+          toolInput,
           ...(adjust ? { adjust: async (value: unknown) => await adjust(value, rest) } : {}),
         });
       }

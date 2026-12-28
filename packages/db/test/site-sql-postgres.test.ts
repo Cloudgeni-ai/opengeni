@@ -19,7 +19,6 @@ import {
   listSiteSqlQueries,
   markSiteSqlRebuilt,
   recordSiteSqlUsage,
-  setSiteSqlEnabled,
   SiteSqlStoreError,
   upsertSiteSqlQuery,
   withRlsContext,
@@ -29,6 +28,7 @@ import {
   type SiteSqlScope,
 } from "../src/index";
 import { rawRows } from "../src/database";
+import { setSiteSqlEnabled } from "./helpers/workspace-rows";
 
 const TABLES = [
   "site_sql_databases",

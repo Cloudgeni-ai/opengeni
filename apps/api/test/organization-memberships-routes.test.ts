@@ -1594,6 +1594,16 @@ describe("organization membership routes", () => {
     );
     expect(settings.status).toBe(200);
     expect(await settings.json()).toMatchObject({ settings: { memoryEnabled: true } });
+    // The maximum idle time before archiving holds on this route too (30 by default).
+    const aboveMaximum = await app.request(
+      `http://x/v1/organizations/${accountId}/workspaces/${sharedWorkspaceId}/settings`,
+      {
+        method: "PATCH",
+        headers: { cookie: "session=present", "content-type": "application/json" },
+        body: JSON.stringify({ sessionArchiveIdleDays: 31 }),
+      },
+    );
+    expect(aboveMaximum.status).toBe(422);
 
     const personalDenied = await app.request(
       `http://x/v1/organizations/${accountId}/workspaces/${personalWorkspaceId}/members/${targetMembershipId}`,

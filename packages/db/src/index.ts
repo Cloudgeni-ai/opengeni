@@ -48,10 +48,12 @@ export * from "./scheduled-task-run-summaries";
 export * from "./session-target";
 export * from "./session-prompt-persona";
 export * from "./personal-instructions";
+export * from "./private-subject";
 export * from "./session-resource-removal";
 export * from "./session-repository-attach";
 export * from "./github-gateway";
 export * from "./active-session-history";
+export * from "./session-image-notes";
 export * from "./session-paste-projection";
 export * from "./session-search-records";
 export * from "./session-first-request-tools";
@@ -126,7 +128,11 @@ export {
   sessionHasToolRouterHistory,
   sessionsWithToolRouterHistory,
 } from "./session-tool-router-history";
-export { effectiveSessionPolicyQuery } from "./session-execution-policy";
+export {
+  effectiveSessionPolicyQuery,
+  readEffectiveSessionPolicies,
+  recentSessionPolicyQuery,
+} from "./session-execution-policy";
 export {
   resolveConnectorActionPolicy,
   connectorActionPolicyDecision,
@@ -144,24 +150,13 @@ export {
 } from "./session-stop";
 export { SESSION_STOPPED_REASON, STOP_HOLD_NEW_INTENT_KINDS } from "./session-input-hold";
 export {
-  lockLiveNativeOriginalOriginTx,
-  type ModalNativeLiveOriginScope,
-  type ModalNativeLiveOriginProjection,
-  type ModalNativeLiveOriginResult,
-} from "./modal-native-live-origin";
-export { SubscriptionAccountChangedError } from "./subscription-account-conflict";
-export {
   abandonSubscriptionCapacityWakeDelivery,
   acquireSubscriptionOperationLease,
   acquireSubscriptionTurnLease,
   assertSubscriptionTurnLeaseCurrent,
-  assertSubscriptionOperationLeaseCurrent,
   claimSubscriptionCapacityWakeDeliveries,
-  createSubscriptionConnection,
   listSubscriptionConnectionsForPlacement,
-  listDueSubscriptionCapacityWaiters,
   markSubscriptionCapacityWakeDelivered,
-  observeSubscriptionCapacityWaiterWake,
   readSubscriptionEffectiveSettings,
   readSubscriptionSessionBinding,
   resolveSubscriptionConnectionId,
@@ -170,12 +165,8 @@ export {
   renewSubscriptionOperationLease,
   renewSubscriptionTurnLease,
   retrySubscriptionCapacityWakeDelivery,
-  upsertSubscriptionCapacityWaiter,
-  wakeSubscriptionCapacityWaiter,
   writeSubscriptionSessionBinding,
-  type SubscriptionCapacityWaiter,
   type SubscriptionCapacityWakeDelivery,
-  type DueSubscriptionCapacityWaiter,
   type SubscriptionOperationKind,
   type SubscriptionOperationLease,
   type SubscriptionOperationLeaseIdentity,
@@ -189,23 +180,11 @@ export {
   withSubscriptionCoreAcceptedTurn,
   type SubscriptionCoreAcceptedTurnAccessResult,
   type SubscriptionCoreAcceptedTurnIdentity,
-  type SubscriptionCoreRefreshResult,
   type SubscriptionCorePlacementWorldRequest,
   type SubscriptionCorePlacementWorldResult,
 } from "./subscription-core-placement-world";
-export {
-  codexSubscriptionAuthorityV2ForAcceptanceInTransaction,
-  codexSubscriptionAuthorityV2ForScheduledTaskInTransaction,
-  persistSubscriptionCodexRefresh,
-  persistSubscriptionCodexRefreshWithPlan,
-  withSubscriptionCoreCodexRefreshLock,
-  withSubscriptionCorePlacementWorld,
-  type SubscriptionCoreCodexRefreshResult,
-} from "./subscription-core-codex-bindings";
-export {
-  getScheduledTaskSubscriptionAuthority,
-  receiverCodexSubscriptionAuthorityV2InTransaction,
-} from "./accepted-subscription-authority";
+export { codexSubscriptionAuthorityV2ForAcceptanceInTransaction } from "./subscription-core-codex-bindings";
+export { getScheduledTaskSubscriptionAuthority } from "./accepted-subscription-authority";
 export {
   OrganizationApiKeyChangedError,
   OrganizationApiKeyWorkspaceScopeError,
@@ -254,6 +233,7 @@ export * from "./subscription-core-codex-catalog";
 export * from "./subscription-settings";
 export {
   readSubscriptionCoreFunding,
+  subscriptionModelNeedsPersonalConnection,
   readSubscriptionCoreReadiness,
 } from "./subscription-core/funding-readiness";
 // The provider-parameterized runtimes, reachable by provider binding (design
@@ -280,10 +260,14 @@ export {
   listSubscriptionCoreServingConnections,
   subscriptionCoreConnectionAllowlist,
   subscriptionCoreConnectionAllowsModel,
-  subscriptionCoreWorkspaceReady,
   type SubscriptionCoreServingConnection,
 } from "./subscription-core/catalog";
 export { SubscriptionCoreError } from "./subscription-core/errors";
+export {
+  SUBSCRIPTION_MODEL_CATALOG_KNOWN_MODEL_MS,
+  subscriptionModelListNames,
+  subscriptionTurnCatalogEntries,
+} from "./subscription-core/known-model-list";
 export * from "./subscription-usage-pool";
 export * from "./subscription-pool-notices";
 export type { SubscriptionCoreProvider } from "./subscription-core/provider";
@@ -296,6 +280,14 @@ export * from "./subscription-core-antigravity-oauth";
 // Claude usage, readiness and admission on the core (design 5.3, Claude
 // track C2a); every caller reads the Claude provider route first.
 export * from "./subscription-core-claude-usage";
+export {
+  type SubscriptionCoreClaudeAdmissionCarrier,
+  type SubscriptionCoreClaudeCatalogReadiness,
+  readSubscriptionCoreClaudeCatalogReadiness,
+  subscriptionCoreClaudeAcceptedAuthorityAdmitsOrganization,
+  subscriptionCoreClaudeCustomModelAdmitted,
+  subscriptionCoreClaudeOrganizationModelAdmitted,
+} from "./subscription-core-claude-admission";
 export * from "./subscription-core-claude-reads";
 export * from "./subscription-core-claude-limit-resets";
 // Provider-neutral operations outside chat (media, transcription, realtime,
@@ -335,12 +327,23 @@ export {
 // Account administration a request proved without an organization membership
 // (configured access key, account-scoped key, signed delegation).
 export {
+  resolveSubscriptionAdministration,
   withSubscriptionAccountAdministrators,
+  type SubscriptionAdministration,
   type SubscriptionAccountAdministratorResolver,
   type SubscriptionAccountAdministratorStamp,
 } from "./subscription-core/account-administrator";
 export * from "./subscription-core-xai-compat";
 export * from "./subscription-core-claude-adapter";
+export {
+  SUBSCRIPTION_CORE_CLAUDE_CLAIMABLE_WINDOW_IDS,
+  SUBSCRIPTION_CORE_CLAUDE_RATE_LIMIT_FALLBACK_MS,
+  SUBSCRIPTION_CORE_CLAUDE_UNKNOWN_RESET_MS,
+  SUBSCRIPTION_CORE_CLAUDE_WINDOW_ALIASES,
+  type SubscriptionCoreClaudeCredential,
+  decodeSubscriptionCoreClaudeQuota,
+  subscriptionCoreClaudeProductModelIds,
+} from "./subscription-core-claude-quota";
 export * from "./subscription-core-claude";
 export * from "./subscription-core-claude-compat";
 // Live usage reads outside a workspace pool: an organization administrator's
@@ -407,7 +410,6 @@ export {
   claimScheduledTaskFire,
   ObsoleteScheduledTaskFire,
   markScheduledTaskTemporalSpecSynced,
-  readScheduledTaskClockRevision,
   SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS,
   type ScheduledTaskFireClaim,
 } from "./scheduled-task-fire-state";
@@ -439,6 +441,7 @@ export {
   type SubscriptionAuthorityCarrier,
 } from "./subscription-core-acceptance-authority";
 export { SessionMessageSearchCursorError } from "./session-message-search";
+export * from "./app-avatar";
 export * from "./artifact-catalog";
 export * from "./site-data";
 export * from "./site-data-badges";
@@ -448,7 +451,6 @@ export * from "./site-publishing";
 export { withSiteRuntimeAdmission } from "./site-runtime-admission";
 export * from "./site-platform";
 export * from "./insights-site-usage";
-export * from "./scheduled-slack-bot-messages";
 export * from "./organization-signup-use-cases";
 export * from "./site-sql";
 export * from "./usage-analytics";
@@ -477,6 +479,7 @@ export {
 export { recordNativeDocumentInspection } from "./session-goal-reports";
 export * from "./connect-attempts";
 export * from "./external-identities";
+export * from "./external-membership-operations";
 export * from "./external-identity-links";
 export * from "./connection-setup-authority";
 export * from "./external-link-work";
@@ -544,8 +547,8 @@ export * from "./workspace-instruction-policies";
 export * from "./organization-instruction-policies";
 export * from "./company-profile";
 export * from "./company-profile-agent-policy";
-export * from "./company-profile-agent-admin";
 export * from "./workspace-learning-policy";
+export * from "./usage-allowance-balance-check";
 export * from "./usage-allowances";
 export * from "./governed-learning-evaluator";
 export * from "./slack-task-policy";
@@ -556,11 +559,8 @@ export * from "./learning-refusals";
 export * from "./session-tool-results";
 export type { SkillSourceReleaseReceipt } from "./skill-source-release";
 export { SkillSourceRemovalAuthorityError } from "./skill-source-release";
-export * from "./memory-governance";
 export * from "./memory-slack-delivery";
-export * from "./scoped-knowledge";
 export * from "./company-brain";
-export * from "./company-brain-governed-writes";
 export * from "./company-brain-context-selection";
 export * from "./task-notes";
 export * from "./session-share-links";
@@ -569,6 +569,7 @@ export * from "./managed-human-provisioning";
 export * from "./managed-user-setup";
 export * from "./signup-heedeo";
 export * from "./signup-network";
+export { replayStoredSignups, type SignupReplayReport } from "./signup-replay";
 export * from "./verified-signup-trial-switch";
 export * from "./managed-auth-new-signups-switch";
 export * from "./nango-integrations";
@@ -577,7 +578,6 @@ export * from "./organization-membership-backfill";
 export * from "./connection-tenancy-backfill";
 export * from "./connection-oauth-client";
 export * from "./generated-images";
-export * from "./model-call-credit-holds";
 export * from "./slack-user-link-access";
 export * from "./slack-routing";
 export * from "./slack-routing-personal-workspace";
@@ -586,7 +586,11 @@ export * from "./video-generation";
 export * from "./session-title-operations";
 export * from "./user-resource-authority";
 export * from "./connection-authority";
-export { interruptedToolCallResult, toolResultCallId } from "./session-tool-call-settlement";
+export {
+  interruptedToolCallEventOutput,
+  interruptedToolCallResult,
+  toolResultCallId,
+} from "./session-tool-call-settlement";
 export { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-crypto";
 export {
   loadIntegrationOAuthPendingState,
@@ -598,12 +602,34 @@ export * from "./workspace-aws-roles";
 export * from "./workspace-cloud-identities";
 export * from "./native-push";
 export * from "./agent-calls";
+export * from "./decision-cards";
+export {
+  type AgentTaskCall,
+  type AgentTaskCallAnswer,
+  type AgentTaskItem,
+  callAgentTasks,
+} from "./agent-tasks/call";
+export { openAgentTasksItem } from "./agent-tasks/after-compaction";
+export type { AgentTaskReach } from "./agent-tasks/reach";
+export { agentTaskRoots, agentTaskTakerFacts, handBackAgentTasks } from "./agent-tasks/takers";
+export { type AgentTaskQuery, readAgentTasks } from "./agent-tasks/read";
+export {
+  agentTaskToStart,
+  type AgentTaskToStart,
+  giveStartedChatItsTask,
+  startedChatsTask,
+} from "./agent-tasks/start";
+export { searchAndSendAgentTaskNews } from "./agent-tasks/deliver";
+export type { AgentTaskScope } from "./agent-tasks/facts";
+export { agentTaskSearchesAvailable, listAgentTaskSearches } from "./agent-tasks/search";
 export * from "./inbox";
 export * from "./vaults";
 export * from "./persistence-errors";
+export { retryDatabaseConnectionLoss } from "./connection-loss-retry";
 export * from "./runtime-posture";
 export * from "./ai-processing-consent";
 export * from "./appearance-preferences";
+export * from "./keyboard-shortcuts";
 export * from "./model-picker-preferences";
 export * from "./entra-sso";
 export * from "./organization-auto-join";
@@ -627,6 +653,7 @@ export * from "./organization-membership-lifecycle";
 export {
   rlsSubjectIdOrEmpty,
   subjectHasLiveWorkspaceAuthorityInScope,
+  withLookupSettingsRestored,
 } from "./workspace-authority";
 export { PERSONAL_WORKSPACE_EXTERNAL_SOURCE } from "./personal-workspace-membership";
 export { memoryTextForStorage } from "./memory-domain";
@@ -647,6 +674,7 @@ export {
 export * from "./memory-domain";
 export * from "./model-catalog";
 export * from "./billing-subscription-operations";
+export { createReadinessPool, type ReadinessPool } from "./database/readiness-pool";
 export {
   createDb,
   sessionListChangesFor,
@@ -703,6 +731,7 @@ export {
   withSiteViewerRlsContext,
   currentSessionRlsActorInitiatingHumanSubjectId,
   withSessionRlsActorContext,
+  withSharedReads,
 } from "./database";
 export { withDatabaseTimingObserver, type DatabaseTimingObservation } from "./database-timing";
 export {
@@ -710,7 +739,6 @@ export {
   DATABASE_AUTHENTICATION_MAX_ATTEMPTS,
   DATABASE_CREDENTIAL_LOG_INTERVAL_MS,
   DATABASE_CREDENTIAL_METRICS,
-  DATABASE_CREDENTIAL_STALE_FAILURE_GRACE_MS,
   DATABASE_LOGIN_ATTEMPT,
   databaseCredentialEventAttributes,
   databaseCredentialEventMessage,
@@ -769,7 +797,7 @@ export {
   organizationUsageWindow,
 } from "./organization-usage";
 export { getScheduledTaskRevisionAuthority } from "./scheduled-task-revision-authority";
-export { GOAL_IDLE_BACKOFF_WAKE_REASON } from "./session-control";
+export { GOAL_IDLE_BACKOFF_WAKE_REASON } from "./session-control/wakes";
 export { definitivelyDeletedSessions, isSessionDefinitivelyDeleted } from "./session-deletion";
 export {
   buildCodexTokenResolver,
@@ -778,12 +806,12 @@ export {
   type CodexAuthDeps,
   type CodexCredentialCooldownKind,
   type CodexCredentialForRun,
-  type CodexCredentialPlanRecheck,
   type CodexCredentialTokens,
   type CodexRateLimitResetCreditsAccountResult,
   type CodexTokenDeadlineClock,
   type CodexTokenDeadlineOptions,
 } from "./codex-token-resolver";
+export { settleSubscriptionRefreshes } from "./subscription-core/background-refresh";
 export {
   ConnectionNotRefreshableError,
   ConnectionRefreshHttpError,
@@ -862,6 +890,8 @@ export { SessionSkillSetMissingError } from "./session-skill-sets";
 export * from "./session-prompt-epochs";
 export * from "./session-secret-redaction";
 export * from "./session-archive";
+export * from "./codemode-answer-files";
+export * from "./session-event-files";
 export * from "./session-unattended";
 export * from "./codemode-operations";
 export * from "./codemode-approvals";
@@ -874,14 +904,15 @@ export * from "./computer-sessions";
 export * from "./browser-identities";
 export * from "./browser-state-artifacts";
 export * from "./browser-auth";
+export * from "./interaction-source-sessions";
 export * from "./browser-downloads";
 export * from "./attached-browser-devices";
 export * from "./interaction-revisions";
-export * from "./interaction-placement-loss";
 export * from "./canonical-human-identities";
 export * from "./managed-auth-session-sets";
 export * from "./organization-recovery";
 export * from "./active-sandbox";
+export * from "./own-machine-chats";
 export * from "./personal-machine-access";
 export * from "./session-tenancy";
 export * from "./governed-learning-activation";
@@ -897,11 +928,13 @@ export * from "./organization-anthropic-api-keys";
 export * from "./workspace-model-key-list-price";
 export * from "./organization-model-defaults";
 export * from "./session-admin-access";
+export * from "./session-access-default";
+export * from "./workspace-access-records";
 export * from "./subscription-core-claude-oauth";
 export {
   setWorkspacePauseTimerInTransaction,
   fireWorkspacePauseTimerInTransaction,
-} from "./session-control";
+} from "./session-control/pause-timer";
 export * from "./feedback";
 export * from "./console";
 export * from "./console-roles";
@@ -938,6 +971,10 @@ export {
   SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT,
 } from "./subscription-core/serving-policy";
 export { readSubscriptionHistoryProvenance } from "./subscription-core/serving-runtime";
+export {
+  isSubscriptionCapacityRefusal,
+  settleSubscriptionTurnCapacityRefusal,
+} from "./subscription-core/turn-refusals";
 export * from "./session-usage-limits";
 export * from "./boot-connect";
 export * from "./teams-conversations";

@@ -10,11 +10,9 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import type { ApiRouteDeps } from "../src";
-import {
-  acceptSessionUserMessage,
-  createSessionForRequest,
-  updateSessionToolPolicy,
-} from "../src/domain/sessions";
+import { acceptSessionUserMessage } from "../src/domain/sessions/accept-message";
+import { createSessionForRequest } from "../src/domain/sessions/create";
+import { updateSessionToolPolicy } from "../src/domain/sessions/tool-policy";
 import { sendAgentSessionMessage } from "../src/application/session-commands";
 
 let shared: SharedTestDatabase;

@@ -42,9 +42,10 @@ is not silently accepted as a writable connection.
 
 ## Capabilities and limits
 
-The official tools are `copy_file`, `create_file`, `download_file_content`,
-`get_file_metadata`, `get_file_permissions`, `list_recent_files`,
-`read_file_content`, and `search_files`.
+The official tools are whatever Google's server lists; its
+[reference](https://developers.google.com/workspace/drive/api/reference/mcp) names
+them. They include `create_file`, `copy_file`, `search_files`, `read_file_content`
+and `download_file_content`.
 
 Opengeni's extensions are `update_file`, `overwrite_file_content`, `move_file`,
 `trash_file`, `restore_file`, `delete_file`, `create_permission`,
@@ -61,8 +62,11 @@ denial never triggers a REST fallback.
 Mutations ask by default. The runtime uses the selected personal connection,
 rechecks live authority before each API request, refuses redirects, and never
 replays an ambiguous mutation. Additional API destinations are restricted to
-specific Drive file, permission, upload and change-feed routes. An official tool
-with the same name as an extension fails discovery until the collision is reviewed.
+specific Drive file, permission, upload and change-feed routes. When Google
+also lists a name Opengeni defines, Opengeni's tool is kept and Google's is left out:
+saved permissions were given for ours, and Google's can do more under the same name
+(its `update_file` also moves files). Google's `update_file` and `trash_file` were
+compared this way; any other overlap logs `mcp_tool_name_overlap` with the names.
 
 ## Recurring work
 

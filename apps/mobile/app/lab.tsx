@@ -18,6 +18,7 @@ import {
   type MachineMoveChat,
 } from "@opengeni/react/machine-request-model";
 import { buildTimeline } from "@opengeni/react/session";
+import { DecisionCardLinkProvider } from "@opengeni/react/timeline-model";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import type {
   ChatClient,
@@ -41,6 +42,10 @@ import { AppThemeProvider } from "@/theme";
 type Params = { scenario?: LabScenarioId; scheme?: "light" | "dark"; chrome?: string };
 
 const labSend = async () => true;
+
+/** The scenario's one card that still waits for the person. */
+const LAB_WAITING_CARDS = [{ id: "card-rollout" }];
+const openLabCards = () => router.push("/lab-cards");
 
 /** A private chat that can take a Send, with the owner's machine consent. */
 const labChat = (): MachineMoveChat => ({
@@ -257,28 +262,30 @@ function LabBody({ params, scheme }: { params: Params; scheme: "light" | "dark" 
       ) : null}
       {/* Picks in interactive answers "send" without leaving the lab. */}
       <InteractiveAnswerProvider send={labSend} scope={`lab-${scenario.id}`}>
-        <MessageTimeline
-          key={scenario.id}
-          events={scenario.events}
-          status={scenario.running ? "running" : "idle"}
-          renderMarkdown={renderMarkdown}
-          onCopy={(text) => void copyText(text)}
-          contentInsetTop={showChrome ? 16 : 64 - insets.top}
-          onAnnotate={addAnnotation}
-          draftAnnotations={annotations}
-          onDraftAnnotationSelect={selectAnnotation}
-          annotationRevealRef={reveal}
-          renderAuthNeeded={renderAuthNeeded}
-          trailing={
-            questions.length > 0 ? (
-              <HumanInputCard
-                requests={questions}
-                renderMarkdown={renderMarkdown}
-                onSubmit={() => undefined}
-              />
-            ) : undefined
-          }
-        />
+        <DecisionCardLinkProvider waiting={LAB_WAITING_CARDS} onOpen={openLabCards}>
+          <MessageTimeline
+            key={scenario.id}
+            events={scenario.events}
+            status={scenario.running ? "running" : "idle"}
+            renderMarkdown={renderMarkdown}
+            onCopy={(text) => void copyText(text)}
+            contentInsetTop={showChrome ? 16 : 64 - insets.top}
+            onAnnotate={addAnnotation}
+            draftAnnotations={annotations}
+            onDraftAnnotationSelect={selectAnnotation}
+            annotationRevealRef={reveal}
+            renderAuthNeeded={renderAuthNeeded}
+            trailing={
+              questions.length > 0 ? (
+                <HumanInputCard
+                  requests={questions}
+                  renderMarkdown={renderMarkdown}
+                  onSubmit={() => undefined}
+                />
+              ) : undefined
+            }
+          />
+        </DecisionCardLinkProvider>
       </InteractiveAnswerProvider>
       {annotations.length > 0 ? (
         <View style={{ padding: 12, paddingBottom: insets.bottom + 12 }}>

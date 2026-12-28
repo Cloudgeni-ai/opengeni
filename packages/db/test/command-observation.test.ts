@@ -11,10 +11,10 @@ import {
 } from "../src";
 import {
   observeSessionBackgroundCommandCompletion as observe,
-  readSessionBackgroundCommandOutput as read,
   getSessionBackgroundCommand,
   backgroundCommandActivityForSessions,
-} from "../src/session-background-commands";
+} from "../src/session-background-commands/commands";
+import { readSessionBackgroundCommandOutput as read } from "../src/session-background-commands/output-pages";
 import { appendSessionCommandOutput } from "../src/session-command-output";
 
 let shared: SharedTestDatabase;
@@ -284,7 +284,7 @@ test("already claimed notification and history remain byte-for-byte unchanged", 
   const command = await connected();
   await settleConnectedMachineSessionBackgroundCommand(client.db, command);
   const historyId = crypto.randomUUID();
-  await shared.admin`insert into session_history_items ${shared.admin({ id: historyId, account_id: accountId, workspace_id: workspaceId, session_id: sessionId, position: 900, item: shared.admin.json({ type: "message", role: "user", content: "claimed result" }) })}`;
+  await shared.admin`insert into session_history_items ${shared.admin({ id: historyId, account_id: accountId, workspace_id: workspaceId, session_id: sessionId, position: 900, item_ordered: shared.admin.json({ type: "message", role: "user", content: "claimed result" }) })}`;
   await shared.admin`update session_system_updates set state=${"delivered"},delivered_history_item_id=${historyId},delivered_at=now() where source_id=${command.commandId}`;
   const before =
     await shared.admin`select row_to_json(u) as value from session_system_updates u where source_id=${command.commandId}`;

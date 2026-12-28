@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   Agent,
@@ -25,7 +26,6 @@ import {
   type TurnHistorySinkDeps,
 } from "../src/activities/agent-turn/history-sink";
 import { checkpointHistoryBeforeProviderDispatch } from "../src/activities/agent-turn/provider-dispatch-barrier";
-import { prepareRunInput } from "@opengeni/runtime";
 
 const checkpoint = { type: "compaction", encrypted_content: "offline-checkpoint" };
 const message = (content: string) => ({ type: "message", role: "user", content });
@@ -34,44 +34,6 @@ const seed = [
   checkpoint,
   message("Investigate"),
 ];
-
-test("legacy approval resume establishes ownership before measuring the saved prefix", async () => {
-  let executions = 0;
-  const gated = tool({
-    name: "gated",
-    description: "Approval fixture",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
-    strict: false,
-    needsApproval: true,
-    execute: async () => {
-      executions++;
-      return "approved result";
-    },
-  });
-  const model = new ScriptedModel([
-    { output: [functionCall("gated", {}, "approval-call")] },
-    { output: [assistantMessage("approved answer")] },
-  ]);
-  const agent = new Agent({ name: "approval-resume", model, tools: [gated] });
-  const runner = new Runner({ tracingDisabled: true });
-  const first = await runner.run(agent, seed as AgentInputItem[], { historyOwnership: "external" });
-  expect(executions).toBe(0);
-  const legacy = JSON.parse(first.state.toString());
-  delete legacy.historyOwnership;
-  const prepared = await prepareRunInput(agent, {
-    kind: "approval",
-    serializedRunState: JSON.stringify(legacy),
-    approvalId: "approval-call",
-    decision: "approve",
-  });
-  expect(prepared.persistedHistoryCount).toBe(seed.length);
-  const guard = new HistoryPrefixGuard();
-  guard.seed(seed, seed.length);
-  const result = await runner.run(agent, prepared.input, { historyOwnership: "external" });
-  expect(executions).toBe(1);
-  expect(() => guard.verify(result.history as Array<Record<string, unknown>>)).not.toThrow();
-  expect(result.history.slice(0, seed.length)).toEqual(seed);
-});
 
 test("a first message may seed an empty durable prefix", () => {
   const sink = createTurnHistorySink({
@@ -84,15 +46,22 @@ test("a first message may seed an empty durable prefix", () => {
 test("rejects history shrinkage and same-length replacement, including a long turn hiding the shrinkage", () => {
   const guard = new HistoryPrefixGuard();
   guard.seed(seed, seed.length);
-  expect(() => guard.verify(seed.slice(125))).toThrow("durable prefix changed");
-  expect(() => guard.verify([...seed.slice(125), ...seed])).toThrow("durable prefix changed");
-  expect(() => guard.verify([message("changed"), ...seed.slice(1)])).toThrow(
+  expect(() => guard.verify(seed.slice(125), DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toThrow(
     "durable prefix changed",
   );
+  expect(() =>
+    guard.verify([...seed.slice(125), ...seed], DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+  ).toThrow("durable prefix changed");
+  expect(() =>
+    guard.verify(
+      [message("changed"), ...seed.slice(1)],
+      DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+    ),
+  ).toThrow("durable prefix changed");
   const next = [...seed, assistantMessage("answer")];
-  const keys = guard.verify(next);
+  const keys = guard.verify(next, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS);
   guard.acknowledge(keys, next.length);
-  expect(guard.verify(next)).toEqual(keys);
+  expect(guard.verify(next, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).toEqual(keys);
 });
 
 for (const ownership of ["external", "sdk"] as const) {

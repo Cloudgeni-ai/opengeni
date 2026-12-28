@@ -30,12 +30,3 @@ export function probeErrorSummary(error: unknown): string {
   }
   return "unknown error";
 }
-
-export function discardResponseBody(body: unknown): void {
-  if (!body || typeof body !== "object") return;
-  if ("destroy" in body && typeof body.destroy === "function") {
-    body.destroy();
-  } else if ("cancel" in body && typeof body.cancel === "function") {
-    (body.cancel() as Promise<void>).catch(() => undefined);
-  }
-}

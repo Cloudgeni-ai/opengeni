@@ -8,7 +8,10 @@ import {
   ensureWorkspaceByExternalIdentity,
   findWorkspaceByExternalIdentity,
   listSharedWorkspacesForAccount,
+  updateWorkspace,
+  WorkspaceExternalIdentityConflictError,
   WorkspaceLimitExceededError,
+  WorkspaceSlugConflictError,
   type DbClient,
 } from "../src";
 
@@ -111,6 +114,76 @@ describe("external workspace provisioning", () => {
         kind: "shared",
       },
     });
+  });
+
+  test("identical simultaneous calls with a slug create one workspace", async () => {
+    if (!shared || !client) return;
+    const accountId = await createAccount("External provisioning slug race");
+    for (let round = 0; round < 20; round += 1) {
+      const externalId = `tenant-${round}`;
+      const results = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          ensureWorkspaceByExternalIdentity(client!.db, {
+            accountId,
+            externalSource: "slug-race",
+            externalId,
+            name: "Tenant",
+            slug: externalId,
+          }),
+        ),
+      );
+      expect(new Set(results.map((result) => result.workspace.id)).size).toBe(1);
+      expect(results.filter((result) => result.created)).toHaveLength(1);
+      const [counts] = await shared.admin<Array<{ workspaces: number; controls: number }>>`
+        select count(*)::int as workspaces, count(control.workspace_id)::int as controls
+        from workspaces workspace
+        left join workspace_inference_controls control on control.workspace_id = workspace.id
+        where workspace.account_id = ${accountId} and workspace.external_id = ${externalId}`;
+      expect(counts).toEqual({ workspaces: 1, controls: 1 });
+    }
+  }, 60_000);
+
+  test("a value another workspace uses is a named conflict that leaves the caller's transaction usable", async () => {
+    if (!client) return;
+    const accountId = await createAccount("Workspace slug conflicts");
+    const identity = { accountId, externalSource: "slug-conflict", externalId: "first" };
+    const first = await ensureWorkspaceByExternalIdentity(client.db, {
+      ...identity,
+      name: "First",
+      slug: "taken",
+    });
+    const second = await client.db.transaction(async (tx) => {
+      const transaction = tx as unknown as DbClient["db"];
+      const ensure = (slug: string) =>
+        ensureWorkspaceByExternalIdentity(transaction, {
+          ...identity,
+          externalId: "second",
+          name: "Second",
+          slug,
+        });
+      const create = (input: { slug?: string; externalSource?: string; externalId?: string }) =>
+        createWorkspace(transaction, { accountId, name: "Direct", ...input });
+      await expect(ensure("taken")).rejects.toBeInstanceOf(WorkspaceSlugConflictError);
+      await expect(create({ slug: "taken" })).rejects.toBeInstanceOf(WorkspaceSlugConflictError);
+      await expect(
+        create({ externalSource: identity.externalSource, externalId: identity.externalId }),
+      ).rejects.toBeInstanceOf(WorkspaceExternalIdentityConflictError);
+      return await ensure("free");
+    });
+    expect(second).toMatchObject({ created: true, workspace: { slug: "free" } });
+    expect(await countWorkspacesForAccount(client.db, accountId)).toBe(2);
+    await expect(
+      updateWorkspace(client.db, second.workspace.id, { slug: "taken" }),
+    ).rejects.toBeInstanceOf(WorkspaceSlugConflictError);
+    // The same slug stays free in another organization.
+    const elsewhere = await ensureWorkspaceByExternalIdentity(client.db, {
+      ...identity,
+      accountId: await createAccount("Workspace slug elsewhere"),
+      name: "Elsewhere",
+      slug: "taken",
+    });
+    expect(elsewhere.created).toBe(true);
+    expect(elsewhere.workspace.id).not.toBe(first.workspace.id);
   });
 
   test("the same external identity maps independently in each organization", async () => {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ChatSession as Session } from "@opengeni/sdk";
+import { sessionListEntry, type ChatSession as Session } from "@opengeni/sdk";
 import { createSessionListCache, withSessionRow } from "./session-list-cache";
 
 const row = (id: string, patch: Partial<Session> = {}) =>
@@ -53,4 +53,53 @@ test("lists below an open chat follow its row as soon as it changes", () => {
   // A workspace with no list shown yet has nothing to keep current.
   rememberSessionRow(row("elsewhere", { workspaceId: "unseen" }), { created: true });
   expect(cachedLists("unseen")).toEqual({});
+});
+
+test("a change to the menu's rows builds on the newest read, not on what was last drawn", () => {
+  const { cachedLists, rememberLists, subscribeLists, updateSessions } = createSessionListCache();
+  const ids = () => cachedLists("work").sessions?.sessions.map((each) => each.id);
+  // Nothing read yet: there are no rows to change.
+  updateSessions("work", () => ({ pinned: [], sessions: [row("early")] }));
+  expect(ids()).toBeUndefined();
+  // The menu's first read shows, then the quieter projects' rows join it.
+  rememberLists("work", { sessions: { pinned: [], sessions: [row("busy")] } });
+  rememberLists("work", { sessions: { pinned: [], sessions: [row("busy"), row("quiet")] } });
+  let drawn: string[] = [];
+  let told = 0;
+  subscribeLists("work", (next) => {
+    told += 1;
+    drawn = next.sessions?.sessions.map((each) => each.id) ?? [];
+  });
+  updateSessions("work", (current) => ({
+    ...current,
+    sessions: [...current.sessions, row("more")],
+  }));
+  expect(ids()).toEqual(["busy", "quiet", "more"]);
+  expect(drawn).toEqual(["busy", "quiet", "more"]);
+  // A change that changes nothing wakes no one.
+  updateSessions("work", (current) => current);
+  expect(told).toBe(1);
+});
+
+test("the menu's rows follow an open chat, keeping what its full session doesn't say", () => {
+  const { cachedLists, rememberLists, rememberSessionRow } = createSessionListCache();
+  const full = (id: string, patch: Partial<Session> = {}) =>
+    row(id, { metadata: {}, titleSource: "user", ...patch } as Partial<Session>);
+  const pinned = { ...sessionListEntry(full("pinned")), pinned: true, unread: true };
+  rememberLists("work", {
+    sessions: { pinned: [pinned], sessions: [sessionListEntry(full("used"))] },
+  });
+  const rows = () => cachedLists("work").sessions!;
+  rememberSessionRow(full("used", { title: "Renamed" }));
+  // The row draws the summary's title, so that is what has to change.
+  expect(rows().sessions[0]).toMatchObject({ id: "used", displayTitle: "Renamed" });
+  rememberSessionRow(full("pinned", { title: "Still pinned" }));
+  expect(rows().pinned[0]).toMatchObject({
+    displayTitle: "Still pinned",
+    pinned: true,
+    unread: true,
+  });
+  // A chat just started joins as a summary row too.
+  rememberSessionRow(full("new", { title: "New chat" }), { created: true });
+  expect(rows().sessions[0]).toMatchObject({ id: "new", displayTitle: "New chat" });
 });

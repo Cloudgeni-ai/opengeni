@@ -17,6 +17,7 @@ import {
   useCapabilityPageSlot,
 } from "@/components/capabilities/capability-page-slot";
 import { customApiConnectionLabel } from "@/components/capabilities/custom-api-flow";
+import { ORGANIZATION_SKILL_UPDATE_NOTICE } from "@opengeni/react/app/lib/organization-skill-updates";
 import { SkillSourcePage } from "@/components/capabilities/skill-source-page";
 import {
   pluginComponentConnections,
@@ -42,6 +43,7 @@ export function SourceImportDialog({
   state,
   connections,
   canManage,
+  canUpdateOrganizationSkills,
   publicSkillSources = true,
   onOpenChange,
   onKindChange,
@@ -54,6 +56,7 @@ export function SourceImportDialog({
   state: SourceImportState;
   connections: ConnectionMetadata[] | null;
   canManage: boolean;
+  canUpdateOrganizationSkills: boolean;
   /** False where the deployment turned public Skill import off: only a Plugin is offered. */
   publicSkillSources?: boolean;
   onOpenChange: (open: boolean) => void;
@@ -67,6 +70,8 @@ export function SourceImportDialog({
   const busy = state.phase === "previewing" || state.phase === "installing";
   const review = state.skillPreview || state.pluginPreview;
   const validationError = sourceImportValidationError(state);
+  const updateLocked =
+    state.skillPreview?.belongsToOrganization === true && !canUpdateOrganizationSkills;
 
   // Opening a skill from the catalog is a page (`?open=skill-source:<url>`),
   // not a dialog. The URL-paste import stays a short dialog.
@@ -107,6 +112,7 @@ export function SourceImportDialog({
           error={state.error}
           validationError={state.skillPreview ? validationError : null}
           canManage={canManage}
+          updateLocked={updateLocked}
           onInstall={onInstall}
           onRetry={onPreview}
           onBack={() => {
@@ -254,6 +260,7 @@ export function SourceImportDialog({
           <SkillReview
             state={state}
             canManage={canManage}
+            updateLocked={updateLocked}
             busy={busy}
             validationError={validationError}
             onInstall={onInstall}
@@ -282,6 +289,7 @@ export function SourceImportDialog({
 function SkillReview({
   state,
   canManage,
+  updateLocked,
   busy,
   validationError,
   onInstall,
@@ -289,6 +297,8 @@ function SkillReview({
 }: {
   state: SourceImportState;
   canManage: boolean;
+  /** The Skill belongs to the organization, and this person can't update it. */
+  updateLocked: boolean;
   busy: boolean;
   validationError: string | null;
   onInstall: () => void;
@@ -316,6 +326,9 @@ function SkillReview({
           ))}
         </ul>
       </details>
+      {updateLocked ? (
+        <p className="m-0 text-sm leading-6 text-fg-muted">{ORGANIZATION_SKILL_UPDATE_NOTICE}</p>
+      ) : null}
       <DialogFooter className="sticky bottom-0 border-t border-border bg-bg py-3">
         <a
           href={preview.sourceUrl}
@@ -330,14 +343,16 @@ function SkillReview({
             Back
           </Button>
         ) : null}
-        <Button
-          type="button"
-          onClick={onInstall}
-          disabled={!canManage || busy || !!validationError}
-        >
-          {busy ? <Loader2Icon className="animate-spin" /> : null}
-          {preview.installed ? "Update" : "Install"}
-        </Button>
+        {updateLocked ? null : (
+          <Button
+            type="button"
+            onClick={onInstall}
+            disabled={!canManage || busy || !!validationError}
+          >
+            {busy ? <Loader2Icon className="animate-spin" /> : null}
+            {preview.installed ? "Update" : "Install"}
+          </Button>
+        )}
       </DialogFooter>
     </div>
   );

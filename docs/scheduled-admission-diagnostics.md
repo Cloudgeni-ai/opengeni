@@ -12,6 +12,13 @@ require the scheduled authority and owner triggers from migrations 0275 and 0478
 Historical migration fixtures that deliberately withhold those prerequisites
 must replay this migration after them, just like an ordered production upgrade.
 
+The person's own GitHub account is refused the same way, with server
+`github:personal`, no connection id and the reason `account_inactive` (no active
+account of theirs matches the schedule's repositories) or
+`selection_unavailable` (what they chose no longer covers what the schedule
+uses). Admission reads this from the database, never from GitHub, so an outage
+there doesn't refuse a run.
+
 The worker records a refusal only for the exact active task revision and digest.
 An existing receipt wins concurrent delivery: refused occurrences remain refused,
 and accepted occurrences retain their existing recovery path. A diagnostic row
@@ -65,8 +72,8 @@ runs from before the last edit or resume do not count):
 - When no later run can start until a person acts, the schedule pauses itself
   in the same pass (Temporal follows through the schedule outbox) and its owner
   gets one inbox/phone notice naming the schedule, the reason and what would
-  unblock it. That covers a pinned connected account that can no longer be used
-  (`admissionDiagnostic`), any non-retryable refusal above, a paused chat
+  unblock it. That covers a pinned connected account or the owner's own GitHub
+  account that can no longer be used (`admissionDiagnostic`), any non-retryable refusal above, a paused chat
   (`scheduled_session_paused`), a chat that ended or no longer exists
   (`session_cancelled` outside new-chat-per-run mode,
   `scheduled_target_session_unavailable`), an unavailable model, an agent
@@ -121,6 +128,15 @@ in, else its most recent run's chat. It is withdrawn when a later run succeeds o
 a person resumes, pauses or deletes the schedule. `GET /scheduled-tasks` and
 `GET /scheduled-tasks/:id` return the current `blocker` (`state` `paused` or
 `notified`, `reason`, `message`, `runId`, `since`), and the schedule page shows it.
+
+The text says in plain words what stopped the run and what to do, from the
+refusal or the failed turn's recorded code (`turn_failure`); only a failure
+without a wording points to the run. For an event run it also says that the
+event isn't tried again. Every API process delivers pending notices, so a
+notice is taken and its event written in one transaction: it is posted once,
+and one whose text changed meanwhile waits for its own delivery. An agent's or
+schedule's notice reaches the phones of a person who has agent notifications
+on for that phone; the inbox item is there either way.
 
 ### Owner notices
 

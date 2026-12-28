@@ -42,6 +42,7 @@ const permissionGroupAssignments: Record<Permission, string> = {
   "secrets:list": "Secrets",
   "secrets:read": "Secrets",
   "secrets:write": "Secrets",
+  "secrets:personal": "Secrets",
   "secrets:use": "Secrets",
   "mcp_servers:attach": "Sessions",
   "github:manage": "GitHub",
@@ -106,17 +107,6 @@ export function buildApiKeyPermissionGroups(): PermissionGroup[] {
     return index === -1 ? permissionGroupOrder.length : index;
   };
   return groups.sort((a, b) => rank(a.label) - rank(b.label));
-}
-
-// Lazy on purpose: this module lands in a shared chunk, and an eager
-// module-scope `Permission.options` read crashes the whole chunk with a TDZ
-// error whenever the bundler's chunk graph puts the contracts enum later in
-// the evaluation order (adding a new lazy route re-clusters chunks and did
-// exactly that). Computing on first use is immune to chunk-order changes.
-let cachedApiKeyPermissionGroups: PermissionGroup[] | null = null;
-export function apiKeyPermissionGroups(): PermissionGroup[] {
-  cachedApiKeyPermissionGroups ??= buildApiKeyPermissionGroups();
-  return cachedApiKeyPermissionGroups;
 }
 
 // The API's ensureDelegablePermissions rule (shared through contracts):

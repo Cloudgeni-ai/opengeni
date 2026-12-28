@@ -62,13 +62,13 @@ import {
 import { parseExecResponseBanner } from "../../../packages/runtime/src/sandbox/exec-banner";
 import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
 import type { ActivityServices } from "../src/activities/types";
+import { maybePersistWarmWorkspaceSnapshot } from "../src/sandbox-resume/workspace-snapshot";
+import { resumeBoxForTurn } from "../src/sandbox-resume/resume";
 import {
-  maybePersistWarmWorkspaceSnapshot,
-  resumeBoxForTurn,
   sandboxLeaseHolderIdForAttempt,
   type ResumedTurnSandbox,
-} from "../src/sandbox-resume";
-import { wrapTurnBoxWithRouting } from "../src/sandbox-routing";
+} from "../src/sandbox-resume/services";
+import { wrapTurnBoxWithRouting } from "../src/sandbox-routing/wrap-turn-box";
 import {
   assertRotationEvidence,
   assertSupervisedCanaryCommand,

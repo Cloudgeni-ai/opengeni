@@ -38,6 +38,41 @@
    layered over the fill instead of replacing it. */
 @utility og-hover-layer {
   background-image: linear-gradient(var(--og-color-hover), var(--og-color-hover));
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+
+/* What quiet text is on each surface. Subtle (tertiary) text reads on the page
+   and Surface 1-2; on a raised fill (Surface 3, the selected row, the hover
+   wash) it would fall under 4.5:1, so there it takes the muted step. The fill
+   utilities say which one applies to everything inside them, in every state
+   they are used with (`hover:`, `data-[state=open]:`), and an opaque lower
+   surface inside a raised one returns to subtle. The public token itself never
+   changes, so a menu opened from a selected row starts afresh. A raised fill
+   not painted by these utilities (a translucent `/90`, a `var()`) adds
+   `og-raised` beside it. */
+@utility bg-og-surface-3 {
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+@utility bg-og-selection {
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+@utility bg-og-hover {
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+@utility og-raised {
+  --_og-fg-subtle: var(--og-color-fg-muted);
+}
+@utility bg-og-canvas {
+  --_og-fg-subtle: initial;
+}
+@utility bg-og-bg {
+  --_og-fg-subtle: initial;
+}
+@utility bg-og-surface-1 {
+  --_og-fg-subtle: initial;
+}
+@utility bg-og-surface-2 {
+  --_og-fg-subtle: initial;
 }
 
 /* Fade only the dimming, not the panel nested inside it. Radix's portal and
@@ -278,7 +313,7 @@
   --color-og-fg: var(--og-color-fg);
   --color-og-fg-label: var(--og-color-fg-label);
   --color-og-fg-muted: var(--og-color-fg-muted);
-  --color-og-fg-subtle: var(--og-color-fg-subtle);
+  --color-og-fg-subtle: var(--_og-fg-subtle, var(--og-color-fg-subtle));
 
   --color-og-accent: var(--og-color-accent);
   --color-og-accent-strong: var(--og-color-accent-strong);
@@ -498,7 +533,7 @@
    activity→turn remounted and duration/facets caught up. */
 @keyframes og-settle-chip {
   from {
-    background-color: color-mix(in oklch, var(--color-og-surface-1, transparent) 55%, transparent);
+    background-color: color-mix(in oklch, var(--og-color-surface-1, transparent) 55%, transparent);
   }
   to {
     background-color: transparent;
@@ -808,6 +843,12 @@
     display: none;
   }
 
+  /* The group shrinks so the explanation wraps and Send stays on screen. */
+  .og-composer-footer[data-footer-transcription-attention] .og-composer-actions {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
   .og-composer-footer
     [data-transcription-attention]
     :is(.og-transcription-recovered-label, .og-transcription-error-label) {
@@ -837,9 +878,79 @@
     flex-shrink: 0;
   }
 
+  /* A call's capsule is as wide as what it holds, beside Send. */
+  .og-composer-footer[data-footer-realtime-attention] .og-realtime-control[data-call-open] {
+    flex-grow: 0;
+    margin-left: auto;
+  }
+
   .og-composer-footer [data-realtime-attention] .og-realtime-failure-label {
     max-width: none;
     -webkit-line-clamp: 3;
+  }
+
+  /* While a call says that it is reconnecting, nobody hears either side: the
+     mute buttons give their room to the words. */
+  .og-composer-footer .og-realtime-control[data-reconnecting] .og-realtime-mutes {
+    display: none;
+  }
+
+  /* A live call that says what is wrong keeps only the microphone's mute: the
+     person can still be heard. */
+  .og-composer-footer
+    .og-realtime-control[data-live-notice]
+    .og-realtime-mutes
+    > div
+    > :not(:first-child) {
+    display: none;
+  }
+
+  /* A long "End call", or any beside the long words about a camera, keeps its
+     icon and accessible name. */
+  .og-composer-footer[data-footer-realtime-attention]
+    .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"])
+    .og-realtime-end-label {
+    display: none;
+  }
+
+  /* A call that says something has the microphone; idle dictation gives its
+     room to the words. */
+  .og-composer-footer[data-footer-realtime-busy]
+    [data-transcription-status]:not(
+      [data-transcription-capturing],
+      [data-transcription-attention]
+    ) {
+    display: none;
+  }
+
+  .og-composer-footer .og-realtime-busy-text {
+    max-height: 3.75em;
+  }
+
+  .og-composer-footer .og-realtime-notice-text {
+    -webkit-line-clamp: 3;
+  }
+
+  .og-composer-footer .og-realtime-busy-reason {
+    white-space: normal;
+  }
+}
+
+/* The narrowest rows: the voice menu's arrow waits until the words are gone,
+   unless its menu is open and hangs from it. So do both mutes, for the few
+   seconds that a call says the camera isn't allowed. */
+@media (max-width: 359.98px) {
+  .og-composer-footer
+    .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
+    .og-realtime-model-trigger,
+  .og-composer-footer .og-realtime-control[data-live-notice="camera"] .og-realtime-mutes {
+    display: none;
+  }
+
+  .og-composer-footer
+    .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
+    .og-realtime-primary {
+    border-radius: var(--og-radius-full);
   }
 }
 

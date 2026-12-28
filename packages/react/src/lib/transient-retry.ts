@@ -69,13 +69,6 @@ export function connectionActionNotice(t: OpenGeniText, cause: ConnectionNoticeC
 export const OPENGENI_UPDATING_NOTICE = (t: OpenGeniText) =>
   t("lib.transientRetry.opengeniIsUpdatingWeLl");
 
-/**
- * An explicit action that failed while Opengeni is updating.
- * @deprecated Name the actual cause with {@link connectionActionNotice}.
- */
-export const OPENGENI_UPDATING_ACTION_NOTICE = (t: OpenGeniText) =>
-  t("lib.transientRetry.actionMayNotHaveGoneThrough");
-
 const actionFailures = new WeakSet<object>();
 
 /** Record that `error` is the failure of an explicit action, not a background read or save. */

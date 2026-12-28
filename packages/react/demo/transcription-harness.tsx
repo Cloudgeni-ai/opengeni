@@ -66,6 +66,12 @@ function toneStream(): MediaStream {
 }
 
 function installBrowserFixtures(mode: FixtureMode) {
+  // The browser's own recorder, handing over its audio in short pieces so the
+  // tests need not wait out the product's five-second ones.
+  const startRecorder = MediaRecorder.prototype.start;
+  MediaRecorder.prototype.start = function start(timeslice) {
+    startRecorder.call(this, timeslice === undefined ? undefined : Math.min(timeslice, 250));
+  };
   Object.defineProperty(navigator, "mediaDevices", {
     configurable: true,
     value: {
@@ -274,7 +280,7 @@ function App() {
   return (
     <main
       data-transcription-harness
-      className="mx-auto flex min-h-screen max-w-3xl flex-col justify-end gap-4 p-4"
+      className="og-root mx-auto flex min-h-screen max-w-3xl flex-col justify-end gap-4 p-4"
     >
       <h1 className="text-og-sm font-medium text-og-fg">Voice input fixture</h1>
       <p className="text-og-xs text-og-fg-muted">

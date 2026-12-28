@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   isModalTaskExecStartPreDispatchUnavailableError,
   isModalCommandStartOutcomeUnknownError,
-} from "../src/sandbox/providers/modal";
+} from "../src/sandbox/providers/modal/exec-errors";
 import {
   ModalCommandStartOutcomeUnknownError,
   getModalCommandStartInvocation,

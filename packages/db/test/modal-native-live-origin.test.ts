@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import {
   lockLiveNativeOriginalOriginTx,
   type ModalNativeLiveOriginScope,
-} from "../src/modal-native-live-origin";
+} from "./helpers/modal-native-live-origin";
 import type { Database } from "../src/database";
 
 function scope(): ModalNativeLiveOriginScope {

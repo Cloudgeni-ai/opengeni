@@ -1,4 +1,4 @@
-import type { ToolGatewayIdentity } from "@opengeni/contracts";
+import type { SessionAvatar, ToolGatewayIdentity } from "@opengeni/contracts";
 import { isDeepStrictEqual } from "node:util";
 
 /** Small request identity only: never HTML, source payloads, or content hashes. */
@@ -6,6 +6,7 @@ export function sitePublicationRequest(input: {
   uploadId?: string;
   title?: string;
   description?: string | null;
+  avatar?: SessionAvatar | null;
   requestedSlug?: string | null;
   requestedTools?: ToolGatewayIdentity[];
   /** The tools as the caller declared them, before the server paired any; a retry repeats these. */
@@ -17,6 +18,8 @@ export function sitePublicationRequest(input: {
     title: input.title ?? null,
     description: input.description === undefined ? { omitted: true } : input.description,
     requestedSlug: input.requestedSlug ?? null,
+    // Only when given: receipts from before apps had one stay equal.
+    ...(input.avatar === undefined ? {} : { avatar: input.avatar }),
     requestedTools:
       requestedTools === undefined
         ? null

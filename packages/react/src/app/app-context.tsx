@@ -9,7 +9,7 @@ import type {
 } from "@opengeni/sdk";
 import type { ChatClient } from "@opengeni/sdk";
 import { type OpenGeniBrowserClient } from "@opengeni/sdk/browser";
-import type { SessionEventsConnectionState } from "../hooks/use-session-events";
+import type { SessionEventsConnectionState } from "../hooks/use-session-events/types";
 import {
   createContext,
   type Dispatch,

@@ -1,6 +1,6 @@
 import { RoutingSandboxSession, type ChannelASession } from "@opengeni/runtime/sandbox";
-import type { ResumedTurnSandbox } from "../../sandbox-resume";
-import { UNPROVISIONED_BACKEND_KIND } from "../../sandbox-routing";
+import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
+import { UNPROVISIONED_BACKEND_KIND } from "../../sandbox-routing/wrap-lazy-turn-box";
 import type { SandboxRuntimeState } from "./turn-context";
 
 type TurnSandboxAccessState = Pick<

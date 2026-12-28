@@ -13,6 +13,8 @@
  * consumer installs only the session subpath's required peers. A third imports
  * only the public SDK/React realtime subpaths, renders both batteries-included
  * composer controls without a provider, and bundles them as an external host.
+ * Another loads every published package that accepts the oldest supported zod
+ * with exactly that version.
  */
 import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -20,6 +22,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { proveConversationConsumer } from "./conversation-consumer-proof";
+import { proveOldestZodConsumer } from "./oldest-zod-consumer-proof";
 import { rewriteEntryPointsToDist } from "./rewrite-entry-points";
 import { rewriteWorkspaceDependenciesToConcrete } from "./rewrite-workspace-deps";
 import type { PackageJson } from "./publishable-workspaces";
@@ -479,6 +482,8 @@ try {
     "package/dist/machine-access.d.ts",
     "package/dist/encrypted-reasoning-refusal.js",
     "package/dist/encrypted-reasoning-refusal.d.ts",
+    "package/dist/provider-refusal.js",
+    "package/dist/provider-refusal.d.ts",
   ]) {
     if (!contractsTarballContents.split("\n").includes(artifact)) {
       throw new Error(`contracts tarball is missing ${artifact}`);
@@ -506,6 +511,7 @@ try {
     "github-repository",
     "github-repository-contracts",
     "connection-account-label",
+    "external-member-defaults",
     "personal-integration-setup",
   ] as const) {
     const entry = contracts.manifest.exports?.[`./${subpath}`];
@@ -1362,6 +1368,13 @@ try {
     },
     reactManifest: reactSource,
     run: async (command, cwd) => await run(command, cwd),
+  });
+
+  process.stdout.write("[publish-consumer] loading published packages with the oldest zod\n");
+  await proveOldestZodConsumer({
+    root: join(tempRoot, "oldest-zod-consumer"),
+    stage: (directory) => stageTarball(directory, stagingRoot, tarballRoot, versions),
+    run,
   });
 
   const sessionBundle = await readFile(

@@ -133,7 +133,7 @@ async function setup() {
   };
   const tidy = tidyIn(await send(subjectId));
   const owner = { accountId: scope.accountId, subjectId };
-  return { db, owner, scope, send, tidyIn, tidy };
+  return { db, owner, scope, send, tidyIn, tidy, agent };
 }
 
 describe("agent access to the person's inbox", () => {
@@ -232,5 +232,43 @@ describe("agent access to the person's inbox", () => {
       "Which branch?",
       "Deployed",
     ]);
+  });
+
+  test("a chat its owner made private no longer names itself to another member's agent", async () => {
+    const { scope, owner, send, tidyIn, agent, db } = await setup();
+    const bob = `user:${crypto.randomUUID()}`;
+    await shared.admin`
+      insert into workspace_memberships (account_id, workspace_id, subject_id)
+      values (${scope.accountId}, ${scope.workspaceId}, ${bob})`;
+    await setInboxSettings(db, {
+      accountId: scope.accountId,
+      subjectId: bob,
+      tidyPolicy: "full_access",
+    });
+    // Bob's own turn in Alice's shared chat leaves Bob a note without a sender.
+    const bobsTurn = await send(bob);
+    await appendSessionEvents(db, scope.workspaceId, agent.id, [
+      {
+        type: "session.notification.posted",
+        turnId: bobsTurn,
+        payload: { key: "bob-note", title: "Your export", body: "Done", urgency: "normal" },
+      },
+    ]);
+    const tidiedByBob = async () =>
+      (await tidyIn(bobsTurn)()).items.map((item: any) => [item.title, item.sessionTitle]);
+
+    expect(await tidiedByBob()).toEqual([["Your export", "New conversation"]]);
+
+    // Alice makes the chat Only me and renames it afterwards.
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set visibility = 'user_private', title = 'Private plans',
+          owner_subject_id = ${owner.subjectId},
+          owner_organization_membership_id = coalesce(
+            owner_organization_membership_id, ${crypto.randomUUID()}::uuid)
+        where id = ${agent.id}`;
+    });
+
+    expect(await tidiedByBob()).toEqual([["Your export", null]]);
   });
 });

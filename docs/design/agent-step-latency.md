@@ -43,7 +43,7 @@ represent large histories.
   measured startup receipts keep their separate measurement boundary.
   Absorbed observations keep their delivery barrier: concurrent later appends
   and the background drain wait for the absorbing checkpoint to settle.
-- A durable immediate append returns after publication and heartbeat, without
+- A durable immediate append returns after publication, without
   scheduling an additional zero-delay timer. Database/network I/O already yields
   to the event loop; the timer contributed about 1.09 ms per measured step.
 
@@ -51,7 +51,7 @@ The live workspace/session control, authority, exact-attempt generation and
 interruption checks still run at each write/admission boundary. They cannot be
 cached for a turn: Pause, Steer, revocation and recovery may change them. Model
 admission also rereads current usage and pending input after settlement. Frozen
-settings/catalogs remain turn-level facts. No SQL pipelining, authority cache,
+settings/catalogs remain turn-level facts. No authority cache,
 prompt change, tool schema change, history reordering or tuned constant is used.
 
 Post-commit acknowledgements remain outside the transaction. A lost commit

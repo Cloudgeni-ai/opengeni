@@ -23,7 +23,7 @@ import {
   type SubscriptionCoreCodexTurnError,
 } from "./codex-core-errors";
 import type { CoreSubscriptionTurnLease } from "./credential-leases";
-import type { TurnFailureDeps } from "./failure-settlement";
+import type { TurnFailureDeps } from "./failure-settlement/deps";
 import {
   failOverCoreSubscriptionTurn,
   type CoreFailoverBinding,
@@ -215,7 +215,11 @@ export async function settleCoreSubscriptionRefusal(
       const settled = await failOverCoreSubscriptionTurn(
         deps,
         core,
-        { kind: outcome.kind, unbounded: false },
+        {
+          kind: outcome.kind,
+          unbounded: false,
+          ...("modelId" in outcome && outcome.modelId ? { modelId: outcome.modelId } : {}),
+        },
         binding.failover,
       );
       if (settled) return { result: settled, failure: null };

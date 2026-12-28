@@ -80,6 +80,11 @@ export class DocumentRequestLedger {
     return issuedBy !== undefined && issuedBy < this.#document;
   }
 
+  /** Whether a document navigation is pending, so the current document is about to go. */
+  replacingDocument(): boolean {
+    return this.#pending !== null;
+  }
+
   /** Whether a pending document navigation is replacing the document that issued `request`. */
   replacing(request: object): boolean {
     return this.#pending !== null && this.#issuedBy.get(request) === this.#document;

@@ -5,7 +5,7 @@ import { ModalCommandControl } from "../../../../packages/runtime/src/sandbox/pr
 import { installModalCommandSession } from "../../../../packages/runtime/src/sandbox/providers/modal-command-session";
 import { RoutingSandboxSession } from "../../../../packages/runtime/src/sandbox/routing/routing-session";
 import type { ProviderCommandSession } from "../../../../packages/runtime/src/sandbox/provider-command-session";
-import type { ChannelASession } from "../../../../packages/runtime/src/sandbox/channel-a";
+import type { ChannelASession } from "../../../../packages/runtime/src/sandbox/channel-a/types";
 
 const endpoint = process.env.TEST_SUPERVISION_ENDPOINT!;
 const sandboxId = process.env.TEST_SUPERVISION_SANDBOX!;

@@ -205,6 +205,23 @@ export function looksLikeSshPrivateKey(value: string): boolean {
   return /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(value);
 }
 
+/**
+ * Whether a public key or fingerprint says the same as one a store works out
+ * from the private key itself. Public keys are compared without their comment.
+ */
+export function sameSshKeyDetail(
+  part: "publicKey" | "fingerprint",
+  value: string,
+  held: { publicKey?: string | undefined; fingerprint?: string | undefined } | null | undefined,
+): boolean {
+  const own = held?.[part]?.trim();
+  if (!own) return false;
+  if (own === value.trim()) return true;
+  if (part === "fingerprint") return false;
+  const fingerprint = sshPublicKeyFingerprint(value);
+  return fingerprint !== null && fingerprint === sshPublicKeyFingerprint(own);
+}
+
 function wrap(base64: string): string {
   return base64.match(/.{1,70}/g)!.join("\n");
 }

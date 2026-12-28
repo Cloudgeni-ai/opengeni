@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { PromptCacheRequestFingerprint } from "@opengeni/contracts";
-import { SUMMARY_PREFIX } from "../src/context-compaction";
+import { SUMMARY_PREFIX } from "../src/compaction/constants";
 import {
   observePromptCacheRequestBody,
   promptCacheRequestFingerprint,

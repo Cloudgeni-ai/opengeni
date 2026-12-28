@@ -8,7 +8,7 @@ import type {
 } from "@opengeni/contracts";
 import { CODEMODE_RESULT_MAX_BYTES } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   getSessionTurn,
   getSessionTurnMcpAccountBindings,
@@ -60,7 +60,7 @@ import {
   withRlsContext,
 } from "../src";
 import { toPostgresLosslessJson, toPostgresLosslessText } from "../src/lossless-json";
-import { sessionAttemptCodemodeCalls } from "../src/schema";
+import { sessionAttemptCodemodeCalls, workspaces } from "../src/schema";
 
 let available = true;
 let shared: SharedTestDatabase | null = null;
@@ -969,6 +969,105 @@ describe("durable programmatic review", () => {
       await getToolActionReview(client.db, { ...input, expectedTurnId: crypto.randomUUID() }),
     ).toBeNull();
   });
+  test.each(["the chat's workspace", "another workspace"])(
+    "an account in %s that got the access is not asked for it again while the action waits",
+    async (home) => {
+      if (!available || !shared) throw new Error("Real database is required");
+      const providerDomain = "gmailmcp.googleapis.com";
+      const readonly = "https://www.googleapis.com/auth/gmail.readonly";
+      const compose = "https://www.googleapis.com/auth/gmail.compose";
+      const scope = await fixture(providerDomain);
+      const turn = (await getSessionTurn(client.db, scope.workspaceId, scope.turnId))!;
+      const viewerSubjectId = fixtureSubjects.get(scope.sessionId)!;
+      const [binding] = (await getSessionTurnMcpAccountBindings(
+        client.db,
+        scope.workspaceId,
+        scope.sessionId,
+        scope.turnId,
+      ))!;
+      let origin = scope.workspaceId;
+      let connectionId = binding!.connectionId;
+      if (home === "another workspace") {
+        const [workspace] = await shared.admin<{ id: string }[]>`
+          insert into workspaces (account_id, name) values (${scope.accountId}, 'Elsewhere')
+          returning id`;
+        origin = workspace!.id;
+        const personal = await createConnection(client.db, {
+          accountId: scope.accountId,
+          workspaceId: origin,
+          subjectId: viewerSubjectId,
+          providerDomain,
+          kind: "oauth2",
+          createdBySubjectId: viewerSubjectId,
+          credentialEncrypted: encryptEnvironmentValue(Buffer.alloc(32, 17), "fixture-only"),
+        });
+        connectionId = personal.id;
+        const moved = {
+          ...binding!,
+          connectionId,
+          originWorkspaceId: origin,
+          subjectScope: "subject",
+          ownerSubjectId: viewerSubjectId,
+          connectionRef: { ...binding!.connectionRef, connectionId, subjectScope: "subject" },
+        };
+        // A turn's accounts never change once accepted; the fixture replaces them.
+        await shared.admin.begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          await tx`
+            update session_turns set mcp_account_bindings = ${tx.json([moved] as never)}
+            where id = ${scope.turnId}`;
+        });
+      }
+      const grant = async (scopes: string[]) =>
+        void (await shared!.admin`
+          update connections set granted_scopes = ${shared!.admin.json(scopes)}
+          where id = ${connectionId}`);
+      await grant([readonly]);
+      const approvalId = crypto.randomUUID();
+      const accessNeeded = { providerDomain, connectionId, scopes: [compose] };
+      const prepared = await prepareConnectorActionApproval(
+        client.db,
+        { ...scope, initiator: turn.initiator },
+        {
+          approvalId,
+          connectionId: "session-mcp:mail:synthetic",
+          serverId: "mail",
+          toolName: "send_message",
+          arguments: { to: ["someone@example.test"] },
+          approvalMode: "session_mcp",
+          reviewContext: { kind: "gmail", accessNeeded },
+        },
+      );
+      if (!prepared.managed) throw new Error("Expected review");
+      await applySessionTurnSettlement(client.db, scope.workspaceId, {
+        sessionId: scope.sessionId,
+        turnId: scope.turnId,
+        attemptId: scope.attemptId,
+        triggerEventId: turn.triggerEventId,
+        turnStatus: "requires_action",
+        sessionStatus: "requires_action",
+        activeTurnId: scope.turnId,
+        events: [],
+      });
+      const input = { ...scope, approvalId };
+      const read = async (viewer?: string) =>
+        (await getToolActionReview(client.db, {
+          ...input,
+          ...(viewer ? { viewerSubjectId: viewer } : {}),
+        }))!;
+      expect((await read(viewerSubjectId)).accessNeeded).toEqual(accessNeeded);
+      await grant([readonly, compose]);
+      expect(await read(viewerSubjectId)).toMatchObject({
+        availableActions: ["approve", "reject"],
+      });
+      expect((await read(viewerSubjectId)).accessNeeded).toBeUndefined();
+      // Rendered once without a viewer (a Slack message): the same on every retry.
+      expect((await read()).accessNeeded).toEqual(accessNeeded);
+      // An account that has to sign in again still asks.
+      await shared.admin`update connections set status = 'needs_reauth' where id = ${connectionId}`;
+      expect((await read(viewerSubjectId)).accessNeeded).toEqual(accessNeeded);
+    },
+  );
   for (const crash of [
     // Lost before its worker claimed or prepared it: no effect digest is bound yet.
     "before_claim",
@@ -1130,10 +1229,34 @@ describe("durable programmatic review", () => {
       }
     });
   }
-  for (const scenario of ["approve", "reject", "stale", "connected"] as const) {
+  const saidWhenDeclining: Record<string, { message: string; read: string }> = {
+    "reject in words": {
+      message: "Ask Kari first.",
+      read: "The person declined it and said: Ask Kari first.",
+    },
+    // A call's error holds 4,096 characters; the person's own words can be longer.
+    "reject in long words": {
+      message: `Write this instead: ${"å😀".repeat(3_000)}`,
+      read: "",
+    },
+    "reject in words with a NUL": {
+      message: "Ask\u0000Kari first.",
+      read: "The person declined it and said: Ask\u0000Kari first.",
+    },
+  };
+  for (const scenario of [
+    "approve",
+    "reject",
+    "reject in words",
+    "reject in long words",
+    "reject in words with a NUL",
+    "stale",
+    "connected",
+  ] as const) {
     test(`preserves origin and fences continuation: ${scenario}`, async () => {
       if (!available) throw new Error("Real database is required");
-      const outcome = scenario === "connected" ? "approve" : scenario;
+      const inWords = saidWhenDeclining[scenario];
+      const outcome = scenario === "connected" ? "approve" : inWords ? "reject" : scenario;
       const original = await fixture(scenario === "connected" ? "mail.example.test" : undefined);
       const binding = (
         await getSessionTurnMcpAccountBindings(
@@ -1270,9 +1393,22 @@ describe("durable programmatic review", () => {
         workspaceId: original.workspaceId,
         sessionId: original.sessionId,
         subjectId: "human:fixture",
-        payload: { approvalId: operationId, decision: outcome === "reject" ? "reject" : "approve" },
+        payload: {
+          approvalId: operationId,
+          decision: outcome === "reject" ? "reject" : "approve",
+          ...(inWords ? { message: inWords.message } : {}),
+        },
+        ...(inWords ? { decidedBySignedInPerson: true, saidBySignedInPerson: true } : {}),
         clientEventId,
       };
+      if (inWords) {
+        await client.db
+          .update(workspaces)
+          .set({
+            settings: sql`${workspaces.settings} || '{"decisionCardsEnabled": true}'::jsonb`,
+          })
+          .where(eq(workspaces.id, original.workspaceId));
+      }
       const decision = await acceptSessionApprovalDecision(client.db, decisionInput);
       if (decision.action !== "accepted") throw new Error("Review was not accepted");
       const duplicate = await acceptSessionApprovalDecision(client.db, decisionInput);
@@ -1337,6 +1473,22 @@ describe("durable programmatic review", () => {
         catalogDigest: environment.catalog.digest,
         executionStartedAt: null,
       });
+      if (outcome === "reject") {
+        const read = adopted?.errorMessage;
+        if (scenario === "reject in long words") {
+          expect(read).toStartWith("The person declined it and said: Write this instead: å😀å😀");
+          expect(read).toEndWith("… [cut: the rest is too long to show here]");
+          expect(read!.length).toBeGreaterThan(4_090);
+          expect(read!.length).toBeLessThanOrEqual(4_096);
+          expect(read).not.toMatch(/\p{Surrogate}/u);
+        } else {
+          expect(read).toBe(
+            inWords ? inWords.read : "This action was declined or is no longer available.",
+          );
+        }
+        // The decision keeps every word.
+        expect(decision.event.payload).toMatchObject(inWords ? { message: inWords.message } : {});
+      }
       expect(await readTurnCodemodeOperation(client.db, continuation)).toMatchObject({
         operationId,
       });

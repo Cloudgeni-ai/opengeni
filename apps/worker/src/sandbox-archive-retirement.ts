@@ -22,7 +22,7 @@ import {
   recordSandboxArchiveRetirementGauges,
   recordSandboxArchiveRetirementOutcome,
   recordSandboxArchiveStorageGauges,
-} from "./observability-metrics";
+} from "./observability-metrics/sandbox-checkpoints";
 
 /**
  * Retirement of workspace archive tars nothing references any more

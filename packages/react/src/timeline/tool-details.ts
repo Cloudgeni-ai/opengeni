@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { ToolDetails } from "./tool-presentation";
+import type { ToolDetails } from "./tool-presentation/types";
 import type { ToolRows } from "./tool-rows";
 
 /* ----------------------------------------------------------------------------

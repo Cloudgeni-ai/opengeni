@@ -66,7 +66,8 @@ describe("Appearance in Chromium", () => {
       includeHidden: true,
     });
     if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
-    await page.getByRole("menuitemradio", { name: "Light", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: /^Appearance/ }).click();
+    await page.getByRole("menuitem", { name: "Light", exact: true }).waitFor();
   }
 
   async function theme(value: string) {
@@ -86,21 +87,22 @@ describe("Appearance in Chromium", () => {
     await openAppearance();
     expect(
       await page
-        .getByRole("menuitemradio", { name: "System", exact: true })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
-    await page.getByRole("menuitemradio", { name: "Dark", exact: true }).click();
+        .getByRole("menuitem", { name: "System", exact: true })
+        .locator('[data-slot="dropdown-menu-check"] svg')
+        .count(),
+    ).toBe(1);
+    await page.getByRole("menuitem", { name: "Dark", exact: true }).click();
     await theme("dark");
     await page.reload();
     await theme("dark");
     await page.emulateMedia({ colorScheme: "light" });
     await theme("dark");
     await openAppearance();
-    await page.getByRole("menuitemradio", { name: "Light", exact: true }).focus();
+    await page.getByRole("menuitem", { name: "Light", exact: true }).focus();
     await page.keyboard.press("Enter");
     await theme("light");
     await openAppearance();
-    await page.getByRole("menuitemradio", { name: "System", exact: true }).click();
+    await page.getByRole("menuitem", { name: "System", exact: true }).click();
     await page.emulateMedia({ colorScheme: "dark" });
     await theme("dark");
     await page.emulateMedia({ colorScheme: "light" });
@@ -122,7 +124,16 @@ describe("Appearance in Chromium", () => {
   for (const width of [1120, 390]) {
     for (const colorScheme of ["light", "dark"] as const) {
       test(`menu fits a ${width}px viewport in the ${colorScheme} palette`, async () => {
-        await page.setViewportSize({ width, height: 760 });
+        const phone = width < 640;
+        if (phone) {
+          await context.close();
+          context = await browser.newContext({
+            viewport: { width, height: 760 },
+            hasTouch: true,
+            isMobile: true,
+          });
+          page = await context.newPage();
+        }
         await page.emulateMedia({ colorScheme });
         await page.goto(`${baseUrl}/test/appearance.html`);
         const accessibility = await new AxeBuilder({ page })
@@ -130,11 +141,17 @@ describe("Appearance in Chromium", () => {
           .analyze();
         expect(accessibility.violations).toEqual([]);
         await openAppearance();
-        const menu = page.getByRole("menuitemradio", { name: "System", exact: true });
-        const box = (await menu.boundingBox())!;
+        const submenu = page.locator('[data-slot="dropdown-menu-sub-content"]');
+        await submenu.evaluate(async (element) => {
+          await Promise.all(element.getAnimations().map((animation) => animation.finished));
+        });
+        const box = (await submenu.boundingBox())!;
         expect(box.x).toBeGreaterThanOrEqual(0);
         expect(box.x + box.width).toBeLessThanOrEqual(width);
-        expect(box.height).toBeGreaterThanOrEqual(44);
+        const row = (await page
+          .getByRole("menuitem", { name: "System", exact: true })
+          .boundingBox())!;
+        expect(row.height).toBeGreaterThanOrEqual(phone ? 44 : 32);
         await page.screenshot({ path: `/tmp/opengeni-appearance-${width}-${colorScheme}.png` });
       }, 15_000);
     }

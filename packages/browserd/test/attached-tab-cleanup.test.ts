@@ -5,11 +5,11 @@ import {
   AttachedBrowserBridgeError,
   type AttachedBrowserBridgeOptions,
 } from "../src/attached-bridge";
+import { AttachedChromeCdpConnection } from "../src/attached-cdp";
 import {
-  AttachedChromeCdpConnection,
   type AttachedBrowserBridgeConnector,
   type AttachedBrowserBridgeTransport,
-} from "../src/attached-cdp";
+} from "../src/attached-cdp/bridge";
 import {
   readAttachedTabLedger,
   writeAttachedTabLedger,

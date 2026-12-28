@@ -6,7 +6,7 @@ import { ToolCallCommandNotStartedError } from "@opengeni/runtime";
 import { ComputeControlError, SelfhostedControlError } from "@opengeni/runtime/sandbox";
 import { ModalCommandStartPreDispatchUnavailableError } from "../../../packages/runtime/src/sandbox/providers/modal-command-router-wire";
 import * as parentWake from "../src/activities/parent-wake";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import {
   createSandboxSetupReplayGuard,
   SandboxMachineReplacingError,

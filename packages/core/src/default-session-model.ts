@@ -2,12 +2,14 @@ import {
   antigravitySubscriptionOffersModel,
   canonicalizeConfiguredModelId,
   CLAUDE_CONNECTION_KINDS,
+  providerSendsDeclaredReasoning,
   resolveModelProviderForTurn,
   type ClaudeConnectionCatalog,
   type ConfiguredModel,
   type Settings,
 } from "@opengeni/config";
 import {
+  EMPTY_SUBSCRIPTION_PERSONAL_AUTHORITY_V2,
   resolveWorkspaceSessionDefaults,
   ReasoningEffort,
   type DefaultModelSelection,
@@ -18,10 +20,12 @@ import {
   type ConnectionMetadata,
   type OrganizationModelDefaults,
   type BillingOrigin,
+  type SubscriptionPersonalAuthorityV2,
 } from "@opengeni/contracts";
 import {
   getAgent,
   getScheduledTaskClaudeProviderAccountAuthoritySnapshot,
+  getScheduledTaskSubscriptionAuthority,
   getSession,
   getWorkspace,
   getWorkspaceConnectionModelRestrictions,
@@ -46,6 +50,7 @@ import {
   type WorkspaceModelSelection,
   type WorkspaceModelSelectionInput,
 } from "./model-catalog";
+import { HTTPException } from "hono/http-exception";
 
 import { loadWorkspaceCodexCatalogReadiness } from "./codex-model-availability";
 import {
@@ -104,7 +109,8 @@ export function clampReasoningEffortForConfiguredModel(
  * effort below everything it offers (`none`, `minimal`) is kept, because the
  * model adapters already run those (no thinking, or their lowest level), and
  * raising it would switch thinking on. An effort a caller chose explicitly is
- * never passed through this: a model that cannot run it refuses it.
+ * never passed through this: `assertReasoningEffortOffered` refuses one the
+ * model cannot run.
  */
 export function fitInheritedReasoningEffort(
   settings: Settings,
@@ -125,6 +131,63 @@ function lowerInheritedReasoningEffort(
   return (
     options.filter((option) => REASONING_EFFORT_ORDER.indexOf(option) <= ceiling).at(-1) ?? effort
   );
+}
+
+/**
+ * The efforts the model offers when it cannot run `effort`, else null. Null
+ * too for every effort that runs today without being offered: `none` and
+ * `minimal` (see `fitInheritedReasoningEffort`), any effort on a model that
+ * declares none, and any effort on a provider that fits it when the request is
+ * built.
+ */
+function offeredInsteadOf(
+  settings: Settings,
+  modelId: string,
+  effort: ReasoningEffort,
+): ReasoningEffort[] | null {
+  if (effort === "none" || effort === "minimal") return null;
+  const resolved = resolveModelProviderForTurn(settings, modelId);
+  if (
+    !resolved ||
+    resolved.provider.kind === "antigravity-subscription" ||
+    providerSendsDeclaredReasoning(resolved.provider)
+  ) {
+    return null;
+  }
+  const options = supportedReasoningEfforts(resolved.model);
+  return options.length === 0 || options.includes(effort) ? null : options;
+}
+
+/**
+ * Refuse an effort a caller chose for this model that the model cannot run,
+ * where the choice is made: accepted, it would fail every turn. An absent
+ * effort, or a model the catalog cannot resolve (refused elsewhere), passes.
+ */
+export function assertReasoningEffortOffered(
+  settings: Settings,
+  modelId: string,
+  effort: ReasoningEffort | null | undefined,
+): void {
+  const offered = effort ? offeredInsteadOf(settings, modelId, effort) : null;
+  if (!offered) return;
+  throw new HTTPException(422, {
+    message: `model "${modelId}" does not offer reasoning effort "${effort}" (it offers: ${offered.join(", ")})`,
+  });
+}
+
+/**
+ * An effort saved for later work, or carried over from another model, for the
+ * model it now runs on: unchanged when the model can run it, else brought down
+ * like an inherited one.
+ */
+export function fitSavedReasoningEffort(
+  settings: Settings,
+  modelId: string,
+  effort: ReasoningEffort,
+): ReasoningEffort {
+  return offeredInsteadOf(settings, modelId, effort)
+    ? fitInheritedReasoningEffort(settings, modelId, effort)
+    : effort;
 }
 
 function findSelection(
@@ -240,8 +303,9 @@ function creditsCandidate(
  *    what the model supports today.
  * 1b. `organization`: the organization's default, the same way, for a
  *    workspace that saved none (or whose own default can't run here).
- * 2. `subscription`: the first selectable connected-subscription model
- *    (ChatGPT/Codex, then SuperGrok) in operator catalog order. The
+ * 2. `subscription`: the first selectable connected-subscription model in
+ *    operator catalog order. A personal account counts only for work that may
+ *    use it: a scheduled run needs it in the task's frozen authority. The
  *    deployment default wins inside this step when it is itself a selectable
  *    subscription model.
  * 3. `credits`: while the organization holds a positive Opengeni credit
@@ -458,6 +522,21 @@ export type WorkspaceModelSelectionContext = {
   subjectId: string;
   /** Already accepted Claude pool; never replace it with current selection. */
   claudeAuthoritySnapshot?: ClaudeProviderAccountAuthoritySnapshotV1 | undefined;
+  /**
+   * The personal authority the work already runs on, for work whose authority
+   * was frozen before this request (a scheduled task's run). The subject's own
+   * accounts then count only for the providers it names: a model whose only
+   * account is one the run may not use is not selectable for it. Absent for a
+   * person's own new work, which freezes its authority when it is accepted.
+   */
+  acceptedPersonalAuthority?: SubscriptionPersonalAuthorityV2 | undefined;
+};
+
+type SubscriptionReadinessContext = {
+  accountId: string;
+  workspaceId: string;
+  subjectId: string | null;
+  acceptedPersonalAuthority?: SubscriptionPersonalAuthorityV2 | undefined;
 };
 
 /**
@@ -471,7 +550,7 @@ export type WorkspaceModelSelectionContext = {
 export async function loadCoreRoutedXaiCatalogReadiness(
   db: Database,
   settings: Pick<Settings, "supergrokSubscriptionEnabled">,
-  context: { accountId: string; workspaceId: string; subjectId: string | null },
+  context: SubscriptionReadinessContext,
 ): Promise<{ ready: boolean; allowedModelIds: string[] | null } | null> {
   if (!settings.supergrokSubscriptionEnabled) return null;
   return await readSubscriptionCoreReadiness(db, { provider: "xai", ...context });
@@ -485,7 +564,7 @@ export async function loadCoreRoutedXaiCatalogReadiness(
 export async function loadAntigravityModelIds(
   db: Database,
   settings: Pick<Settings, "antigravitySubscriptionEnabled" | "antigravitySubscriptionModels">,
-  context: { accountId: string; workspaceId: string; subjectId: string | null },
+  context: SubscriptionReadinessContext,
 ): Promise<string[]> {
   if (!settings.antigravitySubscriptionEnabled || !context.subjectId?.startsWith("user:"))
     return [];
@@ -494,6 +573,7 @@ export async function loadAntigravityModelIds(
     accountId: context.accountId,
     workspaceId: context.workspaceId,
     subjectId: context.subjectId,
+    acceptedPersonalAuthority: context.acceptedPersonalAuthority,
   });
   if (!ready || !allowedModelIds) return [];
   return allowedModelIds.filter((id) => antigravitySubscriptionOffersModel(settings, id));
@@ -519,13 +599,14 @@ export function withCoreRoutedXaiRestriction(
 export async function loadCoreRoutedClaudeCatalogReadiness(
   db: Database,
   settings: Pick<Settings, "claudeSubscriptionEnabled">,
-  context: { accountId: string; workspaceId: string; subjectId: string | null },
+  context: SubscriptionReadinessContext,
 ): Promise<SubscriptionCoreClaudeCatalogReadiness | null> {
   if (!settings.claudeSubscriptionEnabled) return null;
   return await readSubscriptionCoreClaudeCatalogReadiness(db, {
     accountId: context.accountId,
     workspaceId: context.workspaceId,
     subjectId: context.subjectId,
+    acceptedPersonalAuthority: context.acceptedPersonalAuthority,
   });
 }
 
@@ -555,6 +636,7 @@ async function connectionRestrictionsAndXaiReadiness(
       context.claudeAuthoritySnapshot,
       claudeCore,
       workspaceConnections,
+      context.acceptedPersonalAuthority,
     ),
     loadCoreRoutedXaiCatalogReadiness(db, settings, context),
   ]);
@@ -652,7 +734,12 @@ export async function loadWorkspaceModelSelectionInput(
       loadWorkspaceCodexCatalogReadiness(
         db,
         settings,
-        { accountId, workspaceId, subjectId: context.subjectId },
+        {
+          accountId,
+          workspaceId,
+          subjectId: context.subjectId,
+          acceptedPersonalAuthority: context.acceptedPersonalAuthority,
+        },
         { observeAvailability: options.observeAvailability !== false },
       ),
       loadAntigravityModelIds(db, settings, context),
@@ -764,15 +851,6 @@ export function workspaceCatalogListsModel(
   modelId: string,
 ): boolean {
   return findSelection(selections, modelId) !== undefined;
-}
-
-/** Transient selectability for existing consumers; not fresh-create admission. */
-export function selectableWorkspaceModel(
-  selections: readonly WorkspaceModelSelection[],
-  modelId: string,
-): WorkspaceModelSelection | undefined {
-  const selection = findSelection(selections, modelId);
-  return selection?.availability.selectable ? selection : undefined;
 }
 
 /** Same stable decision used by client config and direct fresh session creation. */
@@ -908,7 +986,9 @@ export async function resolveDefaultSessionModel(
  * The default a scheduled occurrence uses when its task names no model and the
  * occurrence creates its own session: resolved under the task's immutable
  * execution owner (or its creator for a workspace/service task) and the task's
- * frozen Claude authority, never another member's. The worker stamps the
+ * frozen subscription authority, never another member's and never more than the
+ * run itself gets: its owner's personal account counts only when the task froze
+ * it, so the default is always a model the run may use. The worker stamps the
  * result onto the accepted execution, so retries and recovery replay it; the
  * API's manual-trigger limit check uses the same resolution so it gates the
  * model that will run.
@@ -916,7 +996,10 @@ export async function resolveDefaultSessionModel(
 export async function resolveScheduledTaskDefaultModel(
   db: Database,
   settings: Settings,
-  task: Pick<ScheduledTask, "id" | "accountId" | "workspaceId" | "ownerSubjectId" | "createdBy"> & {
+  task: Pick<
+    ScheduledTask,
+    "id" | "accountId" | "workspaceId" | "ownerSubjectId" | "createdBy" | "authorityRevision"
+  > & {
     /** Its agent's own model comes before the workspace default. */
     agentConfig?: Pick<ScheduledTask["agentConfig"], "agentId"> | undefined;
   },
@@ -939,6 +1022,15 @@ export async function resolveScheduledTaskDefaultModel(
       task.workspaceId,
       task.id,
     ),
+    // The value the run's chat and turn are created with. A revision another
+    // person authorized already reads as empty here, and dispatch refuses it.
+    acceptedPersonalAuthority:
+      (await getScheduledTaskSubscriptionAuthority(db, {
+        workspaceId: task.workspaceId,
+        taskId: task.id,
+        taskAuthorityRevision: task.authorityRevision,
+        revisionAuthorizerSubjectId: task.ownerSubjectId,
+      })) ?? EMPTY_SUBSCRIPTION_PERSONAL_AUTHORITY_V2,
   });
 }
 
@@ -958,6 +1050,7 @@ export async function resolveScheduledTaskPreflightModel(
     | "workspaceId"
     | "ownerSubjectId"
     | "createdBy"
+    | "authorityRevision"
     | "agentConfig"
     | "runMode"
     | "targetSessionId"

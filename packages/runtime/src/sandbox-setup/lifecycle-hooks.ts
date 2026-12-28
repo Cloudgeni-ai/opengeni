@@ -20,7 +20,7 @@ import {
   type TurnSandboxCommandArgs,
   TurnSandboxCommandCancelledError,
   type TurnSandboxCommandSession,
-} from "../sandbox/turn-tool-cancellation";
+} from "../sandbox/turn-tool-cancellation/types";
 
 export const SANDBOX_LIFECYCLE_COMMAND_TIMEOUT_MS = 120_000;
 

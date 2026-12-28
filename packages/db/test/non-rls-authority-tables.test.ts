@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 import { createDb, createSession, ensureManagedAccessForUser, type DbClient } from "../src";
-import { NON_RLS_RUNTIME_TABLES } from "../src/runtime-posture";
+import { NON_RLS_RUNTIME_TABLES } from "../src/runtime-posture/tables";
 
 // Organization-tenancy RLS posture review. `workspaces`,
 // `workspace_memberships`, and `auth_identities` carry an

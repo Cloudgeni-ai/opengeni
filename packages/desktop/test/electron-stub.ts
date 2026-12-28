@@ -1,8 +1,26 @@
 import { EventEmitter } from "node:events";
 
-class FakeNotification extends EventEmitter {
+/** A system notification; the ones shown while `supported` are in `shown`. */
+export class FakeNotification extends EventEmitter {
+  static supported = false;
+  static shown: FakeNotification[] = [];
   static isSupported() {
-    return false;
+    return FakeNotification.supported;
+  }
+  constructor(readonly options: { title?: string; actions?: { text: string }[] } = {}) {
+    super();
+  }
+  show(): void {
+    FakeNotification.shown.push(this);
+  }
+  close(): void {
+    this.emit("close");
+  }
+  /** Press one of its buttons, as a person would. */
+  press(label: string): void {
+    const index = this.options.actions?.findIndex((action) => action.text === label) ?? -1;
+    if (index < 0) throw new Error(`No "${label}" button`);
+    this.emit("action", {}, index);
   }
 }
 

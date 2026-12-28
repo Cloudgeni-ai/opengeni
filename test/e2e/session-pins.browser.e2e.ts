@@ -1,5 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test as bunTest } from "bun:test";
-import { quarantineTest } from "@opengeni/testing/quarantine";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import AxeBuilder from "@axe-core/playwright";
 import {
   appendSessionEventsAndUpdateSession,
@@ -36,12 +35,7 @@ import {
   type Route,
 } from "playwright";
 import postgres from "postgres";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
-// Tests listed in packages/testing/quarantine.json still run but do not fail the lane.
-const test = quarantineTest(bunTest, import.meta.path);
+import { startHttp2Origin, type Http2Origin } from "./http2-origin";
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const ownerHeaders = { "x-opengeni-subject": "sessionpin-owner" };
@@ -103,8 +97,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
   let apiBaseUrl: string;
   let webBaseUrl: string;
   let bus: MemoryEventBus;
-  let http2Proxy: StartedProcess | undefined;
-  let tlsDirectory: string | undefined;
+  let http2: Http2Origin | undefined;
 
   async function publishAnswer(workspaceId: string, sessionId: string, text: string) {
     // The workflow is stubbed: settle the fixture explicitly, otherwise its
@@ -129,8 +122,6 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     apiBaseUrl = `http://127.0.0.1:${apiPort}`;
     const webPort = await freePort();
     webBaseUrl = `http://127.0.0.1:${webPort}`;
-    const http2Port = process.env.OPENGENI_TEST_LIST_HTTP2 === "1" ? await freePort() : undefined;
-    if (http2Port) apiBaseUrl = webBaseUrl = `https://127.0.0.1:${http2Port}`;
     const webEnv = {
       NODE_ENV: "production",
       VITE_API_BASE_URL: apiBaseUrl,
@@ -202,51 +193,8 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         timeoutMs: 45_000,
       },
     );
-    if (http2Port) {
-      tlsDirectory = await mkdtemp(join(tmpdir(), "opengeni-sidebar-tls-"));
-      const key = join(tlsDirectory, "key.pem");
-      const cert = join(tlsDirectory, "cert.pem");
-      const generated = await runCommand(
-        [
-          "openssl",
-          "req",
-          "-x509",
-          "-newkey",
-          "rsa:2048",
-          "-nodes",
-          "-keyout",
-          key,
-          "-out",
-          cert,
-          "-days",
-          "1",
-          "-subj",
-          "/CN=localhost",
-          "-addext",
-          "subjectAltName=IP:127.0.0.1",
-        ],
-        { cwd: repoRoot, timeoutMs: 10_000 },
-      );
-      if (generated.exitCode !== 0) throw new Error("Fixture TLS certificate generation failed");
-      http2Proxy = await startProcess(
-        [
-          "node",
-          "test/e2e/fixtures/http2-proxy.mjs",
-          String(http2Port),
-          String(apiPort),
-          String(webPort),
-          key,
-          cert,
-        ],
-        {
-          cwd: repoRoot,
-          ready: async () =>
-            (await fetch(webBaseUrl, { tls: { rejectUnauthorized: false } }).catch(() => null))
-              ?.ok === true,
-          timeoutMs: 10_000,
-        },
-      );
-    }
+    // The same build over HTTP/2, as in production, for the idle sidebar.
+    http2 = await startHttp2Origin({ apiPort, webPort });
     // OPENGENI_TEST_CHROMIUM points at a system Chromium where Playwright's
     // own build can't load (NixOS, for example), as other browser tests allow.
     browser = await chromium.launch(
@@ -258,7 +206,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
 
   afterAll(async () => {
     await Promise.allSettled([browser?.close(), web?.stop()]);
-    await http2Proxy?.stop();
+    await http2?.stop();
     // Closing the browser stops new polling first; then drain requests that
     // already entered the API before closing its database pool. Force-stopping
     // the listener and immediately ending the pool races those handlers and
@@ -266,15 +214,21 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     await api?.stop(false);
     await dbClient?.close().catch(() => undefined);
     await shared?.release();
-    if (tlsDirectory) await rm(tlsDirectory, { recursive: true });
   }, 60_000);
 
-  for (const platform of ["browser", "macos"] as const)
-    test(`commit hints keep an idle ${platform} sidebar quiet and refresh remote edits`, async () => {
+  // Over HTTP/2 the server tells the sidebar what changed, so an idle one reads
+  // nothing. HTTP/1.1 allows too few connections for that, so there it polls.
+  for (const { platform, protocol, idle } of [
+    { platform: "browser", protocol: "http/1.1", idle: "polling" },
+    { platform: "macos", protocol: "h2", idle: "quiet" },
+  ] as const)
+    test(`an idle ${platform} sidebar over ${protocol} keeps ${idle} and refreshes remote edits`, async () => {
+      const baseUrl = protocol === "h2" ? http2!.url : webBaseUrl;
       const fixtureSessionIds: string[] = [];
       const context = await configuredContext(browser, {
         viewport: { width: 1280, height: 800 },
         extraHTTPHeaders: ownerHeaders,
+        ignoreHTTPSErrors: protocol === "h2",
       });
       if (platform === "macos")
         await context.addInitScript(() => {
@@ -291,7 +245,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         });
       const page = await context.newPage();
       try {
-        await page.goto(webBaseUrl);
+        await page.goto(baseUrl);
         const workspaceId = await workspaceFromPage(page);
         const accessResponse = await page.request.get(`${apiBaseUrl}/v1/access/me`);
         expect(accessResponse.ok()).toBe(true);
@@ -353,40 +307,44 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         const deleteRow = page.locator(`a[data-session-row="${deleted.id}"]`);
         await archiveRow.waitFor();
         await deleteRow.waitFor();
-        // Drain startup reconciliation and the preceding fixture writes before
-        // observing two full legacy poll intervals without any user activity.
-        await page.waitForTimeout(17_000);
         let listReads = 0;
+        let lastReadAt = performance.now();
         const countRead = (request: PlaywrightRequest) => {
           if (
             request.method() === "GET" &&
             new URL(request.url()).pathname === `/v1/workspaces/${workspaceId}/sessions`
-          )
+          ) {
             listReads++;
+            lastReadAt = performance.now();
+          }
         };
         page.on("request", countRead);
-        const started = performance.now();
-        await page.waitForTimeout(31_000);
+        const quietExpected =
+          process.env.OPENGENI_TEST_LIST_NOTIFICATIONS !== "0" && protocol === "h2";
+        expect(
+          await page.evaluate(
+            () =>
+              (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming)
+                .nextHopProtocol,
+          ),
+        ).toBe(protocol);
+        if (quietExpected) {
+          // Startup and the fixture writes above may still announce themselves
+          // once, up to a flush interval late. After that comes a stretch of two
+          // full poll intervals without a read, which a polling sidebar never has.
+          await waitFor(() => performance.now() - lastReadAt >= 31_000, {
+            timeoutMs: 75_000,
+            describe: () => `the idle sidebar kept reading: ${listReads} list reads`,
+          });
+          listReads = 0;
+        } else {
+          // Let startup settle; proving that polling goes on then takes only
+          // until the first poll.
+          await page.waitForTimeout(17_000);
+          listReads = 0;
+          await waitFor(() => listReads > 0, { timeoutMs: 31_000 });
+        }
         const idleReads = listReads;
-        const idleSeconds = (performance.now() - started) / 1000;
-        console.log(
-          JSON.stringify({
-            platform,
-            idleReads,
-            idleSeconds,
-            protocol: await page.evaluate(
-              () =>
-                (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming)
-                  .nextHopProtocol,
-            ),
-          }),
-        );
-        if (
-          process.env.OPENGENI_TEST_LIST_NOTIFICATIONS === "0" ||
-          process.env.OPENGENI_TEST_LIST_HTTP2 !== "1"
-        )
-          expect(idleReads).toBeGreaterThan(0);
-        else expect(idleReads).toBe(0);
         // Direct committed server edit: no local mutation callback or BroadcastChannel.
         const changedAt = performance.now();
         await updateSessionTitle(dbClient.db, {
@@ -422,8 +380,6 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
           JSON.stringify({
             platform,
             notifications: process.env.OPENGENI_TEST_LIST_NOTIFICATIONS !== "0",
-            idleReads,
-            idleSeconds,
             visibleMs,
             listReadsAfterEdit: listReads - idleReads,
           }),
@@ -462,7 +418,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         if (fixtureSessionIds.length)
           await shared.admin`delete from sessions where id = any(${fixtureSessionIds}::uuid[])`;
       }
-    }, 90_000);
+    }, 150_000);
 
   test("moves sessions using the context menu and folder drag targets", async () => {
     const context = await configuredContext(browser, {
@@ -2127,6 +2083,28 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       const archivedResponse = page.waitForResponse(
         (response) => new URL(response.url()).pathname === archivePath && response.ok(),
       );
+      // The list reads after the archive stay open until Undo is clicked, as on
+      // a slow connection: Undo must still work.
+      let releaseReads = () => {};
+      const readsReleased = new Promise<void>((resolve) => {
+        releaseReads = resolve;
+      });
+      let heldReads = 0;
+      const listReads = (url: URL) => url.pathname === `/v1/workspaces/${workspaceId}/sessions`;
+      await page.route(
+        (url) => url.pathname === archivePath,
+        async (route) => {
+          const response = await route.fetch();
+          await page.route(listReads, async (read) => {
+            if (read.request().method() !== "GET") return await read.fallback();
+            heldReads += 1;
+            await readsReleased;
+            await read.fallback().catch(() => undefined);
+          });
+          await route.fulfill({ response });
+        },
+        { times: 1 },
+      );
       // No question first: the chat leaves the list at once, with Undo.
       await row.getByRole("button", { name: "Archive session", exact: true }).press("Enter");
       const notification = page
@@ -2137,8 +2115,10 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       const undoRequest = page.waitForRequest(
         (request) => new URL(request.url()).pathname === archivePath,
       );
-      // Click at the first opportunity: an intervening GET can conceal a busy-lock race.
+      await waitFor(() => heldReads > 0);
       await notification.getByRole("button", { name: "Undo", exact: true }).click();
+      await notification.waitFor({ state: "detached" });
+      releaseReads();
       const archived = await (await archivedResponse).json();
       expect(archived.archived).toBe(true);
       expect((await undoRequest).postDataJSON()).toEqual({ archived: false });
@@ -2802,13 +2782,37 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
           url.pathname === `/v1/workspaces/${workspaceId}/sessions/${descendant.id}`
         );
       });
-      // Install both observers before the remote mutation. The ordinary 15s
-      // pin poll may otherwise reconcile between the mutation response and the
-      // explicit focus refresh, making a truthful point read invisible to the
-      // acceptance harness.
-      await setSessionPinThroughApi(page, apiBaseUrl, workspaceId, pinnedDescendant, false);
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await Promise.all([pinsOnlyRefresh, descendantPointRead]);
+      // The intermediary's child page also carries the new pin revision. If it
+      // reloads before the pins-only page answers, the rail rightly skips the
+      // point read this step is about, so hold it until the point read is seen.
+      const childPageReload = (url: URL) =>
+        url.pathname === `/v1/workspaces/${workspaceId}/sessions` &&
+        url.searchParams.get("parentSessionId") === intermediary.id;
+      let releaseChildReload!: () => void;
+      const childReloadReleased = new Promise<void>((resolve) => {
+        releaseChildReload = resolve;
+      });
+      const heldChildReloads: Promise<void>[] = [];
+      const holdChildReload = (route: Route) => {
+        const continued = childReloadReleased.then(() => route.continue());
+        heldChildReloads.push(continued);
+        return continued;
+      };
+      await page.route(childPageReload, holdChildReload);
+      try {
+        // Install both observers before the remote mutation. The ordinary 15s
+        // pin poll may otherwise reconcile between the mutation response and the
+        // explicit focus refresh, making a truthful point read invisible to the
+        // acceptance harness.
+        await setSessionPinThroughApi(page, apiBaseUrl, workspaceId, pinnedDescendant, false);
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await Promise.all([pinsOnlyRefresh, descendantPointRead]);
+      } finally {
+        releaseChildReload();
+        // Removing the route settles requests it still holds, so let them go first.
+        await Promise.all(heldChildReloads);
+        await page.unroute(childPageReload, holdChildReload);
+      }
       const topLevelPinnedDescendant = page.locator(
         `[role="list"][aria-label="Pinned sessions"] > [role="listitem"] > div > a[data-session-row="${descendant.id}"]`,
       );
@@ -4194,13 +4198,24 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       const site = header.getByRole("link", { name: /^Created through Launch tracker/ });
       await site.waitFor();
       const visibility = header.locator("[data-session-visibility]");
-      const reach = await page.evaluate(
-        ([backLink, first]) => ({
-          back: backLink!.getBoundingClientRect().right,
-          controlsLeft: first!.getBoundingClientRect().left,
-        }),
-        [await back.elementHandle(), await visibility.elementHandle()],
-      );
+      // A control the header replaces between the lookup and the measurement
+      // is detached and measures 0, so measure again until both are on screen.
+      const measureReach = async () =>
+        page.evaluate(
+          ([backLink, first]) =>
+            backLink!.isConnected && first!.isConnected
+              ? {
+                  back: backLink!.getBoundingClientRect().right,
+                  controlsLeft: first!.getBoundingClientRect().left,
+                }
+              : null,
+          [await back.elementHandle(), await visibility.elementHandle()],
+        );
+      let measured = await measureReach();
+      await waitFor(async () => (measured ??= await measureReach()) !== null, {
+        timeoutMs: 5_000,
+      });
+      const reach = measured!;
       // Each shape puts the breadcrumb where it says.
       if (shape.parent === "Site parent") {
         expect(reach.back).toBeLessThan(reach.controlsLeft);
@@ -4310,11 +4325,11 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       // An agent chat's agent stays in the row; at 320 that leaves no room.
       { width: 320, parent: "Agent parent", title: "Agent child", agent: "plain", back: "menu" },
       { width: 375, parent: "Agent parent", title: "Agent child", agent: "plain", back: "icon" },
-      // A 320px phone at 200% zoom: the pinned controls alone fill the row,
-      // the title runs under "…", and "…" (with the way back) stays tappable.
+      // A 320px phone at 200% zoom: who can see the chat and the panel button
+      // move into "…" as well, so "…" (with the way back) stays tappable.
       { width: 160, parent: "Site parent", title: "Site child", site: true, back: "menu" },
-      // There a subscription chat's panel button moves into "…" too, so the
-      // account control and "…" both fit. (Its title may shrink below 44px
+      // A subscription chat also keeps its account control there, and that and
+      // "…" both fit. (Its title may shrink below 44px
       // there, as on a 320px subscription agent chat; the probe allows that.)
       {
         width: 160,
@@ -4454,7 +4469,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         // Below 13rem the panel button's item is in "…"; wider, the item
         // isn't mounted at all, so it can't catch the menu's type-ahead.
         const workspaceItem = page.getByRole("menuitem", { name: /^Open workspace/ });
-        if (shape.agent === "subscription" && shape.width < 208) {
+        if (shape.width < 208) {
           await workspaceItem.waitFor();
         } else {
           expect(
@@ -4986,7 +5001,6 @@ async function configuredContext(
   options: BrowserContextOptions,
 ): Promise<BrowserContext> {
   const context = await browser.newContext({
-    ignoreHTTPSErrors: process.env.OPENGENI_TEST_LIST_HTTP2 === "1",
     ...options,
   });
   const diagnostics: string[] = [];

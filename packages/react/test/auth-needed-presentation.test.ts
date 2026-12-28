@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+  accessNeededNotice,
+  accessNeededWording,
   authNeededPresentation,
   capabilityReconnectConnectionId,
   providerLabel,
@@ -247,5 +249,43 @@ describe("approval review model", () => {
     expect(review.approveLabel).toBe("Approve");
     expect(review.availableActions).toEqual(["approve", "reject"]);
     expect(review.fields.map((field) => field.path)).toContain("/to");
+  });
+});
+
+describe("the line under an action whose account lacks access", () => {
+  const gmail = {
+    providerDomain: "gmailmcp.googleapis.com",
+    scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+  };
+  const email = {
+    toolName: "mcp_gmail__send_message",
+    approveLabel: "Send email",
+    fields: [{ path: "/$email/to" }] as never,
+  };
+  const draft = { ...email, toolName: "create_draft", approveLabel: "Create draft" };
+  const ASKS =
+    "Google will ask you to allow Opengeni to write and send email from your Gmail (one time).";
+
+  test("stays as it was where the host says nothing", () => {
+    expect(accessNeededNotice(t, email, gmail)).toBe(ASKS);
+    expect(accessNeededWording(t, gmail).line).toBe(ASKS);
+  });
+
+  test("says that the email goes, and only of an email that is sent", () => {
+    expect(accessNeededNotice(t, email, gmail, "here")).toBe(
+      `${ASKS} The email is sent as soon as you allow it.`,
+    );
+    expect(accessNeededNotice(t, draft, gmail, "here")).toBe(
+      `${ASKS} The action goes ahead as soon as you allow it.`,
+    );
+  });
+
+  test("says why a card outside the chat opens it", () => {
+    expect(accessNeededNotice(t, email, gmail, "chat")).toBe(
+      "Google must allow Opengeni to write and send email from your Gmail first. “Send email” opens the chat, where you allow it.",
+    );
+    expect(accessNeededNotice(t, draft, { ...gmail, scopes: ["something.else"] }, "chat")).toBe(
+      "You need to allow Opengeni more access to Gmail first. “Create draft” opens the chat, where you do that.",
+    );
   });
 });

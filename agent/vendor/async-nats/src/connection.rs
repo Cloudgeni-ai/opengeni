@@ -768,6 +768,11 @@ pub(crate) struct WebSocketAdapter<T> {
     pub(crate) read_buf: BytesMut,
 }
 
+/// The most one websocket message carries. The stream takes a message whole, so
+/// a larger one would count as sent long before its bytes leave.
+#[cfg(feature = "websockets")]
+const WEBSOCKET_WRITE_BYTES: usize = 16 * 1024;
+
 #[cfg(feature = "websockets")]
 impl<T> WebSocketAdapter<T> {
     pub(crate) fn new(inner: WebSocketStream<T>) -> Self {
@@ -831,15 +836,18 @@ where
     ) -> Poll<std::io::Result<usize>> {
         let mut this = self.project();
 
-        let data = buf.to_vec();
         match this.inner.poll_ready_unpin(cx) {
-            Poll::Ready(Ok(())) => match this
-                .inner
-                .start_send_unpin(tokio_websockets::Message::binary(data))
-            {
-                Ok(()) => Poll::Ready(Ok(buf.len())),
-                Err(e) => Poll::Ready(Err(std::io::Error::other(e))),
-            },
+            Poll::Ready(Ok(())) => {
+                let data = buf[..buf.len().min(WEBSOCKET_WRITE_BYTES)].to_vec();
+                let written = data.len();
+                match this
+                    .inner
+                    .start_send_unpin(tokio_websockets::Message::binary(data))
+                {
+                    Ok(()) => Poll::Ready(Ok(written)),
+                    Err(e) => Poll::Ready(Err(std::io::Error::other(e))),
+                }
+            }
             Poll::Ready(Err(e)) => Poll::Ready(Err(std::io::Error::other(e))),
             Poll::Pending => Poll::Pending,
         }

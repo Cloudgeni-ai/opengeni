@@ -74,7 +74,7 @@ async function expectParity(sessionId: string) {
 }
 
 describe("session activity carried by the event cursor", () => {
-  test("every sessions activity writer keeps the cursor activity equal to the session row", async () => {
+  test("an event moves the cursor's activity alone, every sessions activity writer moves both", async () => {
     const scope = await fixture();
     const created = await session(scope);
     const initial = await expectParity(created.id);
@@ -82,8 +82,12 @@ describe("session activity carried by the event cursor", () => {
     await appendSessionEvents(client.db, scope.workspaceId, created.id, [
       { type: "session.title_set", payload: { title: "Event title", source: "agent" } },
     ]);
-    const appended = await expectParity(created.id);
+    const appended = await activity(created.id);
     expect(appended.cursor_xid).not.toBe(initial.cursor_xid);
+    expect(appended.cursor_at.getTime()).toBeGreaterThan(initial.cursor_at.getTime());
+    // Since 2113 an event no longer writes the session row.
+    expect(appended.session_xid).toBe(initial.session_xid);
+    expect(appended.session_at.getTime()).toBe(initial.session_at.getTime());
 
     await updateSessionTitle(client.db, {
       workspaceId: scope.workspaceId,

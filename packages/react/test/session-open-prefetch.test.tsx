@@ -13,7 +13,8 @@ import {
   SESSION_OPEN_HOVER_INTENT_MS,
   useSessionOpenPrefetch,
 } from "../src/app/lib/session-open-prefetch";
-import { prefetchLatestSessionWindow, useSessionEvents } from "../src/hooks/use-session-events";
+import { prefetchLatestSessionWindow } from "../src/hooks/use-session-events/prefetch";
+import { useSessionEvents } from "../src/hooks/use-session-events";
 import { useSession } from "../src/hooks/use-session";
 import {
   prefetchSessionDetail,

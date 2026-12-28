@@ -1,4 +1,4 @@
-import type { ChannelAExecArgs } from "../channel-a";
+import type { ChannelAExecArgs } from "../channel-a/types";
 
 /** Keep the command payload once in argv. Embedding it in each run-as branch
  * multiplies large lifecycle scripts past the provider's aggregate limit. */

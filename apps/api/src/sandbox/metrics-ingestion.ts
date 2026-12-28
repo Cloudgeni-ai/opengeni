@@ -45,6 +45,7 @@ import {
   getLiveEnrollmentConnection,
   ingestMachineMetricsSample,
   reconcileAttachedBrowserInventory,
+  recordQuietMachineReport,
   releaseEnrollmentConnection,
   renewEnrollmentConnection,
   sessionsWithActiveOpOnEnrollment,
@@ -54,7 +55,9 @@ import {
   type AppendEventInput,
   type Database,
   type EnrollmentMacPermissions,
+  type EnrollmentRecord,
   type MachineMetricsSample,
+  type QuietMachineReport,
 } from "@opengeni/db";
 import {
   AttachedBrowserConnectionEnd as AttachedBrowserConnectionEndContract,
@@ -84,6 +87,7 @@ import {
   goingOfflineReasonToJSON,
   type AttachedBrowserConnectionEnd as WireAttachedBrowserConnectionEnd,
   type AttachedBrowserInventorySnapshot as WireAttachedBrowserInventorySnapshot,
+  type Heartbeat,
   type MetricsSample,
 } from "@opengeni/agent-proto";
 import { AGENT_CONNECTION_LEASE_MS } from "./connection-authority";
@@ -472,6 +476,60 @@ function wireBrowserArchitecture(architecture: Arch): "x64" | "arm64" {
   }
 }
 
+/**
+ * Renew the connection a heartbeat came on and store what comes with it. The
+ * usual heartbeat, whose browser inventory is empty and unchanged, takes one
+ * statement. The renewal never depends on the rest: a part that can't be stored
+ * that way, or an error in the shared statement, leaves the renewal by itself
+ * and the parts to their own writes, which report what is wrong with them.
+ */
+async function storeHeartbeat(
+  db: Database,
+  observability: Observability | undefined,
+  subject: string,
+  ids: { workspaceId: string; agentId: string; connectionInstanceId: string },
+  heartbeat: Heartbeat,
+): Promise<QuietMachineReport> {
+  const connection = {
+    workspaceId: ids.workspaceId,
+    enrollmentId: ids.agentId,
+    connectionInstanceId: ids.connectionInstanceId,
+    leaseMs: AGENT_CONNECTION_LEASE_MS,
+  };
+  const emptyInventory = emptyInventoryOf(heartbeat.attachedBrowserInventory);
+  const sample = storableSampleOf(heartbeat.metrics);
+  if (emptyInventory || sample) {
+    try {
+      return await recordQuietMachineReport(db, { ...connection, emptyInventory, sample });
+    } catch (error) {
+      observability?.warn?.("Failed to store a machine heartbeat at once; storing its parts", {
+        subject,
+        error: errorMessage(error),
+      });
+    }
+  }
+  const renewal = await renewEnrollmentConnection(db, connection);
+  return { ...renewal, inventoryCurrent: false, metricsStored: false };
+}
+
+/** The inventory if it names no profile, attached or ended, and is valid. */
+function emptyInventoryOf(
+  wire: WireAttachedBrowserInventorySnapshot | undefined,
+): { bridgeGeneration: string; revision: number } | null {
+  if (!wire || wire.devices.length > 0 || (wire.connectionEnds ?? []).length > 0) return null;
+  try {
+    const { bridgeGeneration, revision } = wireAttachedBrowserInventoryToContract(wire);
+    return { bridgeGeneration, revision };
+  } catch {
+    return null; // its own ingestion reports it
+  }
+}
+
+function storableSampleOf(wire: MetricsSample | undefined): MachineMetricsSample | null {
+  const sample = wire ? wireSampleToDbSample(wire) : null;
+  return sample && Number.isFinite(sample.sampledAt.getTime()) ? sample : null;
+}
+
 async function ingestAttachedBrowserInventory(
   db: Database,
   input: {
@@ -809,16 +867,12 @@ export async function handleAgentEventPayload(
     return; // an unknown event kind → not a metrics point.
   }
   const heartbeat = event.event.heartbeat;
-  let enrollment: Awaited<ReturnType<typeof getEnrollment>>;
+  let enrollment: EnrollmentRecord;
+  let report: QuietMachineReport;
   try {
-    const renewed = await renewEnrollmentConnection(db, {
-      workspaceId: ids.workspaceId,
-      enrollmentId: ids.agentId,
-      connectionInstanceId: ids.connectionInstanceId,
-      leaseMs: AGENT_CONNECTION_LEASE_MS,
-    });
-    if (!renewed.renewed || !renewed.enrollment) return;
-    enrollment = renewed.enrollment;
+    report = await storeHeartbeat(db, observability, subject, ids, heartbeat);
+    if (!report.renewed || !report.enrollment) return;
+    enrollment = report.enrollment;
   } catch (error) {
     observability?.warn?.("Failed to renew a machine connection heartbeat", {
       subject,
@@ -846,7 +900,7 @@ export async function handleAgentEventPayload(
       });
     }
   }
-  if (heartbeat.attachedBrowserInventory) {
+  if (heartbeat.attachedBrowserInventory && !report.inventoryCurrent) {
     try {
       await ingestAttachedBrowserInventory(db, {
         accountId: enrollment.accountId,
@@ -897,7 +951,7 @@ export async function handleAgentEventPayload(
     }
   }
   const metrics = heartbeat.metrics;
-  if (!metrics) return;
+  if (!metrics || report.metricsStored) return;
   try {
     await ingestHeartbeatMetrics(db, {
       accountId: enrollment.accountId,

@@ -54,6 +54,7 @@ type Options = {
   modes: Mode[];
   limit: number;
   embeddings: "deterministic" | "configured";
+  saveResponses: string | null;
 };
 
 const USAGE = `Knowledge retrieval eval: a fixed synthetic corpus, about 50 questions, real PostgreSQL.
@@ -65,6 +66,8 @@ const USAGE = `Knowledge retrieval eval: a fixed synthetic corpus, about 50 ques
   --limit <1-50>               Results per search (default 5).
   --embeddings deterministic   Default. Local token-hash vectors: no provider, no cost.
   --embeddings configured      The embedding provider from the deployment settings.
+  --save-responses <file>      Also write every search response, with the expected entry when it
+                               was returned, as JSON lines (input for card-budget.ts).
   --help                       Show this text.
 
 This is a retrieval-quality eval only. It calls the embedder and the search
@@ -80,6 +83,7 @@ function parseOptions(argv: string[]): Options {
     modes: [...MODES],
     limit: 5,
     embeddings: "deterministic",
+    saveResponses: null,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -90,6 +94,7 @@ function parseOptions(argv: string[]): Options {
     const value = argv[++index];
     if (value === undefined) throw new Error(`missing value for ${flag}`);
     if (flag === "--out") options.out = value;
+    else if (flag === "--save-responses") options.saveResponses = value;
     else if (flag === "--limit") {
       options.limit = Number(value);
       if (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 50)
@@ -160,7 +165,10 @@ if (!shared)
     "The Knowledge retrieval eval needs a disposable PostgreSQL with pgvector: start Docker, or set OPENGENI_TEST_PG_URL or OPENGENI_TEST_PG_NATIVE=1 (see README.md).",
   );
 const client = createDb(shared.appUrl, { max: 4 });
+let responses: Bun.FileSink | null = null;
 try {
+  // Opened here so a path that cannot be written still releases the database.
+  responses = options.saveResponses ? Bun.file(options.saveResponses).writer() : null;
   const accountId = crypto.randomUUID();
   const workspaceId = crypto.randomUUID();
   await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Knowledge retrieval eval')`;
@@ -271,6 +279,27 @@ try {
         );
       }
       const elapsedMs = performance.now() - started;
+      if (responses) {
+        const returned = response.entries.some((entry) => entry.id === expectedEntryId);
+        await responses.write(
+          `${JSON.stringify({
+            dataset: "synthetic",
+            mode,
+            query: question.id,
+            relevant: returned
+              ? [
+                  {
+                    entryId: expectedEntryId,
+                    content: entriesById.get(expectedEntryId)!.content,
+                    range: question.range,
+                    answer: question.answer,
+                  },
+                ]
+              : [],
+            response,
+          })}\n`,
+        );
+      }
       const views = ranked(response, question);
       const scoring = { expectedEntryId, range: question.range, answer: question.answer };
       records.push({
@@ -319,6 +348,14 @@ try {
       questions: corpus.questions.length,
     },
   };
+  // The export is closed before the report is written: a close can still fail
+  // (a full disk, a size limit), and a report must not stand beside a cut-off
+  // export. The finally below then has nothing left to close.
+  if (responses) {
+    const sink = responses;
+    responses = null;
+    await sink.end();
+  }
   await mkdir(options.out, { recursive: true });
   const report = markdownReport(run, results);
   await writeFile(join(options.out, "report.md"), report);
@@ -326,6 +363,10 @@ try {
   console.log(report);
   console.error(`Wrote ${join(options.out, "report.md")} and results.json`);
 } finally {
-  await client.close();
-  await shared.release();
+  try {
+    await responses?.end();
+  } finally {
+    await client.close();
+    await shared.release();
+  }
 }

@@ -13,11 +13,8 @@ import {
   slackSessionUsageLimitRefusal,
   withSlackPreviousContinuationCopy,
 } from "./session-policy";
-import {
-  SLACK_INTERACTION_BOT_SUBJECT_ID,
-  deterministicUuid,
-  slackChannelIsDirectMessage,
-} from "./text";
+import { deterministicUuid } from "../../deterministic-uuid";
+import { SLACK_INTERACTION_BOT_SUBJECT_ID, slackChannelIsDirectMessage } from "./text";
 
 const MAX_DELIVERY_RETRY_MS = 5 * 60_000;
 

@@ -9,7 +9,8 @@ import { EventSourceDetailPage } from "@/components/schedules/event-source-detai
 import { EventSourceNewPage } from "@/components/schedules/event-source-new-page";
 import { EventSourcesPage } from "@/components/schedules/event-sources-page";
 import { ScheduleDetailPage } from "@/components/schedules/schedule-detail-page";
-import { ScheduleFormPage, type ScheduleFormMode } from "@/components/schedules/schedule-form-page";
+import { ScheduleFormPage } from "@/components/schedules/schedule-form-page";
+import type { ScheduleFormMode } from "@/components/schedules/schedule-form-page/types";
 import { SchedulesListPage } from "@/components/schedules/schedules-list-page";
 import type { ReturnTo } from "@opengeni/react/app/lib/return-to";
 import { BackLink } from "@opengeni/react/ui/detail-page";

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { OpenGeniApiError } from "@opengeni/sdk";
-import { isStillRunningDeleteRefusal } from "./session-list";
+import { isStillRunningDeleteRefusal } from "./session-list/row-actions";
 
 function refusal(code: string, message: string) {
   return new OpenGeniApiError(
@@ -16,6 +16,11 @@ describe("isStillRunningDeleteRefusal", () => {
     expect(
       isStillRunningDeleteRefusal(
         refusal("session_delete_active_sessions", "This chat is still running."),
+      ),
+    ).toBe(true);
+    expect(
+      isStillRunningDeleteRefusal(
+        refusal("session_delete_unfinished_automation_run", "An automation's run hasn't finished."),
       ),
     ).toBe(true);
     expect(

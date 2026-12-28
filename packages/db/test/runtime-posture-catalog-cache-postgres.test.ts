@@ -9,8 +9,8 @@ import {
   createRuntimeDatabaseCatalogPostureCache,
   inspectRuntimeDatabasePosture,
   type RuntimeDatabaseCatalogPostureCache,
-  type RuntimeDatabasePosture,
-} from "../src/runtime-posture";
+} from "../src/runtime-posture/inspection";
+import { type RuntimeDatabasePosture } from "../src/runtime-posture/types";
 
 // Readiness probes run the posture inspection every few seconds. With a
 // catalog cache, the catalog queries run again only when the catalogs they

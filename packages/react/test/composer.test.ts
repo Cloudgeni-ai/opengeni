@@ -5,7 +5,7 @@ import {
   FILE_ONLY_MESSAGE_TEXT,
   resolveSendExtras,
   shouldSubmitOnKey,
-} from "../src/hooks/use-composer";
+} from "../src/hooks/use-composer/send-input";
 import { createOpenGeniText } from "../src/messages/runtime";
 
 const englishText = createOpenGeniText();

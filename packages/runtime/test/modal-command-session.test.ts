@@ -2,13 +2,13 @@ import { expect, test } from "bun:test";
 import { ModalSandboxSession } from "@openai/agents-extensions/sandbox/modal";
 import { Manifest } from "@openai/agents/sandbox";
 import type { ModalRouterProviderCommand, SandboxProviderCommand } from "@opengeni/contracts";
-import type { ChannelASession } from "../src/sandbox/channel-a";
+import type { ChannelASession } from "../src/sandbox/channel-a/types";
 import { parseExecBannerExitCode, parseExecBannerSessionId } from "../src/sandbox/exec-banner";
 import {
   type ProviderCommandPersistence,
   withProviderCommandHandle,
 } from "../src/sandbox/provider-command-session";
-import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal";
+import { installOpenGeniModalSnapshotPolicy } from "../src/sandbox/providers/modal/session-policy";
 import { installModalCommandSession } from "../src/sandbox/providers/modal-command-session";
 import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
 

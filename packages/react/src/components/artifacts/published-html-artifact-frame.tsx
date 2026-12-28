@@ -9,7 +9,7 @@ import {
   type SiteBridgeViewerHandlers,
 } from "@opengeni/sdk/site-bridge-host";
 import type { OpenGeniSiteSignInResult, OpenGeniSiteViewer } from "@opengeni/sdk/site";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { resolveSiteClientScript } from "@opengeni/sdk/site-document";
 import { resolveSiteUiStylesheet } from "@opengeni/sdk/site-ui";
 import { HTML_FRAME_HOST_SANDBOX } from "@opengeni/contracts/html-frame-host";
@@ -54,6 +54,13 @@ export type PublishedHtmlArtifactFrameProps = {
   autoHeight?: boolean;
   /** Upper bound for `autoHeight`, in CSS pixels. */
   maxAutoHeight?: number;
+  /** Lower bound for `autoHeight`, in CSS pixels (default 80). */
+  minAutoHeight?: number;
+  /**
+   * Any object the frame's document posts to this page. The document wrote it
+   * itself: check it like any other untrusted input.
+   */
+  onMessage?: (message: Record<string, unknown>) => void;
   /**
    * The document can show its content: its first height report (inline
    * previews post one once their stylesheets have loaded) or, failing that,
@@ -129,6 +136,12 @@ export function siteFrameLocation(href: string | undefined): OpenGeniSiteLocatio
 }
 
 /**
+ * In place before the browser can run the page that was just put in the frame:
+ * a small page says how high it is at once, and an ordinary effect can be later.
+ */
+const useListenerEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+/**
  * Render exact published HTML in an opaque-origin iframe. Artifact scripts,
  * external resources, forms, popups, downloads, and the host-filtered tool
  * bridge work without granting parent-origin authority, shared cookies/storage,
@@ -168,8 +181,23 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
   const height =
     reportedHeight === undefined
       ? undefined
-      : Math.min(props.maxAutoHeight ?? 1200, Math.max(80, Math.ceil(reportedHeight)));
-  useEffect(() => {
+      : Math.min(
+          props.maxAutoHeight ?? 1200,
+          Math.max(props.minAutoHeight ?? 80, Math.ceil(reportedHeight)),
+        );
+  const onMessageRef = useRef(props.onMessage);
+  onMessageRef.current = props.onMessage;
+  const listens = props.onMessage !== undefined;
+  useListenerEffect(() => {
+    if (!listens) return;
+    const receive = (event: MessageEvent) => {
+      if (event.source !== frameRef.current?.contentWindow) return;
+      if (event.data && typeof event.data === "object") onMessageRef.current?.(event.data);
+    };
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, [listens]);
+  useListenerEffect(() => {
     if (!listensForHeight) return;
     const receive = (event: MessageEvent) => {
       if (event.source !== frameRef.current?.contentWindow) return;

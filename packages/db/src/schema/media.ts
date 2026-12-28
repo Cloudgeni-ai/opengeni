@@ -694,8 +694,20 @@ export const retainedScreenshotArtifacts = pgTable(
       table.createdAt,
       table.artifactId,
     ),
+    // Followed when a chat is deleted (2191-2201).
+    attemptLink: index("retained_screenshot_artifacts_attempt_fk_idx")
+      .on(table.attemptId)
+      .where(sql`${table.attemptId} is not null`),
     readyExpiry: index("retained_screenshot_artifacts_ready_expiry_idx")
       .on(table.retentionExpiresAt, table.artifactId)
+      .where(sql`${table.status} = 'ready'`),
+    // Migration 2166: the order in which images leave a full workspace.
+    workspaceLeaving: index("retained_screenshot_artifacts_workspace_leaving_idx")
+      .on(
+        table.workspaceId,
+        sql`(coalesce(${table.retentionExpiresAt}, (coalesce(${table.readyAt}, ${table.createdAt}) at time zone 'UTC' + interval '30 days') at time zone 'UTC'))`,
+        table.artifactId,
+      )
       .where(sql`${table.status} = 'ready'`),
     pendingReconcile: index("retained_screenshot_artifacts_pending_reconcile_idx")
       .on(table.updatedAt, table.artifactId)

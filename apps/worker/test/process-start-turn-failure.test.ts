@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { ToolCallError } from "@openai/agents";
 import { ErrorCode } from "@opengeni/agent-proto";
 import { agentErrorToControlError } from "@opengeni/runtime/sandbox";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 
 // Regression for the 4 Nov incident: a compute box whose /dev/null was removed
 // could not start programs, and its agent (up to 0.1.151) put the whole

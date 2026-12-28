@@ -138,13 +138,6 @@ export const TEAMS_ROUTE_PROMPT_TTL_MS = 24 * 60 * 60_000;
 /** The most numbered options one switch card holds (the table's CHECK). */
 export const TEAMS_ROUTE_PROMPT_MAX_OPTIONS = 100;
 
-export type TeamsRoutePrompt = {
-  id: string;
-  /** The message waiting for the answer, or null for a plain "switch". */
-  payload: Record<string, unknown> | null;
-  options: Array<TeamsChatTarget & { position: number }>;
-};
-
 /**
  * Record the switch card a person is shown, replacing any earlier one: only
  * the latest card's numbers count. Options are numbered from 1 in order.
@@ -189,42 +182,6 @@ export async function putTeamsRoutePrompt(
           ${i.account_id}::uuid,${option.workspaceId}::uuid,${option.agentId}::uuid)`);
     }
     return prompt.id;
-  });
-}
-
-/** The person's latest switch card in this installation generation, while it is fresh, or null. */
-export async function readTeamsRoutePrompt(
-  db: Database,
-  i: TeamsInstallation,
-  input: { actorId: string; subjectId: string; now?: Date },
-): Promise<TeamsRoutePrompt | null> {
-  return teamsScoped(db, i, async (tx) => {
-    const cutoff = new Date((input.now?.getTime() ?? Date.now()) - TEAMS_ROUTE_PROMPT_TTL_MS);
-    const [prompt] = await rawRows<{ id: string; payload: Record<string, unknown> | null }>(
-      tx,
-      sql`select id,payload from teams_bot_route_prompts where tenant_id=${i.tenant_id}::uuid
-        and actor_id=${input.actorId}::uuid and subject_id=${input.subjectId}
-        and generation=${i.generation}::uuid and created_at>${cutoff.toISOString()}::timestamptz`,
-    );
-    if (!prompt) return null;
-    const options = await rawRows<{
-      position: number;
-      target_workspace_id: string;
-      agent_id: string | null;
-    }>(
-      tx,
-      sql`select position,target_workspace_id,agent_id from teams_bot_route_prompt_options
-        where prompt_id=${prompt.id}::uuid and account_id=${i.account_id}::uuid order by position`,
-    );
-    return {
-      id: prompt.id,
-      payload: prompt.payload,
-      options: options.map((row) => ({
-        position: Number(row.position),
-        workspaceId: row.target_workspace_id,
-        agentId: row.agent_id,
-      })),
-    };
   });
 }
 

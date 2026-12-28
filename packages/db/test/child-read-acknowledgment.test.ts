@@ -40,7 +40,6 @@ import {
   materializeGoalContinuation,
   mutateSessionControlInTransaction,
   recordSessionGoalProgressWithEvent,
-  recoverSessionWorkFailedBeforeAttemptClaim,
   recordConsumedChildAnswers,
   registerDbBinding,
   sessionSystemUpdateOutboxKindPayload,
@@ -361,7 +360,7 @@ async function pinRowCount(sessionId: string): Promise<number> {
 
 async function lastSequence(sessionId: string): Promise<number> {
   const [row] = await shared.admin<Array<{ last_sequence: number }>>`
-    select last_sequence from sessions where id = ${sessionId}`;
+    select last_sequence from session_event_cursors where session_id = ${sessionId}`;
   return row!.last_sequence;
 }
 
@@ -1132,126 +1131,6 @@ describe("child read acknowledgment on parent consumption", () => {
     expect(await deliverOutboxTo(parent.session.id)).toBe(1);
     await settleIdle(grant, parent);
 
-    const [pendingUpdate] = await shared.admin<Array<{ id: string }>>`
-      select id from session_system_updates
-      where session_id = ${parent.session.id} and state = 'pending'`;
-    if (!pendingUpdate) throw new Error("child result update was not pending");
-    const failed = await failSessionWorkBeforeAttemptClaim(client.db, grant.workspaceId, {
-      accountId: grant.accountId,
-      sessionId: parent.session.id,
-      workflowId: `session-${parent.session.id}`,
-      trigger: { kind: "next" },
-      error: "Agent turn admission failed before attempt claim.",
-      admissionFailure: { disposition: "permanent", code: "claim_invariant" },
-    });
-    expect(failed.action).toBe("failed");
-    const failedSequence = await lastSequence(parent.session.id);
-    const [failureEvent] = await shared.admin<
-      Array<{
-        payload: {
-          status: string;
-          code: string;
-          error: string;
-          admissionFailure?: { disposition: string; code: string };
-          failedSystemUpdateIds?: string[];
-        };
-        turnId: string | null;
-      }>
-    >`
-      select payload, turn_id as "turnId"
-      from session_events
-      where session_id = ${parent.session.id}
-        and sequence = ${failedSequence}`;
-    expect(failureEvent).toEqual({
-      payload: {
-        status: "failed",
-        code: "pre_claim_failure",
-        error: "Agent turn admission failed before attempt claim.",
-        admissionFailure: { disposition: "permanent", code: "claim_invariant" },
-        failedSystemUpdateIds: [pendingUpdate.id],
-      },
-      turnId: null,
-    });
-    // Test-only fixture rewrite: simulate the immutable event shape emitted by
-    // the worker version that produced the September 2026 incident. New writers
-    // bind the exact failed set above; recovery must also prove the old set from
-    // durable pending and terminal lifecycle history.
-    await shared.admin`
-      update session_events
-      set payload = payload - 'failedSystemUpdateIds'
-      where session_id = ${parent.session.id}
-        and sequence = ${failedSequence}`;
-    const recoveryOperationId = `child-read-recovery-${crypto.randomUUID()}`;
-    expect(
-      await recoverSessionWorkFailedBeforeAttemptClaim(client.db, grant.workspaceId, {
-        accountId: grant.accountId,
-        sessionId: parent.session.id,
-        workflowId: `session-${parent.session.id}`,
-        operationId: `${recoveryOperationId}-wrong-set`,
-        expectedFailureEventSequence: failedSequence,
-        expectedLastSequence: failedSequence,
-        failedUpdateIds: [crypto.randomUUID()],
-      }),
-    ).toEqual({ action: "stale", event: null });
-    const recovered = await recoverSessionWorkFailedBeforeAttemptClaim(
-      client.db,
-      grant.workspaceId,
-      {
-        accountId: grant.accountId,
-        sessionId: parent.session.id,
-        workflowId: `session-${parent.session.id}`,
-        operationId: recoveryOperationId,
-        expectedFailureEventSequence: failedSequence,
-        expectedLastSequence: failedSequence,
-        failedUpdateIds: [pendingUpdate.id],
-      },
-    );
-    expect(recovered).toMatchObject({
-      action: "recovered",
-      restoredUpdateIds: [pendingUpdate.id],
-      event: {
-        payload: {
-          recoveredFailureEventSequence: failedSequence,
-          recoveredLastSequence: failedSequence,
-          restoredUpdateCount: 1,
-          restoredUpdateIdsSha256: expect.stringMatching(/^[0-9a-f]{64}$/u),
-        },
-      },
-    });
-    expect(
-      await recoverSessionWorkFailedBeforeAttemptClaim(client.db, grant.workspaceId, {
-        accountId: grant.accountId,
-        sessionId: parent.session.id,
-        workflowId: `session-${parent.session.id}`,
-        operationId: recoveryOperationId,
-        expectedFailureEventSequence: failedSequence,
-        expectedLastSequence: failedSequence,
-        failedUpdateIds: [pendingUpdate.id],
-      }),
-    ).toMatchObject({ action: "already_recovered" });
-    expect(
-      await recoverSessionWorkFailedBeforeAttemptClaim(client.db, grant.workspaceId, {
-        accountId: grant.accountId,
-        sessionId: parent.session.id,
-        workflowId: `session-${parent.session.id}`,
-        operationId: recoveryOperationId,
-        expectedFailureEventSequence: failedSequence - 1,
-        expectedLastSequence: failedSequence,
-        failedUpdateIds: [pendingUpdate.id],
-      }),
-    ).toEqual({ action: "stale", event: null });
-    expect(
-      await recoverSessionWorkFailedBeforeAttemptClaim(client.db, grant.workspaceId, {
-        accountId: grant.accountId,
-        sessionId: parent.session.id,
-        workflowId: `session-${parent.session.id}`,
-        operationId: recoveryOperationId,
-        expectedFailureEventSequence: failedSequence,
-        expectedLastSequence: failedSequence,
-        failedUpdateIds: [crypto.randomUUID()],
-      }),
-    ).toEqual({ action: "stale", event: null });
-
     const claimed = await claim(grant, parent.session.id);
     expect(claimed.action).toBe("claimed");
     if (claimed.action !== "claimed") throw new Error("child result was not claimed");
@@ -1266,108 +1145,6 @@ describe("child read acknowledgment on parent consumption", () => {
     expect(await pinRow(grant.subjectId, child.session.id)).toMatchObject({
       acknowledged_sequence: await lastMeaningfulSequence(child.session.id),
     });
-  }, 240_000);
-
-  test("pre-claim recovery refuses a nested session with parent-facing terminal truth", async () => {
-    const grant = await workspace();
-    const root = await startSession(grant, { message: "orchestrate" });
-    const child = await startSession(grant, { parent: root, message: "delegate" });
-    const grandchild = await startSession(grant, { parent: child, message: "work" });
-    await settleIdle(grant, grandchild);
-    expect(await deliverOutboxTo(child.session.id)).toBe(1);
-    await settleIdle(grant, child);
-
-    const [pendingUpdate] = await shared.admin<Array<{ id: string }>>`
-      select id from session_system_updates
-      where session_id = ${child.session.id} and state = 'pending'`;
-    if (!pendingUpdate) throw new Error("nested child result update was not pending");
-    const failed = await failSessionWorkBeforeAttemptClaim(client.db, grant.workspaceId, {
-      accountId: grant.accountId,
-      sessionId: child.session.id,
-      workflowId: `session-${child.session.id}`,
-      trigger: { kind: "next" },
-      error: "Agent turn admission failed before attempt claim.",
-    });
-    expect(failed.action).toBe("failed");
-    const failedSequence = await lastSequence(child.session.id);
-    expect(
-      await recoverSessionWorkFailedBeforeAttemptClaim(client.db, grant.workspaceId, {
-        accountId: grant.accountId,
-        sessionId: child.session.id,
-        workflowId: `session-${child.session.id}`,
-        operationId: `nested-recovery-${crypto.randomUUID()}`,
-        expectedFailureEventSequence: failedSequence,
-        expectedLastSequence: failedSequence,
-        failedUpdateIds: [pendingUpdate.id],
-      }),
-    ).toEqual({ action: "stale", event: null });
-  }, 240_000);
-
-  test("pre-claim recovery does not depend on event appends advancing the sessions projection", async () => {
-    const grant = await workspace();
-    const parent = await startSession(grant, { message: "orchestrate" });
-    const child = await startSession(grant, { parent, message: "work" });
-    await settleIdle(grant, child);
-    expect(await deliverOutboxTo(parent.session.id)).toBe(1);
-    await settleIdle(grant, parent);
-    const [pendingUpdate] = await shared.admin<Array<{ id: string }>>`
-      select id from session_system_updates
-      where session_id = ${parent.session.id} and state = 'pending'`;
-    if (!pendingUpdate) throw new Error("child result update was not pending");
-    const failed = await failSessionWorkBeforeAttemptClaim(client.db, grant.workspaceId, {
-      accountId: grant.accountId,
-      sessionId: parent.session.id,
-      workflowId: `session-${parent.session.id}`,
-      trigger: { kind: "next" },
-      error: "Agent turn admission failed before attempt claim.",
-    });
-    expect(failed.action).toBe("failed");
-    const [cursor] = await shared.admin<Array<{ last_sequence: number }>>`
-      select last_sequence from session_event_cursors where session_id = ${parent.session.id}`;
-    const failedSequence = cursor!.last_sequence;
-    // The event cursor is the sequence authority; sessions.last_sequence and
-    // updated_at are a compatibility projection event appends will stop
-    // writing. Emulate that: the projection write the event trigger makes (a
-    // nested trigger statement) leaves the session row unchanged.
-    await shared.admin.unsafe(`
-      create function test_skip_event_projection_write() returns trigger
-      language plpgsql as $fn$
-      begin
-        if pg_trigger_depth() > 1 then return old; end if;
-        return new;
-      end $fn$;
-      create trigger aaa_test_skip_event_projection_write before update on sessions
-      for each row execute function test_skip_event_projection_write();
-    `);
-    try {
-      const recovered = await recoverSessionWorkFailedBeforeAttemptClaim(
-        client.db,
-        grant.workspaceId,
-        {
-          accountId: grant.accountId,
-          sessionId: parent.session.id,
-          workflowId: `session-${parent.session.id}`,
-          operationId: `projection-recovery-${crypto.randomUUID()}`,
-          expectedFailureEventSequence: failedSequence,
-          expectedLastSequence: failedSequence,
-          failedUpdateIds: [pendingUpdate.id],
-        },
-      );
-      expect(recovered).toMatchObject({
-        action: "recovered",
-        restoredUpdateIds: [pendingUpdate.id],
-        event: { sequence: failedSequence + 1 },
-      });
-    } finally {
-      await shared.admin.unsafe(`
-        drop trigger aaa_test_skip_event_projection_write on sessions;
-        drop function test_skip_event_projection_write();
-      `);
-    }
-    const [row] = await shared.admin<Array<{ status: string; cursor: number }>>`
-      select s.status, c.last_sequence as cursor from sessions s
-      join session_event_cursors c on c.session_id = s.id where s.id = ${parent.session.id}`;
-    expect(row).toEqual({ status: "queued", cursor: failedSequence + 1 });
   }, 240_000);
 
   test("child results from different causal humans are claimed in separate turns", async () => {
@@ -2060,7 +1837,6 @@ test.each(["legacy", "current", "legacy-replay"] as const)(
     const [pending] =
       await shared.admin`select kind, lineage, state from session_system_updates where source_id=${commandId}`;
     expect(pending).toMatchObject({ state: "pending", lineage: { causalTurnId: parent.turn.id } });
-    await recoverLegacyCausalUpdate(grant, parent, commandId);
     const claimed = await claim(grant, sessionId);
     expect(claimed.action).toBe("claimed");
     if (claimed.action === "claimed")
@@ -2099,7 +1875,6 @@ test("an input wait timeout preserves exact waiting human for personal resources
     disposition: "timeout",
   });
   expect(result.action).toBe("timeout");
-  await recoverLegacyCausalUpdate(grant, parent, parent.turn.id);
   const claimed = await claim(grant, parent.session.id);
   expect(claimed.action).toBe("claimed");
 });
@@ -2308,44 +2083,6 @@ test("command launch identity rejects another session, attempt and later rewrite
     ),
   ).rejects.toThrow("immutable");
 });
-
-async function recoverLegacyCausalUpdate(grant: Grant, parent: Started, sourceId: string) {
-  // Simulate pre-fix producer authority fields while retaining exact payload,
-  // source receipt, pending event and lifecycle history.
-  await shared.admin`update session_system_updates set lineage = lineage - 'causalTurnId' - 'causalAttemptId' - 'causalExecutionGeneration' where session_id=${parent.session.id} and source_id=${sourceId}`;
-  const [update] =
-    await shared.admin`select id from session_system_updates where session_id=${parent.session.id} and source_id=${sourceId} and state='pending'`;
-  expect(update).toBeDefined();
-  await failSessionWorkBeforeAttemptClaim(client.db, grant.workspaceId, {
-    accountId: grant.accountId,
-    sessionId: parent.session.id,
-    workflowId: `session-${parent.session.id}`,
-    trigger: { kind: "next" },
-    error: "Agent turn admission failed before attempt claim.",
-  });
-  const failureSequence = await lastSequence(parent.session.id);
-  const input = {
-    accountId: grant.accountId,
-    sessionId: parent.session.id,
-    workflowId: `session-${parent.session.id}`,
-    operationId: crypto.randomUUID(),
-    expectedFailureEventSequence: failureSequence,
-    expectedLastSequence: failureSequence,
-    failedUpdateIds: [String(update!.id)],
-  };
-  expect(
-    await recoverSessionWorkFailedBeforeAttemptClaim(client.db, grant.workspaceId, {
-      ...input,
-      failedUpdateIds: [crypto.randomUUID()],
-    }),
-  ).toEqual({ action: "stale", event: null });
-  expect(
-    await recoverSessionWorkFailedBeforeAttemptClaim(client.db, grant.workspaceId, input),
-  ).toMatchObject({ action: "recovered", restoredUpdateIds: input.failedUpdateIds });
-  expect(
-    await recoverSessionWorkFailedBeforeAttemptClaim(client.db, grant.workspaceId, input),
-  ).toMatchObject({ action: "already_recovered" });
-}
 
 test("a command successor cannot revive a revoked personal grant", async () => {
   const { grant, rigId } = await managedWorkspaceWithPersonalRig();

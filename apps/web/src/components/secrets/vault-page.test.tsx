@@ -76,6 +76,7 @@ async function menuItems(subject: VaultSummary, canManageAvailability: boolean) 
               openItem: noop,
               rename: noop,
               editAvailability: noop,
+              takeNewSecrets: noop,
               sync: async () => undefined,
               reconnect: noop,
               deleteVault: noop,
@@ -107,6 +108,38 @@ async function menuItems(subject: VaultSummary, canManageAvailability: boolean) 
 describe("vault page menu", () => {
   test("an Only-me vault's owner can open Available in from the vault page", async () => {
     expect(await menuItems(vault({ ownerKind: "user" }), true)).toContain("Available in…");
+  });
+
+  test("your own writable connected vault can take new secrets, and says when it does", async () => {
+    const own = vault({
+      source: "bitwarden",
+      lastSyncedAt: "2026-10-01T00:00:00Z",
+      providerOperations: {
+        createItemTypes: ["login"],
+        updateItem: true,
+        removeField: true,
+        archiveItem: true,
+        archiveKind: "trash",
+        deleteItem: false,
+        restoreItem: false,
+        readFiles: true,
+        writeFiles: true,
+        createTotp: true,
+        updateTotp: true,
+        createVault: false,
+        restoreFieldHistory: false,
+      },
+    });
+    expect(await menuItems(own, true)).toContain("Save new secrets here");
+    expect(await menuItems({ ...own, takesNewSecrets: true }, true)).toContain(
+      "Stop saving new secrets here",
+    );
+    for (const other of [
+      { ...own, ownerKind: "workspace" as const },
+      { ...own, mode: "read_only" as const, canWrite: false },
+      vault({}),
+    ])
+      expect(await menuItems(other, true)).not.toContain("Save new secrets here");
   });
 
   test("Available in stays hidden when the person can't choose it", async () => {
@@ -149,6 +182,7 @@ async function renderPage(subject: VaultSummary) {
               openItem: noop,
               rename: noop,
               editAvailability: noop,
+              takeNewSecrets: noop,
               sync: async () => undefined,
               deleteVault: noop,
               retry: noop,
@@ -245,6 +279,7 @@ describe("vault item list", () => {
                 openItem: noop,
                 rename: noop,
                 editAvailability: noop,
+                takeNewSecrets: noop,
                 sync: async () => undefined,
                 deleteVault: noop,
                 retry: noop,
