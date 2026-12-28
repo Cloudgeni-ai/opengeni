@@ -365,7 +365,10 @@ describe("session Codex realtime broker", () => {
     // Addresses are taken out of the text a voice gets; the voice knows what
     // the words standing in for them mean.
     expect(captured?.instructions).toContain(
-      'Where a text has "(link)", "(file)", "(image)" or "(chat)", an address was left out for you',
+      'Where a text has "(link)", "(file)", "(image)" or "(chat)", an address was left out for you: the words just before it, if any, are what the user can open in the chat.',
+    );
+    expect(captured?.instructions).toContain(
+      "If it isn't, you got no link: say so, and never say that it is in the chat.",
     );
     // A transcript that turns the agent's name into a similar one still
     // addresses the agent.
