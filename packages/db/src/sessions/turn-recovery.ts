@@ -345,7 +345,10 @@ export async function requestSessionTurnRecovery(
           executionGeneration: target.executionGeneration,
         });
         if (!fence.allowed) throw new Error(`Serving recovery fenced: ${fence.reason}`);
-        await assertSubscriptionServingRecoverySettledTx(tx as unknown as Database, scope);
+        await assertSubscriptionServingRecoverySettledTx(tx as unknown as Database, {
+          ...scope,
+          executionGeneration: target.executionGeneration,
+        });
         servingTarget = await stageSubscriptionCorePendingServingPolicyTx(
           tx as unknown as Database,
           { ...scope, ...target, attemptId: input.attemptId },
