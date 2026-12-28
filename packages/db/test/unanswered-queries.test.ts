@@ -186,12 +186,13 @@ describe("what is counted", () => {
     const [answered, closed] = [pool(), pool()];
     answered.waiting.push(waitingOn(1));
     closed.waiting.push(waitingOn(2));
-    replyWith(() => {
+    // "Still running" counts at once, "gone" only two looks later.
+    replyWith((pids) => {
       answered.waiting = [waitingOn(1, { received: 2 })];
       closed.close();
-      return new Map();
+      return new Map(pids.map((pid) => [pid, running]));
     });
-    await pass(50 * SECOND);
+    await pass(35 * SECOND);
     expect([answered.counted, closed.counted]).toEqual([[], []]);
   });
 

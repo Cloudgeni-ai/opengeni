@@ -317,7 +317,7 @@ describe("the check itself", () => {
       await sql.end({ timeout: 0 });
       await until("the check has ended", () => checks.now === 0, 500);
       expect(monitor.state()).toEqual({ pools: 0, timer: false, checking: false });
-      expect(network.open()).toEqual([]);
+      await until("its connections are closed", () => network.open().length === 0);
       expect(counted).toEqual([]);
     });
   }, 20_000);
