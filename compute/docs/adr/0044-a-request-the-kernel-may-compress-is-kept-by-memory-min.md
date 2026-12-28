@@ -3,7 +3,9 @@
 Status: Accepted, 2026-11-14. Amends
 [14](0014-requests-limits-and-admission.md) (`memory.low`, not
 `memory.min`) and [24](0024-busy-sandboxes-are-slowed-never-frozen.md)
-(the guarantee is kept by the kernel).
+(the guarantee is kept by the kernel). Amended 2026-12-27: cache kept
+under a `memory.min` is dropped where the host would otherwise end a
+program or a VM.
 
 ## Context
 
@@ -51,12 +53,21 @@ on the machine; its `low` events climbed throughout.
   each VM keeps that way (what it holds up to its `memory.min`, less what
   it holds anyway) is counted as held in the room the levels share out,
   and is not asked of a drop of the VMs' cache.
+- **Except in place of ending something** (amended 2026-12-27). When the
+  host is about to have a borrower's guest end programs, or to end its VM,
+  it first drops that cache too, the borrower's before that of VMs within
+  their request, until its low watermark is free
+  ([24](0024-busy-sandboxes-are-slowed-never-frozen.md)). A write to the
+  VMs' group cannot take it, so each VM's own group is asked. What a
+  sandbox loses is read from disk again: it runs slower for a moment, and
+  nobody loses work. Memory that is not clean cache is never taken this way.
 
 ## Consequences
 
 - A sandbox within its request is never compressed for others. It keeps
   the page cache its disks read within its request, which is memory it was
-  promised; borrowers get that much less room.
+  promised, for as long as nothing would be ended for it; borrowers get
+  that much less room.
 - When the host runs short beyond everything unprotected, the kernel's
   last resort is the out-of-memory killer rather than compressing a
   sandbox's request. At the VMs' wall it ends the VM furthest above its

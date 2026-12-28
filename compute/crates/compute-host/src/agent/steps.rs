@@ -352,6 +352,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 request,
                 cause,
             } => self.shrink(Id(sandbox), free, keep, request, cause),
+            Action::DropKeptCache { borrower } => self.drop_kept_cache(Id(borrower)),
             Action::EndForMemory { sandbox, cause } => self.end_for_memory(Id(sandbox), cause),
             Action::EndForRestart { sandbox } => self.end_for_restart(Id(sandbox)),
             Action::Bound { sandbox, low, high } => {
@@ -476,9 +477,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     }
 
     /// Ends `id`'s running VM for host memory (ADR 24): its guest could not
-    /// be shrunk, and the host is short with every running sandbox held to
-    /// its request, or the kernel cannot hold it to its bound (`cause`). It
-    /// is restored from its last copy as any lost VM is.
+    /// be shrunk, or not in time, and the host is short with every running
+    /// sandbox held to its request, or the kernel cannot hold it to its bound
+    /// (`cause`). It is restored from its last copy as any lost VM is.
     fn end_for_memory(&mut self, id: Id, cause: ShrinkCause) {
         let Some(incarnation) = self
             .slots
@@ -501,18 +502,18 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                     "host out of memory with every sandbox at its request: ending a VM"
                 );
                 "VM ended for host memory: the host was short with every sandbox at its request, \
-                 and its guest could not be shrunk"
+                 and its guest did not free enough in time"
             }
             ShrinkCause::OverBound { over, available } => {
                 tracing::error!(
                     %id,
                     over_mib = over >> 20,
                     available_mib = available >> 20,
-                    "the kernel cannot hold a sandbox to its memory bound and its guest could not \
-                     be shrunk: ending a VM"
+                    "the kernel cannot hold a sandbox to its memory bound and its guest did not \
+                     free enough in time: ending a VM"
                 );
                 "VM ended for host memory: the kernel could not hold it to its memory bound, and \
-                 its guest could not be shrunk"
+                 its guest did not free enough in time"
             }
         };
         self.count_ended(id, EndedBy::BusyRule, self.commands_of(id));

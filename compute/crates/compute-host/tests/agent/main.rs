@@ -203,6 +203,12 @@ struct World {
     /// What the VMs may still take together, as an engine that limits
     /// what they hold together reports it; `None` for no such limit.
     memory_room: Mutex<Option<u64>>,
+    /// What `memory_wall` answers.
+    memory_wall: Mutex<Option<compute_engine::MemoryWall>>,
+    /// How often `memory_room` was read, once a sample, and `memory_wall`.
+    memory_reads: [AtomicUsize; 2],
+    /// The VM named first and the reserve of every `drop_kept_cache`.
+    kept_cache_drops: Mutex<Vec<(String, u64)>>,
     /// Each VM started: its name and the memory limit it started under.
     started_limits: Mutex<Vec<(String, Option<u64>)>>,
     /// Each VM started: its name and the processor weight it started at.
@@ -1167,7 +1173,23 @@ impl Engine for Fake {
     }
 
     fn memory_room(&self) -> Result<Option<u64>, EngineError> {
+        self.world.memory_reads[0].fetch_add(1, Ordering::Relaxed);
         Ok(*self.world.memory_room.lock().unwrap())
+    }
+
+    fn memory_wall(&self) -> Result<Option<compute_engine::MemoryWall>, EngineError> {
+        self.world.memory_reads[1].fetch_add(1, Ordering::Relaxed);
+        Ok(*self.world.memory_wall.lock().unwrap())
+    }
+
+    fn drop_kept_cache(&self, first: &FakeVm, reserve: u64) {
+        let mut drops = self.world.kept_cache_drops.lock().unwrap();
+        drops.push((first.name.clone(), reserve));
+        // It is gone at once.
+        if let Some(wall) = self.world.memory_wall.lock().unwrap().as_mut() {
+            wall.room += wall.kept_cache;
+            wall.kept_cache = 0;
+        }
     }
 
     fn memory_stats(&self, _: &FakeVm) -> Result<MemoryStats, EngineError> {
@@ -1485,7 +1507,10 @@ impl Lab {
             world: Arc::clone(&world),
             delays,
         };
-        let (handle, _agent) = HostAgent::start(config, engine, store).await.unwrap();
+        // Boxed: the agent's configuration is large, and so every lab's
+        // future would be.
+        let started = Box::pin(HostAgent::start(config, engine, store));
+        let (handle, _agent) = started.await.unwrap();
         let api = handle.clone();
         let socket = root.join("host.sock");
         let _ = std::fs::remove_file(&socket);

@@ -13,6 +13,7 @@ use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
+use chrono::{DateTime, SecondsFormat, Utc};
 use reqwest::{Method, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -29,7 +30,7 @@ const REFRESH_BEFORE: Duration = Duration::from_secs(60);
 /// The exception the actions service names when it keeps a runner because
 /// the runner has a job.
 const STILL_RUNNING: &str = "JobStillRunningException";
-/// Runners per page of the REST API's listing, its most.
+/// Entries per page of the REST API's listings, its most.
 const PER_PAGE: usize = 100;
 
 /// An answer GitHub gave that was not the one expected.
@@ -521,6 +522,68 @@ impl Github {
             "the head of {repo} {branch} is not a commit: {sha:?}"
         );
         Ok(sha.into())
+    }
+
+    /// When `repo`'s `branch` got its first commit made at or after
+    /// `since`, in seconds. Only its own line of commits counts, from each
+    /// to its first parent: GitHub also lists those a merge brought in,
+    /// which were made before the branch had them. `None` when there is
+    /// none, or there are more than GitHub lists at once, newest first.
+    pub async fn first_commit_since(
+        &self,
+        repo: &str,
+        branch: &str,
+        since: u64,
+    ) -> Result<Option<u64>> {
+        #[derive(serde::Deserialize)]
+        struct Listed {
+            sha: String,
+            commit: Commit,
+            parents: Vec<Parent>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Parent {
+            sha: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Commit {
+            committer: Option<Committer>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Committer {
+            date: Option<DateTime<Utc>>,
+        }
+        let from = i64::try_from(since)
+            .ok()
+            .and_then(DateTime::from_timestamp_secs)
+            .context("the time commits are read from")?;
+        let response = self
+            .rest(Method::GET, &format!("/repos/{repo}/commits"))
+            .await?
+            .query(&[
+                ("sha", branch),
+                ("since", &from.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                ("per_page", &PER_PAGE.to_string()),
+            ])
+            .send()
+            .await?;
+        let listed: Vec<Listed> = expect(response, StatusCode::OK, "the branch's commits").await?;
+        if listed.len() >= PER_PAGE {
+            return Ok(None);
+        }
+        let mut next = listed.first().map(|head| head.sha.as_str());
+        let mut first = None;
+        // A parent is listed after its child, so one pass is enough.
+        for one in &listed {
+            if next != Some(one.sha.as_str()) {
+                continue;
+            }
+            next = one.parents.first().map(|parent| parent.sha.as_str());
+            let made = one.commit.committer.as_ref().and_then(|by| by.date);
+            let made = made.and_then(|date| u64::try_from(date.timestamp()).ok());
+            first = first.into_iter().chain(made).min();
+        }
+        Ok(first)
     }
 
     /// Repository `repo`'s default branch.

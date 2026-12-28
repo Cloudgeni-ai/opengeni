@@ -50,7 +50,7 @@ const review = {
   version: 1,
   status: "pending",
   title: "Run",
-  toolName: "save_issue",
+  toolName: "create_label",
   fields: [],
   moreFields: 0,
   effects: [],
@@ -109,6 +109,15 @@ test("a push offers Approve only when the shared rule lets its approval be given
   expect((await drain([approvalPush(1)])).categories).toEqual(["og.approval"]);
   for (const held of [
     { ...review, toolName: "send_email" },
+    { ...review, toolName: "transfer_funds" },
+    // Known, but it names a person.
+    {
+      ...review,
+      toolName: "create_draft",
+      fields: [{ path: "/to", label: "To", preview: "kari@example.com", truncated: false }],
+    },
+    // The server's word on an app action: "Change this workspace's settings?"
+    { ...review, toolName: "admin_action_call", approveOnCard: true },
     { ...review, editable: { kind: "email", to: [], cc: [], bcc: [], subject: [], body: [] } },
     null,
   ])
