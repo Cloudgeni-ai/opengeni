@@ -6,7 +6,7 @@ import { forgetPictures } from "@opengeni/react-native/expo";
 import { Stack, router, usePathname } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Platform, View } from "react-native";
+import { ActivityIndicator, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AccountProvider, useAccount } from "@/account";
@@ -220,9 +220,9 @@ export default function RootLayout() {
   // iOS restarts the app when the person changes their language or region.
   const [locale] = useState(phoneLocale);
   return (
-    // The iOS app never offers purchases: chats and errors say what is
-    // missing without a way to buy it, as hosted pages opened with client=ios do.
-    <PurchasePresentationProvider showPurchasePrompts={Platform.OS !== "ios"}>
+    // The phone app never offers purchases: chats and errors say what is
+    // missing without a way to buy it, as the hosted pages it opens do.
+    <PurchasePresentationProvider showPurchasePrompts={false}>
       <OpenGeniMessagesProvider locale={locale}>
         <GestureHandlerRootView style={{ flex: 1 }}>
           <SafeAreaProvider>
