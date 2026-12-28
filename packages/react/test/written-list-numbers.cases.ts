@@ -6,6 +6,8 @@ export const WRITTEN_LIST_CASES: readonly {
   name: string;
   source: string;
   shown: readonly string[];
+  /** No numbered list is left: every number is drawn as ordinary text. */
+  text?: true;
 }[] = [
   {
     name: "a date after a bullet is text",
@@ -32,21 +34,86 @@ export const WRITTEN_LIST_CASES: readonly {
     name: "dates on their own lines keep their days",
     source: "3. november: 2,5 timer\n10. november: 3,5 timer",
     shown: ["3. november: 2,5 timer", "10. november: 3,5 timer"],
+    text: true,
   },
   {
     name: "dates in falling order keep their days",
     source: "10. november\n3. november",
     shown: ["10. november", "3. november"],
+    text: true,
+  },
+  {
+    name: "one date on a line of its own is text",
+    source: "3. november var du på lageret.",
+    shown: ["3. november var du på lageret."],
+    text: true,
+  },
+  {
+    name: "a date with formatting is text",
+    source: "3. **november** var du på lageret.",
+    shown: ["3. november var du på lageret."],
+    text: true,
+  },
+  {
+    name: "a date after ordinary text is text",
+    source: "Du har ført:\n\n3. november: 2 timer\n10. november: 3 timer\n\nStemmer det?",
+    shown: ["Du har ført:", "3. november: 2 timer", "10. november: 3 timer", "Stemmer det?"],
+    text: true,
+  },
+  {
+    name: "dates with a blank line between them stay apart",
+    source: "3. november\n\n10. november",
+    shown: ["3. november", "10. november"],
+    text: true,
+  },
+  {
+    name: "a date keeps the bullets under it",
+    source: "3. november\n   - 2 timer\n10. november\n12. november",
+    shown: ["3. november", "• 2 timer", "10. november", "12. november"],
+    text: true,
+  },
+  {
+    name: "a date that goes on over two lines",
+    source: "3. november var du\npå lageret\n10. november var du hjemme",
+    shown: ["3. november var du", "på lageret", "10. november var du hjemme"],
+    text: true,
+  },
+  {
+    name: "days in a row can't be told from steps",
+    source: "3. november\n4. november",
+    shown: ["3. november", "4. november"],
+  },
+  {
+    name: "lowercase steps stay a list",
+    source: "1. measure\n2. cut",
+    shown: ["1. measure", "2. cut"],
+  },
+  {
+    name: "one lowercase step stays a list",
+    source: "1. measure",
+    shown: ["1. measure"],
+  },
+  {
+    name: "one step that goes on from an earlier list",
+    source: "2. Cut",
+    shown: ["2. Cut"],
+  },
+  {
+    name: "a file name in code is a step",
+    source: "2. `cut.ts` cuts",
+    shown: ["2. cut.ts cuts"],
   },
   {
     name: "two firsts of a month are both the first",
     source: "1. januar\n1. mai",
     shown: ["1. januar", "1. mai"],
+    text: true,
   },
   {
     name: "formatted firsts of a month are both the first",
     source: "1. **januar**\n1. **mai**",
     shown: ["1. januar", "1. mai"],
+    text: true,
   },
   {
     name: "items all written as 1 count up",
@@ -128,13 +195,20 @@ export const WRITTEN_LIST_CASES: readonly {
   { name: "a tab after the number", source: "- 3.\tnovember", shown: ["• 3. november"] },
   {
     name: "a list that starts below its bullet stays a list",
+    source: "-\n  3. Cut",
+    shown: ["•", "  3. Cut"],
+  },
+  {
+    name: "a date that starts below its bullet is text",
     source: "-\n  3. november",
-    shown: ["•", "  3. november"],
+    shown: ["• 3. november"],
+    text: true,
   },
   {
     name: "a list inside a quote",
     source: "> 3. november\n> 10. november",
     shown: ["3. november", "10. november"],
+    text: true,
   },
   {
     name: "a sentence that ends in a number is not a list",

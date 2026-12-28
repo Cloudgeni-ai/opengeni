@@ -28,15 +28,24 @@ function outline(root: Element, indent = ""): string[] {
     } else if (child.tagName === "BLOCKQUOTE" || child.tagName === "DIV") {
       lines.push(...outline(child, indent));
     } else if (child.tagName === "P") {
-      // White space as the browser draws it.
-      lines.push(`${indent}${child.textContent!.replace(/\s+/g, " ")}`);
+      // White space as the browser draws it, and one line for each line break.
+      const text = Array.from(child.childNodes)
+        .map((node) => ((node as Element).tagName === "BR" ? "\0" : node.textContent!))
+        .join("");
+      for (const line of text.replace(/\s+/g, " ").split("\0"))
+        lines.push(`${indent}${line.trim()}`);
     }
   }
   return lines;
 }
 
-async function shown(source: string, streaming = false): Promise<string[]> {
-  const r = await renderComponent(<Markdown streaming={streaming}>{source}</Markdown>);
+async function shown(source: string, streaming = false, text = false): Promise<string[]> {
+  const r = await renderComponent(
+    <Markdown streaming={streaming} softLineBreaks>
+      {source}
+    </Markdown>,
+  );
+  if (text) expect(r.container.querySelector("ol")).toBeNull();
   const body = r.container.querySelector(".og-markdown-body")!;
   const lines = outline(body);
   await r.unmount();
@@ -44,15 +53,15 @@ async function shown(source: string, streaming = false): Promise<string[]> {
 }
 
 describe("Markdown shows the numbers a list was written with", () => {
-  for (const { name, source, shown: expected } of WRITTEN_LIST_CASES) {
+  for (const { name, source, shown: expected, text } of WRITTEN_LIST_CASES) {
     test(name, async () => {
-      expect(await shown(source)).toEqual([...expected]);
-      expect(await shown(source, true)).toEqual([...expected]);
+      expect(await shown(source, false, text)).toEqual([...expected]);
+      expect(await shown(source, true, text)).toEqual([...expected]);
     });
   }
 
   test("every item of a real list carries its number for screen readers and copying", async () => {
-    const r = await renderComponent(<Markdown>{"10. november\n3. november"}</Markdown>);
+    const r = await renderComponent(<Markdown>{"10. November\n3. November"}</Markdown>);
     const items = Array.from(r.container.querySelectorAll("ol > li"));
     expect(items.map((item) => item.getAttribute("value"))).toEqual(["10", "3"]);
     await r.unmount();
@@ -82,6 +91,13 @@ describe("Markdown shows the numbers a list was written with", () => {
     expect(changes).toBe(1);
   });
 
+  test("dates on lines after each other are one paragraph with line breaks", async () => {
+    const r = await renderComponent(<Markdown>{"3. november\n10. november"}</Markdown>);
+    expect(r.container.querySelectorAll("p")).toHaveLength(1);
+    expect(r.container.querySelectorAll("p > br")).toHaveLength(1);
+    await r.unmount();
+  });
+
   test("a number before a code block stays above it", async () => {
     const r = await renderComponent(<Markdown>{"- 3.\n     ```\n     npm\n     ```"}</Markdown>);
     expect(r.container.querySelector("ol")).toBeNull();
@@ -96,7 +112,8 @@ describe("Markdown shows the numbers a list was written with", () => {
         lines.map((line) => readWrittenListMarker(line)!),
         { afterMarker: false },
       );
-    expect(numbers("1. [ ] januar", "1. [x] mai")).toEqual([1, 1]);
+    expect(numbers("1. [ ] januar", "1. [x] mai")).toBeNull();
+    expect(numbers("1. [ ] januar", "1. [x] Mai")).toEqual([1, 1]);
     expect(numbers("1. [ ] Measure", "1. [x] Cut")).toEqual([1, 2]);
   });
 
@@ -133,7 +150,7 @@ describe("Markdown shows the numbers a list was written with", () => {
 
   test("inline Markdown shows the written numbers too", async () => {
     const r = await renderComponent(<InlineMarkdown>{"3. november\n10. november"}</InlineMarkdown>);
-    expect(r.container.textContent).toBe("3. november10. november");
+    expect(r.container.textContent).toBe("3. november\n10. november");
     await r.unmount();
   });
 });

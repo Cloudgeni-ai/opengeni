@@ -52,7 +52,7 @@ function walk(node: MdNode, source: string): void {
       node.children.splice(
         index,
         1,
-        ...items.flatMap((item, at) => asText(item, markers[at]!, source)),
+        ...joinLines(items.map((item, at) => asText(item, markers[at]!, source))),
       );
       continue;
     }
@@ -63,6 +63,37 @@ function walk(node: MdNode, source: string): void {
       };
     });
   }
+}
+
+/**
+ * Items written on lines right after each other are one paragraph with line
+ * breaks, as other lines of text are.
+ */
+function joinLines(items: MdNode[][]): MdNode[] {
+  const blocks: MdNode[] = [];
+  for (const [first, ...rest] of items) {
+    const before = blocks.at(-1);
+    if (
+      before?.type === "paragraph" &&
+      first?.type === "paragraph" &&
+      before.position &&
+      first.position?.start.line === before.position.end.line + 1
+    ) {
+      blocks[blocks.length - 1] = {
+        ...before,
+        children: [
+          ...(before.children ?? []),
+          { type: "break", position: { start: before.position.end, end: first.position.start } },
+          ...(first.children ?? []),
+        ],
+        position: { start: before.position.start, end: first.position.end },
+      };
+    } else if (first) {
+      blocks.push(first);
+    }
+    blocks.push(...rest);
+  }
+  return blocks;
 }
 
 function markerOf(item: MdNode, source: string): WrittenListMarker | null {

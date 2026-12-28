@@ -16,8 +16,11 @@ export type WrittenListMarker = {
 };
 
 const MARKER = /^(\d{1,9})([.)])(?=[ \t\r\n]|$)[ \t]*([^\r\n]*)/;
-/** A task checkbox and the emphasis or opening quote before the first word. */
-const BEFORE_FIRST_WORD = /^(?:\[[ xX]\][ \t]+)?[*_~`[("'“«]*/;
+/**
+ * A task checkbox and the emphasis or opening quote before the first word. Not
+ * inline code: a name keeps its own case, so it says nothing about the text.
+ */
+const BEFORE_FIRST_WORD = /^(?:\[[ xX]\][ \t]+)?[*_~[("'“«]*/;
 const STARTS_LOWERCASE = /^\p{Ll}/u;
 
 /** Read the marker that a list item's source starts with. */
@@ -33,10 +36,15 @@ export function readWrittenListMarker(source: string): WrittenListMarker | null 
  *
  * - One item right after another list marker, on the same line, is text:
  *   `- 3. november: 2,5 timer`, `- 2. etasje`.
+ * - Items that all start with a lowercase letter are text when their numbers
+ *   can't be steps: one item that isn't number 1, or several that don't count up
+ *   by one. `3. november`, or `3. november` and `10. november` on two lines.
+ *   `3. november` and `4. november` can't be told from steps 3 and 4, so they
+ *   stay a list.
  * - Otherwise each item keeps its own number.
  * - Markdown authors may write every item as `1.` and let the renderer count.
  *   That still counts up, unless an item starts with a lowercase letter:
- *   `1. januar` and `1. mai` are two dates, not steps 1 and 2.
+ *   `1. januar` and `1. Mai` are two dates, not steps 1 and 2.
  */
 export function writtenListNumbers(
   items: readonly WrittenListMarker[],
@@ -46,11 +54,14 @@ export function writtenListNumbers(
   },
 ): number[] | null {
   if (options.afterMarker && items.length === 1) return null;
-  const countsUp =
-    items.length > 1 &&
-    items.every(
-      (item) =>
-        item.number === 1 && !STARTS_LOWERCASE.test(item.text.replace(BEFORE_FIRST_WORD, "")),
-    );
+  const lowercase = items.filter((item) =>
+    STARTS_LOWERCASE.test(item.text.replace(BEFORE_FIRST_WORD, "")),
+  ).length;
+  const steps =
+    items.length === 1
+      ? items[0]!.number === 1
+      : items.every((item, index) => index === 0 || item.number === items[index - 1]!.number + 1);
+  if (lowercase === items.length && !steps) return null;
+  const countsUp = items.length > 1 && lowercase === 0 && items.every((item) => item.number === 1);
   return items.map((item, index) => (countsUp ? index + 1 : item.number));
 }
