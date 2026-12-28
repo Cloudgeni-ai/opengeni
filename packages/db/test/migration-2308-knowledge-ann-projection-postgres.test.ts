@@ -5,12 +5,12 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import postgres from "postgres";
 import { executeMigrationFile } from "../src/migrate";
 
-// Migration 2306: knowledge_ann_v1, the projection the Knowledge HNSW index
+// Migration 2308: knowledge_ann_v1, the projection the Knowledge HNSW index
 // will be built on. Its body is a parsed SQL RETURN body, bound by OID when the
 // function is created, so the index builds (PostgreSQL 17+ builds with
 // search_path pg_catalog) and takes inserts from any session wherever pgvector
 // is installed, and keeps doing so after pgvector moves to another schema.
-const FILE = "2306_knowledge_ann_projection.sql";
+const FILE = "2308_knowledge_ann_projection.sql";
 const source = readFileSync(join(import.meta.dir, "../drizzle", FILE), "utf8");
 const PROBE_INDEX = "knowledge_entry_vectors_ann_probe";
 let shared: SharedTestDatabase;
