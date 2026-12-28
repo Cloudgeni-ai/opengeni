@@ -432,6 +432,8 @@ export function baseAgentRunFailurePayload(
   code?: string;
   retryable?: boolean;
   detail?: string;
+  /** A refusing tool server's own words, for diagnosis. Clients show `detail`, never this. */
+  serverResponse?: string;
   timeoutClass?: string;
   responseObserved?: boolean;
   requestId?: string;
@@ -1042,7 +1044,7 @@ export function baseAgentRunFailurePayload(
         "A tool server this chat needs refused access. Check the sign-in or permissions for that server, then try again.",
       code: MCP_SERVER_ACCESS_REFUSED_CODE,
       retryable: false,
-      detail: message,
+      serverResponse: message,
     };
   }
   return { error: message };

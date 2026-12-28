@@ -163,9 +163,10 @@ by `1571_scheduled_task_blocker_inbox_notices_grant.sql`.
 When a GitHub pull request event (a pull request, its review, review comment
 or comment) starts a run that is refused or fails before its chat starts, the
 worker also says so on that pull request: one short comment through the
-workspace's GitHub App naming the automation (only when it is shared, quoted
-as code so it can't mention or link), why in plain words (billing causes only
-as "a usage limit"), and that its owner can see why in Opengeni
+workspace's GitHub App naming the automation (only when it is shared and its
+chat isn't out of its owner's reach, quoted as code so it can't mention or
+link), why in plain words (billing causes only as "a usage limit"), and that
+its owner can see why in Opengeni
 (`apps/worker/src/scheduled-refusal-pr-comments.ts`). The pull request is
 trusted only as an event run's repositories are: the allowlist must offer its
 repository through one of the workspace's installations and GitHub must

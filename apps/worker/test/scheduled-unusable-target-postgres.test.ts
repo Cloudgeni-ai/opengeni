@@ -274,6 +274,52 @@ test("a run its owner starts by hand says why and adds no notice", async () => {
   expect(await review(ctx)).toBeUndefined();
 });
 
+test("runs recorded out of order never pause the automation", async () => {
+  const ctx = await fixture();
+  await setVisibility(ctx, "user_private");
+  await fire(ctx, "event");
+  const [newest] = await runs(ctx);
+  // The run recorded first started last, as when several events arrive at once.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update scheduled_task_runs set created_at = now() + interval '1 minute'
+      where id = ${newest!.id}`;
+  });
+  await fire(ctx, "event");
+  expect(await runs(ctx)).toHaveLength(2);
+  expect(await review(ctx)).toMatchObject({ state: "notified", reviewed_run_id: newest!.id });
+  await apiReview(ctx);
+  expect(await status(ctx)).toBe("active");
+  expect(await inbox(ctx)).toMatchObject([{ status: "open" }]);
+});
+
+test("events arriving together give one notice and leave the automation running", async () => {
+  const ctx = await fixture();
+  await setVisibility(ctx, "user_private");
+  await Promise.all(Array.from({ length: 4 }, () => fire(ctx, "event")));
+  await apiReview(ctx);
+  expect(await runs(ctx)).toHaveLength(4);
+  expect(await status(ctx)).toBe("active");
+  expect(await review(ctx)).toMatchObject({ state: "notified", reason: REASON });
+  expect(await inbox(ctx)).toMatchObject([{ status: "open" }]);
+});
+
+test("the owner is told again after changing the automation, then once", async () => {
+  const ctx = await fixture();
+  await setVisibility(ctx, "user_private");
+  await fire(ctx);
+  await shared.admin`update scheduled_tasks set updated_at = clock_timestamp()
+    where id = ${ctx.taskId}`;
+  await fire(ctx);
+  await fire(ctx);
+  await apiReview(ctx);
+  expect(await status(ctx)).toBe("active");
+  expect(await review(ctx)).toMatchObject({ blocked_run_id: (await runs(ctx))[1]!.id });
+  const items = await inbox(ctx);
+  expect(items).toHaveLength(2);
+  expect(items.filter((item) => item.status === "open")).toHaveLength(1);
+});
+
 test("a deleted chat keeps its own reason", async () => {
   const ctx = await fixture();
   expect(

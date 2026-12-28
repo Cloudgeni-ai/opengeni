@@ -307,7 +307,12 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
               // so is this automation, and only a new one helps.
               message:
                 "It can't run in its chat: the chat, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time. If you can't open this automation, create a new one.",
-              alreadyTold: (review) => review.state === "notified" && review.reason === reason,
+              // Once until a person changes or resumes the automation.
+              alreadyTold: (review, reviewed) =>
+                review.state === "notified" &&
+                review.reason === reason &&
+                review.blockedSince !== null &&
+                review.blockedSince >= reviewed.updatedAt,
             });
           },
         });

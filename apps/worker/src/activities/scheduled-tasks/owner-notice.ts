@@ -1,6 +1,7 @@
 import type { ScheduledTaskRun } from "@opengeni/contracts";
 import {
   type Database,
+  type ScheduledTaskBlockerFacts,
   type ScheduledTaskBlockerReview,
   reviewScheduledTaskBlockers,
 } from "@opengeni/db";
@@ -17,12 +18,19 @@ export async function notifyOwnerOfUnstartedRun(
   input: {
     reason: string;
     message: string;
-    alreadyTold: (review: ScheduledTaskBlockerReview) => boolean;
+    alreadyTold: (
+      review: ScheduledTaskBlockerReview,
+      task: ScheduledTaskBlockerFacts["task"],
+    ) => boolean;
   },
 ): Promise<void> {
-  await reviewScheduledTaskBlockers(tx, run.workspaceId, run.taskId, ({ review }) =>
-    review && input.alreadyTold(review)
-      ? { kind: "none", reviewedRunId: review.state === "notified" ? run.id : null }
+  await reviewScheduledTaskBlockers(tx, run.workspaceId, run.taskId, ({ task, review, runs }) => {
+    // Runs started together are recorded in any order, so this one may not be
+    // the newest. Reviewing the newest, refused for the same reason, keeps the
+    // API from judging it again and pausing the automation.
+    const newest = runs[0]?.admissionRefusal?.reason === input.reason ? runs[0].id : run.id;
+    return review && input.alreadyTold(review, task)
+      ? { kind: "none", reviewedRunId: review.state === "notified" ? newest : null }
       : {
           kind: "block",
           state: "notified",
@@ -34,9 +42,9 @@ export async function notifyOwnerOfUnstartedRun(
           }`,
           blockedRunId: run.id,
           blockedSince: new Date(run.createdAt),
-          reviewedRunId: run.id,
+          reviewedRunId: newest,
           notice: null,
           requireInboxNotice: true,
-        },
-  );
+        };
+  });
 }

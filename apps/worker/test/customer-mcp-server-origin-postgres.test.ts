@@ -343,10 +343,12 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
         code: "mcp_server_access_refused",
         error:
           "A tool server this chat needs refused access. Check the sign-in or permissions for that server, then try again.",
-        detail: expect.stringContaining(String(status)),
+        serverResponse: expect.stringContaining(String(status)),
         failureOrigin: "customer_tool_server",
         recoveryHint: "user",
       });
+      // Clients append `detail` to the message; the server's own words stay out.
+      expect(refused.failed).not.toHaveProperty("detail");
     }
     // Any other answer, and a server the deployment runs, stay as they were.
     const missing = await failedTurn(observability, "customer", 404);
