@@ -950,6 +950,50 @@ pub fn zswap_enabled() -> io::Result<bool> {
     }
 }
 
+/// Bytes of pages zswap has refused so far, of any group on the host: its
+/// own counts in debugfs (`reject_*` and `pool_limit_hit`), a page each on
+/// a host without transparent huge pages. `None` when they do not tell:
+/// debugfs is not there to read, or the pool is so full that zswap turns
+/// pages away uncounted, which it does from its limit until it has fallen
+/// back to its accept threshold.
+#[must_use]
+pub fn zswap_refused() -> Option<u64> {
+    refused_by_zswap(
+        Path::new("/sys/kernel/debug/zswap"),
+        Path::new("/sys/module/zswap/parameters"),
+        &fs::read_to_string("/proc/meminfo").ok()?,
+    )
+}
+
+/// [`zswap_refused`] of zswap's `counts` and `parameters` directories and
+/// the text of `/proc/meminfo`.
+fn refused_by_zswap(counts: &Path, parameters: &Path, meminfo: &str) -> Option<u64> {
+    let number = |path: PathBuf| fs::read_to_string(path).ok()?.trim().parse::<u64>().ok();
+    let kib = |name: &str| {
+        let value = meminfo.lines().find_map(|line| line.strip_prefix(name))?;
+        value.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()
+    };
+    let most = u128::from(kib("MemTotal:")?)
+        * u128::from(number(parameters.join("max_pool_percent"))?)
+        * u128::from(number(parameters.join("accept_threshold_percent"))?);
+    if u128::from(kib("Zswap:")?) * 100 * 100 >= most {
+        return None;
+    }
+    // Without this one the kernel does not say why it refused a page.
+    number(counts.join("reject_compress_fail"))?;
+    let mut pages = 0_u64;
+    for entry in fs::read_dir(counts).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("reject_") || name == "pool_limit_hit" {
+            pages = pages.saturating_add(number(entry.path())?);
+        }
+    }
+    let page = u64::try_from(rustix::param::page_size()).unwrap_or(4096);
+    Some(pages.saturating_mul(page))
+}
+
 /// Bytes of swap the host has (`SwapTotal` in `/proc/meminfo`): what zswap
 /// can hold at most, at its pages' original size, since every compressed
 /// page takes a swap slot even when it never reaches the device.

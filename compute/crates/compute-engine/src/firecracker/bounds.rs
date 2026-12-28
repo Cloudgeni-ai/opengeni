@@ -20,14 +20,27 @@
 //! it holds (`memory.swap.max`): once that is spent the kernel takes none
 //! of its anonymous pages, for this reclaim or any other, and the step
 //! ends with what it freed. A step that spent most of that swap on pages
-//! zswap refused (slots taken less pages kept: `zswpout` and
-//! `swpout_zero`) shows that what is left does not compress, or that zswap
+//! zswap refused shows that what is left does not compress, or that zswap
 //! has no room: the writer then closes the VM's swap, so that no reclaim,
 //! the VM's own or the host's, scans that memory again until a later bound
 //! tries it once more, a reset gives the VM back what it was launched
 //! with, or the bound is lifted. The steps after it take only cache. Swap
 //! is the writer's to meter only on a VM launched with it open: one that
 //! may be compressed while it runs.
+//!
+//! What a step spent its swap on is the slots it took less the pages kept
+//! (`zswpout` and `swpout_zero`), but zswap need not have refused the rest.
+//! On a busy host, while the VM reclaims from itself too, the kernel holds
+//! pages back: it gives one its slot and unmaps it, finds that something
+//! else still has hold of it, and never offers it to zswap. Up to nine
+//! tenths of a step went that way in memory that all compresses. So a page
+//! counts as refused only if zswap says so by its own count
+//! ([`crate::cgroup::zswap_refused`]); that count is the whole host's, so
+//! what it refuses of another VM meanwhile may count here too, never the
+//! other way. Where it cannot be read every page not kept counts, as pages
+//! zswap refused do. A step most of whose swap went to pages held back
+//! shows nothing of them: the writer goes on, and gives up only after
+//! [`HELD_BACK`] such steps in a row that brought the VM no lower.
 //!
 //! Once a step showed that the VM's memory compresses, one step that
 //! refused is not enough: the kernel walks a VM's pages coldest first, a
@@ -93,6 +106,12 @@ const RECLAIM_STEP: u64 = 64 << 20;
 /// VM takes as fast as it is compressed.
 const PROGRESS: u64 = 4 << 20;
 
+/// Steps in a row that may bring a VM no lower because the kernel held
+/// most of their pages back, before the writer takes it that the kernel
+/// can take no more. Such a page has its slot already, so each step meets
+/// others.
+const HELD_BACK: u32 = 4;
+
 /// How far below what a VM holds the writer sets its high while it brings
 /// it down, once a step showed that its memory compresses: a
 /// thirty-second. Past its high the kernel has the VM compress its own
@@ -119,6 +138,9 @@ pub(super) trait Group {
     fn set_swap_max(&self, bytes: Option<u64>) -> io::Result<()>;
     /// Bytes of it the kernel has taken out of RAM so far without a disk.
     fn stored(&self) -> io::Result<u64>;
+    /// Bytes of pages zswap has refused so far, of any group; `None` when
+    /// it does not tell.
+    fn refused(&self) -> Option<u64>;
     /// Reclaims `bytes` from it: `false` when the kernel took less.
     fn reclaim(&self, bytes: u64) -> io::Result<bool>;
 }
@@ -150,6 +172,10 @@ impl Group for Cgroup {
 
     fn stored(&self) -> io::Result<u64> {
         self.memory_stored()
+    }
+
+    fn refused(&self) -> Option<u64> {
+        crate::cgroup::zswap_refused()
     }
 
     fn reclaim(&self, bytes: u64) -> io::Result<bool> {
@@ -211,6 +237,9 @@ struct Step {
     freed: Freed,
     /// It brought the VM down by [`PROGRESS`] or more.
     progressed: bool,
+    /// It brought the VM no lower because the kernel held most of its pages
+    /// back, and another may do better: it shows nothing of the memory.
+    held_back: bool,
 }
 
 /// What the kernel freed of what a step asked for.
@@ -359,6 +388,8 @@ impl Bounds {
         let mut proven = false;
         // Whether a step closed its swap.
         let mut closed = false;
+        // Steps in a row that brought it no lower, their pages held back.
+        let mut held_back = 0;
         loop {
             let Ok(before) = group.current() else {
                 return;
@@ -386,6 +417,7 @@ impl Bounds {
             }
             let slots = swap_used(group);
             let stored = group.stored().unwrap_or(0);
+            let refusals = group.refused();
             let asked = before.saturating_sub(target).min(RECLAIM_STEP);
             let took = matches!(group.reclaim(asked), Ok(true));
             let Ok(after) = group.current() else {
@@ -393,7 +425,12 @@ impl Bounds {
             };
             // By this reclaim or any other, the VM's own included.
             let kept = group.stored().map_or(0, |now| now.saturating_sub(stored));
-            let refused = swap_used(group).saturating_sub(slots).saturating_sub(kept);
+            // What it handed zswap in vain, or held back from it.
+            let left = swap_used(group).saturating_sub(slots).saturating_sub(kept);
+            let refused = match (refusals, group.refused()) {
+                (Some(before), Some(now)) => left.min(now.saturating_sub(before)),
+                _ => left,
+            };
             let freed = if kept >= asked / 2 {
                 Freed::Compressed
             } else if took {
@@ -403,10 +440,18 @@ impl Bounds {
             };
             let compressing = freed != Freed::Little;
             let progressed = before.saturating_sub(after) >= PROGRESS;
+            let most = |bytes| meters && !closed && bytes >= RECLAIM_STEP / 2;
+            let refusing = most(refused);
+            held_back = if most(left) && !refusing && !progressed {
+                held_back + 1
+            } else {
+                0
+            };
             let step = Step {
-                refusing: meters && !closed && refused >= RECLAIM_STEP / 2,
+                refusing,
                 freed,
                 progressed,
+                held_back: (1..HELD_BACK).contains(&held_back),
             };
             if self.shows_refusal(epoch, step) {
                 // Most of the step's swap went to pages zswap refused: what
@@ -416,6 +461,11 @@ impl Bounds {
                     return;
                 }
                 closed = true;
+            }
+            if step.held_back {
+                // Nothing was learnt, and the high stays with what it holds.
+                proven = false;
+                continue;
             }
             if !progressed && (proven || !compressing) {
                 // What is left does not compress, zswap has no room, or the
@@ -453,6 +503,7 @@ impl Bounds {
             refusing,
             freed,
             progressed,
+            held_back,
         } = step;
         let compressing = freed != Freed::Little;
         let mut state = self.lock();
@@ -463,7 +514,7 @@ impl Bounds {
         let close = refusing && (!shown.compresses || shown.refused || !progressed);
         shown.refused = refusing;
         shown.compresses |= compressing && !refusing;
-        if close || !progressed && !compressing {
+        if close || !progressed && !compressing && !held_back {
             shown.incompressible = true;
         } else if freed == Freed::Compressed {
             shown.incompressible = false;
@@ -567,6 +618,7 @@ fn swap_used(group: &impl Group) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::time::{Duration, Instant};
 
@@ -666,6 +718,11 @@ mod tests {
         refused: u64,
         /// Bytes the VM takes again after each reclaim.
         grows: u64,
+        /// Whether zswap tells how much it refused.
+        tells: bool,
+        /// The reclaims, counted from 0, in which the kernel holds back this
+        /// many of the 64 MiB it takes slots for, all of which compress.
+        holds_back: BTreeMap<usize, u64>,
         /// The reclaims, counted from 0, in which zswap refuses five
         /// eighths of what it is handed of memory that otherwise
         /// compresses: a run of pages that do not, among many that do.
@@ -738,6 +795,11 @@ mod tests {
             Ok(self.kernel().stored)
         }
 
+        fn refused(&self) -> Option<u64> {
+            let kernel = self.kernel();
+            kernel.tells.then_some(kernel.refused)
+        }
+
         fn reclaim(&self, bytes: u64) -> io::Result<bool> {
             let mut kernel = self.kernel();
             let budget = kernel.swap.map_or(Some(0), |swap| {
@@ -746,7 +808,11 @@ mod tests {
             kernel.budgets.push(budget);
             let room = budget.unwrap_or(u64::MAX);
             let hiccup = kernel.hiccups.contains(&(kernel.budgets.len() - 1));
-            let (took, refused) = if hiccup {
+            let nth = kernel.budgets.len() - 1;
+            let held_back = kernel.holds_back.get(&nth).copied().unwrap_or(0) * MIB;
+            let (took, refused) = if held_back > 0 {
+                (bytes.min(kernel.takeable).min(room) - held_back, 0)
+            } else if hiccup {
                 let handed = bytes.min(kernel.takeable).min(room);
                 (handed - handed * 5 / 8, handed * 5 / 8)
             } else {
@@ -763,7 +829,7 @@ mod tests {
             kernel.stored += took;
             kernel.refused += refused;
             if let Some(swap) = &mut kernel.swap {
-                swap.used += took + refused;
+                swap.used += took + refused + held_back;
             }
             Ok(took + dropped == bytes)
         }
@@ -933,6 +999,64 @@ mod tests {
         assert_eq!(kernel.high, Some(kernel.current));
         drop(kernel);
         never_far_below_what_it_held(&vm);
+    }
+
+    #[test]
+    fn pages_the_kernel_held_back_are_not_taken_for_memory_that_does_not_compress() {
+        // Slots taken for 36 and 38 MiB in two steps in a row, then a step
+        // that brings it no lower, while zswap refused none of it.
+        let vm = Vm::compressing(3 * GIB, 3 * GIB, 4);
+        {
+            let mut kernel = vm.kernel();
+            kernel.tells = true;
+            kernel.holds_back = BTreeMap::from([(2, 36), (3, 38), (5, 63)]);
+        }
+        let bounds = Bounds::default();
+        apply(&bounds, &vm, GIB, Some(2 * GIB));
+        let kernel = vm.kernel();
+        // Its high came all the way down, and the kernel holds it there.
+        assert_eq!(kernel.high, Some(2 * GIB + kernel.compressed));
+        assert!(kernel.current - kernel.compressed < 2 * GIB + RECLAIM_STEP);
+        assert_eq!(kernel.swap.unwrap().max, None, "open again");
+        drop(kernel);
+        assert!(!bounds.incompressible(3 * GIB));
+        never_far_below_what_it_held(&vm);
+        // Where zswap does not tell, they count as refused.
+        vm.kernel().tells = false;
+        vm.kernel().budgets.clear();
+        apply(&bounds, &vm, GIB, Some(GIB + GIB / 2));
+        assert_eq!(vm.swap_max(), Some(0), "closed");
+        assert!(bounds.incompressible(3 * GIB));
+    }
+
+    #[test]
+    fn a_vm_whose_pages_stay_held_back_is_given_up_after_a_few_steps() {
+        let vm = Vm::new(3 * GIB, 3 * GIB);
+        {
+            let mut kernel = vm.kernel();
+            kernel.tells = true;
+            kernel.holds_back = (0..100).map(|nth| (nth, 64)).collect();
+        }
+        let bounds = Bounds::default();
+        apply(&bounds, &vm, GIB, Some(2 * GIB));
+        let kernel = vm.kernel();
+        assert_eq!(kernel.budgets.len(), HELD_BACK as usize);
+        assert_eq!(kernel.high, Some(3 * GIB));
+        assert_eq!(kernel.swap.unwrap().max, None);
+        drop(kernel);
+        assert!(bounds.incompressible(3 * GIB), "only its guest can help");
+        never_below_what_it_held(&vm);
+    }
+
+    #[test]
+    fn what_zswap_says_it_refused_closes_the_swap_as_before() {
+        let vm = Vm::new(3 * GIB, 0);
+        vm.kernel().tells = true;
+        let bounds = Bounds::default();
+        apply(&bounds, &vm, GIB, Some(2 * GIB));
+        assert_eq!(vm.kernel().budgets.len(), 1);
+        assert_eq!(vm.swap_max(), Some(0));
+        assert!(bounds.incompressible(3 * GIB));
     }
 
     #[test]
@@ -1172,6 +1296,10 @@ mod tests {
 
         fn stored(&self) -> io::Result<u64> {
             self.vm.stored()
+        }
+
+        fn refused(&self) -> Option<u64> {
+            self.vm.refused()
         }
 
         fn reclaim(&self, bytes: u64) -> io::Result<bool> {

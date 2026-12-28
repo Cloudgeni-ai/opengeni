@@ -42,7 +42,7 @@ fn open_oom_score_adj(pid: Pid) -> io::Result<fs::File> {
 
 /// How long before memory that could not be taken back at once is asked for
 /// again.
-const RELEASE_AGAIN: Duration = Duration::from_millis(5);
+const RELEASE_AGAIN: Duration = Duration::from_millis(1);
 
 /// Whether a VMM process is still alive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,34 +142,43 @@ impl Process {
         still_running(&self.pidfd)
     }
 
-    /// Kills the process. Succeeds if it has already exited.
-    pub fn kill(&self) -> io::Result<()> {
-        match rustix::process::pidfd_send_signal(self.pidfd.get_ref(), Signal::KILL) {
-            Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Has the kernel take back the memory of the process, which was killed,
-    /// in the background, without waiting for its threads. They give it back
-    /// only once all of them have ended, and one that was taking memory
+    /// Kills the process, and has the kernel take back its memory at once,
+    /// without waiting for its threads to end. One that was taking memory
     /// while its group is past its `memory.high` first goes on reclaiming
     /// some: with the host short that takes seconds, and is when a VM is
-    /// ended for its memory. A kernel that cannot (before Linux 5.15) leaves
-    /// it to them. Must be called within a Tokio runtime.
-    pub fn release_memory(&self) {
-        let pidfd = Arc::clone(&self.pidfd);
-        tokio::task::spawn_blocking(move || {
-            while still_running(&pidfd).is_ok() {
-                match process_mrelease(pidfd.get_ref()) {
-                    // Another holds what it needs for a moment.
-                    Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {
-                        std::thread::sleep(RELEASE_AGAIN);
-                    }
-                    Ok(()) | Err(_) => break,
+    /// ended for its memory.
+    ///
+    /// The kernel can be asked only while a thread still has that memory.
+    /// Once none has, whoever still looks at it frees it, such as a reclaim
+    /// or a monitor, as slowly as that one gets a processor: on a busy host
+    /// up to 3.6 s. So a thread of its own kills and asks right after,
+    /// [ahead of the others](hurry). A kernel that cannot (before Linux
+    /// 5.15) leaves it to the threads. Succeeds if the process has already
+    /// exited.
+    pub async fn kill_and_release(&self) -> io::Result<()> {
+        let (killed, was_killed) = tokio::sync::oneshot::channel();
+        let process = Arc::clone(&self.pidfd);
+        let started = std::thread::Builder::new()
+            .name("vm-release".into())
+            .spawn(move || {
+                hurry();
+                let done = kill(&process);
+                let failed = done.is_err();
+                let mut released = process_mrelease(process.get_ref());
+                // Nobody waits any more when the stop was given up.
+                let _ = killed.send(done);
+                // Another holds what it needs for a moment.
+                while !failed
+                    && let Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) = released
+                {
+                    std::thread::sleep(RELEASE_AGAIN);
+                    released = process_mrelease(process.get_ref());
                 }
-            }
-        });
+            });
+        match started {
+            Ok(_) => was_killed.await.map_err(io::Error::other)?,
+            Err(_) => kill(&self.pidfd),
+        }
     }
 
     /// Resolves once the process has exited.
@@ -199,6 +208,28 @@ impl Procfs {
     }
 }
 
+/// Puts the calling thread ahead of every ordinary one, for work that takes
+/// a fraction of a second and that the whole host waits for. As far as the
+/// kernel lets it: without the right to, it goes on as it is.
+fn hurry() {
+    let first = libc::sched_param { sched_priority: 1 };
+    // SAFETY: both calls name the calling thread by 0, and the first reads
+    // `first`, which outlives it.
+    unsafe {
+        if libc::sched_setscheduler(0, libc::SCHED_FIFO, &raw const first) != 0 {
+            libc::setpriority(libc::PRIO_PROCESS, 0, -20);
+        }
+    }
+}
+
+/// Kills the process `pidfd` pins. Succeeds if it has already exited.
+fn kill(pidfd: &AsyncFd<OwnedFd>) -> io::Result<()> {
+    match rustix::process::pidfd_send_signal(pidfd.get_ref(), Signal::KILL) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Fails if the process `pidfd` pins has exited, so its number may name
 /// another process by now.
 fn still_running(pidfd: &AsyncFd<OwnedFd>) -> io::Result<()> {
@@ -219,7 +250,7 @@ fn still_running(pidfd: &AsyncFd<OwnedFd>) -> io::Result<()> {
 }
 
 /// Takes back the memory of the killed process `pidfd` pins; see
-/// [`Process::release_memory`].
+/// [`Process::kill_and_release`].
 fn process_mrelease(pidfd: &OwnedFd) -> rustix::io::Result<()> {
     // SAFETY: the call takes a descriptor, open while `pidfd` is borrowed,
     // and flags, of which there are none; it touches no memory of ours.
@@ -326,13 +357,13 @@ mod tests {
         let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
         let process = Process::open(pid).unwrap();
         assert!(process.is_running());
-        process.kill().unwrap();
+        kill(&process.pidfd).unwrap();
         process.exited().await;
         assert!(!process.is_running());
         let _ = child.wait();
         // Signalling a reaped process through its pidfd never reaches a
         // process that reused the pid.
-        process.kill().unwrap();
+        kill(&process.pidfd).unwrap();
     }
 
     #[tokio::test]
@@ -346,7 +377,7 @@ mod tests {
         let running = process_mrelease(process.pidfd.get_ref());
         assert_eq!(running, Err(rustix::io::Errno::INVAL));
         assert!(process.is_running());
-        process.kill().unwrap();
+        kill(&process.pidfd).unwrap();
         // It may have ended by itself by now.
         let killed = process_mrelease(process.pidfd.get_ref());
         assert!(
@@ -356,7 +387,7 @@ mod tests {
             ),
             "{killed:?}"
         );
-        process.release_memory();
+        process.kill_and_release().await.unwrap();
         process.exited().await;
         let _ = child.wait();
     }
@@ -408,7 +439,7 @@ mod tests {
         let files = one.procfs();
         assert!(files.open("maps").is_ok());
         for (process, child) in [(&one, &mut first), (&two, &mut second)] {
-            process.kill().unwrap();
+            kill(&process.pidfd).unwrap();
             process.exited().await;
             // Not yet reaped, so its number still has procfs files.
             assert!(

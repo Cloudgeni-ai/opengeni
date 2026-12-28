@@ -448,9 +448,9 @@ impl Firecracker {
         // holds, and a request on its way may take it seconds to answer. A
         // pidfd only ever signals its own process, even if it is gone.
         vm.process
-            .kill()
+            .kill_and_release()
+            .await
             .map_err(|error| EngineError::caused_by(ErrorKind::Fatal, OP, error))?;
-        vm.process.release_memory();
         // No balloon request reaches whatever runs behind its API socket
         // next.
         vm.balloon.end().await;

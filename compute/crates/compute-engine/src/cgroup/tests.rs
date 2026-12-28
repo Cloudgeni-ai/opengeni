@@ -618,3 +618,23 @@ fn a_partial_discard_of_shared_blocks_counts_as_dirtied() {
         "{BLOCKS} partial discards dirtied only {after:?}"
     );
 }
+
+#[test]
+fn zswap_tells_what_it_refused_until_its_pool_is_nearly_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, value: &str| fs::write(dir.path().join(name), value).unwrap();
+    write("max_pool_percent", "20\n");
+    write("accept_threshold_percent", "90\n");
+    let meminfo =
+        |zswap: u64| format!("MemTotal:  1000 kB\nZswap:  {zswap} kB\nZswapped: 900 kB\n");
+    let refused = |zswap| refused_by_zswap(dir.path(), dir.path(), &meminfo(zswap));
+    assert_eq!(refused(10), None, "no counts");
+    write("reject_compress_fail", "7\n");
+    write("reject_alloc_fail", "2\n");
+    write("pool_limit_hit", "1\n");
+    write("stored_pages", "5000\n");
+    let page = u64::try_from(rustix::param::page_size()).unwrap();
+    assert_eq!(refused(179), Some(10 * page));
+    // From nine tenths of a fifth of the memory on it may refuse uncounted.
+    assert_eq!(refused(180), None);
+}

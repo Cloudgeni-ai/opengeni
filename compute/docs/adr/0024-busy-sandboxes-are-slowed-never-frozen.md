@@ -158,9 +158,8 @@ samples once a second.
   hold one step more of swap than it does (`memory.swap.max`); once that
   is spent the kernel takes none of its anonymous pages, for that reclaim
   or any other, the VM's own and the host's included, and the step ends.
-  A step that spent most of that swap on pages zswap refused (slots taken
-  less pages kept out of RAM, `zswpout` and `swpout_zero`) closes the VM's
-  swap: what it compressed stays so, nothing more is taken, the rest of
+  A step that spent most of that swap on pages zswap refused closes the
+  VM's swap: what it compressed stays so, nothing more is taken, the rest of
   the descent drops only cache, and its growth past its high only waits
   until its guest is shrunk. A later bound tries it again for one step,
   and a lifted bound, a pause or a resume opens it. Memory that does not
@@ -173,7 +172,21 @@ samples once a second.
   it at most one step more, and a VM whose memory compresses is not left
   with nothing the kernel may take (closed after one such step, the
   borrower's program was ended instead of compressed in three of five
-  gate runs). A new bound starts from where the one before settled, never
+  gate runs). **A page counts as refused only if zswap says so** (amended
+  2026-12-28): the slots a step took less the pages kept out of RAM
+  (`zswpout` and `swpout_zero`), but never more than zswap's own counts in
+  debugfs rose by. Until then every slot without a kept page counted. But
+  on a busy host the kernel gives pages their slots and then holds them
+  back, because something else still has hold of them: beside busy
+  processors 20 steps on memory that all compresses left 32 to 55 of their
+  64 MiB without a kept page, and zswap had refused 1.2 MiB of it at most.
+  Two such steps in a row closed the swap, and the borrower's program was
+  ended in 5 of 96 runs. A step whose pages were held back shows nothing,
+  and the descent goes on; it gives up after four in a row that brought
+  the VM no lower. zswap's counts are the whole host's and a page each
+  without transparent huge pages. Where they cannot be read, or its pool
+  is so full that it refuses uncounted, every slot without a kept page
+  counts, as before. A new bound starts from where the one before settled, never
   from the thirty-second below that a descent it overtook left.
 - **The guest is asked to shrink.** When the host is short even with
   every running VM at its request and what is on its way back counted,
@@ -272,7 +285,13 @@ samples once a second.
     asked to take an ended VM's memory back at once (`process_mrelease`,
     Linux 5.15): by itself it does so only when the last thread has ended,
     and one that was taking memory past its `memory.high` first went on
-    reclaiming, for up to 5 s with nothing back. And what the VMs hold in
+    reclaiming, for up to 5 s with nothing back. It can be asked only while
+    a thread of the VM still has that memory. After that whoever still
+    looks at it frees it, a reclaim or a monitor, as slowly as that one
+    gets a processor: asked by an ordinary thread on a busy host, more than
+    half the calls came too late, and the memory took up to 3.6 s. So a
+    thread of its own, ahead of the ordinary ones, kills the VM and asks
+    right after. And what the VMs hold in
     all is read last of what a look reads: beside a VM that ends, a read of
     `memory.stat` waited for up to 2 s, and a total read before it had a
     second VM ended when 2 GiB had come back. With the 10 s, a
