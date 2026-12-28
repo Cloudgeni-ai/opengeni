@@ -266,20 +266,6 @@ impl Paging {
     fn unheld_due(&self, rule: Outgrowth) -> Option<At> {
         self.unheld_since.map(|since| self.unheld_at(since, rule))
     }
-
-    /// Whether, held above its bound, it is not given that long in `rush`:
-    /// not one whose memory the kernel found it cannot compress, for only
-    /// its guest can give that back. Any other the kernel usually brings
-    /// down in the end, so it is given all the time there is before the
-    /// last call.
-    fn pays_in(&self, rush: Rush) -> bool {
-        self.unheld_since.is_some()
-            && match rush {
-                Rush::None => false,
-                Rush::Soon => self.incompressible,
-                Rush::Close | Rush::Last => true,
-            }
-    }
 }
 
 impl Sandbox {
@@ -372,6 +358,24 @@ impl Sandbox {
             over: self.resident_bytes().saturating_sub(high),
             available,
         }
+    }
+
+    /// Whether it is given none of that time in `rush`, for holding more
+    /// than the bound last asked for it by a `step` or more: the host looks
+    /// at the wall more often than at what each VM holds, so this does not
+    /// wait for the next reading to show that the kernel left it there. Not
+    /// long before the wall it takes one whose memory the kernel found it
+    /// cannot compress, for only its guest can give that back. Any other
+    /// the kernel usually brings down in the end, so it is given all the
+    /// time there is before the last call.
+    fn pays_in(&self, rush: Rush, step: u64) -> bool {
+        let high = self.bound.and_then(|bound| bound.high);
+        high.is_some_and(|high| self.resident_bytes() > high.saturating_add(step))
+            && match rush {
+                Rush::None => false,
+                Rush::Soon => self.paging.incompressible,
+                Rush::Close | Rush::Last => true,
+            }
     }
 
     /// Lifts its VM's high for its guest to answer a shrink. Past its high
@@ -707,7 +711,7 @@ impl Host {
             .is_some_and(|since| rush >= Rush::Soon || now.saturating_since(since) >= rule.hold);
         let unheld = |slot: &Sandbox| {
             let due = slot.paging.unheld_due(rule);
-            due.is_some_and(|due| now >= due) || slot.paging.pays_in(rush)
+            due.is_some_and(|due| now >= due) || slot.pays_in(rush, rule.step)
         };
         let levels = self.outgrown.levels;
         let idle_rule = self.idle_rule();
@@ -798,13 +802,16 @@ impl Host {
     }
 
     /// How little time is left before the wall, on a host below its low
-    /// watermark.
+    /// watermark: by the room left below the wall too, which is read more
+    /// often than what is available.
     fn rush(&self, rule: Outgrowth) -> Rush {
-        let pressed = self
-            .policy
-            .memory
-            .zip(self.available_memory)
-            .is_some_and(|(memory, available)| available < memory.low_watermark);
+        let pressed =
+            self.policy
+                .memory
+                .zip(self.available_memory)
+                .is_some_and(|(memory, available)| {
+                    available.min(self.outgrown.wall.room()) < memory.low_watermark
+                });
         if pressed {
             self.outgrown.wall.rush(rule)
         } else {

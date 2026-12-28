@@ -17,6 +17,9 @@ const MIB: u64 = 1 << 20;
 struct Rig {
     host: Host,
     now: At,
+    /// Whether the engine says of every VM read that the kernel found what
+    /// is left of its memory not to compress.
+    incompressible: bool,
 }
 
 impl Rig {
@@ -37,6 +40,7 @@ impl Rig {
         Self {
             host: Host::new(policy).unwrap(),
             now: At::ZERO,
+            incompressible: true,
         }
     }
 
@@ -155,7 +159,7 @@ impl Rig {
             stall,
             high,
             bringing_down,
-            incompressible: !bringing_down,
+            incompressible: self.incompressible,
         }));
         actions
     }
@@ -1007,8 +1011,10 @@ fn a_vm_the_engine_brought_down_as_far_as_the_kernel_takes_is_shrunk_once_the_ho
 /// A borrower the kernel holds above its bound, and a neighbour that may
 /// still take 6 GiB within its request, on a host whose room below the wall
 /// goes from 2 GiB by `fell` MiB a second: what the host does on the
-/// readings at seconds 0 to 2.
+/// readings at seconds 0 to 2. The engine is still `bringing_down` the
+/// borrower, or found that its memory does not compress.
 fn falling(rig: &mut Rig, fell: u64, bringing_down: bool) -> Vec<Action> {
+    rig.incompressible = !bringing_down;
     rig.running(1, GIB, 16 * GIB, 9 * GIB, true);
     rig.running(2, 8 * GIB, 8 * GIB, 2 * GIB, true);
     let mut actions = Vec::new();
@@ -1062,19 +1068,19 @@ fn room_that_goes_while_the_host_is_above_its_low_watermark_asks_nobody() {
 
 #[test]
 fn one_still_brought_down_is_asked_just_before_the_last_call() {
-    // 300 MiB a second leaves 1.4 GiB, more than four seconds, then 350 at
-    // 600 MiB a second.
-    // Nothing is available long before, where the VMs are slowed well below
-    // the wall.
+    // 300 MiB a second, until less than a second is left. Nothing is
+    // available long before, where the VMs are slowed well below the wall.
     let mut rig = Rig::new();
     assert_eq!(shrinks(&falling(&mut rig, 300, true)), []);
     assert_eq!(rig.levels().bringing_down, 1);
-    rig.at(3);
+    for (second, room) in [(3, 1148), (4, 848), (5, 548)] {
+        rig.at(second);
+        rig.read(1, 9 * GIB, 0, 0, 0, None, true);
+        assert_eq!(shrinks(&rig.near(0, room * MIB, 0)), [], "at {second} s");
+    }
+    rig.at(6);
     rig.read(1, 9 * GIB, 0, 0, 0, None, true);
-    assert_eq!(shrinks(&rig.near(0, 1148 * MIB, 0)), []);
-    rig.at(4);
-    rig.read(1, 9 * GIB, 0, 0, 0, None, true);
-    let actions = rig.near(0, 350 * MIB, 0);
+    let actions = rig.near(0, 248 * MIB, 0);
     assert_eq!(shrinks(&actions).len(), 1, "{actions:?}");
     assert_eq!(ended(&actions), []);
 }
@@ -1083,11 +1089,10 @@ fn one_still_brought_down_is_asked_just_before_the_last_call() {
 fn the_wall_read_between_two_samples_is_enough_to_ask_and_to_end() {
     let mut rig = Rig::new();
     assert_eq!(shrinks(&falling(&mut rig, 300, true)), []);
-    // From here on 600 MiB a second.
     let (mut asked, mut done) = (None, None);
-    for look in 1..12_u64 {
+    for look in 1..20_u64 {
         rig.now = At::from_duration(Duration::from_millis(2000 + look * 250));
-        let actions = rig.look(1448_u64.saturating_sub(look * 150) * MIB, 0);
+        let actions = rig.look(1448_u64.saturating_sub(look * 75) * MIB, 0);
         if !shrinks(&actions).is_empty() {
             asked.get_or_insert(look);
         }
@@ -1098,25 +1103,65 @@ fn the_wall_read_between_two_samples_is_enough_to_ask_and_to_end() {
     let (asked, done) = (asked.unwrap(), done.unwrap());
     assert!(asked < done, "asked at {asked}, ended at {done}");
     assert!(
-        1448 - done * 150 >= 200,
+        1448 - done * 75 >= 100,
         "a third of a second was left for its memory to come back: ended at {done}"
     );
 }
 
 #[test]
-fn growth_that_stops_in_time_costs_a_borrower_still_brought_down_nothing() {
-    // The neighbour takes 1 GiB, at whatever rate, and stops with 420 MiB
-    // of room left; the kernel has not begun to take from the borrower.
-    for rate in [100, 150, 300, 500, 700, 1000, 4000_u64] {
+fn a_borrower_first_bounded_a_second_before_the_wall_is_asked_and_ended_within_it() {
+    // It was within its bound until the last sample, and whether its memory
+    // compresses is not known yet.
+    let mut rig = Rig::new();
+    rig.incompressible = false;
+    rig.running(1, GIB, 16 * GIB, 9 * GIB, true);
+    rig.running(2, 8 * GIB, 8 * GIB, 2 * GIB, true);
+    for (second, room) in [(0, 4100), (1, 2500), (2, 900)] {
+        rig.at(second);
+        rig.uses(1, 9 * GIB, 0, 0, 0);
+        let actions = rig.near((room - 64) * MIB, room * MIB, 0);
+        assert_eq!(shrinks(&actions), [], "at {second} s");
+    }
+    let mut looks = (1..=3_u64).map(|look| {
+        rig.now = At::from_duration(Duration::from_millis(2000 + look * 250));
+        rig.look((900 - look * 270) * MIB, 0)
+    });
+    assert_eq!(shrinks(&looks.next().unwrap()), [], "630 MiB left");
+    assert_eq!(shrinks(&looks.next().unwrap()), [], "360 MiB left");
+    let last = looks.next().unwrap();
+    assert_eq!(shrinks(&last).len(), 1, "90 MiB left: {last:?}");
+    drop(looks);
+    rig.now = At::from_duration(Duration::from_millis(2800));
+    assert_eq!(ended(&rig.look(60 * MIB, 0)), [1]);
+}
+
+#[test]
+fn growth_that_stops_in_time_costs_a_borrower_that_may_still_compress_nothing() {
+    // The neighbour takes 1 GiB, at whatever rate, and stops with 300 MiB
+    // of room left. The kernel has not begun to take from the borrower, or
+    // it paused between two steps.
+    let rates = [100, 150, 300, 500, 700, 1000, 4000_u64];
+    for (rate, bringing_down) in rates
+        .into_iter()
+        .flat_map(|rate| [(rate, true), (rate, false)])
+    {
         let mut rig = Rig::new();
+        rig.incompressible = false;
         rig.running(1, GIB, 16 * GIB, 9 * GIB, true);
         rig.running(2, 8 * GIB, 8 * GIB, 2 * GIB, true);
         for look in 0..60_u64 {
             rig.now = At::from_duration(Duration::from_millis(look * 250));
             let grown = (look.saturating_sub(10) * rate / 4).min(1024);
-            let room = (1444 - grown) * MIB;
+            let room = (1324 - grown) * MIB;
             let actions = if look % 4 == 0 {
-                rig.read(1, 9 * GIB, 0, 0, 0, None, true);
+                // Paused, it comes down a step every five seconds: the hold
+                // is never up.
+                let paused = if bringing_down {
+                    0
+                } else {
+                    look / 20 * 64 * MIB
+                };
+                rig.read(1, 9 * GIB - paused, 0, 0, 0, None, bringing_down);
                 rig.near(room - 128 * MIB, room, 0)
             } else {
                 rig.look(room, 0)
@@ -1128,20 +1173,17 @@ fn growth_that_stops_in_time_costs_a_borrower_still_brought_down_nothing() {
 }
 
 #[test]
-fn a_kernel_that_pauses_between_two_steps_has_not_given_up() {
+fn one_found_not_to_compress_is_asked_while_the_engine_is_still_at_it() {
+    // Its cache still goes, which takes time; the rest never will.
     let mut rig = Rig::new();
     rig.running(1, GIB, 16 * GIB, 9 * GIB, true);
     rig.at(1);
     rig.read(1, 9 * GIB, 0, 0, 0, None, true);
-    rig.near(5 * GIB, 2460 * MIB, 0);
-    // Bounded at 2 s. Then four seconds left on the first reading that
-    // finds it above its bound, and three on the next.
-    for (second, room, asks) in [(2, 2050, 0), (3, 1640, 0), (4, 1230, 1)] {
-        rig.at(second);
-        rig.read(1, 9 * GIB, 0, 0, 0, None, false);
-        let actions = rig.near(GIB, room * MIB, 0);
-        assert_eq!(shrinks(&actions).len(), asks, "at {second} s: {actions:?}");
-    }
+    rig.near(GIB, 2050 * MIB, 0);
+    rig.at(2);
+    rig.read(1, 9 * GIB, 0, 0, 0, None, true);
+    let actions = rig.near(GIB, 1640 * MIB, 0);
+    assert_eq!(shrinks(&actions).len(), 1, "{actions:?}");
 }
 
 #[test]
@@ -1185,10 +1227,10 @@ fn kept_cache_dropped_at_the_last_call_has_one_more_look_to_show() {
         rig.now = At::from_duration(Duration::from_millis(millis));
         rig.look(room * MIB, kept)
     };
-    let actions = look(3000, 280, 2 * GIB);
+    let actions = look(3000, 240, 2 * GIB);
     assert_eq!(asks_for_cache(&actions), [1]);
     assert_eq!(ended(&actions), []);
-    assert_eq!(ended(&look(3100, 260, 2 * GIB)), []);
+    assert_eq!(ended(&look(3100, 230, 2 * GIB)), []);
     // Read back, or never dropped: it does not wait again.
     assert_eq!(ended(&look(3250, 200, 2 * GIB)), [1]);
 }

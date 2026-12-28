@@ -32,8 +32,8 @@ const WINDOW: Duration = Duration::from_millis(2250);
 const APART: Duration = Duration::from_millis(500);
 
 /// How long before ending a VM its guest is asked at the latest, so that
-/// the last call always finds one that was.
-const BEFORE_LAST: Duration = Duration::from_millis(200);
+/// the last call finds one that was: one reading.
+const BEFORE_LAST: Duration = Duration::from_millis(250);
 
 /// How little time is left before the wall.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -184,6 +184,12 @@ mod tests {
     fn readings_too_close_together_say_nothing() {
         assert_eq!(rush(100, &[400, 300, 200, 100]), Rush::None);
         assert_eq!(rush(100, &[600, 500, 400, 300, 200, 100]), Rush::Last);
+    }
+
+    #[test]
+    fn however_fast_it_goes_there_is_no_last_call_while_enough_is_left() {
+        assert_eq!(rush(250, &[2300, 1300, 300]), Rush::Soon);
+        assert_eq!(rush(250, &[2300, 1300, 255]), Rush::Last);
     }
 
     #[test]

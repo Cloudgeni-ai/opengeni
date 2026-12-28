@@ -927,6 +927,40 @@ mod tests {
     }
 
     #[test]
+    fn memory_is_found_not_to_compress_until_a_later_step_compresses_it() {
+        let holding = |vm: &Vm, takeable, hiccups: &[usize]| {
+            let new = Vm::new(3 * GIB, takeable);
+            *vm.kernel() = std::mem::take(&mut *new.kernel());
+            vm.kernel().hiccups = hiccups.to_vec();
+        };
+        let vm = Vm::new(3 * GIB, 0);
+        let bounds = Bounds::default();
+        let found = || {
+            apply(&bounds, &vm, GIB, Some(2 * GIB));
+            let found = bounds.incompressible();
+            // The next bound starts from what the VM holds again.
+            apply(&bounds, &vm, GIB, None);
+            assert_eq!(bounds.incompressible(), found, "whatever it is let hold");
+            found
+        };
+        assert!(found());
+        // Dropping cache alone says nothing of the rest.
+        vm.kernel().cache = 512 * MIB;
+        assert!(found());
+        // Its program ended, and what it holds now compresses, but for a
+        // run of pages among many that do.
+        holding(&vm, 2 * GIB, &[]);
+        assert!(!found());
+        holding(&vm, 2 * GIB, &[2]);
+        assert!(!found());
+        holding(&vm, 2 * GIB, &[2, 3]);
+        vm.kernel().takeable = 5 * RECLAIM_STEP;
+        assert!(found());
+        bounds.reset(|| Ok(())).unwrap();
+        assert!(!bounds.incompressible(), "other memory since");
+    }
+
+    #[test]
     fn a_reset_forgets_that_the_memory_of_a_vm_compressed() {
         let vm = Vm::new(3 * GIB, 2 * GIB);
         let bounds = Bounds::default();
