@@ -411,6 +411,7 @@ impl World {
             Action::RemoveCache { cache } => panic!("{cache:?} removed, but nothing is cached"),
             Action::Shrink { sandbox, .. }
             | Action::EndForMemory { sandbox, .. }
+            | Action::DropKeptCache { borrower: sandbox }
             | Action::Bound { sandbox, .. } => {
                 panic!("{sandbox:?} bounded, but this host has no rule for outgrowth")
             }

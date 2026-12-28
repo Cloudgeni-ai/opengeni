@@ -402,6 +402,12 @@ impl Cgroup {
         fs::write(self.path.join("memory.max"), value)
     }
 
+    /// The most memory the group may hold as it is now (`memory.max`);
+    /// `None` for no limit.
+    pub fn memory_max(&self) -> io::Result<Option<u64>> {
+        parse_limit(&fs::read_to_string(self.path.join("memory.max"))?)
+    }
+
     /// Sets the memory above which the kernel slows the group's processes
     /// down as they take more (`memory.high`), reclaiming from the group
     /// first and making each wait on its own allocations, or no such

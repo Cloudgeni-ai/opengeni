@@ -11,6 +11,9 @@ the guarantee is kept by `memory.min`, not `memory.low`. Amended
 the guarantee is kept by `memory.min`, not `memory.low`.
 Amended 2026-11-23: the swap device is sized to the sandboxes' memory, its
 free slots are reported and alert, and a smaller one is made anew at boot.
+Amended 2026-12-27: the waits before a shrink and before ending a VM are
+cut short when the room left before the wall will not last them, and cache
+the VMs keep is dropped before either.
 
 ## Context
 
@@ -205,6 +208,87 @@ samples once a second.
   shrinking. The
   `ended_for_memory` alarm counts it; the VM is restored from its last
   copy as any VM that ended on its own, and its wake waits for admission.
+- **No wait is longer than the room left lasts** (amended 2026-12-27). The
+  10 s, 60 s and 15 s above assume that the room between the low watermark
+  and the wall outlasts them. Measured with a borrower whose memory does
+  not compress and a neighbour that grew 100 MiB a second within its
+  request, it did not: the guest was not asked in time, and the kernel
+  ended both VMs. So the agent also reads what the VMs may still take
+  before the wall (their `memory.max` less what they hold; what is
+  available says 0 from their `memory.high` on), and how fast that went
+  over the last two seconds. From twice the low watermark down it reads
+  that alone four times a second, and twelve times once less than 512 MiB
+  is left: the later the host may look again, the earlier it has to act,
+  and the more often for growth that then stops by itself. While less than
+  the low watermark is available, or less than that is left before the
+  wall:
+  - When the room will not last 5 s, the guest of a VM that holds 64 MiB
+    or more above its high is asked at once if its memory was found not to
+    compress: if a step of its descent closed its swap, or took next to
+    nothing. Only its guest can give that memory back. Any other VM the
+    kernel usually brings down in the end, though it can take ten seconds
+    to start, and borrowing should cost a sandbox speed, not programs.
+    What was found is forgotten once the VM holds no more than its
+    request: what it borrows next is other memory.
+  - It is asked for what it holds above its high and what goes in the next
+    10 s at the present rate, though never for more than it borrowed: asked
+    for the first alone, a guest had to end the next program seconds later,
+    or its VM ended with programs left that could have been.
+  - With less than 128 MiB left, the guest of any VM above its bound is
+    asked, at whatever rate the room goes. No earlier, because the host
+    cannot know that growth is about to stop: in CI, a neighbour that took
+    1 GiB at up to 375 MiB a second and no more stopped with 180 to
+    440 MiB left. And not by the rate, because past their `memory.high`
+    the kernel holds all VMs back, so what they still ask for does not
+    show: in one run the room went by 30 MiB a second for two seconds and
+    then by 57 MiB in a quarter of one; in another both VMs stood still
+    for 16 s with 66 MiB left, the neighbour within its request too.
+  - From there on, the VM whose guest was asked is ended when the room
+    will not last 0.6 s, or when its guest has not answered within 2 s
+    instead of 15: it is held back like the rest. A VM of 18 GiB gave
+    nothing back for 0.16 s after it was killed, 1 GiB after 0.23 s and
+    all of it after 1.15 s. When the room will not even last 0.35 s, its
+    VM is ended without asking first: no guest answers that fast.
+  - If its guest has answered that it freed at least 256 MiB, that is due
+    2.5 s after the answer: a guest's kernel hands back what it freed in
+    steps two seconds apart. Its VM is ended before then only if the room
+    will not last until then. After that it is a borrower like any other:
+    left alone if it is back within its high, and asked again before its
+    VM is ended if it is not.
+  - **The next borrower does not wait 10 s either.** It is asked, or its
+    VM ended, once what the last one gives back is due: 2.5 s after an
+    answer, 1.5 s after a VM was ended, at once after a guest that did not
+    answer. One that can give nothing more is passed over while there is
+    time to ask another. With less than 128 MiB left the next waits no
+    longer than the room lasts, but at least 0.6 s after a VM was ended,
+    when the first of its memory should show. A guest that has just
+    freed next to nothing is not asked again there, for it would only say
+    the same: its VM is ended when its two seconds are up.
+    What one still gives back is waited for, even when another guest
+    answers in the meantime. With the 10 s, a model of the host with one to
+    six borrowers reached the wall in 156 of 360 cases, from 300 MiB a
+    second and four borrowers; now in none, at up to 600.
+  - **Borrowers can cost the others together.** The bounds share what the
+    host lacks among all who borrow. With the wall in sight that is about
+    the low watermark, so many that hold about the same are each less than
+    64 MiB above their high, however much they hold together. In the model
+    nobody was then asked or ended in time: the wall could be reached from
+    ten equal borrowers on, and from six where the low watermark is
+    512 MiB. So with less than 128 MiB left, less than the low watermark
+    available and nobody 64 MiB above its high, everyone in use who borrows
+    counts, and the one that holds most above its request is asked first.
+    The model then never reached the wall with 2 to 72 equal borrowers and
+    low watermarks from 512 MiB to 4 GiB.
+  - Until the guest answers, its high is lifted by a quarter of the room
+    left and at most 64 MiB, not by 256: it is room taken from the others.
+- **Cache goes before programs** (amended 2026-12-27). Before a guest is
+  shrunk or its VM ended, the agent drops the page cache VMs keep under
+  their `memory.min`, the borrower's first and then the others'
+  ([44](0044-a-request-the-kernel-may-compress-is-kept-by-memory-min.md)),
+  when there is at least 256 MiB of it, and looks again half a second
+  later, or a fifth of a second with less than 128 MiB left. It does so at
+  most once a minute: a sandbox that reads the same files again at once
+  would otherwise drop and read them in turn while nothing else gave.
 - **The kernel's wall, if the agent cannot act in time.** The VMs' parent
   group gets `memory.max` at the host's memory less the midpoint of the
   two watermarks, above its `memory.high` (14 measured a low watermark
@@ -246,8 +330,9 @@ samples once a second.
   a host of such sandboxes reaches the shrink sooner.
 - While the kernel cannot hold a borrower to its bound, the host has less
   than its low watermark free for about 10 s before the borrower's guest
-  is asked to shrink; a neighbour that grows past what is left in that
-  time waits at the VMs' shared `memory.high`.
+  is asked to shrink, or less when that will not last; a neighbour that
+  grows past what is left in that time waits at the VMs' shared
+  `memory.high`.
 - Each VM's level is computed from one reading, so several borrowers
   growing at once between readings can take a little more than the room
   left. The low watermark absorbs that, the kernel reclaims at the shared
@@ -276,6 +361,25 @@ samples once a second.
 - The kernel can end more than one group at the wall before the first
   frees its memory (measured: three within 1.2 ms). The wall is a
   backstop; the shrink and the levels are what should act.
+- A neighbour can still grow too fast for the host to act (measured
+  2026-12-28 with 1,120 MiB from the low watermark to the VMs'
+  `memory.high` and 60 MiB more to the wall, and a borrower whose memory
+  does not compress): at 100 to 600 MiB a second the kernel ended nothing,
+  in one run each at 100 and 200 and two at each higher rate; at 700 and
+  at 800 it ended a VM in one of two. A host with less room, or with less
+  of the processor to spare, reaches that sooner.
+- That also rests on how soon an ended VM's memory starts to come back:
+  0.16 s where it was measured. In the model, with 0.4 s in its place, many
+  cases reached the wall from 300 MiB a second.
+- Growth that comes within 128 MiB of the wall and then stops by itself
+  costs the borrower a program or its VM for nothing.
+- With so many equal borrowers that none is 64 MiB above its high, a guest
+  is asked only with less than 128 MiB left. What it frees is then mostly
+  too late, and its VM is ended, where one of a few borrowers would have
+  lost a program.
+- A borrower that is idle is paused and saved, not asked or ended, and its
+  memory is back only once it is saved. A neighbour that grows fast can
+  reach the wall before that.
 - Guests older than this release cannot shrink; on a short host they go
   from compression to an ended VM.
 - Not done: overflow of compressed pages to an encrypted local SSD, and
