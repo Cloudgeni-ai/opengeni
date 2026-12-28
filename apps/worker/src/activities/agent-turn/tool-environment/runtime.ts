@@ -4,7 +4,6 @@ import {
   resolveSessionFirstPartyMcpTools,
   retainedImageWorkspaceQuotaBytes,
   sessionArchiveMaxIdleDays,
-  withAgentTaskTools,
 } from "@opengeni/config";
 import {
   AGENT_SETUP_METADATA_KEY,
@@ -68,7 +67,6 @@ import {
   resolveSessionAppActionAuthority,
   workspaceAccessCheckHolds,
   sessionRepositoryRemoved,
-  agentTaskRoots,
   settleSessionFirstRequestToolsRevision,
   subscriptionCoreCodexAppsRequestAuth,
   updateSessionTitleWithEvent,
@@ -215,7 +213,7 @@ import {
 import { sessionOffersVideoSkill, type TurnStartReads } from "../turn-start-reads";
 import { userSetupCardPoster } from "../user-setup-card";
 import { turnWebSearchPlan, webSearchToolDefinitions } from "../web-search";
-import { handBackTasksWithoutTools } from "./agent-tasks";
+import { withTaskToolsForTurn } from "./agent-tasks";
 import {
   type PrepareTurnToolPolicyOk,
   connectedMcpConnectors,
@@ -630,13 +628,9 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   if (sharedSkillsResult.status === "rejected") throw sharedSkillsResult.reason;
   const skillConfiguration = skillConfigurationResult.value;
   const sharedSkillDescriptors = sharedSkillsResult.value;
-  const taskRoot = (await agentTaskRoots(db, input.workspaceId, workspaceSettings, [session])).get(
-    session.id,
-  )!;
-  await handBackTasksWithoutTools(db, runSettings, session, workspaceSettings, taskRoot);
   // A session that started unattended has no tool that waits for a person to act.
-  const selectedFirstPartyMcpTools = withAgentTaskTools(
-    runSettings,
+  const selectedFirstPartyMcpTools = await withTaskToolsForTurn(
+    { db, settings: runSettings, session, workspaceSettings },
     firstPartyToolsForAttendance(
       toolFamilies.firstPartyTools(
         scheduledTurnMcpServerIds(turn) !== null
@@ -648,8 +642,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       ),
       startedUnattended,
     ),
-    workspaceSettings,
-    taskRoot,
   );
   const turnToolRefs = withFirstRequestTaskTools(githubRestMcp.tools, {
     listed: selectedFirstPartyMcpTools,

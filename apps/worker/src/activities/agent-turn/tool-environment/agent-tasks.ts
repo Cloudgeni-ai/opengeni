@@ -3,8 +3,13 @@ import {
   type Settings,
   withAgentTaskTools,
 } from "@opengeni/config";
-import { type Session, type WorkspaceSettings, WorkspaceSettingsSchema } from "@opengeni/contracts";
-import { type Database, handBackAgentTasks } from "@opengeni/db";
+import {
+  type FirstPartyMcpToolName,
+  type Session,
+  type WorkspaceSettings,
+  WorkspaceSettingsSchema,
+} from "@opengeni/contracts";
+import { agentTaskRoots, type Database, handBackAgentTasks } from "@opengeni/db";
 
 /**
  * Hands back the tasks of a chat that may not have their tools any more, such as one that
@@ -26,4 +31,21 @@ export async function handBackTasksWithoutTools(
   if (tools.includes("task_set")) return;
   const { accountId, workspaceId, id } = session;
   await handBackAgentTasks(db, { accountId, workspaceId }, id);
+}
+
+/** A turn's tools with those of tasks, if its chat has them. If it lost them, its tasks go back. */
+export async function withTaskToolsForTurn(
+  chat: {
+    db: Database;
+    settings: Settings;
+    session: Session;
+    workspaceSettings: WorkspaceSettings;
+  },
+  tools: FirstPartyMcpToolName[],
+): Promise<FirstPartyMcpToolName[]> {
+  const { db, settings, session, workspaceSettings } = chat;
+  const roots = await agentTaskRoots(db, session.workspaceId, workspaceSettings, [session]);
+  const root = roots.get(session.id)!;
+  await handBackTasksWithoutTools(db, settings, session, workspaceSettings, root);
+  return withAgentTaskTools(settings, tools, workspaceSettings, root);
 }
