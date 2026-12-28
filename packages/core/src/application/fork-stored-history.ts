@@ -10,8 +10,8 @@ import { downloadWorkspaceArchiveSpool, type ObjectStorage } from "@opengeni/sto
 import { HTTPException } from "hono/http-exception";
 import { readSessionHistoryFile, sessionHistoryPages } from "../domain/session-history-file";
 
-/** The selected message's turn, then the rest of its history, and one more if a pass moved some. */
-const MAX_ROUNDS = 4;
+/** What was put back stays, so a file is only needed again if a pass moved it just then. */
+const ROUNDS_PER_FILE = 3;
 
 const unavailable = (cause?: unknown) =>
   new HTTPException(503, {
@@ -30,13 +30,18 @@ export async function forkWithStoredHistory<T>(
   source: SessionArchiveScope,
   fork: () => Promise<T>,
 ): Promise<T> {
-  for (let round = 1; ; round += 1) {
+  const rounds = new Map<string, number>();
+  for (;;) {
     try {
       return await fork();
     } catch (error) {
       const needed = sessionForkNeedsFiles(error);
       if (!needed) throw error;
-      if (round === MAX_ROUNDS) throw unavailable(error);
+      for (const id of needed) {
+        const round = (rounds.get(id) ?? 0) + 1;
+        if (round > ROUNDS_PER_FILE) throw unavailable(error);
+        rounds.set(id, round);
+      }
       for (const file of await sessionHistoryFiles.list(deps.db, source)) {
         if (needed.has(file.id)) await putBack(deps, source, file);
       }

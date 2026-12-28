@@ -27,6 +27,8 @@ export type ChatFile = {
   bytes: number;
   sha256: string;
   movedAt: Date | null;
+  /** When its content was last put back in the rows. */
+  putBackAt: Date | null;
 };
 
 /** The file and the rows don't hold the same, so nothing was changed. */
@@ -106,6 +108,8 @@ type ChatFilesKind<Row> = {
     fileId: string,
     page: readonly Row[],
   ) => Promise<number>;
+  /** Its files have `put_back_at`: rows put back stay as long as new ones. */
+  rests?: boolean;
 };
 
 export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
@@ -261,15 +265,23 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
       const rows = await inChat(db, scope, async (tx) => {
         // On its own: a statement doesn't see what was committed while it waited.
         await lockProgress(tx, scope, sql`share`);
-        return await rawRows<Omit<ChatFile, "movedAt"> & { movedAt: Date | string | null }>(
+        return await rawRows<
+          Omit<ChatFile, "movedAt" | "putBackAt"> &
+            Record<"movedAt" | "putBackAt", Date | string | null>
+        >(
           tx,
           sql`select id::text as id, object_key as "objectKey", ${rowCount} as rows,
-              bytes::float8 as bytes, sha256, moved_at as "movedAt"
+              bytes::float8 as bytes, sha256, moved_at as "movedAt",
+              ${kind.rests ? sql`put_back_at` : sql`null`} as "putBackAt"
             from ${files} where ${own(scope)} and compared_at is not null
             order by ${first}, id`,
         );
       });
-      return rows.map((row) => ({ ...row, movedAt: row.movedAt ? new Date(row.movedAt) : null }));
+      return rows.map((row) => ({
+        ...row,
+        movedAt: row.movedAt ? new Date(row.movedAt) : null,
+        putBackAt: row.putBackAt ? new Date(row.putBackAt) : null,
+      }));
     },
 
     /**

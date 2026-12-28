@@ -56,6 +56,7 @@ export const sessionHistoryFiles = chatFiles<StoredHistoryItem>({
   rows: "items",
   chars: "item_chars",
   prefix: "session-history",
+  rests: true,
   textOf: (item) => item.item,
   countSame: async (tx, scope, page) => {
     const [found] = await rawRows<{ same: number }>(
@@ -217,7 +218,8 @@ export function sessionForkNeedsFiles(error: unknown): Set<string> | null {
 
 /**
  * Put a moved file's items back in their rows, in one transaction. The file
- * stays: the next pass compares it with the rows and moves them out again.
+ * stays: once the items have been back as long as new ones wait, a pass compares
+ * it with the rows and moves them out again.
  * False when it was already done, or the file is gone or was scrubbed in the
  * meantime.
  */
@@ -265,7 +267,8 @@ export async function putSessionHistoryBack(
     }
     const different = Math.max(rows, file.rows) - restored;
     if (different !== 0) throw new StoredFileMismatchError(different);
-    await tx.execute(sql`update session_history_files set moved_at = null
+    await tx.execute(sql`update session_history_files
+      set moved_at = null, put_back_at = clock_timestamp()
       where workspace_id = ${scope.workspaceId}::uuid and id = ${file.id}::uuid`);
     return true;
   });
