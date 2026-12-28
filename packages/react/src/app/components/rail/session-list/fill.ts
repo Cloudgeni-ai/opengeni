@@ -415,12 +415,18 @@ export function useGroupPagination({
           ),
         });
         setGroupContinuations((states) => {
-          if (!requestIsCurrent()) return states;
-          const latest = activeSessionContinuation(
-            states.get(group.key) ?? emptySessionContinuation(requestGeneration),
-            requestGeneration,
-          );
-          let next = latest;
+          // This request was current when it queued these rows. A quiet reread
+          // may start before React applies them; it queues its own rows later,
+          // so only a changed list may drop the ones already received.
+          if (paginationIdentity.current.generation !== requestGeneration) return states;
+          // A first page replaces what was there, also when it was read twice.
+          let next =
+            current.nextCursor === undefined
+              ? emptySessionContinuation(requestGeneration)
+              : activeSessionContinuation(
+                  states.get(group.key) ?? emptySessionContinuation(requestGeneration),
+                  requestGeneration,
+                );
           for (const [index, read] of reads.entries()) {
             next =
               rebased && index === 0

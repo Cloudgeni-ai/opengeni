@@ -634,6 +634,23 @@ test("an off-page project's first-read error exposes retry and recovers only fou
   expect(calls.map((call) => call.options.cursor)).toEqual([undefined, undefined, "4"]);
 }, 30_000);
 
+for (const hints of [false, true])
+  test(`Only mine hides other people's chats in every project, hints ${hints ? "on" : "off"}`, async () => {
+    await openActive(hints ? "?hints=1" : "");
+    const toggleOnlyMine = async () => {
+      await page.getByRole("button", { name: /^Session view/ }).click();
+      await page.getByRole("menuitemcheckbox", { name: "Only mine", exact: true }).press("Enter");
+      await page.keyboard.press("Escape");
+    };
+    await toggleOnlyMine();
+    // Default holds one of Alex's chats; the rest are Jamie's.
+    await waitForRows("Default", 1);
+    expect(await rows(group("Default")).textContent()).toContain("Workspace planning");
+    await waitForRows("Website redesign", 4);
+    await toggleOnlyMine();
+    await waitForRows("Default", 4);
+  }, 45_000);
+
 test("chats are counted here only while hints name the ones that change", async () => {
   const counts = async () =>
     (await listCalls())

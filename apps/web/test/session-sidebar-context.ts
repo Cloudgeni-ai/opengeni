@@ -802,6 +802,7 @@ function filteredRows(options: SessionListPageOptions): Session[] {
         row.createdBy.subjectId !== options.createdBy.subjectId)
     )
       return false;
+    if (options.mineOnly && row.createdBy.subjectId !== subjectId) return false;
     if (options.search && !row.title?.toLowerCase().includes(options.search.toLowerCase()))
       return false;
     if (options.updatedFrom && row.updatedAt < options.updatedFrom) return false;
