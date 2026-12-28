@@ -64,6 +64,8 @@ test("finalization flushes scraped usage with its exact cleanup authority before
         stopHeartbeat() {},
       },
       xai: { held: false, stopHeartbeat() {} },
+      antigravity: { held: false, stopHeartbeat() {} },
+      claude: { held: false, stopHeartbeat() {} },
     },
     machineOpObserver: { drainEvents: () => [] },
     stopLeaseHeartbeat() {},

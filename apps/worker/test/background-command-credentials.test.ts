@@ -901,6 +901,8 @@ linuxDescribe("background command credentials end to end — real local box", ()
           leases: {
             codex: { held: false, stopHeartbeat() {} },
             xai: { held: false, stopHeartbeat() {} },
+            antigravity: { held: false, stopHeartbeat() {} },
+            claude: { held: false, stopHeartbeat() {} },
           },
           machineOpObserver: { drainEvents: () => [] },
           stopLeaseHeartbeat() {},
@@ -1358,6 +1360,8 @@ linuxDescribe("background command credentials end to end — real local box", ()
         leases: {
           codex: { held: false, stopHeartbeat() {} },
           xai: { held: false, stopHeartbeat() {} },
+          antigravity: { held: false, stopHeartbeat() {} },
+          claude: { held: false, stopHeartbeat() {} },
         },
         machineOpObserver: { drainEvents: () => [] },
         stopLeaseHeartbeat() {},

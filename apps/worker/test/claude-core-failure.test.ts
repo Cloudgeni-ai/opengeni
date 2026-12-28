@@ -380,6 +380,7 @@ describe("Claude turn finalization by route", () => {
         leases: {
           codex: { held: false, stopHeartbeat() {} },
           xai: { held: false, stopHeartbeat() {} },
+          antigravity: { held: false, stopHeartbeat() {} },
           claude: {
             held: true,
             // A subject on both routes, so the route gate alone decides.

@@ -290,6 +290,108 @@ async function finalizeTurnAttemptSteps(
       return null;
     });
   };
+  // Writes the serving account's last usage, then stops renewing and releases
+  // every subscription lease this attempt holds.
+  let providerLeasesSettled = false;
+  const settleProviderLeases = async (): Promise<void> => {
+    // Multi-account P4: flush the serving account's free per-turn caches ONCE,
+    // best-effort (same discipline as today's usage write). Both writers skip
+    // version/updatedAt, so neither can race the token-refresh CAS.
+    monitor.enter("provider_leases");
+    const coreCodex = providerTurn.codexSubscriptionCore;
+    if (coreCodex) {
+      // Shared-core turn: usage headers become a quota observation on the
+      // leased connection and a completed model call advances the binding's
+      // cache clock. The legacy Codex usage cache never sees a core id.
+      if (attempt.turnId && leases.codex.held) {
+        const finalized = await waitForTurnFinalizerStep(
+          finalizeCoreCodexUsage({
+            db,
+            core: coreCodex,
+            lease: leases.codex,
+            usage: providerTurn.latestCodexUsage,
+            credentialVersion: providerTurn.effectiveCodexCredentialVersion,
+            modelCallCompletedAt: coreCodexModelCallCompletedAt(providerTurn),
+          }).catch(() => undefined),
+          finalizerSignal,
+        );
+        // An observation that ended a stored exhaustion is a capacity change
+        // for every core waiter of the account (EP-T10).
+        if (finalized?.capacityRecovered) {
+          await waitForTurnFinalizerStep(
+            wakeSubscriptionCoreCodexWaitersAndDeliver(
+              { db, signalCodexCapacityWorkflow },
+              { accountId: input.accountId, reason: "quota_observed_available" },
+            ),
+            finalizerSignal,
+          ).catch(() => undefined);
+        }
+      }
+    }
+    leases.codex.stopHeartbeat();
+    if (
+      leases.codex.held &&
+      attempt.turnId &&
+      leases.codex.holderId &&
+      leases.codex.generation !== null
+    ) {
+      await waitForTurnFinalizerStep(
+        leases.codex.releaseCurrent().catch(() => false),
+        finalizerSignal,
+      );
+      leases.codex.held = false;
+    }
+    // A completed conversation call advances the binding's cache clock before
+    // release. Neither of these providers has usage-header writes to join.
+    for (const [core, lease, binding] of [
+      [providerTurn.xaiSubscriptionCore, leases.xai, XAI_CORE_REFUSAL],
+      [providerTurn.antigravitySubscriptionCore, leases.antigravity, ANTIGRAVITY_CORE_REFUSAL],
+    ] as const) {
+      if (!core || !lease.held || !attempt.turnId) {
+        lease.stopHeartbeat();
+        continue;
+      }
+      await waitForTurnFinalizerStep(
+        finalizeCoreSubscriptionTurn({
+          db,
+          provider: binding.provider,
+          core,
+          lease,
+        }).catch(() => undefined),
+        finalizerSignal,
+      );
+      lease.stopHeartbeat();
+      await waitForTurnFinalizerStep(
+        lease.releaseCurrent().catch(() => false),
+        finalizerSignal,
+      );
+      lease.held = false;
+    }
+    // The same for a Claude turn (always core-placed: the legacy Claude
+    // runtime, its usage receipts and its lease release are deleted).
+    if (providerTurn.claudeSubscriptionCore && leases.claude.held && attempt.turnId) {
+      // Queued quota writes still need this lease's fence. Cancellation and
+      // housekeeping timeouts may detach only the wake, never that write join.
+      // The provider_leases stage monitor contains a genuinely stuck join by
+      // requesting host drain; it must not manufacture completion/release.
+      await finalizeCoreClaudeTurn({
+        db,
+        signalCodexCapacityWorkflow,
+        core: providerTurn.claudeSubscriptionCore,
+        lease: leases.claude,
+        signal: finalizerSignal,
+      }).catch(() => undefined);
+      leases.claude.stopHeartbeat();
+      await waitForTurnFinalizerStep(
+        leases.claude.releaseCurrent().catch(() => false),
+        finalizerSignal,
+      );
+      leases.claude.held = false;
+    } else {
+      leases.claude.stopHeartbeat();
+    }
+    providerLeasesSettled = true;
+  };
   try {
     const toolCancellationFence = eventing.toolCancellationFenceRef.current;
     // Every renewal controller is an attempt-owned sandbox writer. Capture
@@ -596,97 +698,7 @@ async function finalizeTurnAttemptSteps(
         finalizerSignal,
       );
     }
-    // Multi-account P4: flush the serving account's free per-turn caches ONCE,
-    // best-effort (same discipline as today's usage write). Both writers skip
-    // version/updatedAt, so neither can race the token-refresh CAS.
-    monitor.enter("provider_leases");
-    const coreCodex = providerTurn.codexSubscriptionCore;
-    if (coreCodex) {
-      // Shared-core turn: usage headers become a quota observation on the
-      // leased connection and a completed model call advances the binding's
-      // cache clock. The legacy Codex usage cache never sees a core id.
-      if (attempt.turnId && leases.codex.held) {
-        const finalized = await waitForTurnFinalizerStep(
-          finalizeCoreCodexUsage({
-            db,
-            core: coreCodex,
-            lease: leases.codex,
-            usage: providerTurn.latestCodexUsage,
-            credentialVersion: providerTurn.effectiveCodexCredentialVersion,
-            modelCallCompletedAt: coreCodexModelCallCompletedAt(providerTurn),
-          }).catch(() => undefined),
-          finalizerSignal,
-        );
-        // An observation that ended a stored exhaustion is a capacity change
-        // for every core waiter of the account (EP-T10).
-        if (finalized?.capacityRecovered) {
-          await waitForTurnFinalizerStep(
-            wakeSubscriptionCoreCodexWaitersAndDeliver(
-              { db, signalCodexCapacityWorkflow },
-              { accountId: input.accountId, reason: "quota_observed_available" },
-            ),
-            finalizerSignal,
-          ).catch(() => undefined);
-        }
-      }
-    }
-    leases.codex.stopHeartbeat();
-    if (
-      leases.codex.held &&
-      attempt.turnId &&
-      leases.codex.holderId &&
-      leases.codex.generation !== null
-    ) {
-      await waitForTurnFinalizerStep(
-        leases.codex.releaseCurrent().catch(() => false),
-        finalizerSignal,
-      );
-      leases.codex.held = false;
-    }
-    // A completed conversation call advances the binding's cache clock before
-    // release. Neither of these providers has usage-header writes to join.
-    for (const [core, lease, binding] of [
-      [providerTurn.xaiSubscriptionCore, leases.xai, XAI_CORE_REFUSAL],
-      [providerTurn.antigravitySubscriptionCore, leases.antigravity, ANTIGRAVITY_CORE_REFUSAL],
-    ] as const) {
-      if (!core || !lease.held || !attempt.turnId) continue;
-      await waitForTurnFinalizerStep(
-        finalizeCoreSubscriptionTurn({
-          db,
-          provider: binding.provider,
-          core,
-          lease,
-        }).catch(() => undefined),
-        finalizerSignal,
-      );
-      lease.stopHeartbeat();
-      await waitForTurnFinalizerStep(
-        lease.releaseCurrent().catch(() => false),
-        finalizerSignal,
-      );
-      lease.held = false;
-    }
-    // The same for a Claude turn (always core-placed: the legacy Claude
-    // runtime, its usage receipts and its lease release are deleted).
-    if (providerTurn.claudeSubscriptionCore && leases.claude.held && attempt.turnId) {
-      // Queued quota writes still need this lease's fence. Cancellation and
-      // housekeeping timeouts may detach only the wake, never that write join.
-      // The provider_leases stage monitor contains a genuinely stuck join by
-      // requesting host drain; it must not manufacture completion/release.
-      await finalizeCoreClaudeTurn({
-        db,
-        signalCodexCapacityWorkflow,
-        core: providerTurn.claudeSubscriptionCore,
-        lease: leases.claude,
-        signal: finalizerSignal,
-      }).catch(() => undefined);
-      leases.claude.stopHeartbeat();
-      await waitForTurnFinalizerStep(
-        leases.claude.releaseCurrent().catch(() => false),
-        finalizerSignal,
-      );
-      leases.claude.held = false;
-    }
+    await settleProviderLeases();
     // Workbench v2 turn-end workspace capture — runs FIRST in
     // the turn-end finally, while the box is MAXIMALLY ALIVE. The agent's last
     // tool ran before this finally, so /workspace is already final; capture is
@@ -988,6 +1000,19 @@ async function finalizeTurnAttemptSteps(
       safeErrorDiagnostic(error),
     );
   } finally {
+    // A cleanup step above that threw must not leave this attempt renewing its
+    // subscription lease: the turn's next attempt would wait for it and fail.
+    if (!providerLeasesSettled) {
+      try {
+        await settleProviderLeases();
+      } catch (error) {
+        finalizationError ??= error;
+        console.error(
+          "subscription lease release failed (turn outcome unaffected)",
+          safeErrorDiagnostic(error),
+        );
+      }
+    }
     // The writer drain is the only authority that licenses settling an
     // abandoned turn admission. Keep this second-stage release outside all
     // later housekeeping so an event/cache/capture/recording failure cannot

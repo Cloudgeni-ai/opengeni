@@ -607,6 +607,7 @@ describe("SuperGrok turn finalization by route", () => {
             releaseCurrent: release,
             stopHeartbeat() {},
           },
+          antigravity: { held: false, stopHeartbeat() {} },
           claude: { held: false, stopHeartbeat() {} },
         },
         machineOpObserver: { drainEvents: () => [] },

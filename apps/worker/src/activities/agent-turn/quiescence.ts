@@ -417,11 +417,11 @@ export function requireAgentStreamFinalOutput(
 }
 
 /**
- * Terminal settlement closes the active attempt before turn finalization. The
- * ordinary workspace admission therefore correctly returns `attempt_fenced`
- * for the final attempt-qualified credential deletion. Retry only that exact
- * settled-attempt case directly; every other fence/status and the direct
- * deletion itself remain fail-closed.
+ * Settling a turn, or pausing it for a person (`requires_action`), closes the
+ * active attempt before turn finalization. The ordinary workspace admission
+ * therefore correctly returns `attempt_fenced` for the final attempt-qualified
+ * credential deletion. Retry only that exact settled-attempt case directly;
+ * every other fence/status and the direct deletion itself remain fail-closed.
  */
 export async function clearAttemptCredentialsWithSettledFence(input: {
   activityStatus: RunAgentTurnResult["status"] | "unknown";
@@ -456,6 +456,7 @@ export async function runAttemptCredentialWriteWithSettledFence<T>(input: {
       error.name === "SandboxWorkspaceMutationFencedError" &&
       (error as Error & { code?: unknown }).code === "attempt_fenced" &&
       (input.activityStatus === "idle" ||
+        input.activityStatus === "requires_action" ||
         input.activityStatus === "failed" ||
         input.activityStatus === "cancelled");
     if (!settledAttemptFence) throw error;

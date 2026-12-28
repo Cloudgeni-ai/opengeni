@@ -5300,8 +5300,8 @@ describe("settled run-credential finalization", () => {
     expect(receiptAt).toBeGreaterThan(credentialClearAt);
   });
 
-  for (const activityStatus of ["idle", "failed", "cancelled"] as const) {
-    test(`retries exact attempt cleanup after ${activityStatus} terminal settlement`, async () => {
+  for (const activityStatus of ["idle", "requires_action", "failed", "cancelled"] as const) {
+    test(`retries exact attempt cleanup after ${activityStatus} settlement`, async () => {
       const calls: string[] = [];
       const fence = new SandboxWorkspaceMutationFencedError(
         "attempt_fenced",
