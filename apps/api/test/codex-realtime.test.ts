@@ -346,13 +346,19 @@ describe("session Codex realtime broker", () => {
     expect(captured?.instructions).toContain(
       "Do not claim that you cannot perform an action or lack access to tools",
     );
-    // An interrupted answer is finished after the remark, unless the person is
-    // done with it.
-    expect(captured?.instructions).toContain(
-      "First deal with what they said. Then, in the same turn, say what was left of your answer",
+    // Asked to stop, the voice stops. That comes first, and what follows about
+    // finishing an interrupted answer is only for other remarks and questions.
+    const interruptions = captured?.instructions
+      ?.split("## Interruption policy")[1]
+      ?.split("\n## ")[0];
+    expect(interruptions).toContain(
+      "A request to stop or wait comes before everything else: answer with a word or two at most",
     );
-    expect(captured?.instructions).toContain(
-      "Leave the rest out only if the user asks you to stop or wait, says they no longer need it, or corrects or changes what they asked so that it no longer applies.",
+    expect(interruptions).toContain(
+      "After any other remark or question, even about something else, first deal with it. Then, in the same turn, say what was left of your answer",
+    );
+    expect(interruptions?.indexOf("A request to stop or wait")).toBeLessThan(
+      interruptions?.indexOf("say what was left of your answer") ?? 0,
     );
     // A request that seems to reach outside the conversation is still passed
     // on, never refused aloud while the backend does it.
