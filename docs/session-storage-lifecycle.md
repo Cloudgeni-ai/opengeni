@@ -864,6 +864,150 @@ deleting its chat or workspace, queues the object for deletion in the same
 transaction. The secret scrub rewrites a matching file under a new key and queues
 the old object; it reports them as `technical_event_files`.
 
+**Putting rows back.** Nothing reads the files in normal use, so moved events come
+back only by hand, one chat at a time:
+
+```sh
+bun run operator:restore-technical-events --session <id> [--file <id>] [--apply]
+```
+
+Without `--apply` it only downloads the files and reads them through. The API image
+ships it: run it from `/app` with the deployment's object storage settings and
+`OPENGENI_MIGRATIONS_DATABASE_URL` set to the database owner, which must be a
+superuser. Each file is one transaction: it inserts the rows with every column they
+had and compares each with its text in the file. If one differs, is there already, or
+belongs to a turn that is gone, nothing of that file changes. No trigger sees the
+rows, since an ordinary insert would give them new sequence numbers and export them
+again. The chat must not be archived, and its row stays locked while a file is put
+back, so a running turn may wait a few seconds. A file that fails is reported and the
+rest go on; the command then exits with 1.
+
+The file is then one that was only compared, so the next pass in `move` takes the rows
+out again. Set `OPENGENI_TECHNICAL_EVENT_STORAGE` to `compare` or `off` first to keep
+them. Don't restore a chat while a secret scrub is changing it, or scrub it once more
+afterwards: the scrub may already have passed the rows.
+
+## Old model history
+
+A compaction or `/clear` replaces model history: the old items stay as rows with
+`active = false` and are never sent to the model again. Large ones can leave
+PostgreSQL once they are old. It is off by default:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `OPENGENI_MODEL_HISTORY_STORAGE` | `off` | `compare` writes and checks the copies; `move` then also takes the content out of the rows |
+| `OPENGENI_MODEL_HISTORY_AFTER_DAYS` | 14 | Age of an item before it may be written |
+
+An item moves when its row holds more than 2,000 bytes as stored. The row stays,
+names the file in `item_file_id`, and keeps the item's type, role, name, status and
+IDs in `item_ordered`. These stay whole:
+
+- every item from the first one that the model is still sent
+- items of a turn that has not ended for good two weeks ago, and of a failed turn,
+  which may be retried
+- developer messages, which show what the chat was last told
+- rows without a turn, which a fork copied
+- everything in a chat with `codex_compaction_mode = 'remote_v2'`, or whose live
+  history has a provider's own compaction: switching provider there rebuilds the
+  history from the old items
+
+So a running chat never waits for object storage, and a check constraint keeps a
+moved item from becoming live again. The web chat shows events, not these rows.
+
+**A fork needs the items back.** Copying a chat, or forking it at an old message,
+copies old rows too. The database then refuses with the files it needs
+(`OGF04`), the API puts those items back in the source chat and forks again. If
+object storage is down, only that fork fails, with a 503. The files stay. After
+another 14 days a pass compares them with the rows and moves the items out again.
+
+**How it is proved, and turning it on.** The steps are those of
+[old technical events](#old-technical-events), with files under
+`session-history/<workspace>/<session>/` and progress in
+`session_history_storage`. Grant the runtime role
+`opengeni_private.list_session_history_file_work_v1(timestamptz, boolean, uuid[], integer)`,
+which migration 2303 withholds. After `move` has run, don't roll back to a release
+without migration 2303: its forks would copy what is left of the moved items.
+
+**Keeping, deletion and secrets.** As for technical events. The bundle of an
+archived chat holds what the row held, so moved items stay in their files. The secret
+scrub reports the files as `model_history_files`. It cleans them both before and after
+the rows, since a fork can put items back in rows in between. If a fork put items
+back at any time during the scrub, it reports `stored_file_changed`: run it again.
+
+## Old tool calls
+
+The arguments and results of tool calls are most of what an old chat takes in
+PostgreSQL, and hardly anyone reads them in full two weeks later. Large ones can
+then leave it, in live and archived chats alike. It is off by default:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `OPENGENI_TOOL_CALL_STORAGE` | `off` | `compare` writes and checks the copies; `move` then also takes the content out of the rows |
+| `OPENGENI_TOOL_CALL_AFTER_DAYS` | 14 | Age of a call before it may be written |
+
+`agent.toolCall.created` and `agent.toolCall.output` events move when their row holds
+more than 2,000 bytes as stored, their payload is over 4 KB, and what stays is at most half
+of it. The event stays, with its ID, sequence and time:
+
+- A result keeps exactly what the web chat's preview of it shows. A preview never cuts
+  JSON text, since a row reads it to know how the call went. Here it stays JSON with every
+  field, but with shorter strings and lists, so the row finds the same in it. When that is
+  still too long, or the JSON names an image, the row is marked and a preview puts the
+  content back first.
+- A call keeps everything but `raw` and its arguments. Of those it keeps `id` and `name`,
+  which readers of old rows look at.
+- The payload names its file and full size in `opengeniStoredPayload`. No reader ever
+  returns that key.
+
+These stay whole: calls of a turn that has not ended for good, calls that the conversation
+shows itself (images, published files, app actions), and results whose preview would lose
+something beside the output or that hold an encoded string or a private key.
+
+**A full read puts the content back.** A read that asks for the full content stops in the
+database when it meets a shortened call (`StoredToolCallsNeededError`), so it can't
+take the short version for the whole. `withStoredToolCalls` then has the files put back in
+the rows, 1 MB of stored content at a time, and reads again. The reader found the calls
+with its own rights before storage is asked. The payload is what it was, and
+no event is sent. The copy stays in storage, and after another 14 days the pass
+compares it with the rows and moves them out again.
+
+| Puts it back | Doesn't |
+| --- | --- |
+| Event pages with `payloadMode=full`, except results asked for as previews. Of those, only JSON that could not stay readable is put back | `payloadMode=summary` and `none`: they give the full size and say that the payload is cut |
+| The event stream, when a client resumes before the call | Lists of chats, search, counts, turn timings and maintenance |
+| Agents' `session_events` with a call's arguments or output, or full payloads | `session_events` without them |
+| The console's, the Teams bot's and an agent's test chat's transcripts | Forks: they copy no events |
+| An annotation on a result | |
+
+Opening an old chat asks for neither arguments nor results. Opening its steps asks for
+results as previews, but for arguments in full, so large arguments come back then.
+So do results that a row draws in full, such as pictures and lists of hits. If object storage is
+down or the database can't be written, only the full read fails, with a 503.
+
+**What it would bring back** is known before `move` is turned on. In `compare` and `move`,
+`opengeni_stored_tool_calls_read_total` and `opengeni_stored_tool_call_chars_read_total`
+count, by `reader` and `content`, the calls whose files a full read has put back, or would
+have. Every reader names the calls it needs whole, also those it then has no room for.
+`content` is what was asked for: `arguments`, `run_on`, `picture` or any other `result`. The
+rest of the same files is `neighbour`. Each file counts once per 14 days, so a neighbour
+that someone asks for later is still counted as one: keeping neighbours out would save at
+most that much. In `compare` an opened row counts when its tool draws the whole result
+(`RESULT_DRAWING_TOOLS`). That includes `run_on`, which only apps that aren't updated still
+ask for. Compare the counts with the characters the pass says it stored.
+
+**How it is proved, and turning it on.** The steps are those of
+[old technical events](#old-technical-events), with files under
+`session-tool-calls/<workspace>/<session>/` and progress in
+`session_tool_call_storage`. Grant the runtime role
+`opengeni_private.list_session_tool_call_file_work_v1(timestamptz, boolean, uuid[], integer)`,
+which migration 2306 withholds. After `move` has run, don't roll back to a release
+without migration 2306: it would show the shortened calls as whole.
+
+**Keeping, deletion and secrets.** As for technical events. A chat archived after its
+calls moved has them short in its bundle and its transcript, which says that they are cut
+and how large they were. The files stay, and restoring the chat leaves the events as they are. The secret scrub reports the files as `tool_call_files`, and cleans them before and
+after the rows, as for model history.
+
 ## Streamed text deltas
 
 A model answer or reasoning stream arrives as many small provider fragments.

@@ -122,7 +122,7 @@ describe("ordinary-session realtime context projection", () => {
     expect(chatTranscript(projected)).toBe("USER: Price is $& and $1, ok?");
   });
 
-  test("replays a link as its label, in the chat and in earlier voice turns", () => {
+  test("replays a link as its label and a word, in the chat and in earlier voice turns", () => {
     const projected = projectSessionRealtimeInitialItems(
       [
         {
@@ -136,7 +136,7 @@ describe("ordinary-session realtime context projection", () => {
       ],
       [{ role: "assistant", text: "It is at https://example.com/offers/12." }],
     );
-    expect(chatTranscript(projected)).toBe("ASSISTANT: Read the offer or (link).");
+    expect(chatTranscript(projected)).toBe("ASSISTANT: Read the offer (link) or (link).");
     expect(projected[1]?.text).toContain("ASSISTANT: It is at (link).");
   });
 

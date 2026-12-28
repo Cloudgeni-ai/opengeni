@@ -1581,7 +1581,7 @@ export async function saveHumanComposerDraft(
 ): Promise<ComposerDraft> {
   await authorizeHumanSessionCommand(deps, context, "session.composer.write");
   const annotations = await validateDraftTimelineAnnotations(
-    deps.db,
+    deps,
     context.workspaceId,
     context.sessionId,
     input.annotations ?? [],

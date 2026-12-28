@@ -130,7 +130,7 @@
     },
     {
       "path": ".github/workflows/publish-cli.yml",
-      "sha256": "5c4ac8006de9a71e3a2d12241abfa8e7020db32085ccf537d1fad6a8f0f05ace"
+      "sha256": "dc1ae12e586598ed65b5860a17f1d6e69bce9d661e75bfa1df3a6fa6a1fd0839"
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
@@ -2074,8 +2074,14 @@
     {
       "workflow": ".github/workflows/publish-cli.yml",
       "job": "publish",
-      "step": "Stage, pack and smoke-test the bin-only CLI",
-      "sha256": "a905cc510835eacf91e7bf5e5900e7e5509af19f04ca0defaa8448355653178c"
+      "step": "Require the library entry",
+      "sha256": "15f78e028197982ff0f3c88f940205f0ae827f02fc3572b1dec279a66dead07b"
+    },
+    {
+      "workflow": ".github/workflows/publish-cli.yml",
+      "job": "publish",
+      "step": "Stage, pack and smoke-test the CLI",
+      "sha256": "e91b46b829d8383fdd316a5c8ce2cd7f5bc6d81177e9a1e21a8772b4ba344209"
     },
     {
       "workflow": ".github/workflows/publish-cli.yml",

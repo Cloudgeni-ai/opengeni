@@ -114,6 +114,7 @@ import {
   workflowIdForSession,
   type AccountScopedApiKeyWorkspaceAuthority,
   type ApiRouteDeps,
+  withStoredToolCalls,
 } from "@opengeni/core";
 import {
   acceptSessionApprovalDecision,
@@ -1244,14 +1245,15 @@ export function registerOrganizationAgentRoutes(app: Hono, deps: ApiRouteDeps): 
       message: "invalid test chat event query",
     });
     const page = await withConsoleSessionRead(() =>
-      listSessionEventPage(deps.db, workspaceId, session.id, {
-        after: query.after ?? 0,
-        limit: query.limit ?? 500,
-        direction: "after",
-        payloadMode: "full",
-        toolOutputPreview: true,
-        defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES,
-      }),
+      withStoredToolCalls(deps, "agent_test_chat", { workspaceId, sessionId: session.id }, () =>
+        listSessionEventPage(deps.db, workspaceId, session.id, {
+          after: query.after ?? 0,
+          limit: query.limit ?? 500,
+          direction: "after",
+          payloadMode: "full",
+          defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES,
+        }),
+      ),
     );
     return c.json({ events: page.events, hasMore: page.hasMore, nextAfter: page.nextAfter });
   });

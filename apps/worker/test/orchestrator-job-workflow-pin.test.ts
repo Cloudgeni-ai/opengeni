@@ -69,7 +69,7 @@ const PINS: Record<string, string> = {
   "sandbox-reaper.ts": "762431005f7ea46f68c576cbfc45bcaa29058071f08be987fa339e7fe73cb1d7",
   "scheduled-tasks.ts": "184e536994b71d5ce374d7b21abd67b093337159aa6b06ac07551c416af4ccae",
   "session-archive-request.ts": "e82b9291e6239cbed58b731c3f80fdde42510a81640d2a43421b9b8193618fc3",
-  "session-storage.ts": "bc5b2f9098cd85d1e02071fb1759dc082f8b90b22e72835019294082424569c6",
+  "session-storage.ts": "8758252c65d67fdddecc1a912c9987d17803d72678ae1415922babb94ef9eda8",
   "session-title.ts": "c14bdeddf8bbee14e8426cb11907d97ef9a3ba9b78d3a47931d54df3316bd0d2",
   "site-auth-maintenance.ts": "7fd9c866e5a782418da5747d6981523429f7a4645fc2b046c6c365d8a9289d44",
   "transient-object-deletion.ts":

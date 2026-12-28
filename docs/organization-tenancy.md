@@ -2133,10 +2133,10 @@ video staging objects, app pages with their source, assets and server files,
 app uploads and exports, Site Data files, editable-document blobs, feedback
 screenshots, and workspace-capture manifest/tree/blob payloads. Account
 deletion reads the same inventory (`workspace_stored_objects_v1`). An archived
-chat's objects, and the files with a chat's code call answers and old technical
-events, go through the archive deletion queue. Provider-native sandbox
-checkpoints remain under their surviving global GC authority. Unknown resource
-kinds or malformed/unrepresentable storage facts fail closed.
+chat's objects, and the files with a chat's code call answers, old technical
+events, old model history and old tool calls, go through the archive deletion queue.
+Provider-native sandbox checkpoints remain under their surviving global GC
+authority. Unknown resource kinds or malformed/unrepresentable storage facts fail closed.
 
 Outside the personal workspace the deletion takes the member's documents,
 connections (with the authority snapshots issued for them), vaults, including a

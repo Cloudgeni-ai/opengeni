@@ -148,7 +148,7 @@ export function realtimeInstructionsWithPriorConversation(
  * byte/4 token estimate and hard 8,192-token limit; at most three items stay
  * far below its 128-item limit.
  *
- * Links become their label, as in everything else a voice reads.
+ * Links become their label and a short word, as in everything else a voice reads.
  *
  * When the person stopped the work the history ends with, a developer note
  * after the chat says so. It is a new trailing item; nothing before it

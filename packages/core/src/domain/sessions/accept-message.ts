@@ -359,7 +359,7 @@ async function acceptSessionUserMessageInFileScope(
     const admittedDraftResources =
       composerDraftResources ?? (messageNamedResources.length ? requestedResources : undefined);
     const annotations = await validateSubmittedTimelineAnnotations(
-      db,
+      deps,
       workspaceId,
       sessionId,
       input.annotations ?? [],

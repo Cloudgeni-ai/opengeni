@@ -6,7 +6,9 @@ import {
   type SessionEventPayloadMode,
 } from "@opengeni/contracts";
 import { type SQL, type SQLWrapper, sql } from "drizzle-orm";
+import { LOSSLESS_JSON_MARK, LOSSLESS_CONTENT_CODEC_VERSION } from "../lossless-json";
 import * as schema from "../schema";
+import { STORED_PAYLOAD_KEY, storedPayloadMarker } from "./stored-payload";
 
 /**
  * SQL twin of `isStreamedAssistantMessageCompletion` in `@opengeni/contracts`.
@@ -109,47 +111,96 @@ type SessionEventProjectionSource = {
  * sixteenth of its source when larger: the page then also bounds the source
  * bytes the projection walks, not only the bytes it delivers. A row the
  * projection then returns exact is still bounded by the delivered page check.
+ * A payload that is in storage counts as the whole it is read as.
  */
 export function sessionEventTransferBytes(toolOutputPreview: boolean): SQL {
-  const exact = sql`octet_length(row_to_json(${schema.sessionEvents})::text)::bigint`;
+  const marker = storedPayloadMarker(schema.sessionEvents);
+  const stored = sql`coalesce((select (stored_payload.marker ->> 'bytes')::bigint
+      - octet_length(${schema.sessionEvents.payload}::text)
+    from (select ${marker} as marker offset 0) as stored_payload
+    where stored_payload.marker is not null), 0)`;
+  const exact = sql`(octet_length(row_to_json(${schema.sessionEvents})::text)::bigint + ${stored})`;
   if (!toolOutputPreview) return exact;
   const ceiling = sql.raw(String(SESSION_EVENT_TOOL_OUTPUT_PREVIEW_MAX_BYTES + 2048));
   const share = sql.raw(String(TOOL_OUTPUT_PREVIEW_SOURCE_SHARE));
-  // offset 0 keeps the serialized size computed once instead of inlined. The
-  // payload is read here anyway, so only a row the projection can preview (an
-  // object with an `output`) is planned below its exact size.
+  // offset 0 keeps the row serialized once instead of inlined. The payload is
+  // read here anyway, so only a row the projection can preview (an object with
+  // an `output` it may cut and no encoded string) is planned below its exact size.
   return sql`(select case when ${toolOutputPreviewCandidate(schema.sessionEvents)}
         and jsonb_typeof(${schema.sessionEvents.payload}) = 'object'
         and (${schema.sessionEvents.payload} -> 'output') is not null
+        and not tool_output_row.encoded
+        and not ${toolOutputStaysWhole(sql`${schema.sessionEvents.payload} -> 'output'`)}
       then least(tool_output_row.bytes, greatest(${ceiling}, tool_output_row.bytes / ${share}))
       else tool_output_row.bytes end
-    from (select ${exact} as bytes offset 0) as tool_output_row)`;
+    from (select octet_length(tool_output_text.text)::bigint + ${stored} as bytes,
+        ${holdsEncodedString(sql.raw("tool_output_text.text"))} as encoded
+      from (select row_to_json(${schema.sessionEvents})::text as text offset 0) as tool_output_text
+      offset 0) as tool_output_row)`;
 }
 
+/** Every row names the codec it was written with; hardly any holds a string that needed it. */
+const holdsEncodedString = (json: SQL): SQL =>
+  sql`position(${sql.raw(`'${LOSSLESS_JSON_MARK}'`)} in ${json}) > 0`;
+
 /**
- * A row a previewed read may bound: a tool output not stored with the
- * lossless string codec (shortening an encoded string would corrupt it).
- * Decided from columns alone, without reading the payload; its shape and size
- * are decided once inside the projection.
+ * A row a previewed read may bound: a tool output in a codec whose encoded
+ * strings can be recognized. Decided from columns alone, without reading the
+ * payload; its shape and size, and whether it holds an encoded string (which
+ * shortening would corrupt), are decided once inside the projection.
  */
 function toolOutputPreviewCandidate(
   source: Pick<SessionEventProjectionSource, "type" | "payloadCodecVersion">,
 ): SQL {
+  const codec = sql.raw(String(LOSSLESS_CONTENT_CODEC_VERSION));
   return sql`(
     ${source.type} = 'agent.toolCall.output'
-    and ${source.payloadCodecVersion} is null
+    and coalesce(${source.payloadCodecVersion}, ${codec}) = ${codec}
   )`;
 }
 
-/** Head and tail of a long string around an explicit omission marker. */
+/**
+ * A tool result that is JSON text decides what its row shows (failed, refused,
+ * the chat it started), and cut JSON can't be read.
+ */
+export function toolOutputIsJson(output: SQL): SQL {
+  return sql`(select coalesce(left(tool_output_first.text, 256) ~ '^\\s*[[{]', false)
+    from (select ${output} as output offset 0) as tool_output_whole,
+      lateral (select case jsonb_typeof(tool_output_whole.output)
+        when 'string' then tool_output_whole.output #>> '{}'
+        else coalesce(
+          tool_output_whole.output #>> '{text}',
+          tool_output_whole.output #>> '{0,text}',
+          tool_output_whole.output #>> '{content,0,text}'
+        ) end as text offset 0) as tool_output_first)`;
+}
+
+/** A private key is recognized, and hidden, only from its first line to its last. */
+const holdsPrivateKey = (output: SQL): SQL =>
+  sql`position('PRIVATE KEY-----' in (${output})::text) > 0`;
+
+/** An output that a preview never cuts. */
+const toolOutputStaysWhole = (output: SQL): SQL =>
+  sql`(${toolOutputIsJson(output)} or ${holdsPrivateKey(output)})`;
+
+/**
+ * Head and tail of a long string around an explicit omission marker. A reader
+ * hides credentials by their form, or by the name before them on their line, so
+ * a cut must not leave part of one: the head ends at white space and the tail
+ * starts on a new line (it is empty when it holds no line break).
+ */
 function toolOutputPreviewText(text: SQL): SQL {
   const max = sql.raw(String(TOOL_OUTPUT_PREVIEW_STRING_MAX_CHARS));
   const head = sql.raw(String(TOOL_OUTPUT_PREVIEW_HEAD_CHARS));
   const tail = sql.raw(String(TOOL_OUTPUT_PREVIEW_TAIL_CHARS));
-  const kept = sql.raw(String(TOOL_OUTPUT_PREVIEW_HEAD_CHARS + TOOL_OUTPUT_PREVIEW_TAIL_CHARS));
   return sql`case when char_length(${text}) <= ${max} then ${text}
-    else left(${text}, ${head}) || chr(10) || '…[' || (char_length(${text}) - ${kept})::text
-      || ' characters omitted from this preview]…' || chr(10) || right(${text}, ${tail})
+    else (select tool_output_ends.head || chr(10) || '…['
+        || (char_length(${text}) - char_length(tool_output_ends.head)
+          - char_length(tool_output_ends.tail))::text
+        || ' characters omitted from this preview]…' || chr(10) || tool_output_ends.tail
+      from (select regexp_replace(left(${text}, ${head}), '\\S+$', '') as head,
+          coalesce(substring(right(${text}, ${tail}) from '\\n(.*)$'), '') as tail
+        offset 0) as tool_output_ends)
     end`;
 }
 
@@ -199,8 +250,9 @@ function toolOutputPreviewValue(value: SQL, key: SQL | null, depth: number): SQL
 
 /**
  * The bounded preview of one tool-output payload. A payload that is not an
- * object with an `output`, or is within SESSION_EVENT_TOOL_OUTPUT_PREVIEW_MIN_BYTES,
- * is exact. Otherwise every field but `output` is kept and the output keeps
+ * object with an `output`, holds an encoded string or text that is never cut
+ * (toolOutputStaysWhole), or is within
+ * SESSION_EVENT_TOOL_OUTPUT_PREVIEW_MIN_BYTES, is exact. Otherwise every field but `output` is kept and the output keeps
  * its shape with long strings shortened (`shape: "structured"`). When that is
  * too wide or still exceeds the ceiling, a payload within the ceiling is exact
  * and a larger one becomes the head and tail of its output text
@@ -211,7 +263,7 @@ function toolOutputPreviewValue(value: SQL, key: SQL | null, depth: number): SQL
  * payload is read (detoasted) and serialized once, and the output text at
  * most once more.
  */
-function toolOutputPreviewPayload(payload: SQLWrapper): SQL {
+function toolOutputPreviewPayload(payload: SQLWrapper, staysWhole = toolOutputStaysWhole): SQL {
   const min = sql.raw(String(SESSION_EVENT_TOOL_OUTPUT_PREVIEW_MIN_BYTES));
   const max = sql.raw(String(SESSION_EVENT_TOOL_OUTPUT_PREVIEW_MAX_BYTES));
   const wide = sql.raw(`'"${TOOL_OUTPUT_PREVIEW_TOO_WIDE}"'`);
@@ -268,7 +320,10 @@ function toolOutputPreviewPayload(payload: SQLWrapper): SQL {
     from (select tool_output_read.payload,
         tool_output_read.payload -> 'output' as output,
         jsonb_typeof(tool_output_read.payload) = 'object'
-          and (tool_output_read.payload -> 'output') is not null as previewable
+          and (tool_output_read.payload -> 'output') is not null
+          and not ${holdsEncodedString(sql.raw("tool_output_read.payload::text"))}
+          and not ${staysWhole(sql.raw("tool_output_read.payload -> 'output'"))}
+            as previewable
         from (select ${payload} || '{}'::jsonb as payload offset 0) as tool_output_read
         offset 0) as tool_output_source,
       lateral (select octet_length((${source})::text) as original_bytes offset 0)
@@ -282,6 +337,15 @@ function toolOutputPreviewPayload(payload: SQLWrapper): SQL {
           ) end as payload offset 0) as tool_output_structured_value
         offset 0) as tool_output_structured)`;
 }
+
+/**
+ * What stays of a tool output that moves to storage: its preview, with JSON text
+ * cut too (null or the whole payload when it can't be shortened).
+ */
+export const shortenedToolOutput = (
+  source: Pick<SessionEventProjectionSource, "type" | "payload" | "payloadCodecVersion">,
+): SQL => sql`(case when ${toolOutputPreviewCandidate(source)}
+  then ${toolOutputPreviewPayload(source.payload, holdsPrivateKey)} end)`;
 
 export function isToolOutputPreviewEvent(event: SessionEvent): boolean {
   return (
@@ -361,6 +425,8 @@ export function sessionEventProjectionSelect(
       'deliveredBytes', octet_length(${projectedDuplicateReason})
     )) else '[]'::jsonb end
   )`;
+  const marker = storedPayloadMarker(source);
+  const shortened = sql`(${source.payload} - ${sql.raw(`'${STORED_PAYLOAD_KEY}'`)})`;
   const projectedPayload = sql<unknown>`case
     when ${envelopeInvalid} then jsonb_build_object(
       'preview', '[legacy event envelope normalized at bounded database read boundary]',
@@ -423,8 +489,13 @@ export function sessionEventProjectionSelect(
       )
     ))
     ${
+      // What is left of an output in storage is this preview already. JSON that
+      // could not stay readable is put back first, since a preview never cuts it.
       options.toolOutputPreview
-        ? sql`when ${toolOutputPreviewCandidate(source)} then ${toolOutputPreviewPayload(source.payload)}`
+        ? sql`when ${source.type} = 'agent.toolCall.output' and ${marker} is not null
+              and ${marker} -> 'json' is null
+            then ${shortened}
+          when ${toolOutputPreviewCandidate(source)} then ${toolOutputPreviewPayload(source.payload)}`
         : sql``
     }
     else ${source.payload}
@@ -437,10 +508,21 @@ export function sessionEventProjectionSelect(
           '_monitoring', jsonb_build_object(
             'payloadMode', 'none',
             'payloadOmitted', true,
-            'projectedPayloadBytes', ${projectedPayloadBytes}
+            'projectedPayloadBytes',
+              coalesce((${marker} ->> 'bytes')::bigint, ${projectedPayloadBytes})
           )
         )`
         : sql<unknown>`case
+          when ${marker} is not null then case
+            when octet_length(${shortened}::text) <= 4096 then ${shortened} else '{}'::jsonb end
+            || jsonb_build_object('_monitoring', jsonb_build_object(
+              'payloadMode', 'summary',
+              'payloadTruncated', true,
+              'projectedPayloadBytes', (${marker} ->> 'bytes')::bigint,
+              'fullForensicPayload', 'request payloadMode=full explicitly'
+            ))
+            || case when octet_length(${shortened}::text) <= 4096 then '{}'::jsonb
+              else jsonb_build_object('preview', left(${shortened}::text, 2048)) end
           when ${projectedPayloadBytes} <= 4096 then ${projectedPayload}
           else jsonb_build_object(
             '_monitoring', jsonb_build_object(

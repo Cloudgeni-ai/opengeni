@@ -420,6 +420,10 @@ describe("tool rows with an output preview", () => {
     expect(presentsToolOutputPreview(previewItem({}).item)).toBe(true);
     expect(presentsToolOutputPreview(previewItem({ name: "mcp__issues__list" }).item)).toBe(true);
     expect(presentsToolOutputPreview(previewItem({ name: "web_search_call" }).item)).toBe(false);
+    // Its row reads a target's name from JSON that stayed whole, and only then.
+    const target = (output: string) => previewItem({ name: "machines__run_on", output }).item;
+    expect(presentsToolOutputPreview(target('{"targetName": "host"}'))).toBe(true);
+    expect(presentsToolOutputPreview(target(`{"targetName": "host${CUT}"}`))).toBe(false);
     expect(
       presentsToolOutputPreview(
         previewItem({ name: "mcp__issues__list", output: `[{"id": 1${CUT}}]` }).item,
