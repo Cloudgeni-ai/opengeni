@@ -553,20 +553,27 @@ pub struct Outgrowth {
     pub settle: Duration,
     /// When the room below the wall, the most memory sandboxes may hold
     /// together before the kernel ends one of them, lasts less than this at
-    /// the rate it went lately, a sandbox the kernel cannot bring down to
-    /// its bound has its guest asked without the `hold`; one it still
-    /// brings down only once the room lasts hardly longer than `last_call`.
+    /// the rate it went lately, a sandbox above its bound whose memory was
+    /// found not to compress has its guest asked without the `hold`; any
+    /// other only once less than `last_room` is left.
     pub soon: Duration,
-    /// When that room lasts less than this, a VM whose guest was asked is
-    /// ended without waiting out its `answer`: the first gigabyte of a VM
-    /// that ends takes a quarter of a second to come back, and the reading
-    /// that finds it due may be as late. No longer than that: growth that
-    /// stops by itself would cost a VM for nothing.
-    pub last_call: Duration,
-    /// However fast that room goes, none of that is done while this much
-    /// is left: a program that takes its memory at once also stops at
-    /// once, and nobody can tell before it does.
+    /// With less room than this left, at whatever rate it goes, a sandbox
+    /// above its bound has its guest asked at once, and one that was asked
+    /// is ended when `last_call` or `last_answer` says so. No more than
+    /// this: growth that stops by itself just before would cost a program
+    /// or a VM for nothing, and nobody can tell that it will.
     pub last_room: u64,
+    /// When the last of that room lasts less than this, a VM whose guest
+    /// was asked is ended without waiting for the answer: the first
+    /// gigabyte of a VM that ends takes a quarter of a second to come back.
+    pub last_call: Duration,
+    /// When it lasts less than this, there is no time for any guest to
+    /// answer, and the VM is ended without asking it.
+    pub too_late: Duration,
+    /// How long a guest is given to answer while no more than that room is
+    /// left: the kernel then holds back every sandbox that takes memory,
+    /// those within their request and the guest that should answer too.
+    pub last_answer: Duration,
     /// How long after a guest answered that it freed at least `least` that
     /// is due on the host, which its kernel hands back in steps two seconds
     /// apart: its VM is not ended before, if the room lasts until then.
@@ -593,8 +600,10 @@ impl Default for Outgrowth {
             answer: Duration::from_secs(15),
             settle: Duration::from_secs(10),
             soon: Duration::from_secs(5),
+            last_room: 128 << 20,
             last_call: Duration::from_millis(600),
-            last_room: 256 << 20,
+            too_late: Duration::from_millis(350),
+            last_answer: Duration::from_secs(2),
             returns: Duration::from_millis(2500),
             cache_rest: Duration::from_secs(60),
             least: 256 << 20,

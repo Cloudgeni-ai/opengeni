@@ -56,12 +56,14 @@
 //! None of these waits is worth more than the room left below the wall,
 //! the most sandboxes may hold together before the kernel ends one of them
 //! (see [`super::wall`]). When at the rate it went lately that room does
-//! not last `soon`, one that holds more than its bound and does not come
-//! down is asked without the `hold`; while the engine still brings it down
-//! only just before the last call. When it does not last `last_call`, the
-//! VM whose guest was asked is ended while there is still time for its memory to
-//! come back, unless its guest answered: then it is given until `returns`
-//! after that, when what the guest freed is due, if the room lasts so long.
+//! not last `soon`, one that holds more than its bound and whose memory was
+//! found not to compress is asked without the `hold`; any other only once
+//! less than `last_room` is left. From there on a VM whose guest was asked
+//! is ended when the room does not last `last_call`, while there is still
+//! time for its memory to come back, or when its guest did not answer
+//! within `last_answer`. One whose guest answered is given until `returns`
+//! after that, when what the guest freed is due, if the room lasts so
+//! long. When it does not even last `too_late`, no guest is asked first.
 //!
 //! Before any of that, the host drops page cache its VMs keep under their
 //! `memory.min`, the borrower's own first: what sandboxes within their
@@ -82,8 +84,8 @@ use crate::time::At;
 /// asked.
 const CACHE_DROPS: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// How long at the last call, where there is no time for more than the next
-/// look at the wall.
+/// How long with hardly any room left, where there is no time for more than
+/// the next looks at the wall.
 const CACHE_DROPS_LAST: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// How a running VM uses memory beyond what its resident size says.
@@ -367,14 +369,14 @@ impl Sandbox {
     /// long before the wall it takes one whose memory the kernel found it
     /// cannot compress, for only its guest can give that back. Any other
     /// the kernel usually brings down in the end, so it is given all the
-    /// time there is before the last call.
+    /// time there is until hardly any room is left.
     fn pays_in(&self, rush: Rush, step: u64) -> bool {
         let high = self.bound.and_then(|bound| bound.high);
         high.is_some_and(|high| self.resident_bytes() > high.saturating_add(step))
             && match rush {
                 Rush::None => false,
                 Rush::Soon => self.paging.incompressible,
-                Rush::Close | Rush::Last => true,
+                Rush::Last => true,
             }
     }
 
@@ -702,7 +704,12 @@ impl Host {
                     .cache_dropped
                     .is_none_or(|at| read > at || rush != Rush::None)
         });
-        if under_way || !read || self.cache_dropping(CACHE_DROPS) {
+        let drops = if rush == Rush::Last {
+            CACHE_DROPS_LAST
+        } else {
+            CACHE_DROPS
+        };
+        if under_way || !read || self.cache_dropping(drops) {
             return;
         }
         let short = self
@@ -752,7 +759,10 @@ impl Host {
         let Some(slot) = self.sandboxes.get_mut(&id) else {
             return;
         };
-        if slot.shrink == Shrink::Spent {
+        let too_late = rush == Rush::Last
+            && excess >= rule.least
+            && !self.outgrown.wall.lasts(rule.too_late, 0);
+        if slot.shrink == Shrink::Spent || too_late {
             // Ending a VM barely above its request frees its request too:
             // that is the host's to keep, not this sandbox's to lose.
             if excess < rule.least {
@@ -828,7 +838,8 @@ impl Host {
     }
 
     /// Ends the VM whose guest was asked last when a reading taken since
-    /// shows that the wall comes before its memory would otherwise. One
+    /// shows that the wall comes before its memory would otherwise, or that
+    /// hardly any room is left and its guest had its time to answer. One
     /// whose guest has freed enough is waited for until that is due, unless
     /// the wall comes first. Only one at a time, the next once its memory
     /// has come back. Returns whether there is nothing more to do for now.
@@ -848,7 +859,8 @@ impl Host {
             .outgrown
             .last_ended
             .is_some_and(|at| now.saturating_since(at) < rule.settle);
-        if !seen || !lately || ending || returning {
+        let waits = wall.lasts(rule.last_call, 0) && now.saturating_since(asked) < rule.last_answer;
+        if !seen || !lately || ending || returning || waits {
             return false;
         }
         let Some(slot) = self

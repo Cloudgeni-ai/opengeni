@@ -21,9 +21,12 @@ use super::{BusyRule, HostAgent};
 /// that start holding processes take their share from then on.
 const SHARE_EVERY: Duration = Duration::from_secs(5);
 
-/// How often the room below the VMs' wall is read for each sample while
+/// How often the room below the VMs' wall can be read for each sample while
 /// the host is short of memory (ADR 24).
-const LOOKS: u32 = 4;
+const LOOKS: u32 = 12;
+
+/// Of those, how often it is: every third, until there is little of it.
+const CALM: u32 = 3;
 
 /// When to read that room, on an agent that samples `every` so often.
 pub(super) fn looks(every: Duration) -> tokio::time::Interval {
@@ -340,8 +343,19 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             .is_some_and(|(memory, available)| available < 2 * memory.low_watermark)
     }
 
-    /// Reads that room alone, between two samples.
+    /// Reads that room alone, between two samples: four times a second, and
+    /// at every turn once less is left than four times what the last call
+    /// is made at.
     pub(super) fn look_at_the_wall(&mut self) {
+        self.looks = self.looks.wrapping_add(1);
+        let little = self
+            .memory_policy
+            .and_then(|memory| memory.outgrowth)
+            .zip(self.wall_room)
+            .is_some_and(|(rule, room)| room < rule.last_room.saturating_mul(4));
+        if !little && !self.looks.is_multiple_of(CALM) {
+            return;
+        }
         let _turn = super::busy::Turn::of("a look at the VMs' wall");
         let wall = self.memory_wall();
         self.input(wall);
@@ -349,13 +363,14 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
 
     /// How far the VMs together are from the most the kernel lets them
     /// hold, and the page cache they keep, for the host's memory rule.
-    fn memory_wall(&self) -> Input {
+    fn memory_wall(&mut self) -> Input {
         let wall = self.engine.memory_wall().unwrap_or_else(|error| {
             tracing::warn!(%error, "could not read how near the VMs are to their memory limit");
             None
         });
+        self.wall_room = wall.map(|wall| wall.room);
         Input::MemoryWall {
-            room: wall.map(|wall| wall.room),
+            room: self.wall_room,
             kept_cache: wall.map_or(0, |wall| wall.kept_cache),
         }
     }

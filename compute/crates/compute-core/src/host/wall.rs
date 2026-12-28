@@ -21,9 +21,9 @@ use std::time::Duration;
 use crate::policy::Outgrowth;
 use crate::time::At;
 
-/// Readings kept to tell a rate from: more than [`WINDOW`] has at four a
+/// Readings kept to tell a rate from: more than [`WINDOW`] has at twelve a
 /// second and the ones taken with the rest.
-const KEPT: usize = 16;
+const KEPT: usize = 32;
 
 /// How far back the rate goes: two seconds, and a late reading.
 const WINDOW: Duration = Duration::from_millis(2250);
@@ -31,24 +31,16 @@ const WINDOW: Duration = Duration::from_millis(2250);
 /// Readings closer together than this say nothing of a rate.
 const APART: Duration = Duration::from_millis(500);
 
-/// How long before ending a VM its guest is asked at the latest, so that
-/// the last call finds one that was: one reading.
-const BEFORE_LAST: Duration = Duration::from_millis(250);
-
-/// How little time is left before the wall.
+/// How little is left before the wall.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Rush {
     /// Enough for the kernel to be given its time, or nobody knows.
     #[default]
     None,
-    /// Less than a guest asked now needs to answer and free memory
-    /// ([`Outgrowth::soon`]).
+    /// At the rate it goes, less than a guest asked now needs to answer and
+    /// free memory ([`Outgrowth::soon`]).
     Soon,
-    /// The last call is next: whoever is to be ended then has to be asked
-    /// now.
-    Close,
-    /// Less than ending a VM needs for its memory to come back
-    /// ([`Outgrowth::last_call`]).
+    /// Hardly any, at whatever rate ([`Outgrowth::last_room`]).
     Last,
 }
 
@@ -89,8 +81,42 @@ impl Wall {
     /// latest reading at the rate of the last ones. Also when there are too
     /// few to tell.
     pub fn lasts(&self, time: Duration, more: u64) -> bool {
+        let (over, oldest, newest) = self.lately();
+        let went = oldest.saturating_sub(newest);
+        // `room / (went / over) >= time`, without dividing.
+        over < APART
+            || u128::from(newest.saturating_add(more)) * over.as_millis()
+                >= u128::from(went) * time.as_millis()
+    }
+
+    /// The room left at the latest reading.
+    pub fn room(&self) -> u64 {
+        self.readings[0].map_or(u64::MAX, |reading| reading.room)
+    }
+
+    /// How little is left before the wall.
+    ///
+    /// With hardly any left the rate says nothing more: past their
+    /// `memory.high` the kernel holds all sandboxes back, so what they
+    /// still ask for no longer shows, and it is taken at once when one of
+    /// them is let go. Only room that comes back counts for them.
+    pub fn rush(&self, rule: Outgrowth) -> Rush {
+        let (over, oldest, newest) = self.lately();
+        let returns = newest > oldest.saturating_add(rule.last_room / 8);
+        if newest < rule.last_room && over >= APART && !returns {
+            Rush::Last
+        } else if !self.lasts(rule.soon, 0) {
+            Rush::Soon
+        } else {
+            Rush::None
+        }
+    }
+
+    /// The room at the first and the last reading of the window, and the
+    /// time between them.
+    fn lately(&self) -> (Duration, u64, u64) {
         let Some(newest) = self.readings[0] else {
-            return true;
+            return (Duration::ZERO, u64::MAX, u64::MAX);
         };
         let oldest = self
             .readings
@@ -100,30 +126,7 @@ impl Wall {
             .last()
             .unwrap_or(&newest);
         let over = newest.at.saturating_since(oldest.at);
-        let went = oldest.room.saturating_sub(newest.room);
-        // `room / (went / over) >= time`, without dividing.
-        over < APART
-            || u128::from(newest.room.saturating_add(more)) * over.as_millis()
-                >= u128::from(went) * time.as_millis()
-    }
-
-    /// The room left at the latest reading.
-    pub fn room(&self) -> u64 {
-        self.readings[0].map_or(u64::MAX, |reading| reading.room)
-    }
-
-    /// How little time is left before the wall.
-    pub fn rush(&self, rule: Outgrowth) -> Rush {
-        let little = self.room() < rule.last_room;
-        if little && !self.lasts(rule.last_call, 0) {
-            Rush::Last
-        } else if little && !self.lasts(rule.last_call + BEFORE_LAST, 0) {
-            Rush::Close
-        } else if !self.lasts(rule.soon, 0) {
-            Rush::Soon
-        } else {
-            Rush::None
-        }
+        (over, oldest.room, newest.room)
     }
 }
 
@@ -158,14 +161,21 @@ mod tests {
 
     #[test]
     fn room_that_does_not_last_is_a_rush_by_how_long_it_lasts() {
-        // 100 MiB/s with 200 left, then with 70 and 50.
-        assert_eq!(rush(1000, &[400, 300, 200]), Rush::Soon);
-        assert_eq!(rush(1000, &[270, 170, 70]), Rush::Close);
-        assert_eq!(rush(1000, &[250, 150, 50]), Rush::Last);
-        assert_eq!(rush(1000, &[300, 0]), Rush::Last);
+        // 100 MiB/s with 600 left lasts six seconds, with 400 four.
+        assert_eq!(rush(1000, &[700, 600, 500, 400]), Rush::Soon);
+        assert_eq!(rush(1000, &[2300, 1300, 300]), Rush::Soon);
         // The same, read four times a second.
         assert_eq!(rush(250, &[475, 450, 425, 400]), Rush::Soon);
-        assert_eq!(rush(250, &[125, 100, 75, 50]), Rush::Last);
+    }
+
+    #[test]
+    fn hardly_any_room_is_a_rush_at_any_rate_unless_it_comes_back() {
+        assert_eq!(rush(250, &[400, 300, 200]), Rush::Soon);
+        assert_eq!(rush(250, &[400, 300, 127]), Rush::Last);
+        // Held back by the kernel: the rate says it would last for ever.
+        assert_eq!(rush(250, &[66; 12]), Rush::Last);
+        assert_eq!(rush(250, &[66, 65, 67, 66, 67]), Rush::Last);
+        assert_eq!(rush(250, &[40, 60, 80]), Rush::None);
     }
 
     #[test]
@@ -184,12 +194,6 @@ mod tests {
     fn readings_too_close_together_say_nothing() {
         assert_eq!(rush(100, &[400, 300, 200, 100]), Rush::None);
         assert_eq!(rush(100, &[600, 500, 400, 300, 200, 100]), Rush::Last);
-    }
-
-    #[test]
-    fn however_fast_it_goes_there_is_no_last_call_while_enough_is_left() {
-        assert_eq!(rush(250, &[2300, 1300, 300]), Rush::Soon);
-        assert_eq!(rush(250, &[2300, 1300, 255]), Rush::Last);
     }
 
     #[test]

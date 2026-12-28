@@ -219,23 +219,27 @@ samples once a second.
   over the last two seconds. From twice the low watermark down it reads
   that alone four times a second: the later the host may look again, the
   earlier it has to act, and the more often for growth that then stops by
-  itself. In the lab and in CI a neighbour that took 1 GiB at about
-  100 MiB a second stopped with 300 MiB still available. While less than
-  the low watermark is available:
-  - When the room will not last 5 s, the guest of a VM the kernel cannot
-    bring down to its bound is asked at once. One the host is still
-    bringing down is asked only when the room will not last 0.8 s: memory
-    that compresses can take the kernel ten seconds to start on, and
-    borrowing it should cost a sandbox speed, not programs. Its high is
-    then lifted by 64 MiB instead of 256, which would be room taken from
-    the others.
-  - When it will not last 0.6 s, the VM whose guest was asked is ended
-    on the next reading. A VM of 18 GiB gave nothing back for 0.16 s after
-    it was killed, 1 GiB after 0.23 s and all of it after 1.15 s; the
-    rest is for the time between two readings. It is no longer than that
-    because the host cannot know that growth is about to stop: with
-    1.25 s, a neighbour that took 1 GiB in about two seconds and no more
-    cost a borrower its VM, with room to spare.
+  itself. While less than the low watermark is available, or less than
+  that is left before the wall:
+  - When the room will not last 5 s, the guest of a VM that holds 64 MiB
+    or more above its high is asked at once if its memory was found not to
+    compress: if a step of its descent closed its swap, or took next to
+    nothing. Only its guest can give that memory back. Any other VM the
+    kernel usually brings down in the end, though it can take ten seconds
+    to start, and borrowing should cost a sandbox speed, not programs. So
+    its guest is asked only just before the last call, 0.85 s before the
+    wall. Until the guest answers, the high is lifted by a quarter of the
+    room left and at most 64 MiB, not by 256: it is room taken from the
+    others.
+  - When the room will not last 0.6 s, the VM whose guest was asked is
+    ended at the next look. A VM of 18 GiB gave nothing back for 0.16 s
+    after it was killed, 1 GiB after 0.23 s and all of it after 1.15 s;
+    the rest is for the time between two looks.
+  - Neither of these last two happens while 256 MiB or more is left,
+    however fast it goes: the host cannot know that growth is about to
+    stop. With 1.25 s and no such floor, a neighbour that took 1 GiB in
+    about two seconds and no more cost a borrower its VM, with room to
+    spare.
   - If its guest has answered that it freed at least 256 MiB, that is due
     2.5 s after the answer: a guest's kernel hands back what it freed in
     steps two seconds apart. Its VM is ended before then only if the room
@@ -245,7 +249,7 @@ samples once a second.
   their `memory.min`, the borrower's first and then the others'
   ([44](0044-a-request-the-kernel-may-compress-is-kept-by-memory-min.md)),
   when there is at least 256 MiB of it, and looks again half a second
-  later, or at the last call on the next reading. It does so at most once
+  later, or at the last call at the next look. It does so at most once
   a minute: a sandbox that reads the same files again at once would
   otherwise drop and read them in turn while nothing else gave.
 - **The kernel's wall, if the agent cannot act in time.** The VMs' parent
@@ -320,6 +324,13 @@ samples once a second.
 - The kernel can end more than one group at the wall before the first
   frees its memory (measured: three within 1.2 ms). The wall is a
   backstop; the shrink and the levels are what should act.
+- A neighbour can still grow too fast for the host to act (measured
+  2026-12-27 with 1,120 MiB from the low watermark to the VMs'
+  `memory.high` and 60 MiB more to the wall, and a borrower whose memory
+  does not compress): at up to 400 MiB a second the kernel ended nothing,
+  in four runs of four at 300 and at 400; at 500 it ended the neighbour in
+  two of four. A host with less room, or with less of the processor to
+  spare, reaches that sooner.
 - Guests older than this release cannot shrink; on a short host they go
   from compression to an ended VM.
 - Not done: overflow of compressed pages to an encrypted local SSD, and

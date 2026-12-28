@@ -884,6 +884,10 @@ pub struct HostAgent<E: Engine, S: Store> {
     next_incarnation: u64,
     stats: [StepStats; Step::COUNT],
     available_memory: Option<u64>,
+    /// The room below the VMs' wall at the last look (ADR 24).
+    wall_room: Option<u64>,
+    /// Turns there were to look at it between samples.
+    looks: u32,
     /// Running sandboxes whose activity could not be read over their last
     /// window, so they count as busy; see [`HostAgent::sample_busy`].
     unseen_activity: usize,
@@ -1103,6 +1107,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             next_incarnation: 1,
             stats: [StepStats::default(); Step::COUNT],
             available_memory: None,
+            wall_room: None,
+            looks: 0,
             unseen_activity: 0,
             oom_kills: None,
             sample_every: config.sample_every,
