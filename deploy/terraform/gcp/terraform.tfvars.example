@@ -69,6 +69,10 @@ object_storage = {
   # HTTPS app origins; "*" is acceptable only for short-lived private evaluation stacks.
   cors_allowed_origins = ["https://opengeni.example.com"]
 
+  # Remove old versions of deleted and replaced files after this many days.
+  # Unset keeps them; read "Old file versions" in the README first.
+  # old_version_retention_days = 14
+
   # In external mode, set bucket to an existing GCS bucket name.
   # bucket = "existing-opengeni-files"
 }

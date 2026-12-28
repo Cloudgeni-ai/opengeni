@@ -229,11 +229,16 @@ variable "orchestrator" {
 variable "object_storage" {
   description = "S3 object storage settings. Managed mode creates a bucket with a generated name; bucket is used only for external mode."
   type = object({
-    mode                       = string
-    bucket                     = optional(string, "opengeni-files")
-    force_destroy              = optional(bool, false)
-    versioning_enabled         = optional(bool, true)
-    noncurrent_expiration_days = optional(number, 30)
+    mode               = string
+    bucket             = optional(string, "opengeni-files")
+    force_destroy      = optional(bool, false)
+    versioning_enabled = optional(bool, true)
+    # Days to keep the old version of a deleted or replaced file. null (the
+    # default) keeps old versions until someone removes them. See the README
+    # section "Old file versions" before setting this.
+    old_version_retention_days = optional(number)
+    # Never had an effect. Accepted so existing inputs still work.
+    noncurrent_expiration_days = optional(number)
     cors_allowed_origins       = optional(list(string), [])
     cors_max_age_seconds       = optional(number, 3600)
   })
@@ -244,5 +249,15 @@ variable "object_storage" {
   validation {
     condition     = contains(["managed", "external"], var.object_storage.mode)
     error_message = "object_storage.mode must be managed or external."
+  }
+
+  validation {
+    condition     = var.object_storage.old_version_retention_days == null || try(var.object_storage.old_version_retention_days >= 7 && var.object_storage.old_version_retention_days <= 365 && floor(var.object_storage.old_version_retention_days) == var.object_storage.old_version_retention_days, false)
+    error_message = "object_storage.old_version_retention_days must be a whole number from 7 to 365, or null to keep old versions."
+  }
+
+  validation {
+    condition     = var.object_storage.old_version_retention_days == null || (var.object_storage.mode == "managed" && var.object_storage.versioning_enabled)
+    error_message = "object_storage.old_version_retention_days needs managed object storage with versioning_enabled = true. For external storage, set a rule on the bucket itself (docs/backups.md)."
   }
 }

@@ -374,6 +374,60 @@ durable conversation truth. Independently captured live PostgreSQL databases
 are not a cross-database atomic snapshot. For a coordinated full-system recovery
 point, explicitly quiesce writers and use the deployment's recovery procedure.
 
+### Old file versions
+
+With versioning on, a file that Opengeni deletes or replaces leaves an old
+version in the bucket. That is what lets a restored database find its files
+again, but the content of deleted files stays readable to anyone with storage
+administrator access until the version is removed. Without versioning, and
+without the provider's soft delete, a deleted file is gone at once.
+
+The [AWS](../deploy/terraform/aws/README.md#old-file-versions),
+[Azure](../deploy/terraform/azure/README.md#old-file-versions) and
+[Google Cloud](../deploy/terraform/gcp/README.md#old-file-versions) Terraform
+modules can remove old versions after a recovery window
+(`object_storage.old_version_retention_days`). It is unset by default, which
+keeps every version. For storage you manage yourself, set the rule on the
+bucket. Make the window at least as long as the oldest database copy you may
+restore, including the snapshots this backup runner keeps, plus the time a
+recovery takes. The first run removes every version that is already past it.
+
+| Storage | Rule |
+| --- | --- |
+| Amazon S3 | A lifecycle rule with `NoncurrentVersionExpiration.NoncurrentDays` set to the window, and `Expiration.ExpiredObjectDeleteMarker` |
+| Google Cloud Storage | A `Delete` lifecycle rule with `daysSinceNoncurrentTime` set to the window and `isLive: false` |
+| Azure Blob | Blob soft delete set to the window, and a management policy that deletes versions one day after creation. Don't put the window in the policy: Azure counts from when the version was written, not from the deletion |
+| MinIO | `mc ilm rule add --noncurrent-expire-days 14 --expire-delete-marker <alias>/<bucket>` |
+
+`aws s3api put-bucket-lifecycle-configuration`, `gcloud storage buckets update
+--lifecycle-file` and `az storage account management-policy create` replace all
+existing rules, so start from the current ones. Limit the rule to Opengeni's
+files if the bucket or account holds anything else.
+
+To recover a file, copy its old version over the current name:
+
+```sh
+# Amazon S3 and MinIO (add --endpoint-url for MinIO)
+aws s3api list-object-versions --bucket "$BUCKET" --prefix "$KEY"
+aws s3api copy-object --bucket "$BUCKET" --key "$KEY" \
+  --copy-source "$BUCKET/$KEY?versionId=$VERSION_ID"
+
+# Google Cloud Storage. Once the rule has removed the version, find it with
+# `ls --soft-deleted` and bring it back with `gcloud storage restore`.
+gcloud storage ls --all-versions "gs://$BUCKET/$KEY"
+gcloud storage cp "gs://$BUCKET/$KEY#$GENERATION" "gs://$BUCKET/$KEY"
+
+# Azure Blob. Undelete returns the soft-deleted versions; copy the one you need
+# the same day, before the policy moves it back.
+az storage blob undelete --account-name "$ACCOUNT" --container-name "$CONTAINER" --name "$KEY"
+az storage blob list --account-name "$ACCOUNT" --container-name "$CONTAINER" --prefix "$KEY" --include v
+az storage blob copy start --account-name "$ACCOUNT" \
+  --destination-container "$CONTAINER" --destination-blob "$KEY" \
+  --source-uri "https://$ACCOUNT.blob.core.windows.net/$CONTAINER/$KEY?versionid=$VERSION_ID&$READ_SAS"
+```
+
+Don't bring back files that were deleted on purpose or had a secret removed.
+
 ### Archived chats need object storage
 
 An archived chat's database row can point to a bundle and transcript in
