@@ -208,6 +208,9 @@ describe("old technical events of live chats", () => {
     const silent = await chatWithEvents([
       ["agent.model.request", { phase: "started" }],
       ["agent.model.request", { phase: "timed_out", durationMs: 30_000 }],
+      // Other calls on the same turn, which aren't its answer.
+      ["agent.model.usage", { purpose: "session-title", inputTokens: 10 }],
+      ["agent.model.usage", { purpose: "compaction", inputTokens: 10 }],
     ]);
     expect(await worker({ mode: "move", storage }).events()).toMatchObject({ movedRows: 0 });
     expect((await typesOf(silent)).filter((type) => type === "agent.model.request")).toHaveLength(

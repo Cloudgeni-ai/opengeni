@@ -121,7 +121,10 @@ export async function listSessionEventsToStore(
             select 1 from session_events a
             where a.workspace_id = ${scope.workspaceId}::uuid and a.turn_id = t.turn_id
               and a.session_id = ${scope.sessionId}::uuid
-              and a.type in ('agent.model.usage', 'agent.message.completed', 'agent.toolCall.created')
+              and (a.type in ('agent.message.completed', 'agent.toolCall.created')
+                -- Not the call for the chat's title, nor a compaction.
+                or (a.type = 'agent.model.usage'
+                  and coalesce(a.payload ->> 'purpose', 'main') = 'main'))
           ) or exists (
             select 1 from session_events a
             where a.workspace_id = ${scope.workspaceId}::uuid and a.turn_id = t.turn_id
