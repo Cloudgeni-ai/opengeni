@@ -17,7 +17,11 @@ const server = createServer((incoming, outgoing) => {
   }
 
   const origin = /^\/v1(?:\/|$)/u.test(incomingUrl.pathname) ? api : objects;
-  const target = new URL(`${incomingUrl.pathname}${incomingUrl.search}`, origin);
+  // Set the path on the upstream's own URL: resolving it as a reference would
+  // read a path that starts with two slashes as a host name.
+  const target = new URL(origin);
+  target.pathname = incomingUrl.pathname;
+  target.search = incomingUrl.search;
   const request = upstreamRequest(
     target,
     {
