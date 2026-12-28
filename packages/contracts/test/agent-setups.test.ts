@@ -10,7 +10,7 @@ import {
   UpdateAgentSetupRequest,
   agentSetupRecordOf,
   agentSetupRemovesAccess,
-  isSetupChatFirstPartyMcpTool,
+  isUnselectableFirstPartyMcpTool,
 } from "../src/index";
 
 // A guided setup's record on its chat, as the draft client wrote it and as
@@ -281,12 +281,12 @@ describe("agent setup records", () => {
     expect(setup.plan).toBeNull();
   });
 
-  test("only the setup chat's own tool is a setup-chat tool, and no preflight can name it", () => {
-    const setupTools = FIRST_PARTY_MCP_TOOL_NAMES.filter(isSetupChatFirstPartyMcpTool);
-    expect(setupTools).toEqual(["agent_setup_plan_save"]);
+  test("no selection holds the setup chat's own tool or those of tasks, and no preflight can name them", () => {
+    const unselectable = FIRST_PARTY_MCP_TOOL_NAMES.filter(isUnselectableFirstPartyMcpTool);
+    expect(unselectable).toEqual(["task_set", "task_read", "agent_setup_plan_save"]);
     const names = (tool: string) =>
       IncidentTelemetryPreflight.shape.requiredFirstPartyMcpTools.safeParse([tool]).success;
-    for (const tool of setupTools) expect(names(tool)).toBe(false);
+    for (const tool of unselectable) expect(names(tool)).toBe(false);
     expect(names("session_get")).toBe(true);
   });
 

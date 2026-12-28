@@ -67,7 +67,7 @@ extends exactly what ordinary requests sent:
 - so does a function tool whose parameters only widen the epoch's: the same
   schema without annotations, except that an `enum` lists more values or a
   length, count or numeric bound (`maxItems`, `minimum` and the like) is
-  looser, or an object schema names more optional properties, at the top or
+  looser, or an object schema names more optional properties or requires fewer, at the top or
   inside a subschema where accepting more can only make the whole schema accept
   more. A new property counts only where the earlier schema gave that name no
   meaning: not when it is required, and not when unnamed properties were
@@ -159,6 +159,13 @@ byte-identical across a compaction, inside a turn or in a separate compaction
 turn. Only a chat with no epoch on the model (a new chat or a model switch)
 lists it. In a configured agent's chat with nothing deferred, the GitHub API
 tools that come with the repository still change the tool list once.
+
+`task_set` and `task_read` (`docs/design/agent-tasks.md`) are in the first
+request of a chat whose workspace has tasks on. A live history whose epoch began
+without them keeps them behind tool search
+(`apps/worker/src/activities/agent-turn/agent-task-tools.ts`). Here the worker
+looks at the epoch of the live history only, so they join the first request of the
+next history that a turn starts with.
 
 `request_human_input` has a `priority` and one more paragraph where the agent
 also has `decision_card`. Its fields are all required on the wire, so that would

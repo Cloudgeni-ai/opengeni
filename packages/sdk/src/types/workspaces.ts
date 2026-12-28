@@ -92,6 +92,10 @@ export type WorkspaceSettings = {
   agentHumanInputEnabled?: boolean | undefined;
   /** Whether agents may post decision cards; absent is off. */
   decisionCardsEnabled?: boolean | undefined;
+  /** Whether agents may give each other tasks; absent is off. */
+  agentTasksEnabled?: boolean | undefined;
+  /** With tasks on, the top-level chats that have them, with every chat under them; absent or null is every chat. */
+  agentTasksChats?: string[] | null | undefined;
   /**
    * What an ordinary Send does in the console composer while the agent is
    * working: `queue` (absent) runs it after the current turn, `steer` has the
@@ -180,6 +184,10 @@ export type UpdateWorkspaceSettingsRequest = {
   earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   agentHumanInputEnabled?: boolean | undefined;
   decisionCardsEnabled?: boolean | undefined;
+  /** Whether agents may give each other tasks; absent is off. */
+  agentTasksEnabled?: boolean | undefined;
+  /** With tasks on, the top-level chats that have them, with every chat under them; absent or null is every chat. */
+  agentTasksChats?: string[] | null | undefined;
   busySend?: "queue" | "steer" | undefined;
   codeSearchEnabled?: boolean | null | undefined;
   /**

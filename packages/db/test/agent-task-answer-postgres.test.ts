@@ -212,7 +212,7 @@ test("a task isn't done while its owner hasn't read a child's answer", async () 
   expect(await say(its, whole!, "done")).toMatchObject({
     ok: false,
     why: "unread_results",
-    unread: [{ taskId: below }],
+    unread: [{ placeTaskId: whole, items: [{ taskId: below }] }],
   });
   expect(await say(its, whole!, "done")).toMatchObject({ ok: true });
 });

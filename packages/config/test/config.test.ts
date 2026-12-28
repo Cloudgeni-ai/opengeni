@@ -4827,6 +4827,45 @@ test("a setup chat's own tool is never part of a selection or the picker", async
   ).toEqual(["session_get"]);
 });
 
+test("a chat has the tools of tasks where its workspace turned them on and it has goals", async () => {
+  const {
+    allowedFirstPartyMcpToolsForSession,
+    selectableFirstPartyMcpToolPolicy,
+    withAgentTaskTools,
+  } = await import("../src/index");
+  const { FIRST_PARTY_MCP_TOOL_NAMES } = await import("@opengeni/contracts");
+  const on = { agentTasksEnabled: true };
+  const [root, other] = [crypto.randomUUID(), crypto.randomUUID()];
+  const both = ["task_set", "task_read"];
+  // No selection holds them, also one that names them.
+  expect(selectableFirstPartyMcpToolPolicy({}).allowed).not.toEqual(expect.arrayContaining(both));
+  const everything = allowedFirstPartyMcpToolsForSession({}, [...FIRST_PARTY_MCP_TOOL_NAMES]);
+  expect(everything.filter((tool) => both.includes(tool))).toEqual([]);
+  expect(withAgentTaskTools({}, ["goal_set"], on, root)).toEqual([
+    "goal_set",
+    "task_set",
+    "task_read",
+  ]);
+  for (const off of [{}, null, { agentTasksEnabled: false }]) {
+    expect(withAgentTaskTools({}, everything, off, root)).toEqual(everything);
+  }
+  expect(withAgentTaskTools({}, ["session_get"], on, root)).toEqual(["session_get"]);
+  // With a list, only those top-level chats and what is under them. None is every chat.
+  const has = (agentTasksChats: string[] | null, enabled = true) =>
+    withAgentTaskTools({}, ["goal_set"], { agentTasksEnabled: enabled, agentTasksChats }, root)
+      .length > 1;
+  expect([has(null), has([other, root.toUpperCase()]), has([other]), has([])]).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ]);
+  expect(has([root], false)).toBe(false);
+  // The deployment's own limit holds.
+  const limited = { allowedFirstPartyMcpTools: ["goal_set" as const] };
+  expect(withAgentTaskTools(limited, ["goal_set"], on, root)).toEqual(["goal_set"]);
+});
+
 describe("managed auth email verification switch", () => {
   test("keeps the environment default unless explicitly overridden", () => {
     expect(withEnv({}, () => getSettings()).managedAuthRequireEmailVerification).toBeUndefined();

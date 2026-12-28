@@ -624,6 +624,32 @@ test("results alone start no turn after a Stop, also when new work was dropped a
   expect((await begin(lead)).news.join("\n")).toContain("#1 done: Fix it.");
 });
 
+test("news is delivered when the chat that wrote it is deleted at that moment", async () => {
+  const asking = await begin(lead);
+  await give(asking, [{ title: "Fix it", owner: worker }]);
+  await end(asking);
+  await idle(lead);
+  const { admin } = shared!;
+  // Whether the writer has left is looked up after its turn was found, so this stops it in between.
+  const held = await admin.reserve();
+  await held`begin`;
+  await held`lock table workspace_memberships in access exclusive mode`;
+  const searching = search();
+  for (;;) {
+    const [row] = await held<{ waits: boolean }[]>`select exists (select 1 from pg_locks
+      where relation = 'workspace_memberships'::regclass and not granted) as waits`;
+    if (row!.waits) break;
+    await Bun.sleep(20);
+  }
+  // Only its turns, without what hangs on them: the search needs no more of it to be gone.
+  await held`set local session_replication_role = replica`;
+  await held`delete from session_turns where session_id = ${lead}`;
+  await held`commit`;
+  held.release();
+  await searching;
+  expect((await claim(worker))!.news[0]).toContain("#1 is yours.");
+});
+
 test("after a person's Stop results come along with the next turn, and start none", async () => {
   const asking = await begin(lead);
   const [task] = await give(asking, [{ title: "Fix it", owner: worker }]);

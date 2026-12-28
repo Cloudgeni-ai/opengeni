@@ -54,6 +54,7 @@ export const API_SOURCE_FILES = [
   "apps/api/src/mcp/action-schema-imports.gen.ts",
   "apps/api/src/mcp/agent-call-tools.ts",
   "apps/api/src/mcp/agent-setup-tools.ts",
+  "apps/api/src/mcp/agent-task-tools.ts",
   "apps/api/src/mcp/app-package-tools.ts",
   "apps/api/src/mcp/app-server-tools.ts",
   "apps/api/src/mcp/app-sync-tools.ts",

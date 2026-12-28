@@ -5,12 +5,15 @@ import { sql } from "drizzle-orm";
 import { type Database, rawRows, setSubjectRlsContext } from "../database";
 import { rlsSubjectIdOrEmpty } from "../workspace-authority";
 import { type AgentTaskChatFacts, type AgentTaskScope, idList, toldCounts } from "./facts";
+import { agentTaskNotes, type AgentTaskNotes } from "./notes";
 import type { AgentTaskGroupNews, AgentTaskNews, AgentTaskNewsItem } from "./news";
 
 /** For all that one turn reads: about 8,000 tokens. */
 export const AGENT_TASK_NEWS_ROOM = 32_000;
 /** Of one result among several. */
 const RESULT_ROOM = 2_000;
+/** For the notes of one task. */
+const NOTES_ROOM = 8_000;
 
 type Task = {
   id: string;
@@ -106,12 +109,34 @@ async function nearestSeen(
 const chat = (id: string) => `chat ${id}`;
 const count = (tasks: number) => tasks.toLocaleString("en-US");
 const quoted = (say: string) => `"${say}"`;
-const cut = (say: string, number: number) =>
+export const cut = (say: string, number: number) =>
   say.length <= RESULT_ROOM
     ? quoted(say)
     : `${quoted(`${say.slice(0, RESULT_ROOM).trimEnd()}…`)} Read all of it with task_read {"task":"${number}"}.`;
 
-function assignmentText(task: Task): string {
+const noteOf = (note: number | undefined) => (note === undefined ? {} : { note });
+
+const moreNotes = (more: number, number: number) =>
+  `${count(more)} more ${more === 1 ? "note" : "notes"}. Read ${more === 1 ? "it" : "them"} with task_read {"task":"${number}"}.`;
+
+/** Their words, oldest first, and the last one if the chat has then read them all. */
+function notesText(task: Task, notes: AgentTaskNotes | undefined) {
+  const lines: string[] = [];
+  let left = NOTES_ROOM;
+  for (const note of notes?.newest ?? []) {
+    const from = note.by === null ? "a person" : chat(note.by);
+    const line = `Note from ${from}: ${cut(note.say, task.number)}`;
+    if (!note.fits || (lines.length > 0 && line.length > left)) continue;
+    lines.unshift(line);
+    left -= line.length;
+  }
+  const more = (notes?.total ?? 0) - lines.length;
+  if (more > 0) lines.push(moreNotes(more, task.number));
+  const whole = more === 0 && !notes?.newest.some(({ say }) => say.length > RESULT_ROOM);
+  return { lines, read: whole ? notes?.newest[0]?.id : undefined };
+}
+
+function assignmentText(task: Task, notes: readonly string[]): string {
   const asker =
     task.asker === null
       ? "a person"
@@ -123,11 +148,11 @@ function assignmentText(task: Task): string {
     task.say === null
       ? []
       : [`${task.kind === "reopened" ? "Opened again" : "Handed on"}: ${quoted(task.say)}`];
-  return [heading, task.title, ...(task.body ? [task.body] : []), ...said].join("\n");
+  return [heading, task.title, ...(task.body ? [task.body] : []), ...said, ...notes].join("\n");
 }
 
 /** Why it stands still, from the name of the standstill (`standstill` in rules.ts). */
-function why(name: string, owner: string | null): string {
+export function whyItStands(name: string, owner: string | null): string {
   const reason = name.slice(name.indexOf("/") + 1);
   if (reason === "nobody" || owner === null) return "Nobody owns it.";
   const event = reason.slice(reason.indexOf(":") + 1).split(":")[0]!;
@@ -152,8 +177,9 @@ function groupText(
   items: readonly AgentTaskNewsItem[],
   tasks: ReadonlyMap<string, Task>,
   nearest: ReadonlyMap<string, string>,
+  notes: ReadonlyMap<string, AgentTaskNotes>,
   room: number,
-): string {
+): { text: string; read: Map<string, number> } {
   const total = group.open + group.done + group.dropped;
   const settled = group.done + group.dropped;
   const under = group.above === null ? "you asked for" : `under #${group.above}`;
@@ -169,6 +195,8 @@ function groupText(
   let left = room - lines[0]!.length;
   let cutOff = 0;
   const standing = new Set<number>();
+  /** The last note of each task whose notes are all told here. */
+  const read = new Map<string, number>();
   const said = new Set<string>();
   const say = (line: string) => {
     if (said.has(line)) return true;
@@ -188,12 +216,20 @@ function groupText(
     }
     const shown = task.group === group.id ? task : tasks.get(nearest.get(task.id) ?? "");
     if (!shown) continue;
+    const last = notes.get(task.id)?.newest.find(({ fits }) => fits);
+    // The chat can't hand the task on before it has read them all.
+    const more = (notes.get(task.id)?.total ?? 0) - (last ? 1 : 0);
     const line =
       shown === task
-        ? `#${task.number} stands still: ${task.title}. ${why(item.name, task.owner)}`
+        ? `#${task.number} stands still: ${task.title}. ${whyItStands(item.name, task.owner)}${last ? ` Latest note: ${cut(last.say, task.number)}` : ""}${more > 0 ? ` ${moreNotes(more, task.number)}` : ""}`
         : `#${shown.number} is held up by a task below it that you can't open: ${shown.title}.`;
-    if (say(line)) standing.add(shown.number);
-    else cutOff += 1;
+    if (!say(line)) cutOff += 1;
+    else {
+      standing.add(shown.number);
+      const its = notes.get(task.id);
+      if (shown === task && last && its?.total === 1 && last.say.length <= RESULT_ROOM)
+        read.set(task.id, last.id);
+    }
   }
   if (cutOff > 0) {
     lines.push(
@@ -207,7 +243,7 @@ function groupText(
       `Give ${which} to another chat, drop it, or call wait_for_input to let it wait. Otherwise it goes to ${next}.`,
     );
   }
-  return lines.join("\n");
+  return { text: lines.join("\n"), read };
 }
 
 export type LostAgentTask = { taskId: string; name: string; line: string };
@@ -274,8 +310,8 @@ export async function lostAgentTasks(
 export async function agentTaskNewsText(
   tx: Database,
   scope: AgentTaskScope,
-  /** Whom the turn that reads it runs for. */
-  person: string | null,
+  /** The chat that reads it, and whom its turn runs for. */
+  reader: { chat: string; person: string | null; facts: AgentTaskChatFacts },
   news: AgentTaskNews,
   /** What is left of `AGENT_TASK_NEWS_ROOM`. Only what comes first may be longer. */
   room: number,
@@ -298,14 +334,22 @@ export async function agentTaskNewsText(
     news.assignments.map((item) => item.taskId),
     true,
   );
+  const notes = await agentTaskNotes(tx, scope, reader.facts, reader.chat, [
+    ...owned.keys(),
+    ...news.groups.flatMap(({ items }) =>
+      items.flatMap(({ kind, taskId }) => (kind === "standstill" ? [taskId] : [])),
+    ),
+  ]);
   for (const item of news.assignments) {
     const task = owned.get(item.taskId);
     if (!task) continue;
-    const part = assignmentText(task);
+    const its = notes.get(task.id);
+    const said = notesText(task, its);
+    const part = assignmentText(task, said.lines);
     if (!isFirst() && part.length > left) break;
     parts.push(part);
     left -= part.length;
-    told.assignments.push(item);
+    told.assignments.push({ ...item, ...noteOf(said.read) });
   }
 
   if (news.groups.length > 0) {
@@ -321,7 +365,7 @@ export async function agentTaskNewsText(
     const nearest = await nearestSeen(
       tx,
       scope,
-      person,
+      reader.person,
       new Set(news.groups.map((group) => group.groupId)),
       news.groups.flatMap(furtherDown).map((item) => item.taskId),
     );
@@ -345,10 +389,15 @@ export async function agentTaskNewsText(
       const group = byId.get(item.groupId);
       if (!group) continue;
       if (!isFirst() && left < RESULT_ROOM) break;
-      const part = groupText(group, item.items, tasks, nearest, left);
-      parts.push(part);
-      left -= part.length;
-      told.groups.push(item);
+      const { text, read } = groupText(group, item.items, tasks, nearest, notes, left);
+      parts.push(text);
+      left -= text.length;
+      told.groups.push({
+        ...item,
+        items: item.items.map((one) =>
+          one.kind === "standstill" ? { ...one, ...noteOf(read.get(one.taskId)) } : one,
+        ),
+      });
     }
   }
   if (parts.length === 0) return null;

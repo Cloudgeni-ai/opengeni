@@ -1,5 +1,6 @@
 import {
   resolveSessionFirstPartyMcpTools,
+  withAgentTaskTools,
   codeSearchDeploymentPolicy,
   resolveModelProviderForTurn,
   resolveFirstPartyDelegationSecret,
@@ -25,6 +26,7 @@ import {
   resolveAgentToolFamilies,
   resolveAgentMediaToolSurface,
   resolveWorkspaceAgentHumanInputEnabled,
+  AGENT_TASK_TOOL_NAMES,
   resolveWorkspaceDecisionCardsEnabled,
   resolveWorkspaceSessionToolDefaults,
   workspaceSettingsAllowCreditModels,
@@ -44,6 +46,7 @@ import {
   hasWorkspaceManagedSkill,
   requireWorkspace,
   sessionsWithSearchableRarelyUsedTools,
+  agentTaskRoots,
   sessionsWithToolRouterHistory,
   type Database,
   ownPrivateSubject,
@@ -346,6 +349,8 @@ export type SessionEffectiveToolsContext = {
    * (sessionsWithSearchableRarelyUsedTools). Absent keeps them up front.
    */
   rarelyUsedToolsSearchableSessionIds?: ReadonlySet<string>;
+  /** The top-level chat of each, where that decides whether it has tasks (`agentTaskRoots`). */
+  agentTaskRoots?: ReadonlyMap<string, string>;
   /** Resolved once per distinct model in this response page, using its catalog settings. */
   modelProviders?: ReadonlyMap<string, ReturnType<typeof resolveModelProviderForTurn>>;
 };
@@ -420,8 +425,10 @@ export async function workspaceSessionEffectiveToolsContext(
       configured.map((session) => session.id),
     ),
   ]);
+  const taskRoots = await agentTaskRoots(deps.db, workspaceId, workspace.settings, configured);
   return {
     ...baseline,
+    agentTaskRoots: taskRoots,
     settings: euOnly ? { ...catalog.settings, requiredModelGeography: "eu" } : catalog.settings,
     workspaceSettings: workspace.settings,
     humanInputEnabled: resolveWorkspaceAgentHumanInputEnabled(workspace.settings),
@@ -582,7 +589,12 @@ export function sessionEffectiveToolProjectionInput(
     session.titleSource !== "user" &&
     (!session.title?.trim() || session.title.trim() === AUTOMATIC_SESSION_TITLE_FALLBACK);
   const selectedFirstPartyMcpTools = context
-    ? resolveSessionFirstPartyMcpTools(context.settings, session, context.workspaceSettings)
+    ? withAgentTaskTools(
+        context.settings,
+        resolveSessionFirstPartyMcpTools(context.settings, session, context.workspaceSettings),
+        context.workspaceSettings,
+        context.agentTaskRoots?.get(session.id) ?? session.id,
+      )
     : [];
   const firstPartyMcpTools =
     context && toolRefs.some((ref) => ref.id === "opengeni")
@@ -676,6 +688,10 @@ export function sessionEffectiveToolProjectionInput(
     ...firstPartyMcpTools.filter((name) => name === "browser_open" || name === "computer_open"),
     // The harness control tools are in the first request on every path.
     ...firstPartyMcpTools.filter((name) => HARNESS_CONTROL_TOOLS.has(name)),
+    // So are those of tasks, in a chat that began with them.
+    ...firstPartyMcpTools.filter((name) =>
+      (AGENT_TASK_TOOL_NAMES as readonly string[]).includes(name),
+    ),
     ...(toolRefs.some((ref) => ref.id === "opengeni" && ref.eager === true) ||
     !progressiveDisclosure
       ? firstPartyMcpTools.filter((name) => !interactionNames.has(name) || !progressiveDisclosure)

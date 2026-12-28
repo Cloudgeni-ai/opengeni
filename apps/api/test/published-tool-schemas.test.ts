@@ -62,6 +62,7 @@ function serverForRequest(session: boolean) {
     requestOrigin: "https://api.example.com",
     slackBotAvailable: true,
     decisionCards: true,
+    agentTasks: true,
     appActions: session
       ? { access: {} as SessionAdminAccessDispatch, startedByPerson: true, fullAccess: true }
       : null,

@@ -32,7 +32,8 @@ import {
   readNameSql,
   toldCounts,
 } from "./facts";
-import { type AgentTaskNewsItem, untoldResultsUnder } from "./news";
+import { unreadNoteSql } from "./notes";
+import { type AgentTaskGroupNews, tellAgentTaskNews, untoldResultsUnder } from "./news";
 import { assignmentName, knowsOf, readName, resultName } from "./rules";
 
 /** Who makes the change: a chat in its turn, or a person when there is no chat. */
@@ -70,12 +71,12 @@ export type AgentTaskAnswer =
   | { ok: true }
   | { ok: false; why: Exclude<AgentTaskRefusal, "unread_results"> }
   /** The results it hadn't read. They count as told by this answer. */
-  | { ok: false; why: "unread_results"; unread: AgentTaskNewsItem[] };
+  | { ok: false; why: "unread_results"; unread: AgentTaskGroupNews[] };
 
 const no = (why: Exclude<AgentTaskRefusal, "unread_results">) => ({ ok: false as const, why });
 const yes = { ok: true as const };
 
-type Row = {
+export type AgentTaskRow = {
   id: string;
   number: number;
   group: string;
@@ -83,6 +84,8 @@ type Row = {
   aboveState: "open" | "done" | "dropped" | null;
   aboveEpoch: number | null;
   asker: string | null;
+  /** The person whose turn asked. */
+  askedBy: string | null;
   state: "open" | "done" | "dropped";
   owner: string | null;
   ownerEpoch: number;
@@ -147,12 +150,12 @@ export async function read(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   id: string,
-): Promise<Row | null> {
-  const [row] = await rawRows<Row>(
+): Promise<AgentTaskRow | null> {
+  const [row] = await rawRows<AgentTaskRow>(
     tx,
     sql`select t.id, t.number, t.group_id as "group", g.under_task_id as above,
         above.state as "aboveState", above.owner_epoch as "aboveEpoch",
-        g.asker_session_id as asker, t.state, t.owner_session_id as owner,
+        g.asker_session_id as asker, g.asked_by_subject_id as "askedBy", t.state, t.owner_session_id as owner,
         t.owner_epoch as "ownerEpoch", t.text_revision as "textRevision",
         t.settled_revision as "settledRevision", t.needs_revision as "needsRevision",
         t.open_needs as "openNeeds", t.open_under as "openUnder",
@@ -170,7 +173,7 @@ export async function read(
  * One of these chats is private to somebody else than the person whose words the
  * caller writes. It would refuse them as a message, so they may not own a task.
  */
-async function privateToOthers(
+export async function privateToOthers(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   by: AgentTaskActor,
@@ -191,7 +194,12 @@ async function privateToOthers(
 }
 
 /** Whether a chat asked for this task, or for any task it is part of. */
-async function asksFor(tx: AgentTaskTx, scope: AgentTaskScope, task: Row, chat: string) {
+export async function asksFor(
+  tx: AgentTaskTx,
+  scope: AgentTaskScope,
+  task: AgentTaskRow,
+  chat: string,
+) {
   if (task.asker === chat) return true;
   if (task.above === null) return false;
   const [row] = await rawRows<{ asks: boolean }>(
@@ -251,7 +259,7 @@ async function knows(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   by: AgentTaskActor,
-  task: Row,
+  task: AgentTaskRow,
   known: number | null,
 ): Promise<void> {
   if (by.sessionId === null || by.turnId === null) return;
@@ -292,29 +300,46 @@ export async function noteAgentTasksRead(
     select t.account_id, t.workspace_id, t.id, ${chat.sessionId}::uuid, ${chat.turnId}::uuid,
       'read', ${readNameSql}
     from agent_tasks t
-    where t.workspace_id = ${scope.workspaceId} and t.id = any(${uuids(taskIds)})`);
+    where t.workspace_id = ${scope.workspaceId} and t.id = any(${uuids(taskIds)})
+    union all
+    select t.account_id, t.workspace_id, t.id, ${chat.sessionId}::uuid, ${chat.turnId}::uuid,
+      'note', max(l.id)::text
+    from agent_tasks t
+    join agent_task_log l
+      on l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'note'
+    where t.workspace_id = ${scope.workspaceId} and t.id = any(${uuids(taskIds)})
+    group by t.account_id, t.workspace_id, t.id`);
 }
 
-/** What this chat knows of a task it is about to change. A person sees it. */
+/**
+ * What this chat knows of a task it is about to change, or null if it hasn't read
+ * it as it is, or a note that goes with it to `owner`. Nobody is sent their own
+ * notes. A person sees it.
+ */
 async function had(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   facts: AgentTaskChatFacts,
   by: AgentTaskActor,
-  task: Row,
+  task: AgentTaskRow,
+  owner: string | null = task.owner,
 ): Promise<number | null> {
   if (by.sessionId === null) return task.needsRevision;
-  const [row] = await rawRows<{ name: string }>(
+  const isSent = owner === null ? sql`true` : sql`l.session_id is distinct from ${owner}::uuid`;
+  const unread = unreadNoteSql(facts, sql`${task.id}::uuid`, by.sessionId);
+  const [row] = await rawRows<{ name: string; missed: boolean }>(
     tx,
     sql`select case told.kind when 'read' then told.name
-          else substr(told.name, strpos(told.name, '.') + 1) end as name
+          else substr(told.name, strpos(told.name, '.') + 1) end as name,
+        exists (select 1 from agent_task_log l
+          where l.workspace_id = ${scope.workspaceId} and ${unread} and ${isSent}) as missed
       from agent_task_told told
       where told.workspace_id = ${scope.workspaceId} and told.task_id = ${task.id}
         and told.session_id = ${by.sessionId} and told.kind in ('read', 'assignment')
         and ${toldCounts(facts)}
       order by told.id desc limit 1`,
   );
-  return knowsOf(row?.name ?? null, task);
+  return row && !row.missed ? knowsOf(row.name, task) : null;
 }
 
 /** What this chat was last told as the owner of a task, by name, or null. */
@@ -406,7 +431,7 @@ export async function close(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   by: AgentTaskActor,
-  task: Row,
+  task: AgentTaskRow,
   state: "done" | "dropped",
   say: string,
   known: number | null,
@@ -695,7 +720,7 @@ export async function giveAgentTask(
     if (!(await asksFor(tx, scope, task, by.sessionId))) return no("not_allowed");
   }
   if (task.state !== "open") return no("already_settled");
-  const known = await had(tx, scope, facts, by, task);
+  const known = await had(tx, scope, facts, by, task, input.owner);
   if (known === null) return no("changed");
   if (await privateToOthers(tx, scope, by, [input.owner])) return no("private");
   await tx.execute(sql`update agent_tasks set owner_session_id = ${input.owner},
@@ -784,6 +809,195 @@ export async function addAgentTaskNeed(
   return yes;
 }
 
+/** Makes these the tasks that a task needs. A circle is the caller's to find (`agentTaskCircle`). */
+export async function setAgentTaskNeeds(
+  tx: AgentTaskTx,
+  scope: AgentTaskScope,
+  by: AgentTaskActor,
+  input: { taskId: string; needs: string[] },
+): Promise<AgentTaskAnswer> {
+  await lock(tx, scope, [by.sessionId]);
+  const task = await read(tx, scope, input.taskId);
+  if (!task) return no("no_task");
+  if (by.sessionId !== null && !(await asksFor(tx, scope, task, by.sessionId))) {
+    return no("not_allowed");
+  }
+  if (task.state !== "open") return no("already_settled");
+  if (input.needs.includes(task.id)) return no("circle");
+  const [removed] = await rawRows<{ open: number }>(
+    tx,
+    sql`with gone as (delete from agent_task_needs
+        where workspace_id = ${scope.workspaceId} and task_id = ${task.id}
+          and needs_task_id <> all(${uuids(input.needs)})
+        returning needs_task_id as id)
+      select count(*)::int as open from gone join agent_tasks t
+        on t.workspace_id = ${scope.workspaceId} and t.id = gone.id and t.state = 'open'`,
+  );
+  const links = input.needs.map((needs) => ({ task: task.id, needs }));
+  await linkAgentTasks(tx, scope, links, new Map([[task.id, -removed!.open]]));
+  return yes;
+}
+
+/**
+ * Lets tasks wait for others. `change` is how many open ones each of them needs
+ * more or fewer already. Rights and circles are the caller's to check.
+ */
+export async function linkAgentTasks(
+  tx: AgentTaskTx,
+  scope: AgentTaskScope,
+  links: { task: string; needs: string }[],
+  change: ReadonlyMap<string, number> = new Map(),
+): Promise<void> {
+  const added =
+    links.length === 0
+      ? []
+      : await rawRows<{ id: string; open: number }>(
+          tx,
+          sql`with added as (insert into agent_task_needs
+                (account_id, workspace_id, task_id, needs_task_id)
+              select ${scope.accountId}::uuid, ${scope.workspaceId}::uuid, link.task, link.needs
+              from unnest(${uuids(links.map((link) => link.task))},
+                ${uuids(links.map((link) => link.needs))}) link (task, needs)
+              on conflict do nothing returning task_id, needs_task_id)
+            select added.task_id as id, count(*)::int as open from added join agent_tasks t
+              on t.workspace_id = ${scope.workspaceId} and t.id = added.needs_task_id
+                and t.state = 'open'
+            group by added.task_id`,
+        );
+  const shift = new Shift();
+  for (const [id, needs] of change) shift.add(id, { needs });
+  for (const { id, open } of added) shift.add(id, { needs: open });
+  await shift.write(tx, scope);
+}
+
+/** The tasks that wait for each other in a circle through one of `ids`, or null. */
+export async function agentTaskCircle(
+  tx: AgentTaskTx,
+  scope: AgentTaskScope,
+  ids: readonly string[],
+): Promise<string[] | null> {
+  if (ids.length === 0) return null;
+  // All that can only end after these, and what waits for what among it.
+  const rows = await rawRows<{ id: string; later: string[] }>(
+    tx,
+    sql`with recursive waits (id) as (
+        select unnest(${uuids(ids)})
+        union
+        select later.id from waits cross join lateral ${laterSql(scope, sql`waits.id`)} later
+      )
+      select waits.id, to_json(array(
+          select later.id from ${laterSql(scope, sql`waits.id`)} later)) as later
+      from waits`,
+  );
+  const left = new Map(rows.map((row) => [row.id, row]));
+  const before = new Map<string, number>();
+  for (const { later } of rows) for (const id of later) before.set(id, (before.get(id) ?? 0) + 1);
+  const free = rows.filter((row) => !before.has(row.id));
+  for (let row = free.pop(); row; row = free.pop()) {
+    left.delete(row.id);
+    for (const id of row.later) {
+      before.set(id, before.get(id)! - 1);
+      if (before.get(id) === 0) free.push(left.get(id)!);
+    }
+  }
+  if (left.size === 0) return null;
+  // Each task that is left waits for one that is left, so going back ends in the circle.
+  const waitsFor = new Map<string, string>();
+  for (const row of left.values()) for (const id of row.later) waitsFor.set(id, row.id);
+  const way: string[] = [];
+  let at = left.keys().next().value!;
+  while (!way.includes(at)) {
+    way.push(at);
+    at = waitsFor.get(at)!;
+  }
+  return way.slice(way.indexOf(at));
+}
+
+/** These tasks and all that can only end after one of them. */
+export async function agentTasksAfter(
+  tx: AgentTaskTx,
+  scope: AgentTaskScope,
+  ids: readonly string[],
+): Promise<string[]> {
+  const rows = await rawRows<{ id: string }>(
+    tx,
+    sql`with recursive waits (id) as (
+        select unnest(${uuids(ids)})
+        union
+        select later.id from waits cross join lateral ${laterSql(scope, sql`waits.id`)} later
+      )
+      select id from waits`,
+  );
+  return rows.map((row) => row.id);
+}
+
+/** The tasks that can only end after task `id`: the one it is part of, and those that need it. */
+const laterSql = (scope: AgentTaskScope, id: SQL) => sql`(
+  select g.under_task_id as id from agent_tasks one
+  join agent_task_groups g on g.workspace_id = one.workspace_id and g.id = one.group_id
+  where one.workspace_id = ${scope.workspaceId} and one.id = ${id} and g.under_task_id is not null
+  union all
+  select n.task_id from agent_task_needs n
+  where n.workspace_id = ${scope.workspaceId} and n.needs_task_id = ${id})`;
+
+/** Makes a task part of another, as a group of its own. Whoever owns that one is its asker now. */
+export async function moveAgentTask(
+  tx: AgentTaskTx,
+  scope: AgentTaskScope,
+  by: AgentTaskActor,
+  input: { taskId: string; under: string },
+): Promise<AgentTaskAnswer> {
+  await lock(tx, scope, [by.sessionId]);
+  const task = await read(tx, scope, input.taskId);
+  const above = await read(tx, scope, input.under);
+  if (!task || !above) return no("no_task");
+  if (by.sessionId !== null) {
+    if (!(await asksFor(tx, scope, task, by.sessionId))) return no("not_allowed");
+    if (![above.owner, above.asker].includes(by.sessionId)) return no("not_allowed");
+  }
+  if (task.state !== "open") return no("already_settled");
+  if (above.state !== "open") return no("settled_above");
+  if (task.above === above.id) return yes;
+  if (await endsAfter(tx, scope, task.id, above.id)) return no("circle");
+  const [group] = await tx
+    .insert(agentTaskGroups)
+    .values({
+      ...scope,
+      underTaskId: above.id,
+      askedBySessionId: by.sessionId,
+      askedBySubjectId: by.subjectId,
+      askedByChat: by.sessionId !== null,
+      askerSessionId: above.owner,
+    })
+    .returning({ id: agentTaskGroups.id });
+  await tx.execute(sql`update agent_tasks set group_id = ${group!.id}, updated_at = now()
+    where workspace_id = ${scope.workspaceId} and id = ${task.id}`);
+  const shift = new Shift();
+  if (task.above !== null) shift.add(task.above, { under: -1 });
+  shift.add(above.id, { under: 1 });
+  await shift.write(tx, scope);
+  await log(tx, scope, by, [{ taskId: task.id, kind: "moved" }]);
+  return yes;
+}
+
+/** Writes a note on a task. It wakes nobody. Whether the caller sees the task is theirs to check. */
+export async function noteOnAgentTask(
+  tx: AgentTaskTx,
+  scope: AgentTaskScope,
+  by: AgentTaskActor,
+  input: { taskId: string; say: string },
+): Promise<AgentTaskAnswer> {
+  await lock(tx, scope, [by.sessionId]);
+  const task = await read(tx, scope, input.taskId);
+  if (!task) return no("no_task");
+  await log(tx, scope, by, [{ taskId: task.id, kind: "note", say: input.say }]);
+  if (by.sessionId !== null && task.owner === by.sessionId) {
+    await tx.execute(sql`update agent_tasks set owner_wrote_at = now()
+      where workspace_id = ${scope.workspaceId} and id = ${task.id}`);
+  }
+  return yes;
+}
+
 /** Whether `from` can only end after `to`, following "part of" and "needs". */
 async function endsAfter(tx: AgentTaskTx, scope: AgentTaskScope, from: string, to: string) {
   // Upwards from `to`: a task has one above it, but may have thousands under it.
@@ -831,26 +1045,20 @@ export async function settleAgentTask(
     if (task.openNeeds > 0 || task.openUnder > 0) return no("still_waits");
     const unread = await untoldResultsUnder(tx, scope, facts, task.id);
     if (unread.length > 0) {
-      const items = unread.map(({ id, name, state }) => ({
-        taskId: id,
-        kind: "result" as const,
-        name,
-        problem: state === "dropped",
-      }));
+      const place = { placeTaskId: task.id, placeEpoch: task.ownerEpoch };
+      const groups = new Map<string, AgentTaskGroupNews>();
+      for (const { id, group, name, state } of unread) {
+        const its = groups.get(group) ?? { groupId: group, ...place, items: [] };
+        groups.set(group, its);
+        its.items.push({ taskId: id, kind: "result", name, problem: state === "dropped" });
+      }
+      const news = { assignments: [], groups: [...groups.values()] };
       // The answer holds them, so the owner has them now.
       if (by.turnId !== null) {
-        const line = { ...scope, sessionId: by.sessionId, turnId: by.turnId };
-        await tx.insert(agentTaskTold).values(
-          items.map((item, index) => ({
-            ...line,
-            ...item,
-            groupId: unread[index]!.group,
-            placeTaskId: task.id,
-            placeEpoch: task.ownerEpoch,
-          })),
-        );
+        const turn = { sessionId: by.sessionId, turnId: by.turnId };
+        await tellAgentTaskNews(tx, scope, turn, news, new Date());
       }
-      return { ok: false, why: "unread_results", unread: items };
+      return { ok: false, why: "unread_results", unread: news.groups };
     }
   }
   await close(tx, scope, by, task, input.state, input.say, task.needsRevision);

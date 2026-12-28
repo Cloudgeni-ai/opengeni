@@ -21,6 +21,7 @@ import {
   expandUnchangedSessionGoalContexts,
   isTransientSessionSystemUpdateBatch,
   latestAgentInstructionsContext,
+  isOpenAgentTasksContext,
   latestKnowledgeHintsContext,
   latestPersonalInstructionsContext,
   latestRepositorySkillsContext,
@@ -266,7 +267,8 @@ export function isPortableRetentionCandidate(item: CompactionItem): boolean {
     !isCompactionSummary(item) &&
     !isAttachmentCatalog(item) &&
     readKnowledgeHintsContext(item) === null &&
-    readAgentInstructionsContext(item) === null
+    readAgentInstructionsContext(item) === null &&
+    !isOpenAgentTasksContext(item)
   );
 }
 

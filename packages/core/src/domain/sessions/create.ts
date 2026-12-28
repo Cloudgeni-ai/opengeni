@@ -228,6 +228,11 @@ export type SessionCreateRequestOptions = {
    * changes nothing else about the create. Trusted entry points only.
    */
   organizationAuthority?: AccessGrantAuthorization;
+  /**
+   * Runs in the transaction that queues the first turn; if it throws, the chat
+   * isn't started. Trusted entry points only.
+   */
+  onFirstTurn?: (tx: Database, turn: { sessionId: string; turnId: string }) => Promise<void>;
 };
 
 /** Vault IDs are compared as lowercase text in SQL. */
@@ -1539,6 +1544,7 @@ async function createSessionForRequestInFileScope(
                   subjectId: attachmentOwner,
                   resources,
                 });
+              await requestOptions.onFirstTurn?.(tx, { sessionId, turnId });
             },
           }
         : {}),

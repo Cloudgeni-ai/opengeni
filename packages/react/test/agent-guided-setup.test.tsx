@@ -3375,10 +3375,10 @@ test("the setup chat's plan tool is never offered in a tool picker, even without
     .map((option) => option.id);
   expect(options).not.toContain("agent_setup_plan_save");
   expect(options).toContain("bot_template_save");
-  // The picker's own list matches the contracts' setup-chat-only tools.
-  const { FIRST_PARTY_MCP_TOOL_NAMES, isSetupChatFirstPartyMcpTool } = contracts;
-  expect([...sessionTools.SETUP_CHAT_ONLY_FIRST_PARTY_MCP_TOOLS].sort()).toEqual(
-    FIRST_PARTY_MCP_TOOL_NAMES.filter((name) => isSetupChatFirstPartyMcpTool(name)).sort(),
+  // The picker's own list matches the contracts' tools that no selection holds.
+  const { FIRST_PARTY_MCP_TOOL_NAMES, isUnselectableFirstPartyMcpTool } = contracts;
+  expect([...sessionTools.UNSELECTABLE_FIRST_PARTY_MCP_TOOLS].sort()).toEqual(
+    FIRST_PARTY_MCP_TOOL_NAMES.filter((name) => isUnselectableFirstPartyMcpTool(name)).sort(),
   );
 });
 

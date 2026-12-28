@@ -67,6 +67,9 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   call_user: "notifications",
   // What the agent needs the person for, in their decision stack.
   decision_card: "notifications",
+  // Work given between chats, which the owner is kept going on like a goal.
+  task_set: "goals",
+  task_read: "goals",
   command_wait: "sandbox",
   command_read: "sandbox",
 

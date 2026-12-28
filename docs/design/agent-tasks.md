@@ -134,9 +134,8 @@ is settled, which means done or dropped.
 
 **`agent_task_log`**: created, given, handed back, changed, moved, note, done, dropped,
 opened again. Only added to. It holds the text of notes and results, who wrote them and in
-which turn. For a text, a reopening and a handover it also holds everything a queued message
-freezes today: the turn, the person it ran for, that turn's limits, and the accounts and
-connections it could use.
+which turn. That turn has the person it ran for, its limits, and the accounts and connections it
+could use, so none of them is copied.
 
 **`agent_task_told`**: one row each time a chat is told something about a task: which chat, in which
 turn, what (an assignment, a result, a standstill, a text it read, a note), and in which place,
@@ -175,7 +174,22 @@ every step.
   no such lock. So task writes in one workspace happen one after the other, and a check for
   circles can't be overtaken.
 - Every write that could be repeated is safe to repeat. The operation's identity
-  is made from the turn and the tool call, so agents don't send one.
+  is made from the turn's attempt and the tool call, so agents don't send one, and a repeated call
+  gets the first answer again, also when that was a refusal. A call from a turn that has been
+  replaced changes nothing.
+- **What a chat may see is asked before the call takes its locks**, because an embedding host may be
+  the one to answer. If the call then meets a chat nobody asked about, it is taken back, the question
+  is asked, and it starts again.
+- **New tasks come first, then the changes in the order given.** A circle is looked for once, when all
+  items are written. A call creates up to 1,000 tasks and changes up to 100 that exist, because
+  every other task write in the workspace waits for it. That includes the end of a turn whose final
+  answer settles a task. In the extreme case that was measured, 1,000 new tasks with 48,725 needs in
+  all, the wait was 4.8 s.
+- **A refusal tells of every fault in the call at once**, up to 20 of them and how many more there are,
+  so that one more call is enough. An item that builds on one with a fault isn't judged. A new task
+  is named by its key or title, because its number is gone with the call.
+- What is left empty counts as not given, since some models fill every field. NUL characters are
+  taken out, because PostgreSQL can't store them.
 - **A task is settled only by an owner that knows what it settles.** What an owner has been
   told has a name, made of the owner epoch, the text revision, the settled revision and the
   needs revision. If the task has another name now, the call is refused. That covers an
@@ -184,7 +198,8 @@ every step.
 - **Handing a task on, opening it again and changing part of its text are refused if the caller
   hasn't read what goes with it**: the text as it is now, what was said when it was last opened,
   and the notes that are sent along. It has read them when it was told them, read them with
-  `task_read` or wrote them. The answer says to read the task first. In a change of text, the part
+  `task_read` or wrote them. Notes the owner wrote itself aren't sent to it, so they don't count.
+  The answer says to read the task first. In a change of text, the part
   that isn't given counts as the caller's words too.
   A person's request carries what their page showed. Otherwise the words of one
   could start a turn with the access of another who never saw them.
@@ -196,6 +211,10 @@ every step.
 - **A note by another person isn't sent along either if it was written after what decides whom the
   turn runs for**: the text, the reopening or the handover. Otherwise words that person never saw
   would be acted on with their access. It is read with `task_read` too.
+- **How much is sent along:** a new owner gets the notes with the text, oldest first: the newest 20 of a
+  task, at most 2,000 characters of each and 8,000 in all. Whoever hears that a task stands still
+  gets the latest one. If any is left out or cut, the text says so and names `task_read`, and they count
+  as unread until the task is read there.
 - The refusal of a settle says only which of these it was. A changed text isn't shown in it, because it
   may come from another person or a turn with other limits. It comes with the owner's
   next turn.
@@ -210,8 +229,11 @@ every step.
   reason.
 - **Only the owner or the asker of a task can create tasks under it.** Under a settled task
   it is refused, and the answer says to open that one first.
-- A task created without `under` by a chat that owns several gets no parent, and the
-  answer says so and names the ones it could belong to.
+- A task created without `under` by a chat that owns one open task becomes part of that one, unless
+  it can only come after it. By a chat that owns several it gets no parent, and the answer says so
+  and names the ones it could belong to.
+- **A task doesn't go back to a chat that is archived or cancelled.** The answer says to give it to
+  another one.
 - A link that would make a circle is refused, counting both "part of" and "needs".
 
 ## The rule
@@ -358,8 +380,12 @@ makes the task itself, with no extra call for either chat:
 
 - The first message is its text (up to the 16,000 characters a task holds; the child has the
   whole message anyway), the parent asked, and the child owns it. The answer
-  to the call holds its number. A chat started without a parent gets no task, because nobody
+  to the call holds its number. Its title is the title the chat was given, or else the first line of
+  the message. A chat started without a parent gets no task, because nobody
   waits for its answer.
+- **It is made in the transaction that queues the child's first turn.** So there is never a chat
+  without its task, or a task without its chat, and a repeated call makes neither twice. The task is
+  part of the one the parent owns, if that is just one.
 - **The child's final answer settles it**, in the transaction that already freezes that
   answer for the parent. The parent gets the same message as today, once, and the result
   counts as told by it.
@@ -373,7 +399,10 @@ makes the task itself, with no extra call for either chat:
   ends without an answer, for example with `wait_for_input`, the task tells the parent as any
   dropped task does. The same goes when no answer has been sent a minute after the turn ended.
 - **Every answer that is delivered today is still delivered**, unchanged and at the same time.
-- **A child started on a task that already existed** (`task` on `session_create`) settles or drops
+- **On a task that already exists** (`task` on `session_create`) the child's first message is
+  "Do task #128: " and its title. The text and the notes come in the same turn, as for any new
+  owner. If the parent can't give that task away, no chat is started, and the refusal says why.
+- **A child started on a task that already existed** settles or drops
   it by the same rules. When the parent is the chat that gets the task's news, the result is
   told with the group, and an answer that settles the task, or comes in the turn that
   dropped it, isn't sent on its own. So a lead can
@@ -578,12 +607,19 @@ as any message does.
 
 ### After compaction
 
-In the transaction that replaces the history, one item is added after the summary:
-the chat's open tasks, with the text the chat was last told and its latest note, and one line
-for each group it asked for, with how many are done, dropped, standing still and open. A text
-that has changed since comes as news with the next turn, not here. The item's bytes never
-change afterwards. It has room for 4,000 tokens. When a chat owns more than fits, the ones
-that can move now come first in full and the rest as titles.
+When the history is replaced, one item is added after the summary: the chat's open tasks,
+word for word as it was last told, with its latest note, and one line for what it asked for
+under each task or in each call, with how many are done, dropped, standing still and open. It is read
+just before the replacement is written, and counted with it, so that it takes room from the
+kept messages rather than from the summary. The item's bytes never change afterwards, and the
+next compaction writes a new one in its place.
+
+It holds only what the chat has heard. A task it hasn't been told of comes as news, and so does
+a text that somebody has changed since: it may be from a person whom the turn doesn't run for.
+Until then the item says only that the task was changed.
+
+It has room for about 4,000 tokens. When a chat owns more than fits, the tasks that can move now come
+first in full, the rest as titles, and at last a number.
 
 ## What agents read
 
@@ -592,13 +628,14 @@ Opus 5.6.
 
 | Text | GPT | Claude | When |
 | --- | ---: | ---: | --- |
-| `task_set` | 452 | 690 | In every request, cached |
+| `task_set` | 461 | 699 | In every request, cached |
 | `task_read` | 136 | 218 | In every request, cached |
 | `task` on `session_create` | 36 | 62 | In every request, cached |
-| **All that is always there** | **624** | **970** | |
+| **All that is always there** | **633** | **979** | |
 | News: a task is yours (example 1) | 93 | 115 | Once per task |
+| The same, for its next owner: handover and notes as in example 1 | + 80 | + 103 | Once per new owner |
 | News: 1,000 tasks are finished (example 2) | 66 | 96 | Once per group |
-| News: something needs the asker early (example 3) | 139 | 187 | At the 1st, 2nd, 4th, 8th… problem |
+| News: something needs the asker early (example 3) | 154 | 209 | At the 1st, 2nd, 4th, 8th… problem |
 | After compaction (example 4) | 234 | 306 | Once per compaction |
 | Goal (example 5) | 32 | 43 | When the chat stops too early |
 | Goal, when its final answer settles the task | 36 | 44 | When the chat stops too early |
@@ -631,6 +668,18 @@ adds to a request. No system prompt text is added.
 > again and say what is missing.
 
 Every field that takes a task's number takes both `120` and `#120`, as the news writes it.
+
+- `needs` is the whole list: what is left out is no longer needed.
+- `say` is the result, the reason, what is missing, or the words of a handover. Otherwise it is a note.
+- A key names a task only in the chat that gave it, and can't be only a number.
+- An item whose key the chat has used before changes nothing. The answer says so and gives that
+  task's number.
+- State open with `say` on a task that is open is a note when its owner sends it. Whoever asked is
+  told to change the text instead, because the owner doesn't hear of a note.
+
+A refusal says what to do next, and nothing in the call is changed. A chat that may not make a change
+is told which chat to send a message, if it may see that one: a note would reach nobody. All of
+them are in one list, in `packages/db/src/agent-tasks/call-text.ts`.
 
 The schema, exactly as sent, together with `task_read`:
 
@@ -666,7 +715,7 @@ The schema, exactly as sent, together with `task_read`:
             },
             "to": {
               "type": "string",
-              "description": "Owner: session ID, \"me\" (default) or \"back\" to whoever asked."
+              "description": "Owner: session ID, \"me\" (default for a new task) or \"back\" to whoever asked."
             },
             "under": {
               "type": "string",
@@ -678,7 +727,7 @@ The schema, exactly as sent, together with `task_read`:
                 "type": "string"
               },
               "maxItems": 50,
-              "description": "Tasks that must be settled first."
+              "description": "Tasks that must be settled first, by number or key."
             },
             "state": {
               "type": "string",
@@ -736,6 +785,9 @@ The schema, exactly as sent, together with `task_read`:
 > You are told when something needs you, so read only what you lack. Default: open
 > tasks you own or asked for, one line each. `task` gives one in full with its notes.
 
+An answer holds at most 100 lines and about 8,000 tokens, and says how to go on with `cursor`. A task
+that needs or is part of one the reader can't see says "a task you can't open".
+
 ### `task` on `session_create`
 
 ```json
@@ -755,6 +807,14 @@ Review the parser change
 Review pull request 4821 at commit 9f2c1ab. Look first for input that makes it loop. Done when you have said whether it can be merged, with each fault and where it is.
 ```
 
+If it had another owner before, the notes follow, and what was said when it was handed on:
+
+```text
+Handed on: "Out of model capacity, so please take over."
+Note from chat 90b4d7e2-51c6-4f3a-8e07-b2a9c61f5d84: "The parser loops on an empty header. The rest isn't read yet."
+2 more notes. Read them with task_read {"task":"128"}.
+```
+
 ### Example 2: a group is finished
 
 What was dropped comes first. Results follow while there is room, and the last line says how to
@@ -771,7 +831,7 @@ The 1,000 tasks under #120 are settled: 998 done, 2 dropped.
 ```text
 2 of the tasks under #2400 need you. Of 1,000, 22 are settled.
 #2407 dropped: Convert the 1998 archive. "The new format has no field for the old checksum, so every file would lose it."
-#2411 stands still: Convert the 2002 archive. Its owner (chat 90b4d7e2-51c6-4f3a-8e07-b2a9c61f5d84) has no model capacity.
+#2411 stands still: Convert the 2002 archive. Its owner (chat 90b4d7e2-51c6-4f3a-8e07-b2a9c61f5d84) has no model capacity. Latest note: "Half converted, saved in out/2002.partial".
 Give #2411 to another chat, drop it, or call wait_for_input to let it wait. Otherwise it goes to whoever asked for #2400.
 ```
 
@@ -789,6 +849,10 @@ You asked for:
 1,000 tasks under #120: 411 done, 1 dropped, 1 stands still, 587 open.
 #128 Review the parser change. Open, owner chat 5d1e8c02-6a47-4b19-9c3e-2f7a80b4d615.
 ```
+
+A title is there only if this chat wrote it last, since it may not have heard of another. New
+tasks that are part of none are counted by the call they came in: "3 tasks given together, the
+first #12 (Check the parser): 1 done, 2 open."
 
 ### Example 5: the chat stopped, but still owns work
 
@@ -888,19 +952,43 @@ the nearest on the way up, and is told of the task below.
 ## Turning it on and off
 
 - `agentTasksEnabled` in the workspace settings, off by default, like
-  `decisionCardsEnabled`. A new `tasks` capability narrows it per agent. The value
-  `"all"` includes it only where the workspace has turned it on.
+  `decisionCardsEnabled`.
+- **The workspace alone decides.** Where it is on, every chat that has goals has both tools,
+  chats started by another chat too. There is no capability of their own: an agent without
+  `goals` doesn't have them, since the owner of a task is kept going on it by a goal. No stored
+  or default selection of tools holds them, so none has to change when tasks are turned on or
+  off. The deployment's list of allowed tools still applies.
+- **For some chats first.** `agentTasksChats` lists top-level chats. With a list, only they and
+  every chat under them have the tools and get tasks by themselves. Without one, or with null,
+  every chat does. An empty list is no chat.
+- **A chat without the tools can't be given a task**, because it couldn't finish it. That holds
+  for one outside the list and for one without `goals`, also when a task would go `back` to it.
+  `task_set` says so, and to send it a message instead. The task a chat is started for is the
+  exception, since its final answer settles that without any tool.
+- **A chat that loses the tools** while it owns tasks, because it left the list or its `goals`
+  were turned off, hands them back at its next turn. Nobody owns them then, so they stand still
+  and the nearest asker is told, by the one rule. The task its final answer settles stays. This
+  goes by what the chat is set up with, so a turn where the tools are missing because something
+  is down costs it nothing, and neither do settings that this release can't read. The price is that
+  the asker hears at that turn and not at once, and a chat that waits for other tasks may keep its
+  own until it runs again.
+- **A limit on a chat holds for tasks too.** One without `session_queue_message`, such as a worker
+  with `subagents: false`, can only give tasks to itself, or `back` to whoever asked.
 - **Off means unchanged.** No tool, no parameter on `session_create`, no text, no
-  event and no route. A test compares every tool list, first request, event and API
-  answer with today's, byte for byte.
+  event and no route. Tests hold that the tool list, every tool's schema and a chat's requests
+  are the same as without the two tools, and that nothing is searched or sent.
 - Products that embed Opengeni see nothing until they turn it on for a workspace.
   Their users' chats stay apart through `agentAccess`.
 - **Turning it on doesn't change requests already sent.** New chats have the tools
-  from their first request. A running chat finds them through tool search until its
-  next compaction, when they join its request.
+  from their first request. A running chat finds them through tool search until the
+  first turn after its next compaction, when they join its request. If the compaction came in
+  the middle of a turn, that is the one after. Where a deployment has no tool search, every tool
+  is in the request, so there they are added at once, after the others. `session_create` keeps the
+  text it had in a running chat until then too, since its new parameters only allow more.
 - **Turning it off** keeps the records readable for people and wakes nobody any
   more. Chats that owned tasks are told once, with the list, so nothing disappears
-  quietly.
+  quietly. A running chat that had `task` on `session_create` gets the older, narrower tool back,
+  so its cached start is lost once.
 - It can be turned on only when every worker has the version that writes down what was told. An
   older one would start the turn without that, and the chat would be told again.
 

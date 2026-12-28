@@ -45,11 +45,11 @@ export const IncidentTelemetrySeriesMetadata = /* @__PURE__ */ defineSchema(() =
 export type IncidentTelemetrySeriesMetadata = z.infer<typeof IncidentTelemetrySeriesMetadata>;
 
 /**
- * A first-party tool an incident preflight may name: any but a setup chat's
- * own, so adding that tool left every other chat's tool schemas unchanged.
+ * A first-party tool an incident preflight may name: any but those no selection
+ * holds, so adding them left every other chat's tool schemas unchanged.
  */
 const IncidentTelemetryFirstPartyMcpToolName = /* @__PURE__ */ defineSchema(() =>
-  FirstPartyMcpToolName.exclude(["agent_setup_plan_save"]),
+  FirstPartyMcpToolName.exclude(["agent_setup_plan_save", "task_set", "task_read"]),
 );
 
 export const IncidentTelemetryDataRoute = /* @__PURE__ */ defineSchema(() =>

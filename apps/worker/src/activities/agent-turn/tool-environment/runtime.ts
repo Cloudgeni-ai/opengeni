@@ -164,6 +164,7 @@ import {
   githubRepositoryAttachUri,
   withRepositoryAttachApproval,
 } from "../repository-attach-approval";
+import { withFirstRequestTaskTools } from "../agent-task-tools";
 import { questionToolKnowsCards } from "../question-tool-cards";
 import { repositorySkillReaderMode } from "../repository-skill-reader";
 import { waitForTurnOperation } from "../sandbox-provision";
@@ -212,6 +213,7 @@ import {
 import { sessionOffersVideoSkill, type TurnStartReads } from "../turn-start-reads";
 import { userSetupCardPoster } from "../user-setup-card";
 import { turnWebSearchPlan, webSearchToolDefinitions } from "../web-search";
+import { withTaskToolsForTurn } from "./agent-tasks";
 import {
   type PrepareTurnToolPolicyOk,
   connectedMcpConnectors,
@@ -509,16 +511,14 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   // the rest of preparation. It decides how repository_skill_read is offered
   // (repository-skill-reader.ts). A failed read lists the reader, as every
   // request did before.
-  const promptEpochRead = turnStartReads.promptEpochs.take().then(
-    (epochs) => epochs.latest,
-    (error: unknown) => {
-      observability.warn("Prompt epoch read failed; repository_skill_read stays listed", {
-        sessionId: input.sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return null;
-    },
-  );
+  const promptEpochsRead = turnStartReads.promptEpochs.take().catch((error: unknown) => {
+    observability.warn("Prompt epoch read failed; repository_skill_read stays listed", {
+      sessionId: input.sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  });
+  const promptEpochRead = promptEpochsRead.then((epochs) => epochs?.latest ?? null);
   const githubRestMcp = await buildGitHubRestMcpForTurn({
     db,
     settings: runSettings,
@@ -629,17 +629,24 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   const skillConfiguration = skillConfigurationResult.value;
   const sharedSkillDescriptors = sharedSkillsResult.value;
   // A session that started unattended has no tool that waits for a person to act.
-  const selectedFirstPartyMcpTools = firstPartyToolsForAttendance(
-    toolFamilies.firstPartyTools(
-      scheduledTurnMcpServerIds(turn) !== null
-        ? allowedFirstPartyMcpToolsForSession(
-            runSettings,
-            scheduledTurnFirstPartyMcpTools(turn) ?? session.firstPartyMcpTools,
-          )
-        : resolveSessionFirstPartyMcpTools(runSettings, session, workspaceSettings),
+  const selectedFirstPartyMcpTools = await withTaskToolsForTurn(
+    { db, settings: runSettings, session, workspaceSettings },
+    firstPartyToolsForAttendance(
+      toolFamilies.firstPartyTools(
+        scheduledTurnMcpServerIds(turn) !== null
+          ? allowedFirstPartyMcpToolsForSession(
+              runSettings,
+              scheduledTurnFirstPartyMcpTools(turn) ?? session.firstPartyMcpTools,
+            )
+          : resolveSessionFirstPartyMcpTools(runSettings, session, workspaceSettings),
+      ),
+      startedUnattended,
     ),
-    startedUnattended,
   );
+  const turnToolRefs = withFirstRequestTaskTools(githubRestMcp.tools, {
+    listed: selectedFirstPartyMcpTools,
+    epoch: (await promptEpochsRead)?.current,
+  });
   // Written after the selection, which its reconnect guidance follows.
   const mcpAvailabilityNote = unavailableMcpOperationalContext({
     connectors: unavailableMcpConnectors,
@@ -1293,7 +1300,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   const toolRouterExpected = turnToolRouterExpected({
     agentConfig: session.agent,
     routerInHistory: toolRouterInHistory,
-    toolRefs: githubRestMcp.tools,
+    toolRefs: turnToolRefs,
     mcpServers: githubRestMcp.settings.mcpServers,
     remoteFirstPartyTools: titleToolPlan.remoteFirstPartyMcpTools,
     functionToolNames: attemptToolDefinitions.map((tool) => tool.modelName),
@@ -1516,7 +1523,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   const secretOutputRedaction = attemptSecretOutputRedaction(eventing, db, input);
   try {
     eventing.preparedTools = await waitForTurnOperation(
-      runtime.prepareTools(githubRestMcp.settings, githubRestMcp.tools, {
+      runtime.prepareTools(githubRestMcp.settings, turnToolRefs, {
         // A connect still running when the turn is cancelled is counted and
         // logged as cancelled, never as a failing server.
         ...(cancellationSignal ? { cancellationSignal } : {}),

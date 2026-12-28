@@ -7,6 +7,7 @@ import {
   FIRST_PARTY_REMOTE_MCP_TOOL_NAMES,
   Permission,
   SESSION_INSTRUCTIONS_MAX_CHARACTERS,
+  isUnselectableFirstPartyMcpTool,
   SESSION_APP_ACTION_TOOL_NAME_SET,
   SESSION_TITLE_MAX_CHARACTERS,
   WORK_DISCOVERY_QUERY_MAX_CHARS,
@@ -1435,12 +1436,12 @@ describe("first-party MCP tool visibility policy", () => {
     expect(broad).toEqual(
       FIRST_PARTY_REMOTE_MCP_TOOL_NAMES.filter(
         // App-action tools need a session a person started, the setup plan
-        // tool a setup chat, and decision cards a workspace that turned them
-        // on; this grant has none of them.
+        // tool a setup chat, and decision cards and tasks a workspace that
+        // turned them on; this grant has none of them.
         (name) =>
           name !== "slack_bot_search" &&
           name !== "decision_card" &&
-          name !== "agent_setup_plan_save" &&
+          !isUnselectableFirstPartyMcpTool(name) &&
           !SESSION_APP_ACTION_TOOL_NAME_SET.has(name),
       ).sort(),
     );

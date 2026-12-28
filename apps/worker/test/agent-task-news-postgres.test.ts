@@ -1,11 +1,12 @@
 // The cadence that tells chats of their tasks (docs/design/agent-tasks.md), on
 // real PostgreSQL and with every client away.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { createDb, type DbClient, withWorkspaceRls } from "@opengeni/db";
+import { createDb, type DbClient, requireSession, withWorkspaceRls } from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { createAgentTasks } from "../../../packages/db/src/agent-tasks/write";
 import { decisionCardFixture } from "../../../packages/db/test/fixtures/decision-cards";
+import { handBackTasksWithoutTools } from "../src/activities/agent-turn/tool-environment/agent-tasks";
 import { internalMaintenanceCadences } from "../src/internal-maintenance";
 
 setDefaultTimeout(60_000);
@@ -90,4 +91,26 @@ test("chats hear of their tasks once the list is granted, and one bad workspace 
   const wakes = await admin`select 1 from session_workflow_wake_outbox
     where session_id = ${fine.owner}`;
   expect(wakes).toHaveLength(1);
+});
+
+test("a chat that may not have the tools any more hands its tasks back, and no other does", async () => {
+  const { admin } = shared!;
+  const { workspaceId, owner } = await withTask(true);
+  const ownerAfter = async (settings: Record<string, unknown>) => {
+    const session = await requireSession(client.db, workspaceId, owner);
+    await handBackTasksWithoutTools(client.db, testSettings(), session, settings, owner);
+    const [task] = await admin<{ owner: string | null }[]>`
+      select owner_session_id as owner from agent_tasks where workspace_id = ${workspaceId}`;
+    return task!.owner;
+  };
+  const on = { agentTasksEnabled: true };
+  expect(await ownerAfter(on)).toBe(owner);
+  expect(await ownerAfter({ ...on, agentTasksChats: [owner] })).toBe(owner);
+  // A newer release may write what this one can't read.
+  for (const newer of [{ voiceInput: "newer" }, { agentTasksChats: "newer" }]) {
+    expect(await ownerAfter({ ...on, ...newer })).toBe(owner);
+  }
+  // Turning tasks off leaves the records as they are.
+  expect(await ownerAfter({ agentTasksEnabled: false, agentTasksChats: [] })).toBe(owner);
+  expect(await ownerAfter({ ...on, agentTasksChats: [crypto.randomUUID()] })).toBeNull();
 });

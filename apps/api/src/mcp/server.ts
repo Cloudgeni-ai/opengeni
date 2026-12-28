@@ -2,6 +2,7 @@ import * as z4 from "zod/v4";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   allowedFirstPartyMcpToolsForSession,
+  withAgentTaskTools,
   resolveFirstPartyMcpToolPolicy,
 } from "@opengeni/config";
 import {
@@ -34,6 +35,7 @@ import { registerExcelTools } from "./excel-tools";
 import { registerFikenTools } from "./fiken-tools";
 import { registerGitHubConnectTool, registerGitHubRepositoryTools } from "./github-tools";
 import { registerGoalTools } from "./goal-tools";
+import { agentTaskReach, registerAgentTaskTools } from "./agent-task-tools";
 import { registerKnowledgeEntryTools } from "./knowledge-entries";
 import { registerDecisionCardTool } from "./decision-card-tool";
 import { registerConnectedMachineTools, registerFleetTools } from "./machine-tools";
@@ -157,14 +159,17 @@ export function buildOpenGeniMcpServer(
     | FirstPartyMcpToolName[]
     | undefined;
 
-  const selectedTools =
-    sessionId !== null
-      ? new Set(
-          signedSelection === undefined
-            ? []
-            : allowedFirstPartyMcpToolsForSession(deps.settings, signedSelection),
-        )
-      : null;
+  const allowedTools = allowedFirstPartyMcpToolsForSession(deps.settings, signedSelection ?? []);
+
+  // The tools of tasks need both the worker's word and the workspace's setting now.
+  const taskTools = withAgentTaskTools(
+    deps.settings,
+    allowedTools,
+    { agentTasksEnabled: options.agentTasks === true },
+    sessionId ?? "",
+  ).filter((tool) => signedSelection?.includes(tool));
+
+  const selectedTools = sessionId !== null ? new Set([...allowedTools, ...taskTools]) : null;
 
   const nestedAgentDepth = grant.metadata?.["nestedAgentDepth"];
 
@@ -344,6 +349,19 @@ export function buildOpenGeniMcpServer(
       attempt: () => exactAgentCommandContext(grant, sessionId),
       reach: sessionAdminReach,
       json,
+    });
+  }
+
+  // Work the chats of this workspace give each other (agent-task-tools.ts).
+  if (sessionId !== null && attemptClaims !== null && options.agentTasks === true) {
+    registerAgentTaskTools({
+      server,
+      deps,
+      grant,
+      authorize: async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
+      attempt: () => exactAgentCommandContext(grant, sessionId),
     });
   }
 
@@ -564,6 +582,13 @@ export function buildOpenGeniMcpServer(
     appActions?.fullAccess === true ? sessionAdminReach : null,
     options.organizationAuthority,
     options.drain,
+    // A chat it starts gets a task (session-create-tool.ts).
+    sessionId !== null && attemptClaims !== null && taskTools.includes("task_set")
+      ? {
+          attempt: () => exactAgentCommandContext(grant, sessionId),
+          reach: agentTaskReach(deps, grant),
+        }
+      : null,
   );
 
   registerProjectTools(server, deps, grant, can, json);

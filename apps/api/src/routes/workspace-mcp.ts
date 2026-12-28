@@ -1,5 +1,5 @@
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
-import type { AccessGrant } from "@opengeni/contracts";
+import { type AccessGrant, resolveWorkspaceAgentTasksEnabled } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
   type AppDependencies,
@@ -312,6 +312,12 @@ export function registerWorkspaceMcpRoute(
           drain: serverDrainSignal(c),
           slackBotAvailable,
           setupChat,
+          agentTasks:
+            sessionFacts?.rootSessionId != null &&
+            resolveWorkspaceAgentTasksEnabled(
+              sessionFacts.workspaceSettings,
+              sessionFacts.rootSessionId,
+            ),
           decisionCards: sessionFacts !== null && sessionListsDecisionCards(sessionFacts),
           organizationAuthority: authorization,
           nangoReplacedSocialProviders: nangoReplacedSocialProviders(
