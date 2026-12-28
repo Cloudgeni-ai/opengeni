@@ -156,6 +156,7 @@ export function createRealtimeWebsocketTransportStarter(): RealtimeControllerTra
       let stopped = false;
       let currentOutputItemId: string | null = null;
       const finalizedAssistantItems = new Set<string>();
+      const lateAudio = new InterruptedResponseAudio();
       const microphoneTracks = input.media.getAudioTracks();
       const onMicrophoneEnded = (): void => {
         if (!stopped) input.onMicrophoneEnded();
@@ -179,6 +180,7 @@ export function createRealtimeWebsocketTransportStarter(): RealtimeControllerTra
           websocket,
           audio,
           outbox,
+          lateAudio,
           finalizedAssistantItems,
           getCurrentOutputItemId: () => currentOutputItemId,
           setCurrentOutputItemId: (value) => {
@@ -272,6 +274,7 @@ function handleRealtimeEvent(input: {
   websocket: WebSocket;
   audio: RealtimeWebsocketAudio;
   outbox: RealtimeWebsocketContextOutbox;
+  lateAudio: InterruptedResponseAudio;
   finalizedAssistantItems: Set<string>;
   getCurrentOutputItemId(): string | null;
   setCurrentOutputItemId(value: string | null): void;
@@ -296,6 +299,7 @@ function handleRealtimeEvent(input: {
     for (const item of cut) {
       if (item.itemId) send(input.websocket, input.codec.truncate(item.itemId, item.playedMs));
     }
+    input.lateAudio.speechStarted(cut.map((item) => item.responseId));
     // The person is speaking in this call. Their transcript can arrive after
     // the tool call their words lead to.
     input.channel.providerEvent({ type: "input_audio.speech_started", event_id: eventId });
@@ -310,20 +314,21 @@ function handleRealtimeEvent(input: {
     event.type === "audio-committed" ||
     event.type === "input_audio_buffer.committed"
   ) {
+    input.lateAudio.speechStopped();
     input.outbox.responses.speechStopped();
     return;
   }
   const responseId = providerResponseId(event);
   if (event.type === "response-created" || event.type === "response.created") {
+    if (responseId) input.lateAudio.responseStarted(responseId);
     input.outbox.responses.responseStarted(responseId ?? eventId);
     return;
   }
   if (event.type === "response-done" || event.type === "response.done") {
     const response = isRecord(event.response) ? event.response : null;
-    input.outbox.responses.responseEnded(
-      responseId,
-      stringValue(event.status) ?? stringValue(response?.status),
-    );
+    const status = stringValue(event.status) ?? stringValue(response?.status);
+    if (responseId) input.lateAudio.responseEnded(responseId, status);
+    input.outbox.responses.responseEnded(responseId, status);
     return;
   }
   const isAudio =
@@ -350,9 +355,11 @@ function handleRealtimeEvent(input: {
     const delta = stringValue(event.delta);
     if (!delta) return;
     const itemId = stringValue(event.itemId) ?? stringValue(event.item_id);
-    if (itemId) input.setCurrentOutputItemId(itemId);
-    input.audio.play(delta, input.getCurrentOutputItemId(), responseId);
-    input.channel.providerEvent({ type: "output_audio.delta", event_id: eventId, audio: delta });
+    input.lateAudio.admit(responseId, () => {
+      if (itemId) input.setCurrentOutputItemId(itemId);
+      input.audio.play(delta, input.getCurrentOutputItemId(), responseId);
+      input.channel.providerEvent({ type: "output_audio.delta", event_id: eventId, audio: delta });
+    });
     return;
   }
   if (
@@ -449,6 +456,58 @@ function providerResponseId(event: RealtimeServerEvent): string | null {
   return (
     stringValue(event.responseId) ?? stringValue(event.response_id) ?? stringValue(response?.id)
   );
+}
+
+/**
+ * Decides whether audio that arrives after the person began to speak is played.
+ *
+ * The provider needs up to a second to cancel the response they interrupted and
+ * keeps sending its audio until then. The rest of a response that was already
+ * heard is dropped: the provider has been told where it was cut. A response not
+ * heard yet waits, since the sound may have been a noise the provider ignores:
+ * it is dropped if the response is cancelled, else played when the person stops
+ * speaking or the response ends.
+ */
+class InterruptedResponseAudio {
+  private readonly running = new Set<string>();
+  private readonly cut = new Set<string>();
+  private readonly held = new Map<string, Array<() => void>>();
+
+  responseStarted(id: string): void {
+    this.running.add(id);
+  }
+
+  /** `cutResponseIds`: responses whose audio was stopped. */
+  speechStarted(cutResponseIds: readonly (string | null)[]): void {
+    for (const id of this.running) {
+      if (cutResponseIds.includes(id)) this.cut.add(id);
+      else if (!this.cut.has(id) && !this.held.has(id)) this.held.set(id, []);
+    }
+  }
+
+  speechStopped(): void {
+    for (const id of this.held.keys()) this.release(id);
+  }
+
+  responseEnded(id: string, status: string | null): void {
+    this.running.delete(id);
+    this.cut.delete(id);
+    if (status === "cancelled" || status === "canceled") this.held.delete(id);
+    else this.release(id);
+  }
+
+  admit(responseId: string | null, play: () => void): void {
+    if (responseId !== null && this.cut.has(responseId)) return;
+    const held = responseId === null ? undefined : this.held.get(responseId);
+    if (held) held.push(play);
+    else play();
+  }
+
+  private release(id: string): void {
+    const held = this.held.get(id);
+    this.held.delete(id);
+    for (const play of held ?? []) play();
+  }
 }
 
 class RealtimeWebsocketDataChannel extends ChannelEventTarget {
