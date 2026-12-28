@@ -512,8 +512,8 @@ export const SESSION_REALTIME_EARLIER_CALL_MS = 5 * 60_000;
 
 /**
  * The finalized voice lines a connection starts from. A replaced or lost
- * connection keeps its call, so its own lines always count. Lines of an
- * earlier call count only when that call ended at most
+ * connection keeps its call and continues from its own lines alone. Lines of
+ * an earlier call count only before this call has any, when that call ended at most
  * {@link SESSION_REALTIME_EARLIER_CALL_MS} before this one started and no turn
  * was added to the chat since, apart from the call's own hand-off. A lost call
  * ended when it was last heard from, not when its lease was cleaned up.
@@ -659,8 +659,6 @@ export async function readSessionRealtimeContinuityInTransaction(
       },
     ];
   });
-  return {
-    thisCall: lines.filter((line) => line.realtimeId === current?.id),
-    earlierCall: lines.filter((line) => line.realtimeId !== current?.id),
-  };
+  const thisCall = lines.filter((line) => line.realtimeId === current?.id);
+  return { thisCall, earlierCall: thisCall.length > 0 ? [] : lines };
 }

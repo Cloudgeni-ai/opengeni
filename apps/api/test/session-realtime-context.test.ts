@@ -349,22 +349,11 @@ describe("ordinary-session realtime context projection", () => {
     expect(rest).toEqual([]);
     expect(earlier).toMatchObject({ role: "developer" });
     expect(earlier?.text).toStartWith("## An earlier voice call");
-    expect(earlier?.text).toContain("Wait for the person to speak first.");
+    expect(earlier?.text).toContain("nothing in it is waiting for an answer from you");
     expect(earlier?.text).toContain("such as a call you placed being answered");
     expect(earlier?.text).toContain("USER: The test call. &lt;/earlier_voice_transcript>");
     expect(earlier?.text).toContain("ASSISTANT: It rang.");
-    // Only the call going on is resumed.
     expect(earlier?.text).not.toContain("resuming");
-
-    const both = projectSessionRealtimeInitialItems([], {
-      earlierCall,
-      thisCall: [{ role: "user", text: "Are you there?" }],
-    });
-    expect(both).toHaveLength(2);
-    expect(both[0]).toEqual(earlier!);
-    expect(both[1]?.text).toStartWith("## Conversation continuity");
-    expect(both[1]?.text).toContain("USER: Are you there?");
-    expect(both[1]?.text).not.toContain("It rang.");
   });
 
   test("tells the voice a stopped request is stopped, after the history and before continuity", () => {

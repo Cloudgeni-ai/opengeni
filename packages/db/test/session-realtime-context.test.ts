@@ -924,7 +924,7 @@ describe("session realtime transcript tail and continuity", () => {
       ...(maximumEntries ? { maximumEntries } : {}),
     });
 
-  test("a call keeps its own lines apart from those of a call just before it", async () => {
+  test("a new call starts from a call just before it until it has lines of its own", async () => {
     const value = await fixture();
     const base = Date.now();
     await runMode(
@@ -933,24 +933,29 @@ describe("session realtime transcript tail and continuity", () => {
       { baseMs: base },
     );
     // A connection prepared before the new call exists reads the same lines.
-    expect(said((await continuityAt(value, base + MINUTE)).earlierCall)).toEqual([
-      "user: first voice",
-      "assistant: first reply",
-    ]);
+    const first = ["user: first voice", "assistant: first reply"];
+    expect(said((await continuityAt(value, base + MINUTE)).earlierCall)).toEqual(first);
+    // The newest lines win when there are too many.
+    expect(said((await continuityAt(value, base + MINUTE, 1)).earlierCall)).toEqual([first[1]!]);
+    await openMode(value, [], { baseMs: base + MINUTE });
+    // What counts is when the call started, not when the lines are read.
+    const silent = await continuityAt(value, base + 60 * MINUTE);
+    expect(silent.thisCall).toEqual([]);
+    expect(said(silent.earlierCall)).toEqual(first);
+  });
+
+  test("a connection replaced during a call gets that call's lines alone", async () => {
+    const value = await fixture();
+    const base = Date.now();
+    await runMode(value, [transcript("user", "first voice")], { baseMs: base });
     await openMode(
       value,
       [transcript("user", "second voice"), transcript("assistant", "second reply")],
       { baseMs: base + MINUTE },
     );
-    // Read an hour into the call, as when its connection is replaced: what
-    // counts is when the call started, and its own lines always do.
     const later = await continuityAt(value, base + 60 * MINUTE);
-    expect(said(later.earlierCall)).toEqual(["user: first voice", "assistant: first reply"]);
     expect(said(later.thisCall)).toEqual(["user: second voice", "assistant: second reply"]);
-    // The newest lines win when there are too many.
-    const bounded = await continuityAt(value, base + 60 * MINUTE, 3);
-    expect(said(bounded.earlierCall)).toEqual(["assistant: first reply"]);
-    expect(said(bounded.thisCall)).toEqual(["user: second voice", "assistant: second reply"]);
+    expect(later.earlierCall).toEqual([]);
   });
 
   test("a call that ended more than five minutes ago gives a new call nothing", async () => {
