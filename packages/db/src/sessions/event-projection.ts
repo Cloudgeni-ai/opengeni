@@ -118,11 +118,12 @@ export function sessionEventTransferBytes(toolOutputPreview: boolean): SQL {
   const share = sql.raw(String(TOOL_OUTPUT_PREVIEW_SOURCE_SHARE));
   // offset 0 keeps the row serialized once instead of inlined. The payload is
   // read here anyway, so only a row the projection can preview (an object with
-  // an `output` and no encoded string) is planned below its exact size.
+  // an `output` it may cut and no encoded string) is planned below its exact size.
   return sql`(select case when ${toolOutputPreviewCandidate(schema.sessionEvents)}
         and jsonb_typeof(${schema.sessionEvents.payload}) = 'object'
         and (${schema.sessionEvents.payload} -> 'output') is not null
         and not tool_output_row.encoded
+        and not ${toolOutputStaysWhole(sql`${schema.sessionEvents.payload} -> 'output'`)}
       then least(tool_output_row.bytes, greatest(${ceiling}, tool_output_row.bytes / ${share}))
       else tool_output_row.bytes end
     from (select octet_length(tool_output_text.text)::bigint as bytes,
@@ -151,15 +152,42 @@ function toolOutputPreviewCandidate(
   )`;
 }
 
-/** Head and tail of a long string around an explicit omission marker. */
+/**
+ * Text a preview never cuts. A tool result that is JSON text decides what its
+ * row shows (failed, refused, the chat it started), and cut JSON can't be read.
+ * A private key is recognized, and hidden, only from its first line to its last.
+ */
+function toolOutputStaysWhole(output: SQL): SQL {
+  return sql`(select coalesce(left(tool_output_first.text, 256) ~ '^\\s*[[{]', false)
+      or position('PRIVATE KEY-----' in tool_output_whole.output::text) > 0
+    from (select ${output} as output offset 0) as tool_output_whole,
+      lateral (select case jsonb_typeof(tool_output_whole.output)
+        when 'string' then tool_output_whole.output #>> '{}'
+        else coalesce(
+          tool_output_whole.output #>> '{text}',
+          tool_output_whole.output #>> '{0,text}',
+          tool_output_whole.output #>> '{content,0,text}'
+        ) end as text offset 0) as tool_output_first)`;
+}
+
+/**
+ * Head and tail of a long string around an explicit omission marker. A reader
+ * hides credentials by their form, or by the name before them on their line, so
+ * a cut must not leave part of one: the head ends at white space and the tail
+ * starts on a new line (it is empty when it holds no line break).
+ */
 function toolOutputPreviewText(text: SQL): SQL {
   const max = sql.raw(String(TOOL_OUTPUT_PREVIEW_STRING_MAX_CHARS));
   const head = sql.raw(String(TOOL_OUTPUT_PREVIEW_HEAD_CHARS));
   const tail = sql.raw(String(TOOL_OUTPUT_PREVIEW_TAIL_CHARS));
-  const kept = sql.raw(String(TOOL_OUTPUT_PREVIEW_HEAD_CHARS + TOOL_OUTPUT_PREVIEW_TAIL_CHARS));
   return sql`case when char_length(${text}) <= ${max} then ${text}
-    else left(${text}, ${head}) || chr(10) || '…[' || (char_length(${text}) - ${kept})::text
-      || ' characters omitted from this preview]…' || chr(10) || right(${text}, ${tail})
+    else (select tool_output_ends.head || chr(10) || '…['
+        || (char_length(${text}) - char_length(tool_output_ends.head)
+          - char_length(tool_output_ends.tail))::text
+        || ' characters omitted from this preview]…' || chr(10) || tool_output_ends.tail
+      from (select regexp_replace(left(${text}, ${head}), '\\S+$', '') as head,
+          coalesce(substring(right(${text}, ${tail}) from '\\n(.*)$'), '') as tail
+        offset 0) as tool_output_ends)
     end`;
 }
 
@@ -209,7 +237,8 @@ function toolOutputPreviewValue(value: SQL, key: SQL | null, depth: number): SQL
 
 /**
  * The bounded preview of one tool-output payload. A payload that is not an
- * object with an `output`, holds an encoded string, or is within
+ * object with an `output`, holds an encoded string or text that is never cut
+ * (toolOutputStaysWhole), or is within
  * SESSION_EVENT_TOOL_OUTPUT_PREVIEW_MIN_BYTES, is exact. Otherwise every field but `output` is kept and the output keeps
  * its shape with long strings shortened (`shape: "structured"`). When that is
  * too wide or still exceeds the ceiling, a payload within the ceiling is exact
@@ -279,7 +308,9 @@ function toolOutputPreviewPayload(payload: SQLWrapper): SQL {
         tool_output_read.payload -> 'output' as output,
         jsonb_typeof(tool_output_read.payload) = 'object'
           and (tool_output_read.payload -> 'output') is not null
-          and not ${holdsEncodedString(sql.raw("tool_output_read.payload::text"))} as previewable
+          and not ${holdsEncodedString(sql.raw("tool_output_read.payload::text"))}
+          and not ${toolOutputStaysWhole(sql.raw("tool_output_read.payload -> 'output'"))}
+            as previewable
         from (select ${payload} || '{}'::jsonb as payload offset 0) as tool_output_read
         offset 0) as tool_output_source,
       lateral (select octet_length((${source})::text) as original_bytes offset 0)
