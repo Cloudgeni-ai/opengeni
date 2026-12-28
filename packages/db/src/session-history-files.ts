@@ -26,12 +26,13 @@ const LARGE_ITEM_STORED_BYTES = 2_000;
 /** An item's exact text, with the version of the encoding it is stored in. */
 export type StoredHistoryItem = { id: string; codec: number | null; item: string };
 
+/** Only the ID finds the rows, as for the answers of code calls. */
 const samePage = (scope: SessionArchiveScope, page: readonly StoredHistoryItem[]) => sql`
   json_to_recordset(${JSON.stringify(page)}::json) as stored(id uuid, codec integer, item text)
-  where h.workspace_id = ${scope.workspaceId}::uuid and h.session_id = ${scope.sessionId}::uuid
-    and h.id = stored.id and not h.active and h.item_file_id is null
+  where h.id = stored.id and (h.workspace_id = ${scope.workspaceId}::uuid
+    and h.session_id = ${scope.sessionId}::uuid and not h.active and h.item_file_id is null
     and h.item_codec_version is not distinct from stored.codec
-    and h.item_ordered::text = stored.item`;
+    and h.item_ordered::text = stored.item) is true`;
 
 /**
  * What stays of a moved item: the fields that readers of old rows look at, and
