@@ -1,3 +1,4 @@
+import { everyDayOfMonth, SCHEDULE_DAY_OF_MONTH_FIELDS } from "./scheduled-tasks/day-of-month";
 import type { ScheduledTaskScheduleSpec } from "./scheduled-tasks/schedule";
 
 /**
@@ -26,7 +27,10 @@ export function targetMoment(value: Date | string | null | undefined): string | 
 type CalendarSchedule = Extract<ScheduledTaskScheduleSpec, { type: "calendar" }>;
 type Weekday = NonNullable<CalendarSchedule["daysOfWeek"]>[number];
 
-/** Typed by the schedule contract, so a weekday added or renamed there fails here. */
+/**
+ * In the order a list of them reads. Typed by the schedule contract, so a
+ * weekday added or renamed there fails here.
+ */
 const WEEKDAY_WORDS: Record<Lowercase<Weekday>, string> = {
   monday: "Mondays",
   tuesday: "Tuesdays",
@@ -39,7 +43,8 @@ const WEEKDAY_WORDS: Record<Lowercase<Weekday>, string> = {
 const WEEKDAYS: ReadonlyMap<string, string> = new Map(Object.entries(WEEKDAY_WORDS));
 
 /** An instant as the API takes one: a date and time with its UTC offset. */
-const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+const INSTANT =
+  /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
 /** An IANA zone name or offset; nothing that could pose as more of the sentence. */
 const TIME_ZONE = /^[A-Za-z0-9_+\-/:]{1,64}$/;
 
@@ -53,9 +58,16 @@ const INTERVAL_UNITS = [
 const whole = (value: unknown, min: number, max: number): value is number =>
   Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max;
 
+/** Whether "2027-02-28" is on the calendar: `Date` reads 30 February as 2 March. */
+function realDay(day: string): boolean {
+  const date = new Date(`${day}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(day);
+}
+
 /** `targetMoment`, with the seconds when there are any: a schedule runs on them. */
 function scheduleMoment(value: unknown): string | undefined {
-  if (typeof value !== "string" || !INSTANT.test(value)) return undefined;
+  const day = typeof value === "string" ? INSTANT.exec(value)?.[1] : undefined;
+  if (typeof value !== "string" || !day || !realDay(day)) return undefined;
   const text = targetMoment(value);
   const seconds = new Date(value).getUTCSeconds();
   return seconds === 0 ? text : text?.replace(/ UTC$/, `:${String(seconds).padStart(2, "0")} UTC`);
@@ -74,7 +86,8 @@ function weekdayWords(value: unknown): string | undefined {
     days.add(day);
   }
   if (days.size === WEEKDAYS.size) return "Every day";
-  const words = [...days];
+  // In week order: the same days listed another way are no change.
+  const words = [...WEEKDAYS.values()].filter((day) => days.has(day));
   const last = words.pop()!;
   return words.length > 0 ? `${words.join(", ")} and ${last}` : last;
 }
@@ -92,12 +105,19 @@ function weekdayWords(value: unknown): string | undefined {
 export function scheduleSummary(schedule: unknown): string | undefined {
   if (!schedule || typeof schedule !== "object") return undefined;
   const spec = schedule as Record<string, unknown>;
-  // No schedule runs on days of the month; the API refuses them.
-  if ((spec.daysOfMonth ?? spec.dayOfMonth ?? null) !== null) return undefined;
+  // No schedule runs on days of the month. As the API reads them: every day of
+  // the month restricts nothing, and anything less is refused.
+  for (const field of SCHEDULE_DAY_OF_MONTH_FIELDS)
+    if (spec[field] !== undefined && !everyDayOfMonth(spec[field])) return undefined;
   switch (spec.type) {
     case "manual":
-      return "Only when started";
+      // Sent with a time or days, it isn't one the API takes.
+      return Object.keys(spec).length === 1 ? "Only when started" : undefined;
     case "once": {
+      // Its time has its own offset, so the zone changes nothing, but the API
+      // refuses one that is no text.
+      const { timeZone = "UTC" } = spec;
+      if (typeof timeZone !== "string" || timeZone === "") return undefined;
       const at = scheduleMoment(spec.runAt);
       return at && `Once, ${at}`;
     }

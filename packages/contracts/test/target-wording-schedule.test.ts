@@ -15,7 +15,13 @@ const change = (before: unknown, schedule: unknown) =>
 describe("a schedule in words", () => {
   test.each([
     [on(["FRIDAY"]), "Fridays at 09:00 (UTC)"],
-    [on(["FRIDAY", "MONDAY"]), "Fridays and Mondays at 09:00 (UTC)"],
+    [on(["SUNDAY", "FRIDAY", "MONDAY"]), "Mondays, Fridays and Sundays at 09:00 (UTC)"],
+    [{ ...on(["MONDAY"]), daysOfMonth: "*" }, "Mondays at 09:00 (UTC)"],
+    [{ ...on(["MONDAY"]), daysOfMonth: [] }, "Mondays at 09:00 (UTC)"],
+    [{ ...daily, daysOfMonth: [{ start: 1, end: 31 }] }, "Every day at 09:00 (UTC)"],
+    [{ ...hourly, dayOfMonth: null }, "Every hour"],
+    // The API drops a field it doesn't know, so the words are what is saved.
+    [{ ...daily, days_of_week: ["MONDAY"] }, "Every day at 09:00 (UTC)"],
     [on(["TUESDAY", "THURSDAY", "SUNDAY"]), "Tuesdays, Thursdays and Sundays at 09:00 (UTC)"],
     [on(WEEK), "Every day at 09:00 (UTC)"],
     [daily, "Every day at 09:00 (UTC)"],
@@ -27,6 +33,7 @@ describe("a schedule in words", () => {
     [{ type: "manual" }, "Only when started"],
     [{ type: "once", runAt: "2027-01-05T08:30:00+01:00" }, "Once, 5 Jan 2027, 07:30 UTC"],
     [{ type: "once", runAt: "2027-01-05T08:30:15Z" }, "Once, 5 Jan 2027, 08:30:15 UTC"],
+    [{ type: "once", runAt: "2028-02-29T23:59:00Z" }, "Once, 29 Feb 2028, 23:59 UTC"],
     [{ type: "interval", everySeconds: 86_400 }, "Every day"],
     [{ type: "interval", everySeconds: 5400 }, "Every 90 minutes"],
     [{ type: "interval", everySeconds: 61 }, "Every 61 seconds"],
@@ -89,6 +96,16 @@ describe("a schedule that can't be worded exactly", () => {
     ["a start with no offset", { ...hourly, startAt: "2027-01-01T00:00:00" }],
     ["a null end", { ...hourly, endAt: null }],
     ["a run with no offset", { type: "once", runAt: "2027-01-01T00:00:00" }],
+    ["a run on 30 February", { type: "once", runAt: "2027-02-30T09:00:00Z" }],
+    ["a run on 29 February of a common year", { type: "once", runAt: "2027-02-29T09:00:00Z" }],
+    ["a run in month 13", { type: "once", runAt: "2027-13-01T09:00:00Z" }],
+    ["a run at 24:00", { type: "once", runAt: "2027-01-05T24:00:00Z" }],
+    ["a run with a short offset", { type: "once", runAt: "2027-01-05T09:00:00+0100" }],
+    ["a run with an empty time zone", { type: "once", runAt: "2027-01-05T09:00Z", timeZone: "" }],
+    ["a start on 31 April", { ...hourly, startAt: "2027-04-31T00:00:00Z" }],
+    ["an end on 31 February", { ...hourly, endAt: "2027-02-31T00:00:00Z" }],
+    ["both day-of-month fields", { ...daily, daysOfMonth: "*", dayOfMonth: 1 }],
+    ["manual with an hour", { type: "manual", hour: 9 }],
     ["an unknown type", { type: "cron" }],
     ["nothing", null],
   ])("%s has no wording, and the API refuses it", (_, schedule) => {
@@ -122,6 +139,13 @@ describe("an update of a schedule on its approval", () => {
 
   test("the same days written differently are no change", () => {
     expect(change(on(["MONDAY"]), on([" monday"]))).toEqual([]);
+    expect(change(on(["MONDAY", "FRIDAY"]), on(["FRIDAY", "MONDAY"]))).toEqual([]);
+  });
+
+  test("a date that doesn't exist is a change, not the day it would roll over to", () => {
+    const once = (runAt: string) => ({ type: "once", runAt });
+    const [row] = change(once("2027-03-02T09:00:00Z"), once("2027-02-30T09:00:00Z"));
+    expect(row!.after).toContain("2027-02-30T09:00:00Z");
   });
 
   test("a new end alone is a change", () => {
