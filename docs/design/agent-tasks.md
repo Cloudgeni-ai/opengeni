@@ -924,11 +924,11 @@ the nearest on the way up, and is told of the task below.
 - **The workspace alone decides.** Where it is on, every chat that has goals has both tools,
   chats started by another chat too. There is no capability of their own: an agent without
   `goals` doesn't have them, since the owner of a task is kept going on it by a goal. No stored
-  or default selection of tools holds them, so a selection made while tasks were off needs no
-  change, and none names them while they are. The deployment's list of allowed tools still applies.
+  or default selection of tools holds them, so none has to change when tasks are turned on or
+  off. The deployment's list of allowed tools still applies.
 - **Off means unchanged.** No tool, no parameter on `session_create`, no text, no
-  event and no route. A test compares every tool list, first request, event and API
-  answer with today's, byte for byte.
+  event and no route. Tests hold that the tool list, every tool's schema and a chat's requests
+  are the same as without the two tools, and that nothing is searched or sent.
 - Products that embed Opengeni see nothing until they turn it on for a workspace.
   Their users' chats stay apart through `agentAccess`.
 - **Turning it on doesn't change requests already sent.** New chats have the tools
