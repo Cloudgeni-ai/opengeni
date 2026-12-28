@@ -1164,78 +1164,107 @@ differs a good deal from time to time.
 an empty query.
 ## The bar, written before anything is measured
 
-**Real work.** One top-level chat and everything under it works with tasks for five working days.
-It is compared with its own previous 14 days, by the same script and the same rules. During
-the five days an outside tracker gets the issue and the closing comment, and the coordination
-goes in tasks. Otherwise both are paid for.
+Tasks are turned on for real chats only if the staged work shows a clear gain, and kept only if real
+work then meets every bar.
 
-**Chats that go without tasks in the same days** are measured in the same way, so that a change
-that has nothing to do with tasks shows. They are every other top-level chat with at least 10
-chats that had a turn in the 14 days before, and that starts or messages a worker in the five
-days. The list is written down before any cost is read. Each is also shown by itself, so that one
-large group doesn't decide the result.
+### Staged work
 
-**The staged work comes first.** Tasks are turned on for real chats only when all the staged
-pieces are finished with tasks, with no work lost or done twice.
-
-**Staged work.** About ten fixed pieces of work are each done both ways, in throwaway chats on
-one fixed model. They include an owner that is stopped halfway, a compaction, a changed
-request and a "done" that is wrong. This is where the two ways meet the same conditions, which
-real work never gives.
+About ten fixed pieces of work are done with tasks and without, in throwaway chats on one fixed
+model, from the same files and the same first message. They include an owner that is stopped
+halfway, a compaction, a changed request and a "done" that is wrong. This is where the two ways meet
+the same conditions, which real work never gives. Each piece has checks of its result that the chats
+don't see. A run passes when all its checks do, no work is lost, and none is done twice by two owners.
 
 **A pilot comes first:** a job split among three workers, and an owner that is stopped halfway,
-each run twice with tasks and twice without. If tasks neither cost less in those eight runs nor
-finish a piece correctly that fails without them, the comparison stops there.
+each run twice with tasks and twice without. It shows the price and how much two equal runs differ.
+If tasks neither cost less in those eight runs nor pass one that fails without them, the comparison
+stops there. The eight runs are left out of the result, since they are seen first.
 
-**A clear gain in the staged work** is, over all the pieces together:
+**Then each piece is run three times each way,** in mixed order. With ten pieces that is 30 runs each way.
 
-- no hidden check fails with tasks that passes without them,
-- and either the total cost is at least 15% lower, or tasks finish pieces correctly that fail
-  without them.
+Both of these must hold before a real chat gets tasks:
 
-Anything less, and tasks stay off for real chats. A piece has hidden checks of its result that the
-chats don't see. Work that is lost, or done twice by two owners, counts as a failed check. The
-cost is that of every chat in the run, at list price, with the tools' texts in it.
+1. **Tasks work.** Every piece passes in at least two of its three runs with tasks, and none fails because
+   of a fault in tasks. Such a fault is corrected, and all the runs of that piece are done again.
+2. **There is a clear gain,** in one of two ways:
+   - **Better:** at least 5 more of the 30 runs pass with tasks than without. If both ways fail equally often,
+     one run in ten, luck gives that in 3% of comparisons, and in 7% at two in ten.
+   - **Cheaper:** the total cost is at least 15% lower, and lower in at least 8 of the 10 pieces. No more than
+     2 fewer runs pass with tasks than without.
 
-**A finished handover** is that one chat turns to another and later hears back from it. To turn to
-a chat is to start it, or to send it a message or a steer. The handover ends with the last answer
-before the first chat turns to the other again. Between a chat and one it started, the asker is
-the one that started it. Between others, it is the one that wrote first. A new task and its result
-count as the same two contacts, so the definition is the same with tasks and without. It is worked
-out from who wrote to whom and when, never from the text.
+The cost of a run is that of every chat in it, at list price, with the tools' texts in it.
+
+### Real work
+
+One top-level chat and everything under it works with tasks for five working days. It is compared
+with its own previous 14 days, by the same script and the same rules. During the five days an outside
+tracker gets the issue and the closing comment, and the coordination goes in tasks. Otherwise both
+are paid for. The chat is chosen before its cost in the 14 days is read.
+
+**Chats that go without tasks in the same days** are measured in the same way. They are every other
+top-level chat with at least 10 chats that had a turn in the 14 days before, and that starts or
+messages a worker in the five days. The list is written down before any cost is read. **A change counts only
+as far as it goes beyond the median change of these chats,** so that one that has nothing to do with
+tasks isn't taken for a gain. Each is also shown by itself.
+
+**A contact** is everything one chat gives another in one call, message, steer or result. Ten tasks to the
+same chat in one call are one contact, and so are ten results in one piece of news. A changed text, a
+task opened again and a task given back are contacts like the message they replace. A note isn't
+one, but what it costs is counted.
+
+**A finished handover** is that one chat turns to another and later hears back from it. To start a chat is
+to turn to it. The handover ends with the last answer before the first chat turns to the other again.
+Between a chat and one it started, the asker is the one that started it. Between others, it is the one
+that wrote first. It is worked out from who gave what to whom and when, never from the text. Each
+handover is followed for two days in both periods, and the last two days of the five are followed after they end.
 
 Its weak point: two handovers in a row between the same chats may be one piece of work that goes
 on. The records can't tell, and the error is the same in both periods only if tasks don't change
 how often chats turn to each other again. So contacts per handover are shown beside it.
 
-**Counted per finished handover:** tokens that messages, child results, task news, tracker calls
-and chat reads put into any chat, plus every token of turns that did nothing but coordinate. Such
-a turn was started only by other chats, and used only tools for chats, goals, tasks and the
-tracker. The saving is always shown as a share of all cost too, since a large part of a small
-number is still small.
+**Coordination tokens** are
 
-**The standing cost is counted too.** The tools are in every request. Their price, with caching, in
+- messages, child results and task news that reach a chat, and the item after compaction,
+- calls that read chats or use the tracker, and `task_set` and `task_read`, with their answers,
+- and every token of a turn that no person started and that used only tools for chats, goals, tasks and
+  the tracker, whatever started it.
+
+They are shown with and without the tracker, since using it less saves by itself. The saving is always
+shown as a share of all cost too, since a large part of a small number is still small.
+
+**The tools' texts are counted too.** They are in every request. Their price, with caching, in
 dollars at list price, is taken from the saving before it is judged. One variant leaves
 the tools behind tool search in chats that have no tasks, and is compared with the other.
 
 | Keep it only if all hold | Bar |
 | --- | --- |
 | Work lost, or done twice by two owners | None |
-| Time from a stop until the work goes on | Median not above 15 minutes, and none over 60 |
+| Time from a failure until the work goes on | None over 60 minutes, and the median at most 10 minutes longer than before |
 | Coordination tokens per finished handover | At least 25% lower, and the 95% interval entirely below zero |
-| Total cost with the standing cost counted | Lower |
+| Total cost per finished handover, with the tools' texts | Lower |
 | Wakes per finished handover | At least 15% fewer |
 | Reads of a chat's own orders and history per compaction | At least 50% fewer |
-| Handovers opened again or corrected by a person | Not more than 10% above today, relatively |
-| Median time from handover to accepted result | Not more than 10% longer |
+| Finished handovers sent back because something was wrong | Not more than 10% above today, relatively |
+| Median time from the first contact to the last answer | Not more than 10% longer |
 
-**How lost work is counted in real work:** at the end, every handover without an answer for 6 hours
-is read, and so is every open task that stands still. Most handovers without an answer need none.
-
-**How the time from a stop is counted:** from when a chat with unanswered work fails, is stopped or
-runs out of capacity, until its next tool call or message, or until another chat writes to it. A
-chat that somebody stopped on purpose is left out. These two bars only guard against tasks making
-things worse. Stops are too few in five days to show that they make things better.
+- **The 95% interval** is drawn over days, not over single handovers, since those in one group of chats
+  depend on each other.
+- **Total cost per day** is shown beside the cost per handover.
+- **Lost work** is found by reading, at the end, every handover without an answer after two days and every
+  open task that stands still. Most handovers without an answer need none.
+- **Work done twice** is found by reading both chats wherever work changed owner after it had begun, and in the
+  sample below.
+- **Sent back** is judged by reading 50 finished handovers from each period, drawn at random. The questions
+  are written down first, and the same chat judges both periods.
+- **The time from a failure** runs from when a chat with unanswered work fails until its next tool call, or until
+  another chat takes over the work. That another chat writes to it isn't enough. Failures are few, so each is
+  read. This bar only guards against tasks making things worse.
+- **Chats without capacity** are shown separately, against the 14 days before, without a bar, since tasks can't
+  give capacity. Each that lasts over 60 minutes is read, to see whether the chats that waited for it were told.
+- **A chat that a person or another chat stopped** isn't counted, since somebody decided it. That its work
+  isn't lost is covered by the first bar.
+- **In the chats without tasks only numbers are read.** So the bars that need reading compare with the same
+  chats' previous 14 days alone.
 
 **Also reported, without a bar:** how large a share of all handovers became tasks, how long changes waited for a
 running owner, and how long finished results lay unread while the asker was idle, waiting for the rest of the group. If
