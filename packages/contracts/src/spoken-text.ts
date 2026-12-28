@@ -64,7 +64,7 @@ function addressWord(address: string): string {
   return LINK;
 }
 
-/** The site's own front page is a name people say, so it stays: `https://example.com/`. */
+/** The site's own front page is a name people say: `https://example.com/` keeps it before the word. */
 function siteName(address: string): string | null {
   const host = /^(?:https?:\/\/)?(?:www\.)?((?:[a-z][a-z-]*\.){1,2}[a-z]{2,})\/?$/i.exec(
     address,
@@ -80,17 +80,25 @@ function markdownAddress(target: string): string | null {
 function linkText(match: string, label: string, target: string): string {
   const address = markdownAddress(target);
   if (address === null) return match;
-  const text = label.trim();
   const word = addressWord(address);
-  if (text === "" || text === IMAGE || isAddressLabel(text)) return word;
-  // An address with its scheme is replaced below, and a mail address is said.
-  if (isWholeAddress(text) || /^mailto:/i.test(address)) return text;
+  // An image inside a link: the link is what opens, so its word is the one.
+  const text = label.trim().replace(/\s*\((?:image|file)\)$/, "");
+  if (text === "" || isAddressLabel(text)) return word;
+  // An address with its scheme gets its word below, and a mail link opens
+  // nothing in the chat.
+  if (isWholeAddress(text) || /\bhttps?:\/\/\S+$/i.test(text) || /^mailto:/i.test(address)) {
+    return text;
+  }
   return `${text} ${word}`;
 }
 
 function imageText(match: string, label: string, target: string): string {
-  if (markdownAddress(target) === null) return match;
-  return label.trim() || IMAGE;
+  const address = markdownAddress(target);
+  if (address === null) return match;
+  // Files of any kind are shown this way too, such as a PDF or a recording.
+  const word = addressWord(address) === FILE ? FILE : IMAGE;
+  const text = label.trim();
+  return text === "" || isAddressLabel(text) || isWholeAddress(text) ? word : `${text} ${word}`;
 }
 
 function bareAddress(match: string, open: string | undefined, close: string | undefined): string {
@@ -119,7 +127,8 @@ function bareAddress(match: string, open: string | undefined, close: string | un
   ) {
     return match;
   }
-  const word = siteName(address) ?? addressWord(address);
+  const site = siteName(address);
+  const word = site ? `${site} ${LINK}` : addressWord(address);
   return `${open && !close ? open : ""}${word}${close && !open ? close : ""}${rest}`;
 }
 

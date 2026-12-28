@@ -368,7 +368,7 @@ describe("session Codex realtime broker", () => {
       'Where a text has "(link)", "(file)", "(image)" or "(chat)", an address was left out for you: the words just before it, if any, are what the user can open in the chat.',
     );
     expect(captured?.instructions).toContain(
-      "If it isn't, you got no link: say so, and never say that it is in the chat.",
+      "If it isn't, never say that it is in the chat: say that you don't have it, and pass the request to the backend unless it has just answered that there is none.",
     );
     // A transcript that turns the agent's name into a similar one still
     // addresses the agent.

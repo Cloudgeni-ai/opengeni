@@ -39,21 +39,25 @@ describe("text for a realtime voice", () => {
     ["«https://example.com/a/b»", "«(link)»"],
     ["mailto:kari@example.com?subject=Roof", "kari@example.com"],
     ["[Kari](mailto:kari@example.com)", "Kari"],
-    ["[https://example.com](https://example.com/a/b)", "example.com"],
+    ["[https://example.com](https://example.com/a/b)", "example.com (link)"],
   ])("an address without a label becomes a short word: %s", (text, spoken) => {
     expect(spokenLinkText(text)).toBe(spoken);
   });
 
   test.each([
-    ["https://www.example.com", "example.com"],
-    ["Order at https://example.com/.", "Order at example.com."],
+    ["https://www.example.com", "example.com (link)"],
+    ["[https://www.example.com](https://www.example.com)", "example.com (link)"],
+    ["[See https://www.example.com](https://www.example.com)", "See example.com (link)"],
+    ["Order at https://example.com/.", "Order at example.com (link)."],
   ])("a site's front page keeps its name: %s", (text, spoken) => {
     expect(spokenLinkText(text)).toBe(spoken);
   });
 
   test.each([
-    ["![The roof](https://example.com/roof.png)", "The roof"],
-    [`![](artifact:${ID})`, "(image)"],
+    ["![The roof](https://example.com/roof.png)", "The roof (image)"],
+    ["![](https://example.com/roof.png)", "(image)"],
+    [`![Quarterly report](artifact:${ID})`, "Quarterly report (file)"],
+    [`![](artifact:${ID})`, "(file)"],
     ["[![The roof](https://example.com/s.png)](https://example.com/roof)", "The roof (link)"],
     ["data:image/png;base64,iVBORw0KGgo=", "(image)"],
   ])("an image becomes its description: %s", (text, spoken) => {
