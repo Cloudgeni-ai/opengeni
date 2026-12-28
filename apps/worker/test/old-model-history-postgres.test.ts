@@ -175,8 +175,13 @@ async function colleague(chat: OldChat): Promise<string> {
   return subjectId;
 }
 
-const fork = async (chat: OldChat, storage: object | null, sourceEventId?: string) => {
-  const actorSubjectId = await colleague(chat);
+const fork = async (
+  chat: OldChat,
+  storage: object | null,
+  sourceEventId?: string,
+  actor?: string,
+) => {
+  const actorSubjectId = actor ?? (await colleague(chat));
   const operationKey = `fork-${crypto.randomUUID()}`;
   return await forkWithStoredHistory(
     { db: client.db, objectStorage: storage as ObjectStorage | null },
@@ -356,10 +361,88 @@ describe("old model history of live chats", () => {
     expect(
       (await itemsOf({ ...chat, sessionId: copy.sessionId })).map((row) => [row.item, row.file]),
     ).toEqual(before.map((row) => [row.item, null]));
-    expect(await filesOf(chat)).toEqual([]);
-    expect((await old.queuedObjects()).get(file!.key)).toBe(true);
+    // The copy in storage stays, and the next pass compares it and uses it again.
+    expect(await filesOf(chat)).toEqual([{ ...file!, moved: false }]);
+    expect(await worker("move", storage).pass()).toMatchObject({
+      movedRows: LARGE,
+      comparedFiles: 0,
+      differentRows: 0,
+    });
+    expect(await itemsOf(chat)).toEqual(moved);
+    expect(await filesOf(chat)).toEqual([file!]);
+    expect((await old.queuedObjects()).size).toBe(0);
     expect(objects.size).toBe(1);
   }, 120_000);
+
+  test("somebody without access to the chat reads nothing from storage", async () => {
+    const [chat, other] = [await compactedChat(), await compactedChat()];
+    const { storage } = memoryStorage();
+    await worker("move", storage).pass();
+    const moved = await itemsOf(chat);
+    let reads = 0;
+    const counted = {
+      ...storage,
+      headObject: async (key: string) => {
+        reads += 1;
+        return await storage.headObject(key);
+      },
+    };
+    await expect(fork(chat, counted, undefined, await colleague(other))).rejects.not.toMatchObject({
+      status: 503,
+    });
+    expect(reads).toBe(0);
+    expect(await itemsOf(chat)).toEqual(moved);
+    await fork(chat, counted);
+    expect(reads).toBeGreaterThan(0);
+  }, 120_000);
+
+  test("storage that fails halfway through a fork leaves every item whole or in its file", async () => {
+    const chat = await compactedChat();
+    const before = await itemsOf(chat);
+    const { storage } = memoryStorage();
+    await worker("move", storage, 4).pass();
+    const files = await filesOf(chat);
+    expect(files.length).toBeGreaterThan(1);
+    const failing = {
+      ...storage,
+      headObject: async (key: string) => {
+        if (key === files.at(-1)!.key) throw new Error("down");
+        return await storage.headObject(key);
+      },
+    };
+    await expect(fork(chat, failing)).rejects.toMatchObject({ status: 503 });
+    const half = await itemsOf(chat);
+    expect(half.filter((row) => row.file)).toHaveLength(files.at(-1)!.items);
+    expect(half.filter((row) => !row.file)).toEqual(
+      before.filter((_, index) => !half[index]!.file),
+    );
+    const copy = await fork(chat, storage);
+    expect((await itemsOf({ ...chat, sessionId: copy.sessionId })).map((row) => row.item)).toEqual(
+      before.map((row) => row.item),
+    );
+  }, 120_000);
+
+  test("forks while the items are being moved out copy them whole", async () => {
+    const chat = await compactedChat();
+    const before = await itemsOf(chat);
+    const whole = before.map((row) => row.item);
+    const { storage } = memoryStorage();
+    const { pass } = worker("move", storage, 4);
+    const people = [await colleague(chat), await colleague(chat)];
+    for (let round = 0; round < 6; round += 1) {
+      const [, ...copies] = await Promise.all([
+        pass(),
+        ...people.map((person) => fork(chat, storage, undefined, person)),
+      ]);
+      for (const copy of copies) {
+        const { sessionId } = copy as { sessionId: string };
+        expect((await itemsOf({ ...chat, sessionId })).map((row) => row.item)).toEqual(whole);
+      }
+    }
+    expect(await pass()).toMatchObject({ differentRows: 0, failedChats: 0 });
+    await fork(chat, storage);
+    expect(await itemsOf(chat)).toEqual(before);
+  }, 180_000);
 
   test("a fork at an old message finds it although its text had moved", async () => {
     const chat = await old.agedChat(async (created) => {
@@ -484,13 +567,15 @@ describe("old model history of live chats", () => {
       };
       const report = await scrub(between, chat, false);
       expect(forked).toBe(true);
-      expect(await filesOf(chat)).toEqual([]);
+      expect(await filesOf(chat)).toMatchObject([{ moved: false }]);
       expect(report.failures).toEqual([
         { sessionId: chat.sessionId, table: "model_history_files", code: "stored_file_changed" },
       ]);
       expect(JSON.stringify(await itemsOf(chat)).includes(TOKEN)).toBe(down);
       expect((await scrub(storage, chat, false)).failures).toEqual([]);
       expect(JSON.stringify(await itemsOf(chat))).not.toContain(TOKEN);
+      expect(await pass()).toMatchObject({ movedRows: 1, differentRows: 0 });
+      expect((await scrub(storage, chat, true)).tables.model_history_files!.rowsMatched).toBe(0);
     },
     120_000,
   );

@@ -216,9 +216,10 @@ export function sessionForkNeedsFiles(error: unknown): Set<string> | null {
 }
 
 /**
- * Put a moved file's items back in their rows and forget the file, in one
- * transaction. They stay from then on. False when the file is gone or was
- * scrubbed in the meantime.
+ * Put a moved file's items back in their rows, in one transaction. The file
+ * stays: the next pass compares it with the rows and moves them out again.
+ * False when it was already done, or the file is gone or was scrubbed in the
+ * meantime.
  */
 export async function putSessionHistoryBack(
   db: Database,
@@ -264,7 +265,7 @@ export async function putSessionHistoryBack(
     }
     const different = Math.max(rows, file.rows) - restored;
     if (different !== 0) throw new StoredFileMismatchError(different);
-    await tx.execute(sql`delete from session_history_files
+    await tx.execute(sql`update session_history_files set moved_at = null
       where workspace_id = ${scope.workspaceId}::uuid and id = ${file.id}::uuid`);
     return true;
   });

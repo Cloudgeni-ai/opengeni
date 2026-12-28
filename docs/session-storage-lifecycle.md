@@ -893,9 +893,9 @@ moved item from becoming live again. The web chat shows events, not these rows.
 
 **A fork needs the items back.** Copying a chat, or forking it at an old message,
 copies old rows too. The database then refuses with the files it needs
-(`OGF04`), the API puts those items back in the source chat, forgets the files and
-forks again. If object storage is down, only that fork fails, with a 503. Items that
-were put back stay in PostgreSQL.
+(`OGF04`), the API puts those items back in the source chat and forks again. If
+object storage is down, only that fork fails, with a 503. The files stay, and the next
+pass compares them with the rows and moves the items out again.
 
 **How it is proved, and turning it on.** The steps are those of
 [old technical events](#old-technical-events), with files under
