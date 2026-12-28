@@ -194,6 +194,7 @@ export function SessionRealtimeControl(props: {
       onRetryAudibleOutput={realtime.retryAudibleOutput}
       onSetInputMuted={realtime.setInputMuted}
       onSetOutputMuted={realtime.setOutputMuted}
+      onHearVoiceAgain={realtime.hearVoiceAgain}
       video={realtime.video}
       onShareVideo={async (kind) => {
         if (kind === null) {

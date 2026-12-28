@@ -123,6 +123,11 @@ export function RealtimeVoiceControl(props: {
   onSetInputMuted: (muted: boolean) => void;
   onSetOutputMuted: (muted: boolean) => void;
   /**
+   * Hear the voice again after the person asked it to be quiet
+   * (`snapshot.voiceQuiet`). Needed where the deployment has the spoken stop.
+   */
+  onHearVoiceAgain?: (() => void) | undefined;
+  /**
    * Live video on the call; the camera and screen buttons show while it is
    * available, and what is shared (`track`) shows live in a floating tile.
    */
@@ -214,8 +219,14 @@ export function RealtimeVoiceControl(props: {
   // and another try is in the menu. Only a microphone the person has to allow
   // or plug in waits for them: then trying again is the main action.
   const retryIsMain = retryConnection && MICROPHONE_WAITS_FOR_PERSON.has(props.snapshot.microphone);
+  // Silence that isn't explained looks like a broken call, so this comes before
+  // everything else the row could say.
+  const voiceQuiet = modeOwned && !busy && props.snapshot.voiceQuiet === true;
   const audioBlocked =
-    !busy && props.snapshot.audibleOutput === "blocked" && !props.snapshot.outputMuted;
+    !busy &&
+    !voiceQuiet &&
+    props.snapshot.audibleOutput === "blocked" &&
+    !props.snapshot.outputMuted;
   // A call that ended in a failure keeps its reason on screen, not only in a
   // tooltip or the model menu, until the user starts again or changes model.
   const startFailed = props.snapshot.status === "error" && !modeOwned;
@@ -292,7 +303,7 @@ export function RealtimeVoiceControl(props: {
   }, [startFailed]);
   // Planned replacements are over within a moment; a call that is really
   // reconnecting says so in words, not only by its spinner.
-  const reconnecting = modeOwned && !audioBlocked && status.phase === "reconnecting";
+  const reconnecting = modeOwned && !audioBlocked && !voiceQuiet && status.phase === "reconnecting";
   const [reconnectingShown, setReconnectingShown] = useState(false);
   useEffect(() => {
     if (!reconnecting) return;
@@ -306,15 +317,20 @@ export function RealtimeVoiceControl(props: {
   // Connected but silent on one side (no microphone sound, or a reply that
   // never played).
   const audioFlowIssue =
-    !audioBlocked && props.snapshot.status === "active" && status.phase === "blocked";
-  const showCameraDenied = cameraDenied && modeOwned;
+    !audioBlocked &&
+    !voiceQuiet &&
+    props.snapshot.status === "active" &&
+    status.phase === "blocked";
+  const showCameraDenied = cameraDenied && modeOwned && !voiceQuiet;
   // A call that goes on while it says that something is wrong. On a phone the
   // words need the row, but the person can still be heard: muting stays.
   const liveNotice = showCameraDenied
     ? "camera"
-    : modeOwned && (audioBlocked || audioFlowIssue)
-      ? "sound"
-      : undefined;
+    : voiceQuiet
+      ? "quiet"
+      : modeOwned && (audioBlocked || audioFlowIssue)
+        ? "sound"
+        : undefined;
   const callHasWords = busy || showReconnecting || liveNotice !== undefined;
   useComposerFooterSignal("realtime-attention", callHasWords || (startFailed && !failureDismissed));
   useComposerFooterSignal("realtime-busy", callHasWords);
@@ -555,6 +571,23 @@ export function RealtimeVoiceControl(props: {
         >
           <span className="og-realtime-notice-text line-clamp-2 max-w-40 text-right">
             {t("realtime.realtimeControl.tapToHearReplies")}
+          </span>
+        </button>
+      ) : null}
+      {voiceQuiet ? (
+        // The status region below reads it out.
+        <button
+          type="button"
+          data-realtime-attention=""
+          data-testid="realtime-voice-quiet"
+          onClick={() => props.onHearVoiceAgain?.()}
+          className="og-realtime-voice-quiet group/quiet mr-1.5 inline-flex min-w-0 items-center gap-1.5 rounded-og-sm px-1 pointer-coarse:min-h-11 text-og-xs font-medium leading-tight text-og-fg-muted outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/45"
+        >
+          <span className="og-realtime-notice-text line-clamp-2 max-w-40 text-right">
+            {t("realtime.realtimeControl.voiceQuiet")}
+          </span>{" "}
+          <span className="shrink-0 text-og-fg underline underline-offset-2 group-hover/quiet:no-underline">
+            {t("realtime.realtimeControl.voiceQuietTurnOn")}
           </span>
         </button>
       ) : null}

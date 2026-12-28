@@ -745,6 +745,10 @@ export function useSessionRealtime(options: {
   const setOutputMuted = useCallback((muted: boolean) => {
     controllerRef.current?.setOutputMuted(muted);
   }, []);
+  /** Hear the voice again after it was asked to be quiet (`snapshot.voiceQuiet`). */
+  const hearVoiceAgain = useCallback(() => {
+    controllerRef.current?.hearVoiceAgain?.();
+  }, []);
   /**
    * Share a camera or screen track on the call, or stop with null. The call
    * owns the track from here and stops it when sharing ends.
@@ -831,6 +835,7 @@ export function useSessionRealtime(options: {
     retryAudibleOutput,
     setInputMuted,
     setOutputMuted,
+    hearVoiceAgain,
     setVideoSource,
     /** Live video on the call: whether it can be shared now and what is shared. */
     video: snapshot.video ?? { available: false, source: null },

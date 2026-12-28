@@ -16,10 +16,13 @@ import type {
   RealtimeConnectionTicket,
   RealtimeConnectionTicketHolder,
 } from "../realtime-connection-ticket";
+import type { SpokenStop } from "../realtime-spoken-stop";
 import type { PreparedRealtimeWebrtc } from "../realtime-webrtc-preparation";
 import type {
   ActivateCodexRealtimeConnectionRequest,
   BeginSessionRealtimeRequest,
+  CheckSessionRealtimeSpokenStopRequest,
+  CheckSessionRealtimeSpokenStopResponse,
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
   EndSessionRealtimeRequest,
@@ -30,6 +33,7 @@ import type {
   RealtimeVoiceSettings,
   ReleaseSessionRealtimeConnectionRequest,
   RenewSessionRealtimeRequest,
+  ReportSessionRealtimeSpokenStopRequest,
   SessionRealtimeMode,
   SessionRealtimeModel,
   SessionRealtimeMutationResponse,
@@ -97,6 +101,12 @@ export type CodexRealtimeControllerSnapshot = {
   inputMuted: boolean;
   audibleOutput: CodexRealtimeAudibleOutputState;
   outputMuted: boolean;
+  /**
+   * The voice is muted because the person asked it to be quiet, apart from
+   * their own mute (`outputMuted`). Show it with a way to hear the voice again
+   * (`hearVoiceAgain`). Absent in a call where that has not happened.
+   */
+  voiceQuiet?: boolean | undefined;
   connectionGeneration: number;
   reconnectAttempt: number;
   diagnostic: CodexRealtimeDiagnostic | null;
@@ -221,6 +231,24 @@ export type CodexRealtimeControllerClient = {
     connectionId: string,
     request: ReleaseSessionRealtimeConnectionRequest,
   ): Promise<SessionRealtimeMutationResponse>;
+  /**
+   * Ask whether words spoken over the voice only ask it to be quiet. Optional:
+   * without it, a call never mutes the voice on a spoken stop.
+   */
+  checkSessionRealtimeSpokenStop?(
+    workspaceId: string,
+    sessionId: string,
+    realtimeId: string,
+    request: CheckSessionRealtimeSpokenStopRequest,
+    options?: { signal?: AbortSignal | undefined },
+  ): Promise<CheckSessionRealtimeSpokenStopResponse>;
+  /** Count one finished mute after a spoken stop. Optional. */
+  reportSessionRealtimeSpokenStop?(
+    workspaceId: string,
+    sessionId: string,
+    realtimeId: string,
+    request: ReportSessionRealtimeSpokenStopRequest,
+  ): Promise<void>;
   syncSessionRealtimeLedger(
     workspaceId: string,
     sessionId: string,
@@ -379,6 +407,8 @@ export type CodexRealtimeController = {
   retryAudibleOutput(): Promise<boolean>;
   setInputMuted(muted: boolean): void;
   setOutputMuted(muted: boolean): void;
+  /** Hear the voice again after a spoken stop (`snapshot().voiceQuiet`). */
+  hearVoiceAgain?(): void;
   /**
    * Share a camera or screen track on the call, or stop sharing with null.
    * The controller owns the track from here: it stops it when sharing is
@@ -425,6 +455,8 @@ export type ConnectionRuntime = {
   connected(): boolean;
   /** The session was asked to close and did not confirm it in time. */
   closeUnconfirmed?: boolean;
+  /** Mutes the voice when asked to be quiet; null where the call has no spoken stop. */
+  spokenStop: SpokenStop | null;
   /** Watches the live call for silent audio; absent where stats are unavailable. */
   audioFlow: RealtimeAudioFlowWatch | null;
 };

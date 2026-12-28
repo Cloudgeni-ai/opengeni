@@ -1195,6 +1195,63 @@ describe("ordinary session Codex realtime control", () => {
     expect(note()?.textContent).toBe("Reply not played");
   });
 
+  test("a voice muted by a spoken stop says so, with a button that opens it", async () => {
+    const calls: string[] = [];
+    const render = async (patch: Partial<typeof idle>) =>
+      await act(async () => {
+        root.render(
+          <RealtimeVoiceControl
+            snapshot={{
+              ...idle,
+              status: "active",
+              realtimeId: "redacted-realtime-id",
+              mode: activeMode,
+              ...patch,
+            }}
+            canStart={false}
+            modelAvailable={true}
+            onStart={async () => undefined}
+            onStop={async () => undefined}
+            onRetry={async () => undefined}
+            onRetryAudibleOutput={async () => undefined}
+            onSetInputMuted={() => undefined}
+            onSetOutputMuted={() => undefined}
+            onHearVoiceAgain={() => calls.push("hear")}
+          />,
+        );
+      });
+    const line = () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="realtime-voice-quiet"]');
+    const announced = () => container.querySelector('[role="status"][aria-live]')?.textContent;
+    await render({});
+    expect(line()).toBeNull();
+    await render({ voiceQuiet: true });
+    expect(line()?.textContent).toBe("Voice muted, as you asked Turn on");
+    expect(announced()).toContain("Voice muted, as you asked");
+    expect(container.querySelector("[data-call-open]")?.getAttribute("data-live-notice")).toBe(
+      "quiet",
+    );
+    await act(async () => line()?.click());
+    expect(calls).toEqual(["hear"]);
+    // Whatever else is wrong, the silence is explained and can be undone.
+    await render({
+      voiceQuiet: true,
+      status: "recovering",
+      audibleOutput: "blocked",
+      diagnostic: {
+        kind: "output_silent",
+        message: "silent",
+        recoverable: true,
+        connectionGeneration: 1,
+        attempt: 0,
+      },
+    });
+    expect(line()).not.toBeNull();
+    expect(container.querySelector('[data-testid="realtime-audio-blocked"]')).toBeNull();
+    await render({ voiceQuiet: false });
+    expect(line()).toBeNull();
+  });
+
   test("notifies the host when voice becomes active so dictate can soft-hide", async () => {
     const activeUpdates: boolean[] = [];
     let current = {

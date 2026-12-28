@@ -28,6 +28,7 @@ type Append = {
   type: AppendType;
   content: string;
   delegationId: string | null;
+  addedAt: number;
   state: "waiting" | "sent" | "accepted" | "refused";
   attempts: number;
   sentAt: number;
@@ -72,7 +73,8 @@ export interface RealtimeContextDeliveryChannel {
  * answers none before the first wake.
  *
  * Commentary is what the voice says aloud. The model starts on it at once, also
- * while the person is talking, so it waits for a pause in their speech.
+ * while the person is talking, so it waits for a pause in their speech. While
+ * the voice is muted because they asked it to be quiet, it waits for that too.
  */
 export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
   private readonly appends: Append[] = [];
@@ -81,6 +83,7 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
   private started = false;
   private stopped = false;
   private keeping = false;
+  private holdingCommentary = false;
   /** When the person's latest words arrived, or null before the first. */
   private heardAt: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -94,6 +97,7 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
       type,
       content,
       delegationId,
+      addedAt: Date.now(),
       state: "waiting",
       attempts: 0,
       sentAt: 0,
@@ -103,7 +107,10 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
       doubted: false,
     };
     const held =
-      this.paused || this.keeping || this.appends.some((earlier) => earlier.state === "waiting");
+      this.paused ||
+      this.keeping ||
+      this.heldBack(append) ||
+      this.appends.some((earlier) => earlier.state === "waiting");
     const speechWait = this.speechWait(append);
     if (!held && speechWait <= 0) this.sendNow(append);
     this.appends.push(append);
@@ -131,6 +138,20 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
   keepForSuccessor(keep: boolean): void {
     this.keeping = keep;
     this.sendWaiting();
+  }
+
+  /** While `true`, nothing new is given to the voice to say, nor what follows it. */
+  holdCommentary(hold: boolean): void {
+    this.holdingCommentary = hold;
+    this.sendWaiting();
+  }
+
+  /** Since when the oldest commentary that has not gone out has waited, or null. */
+  commentaryWaitingSince(): number | null {
+    const waiting = this.appends.find(
+      (append) => append.type === "session.commentary.append" && append.state === "waiting",
+    );
+    return waiting?.addedAt ?? null;
   }
 
   pause(): void {
@@ -222,6 +243,10 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
     return this.appends.find((append) => append.eventId === eventId);
   }
 
+  private heldBack(append: Append): boolean {
+    return this.holdingCommentary && append.type === "session.commentary.append";
+  }
+
   /** How long this append still waits for the person to finish speaking. */
   private speechWait(append: Append): number {
     if (append.type !== "session.commentary.append" || this.heardAt === null) return 0;
@@ -274,6 +299,7 @@ export class GptLiveContextOutbox implements RealtimeContextDeliveryChannel {
     if (this.paused || this.stopped) return;
     for (const append of this.appends) {
       if (append.state !== "waiting" || (this.keeping && append.attempts === 0)) continue;
+      if (this.heldBack(append)) return;
       let delay = Math.max(append.retryAt - Date.now(), this.speechWait(append));
       if (delay <= 0) {
         try {

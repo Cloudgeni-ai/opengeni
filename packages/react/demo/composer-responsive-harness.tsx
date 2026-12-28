@@ -41,6 +41,8 @@ const responsiveBasis = params.get("basis") === "viewport" ? "viewport" : "conta
 const voiceMenu = params.get("menu") === "context" ? "context" : "split";
 // `?endCall=Avslutt samtalen` shows the row with a translated "End call".
 const endCallLabel = params.get("endCall");
+// `?quiet=1` shows a voice muted by a spoken stop.
+const initialVoiceQuiet = params.get("quiet") === "1";
 // `?context=excel` adds a host context pill, as the Excel add-in's selection shows.
 const contextStore =
   params.get("context") === "excel"
@@ -242,6 +244,7 @@ function ResponsiveComposerHarness() {
     : undefined;
   const [density, setDensity] = useState(initialDensity);
   const [theme, setTheme] = useState(initialTheme);
+  const [voiceQuiet, setVoiceQuiet] = useState(initialVoiceQuiet);
   const [paused, setPaused] = useState(params.get("paused") === "1");
   const [voiceActive, setVoiceActive] = useState(initialVoiceActive);
   const [value, setValue] = useState("A long prompt remains editable while the panel resizes.");
@@ -312,6 +315,7 @@ function ResponsiveComposerHarness() {
         inputMuted: false,
         audibleOutput: "audible",
         outputMuted: false,
+        voiceQuiet,
         connectionGeneration: 1,
         reconnectAttempt: 0,
         diagnostic: null,
@@ -477,6 +481,7 @@ function ResponsiveComposerHarness() {
                   onRetryAudibleOutput={async () => {}}
                   onSetInputMuted={() => {}}
                   onSetOutputMuted={() => {}}
+                  onHearVoiceAgain={() => setVoiceQuiet(false)}
                 />
               }
               commands={commands}

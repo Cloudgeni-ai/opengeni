@@ -90,6 +90,7 @@ import {
 } from "./realtime-audio-flow";
 import { holdRealtimeConnectionTicket } from "./realtime-connection-ticket";
 import { type PreparedRealtimeWebrtc, prepareRealtimeWebrtc } from "./realtime-webrtc-preparation";
+import { createSpokenStop, type SpokenStop } from "./realtime-spoken-stop";
 import type {
   BeginSessionRealtimeRequest,
   SessionRealtimeInboundEntry,
@@ -489,6 +490,7 @@ export function createCodexRealtimeController(
     const current = active;
     active = null;
     videoSending = false;
+    current?.spokenStop?.close("call_ended");
     current?.audioFlow?.stop();
     current?.bridge.close();
     current?.transport.stop();
@@ -915,13 +917,56 @@ export function createCodexRealtimeController(
       peerConnection,
       inputMuted: () => state.inputMuted,
       // Blocked playback already has its own diagnostic and remedy.
-      outputMuted: () => state.outputMuted || state.audibleOutput === "blocked",
+      outputMuted: () =>
+        state.outputMuted || state.voiceQuiet === true || state.audibleOutput === "blocked",
       onIssue: (issue) => onAudioFlowIssue(targetGeneration, issue),
       sendsContinuously: () => !soundMisleads && (transport.sendsContinuously?.() ?? false),
       onStopped,
       now: () => now().getTime(),
       setInterval: scheduleInterval,
       clearInterval: unscheduleInterval,
+    });
+  };
+
+  /** Null unless this call has the spoken stop, on the server and in this browser. */
+  const startSpokenStop = (
+    realtimeId: string,
+    transport: CodexRealtimeWebrtcSession,
+    audioFlow: RealtimeAudioFlowWatch | null,
+  ): SpokenStop | null => {
+    const voice = transport.spokenStop;
+    if (!voice || !options.client.checkSessionRealtimeSpokenStop) return null;
+    return createSpokenStop({
+      voice,
+      check: async (words, signal) => {
+        const { stop } = await options.client.checkSessionRealtimeSpokenStop!(
+          options.workspaceId,
+          options.sessionId,
+          realtimeId,
+          words,
+          { signal },
+        );
+        return stop;
+      },
+      onQuiet: (quiet) => publish({ voiceQuiet: quiet }),
+      onEnd: (mute) => {
+        // Only counted: a report that fails is not worth another try.
+        void options.client
+          .reportSessionRealtimeSpokenStop?.(
+            options.workspaceId,
+            options.sessionId,
+            realtimeId,
+            mute,
+          )
+          .catch(() => undefined);
+      },
+      ownMute: () => state.outputMuted,
+      soundAt: () => audioFlow?.lastOutputAudioAt() ?? null,
+      now: () => now().getTime(),
+      setInterval: scheduleInterval,
+      clearInterval: unscheduleInterval,
+      setTimeout: scheduleTimeout,
+      clearTimeout: unscheduleTimeout,
     });
   };
 
@@ -1180,6 +1225,7 @@ export function createCodexRealtimeController(
     if (closed || !current || current.generation !== targetGeneration) return;
     const wait = sessionLost(current);
     active = null;
+    current.spokenStop?.close("connection");
     current.audioFlow?.stop();
     failedBridge.close();
     current.transport.stop();
@@ -1290,6 +1336,11 @@ export function createCodexRealtimeController(
       // A failing playback probe must not hold the rotation; the bridge still
       // knows whether the voice is speaking.
     }
+    if (state.voiceQuiet) {
+      // Its last words may still be coming, muted.
+      const silentFor = runtime.spokenStop?.silentForMs() ?? null;
+      if (silentFor === null || silentFor < ROTATION_QUIET_SETTLE_MS) return false;
+    }
     const lastOutputAudioAt = runtime.audioFlow?.lastOutputAudioAt() ?? null;
     if (
       lastOutputAudioAt !== null &&
@@ -1384,6 +1435,7 @@ export function createCodexRealtimeController(
     const playFromReplacement = (): void => {
       current.speaker = connected;
       from.transport.setOutputMuted(true);
+      from.spokenStop?.close("connection");
       connected.setOutputMuted(state.outputMuted);
       connected.activateRemoteAudio();
     };
@@ -1789,6 +1841,7 @@ export function createCodexRealtimeController(
         onConnectionHealth(targetGeneration, "failed");
       });
       if (previous && !previous.lost) worked(previous);
+      previous?.spokenStop?.close("connection");
       active = {
         generation: targetGeneration,
         activatedAt: now().getTime(),
@@ -1797,6 +1850,7 @@ export function createCodexRealtimeController(
         transport: connected,
         bridge,
         audioFlow,
+        spokenStop: startSpokenStop(activated.mode.id, connected, audioFlow),
         replaceBy: null,
         // A drained session has ended although its path may still look healthy.
         connected: () => transportHealth === "connected" && connected.events.readyState === "open",
@@ -2053,7 +2107,10 @@ export function createCodexRealtimeController(
     if (state.outputMuted === muted) return;
     (handover?.speaker ?? active?.transport)?.setOutputMuted(muted);
     publish({ outputMuted: muted });
+    active?.spokenStop?.ownMuteChanged();
   };
+
+  const hearVoiceAgain = (): void => active?.spokenStop?.hear();
 
   const startCall = async () => {
     if (state.status === "lost_owner") {
@@ -2185,6 +2242,7 @@ export function createCodexRealtimeController(
     handover = null;
     // Kept from closing with the rest of the call: it may still have last words.
     active = null;
+    connection?.spokenStop?.close("call_ended");
     connection?.audioFlow?.stop();
     connection?.transport.setOutputMuted(true);
     const request = record && beginRequest(record);
@@ -2412,6 +2470,7 @@ export function createCodexRealtimeController(
     retryAudibleOutput,
     setInputMuted,
     setOutputMuted,
+    hearVoiceAgain,
     setVideoSource,
     stop: async () => {
       cancellations += 1;

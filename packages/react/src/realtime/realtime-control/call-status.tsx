@@ -39,6 +39,13 @@ export function statusContent(
   // The same words through every wait and try, so they are read out once.
   const busy = realtimeBusyRetryText(t, snapshot);
   if (busy) return { phase: "busy", label: busy, detail: "" };
+  if (snapshot.status === "active" && snapshot.voiceQuiet) {
+    return {
+      phase: "listening",
+      label: t("realtime.realtimeControl.voiceQuiet"),
+      detail: t("realtime.realtimeControl.voiceQuietDetail"),
+    };
+  }
   if (snapshot.audibleOutput === "blocked" && !snapshot.outputMuted) {
     return {
       phase: "blocked",
