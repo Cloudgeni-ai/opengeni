@@ -1427,7 +1427,7 @@ describe("restoring an archived chat from long-term storage", () => {
     const activities = inMemoryArchive(new Map<string, Uint8Array>());
     const scope = await idleSession();
     await shared.admin`update session_history_items
-      set item = ${shared.admin.json({ type: "message", role: "assistant", content: "One\u2028two\u2029three" })}
+      set item_ordered = ${shared.admin.json({ type: "message", role: "assistant", content: "One\u2028two\u2029three" })}
       where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId} and position = 1`;
     const before = await restorableRows(scope);
     expect(JSON.stringify(before.session_history_items)).toContain("One\u2028two\u2029three");

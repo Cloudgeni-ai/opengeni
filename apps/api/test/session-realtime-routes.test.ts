@@ -1062,7 +1062,7 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
         workspace_id: value.workspaceId,
         session_id: value.sessionId,
         position: position + 1,
-        item: shared.admin.json(item),
+        item_ordered: shared.admin.json(item),
       })}`;
     }
 
