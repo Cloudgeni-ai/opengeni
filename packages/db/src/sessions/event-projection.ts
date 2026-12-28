@@ -6,6 +6,7 @@ import {
   type SessionEventPayloadMode,
 } from "@opengeni/contracts";
 import { type SQL, type SQLWrapper, sql } from "drizzle-orm";
+import { LOSSLESS_JSON_MARK, LOSSLESS_CONTENT_CODEC_VERSION } from "../lossless-json";
 import * as schema from "../schema";
 
 /**
@@ -115,29 +116,38 @@ export function sessionEventTransferBytes(toolOutputPreview: boolean): SQL {
   if (!toolOutputPreview) return exact;
   const ceiling = sql.raw(String(SESSION_EVENT_TOOL_OUTPUT_PREVIEW_MAX_BYTES + 2048));
   const share = sql.raw(String(TOOL_OUTPUT_PREVIEW_SOURCE_SHARE));
-  // offset 0 keeps the serialized size computed once instead of inlined. The
-  // payload is read here anyway, so only a row the projection can preview (an
-  // object with an `output`) is planned below its exact size.
+  // offset 0 keeps the row serialized once instead of inlined. The payload is
+  // read here anyway, so only a row the projection can preview (an object with
+  // an `output` and no encoded string) is planned below its exact size.
   return sql`(select case when ${toolOutputPreviewCandidate(schema.sessionEvents)}
         and jsonb_typeof(${schema.sessionEvents.payload}) = 'object'
         and (${schema.sessionEvents.payload} -> 'output') is not null
+        and not tool_output_row.encoded
       then least(tool_output_row.bytes, greatest(${ceiling}, tool_output_row.bytes / ${share}))
       else tool_output_row.bytes end
-    from (select ${exact} as bytes offset 0) as tool_output_row)`;
+    from (select octet_length(tool_output_text.text)::bigint as bytes,
+        ${holdsEncodedString(sql.raw("tool_output_text.text"))} as encoded
+      from (select row_to_json(${schema.sessionEvents})::text as text offset 0) as tool_output_text
+      offset 0) as tool_output_row)`;
 }
 
+/** Every row names the codec it was written with; hardly any holds a string that needed it. */
+const holdsEncodedString = (json: SQL): SQL =>
+  sql`position(${sql.raw(`'${LOSSLESS_JSON_MARK}'`)} in ${json}) > 0`;
+
 /**
- * A row a previewed read may bound: a tool output not stored with the
- * lossless string codec (shortening an encoded string would corrupt it).
- * Decided from columns alone, without reading the payload; its shape and size
- * are decided once inside the projection.
+ * A row a previewed read may bound: a tool output in a codec whose encoded
+ * strings can be recognized. Decided from columns alone, without reading the
+ * payload; its shape and size, and whether it holds an encoded string (which
+ * shortening would corrupt), are decided once inside the projection.
  */
 function toolOutputPreviewCandidate(
   source: Pick<SessionEventProjectionSource, "type" | "payloadCodecVersion">,
 ): SQL {
+  const codec = sql.raw(String(LOSSLESS_CONTENT_CODEC_VERSION));
   return sql`(
     ${source.type} = 'agent.toolCall.output'
-    and ${source.payloadCodecVersion} is null
+    and coalesce(${source.payloadCodecVersion}, ${codec}) = ${codec}
   )`;
 }
 
@@ -199,8 +209,8 @@ function toolOutputPreviewValue(value: SQL, key: SQL | null, depth: number): SQL
 
 /**
  * The bounded preview of one tool-output payload. A payload that is not an
- * object with an `output`, or is within SESSION_EVENT_TOOL_OUTPUT_PREVIEW_MIN_BYTES,
- * is exact. Otherwise every field but `output` is kept and the output keeps
+ * object with an `output`, holds an encoded string, or is within
+ * SESSION_EVENT_TOOL_OUTPUT_PREVIEW_MIN_BYTES, is exact. Otherwise every field but `output` is kept and the output keeps
  * its shape with long strings shortened (`shape: "structured"`). When that is
  * too wide or still exceeds the ceiling, a payload within the ceiling is exact
  * and a larger one becomes the head and tail of its output text
@@ -268,7 +278,8 @@ function toolOutputPreviewPayload(payload: SQLWrapper): SQL {
     from (select tool_output_read.payload,
         tool_output_read.payload -> 'output' as output,
         jsonb_typeof(tool_output_read.payload) = 'object'
-          and (tool_output_read.payload -> 'output') is not null as previewable
+          and (tool_output_read.payload -> 'output') is not null
+          and not ${holdsEncodedString(sql.raw("tool_output_read.payload::text"))} as previewable
         from (select ${payload} || '{}'::jsonb as payload offset 0) as tool_output_read
         offset 0) as tool_output_source,
       lateral (select octet_length((${source})::text) as original_bytes offset 0)
