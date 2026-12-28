@@ -55,6 +55,7 @@ const review = {
   moreFields: 0,
   effects: [],
   availableActions: ["approve", "reject"],
+  knownHarmless: true,
 } as unknown as ToolActionReview;
 
 /** Drains these pushes and returns what each phone's sender was given. */
@@ -109,7 +110,8 @@ test("a push offers Approve only when the shared rule lets its approval be given
   expect((await drain([approvalPush(1)])).categories).toEqual(["og.approval"]);
   for (const held of [
     { ...review, toolName: "send_email" },
-    { ...review, toolName: "transfer_funds" },
+    // Not a tool the server knows, whatever it is called.
+    { ...review, knownHarmless: undefined },
     // Known, but it names a person.
     {
       ...review,
@@ -117,7 +119,7 @@ test("a push offers Approve only when the shared rule lets its approval be given
       fields: [{ path: "/to", label: "To", preview: "kari@example.com", truncated: false }],
     },
     // The server's word on an app action: "Change this workspace's settings?"
-    { ...review, toolName: "admin_action_call", approveOnCard: true },
+    { ...review, toolName: "admin_action_call", knownHarmless: undefined, approveOnCard: true },
     { ...review, editable: { kind: "email", to: [], cc: [], bcc: [], subject: [], body: [] } },
     null,
   ])

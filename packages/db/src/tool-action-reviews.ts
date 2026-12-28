@@ -27,11 +27,12 @@ import {
   TOOL_REVIEW_CHANGED,
   type ToolReviewChange,
 } from "@opengeni/contracts";
+import { toolKnownToReachNobody } from "@opengeni/contracts/approvable-unseen";
 import { approvalNeedsCard } from "@opengeni/contracts/tool-review-reach";
 import {
   appActionCallPathIds,
   appActionChangeKind,
-  appActionNeedsCard,
+  appActionKnownHarmless,
   appActionTargetParameter,
   findAppAction,
 } from "@opengeni/contracts/app-actions";
@@ -576,11 +577,21 @@ export async function getToolActionReview(
     () => decisionCardsOn(db, scope),
   );
   const reviewFields = toolReviewFields(args, viewerContext, request.toolName);
+  // Opengeni's own server ID is reserved; any other may be chosen by a person,
+  // so there the address counts.
+  const knownHarmless =
+    waiting &&
+    (appAction
+      ? appActionKnownHarmless(parsed)
+      : toolKnownToReachNobody(
+          request.serverId === "opengeni" ? "opengeni" : context?.server,
+          request.toolName,
+        ));
   // Read from the whole call: the inbox and a notification see only its rows.
   const approveOnCard =
     waiting &&
     (appAction
-      ? appActionNeedsCard(parsed)
+      ? !knownHarmless
       : approvalNeedsCard({
           toolName: request.toolName,
           args: parsed,
@@ -677,6 +688,7 @@ export async function getToolActionReview(
     ...(editable ? { editable } : {}),
     ...(request.approvedEdits ? { edited: true } : {}),
     ...(approveOnCard ? { approveOnCard: true } : {}),
+    ...(knownHarmless ? { knownHarmless: true } : {}),
   });
 }
 
