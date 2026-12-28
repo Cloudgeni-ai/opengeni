@@ -58,8 +58,8 @@ See [Console agents](../../docs/agents.md#console-agents).
 
 The package version follows the other Opengeni packages. It is published only
 by the repository release workflows. A CLI-only release
-(`.github/workflows/publish-cli.yml`) ships just the self-contained `opengeni`
-command, without the programmatic entry below.
+(`.github/workflows/publish-cli.yml`) ships the same command and programmatic
+entry, with the Opengeni contract code bundled in.
 
 Programmatic use:
 

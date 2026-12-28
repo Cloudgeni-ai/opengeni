@@ -3,7 +3,6 @@ import { forkWithStoredHistory, secretRedactionMatcherForValue } from "@opengeni
 import {
   createDb,
   deleteSessionTreeIfQuiescent,
-  forkSessionContent,
   toPostgresLosslessJson,
   unarchiveSession,
 } from "@opengeni/db";
@@ -47,13 +46,7 @@ afterAll(async () => {
   await shared?.release();
 }, 60_000);
 
-beforeEach(async () => {
-  await old.direct(async (sql) => {
-    await sql`delete from organization_memberships where subject_id like 'user:colleague-%'`;
-  });
-  await shared.admin`delete from workspaces`;
-  await shared.admin`delete from opengeni_private.session_archive_object_deletions`;
-});
+beforeEach(() => old.clear());
 
 /** As if the items that forks put back had been in their rows long enough. */
 const rested = (chat: OldChat) =>
@@ -166,46 +159,8 @@ function worker(mode: "off" | "compare" | "move", storage?: object, scan?: numbe
 const scrub = (storage: object, chat: OldChat, dryRun: boolean) =>
   old.scrub(storage, secretRedactionMatcherForValue(TOKEN, "secret:test/token"), chat, dryRun);
 
-/** Somebody in the workspace who may fork the chat. */
-async function colleague(chat: OldChat): Promise<string> {
-  const subjectId = `user:colleague-${crypto.randomUUID()}`;
-  await shared.admin.begin(async (tx) => {
-    const personal = crypto.randomUUID();
-    await tx`insert into workspaces (id, account_id, name)
-      values (${personal}, ${chat.accountId}, 'Colleague')`;
-    await tx`insert into organization_memberships
-        (account_id, subject_id, role, status, personal_workspace_id)
-      values (${chat.accountId}, ${subjectId}, 'member', 'active', ${personal})`;
-    await tx`insert into workspace_memberships (account_id, workspace_id, subject_id, role)
-      values (${chat.accountId}, ${chat.workspaceId}, ${subjectId}, 'admin')`;
-  });
-  return subjectId;
-}
-
-const fork = async (
-  chat: OldChat,
-  storage: object | null,
-  sourceEventId?: string,
-  actor?: string,
-) => {
-  const actorSubjectId = actor ?? (await colleague(chat));
-  const operationKey = `fork-${crypto.randomUUID()}`;
-  return await forkWithStoredHistory(
-    { db: client.db, objectStorage: storage as ObjectStorage | null },
-    chat,
-    () =>
-      forkSessionContent(client.db, {
-        sourceWorkspaceId: chat.workspaceId,
-        sourceSessionId: chat.sessionId,
-        actorSubjectId,
-        destinationWorkspaceId: chat.workspaceId,
-        destinationVisibility: "workspace_shared",
-        workspaceSharedAcknowledged: true,
-        operationKey,
-        ...(sourceEventId ? { sourceEventId } : {}),
-      }),
-  );
-};
+const colleague = (chat: OldChat) => old.colleague(chat);
+const fork: ReturnType<typeof oldChats>["fork"] = (...args) => old.fork(...args);
 
 describe("old model history of live chats", () => {
   test("compare writes and checks the files, and every row stays", async () => {

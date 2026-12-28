@@ -484,6 +484,8 @@ export const FORCE_RLS_TABLES = [
   "session_tenancy_additional_organization_activation_evidence",
   "session_tenancy_greenfield_activation_evidence",
   "session_title_operations",
+  "session_tool_call_files",
+  "session_tool_call_storage",
   "session_turn_app_action_grants",
   "session_turn_attempts",
   // 1663_session_turn_credit_totals: per-turn credit sums its triggers keep.
@@ -988,6 +990,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_system_update_outbox",
   "session_system_updates",
   "session_title_operations",
+  "session_tool_call_files",
+  "session_tool_call_storage",
   "session_turn_app_action_grants",
   "session_turn_attempts",
   // 1663_session_turn_credit_totals: written and deleted only by the
