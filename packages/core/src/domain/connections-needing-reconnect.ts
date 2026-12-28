@@ -1,6 +1,10 @@
-import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
+import {
+  connectionAccountLabel,
+  normalizeConnectionLabel,
+} from "@opengeni/contracts/connection-account-label";
 import {
   NOTIFICATION_SUBTITLE_MAX_CHARS,
+  NOTIFICATION_TITLE_MAX_CHARS,
   platformNotificationOrigin,
   SessionNotificationPostedPayload,
   type ConnectionMetadata,
@@ -13,6 +17,7 @@ import {
   getSessionTurnInitiatingHumanSubjectId,
   getSessionVisibility,
   isSubjectOwnPersonalWorkspace,
+  listEnabledMcpCapabilityServers,
   listSessionEvents,
   type ConnectionNeedsReauth,
   type Database,
@@ -227,6 +232,35 @@ export function connectionProviderName(providerDomain: string): string {
   return first ? first.charAt(0).toUpperCase() + first.slice(1) : providerDomain;
 }
 
+/**
+ * What the chat's workspace calls the connector this connection signs in to,
+ * as its Connections page shows it, or null when it has none of its own there
+ * or several with different names. Tells two connections to one service apart.
+ * Everyone in the workspace can see the name, unlike the account's.
+ */
+async function connectorNameInWorkspace(
+  db: Database,
+  workspaceId: string,
+  connection: ConnectionMetadata,
+): Promise<string | null> {
+  const servers = await listEnabledMcpCapabilityServers(db, workspaceId).catch(() => []);
+  const exact = servers.filter((server) => server.connectionRef?.connectionId === connection.id);
+  const { mcpUrl } = connection.metadata;
+  const domain = connection.providerDomain.toLowerCase();
+  const matches = exact.length
+    ? exact
+    : servers.filter(
+        ({ connectionRef, url }) =>
+          connectionRef !== undefined &&
+          !connectionRef.connectionId &&
+          connectionRef.providerDomain.toLowerCase() === domain &&
+          typeof mcpUrl === "string" &&
+          sameEndpoint(url, mcpUrl),
+      );
+  const names = new Set(matches.map((server) => normalizeConnectionLabel(server.name)));
+  return names.size === 1 ? [...names][0]! : null;
+}
+
 function clip(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
@@ -288,10 +322,12 @@ export async function postConnectionNeedsReauthNotice(
       (await noticeShown(deps.db, use, key, connection?.updatedAt ?? null))
     )
       return;
-    const service = connectionProviderName(broken.providerDomain);
+    const service =
+      (connection && (await connectorNameInWorkspace(deps.db, use.workspaceId, connection))) ??
+      connectionProviderName(broken.providerDomain);
     // Others may see a chat's notices: name whose account it is only in a
     // private chat or in the account owner's own Personal workspace. Any other
-    // or unknown visibility names only the service.
+    // or unknown visibility names only the connector.
     const showAccount =
       !!connection &&
       ((await getSessionVisibility(deps.db, use.workspaceId, use.sessionId)) === "user_private" ||
@@ -302,14 +338,19 @@ export async function postConnectionNeedsReauthNotice(
             subjectId: connection.subjectId,
           }))));
     const account = connection && showAccount ? connectionAccountLabel(connection, "") : "";
-    const saved = connection?.kind === "api_key" ? "key" : "sign-in";
+    const isKey = connection?.kind === "api_key";
+    const ending = isKey ? " needs a new key" : " needs reconnecting";
     const payload = SessionNotificationPostedPayload.parse({
       key,
-      title: `${service} needs reconnecting`,
+      title: `${clip(service, NOTIFICATION_TITLE_MAX_CHARS - ending.length)}${ending}`,
       ...(account ? { subtitle: clip(account, NOTIFICATION_SUBTITLE_MAX_CHARS) } : {}),
-      body: `${service} stopped accepting ${
-        account ? `the ${saved} for ${account}` : `its saved ${saved}`
-      }, so agents can't use it until it is reconnected. Reconnect it from Connections in settings, or from the card an agent shows when it needs it; reconnecting keeps the same connection and its settings.`,
+      body: isKey
+        ? `It stopped accepting the saved key${
+            account ? ` for ${account}` : ""
+          }, so agents can't use it. Add a new key under Connections in Capabilities. The connection keeps its settings.`
+        : `${service} stopped accepting ${
+            account ? `the sign-in for ${account}` : "its saved sign-in"
+          }, so agents can't use it until it is reconnected. Reconnect it from Connections in settings, or from the card an agent shows when it needs it; reconnecting keeps the same connection and its settings.`,
       urgency: "normal",
       replaced: false,
       origin: platformNotificationOrigin("connection_reconnect", {

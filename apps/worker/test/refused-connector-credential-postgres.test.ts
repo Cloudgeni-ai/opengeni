@@ -241,8 +241,8 @@ describe("a connector key its server refuses (production worker, PostgreSQL)", (
       row: { status: "needs_reauth", version: 2 },
       notices: [
         {
-          title: expect.stringContaining("needs reconnecting"),
-          body: expect.stringContaining("stopped accepting its saved key"),
+          title: expect.stringContaining("needs a new key"),
+          body: expect.stringContaining("stopped accepting the saved key"),
         },
       ],
     });

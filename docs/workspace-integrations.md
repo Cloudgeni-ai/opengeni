@@ -531,7 +531,7 @@ fact.
 | --- | --- | --- |
 | `capacity_wait` | A top-level chat's turn waits long for model capacity or credits | `turnId`, `provider`, `reason`, `resetsAt` (or null), `actionRequired`, `pinnedAccount`, optional `accountLabel`, `accountPersonal` |
 | `connection_card` | The agent waits on a connection card | `action` (`connect`, `reconnect`, `grant_access`), `service`, `providerDomain`, `reason` (or null), optional `connectionId`, `capabilityId`, `toolName` |
-| `connection_reconnect` | A connection stopped accepting its saved sign-in | `service`, `providerDomain`, `connectionId`, optional `accountLabel` (only where the chat may name the account) |
+| `connection_reconnect` | A connection stopped accepting its saved sign-in or key | `service` (the connector's name in the workspace, or the service's), `providerDomain`, `connectionId`, optional `accountLabel` (only where the chat may name the account) |
 | `automation_throttle` | An automation reached its runs-per-hour limit | `taskId`, `taskName`, `maxRunsPerHour`, `resumesAt` |
 | `automation_chain_limit` | An automation skipped events from a chain of other automations | `taskId`, `taskName`, `limitedEvents`, `maxChainDepth` |
 | `automation_owner_only` | An automation in a shared chat skipped events only its owner may see | `taskId`, `taskName`, `withheldEvents` |
