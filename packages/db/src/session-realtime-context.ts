@@ -606,6 +606,24 @@ export async function readSessionRealtimeContinuityInTransaction(
                   .where(inArray(projections.id, projectionIds)),
               )
             : undefined,
+          // Work handed over during the call. A lost call was last heard from
+          // up to a heartbeat before it.
+          notInArray(
+            turns.id,
+            db
+              .select({ turnId: entries.turnId })
+              .from(entries)
+              .where(
+                and(
+                  inArray(
+                    entries.realtimeId,
+                    earlier.map((mode) => mode.id),
+                  ),
+                  eq(entries.kind, "delegation_call"),
+                  isNotNull(entries.turnId),
+                ),
+              ),
+          ),
         ),
       )
       .limit(1);

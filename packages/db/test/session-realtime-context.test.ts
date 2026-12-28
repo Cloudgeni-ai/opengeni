@@ -1022,6 +1022,38 @@ describe("session realtime transcript tail and continuity", () => {
     ]);
   });
 
+  test("work a lost call handed over after it was last heard from is not newer than the call", async () => {
+    const value = await fixture();
+    const base = Date.now();
+    const lost = await runMode(
+      value,
+      [
+        transcript("user", "Check the roof."),
+        {
+          operationId: crypto.randomUUID(),
+          kind: "delegation_call",
+          providerEventId: `provider-${crypto.randomUUID()}`,
+          delegationItemId: `delegation-${crypto.randomUUID()}`,
+          text: "<realtime_delegation><input>Check the roof.</input></realtime_delegation>",
+          payload: { inputTranscript: "Check the roof.", transcriptFenceTurnIds: [] },
+        },
+      ],
+      { baseMs: base, providerStarted: true },
+    );
+    await shared.admin`
+      update session_realtime_modes
+      set end_reason = 'lease_expired', last_heartbeat_at = ${new Date(base)}
+      where id = ${lost.started.mode.id}`;
+    const [handedOver] = await shared.admin<{ later: boolean }[]>`
+      select t.created_at > ${new Date(base)} as later
+      from session_turns t join session_realtime_entries e on e.turn_id = t.id
+      where e.realtime_id = ${lost.started.mode.id} and e.kind = 'delegation_call'`;
+    expect(handedOver?.later).toBe(true);
+    expect(said((await continuityAt(value, base + MINUTE)).earlierCall)).toContain(
+      "user: Check the roof.",
+    );
+  });
+
   test("keeps tail state isolated by workspace and session", async () => {
     const first = await fixture();
     const second = await fixture();
