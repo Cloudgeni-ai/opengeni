@@ -105,11 +105,12 @@ async function lock(
       where workspace_id = ${scope.workspaceId} and ${anyOf(sql`id`, named, "uuid")}
       order by id for key share`);
   }
+  // Every write takes this lock, so the search for news sees that there was one.
   const take = () =>
     rawRows<{ last_number: number }>(
       tx,
-      sql`select last_number from agent_task_counters
-        where workspace_id = ${scope.workspaceId} for update`,
+      sql`update agent_task_counters set changed_xid = pg_current_xact_id()
+        where workspace_id = ${scope.workspaceId} returning last_number`,
     );
   const [counter] = await take();
   if (counter) return counter.last_number;

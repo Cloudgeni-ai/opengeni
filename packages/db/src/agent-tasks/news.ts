@@ -411,14 +411,8 @@ async function groupsAtRest(
   }
 }
 
-/**
- * Whose news to read:
- * - one chat's, when its turn starts
- * - `after`: whoever hears of a task that stands still because these chats have
- *   stopped, given up or ended a turn. It reads only what such an event can change.
- * - `everything`: the regular check
- */
-export type AgentTaskNewsScope = { chat: string } | { after: readonly string[] } | "everything";
+/** Whose news to read: one chat's, when its turn starts, or everybody's, in a search. */
+export type AgentTaskNewsScope = { chat: string } | "everything";
 
 /** The standing tasks that chats hear of, with all that is under the groups they are told of. */
 async function routeFor(
@@ -429,28 +423,9 @@ async function routeFor(
   of: AgentTaskNewsScope,
 ): Promise<Awaited<ReturnType<typeof route>>> {
   if (of === "everything") return await route(tx, scope, facts, chats, null);
-  const ids = idList("chat" in of ? [of.chat] : of.after);
-  const askedFor = sql`select g.id from ${ids} chat (id) join agent_task_groups g
-    on g.workspace_id = ${scope.workspaceId} and g.asker_session_id = chat.id`;
-  if ("chat" in of) {
-    return await route(tx, scope, facts, chats, await readGroupsUnder(tx, scope, askedFor));
-  }
-  const changed = await readGroupsUnder(
-    tx,
-    scope,
-    sql`${askedFor} union select t.group_id from ${ids} chat (id) join agent_tasks t
-      on t.workspace_id = ${scope.workspaceId} and t.owner_session_id = chat.id and ${readySql}`,
-  );
-  const first = await route(tx, scope, facts, chats, changed);
-  const told = [...first.toTell.keys()];
-  if (told.every((group) => changed.includes(group))) return first;
-  // Somebody further up hears of it, together with what else is under that group.
-  const under = await readGroupsUnder(tx, scope, sql`select * from ${idList(told)}`);
-  const second = await route(tx, scope, facts, chats, under);
-  for (const group of second.toTell.keys()) {
-    if (!first.toTell.has(group)) second.toTell.delete(group);
-  }
-  return { ...second, left: first.left };
+  const askedFor = sql`select g.id from agent_task_groups g
+    where g.workspace_id = ${scope.workspaceId} and g.asker_session_id = ${of.chat}`;
+  return await route(tx, scope, facts, chats, await readGroupsUnder(tx, scope, askedFor));
 }
 
 /**
@@ -458,7 +433,7 @@ async function routeFor(
  * when the chat's wait is over and before its new turn is written down: the turn
  * that ends a wait brings again what the chat waited with. `left` are
  * the tasks that stand still with no chat left to act, as far as they were read:
- * only the regular check gives all of them.
+ * only `everything` gives all of them.
  */
 export async function readAgentTaskNews(
   tx: AgentTaskTx,
@@ -467,8 +442,7 @@ export async function readAgentTaskNews(
   now: Date,
   of: AgentTaskNewsScope,
 ): Promise<{ chats: Map<string, AgentTaskNews>; left: string[] }> {
-  const only = of !== "everything" && "chat" in of ? of.chat : null;
-  const after = of !== "everything" && "after" in of;
+  const only = of === "everything" ? null : of.chat;
   const known = new Chats(tx, scope, facts);
   const chats = new Map<string, AgentTaskNews>();
   const newsOf = (chat: string) => {
@@ -477,17 +451,15 @@ export async function readAgentTaskNews(
     return news;
   };
 
-  const assignments = after
-    ? []
-    : await rawRows<{ id: string; owner: string; name: string }>(
-        tx,
-        sql`select t.id, t.owner_session_id as owner, ${assignmentNameSql} as name
+  const assignments = await rawRows<{ id: string; owner: string; name: string }>(
+    tx,
+    sql`select t.id, t.owner_session_id as owner, ${assignmentNameSql} as name
             from agent_tasks t
             where t.workspace_id = ${scope.workspaceId} and ${readySql}
               and ${only ? sql`t.owner_session_id = ${only}` : sql`t.owner_session_id is not null`}
               and not ${ownerHeard(facts)}
             order by t.number`,
-      );
+  );
   await known.read(assignments.map((row) => row.owner));
   for (const row of assignments) {
     if (known.get(row.owner).stopped !== null) continue;
@@ -495,7 +467,6 @@ export async function readAgentTaskNews(
   }
 
   const { toTell, left } = await routeFor(tx, scope, facts, known, of);
-  if (after && toTell.size === 0) return { chats, left };
 
   // What is untold and what is open come from one statement: a task settled in
   // between would make its group look finished without its result.
@@ -536,13 +507,7 @@ export async function readAgentTaskNews(
           group by told.turn_id) told
         where ${toldCounts(facts)}) heard
       where g.workspace_id = ${scope.workspaceId}
-        and ${
-          only
-            ? sql`g.asker_session_id = ${only}`
-            : after
-              ? anyOf(sql`g.id`, [...toTell.keys()], "uuid")
-              : sql`g.asker_session_id is not null`
-        }
+        and ${only ? sql`g.asker_session_id = ${only}` : sql`g.asker_session_id is not null`}
         and (g.under_task_id is null or above.state = 'open')
         and (untold.results is not null or ${anyOf(sql`g.id`, [...toTell.keys()], "uuid")})`,
   );
