@@ -19,6 +19,7 @@ import {
   type Database,
 } from "../src/database";
 import { bootstrapWorkspace, createSession } from "../src/index";
+import { anotherPoolerServes, poolerSettingsFromEnvironment } from "../src/pooler-agent";
 import { startTestPooler, startTestService, type TestPooler } from "./pooler-fixture";
 
 // Opengeni's own clients through a real PgBouncer in transaction mode with the
@@ -330,6 +331,13 @@ describe("the pooler restarts while clients work", () => {
         service.pointTo(second.port);
         if (clientsMoveFirst) {
           await Bun.sleep(4_000);
+          const { pathname } = new URL(shared.appUrl);
+          const left = (await first.show("SHOW CLIENTS")).filter(
+            (client) =>
+              client.database === pathname.slice(1) &&
+              !client.application_name?.startsWith("database-pooler:"),
+          );
+          expect(left).toEqual([]);
           expect(first.agentLog()).not.toContain("drained");
           agentService.pointTo(second.port);
         }
@@ -351,10 +359,12 @@ describe("the pooler restarts while clients work", () => {
   }
 
   // Nobody uses this pooler when it is told to stop, but the next transaction
-  // may come at any moment and still finds only this one.
+  // may come at any moment and still finds only this one. A second pooler that
+  // answers without PostgreSQL must not count. (A real Service might keep sending
+  // new connections there while it is ready; the agent can't change that.)
   for (const [pods, secondPod] of [
     ["one pod", false],
-    ["two pods, the second without PostgreSQL", true],
+    ["a second one without PostgreSQL does not count", true],
   ] as const) {
     test(`an idle evicted pooler takes new clients until another one serves: ${pods}`, async () => {
       const service = await startTestService(0);
@@ -392,7 +402,48 @@ describe("the pooler restarts while clients work", () => {
     }, 60_000);
   }
 
-  test("an idle evicted pooler stops at once when another one already serves", async () => {
+  test("an evicted pooler keeps serving while the Service still sends it connections", async () => {
+    const service = await startTestService(0);
+    const second = await startTestPooler(shared.appUrl);
+    const first = await startTestPooler(shared.appUrl, {
+      OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}`,
+    });
+    service.pointTo(first.port, second.port);
+    try {
+      const drained = first.drain();
+      await Bun.sleep(5_000);
+      for (let index = 0; index < 4; index += 1) {
+        const client = openClient(through(shared.appUrl, service.port), 1);
+        await rawRows(client.db, sql`select 1`).finally(() => client.close());
+      }
+      expect(first.agentLog()).not.toContain("drained");
+      service.pointTo(second.port);
+      await drained;
+      expect(stopped(first).nextPooler).toBe(true);
+    } finally {
+      await service.close();
+      await Promise.all([first.close(), second.close()]);
+    }
+  }, 60_000);
+
+  test("a pooler whose own console does not answer gives up its look in time", async () => {
+    const pooler = await startTestPooler(shared.appUrl);
+    const silent = { run: () => new Promise<never>(() => {}), close: async () => undefined };
+    const settings = poolerSettingsFromEnvironment({
+      OPENGENI_DATABASE_URL: shared.appUrl,
+      OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${pooler.port}`,
+    });
+    try {
+      const password = decodeURIComponent(new URL(shared.appUrl).password);
+      const since = Date.now();
+      expect(await anotherPoolerServes(settings, password, silent, 1_000)).toBe(false);
+      expect(Date.now() - since).toBeLessThan(4_000);
+    } finally {
+      await pooler.close();
+    }
+  }, 60_000);
+
+  test("an idle evicted pooler stops soon when another one already serves", async () => {
     const service = await startTestService(0);
     const second = await startTestPooler(shared.appUrl);
     const pooler = await startTestPooler(shared.appUrl, {
@@ -402,7 +453,7 @@ describe("the pooler restarts while clients work", () => {
     try {
       await pooler.drain();
       expect(stopped(pooler).nextPooler).toBe(true);
-      expect(stopped(pooler).seconds).toBeLessThan(5);
+      expect(stopped(pooler).seconds).toBeLessThan(15);
     } finally {
       await service.close();
       await Promise.all([pooler.close(), second.close()]);
@@ -431,7 +482,7 @@ describe("the pooler restarts while clients work", () => {
     for (const { nextPooler, seconds } of [await stop(true), await stop(false)]) {
       expect(nextPooler).toBe(false);
       expect(seconds).toBeGreaterThan(4);
-      // The limit, one last look and the move itself.
+      // The limit and the move itself.
       expect(seconds).toBeLessThan(20);
     }
   }, 90_000);

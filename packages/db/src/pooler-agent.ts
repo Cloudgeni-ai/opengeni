@@ -316,19 +316,24 @@ export function renderPoolerMetrics(database: string, pools: Row[], stats: Row[]
   return `${lines.join("\n")}\n`;
 }
 
+/** Names the logins of `anotherPoolerServes`, which are no application's. */
+const LOOK_NAME = "database-pooler:";
+
 /**
  * Whether a new connection to the Service reaches another pooler. A login alone
  * doesn't show that: Kubernetes keeps sending connections to a stopping pod
  * while no other is ready. So this pooler looks for the login among its own.
+ * No answer within `withinMs`, from either side, is a no.
  */
 export async function anotherPoolerServes(
   settings: PoolerSettings,
   password: string,
   admin: PoolerConsole,
+  withinMs: number,
 ): Promise<boolean> {
   if (!settings.serviceAddress) return true;
   const { user, database } = poolerServer(settings.databaseUrl);
-  const name = `database-pooler:${crypto.randomUUID()}`;
+  const name = `${LOOK_NAME}${crypto.randomUUID()}`;
   const sql = postgres({
     host: settings.serviceAddress,
     user,
@@ -342,37 +347,44 @@ export async function anotherPoolerServes(
     connection: { application_name: name },
     onnotice() {},
   });
-  try {
+  const look = async () => {
     // The next pooler counts once it reaches PostgreSQL as well.
-    const answered = await Promise.race([
-      sql`select 1`.then(
-        () => true,
-        () => false,
-      ),
-      Bun.sleep(5_000).then(() => false),
-    ]);
-    if (!answered) return false;
+    await sql`select 1`;
     return !(await admin.run("SHOW CLIENTS")).some((client) => client.application_name === name);
+  };
+  try {
+    return await Promise.race([look(), Bun.sleep(withinMs).then(() => false)]);
   } finally {
     await sql.end({ timeout: 0 }).catch(() => undefined);
   }
 }
 
 /**
- * Keeps this pooler serving until another one does or `giveUpAt` has passed. It
- * doesn't matter whether clients are connected: until another pooler serves, the
- * next one to connect finds only this one. A look that fails counts as not yet.
+ * While the Service still lists this pod beside another, one look reaches the
+ * other by chance. This many in a row, 1.5 s at the usual pause, rarely all do.
+ */
+const LOOKS_IN_A_ROW = 4;
+
+/**
+ * Keeps this pooler serving until new connections reach another one or
+ * `giveUpAt` has passed. It doesn't matter whether clients are connected: until
+ * then the next one to connect may find only this pooler. A look that fails
+ * counts as not yet, and none runs past `giveUpAt`.
  */
 export async function waitForAnotherPooler(options: {
   giveUpAt: number;
-  serves: () => Promise<boolean>;
+  serves: (withinMs: number) => Promise<boolean>;
   pauseMs?: number;
 }): Promise<boolean> {
-  while (Date.now() < options.giveUpAt) {
-    if (await options.serves().catch(() => false)) return true;
+  let inARow = 0;
+  for (;;) {
+    const left = options.giveUpAt - Date.now();
+    if (left <= 0) return false;
+    const served = await options.serves(Math.min(5_000, left)).catch(() => false);
+    inARow = served ? inARow + 1 : 0;
+    if (inARow === LOOKS_IN_A_ROW) return true;
     await Bun.sleep(options.pauseMs ?? 500);
   }
-  return false;
 }
 
 /**
@@ -399,7 +411,11 @@ export async function drainPooler(
     do {
       await Bun.sleep(Math.min(200, roundMs));
       const clients = await admin.run("SHOW CLIENTS");
-      remaining = clients.filter((client) => client.database === options.database).length;
+      // PgBouncer keeps a look that PostgreSQL never answered, long after it was given up.
+      remaining = clients.filter(
+        (client) =>
+          client.database === options.database && !client.application_name?.startsWith(LOOK_NAME),
+      ).length;
     } while (remaining > 0 && Date.now() < roundEnds);
   }
   await admin.run("SET client_idle_timeout = 0");
@@ -512,7 +528,7 @@ export async function runPoolerAgent(environment: NodeJS.ProcessEnv = process.en
   const waitMs = Number(environment.OPENGENI_POOLER_NEXT_POOLER_WAIT_MS ?? 60_000);
   const next = await waitForAnotherPooler({
     giveUpAt: stoppingSince + waitMs,
-    serves: () => anotherPoolerServes(settings, current!, admin),
+    serves: (withinMs) => anotherPoolerServes(settings, current!, admin, withinMs),
   });
   moving.abort();
   await following;

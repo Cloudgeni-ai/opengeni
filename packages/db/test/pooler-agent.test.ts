@@ -119,22 +119,52 @@ test("a drain closes idle clients, then lets a waiting one go before the pooler 
   expect(busy.commands.slice(-3)).toEqual(stop);
 });
 
+test("a drain does not count the agent's own looks as clients", async () => {
+  const look = { database: "opengeni", application_name: "database-pooler:1" };
+  const console = {
+    run: async (command: string) => (command === "SHOW CLIENTS" ? [look] : []),
+    close: async () => undefined,
+  };
+  expect(await drainPooler(console, { database: "opengeni", roundMs: 5 })).toEqual({
+    remaining: 0,
+  });
+});
+
 test("a stopping pooler looks until another one serves, and stops waiting in time", async () => {
   let looks = 0;
   const wait = async (serves: () => Promise<boolean>, waitMs = 5_000) => {
     looks = 0;
     return waitForAnotherPooler({ giveUpAt: Date.now() + waitMs, serves, pauseMs: 1 });
   };
-  // Neither a failed look nor any number of looks without an answer ends the wait.
-  const tenthTime = async () => {
-    looks += 1;
-    if (looks === 1) throw new Error("nobody answers yet");
-    return looks === 10;
+  // Only four answers in a row end the wait: one that fails or reaches this
+  // pooler again starts the count over.
+  const answers = [...Array(10).fill(false), true, true, true, false, true, true, true, "fails"];
+  const spread = async () => {
+    const answer = answers[looks++];
+    if (answer === "fails") throw new Error("nobody answers");
+    return answer ?? true;
   };
-  expect(await wait(tenthTime)).toBe(true);
-  expect(looks).toBe(10);
+  expect(await wait(spread)).toBe(true);
+  expect(looks).toBe(answers.length + 4);
   expect(await wait(async () => false, 50)).toBe(false);
   expect(await wait(() => Promise.reject(new Error("nobody answers")), 50)).toBe(false);
+  // A look gets at most 5 s, and never more than what is left.
+  const allowed: number[] = [];
+  const slow = async (withinMs: number) => {
+    allowed.push(withinMs);
+    await Bun.sleep(20);
+    return false;
+  };
+  expect(await waitForAnotherPooler({ giveUpAt: Date.now() + 100, serves: slow, pauseMs: 1 })).toBe(
+    false,
+  );
+  expect(Math.max(...allowed)).toBeLessThanOrEqual(100);
+  await waitForAnotherPooler({
+    giveUpAt: Date.now() + 60_000,
+    serves: async (withinMs) => allowed.push(withinMs) > 0,
+    pauseMs: 1,
+  });
+  expect(Math.max(...allowed)).toBe(5_000);
 });
 
 test("the pooler's metrics add up its pools and leave its own console out", () => {
