@@ -1,4 +1,5 @@
 -- deployment-mode: rolling
+-- requires-earlier-release: 2207_history_readers_use_ordered_item.sql
 -- contract-step: 2207 (#9196) moved every reader to item_ordered, so the previous release never reads item.
 -- Model history is stored twice: item_ordered (json, the exact bytes the model
 -- is sent) and item, a jsonb mirror of it that nothing reads since 2207
@@ -6,7 +7,8 @@
 --
 -- Second of three steps: the mirror is no longer stored. A row written from now
 -- on has a NULL item; an older row keeps its copy until its history is written
--- again or the column goes in the third step. Can't be rolled back past 2207.
+-- again or the column goes in the third step. Can't be rolled back past 2207,
+-- and a release from before 2207 can't run beside it (hence line 2).
 --
 -- * item loses NOT NULL.
 -- * session_history_items_tool_call_id runs last of the BEFORE triggers that

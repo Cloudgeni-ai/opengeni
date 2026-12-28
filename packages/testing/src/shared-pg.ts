@@ -311,6 +311,9 @@ export async function acquireBlankTestDatabase(label = "blank"): Promise<BlankTe
     return null;
   }
 
+  // Tests of one migration start from an old prefix, seed rows and upgrade over
+  // open connections. No release runs beside them, so say so to the runner.
+  process.env.OPENGENI_MIGRATION_SERVICES_STOPPED ??= "true";
   const dbName = uniqueDbName(label);
   const url = databaseUrl(dbName);
 

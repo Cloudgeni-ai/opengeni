@@ -557,6 +557,13 @@ you skip releases, the old version can stop answering or misread what the new
 one saves. Canary charts are published weeks apart and each holds many
 releases, so stop Opengeni for every canary upgrade and plan for the downtime.
 
+Migration 2290 refuses to run while Opengeni is in use unless a release with
+migration 2207 has run first, and changes nothing when it refuses. Stop Opengeni
+as in step 1 below, or first upgrade every API and worker to a release that has
+2207 but not 2290. If the upgrade still refuses after you stopped Opengeni,
+something else is connected to the database, such as monitoring. Disconnect it,
+or set `OPENGENI_MIGRATION_SERVICES_STOPPED=true` for the migration Job.
+
 Before an upgrade, check the [deployment guide](deployment.md) for notes on
 the new version, save the Secrets (see [Back up](#back-up)), and delete
 `opengeni-chart` and download the new chart (step 3 of the install; replace

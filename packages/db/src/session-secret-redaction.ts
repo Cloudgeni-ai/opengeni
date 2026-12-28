@@ -174,9 +174,7 @@ const DIRECT_TABLES: readonly DirectTableSpec[] = [
     key: "id",
     keyType: "uuid",
     session: { column: "session_id" },
-    cells: [
-      { column: "item", kind: "jsonb", codec: "item_codec_version", ordered: "item_ordered" },
-    ],
+    cells: [{ column: "item_ordered", kind: "json", codec: "item_codec_version" }],
   },
   {
     table: "session_pending_tool_calls",

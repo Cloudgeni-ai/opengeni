@@ -34,6 +34,7 @@ import {
   type MigrationPhase,
   type MigrationPhases,
 } from "./migration-phases";
+import { assertEarlierReleasesRan, missingEarlierReleases } from "./migration-earlier-releases";
 export { migrationDeploymentMode } from "./migration-phases";
 export type { MigrationDeploymentMode } from "./migration-phases";
 import {
@@ -173,6 +174,13 @@ export type MigrationRuntimeOptions = {
    * default executes the shipped baseline verbatim.
    */
   preinstalledVector?: boolean;
+  /**
+   * The operator has stopped every Opengeni service on this database, so a
+   * migration that needs an earlier release to have run first may apply. Only
+   * needed when something else stays connected to the database: without other
+   * connections the runner sees by itself that nothing runs.
+   */
+  servicesStopped?: boolean;
   /**
    * Exact database login roles that may run an Opengeni API or worker against
    * this target. Maintenance cutovers use this list to reject a live mixed-
@@ -636,6 +644,15 @@ export function preinstalledVectorPolicy(options: MigrationRuntimeOptions | unde
   throw new Error("OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR must be true or false");
 }
 
+/** An explicit option wins over the deployment environment. */
+export function servicesStoppedPolicy(options: MigrationRuntimeOptions | undefined): boolean {
+  if (options?.servicesStopped !== undefined) return options.servicesStopped;
+  const configured = process.env.OPENGENI_MIGRATION_SERVICES_STOPPED;
+  if (configured === undefined || configured === "false") return false;
+  if (configured === "true") return true;
+  throw new Error("OPENGENI_MIGRATION_SERVICES_STOPPED must be true or false");
+}
+
 export function deploymentDepthPolicy(
   options: MigrationRuntimeOptions | undefined,
 ): DeploymentDepthPolicy {
@@ -853,6 +870,11 @@ export async function migrate(
       ...(phase !== "pre" ? phases.maintenance : []),
       ...(phase === "post" ? phases.post : []),
     ]);
+    await assertEarlierReleasesRan(sql, {
+      sources: new Map([...pendingMigrationSources].filter(([file]) => selected.has(file))),
+      applied,
+      servicesStopped: servicesStoppedPolicy(runtimeOptions),
+    });
     const appliedThisRun: string[] = [];
     // Initialize this session GUC for every pending migration that consumes it,
     // instead of maintaining a second filename list that can silently lag the
@@ -982,9 +1004,10 @@ export interface MigrationPlan {
   /** Shipped migrations this database has not applied yet, in apply order. */
   pending: { name: string; deploymentMode: MigrationDeploymentMode }[];
   /**
-   * True when any pending migration is not `rolling`. Rolling migrations run
-   * while the previous release keeps serving; anything else needs every
-   * API/control/turn process drained before the migration job runs.
+   * True when any pending migration is not `rolling`, or needs an earlier
+   * release that this database never ran. Rolling migrations run while the
+   * previous release keeps serving; anything else needs every API/control/turn
+   * process drained before the migration job runs.
    */
   requiresDrain: boolean;
 }
@@ -1023,7 +1046,8 @@ export async function planMigrations(
   } finally {
     await sql.end();
   }
-  if (baselineState(applied) === "adopt") {
+  const baseline = baselineState(applied);
+  if (baseline === "adopt") {
     for (const name of BASELINE_MIGRATIONS) applied.add(name);
   }
   const pending: MigrationPlan["pending"] = [];
@@ -1042,7 +1066,9 @@ export async function planMigrations(
     phaseProtocol: 1,
     phases: phasesForMigrationSources(sources),
     pending,
-    requiresDrain: pending.some((migration) => migration.deploymentMode !== "rolling"),
+    requiresDrain:
+      pending.some((migration) => migration.deploymentMode !== "rolling") ||
+      (baseline !== "fresh" && missingEarlierReleases(sources, applied).length > 0),
   };
 }
 
