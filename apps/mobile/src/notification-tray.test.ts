@@ -263,6 +263,11 @@ describe("Approve on the lock screen", () => {
     });
   });
 
+  test("a known tool that names a person opens the chat", async () => {
+    const draft = async () => review("create_draft", [field("/to", "To", "kari@example.com")]);
+    expect(await press("og.approve", draft)).toEqual({ settled: false, decisions: [] });
+  });
+
   test("a tool nobody knows opens the chat, which shows what it does", async () => {
     for (const toolName of ["launch_campaign", "transfer_funds", "delete_customer"]) {
       const run = async () => review(toolName, [field("/id", "ID", "1")]);

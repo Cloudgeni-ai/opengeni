@@ -705,16 +705,17 @@ export function splitRecipients(text: string): string[] {
 /** Mail tools that add labels, where "TRASH" and "SPAM" are labels like any other. */
 const LABELS_MAIL =
   /^(label_message|label_thread|modify_message|modify_thread|batch_modify_messages)$/;
-/** Whether labels put mail in Trash or Spam, which are emptied later, or may: a long list isn't shown. */
+/** Whether labels put mail in Trash or Spam, which are emptied later, or may: a field isn't shown whole. */
 function movesMailToTrash(review: ToolActionReview): boolean {
+  if (!LABELS_MAIL.test(review.toolName ?? "")) return false;
   return (
-    LABELS_MAIL.test(review.toolName ?? "") &&
-    (review.moreFields > 0 ||
-      review.fields.some(
-        (field) =>
-          /^(add)?label/.test(fieldName(field)) &&
-          (field.truncated || /\b(trash|spam)\b/i.test(field.preview)),
-      ))
+    review.moreFields > 0 ||
+    review.fields.some(
+      (field) =>
+        // Which mail it is about, and labels it takes off, move nothing there.
+        !/^((message|thread)ids?|remove.*)$/.test(fieldName(field)) &&
+        (field.truncated || /\b(trash|spam)\b/i.test(field.preview)),
+    )
   );
 }
 

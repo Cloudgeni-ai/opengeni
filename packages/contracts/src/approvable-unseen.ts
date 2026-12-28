@@ -101,14 +101,10 @@ const TOOLS: ReadonlySet<string> = new Set([
   "search_errors",
   "search_issues",
   "search_sentry_tools",
-  // The person's own chats in another workspace.
+  // Chats in another workspace: reading.
   "search_opengeni",
   "session_events",
   "session_get",
-  "session_pause",
-  "session_queue_message",
-  "session_resume",
-  "session_steer",
   "session_wait",
   "sessions_list",
 ]);
@@ -119,45 +115,117 @@ export function toolKnownToReachNobody(toolName: string): boolean {
 }
 
 /**
- * App actions that only arrange the person's own work, by their catalog ID.
- * `appActionNeedsCard` also allows reads, and asking before a tool runs.
+ * What an app action's request may hold: each field with any value (`true`),
+ * with one of these (`undefined`: left out), or with fields of its own.
  */
-export const APP_ACTIONS_APPROVABLE_UNSEEN: ReadonlySet<string> = new Set([
-  // Chats.
-  "createSession",
-  "forkSession",
-  "setSessionInboxMute",
-  "swapActiveSandbox",
-  "updateArtifactPin",
-  "updateGoal",
-  "updateSession",
-  "updateSessionArchive",
-  "updateSessionAttention",
-  "updateSessionChannel",
-  "updateSessionPin",
-  // Workspaces.
-  "createWorkspace",
-  "setWorkspaceInferenceState",
-  "setWorkspacePauseTimer",
-  // Which of the person's subscriptions new work uses, and how much is left.
-  "activateClaudeSubscriptionAccount",
-  "activateCodexAccount",
-  "activateOrganizationClaudeSubscriptionAccount",
-  "activateOrganizationSuperGrokAccount",
-  "activateSuperGrokAccount",
-  "pinSessionCodexAccount",
-  "refreshClaudeSubscriptionAccountUsage",
-  "refreshCodexUsage",
-  "refreshOrganizationClaudeSubscriptionAccountUsage",
-  "refreshOrganizationClaudeSubscriptionUsage",
-  "refreshWorkspaceClaudeSubscriptionUsage",
-  "setAntigravityAccountAllocator",
-  "setClaudeSubscriptionAccountAllocator",
-  "setCodexAccountAllocator",
-  "setOrganizationClaudeSubscriptionAccountAllocator",
-  "setOrganizationSuperGrokAccountAllocator",
-  "setSessionModelAccount",
-  "setSuperGrokAccountAllocator",
-  // Connecting an account still takes the person's own sign-in.
-  "startConnectionOAuth",
-]);
+type Allowed = { readonly [field: string]: true | readonly unknown[] | Allowed };
+
+/** A new chat's goal may set limits, but not let the agent change it freely. */
+const NEW_GOAL: Allowed = {
+  text: true,
+  successCriteria: true,
+  rootConstraints: true,
+  mutationPolicy: [undefined, "review_changes", "preserve_intent"],
+};
+
+/**
+ * App actions that only arrange chats, by their catalog ID, with the whole
+ * request each may send. Their question doesn't show the request, so a field
+ * that isn't here opens the card: it may share, spend or give access.
+ */
+const APP_ACTIONS: Readonly<Record<string, Allowed>> = {
+  // Shared with the workspace or not, a new chat holds only what starts it. It
+  // gets no accounts, vaults, tools or repositories beyond the defaults.
+  createSession: {
+    agentAccess: true,
+    channelId: true,
+    clientEventId: true,
+    goal: NEW_GOAL,
+    idempotencyKey: true,
+    initialMessage: true,
+    instructions: true,
+    latencyMode: true,
+    memoryScope: true,
+    model: true,
+    profile: true,
+    reasoningEffort: true,
+    sandboxBackend: true,
+    targetSandboxId: true,
+    timeZone: true,
+    visibility: true,
+    workingDir: true,
+  },
+  // A copy holds the whole conversation, so sharing it opens the card.
+  forkSession: {
+    idempotencyKey: true,
+    sourceEventId: true,
+    visibility: ["private"],
+    workspaceSharedAcknowledged: true,
+  },
+  pinSessionCodexAccount: { target: true },
+  setSessionInboxMute: { repliesMuted: true, scope: true },
+  setSessionModelAccount: { connectionId: true, provider: true },
+  updateArtifactPin: { pinned: true },
+  updateGoal: {
+    changeKind: true,
+    expectedObjectiveRevision: true,
+    rationale: true,
+    status: true,
+    successCriteria: true,
+    text: true,
+  },
+  updateSession: { avatar: true, description: true, title: true },
+  updateSessionArchive: {
+    archived: true,
+    clientEventId: true,
+    confirmActiveSubChats: true,
+    confirmKeepLive: true,
+    confirmPause: true,
+    mode: true,
+  },
+  updateSessionAttention: {
+    acknowledgedThroughSequence: true,
+    activelyWorking: true,
+    expectedVersion: true,
+    unread: true,
+  },
+  updateSessionChannel: { channelId: true },
+  updateSessionPin: { expectedVersion: true, pinned: true },
+  // Asking before a tool runs, or blocking it, gives nothing away. Letting it
+  // run without asking answers every later question about it.
+  updateConnectorToolPermissions: {
+    connectionId: true,
+    expectedRevision: true,
+    instanceKey: true,
+    permission: ["ask", "block"],
+    target: true,
+    toolNames: true,
+  },
+  // Reads how much of a subscription is left.
+  refreshClaudeSubscriptionAccountUsage: {},
+  refreshCodexUsage: {},
+  refreshOrganizationClaudeSubscriptionAccountUsage: {},
+  refreshOrganizationClaudeSubscriptionUsage: {},
+  refreshWorkspaceClaudeSubscriptionUsage: {},
+};
+
+/** The app actions that may be approved unseen, when their request allows it. */
+export const APP_ACTIONS_APPROVABLE_UNSEEN: readonly string[] = Object.keys(APP_ACTIONS);
+
+/** Whether a change in the app is known to share, spend, remove and give away nothing. */
+export function appActionKnownToBeHarmless(id: string, body: unknown): boolean {
+  return Object.hasOwn(APP_ACTIONS, id) && holdsOnly(body ?? {}, APP_ACTIONS[id]!);
+}
+
+function holdsOnly(value: unknown, allowed: Allowed): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const sent = value as Record<string, unknown>;
+  return (
+    Object.keys(sent).every((field) => Object.hasOwn(allowed, field)) &&
+    Object.entries(allowed).every(([field, rule]) => {
+      if (rule === true) return true;
+      if (Array.isArray(rule)) return rule.includes(sent[field]);
+      return (sent[field] ?? null) === null || holdsOnly(sent[field], rule as Allowed);
+    })
+  );
+}

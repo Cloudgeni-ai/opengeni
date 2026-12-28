@@ -1,6 +1,6 @@
 import { ACTION_CATALOG } from "./app-action-catalog.gen";
 import type { ActionCatalogEntry } from "./app-action-catalog-types";
-import { APP_ACTIONS_APPROVABLE_UNSEEN } from "./approvable-unseen";
+import { appActionKnownToBeHarmless } from "./approvable-unseen";
 import {
   toolReviewBeforeValues,
   toolReviewChangeFacts,
@@ -539,18 +539,14 @@ export function appActionChangeKind(args: unknown): "create" | "update" | "delet
 }
 
 /**
- * Whether a notification may not offer to approve an app action: it isn't known
- * to only arrange the person's own work. A read is; a deletion never is.
+ * Whether a notification may not offer to approve an app action: its whole
+ * request isn't known to be harmless. A read always is; a deletion never.
  */
 export function appActionNeedsCard(args: unknown): boolean {
   const call = callArguments(args);
   const entry = typeof call?.id === "string" ? findAppAction(call.id) : undefined;
   if (!entry || appActionChangeKind(args) === "delete") return true;
-  // Asking before a tool runs, or blocking it, gives nothing away. Letting it
-  // run without asking answers every later question about it.
-  if (entry.id === "updateConnectorToolPermissions")
-    return !["ask", "block"].includes(String(record(call?.body)?.permission));
-  return appActionChangesState(entry) && !APP_ACTIONS_APPROVABLE_UNSEEN.has(entry.id);
+  return appActionChangesState(entry) && !appActionKnownToBeHarmless(entry.id, call?.body);
 }
 
 /**

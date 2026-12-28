@@ -53,6 +53,11 @@ test("what others see and what removes something is approved on its card", () =>
     "save_issue",
     "save_comment",
     "decision_card",
+    // They reach a colleague's shared chat too.
+    "session_queue_message",
+    "session_steer",
+    "session_pause",
+    "session_resume",
     "slack_open_dm",
     "delete_draft",
     "delete_label",
@@ -97,12 +102,19 @@ test("labels that move mail to Trash or Spam are a deletion", () => {
     // Too many labels to be listed: nobody can tell.
     ["batch_modify_messages", { messageIds: ["m1"], addLabelIds: many }],
     ["modify_thread", { threadId: "t1", addLabelIds: ["TRASH"] }],
+    // Another server's own way to write them, one level down.
+    ["modify_message", { messageId: "m1", modifications: [{ addLabelIds: ["TRASH"] }] }],
+    ["modify_message", { messageId: "m1", labels: { add: ["TRASH"] } }],
     ["label_message", { messageId: "m1", labelIds: ["TRASH"] }],
   ] as const)
     expect([args, approvableUnseen(saved(toolName, args))]).toEqual([args, false]);
   // Taking mail out of Trash removes nothing.
   const back = { messageId: "m1", removeLabelIds: ["TRASH"] };
   expect(approvableUnseen(saved("modify_message", back))).toBe(true);
+  // Which mail it is about needn't be listed.
+  const ids = Array.from({ length: 200 }, (_, index) => `message-${index}`);
+  const archive = { messageIds: ids, removeLabelIds: ["INBOX"] };
+  expect(approvableUnseen(saved("batch_modify_messages", archive))).toBe(true);
 });
 
 test("an app action follows the server's word in a notification, never in the inbox", () => {
@@ -115,15 +127,14 @@ test("an app action follows the server's word in a notification, never in the in
   expect(toolReviewReach(ask({ approveOnCard: true })).complete).toBe(true);
 });
 
-test("only app actions that arrange the person's own work can be approved unseen", () => {
-  const needsCard = (id: string) => appActionNeedsCard({ id });
+const needsCard = (id: string, body?: unknown) => appActionNeedsCard({ id, body });
+
+test("only app actions known to be harmless can be approved unseen", () => {
   for (const id of [
-    "createSession",
-    "forkSession",
     "updateSessionPin",
     "updateSessionArchive",
     "updateGoal",
-    "setClaudeSubscriptionAccountAllocator",
+    "refreshCodexUsage",
     // Reads.
     "getSession",
     "listEventPage",
@@ -144,22 +155,85 @@ test("only app actions that arrange the person's own work can be approved unseen
     "createOrganizationInvitation",
     "addWorkspaceMember",
     "grantSessionAdminAccess",
+    "startConnectionOAuth",
     "updateWorkspaceSettings",
     "POST /v1/workspaces/:workspaceId/social/posts",
+    // For everyone in the workspace or organization, and the question doesn't say what.
+    "setWorkspaceInferenceState",
+    "setWorkspacePauseTimer",
+    "activateOrganizationClaudeSubscriptionAccount",
+    "setOrganizationClaudeSubscriptionAccountAllocator",
+    "setClaudeSubscriptionAccountAllocator",
+    // It may be somebody's own computer.
+    "swapActiveSandbox",
     // Not in the catalog, or not named.
     "launchCampaign",
-    "listSessions",
+    "constructor",
     "",
   ])
     expect([id, needsCard(id)]).toEqual([id, true]);
   expect(appActionNeedsCard(null)).toBe(true);
 });
 
+test("a new chat opens its card when it brings more than what starts it", () => {
+  const usual = {
+    initialMessage: "Fix the login",
+    model: "m",
+    reasoningEffort: "high",
+    sandboxBackend: "selfhosted",
+    targetSandboxId: "s1",
+    visibility: "workspace",
+    profile: { title: "Login" },
+    goal: { text: "Fix it", successCriteria: "Done", mutationPolicy: "preserve_intent" },
+  };
+  expect(needsCard("createSession", usual)).toBe(false);
+  expect(needsCard("createSession", { ...usual, goal: null })).toBe(false);
+  for (const more of [
+    { mcpServers: [{ id: "x" }] },
+    { mcpApprovalPolicies: [] },
+    { connectionAccounts: [] },
+    { firstPartyMcpPermissions: ["workspace:admin"] },
+    { vaultPolicy: {} },
+    { resources: [] },
+    { tools: [] },
+    { agent: {} },
+    { unattended: true },
+    { usageLimitMicros: 1 },
+    { somethingNew: true },
+    { goal: { text: "Fix it", mutationPolicy: "autonomous_adaptation" } },
+    { goal: { text: "Fix it", somethingNew: true } },
+    { goal: "Fix it" },
+  ])
+    expect([more, needsCard("createSession", { ...usual, ...more })]).toEqual([more, true]);
+  // A request that isn't an object can't be read.
+  expect(needsCard("createSession", JSON.stringify(usual))).toBe(true);
+  expect(needsCard("createSession", [])).toBe(true);
+});
+
+test("a copy of a chat opens its card unless it is private", () => {
+  const fork = (visibility?: string, more = {}) =>
+    needsCard("forkSession", { idempotencyKey: "k", visibility, ...more });
+  expect(fork("private", { workspaceSharedAcknowledged: false })).toBe(false);
+  expect(fork("workspace", { workspaceSharedAcknowledged: true })).toBe(true);
+  expect([fork(), needsCard("forkSession"), fork("private", { rigId: "r1" })]).toEqual([
+    true,
+    true,
+    true,
+  ]);
+});
+
+test("a goal opens its card when it changes what the agent may do without asking", () => {
+  const goal = { text: "Ship it", rationale: "Asked for", expectedObjectiveRevision: 1 };
+  expect(needsCard("updateGoal", goal)).toBe(false);
+  expect(needsCard("updateGoal", { status: "paused" })).toBe(false);
+  expect(needsCard("updateGoal", { ...goal, mutationPolicy: "autonomous_adaptation" })).toBe(true);
+  expect(needsCard("updateGoal", { ...goal, rootConstraints: [] })).toBe(true);
+});
+
 test("letting a tool run without asking opens the card; asking before it runs doesn't", () => {
-  const needsCard = (body?: object | string) =>
-    appActionNeedsCard({ id: "updateConnectorToolPermissions", body });
+  const tools = (body?: unknown) => needsCard("updateConnectorToolPermissions", body);
   const change = (permission: unknown, target = { target: "tools", toolNames: ["send_message"] }) =>
-    needsCard({ connectionId: "c1", ...target, permission });
+    tools({ connectionId: "c1", ...target, permission });
   expect([change("ask"), change("block")]).toEqual([false, false]);
   // Back to the default may be "without asking" too.
   expect([change("allow"), change(null), change(undefined), change("Ask ")]).toEqual([
@@ -170,11 +244,11 @@ test("letting a tool run without asking opens the card; asking before it runs do
   ]);
   const everyTool = { target: "default", toolNames: [] };
   expect([change("allow", everyTool), change("ask", everyTool)]).toEqual([true, false]);
-  expect([needsCard(), needsCard("ask")]).toEqual([true, true]);
+  expect([tools(), tools("ask")]).toEqual([true, true]);
 });
 
 test("every listed app action exists, and none removes, spends, shares or gives access", () => {
-  const listed = [...APP_ACTIONS_APPROVABLE_UNSEEN];
+  const listed = APP_ACTIONS_APPROVABLE_UNSEEN;
   const ids = new Set(ACTION_CATALOG.map((entry) => entry.id));
   expect(listed.filter((id) => !ids.has(id))).toEqual([]);
   expect(listed.filter((id) => appActionChangeKind({ id }) === "delete")).toEqual([]);

@@ -126,6 +126,11 @@ test("an action that reaches nobody is still approved from its notification", as
   expect(seen.opened).toEqual([]);
 });
 
+test("a known tool that names a person opens the app", async () => {
+  await notifying(async () => review("create_draft", [field("to", "kari@example.com")]));
+  expect(labels()).toEqual([["Open session", "Deny"]]);
+});
+
 test("a tool nobody knows opens the app instead of being approved", async () => {
   for (const toolName of ["launch_campaign", "transfer_funds", "delete_customer"]) {
     FakeNotification.shown = [];
