@@ -52,8 +52,8 @@ describe("concurrent-index migration parsing", () => {
     }
   });
 
-  test("accepts migration 2114, the Knowledge HNSW index, exactly", () => {
-    const file = "2114_knowledge_entry_vectors_ann.sql";
+  test("accepts migration 2304, the Knowledge HNSW index, exactly", () => {
+    const file = "2304_knowledge_entry_vectors_ann.sql";
     const source = readFileSync(join(import.meta.dir, "../drizzle", file), "utf8");
     expect(parseConcurrentIndexMigration(file, source)).toEqual({
       action: "create",

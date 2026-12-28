@@ -12,7 +12,7 @@ import { executeMigrationFile } from "../src/migrate";
 // is installed, and keeps doing so after pgvector moves to another schema.
 const FILE = "2303_knowledge_ann_projection.sql";
 const source = readFileSync(join(import.meta.dir, "../drizzle", FILE), "utf8");
-// Built by migration 2114 when the shared template runs the full ledger.
+// Built by migration 2304 when the shared template runs the full ledger.
 const ANN_INDEX = "knowledge_entry_vectors_ann";
 let shared: SharedTestDatabase;
 let sql: postgres.Sql;
@@ -110,7 +110,7 @@ test("the function is owned like the Knowledge functions, inlinable, and not gra
   });
 }, 60_000);
 
-test("the full ledger builds 2114's HNSW index over the projection", async () => {
+test("the full ledger builds 2304's HNSW index over the projection", async () => {
   const [index] = await sql<{ valid: boolean; definition: string }[]>`
     SELECT i.indisvalid AS valid, pg_get_indexdef(i.indexrelid) AS definition
     FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
@@ -170,7 +170,7 @@ function catalogOnlyConnection() {
   });
 }
 
-test("2114's index and its writes keep working after pgvector moves, without recreating the function", async () => {
+test("2304's index and its writes keep working after pgvector moves, without recreating the function", async () => {
   const schema = await dataSchema();
   expect(await installedVectorSchema()).toBe("public");
   const created = await functionOid(schema);
