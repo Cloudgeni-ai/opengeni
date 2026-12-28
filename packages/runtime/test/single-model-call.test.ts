@@ -5,6 +5,7 @@ import type OpenAI from "openai";
 import { buildAnthropicRequest } from "../src/anthropic-messages/request";
 import {
   runSingleModelCall,
+  SingleModelCallFailedAnswerError,
   SingleModelCallProviderError,
   SingleModelCallUnsupportedError,
   type SingleModelCallRequest,
@@ -483,4 +484,226 @@ test("Claude Messages receives caller stop sequences", () => {
     false,
   );
   expect(body.stop_sequences).toEqual(["END"]);
+});
+
+// A provider can answer 200 and say inside the answer that it failed.
+const HI: SingleModelCallRequest = { messages: [{ role: "user", content: "Hi" }] };
+
+describe("a Chat answer that says it failed", () => {
+  const USAGE = { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 };
+  type ChatAnswer = {
+    text?: string;
+    finish?: unknown;
+    choiceError?: unknown;
+    error?: unknown;
+    usage?: object;
+  };
+
+  async function ask(answer: ChatAnswer, stream: boolean) {
+    const { text = "", finish, choiceError, error, usage = USAGE } = answer;
+    const ending = {
+      ...(finish === undefined ? {} : { finish_reason: finish }),
+      ...(choiceError === undefined ? {} : { error: choiceError }),
+    };
+    const { client } = fakeClient({
+      chat: () =>
+        stream
+          ? iterate([
+              { choices: [{ delta: { content: text } }] },
+              { choices: [{ delta: {}, ...ending }] },
+              { choices: [], usage },
+            ])
+          : {
+              choices: [{ message: { content: text }, ...ending }],
+              ...(error === undefined ? {} : { error }),
+              usage,
+            },
+    });
+    const deltas: string[] = [];
+    const outcome = await runSingleModelCall(
+      { client, provider: provider("chat"), modelId: "m" },
+      HI,
+      stream ? { onTextDelta: (delta) => void deltas.push(delta) } : {},
+    ).catch((caught: unknown) => caught);
+    return { outcome, deltas };
+  }
+
+  for (const stream of [false, true]) {
+    describe(stream ? "streamed" : "JSON", () => {
+      test.each([
+        ["finish_reason error without details", { finish: "error" }, undefined],
+        ["finish_reason error after text", { text: "Partial", finish: "error" }, undefined],
+        [
+          "a numeric upstream status",
+          { finish: "error", choiceError: { code: 502, message: "Upstream reset" } },
+          502,
+        ],
+        [
+          "a status sent as text",
+          { finish: "error", choiceError: { code: "429", message: "Slow down" } },
+          429,
+        ],
+        [
+          "a rate-limit code",
+          { finish: "error", choiceError: { code: "rate_limit_exceeded", message: "Slow down" } },
+          429,
+        ],
+        [
+          "a request code",
+          { finish: "error", choiceError: { code: "invalid_prompt", message: "Bad input" } },
+          400,
+        ],
+        [
+          "an error and no finish reason after text",
+          { text: "Partial", choiceError: { code: 502, message: "Upstream reset" } },
+          502,
+        ],
+        [
+          "an error beside an empty stop",
+          { finish: "stop", choiceError: { message: "Upstream reset" } },
+          undefined,
+        ],
+      ] as Array<[string, ChatAnswer, number | undefined]>)(
+        "%s fails and keeps the usage",
+        async (_name, answer, status) => {
+          const { outcome, deltas } = await ask(answer, stream);
+          expect(outcome).toBeInstanceOf(SingleModelCallFailedAnswerError);
+          expect(outcome).toBeInstanceOf(SingleModelCallProviderError);
+          const failure = outcome as SingleModelCallFailedAnswerError;
+          expect(failure.status).toBe(status);
+          expect(failure.usage?.usage).toMatchObject({ inputTokens: 20, outputTokens: 5 });
+          expect(failure.message).toBe(
+            (answer.choiceError as { message?: string } | undefined)?.message ??
+              "The model request failed",
+          );
+          expect(deltas).toEqual(stream && answer.text ? [answer.text] : []);
+        },
+      );
+
+      test.each([
+        ["error: null", { text: "Hei", finish: "stop", choiceError: null }, "stop"],
+        ["an empty error", { finish: "stop", choiceError: {} }, "stop"],
+        [
+          "an error beside a complete answer",
+          { text: "Hei", finish: "stop", choiceError: { message: "note" } },
+          "stop",
+        ],
+        [
+          "an error beside a cut-off answer",
+          { text: "Hei", finish: "length", choiceError: { message: "note" } },
+          "length",
+        ],
+        [
+          "a content filter that explains itself",
+          { finish: "content_filter", choiceError: { code: 403, message: "Filtered" } },
+          "content_filter",
+        ],
+        ["an unknown finish reason", { text: "Hei", finish: "eos" }, "stop"],
+        ["an empty answer", { finish: "stop" }, "stop"],
+      ] as Array<[string, ChatAnswer, string]>)(
+        "%s is still an answer",
+        async (_name, answer, finishReason) => {
+          const { outcome } = await ask(answer, stream);
+          expect(outcome).toMatchObject({ text: answer.text ?? "", finishReason });
+          expect(outcome).not.toHaveProperty("finishReasonMissing");
+        },
+      );
+
+      test("a missing finish reason stays a stop answer and is only noted", async () => {
+        for (const finish of [undefined, null]) {
+          const { outcome } = await ask({ text: "Hei", finish }, stream);
+          expect(outcome).toMatchObject({
+            text: "Hei",
+            finishReason: "stop",
+            finishReasonMissing: true,
+          });
+        }
+      });
+    });
+  }
+
+  test("a 200 body that holds only an error fails", async () => {
+    const { client } = fakeClient({
+      chat: () => ({ error: { code: 503, message: "No capacity" } }),
+    });
+    const failure = await runSingleModelCall(
+      { client, provider: provider("chat"), modelId: "m" },
+      HI,
+    ).catch((caught: unknown) => caught);
+    expect(failure).toMatchObject({
+      name: "SingleModelCallFailedAnswerError",
+      status: 503,
+      usage: null,
+    });
+  });
+});
+
+describe("a Responses answer that says it failed", () => {
+  const USAGE = { input_tokens: 20, output_tokens: 5, total_tokens: 25 };
+
+  test("a JSON answer that was cancelled, or holds only an error, fails", async () => {
+    for (const [body, status, usage] of [
+      [{ status: "cancelled", output: [], usage: USAGE }, undefined, { inputTokens: 20 }],
+      [{ error: { code: 429, message: "Slow down" } }, 429, null],
+    ] as const) {
+      const { client } = fakeClient({ responses: () => body });
+      const failure = (await runSingleModelCall(
+        { client, provider: provider("responses"), modelId: "m" },
+        HI,
+      ).catch((caught: unknown) => caught)) as SingleModelCallFailedAnswerError;
+      expect(failure).toBeInstanceOf(SingleModelCallFailedAnswerError);
+      expect(failure.status).toBe(status);
+      if (usage) expect(failure.usage?.usage).toMatchObject(usage);
+      else expect(failure.usage).toBeNull();
+    }
+  });
+
+  test("a streamed final response that failed or was cancelled fails before its text is sent", async () => {
+    for (const status of ["failed", "cancelled"]) {
+      const { client } = fakeClient({
+        responses: () =>
+          iterate([
+            {
+              type: "response.completed",
+              response: {
+                status,
+                error: { code: "server_error", message: "Upstream reset" },
+                output: [
+                  {
+                    type: "message",
+                    role: "assistant",
+                    content: [{ type: "output_text", text: "Partial" }],
+                  },
+                ],
+                usage: USAGE,
+              },
+            },
+          ]),
+      });
+      const deltas: string[] = [];
+      const failure = (await runSingleModelCall(
+        { client, provider: provider("responses"), modelId: "m" },
+        HI,
+        { onTextDelta: (delta) => void deltas.push(delta) },
+      ).catch((caught: unknown) => caught)) as SingleModelCallFailedAnswerError;
+      expect(failure).toBeInstanceOf(SingleModelCallFailedAnswerError);
+      expect(failure.usage?.usage).toMatchObject({ inputTokens: 20, outputTokens: 5 });
+      expect(deltas).toEqual([]);
+    }
+  });
+
+  test("a compatible server that omits the status still answers", async () => {
+    const { client } = fakeClient({
+      responses: () => ({
+        error: null,
+        output: [
+          { type: "message", role: "assistant", content: [{ type: "output_text", text: "Hei" }] },
+        ],
+        usage: USAGE,
+      }),
+    });
+    expect(
+      await runSingleModelCall({ client, provider: provider("responses"), modelId: "m" }, HI),
+    ).toMatchObject({ text: "Hei", finishReason: "stop" });
+  });
 });

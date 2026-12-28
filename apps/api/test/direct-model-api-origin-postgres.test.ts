@@ -475,3 +475,65 @@ test("streaming calls and the model list are API use for a person's own sign-in 
   ]);
   expect(origins.at(-1)).toBe("api");
 }, 180_000);
+
+test("an answer that says it failed is an API error, JSON or streamed, and is charged like any answer", async () => {
+  if (!client || !shared) return;
+  const rt = runtime();
+  const person = await freePerson(rt);
+  await topUp(person, 3_000_000);
+  const usage = { prompt_tokens: 100_000, completion_tokens: 10_000, total_tokens: 110_000 };
+  let finish = "stop";
+  // The real single call reads these answers; only the upstream is a stub.
+  rt.dispatch.mockRestore();
+  const create = async (body: { stream?: boolean }) =>
+    body.stream
+      ? (async function* () {
+          yield { choices: [{ delta: { content: "Partial" } }] };
+          yield { choices: [{ delta: {}, finish_reason: finish }] };
+          yield { choices: [], usage };
+        })()
+      : { choices: [{ message: { content: "Partial" }, finish_reason: finish }], usage };
+  spyOn(provider.MultiProviderModelProvider.prototype, "resolveBinding").mockReturnValue({
+    client: { chat: { completions: { create } } },
+    provider: { id: "offline", api: "chat", wireProfile: "openai" },
+    modelId: MODEL,
+  } as never);
+  const ask = (stream: boolean) =>
+    rt.app.fetch(
+      new Request(`${ORIGIN}/v1/workspaces/${person.workspaceId}/chat/completions`, {
+        method: "POST",
+        headers: { cookie: person.cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          model: MODEL,
+          stream,
+          messages: [{ role: "user", content: "Hello" }],
+        }),
+      }),
+    );
+  const error = {
+    message: "The model request failed.",
+    type: "api_error",
+    code: "provider_error",
+    param: null,
+  };
+
+  expect((await ask(false)).status).toBe(200);
+  expect(await (await ask(true)).text()).toContain("data: [DONE]");
+  finish = "error";
+  const failed = await ask(false);
+  expect(failed.status).toBe(502);
+  expect(await failed.json()).toEqual({ error });
+  const streamed = await ask(true);
+  expect(streamed.status).toBe(200);
+  const events = await streamed.text();
+  expect(events).toContain('"content":"Partial"');
+  const last = events.trim().split("\n\n").at(-1)!;
+  expect(JSON.parse(last.slice("data: ".length))).toEqual({ error });
+  expect(events).not.toContain('"finish_reason":"stop"');
+  expect(events).not.toContain("[DONE]");
+
+  // Two answers and two failed answers: the same debit each, once.
+  const debits = await usageDebits(person);
+  expect(debits).toHaveLength(4);
+  expect(new Set(debits.map((debit) => debit.amountMicros)).size).toBe(1);
+}, 180_000);

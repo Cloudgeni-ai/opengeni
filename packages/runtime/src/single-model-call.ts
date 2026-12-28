@@ -5,7 +5,7 @@ import type OpenAI from "openai";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { anthropicMessagesFetch, instrumentedModelFetch } from "./model-provider-client";
 import type { InferenceResidencyRequirement } from "./inference-residency";
-import { failedResponsesRefusal } from "./responses-terminal-error";
+import { failedResponsesRefusal, streamErrorCategory } from "./responses-terminal-error";
 import { modelResponseUsageFromResponse, type ModelResponseUsage } from "./run-events";
 
 /**
@@ -52,6 +52,8 @@ export type SingleModelCallResult = {
   text: string;
   finishReason: SingleModelCallFinishReason;
   usage: ModelResponseUsage | null;
+  /** The Chat provider ended the answer without saying why; reported as `stop`. */
+  finishReasonMissing?: true;
 };
 
 /**
@@ -96,6 +98,37 @@ export class SingleModelCallProviderError extends Error {
     super(message, options);
     this.name = "SingleModelCallProviderError";
   }
+}
+
+/**
+ * The provider answered, and the answer itself says it failed. The provider
+ * may still have reported usage, which the caller settles like any other
+ * answer's. `status` is the HTTP status the failure names, when it names one.
+ */
+export class SingleModelCallFailedAnswerError extends SingleModelCallProviderError {
+  readonly status: number | undefined;
+  constructor(
+    failure: unknown,
+    readonly usage: ModelResponseUsage | null,
+  ) {
+    const { message, code, type } = (
+      typeof failure === "string" ? { message: failure } : (failure ?? {})
+    ) as { message?: unknown; code?: unknown; type?: unknown };
+    super(typeof message === "string" && message ? message : "The model request failed");
+    this.name = "SingleModelCallFailedAnswerError";
+    this.status = failedAnswerStatus(code, type, this.message);
+  }
+}
+
+function failedAnswerStatus(code: unknown, type: unknown, detail: string): number | undefined {
+  const closedCode = typeof code === "number" ? String(code) : code;
+  if (typeof closedCode === "string" && /^[45]\d\d$/.test(closedCode)) return Number(closedCode);
+  const category = streamErrorCategory({
+    code: typeof closedCode === "string" ? closedCode : undefined,
+    type: typeof type === "string" ? type : undefined,
+    detail,
+  });
+  return category === "rate_limit" ? 429 : category === "request" ? 400 : undefined;
 }
 
 export async function runSingleModelCall(
@@ -194,6 +227,40 @@ function chatFinishReason(value: unknown): SingleModelCallFinishReason {
   return value === "length" ? "length" : value === "content_filter" ? "content_filter" : "stop";
 }
 
+/** Whether an `error` field names a failure; compatible servers also send null or an empty one. */
+function namesAnError(error: unknown): boolean {
+  if (typeof error === "string") return error.trim().length > 0;
+  if (!error || typeof error !== "object") return false;
+  const { message, code } = error as { message?: unknown; code?: unknown };
+  return Boolean(message) || Boolean(code);
+}
+
+/**
+ * Reads one finished Chat answer. Only what the provider says explicitly makes
+ * it a failure: `finish_reason: "error"`, or an `error` beside an answer that
+ * did not end normally with text.
+ */
+function chatResult(answer: {
+  text: string;
+  finishReason: unknown;
+  error: unknown;
+  usage: ModelResponseUsage | null;
+}): SingleModelCallResult {
+  const { text, finishReason, error, usage } = answer;
+  const endedNormally =
+    finishReason === "content_filter" ||
+    ((finishReason === "stop" || finishReason === "length") && text.length > 0);
+  if (finishReason === "error" || (namesAnError(error) && !endedNormally)) {
+    throw new SingleModelCallFailedAnswerError(error, usage);
+  }
+  return {
+    text,
+    finishReason: chatFinishReason(finishReason),
+    usage,
+    ...(finishReason ? {} : { finishReasonMissing: true as const }),
+  };
+}
+
 async function runChatCall(
   client: OpenAI,
   modelId: string,
@@ -227,17 +294,22 @@ async function runChatCall(
   const requestOptions = request.signal ? { signal: request.signal } : undefined;
   if (!stream) {
     const completion = await client.chat.completions.create(body as never, requestOptions);
-    const choice = (
-      completion as {
-        choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown } }>;
-      }
-    ).choices?.[0];
-    const content = choice?.message?.content;
-    return {
-      text: typeof content === "string" ? content : "",
-      finishReason: chatFinishReason(choice?.finish_reason),
-      usage: modelResponseUsageFromResponse(completion),
+    const answer = completion as {
+      error?: unknown;
+      choices?: Array<{
+        error?: unknown;
+        finish_reason?: unknown;
+        message?: { content?: unknown };
+      }>;
     };
+    const choice = answer.choices?.[0];
+    const content = choice?.message?.content;
+    return chatResult({
+      text: typeof content === "string" ? content : "",
+      finishReason: choice?.finish_reason,
+      error: namesAnError(choice?.error) ? choice?.error : answer.error,
+      usage: modelResponseUsageFromResponse(completion),
+    });
   }
   const chunks = (await client.chat.completions.create(
     body as never,
@@ -245,10 +317,14 @@ async function runChatCall(
   )) as unknown as AsyncIterable<Record<string, unknown>>;
   let text = "";
   let finishReason: unknown;
+  let error: unknown;
   let usageChunk: Record<string, unknown> | null = null;
+  // Usage arrives after the finish reason, so a failure is read to the end.
   for await (const chunk of chunks) {
     const choice = (
-      chunk.choices as Array<{ delta?: { content?: unknown }; finish_reason?: unknown }> | undefined
+      chunk.choices as
+        | Array<{ delta?: { content?: unknown }; error?: unknown; finish_reason?: unknown }>
+        | undefined
     )?.[0];
     const delta = choice?.delta?.content;
     if (typeof delta === "string" && delta) {
@@ -256,13 +332,15 @@ async function runChatCall(
       await emit(options, delta);
     }
     if (choice?.finish_reason) finishReason = choice.finish_reason;
+    if (namesAnError(choice?.error)) error = choice?.error;
     if (chunk.usage && typeof chunk.usage === "object") usageChunk = chunk;
   }
-  return {
+  return chatResult({
     text,
-    finishReason: chatFinishReason(finishReason),
+    finishReason,
+    error,
     usage: usageChunk ? modelResponseUsageFromResponse(usageChunk) : null,
-  };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -309,6 +387,22 @@ function responsesFinishReason(response: unknown): SingleModelCallFinishReason {
   } | null;
   if (record?.status !== "incomplete") return "stop";
   return record.incomplete_details?.reason === "content_filter" ? "content_filter" : "length";
+}
+
+/** Throws for a final Responses answer that says it failed or was cancelled. */
+function assertResponsesAnswer(response: unknown): void {
+  const { status, error, output } = (response ?? {}) as {
+    status?: unknown;
+    error?: unknown;
+    output?: unknown;
+  };
+  if (
+    status === "failed" ||
+    status === "cancelled" ||
+    (status === undefined && output === undefined && namesAnError(error))
+  ) {
+    throw new SingleModelCallFailedAnswerError(error, modelResponseUsageFromResponse(response));
+  }
 }
 
 /**
@@ -371,6 +465,7 @@ async function runResponsesCall(
         refusal ? { cause: refusal } : undefined,
       );
     }
+    assertResponsesAnswer(response);
     return {
       text: responsesOutputText(response),
       finishReason: responsesFinishReason(response),
@@ -411,6 +506,7 @@ async function runResponsesCall(
   if (!terminal) {
     throw new SingleModelCallProviderError("The model stream ended without a final response");
   }
+  assertResponsesAnswer(terminal);
   let output = streamed;
   if (!output) {
     // Some compatible providers return the text only on the final response.
