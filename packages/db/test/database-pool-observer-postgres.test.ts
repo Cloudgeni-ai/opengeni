@@ -74,6 +74,13 @@ function recorder() {
     },
     opened: () => observations.filter((o) => o.kind === "connection_opened").length,
     admissions: () => observations.filter((o) => o.kind === "transaction_admission"),
+    waiting: () =>
+      observations.reduce(
+        (sum, o) =>
+          sum +
+          (o.kind === "transaction_waiting" ? 1 : o.kind === "transaction_admission" ? -1 : 0),
+        0,
+      ),
   };
 }
 
@@ -122,6 +129,30 @@ describe("pool observer", () => {
       expect(waits).toHaveLength(2);
       expect(Math.max(...waits)).toBeGreaterThanOrEqual(150);
       expect(seen.opened()).toBe(1);
+      expect(seen.waiting()).toBe(0);
+    } finally {
+      await pool.close();
+    }
+  }, 30_000);
+
+  test("transactions held out of a full pool count as waiting until admitted", async () => {
+    const seen = recorder();
+    const pool = createDb(shared.appUrl, {
+      max: 1,
+      idleTimeoutSeconds: 0,
+      maxLifetimeSeconds: 0,
+      poolObserver: seen.observer,
+    });
+    try {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const holder = pool.db.transaction(async () => await released);
+      const queued = [inTransaction(pool.db), inTransaction(pool.db)];
+      await Bun.sleep(100);
+      expect(seen.waiting()).toBe(2);
+      release();
+      await Promise.all([holder, ...queued]);
+      expect(seen.waiting()).toBe(0);
     } finally {
       await pool.close();
     }

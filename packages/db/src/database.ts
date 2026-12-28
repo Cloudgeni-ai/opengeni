@@ -337,6 +337,8 @@ export type CreateDbOptions = {
 
 export type DatabasePoolObservation =
   | { kind: "connection_opened"; durationMs: number }
+  /** A top-level transaction asked the pool for a connection; exactly one admission follows unless it never gets one. */
+  | { kind: "transaction_waiting" }
   | {
       kind: "transaction_admission";
       outcome: "completed" | "failed";
@@ -364,31 +366,33 @@ function observingPoolAdmission<T extends postgres.Sql>(
       return (...args: unknown[]) => {
         const started = performance.now();
         let admitted = false;
+        const admit = (outcome: "completed" | "failed") => {
+          if (admitted) return false;
+          admitted = true;
+          observePool(observer, {
+            kind: "transaction_admission",
+            outcome,
+            durationMs: performance.now() - started,
+          });
+          return true;
+        };
+        observePool(observer, { kind: "transaction_waiting" });
         const tracked = args.map((arg) =>
           typeof arg === "function"
             ? (scoped: unknown) => {
-                if (!admitted) {
-                  admitted = true;
-                  observePool(observer, {
-                    kind: "transaction_admission",
-                    outcome: "completed",
-                    durationMs: performance.now() - started,
-                  });
-                }
+                admit("completed");
                 return (arg as (scoped: unknown) => unknown)(scoped);
               }
             : arg,
         );
-        const pending = (value as (...args: unknown[]) => Promise<unknown>).apply(base, tracked);
-        void Promise.resolve(pending).catch(() => {
-          if (admitted) return;
-          admitted = true;
-          observePool(observer, {
-            kind: "transaction_admission",
-            outcome: "failed",
-            durationMs: performance.now() - started,
-          });
-        });
+        let pending: unknown;
+        try {
+          pending = (value as (...args: unknown[]) => Promise<unknown>).apply(base, tracked);
+        } catch (error) {
+          admit("failed");
+          throw error;
+        }
+        void Promise.resolve(pending).catch(() => admit("failed"));
         return pending;
       };
     },
@@ -574,7 +578,7 @@ type DbBinding = {
   /** Connection options for a dedicated LISTEN connection, built on demand. */
   listenConnection?: (databaseUrl: string) => DatabaseListenConnection;
   /** A separate small pool with the handle's settings, opened on demand. */
-  dedicatedPool?: (max: number) => DbClient;
+  dedicatedPool?: (max: number, overrides?: DedicatedDatabasePoolOverrides) => DbClient;
   /** Only pools `createDb` built: see `prewarmDatabaseConnections`. */
   prewarmConnections?: (connections: number) => Promise<void>;
 };
@@ -610,9 +614,19 @@ export function databaseListenConnectionFor(
  * queues behind the shared pool. Its connections open on first use; the caller
  * closes it. Absent for handles built outside `createDb`.
  */
-export function dedicatedDatabasePoolFor(db: Database, max: number): DbClient | undefined {
-  return dbBindings.get(db as object)?.dedicatedPool?.(max);
+export function dedicatedDatabasePoolFor(
+  db: Database,
+  max: number,
+  overrides: DedicatedDatabasePoolOverrides = {},
+): DbClient | undefined {
+  return dbBindings.get(db as object)?.dedicatedPool?.(max, overrides);
 }
+
+/** What a dedicated pool may set apart from its handle's: its own diagnostics. */
+export type DedicatedDatabasePoolOverrides = Pick<
+  CreateDbOptions,
+  "onCredentialEvent" | "poolObserver"
+>;
 
 /** Absent for externally constructed handles or transaction-only connections. */
 export function sessionListChangesFor(db: Database): SessionListChangeSource | undefined {
@@ -1282,7 +1296,7 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
     ...(options.userLookup ? { userLookup: options.userLookup } : {}),
     ...(options.userProfileLookup ? { userProfileLookup: options.userProfileLookup } : {}),
     ...(sessionListChanges ? { sessionListChanges } : {}),
-    dedicatedPool: (max: number) => {
+    dedicatedPool: (max: number, overrides: DedicatedDatabasePoolOverrides = {}) => {
       // Without the LISTEN source, warm-up and the shared pool's observer.
       const {
         notificationDatabaseUrl: _listen,
@@ -1290,7 +1304,7 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
         poolObserver: _observer,
         ...rest
       } = options;
-      return createDb(databaseUrl, { ...rest, max });
+      return createDb(databaseUrl, { ...rest, ...overrides, max });
     },
     // A closure only: the orchestrator opens its LISTEN connection itself, and
     // only when it runs.

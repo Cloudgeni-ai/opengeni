@@ -50,3 +50,29 @@ test("pool observations become counters and histograms in seconds", () => {
     },
   ]);
 });
+
+test("the waiting gauge rises per queued transaction and falls on its admission", () => {
+  const gauge: number[] = [];
+  const observe = observeDatabasePool(
+    {
+      incrementCounter: () => {},
+      observeHistogram: () => {},
+      incrementGauge: (input) => {
+        expect(input).toMatchObject({
+          name: "opengeni_database_pool_transactions_waiting",
+          labels: { pool: "api" },
+        });
+        gauge.push(input.amount ?? 1);
+      },
+    },
+    "api",
+  );
+  observe({ kind: "transaction_waiting" });
+  observe({ kind: "transaction_waiting" });
+  observe({ kind: "transaction_admission", outcome: "completed", durationMs: 2 });
+  observe({ kind: "connection_opened", durationMs: 40 });
+  // A wedged pool admits nothing, so its waiting count stays up.
+  expect(gauge.reduce((sum, amount) => sum + amount, 0)).toBe(1);
+  observe({ kind: "transaction_admission", outcome: "failed", durationMs: 1_500 });
+  expect(gauge.reduce((sum, amount) => sum + amount, 0)).toBe(0);
+});

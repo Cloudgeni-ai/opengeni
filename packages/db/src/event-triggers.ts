@@ -21,7 +21,7 @@ import {
   WebhookFormat,
 } from "@opengeni/contracts";
 import { createHmac } from "node:crypto";
-import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 import {
@@ -715,6 +715,15 @@ export type RecordEventDeliveryResult = {
 export const EVENT_DISPATCH_SETTLE_MS = 3_000;
 
 /**
+ * How stale a source's `last_delivery_at` may get. People see it as "last
+ * event 3 minutes ago"; it is not used to decide anything. Rewriting it on
+ * every delivery made the source's row a hot row: each delivery's
+ * transaction held the row's lock until it committed, so deliveries to one
+ * source ran one at a time and a burst queued up on it.
+ */
+export const EVENT_SOURCE_LAST_DELIVERY_REFRESH_MS = 60_000;
+
+/**
  * How long a delivery identified only by its body's digest counts as a
  * retry of an earlier one with the same body. Senders retry within hours
  * (GitHub and Slack within minutes); an identical body a day later, such as
@@ -866,7 +875,18 @@ export async function recordEventDeliveryInTransaction(
       .returning({ id: schema.inboundEvents.id });
     if (row) inserted.push({ id: row.id, event });
   }
-  const matched = await queueMatchingEvents(tx, input, deliveryRow.id, inserted, settleMs);
+  const matched = await queueMatchingEvents(tx, input, deliveryRow.id, inserted);
+  const [updated] = await tx
+    .update(schema.eventDeliveries)
+    .set({ eventCount: inserted.length })
+    .where(eq(schema.eventDeliveries.id, deliveryRow.id))
+    .returning();
+  // Near the end, so the automations' settings rows stay locked against a
+  // dispatcher's claim only from here to the commit.
+  await moveEventDispatchDue(tx, input.workspaceId, matched, settleMs);
+  // After the settings rows: a claim locks an automation's settings row and
+  // then its task row (the occurrence's foreign key), so taking the task rows
+  // first here could deadlock with it.
   if (input.billingOrigin === "api" && matched.length > 0) {
     // Rows lock in id order, so concurrent deliveries can't deadlock here.
     await tx.execute(
@@ -879,20 +899,10 @@ export async function recordEventDeliveryInTransaction(
           ORDER BY id FOR UPDATE)`,
     );
   }
-  const [updated] = await tx
-    .update(schema.eventDeliveries)
-    .set({ eventCount: inserted.length })
-    .where(eq(schema.eventDeliveries.id, deliveryRow.id))
-    .returning();
-  await tx
-    .update(schema.eventSources)
-    .set({ lastDeliveryAt: sql`now()` })
-    .where(
-      and(
-        eq(schema.eventSources.workspaceId, input.workspaceId),
-        eq(schema.eventSources.id, input.sourceId),
-      ),
-    );
+  // Last: earlier releases update the settings rows before the source row, so
+  // holding the source row while waiting for a settings row could deadlock
+  // with one of their deliveries during a rolling deploy.
+  await touchEventSourceLastDelivery(tx, input.workspaceId, input.sourceId);
   return {
     delivery: mapDelivery(
       updated ?? deliveryRow,
@@ -902,6 +912,30 @@ export async function recordEventDeliveryInTransaction(
     eventIds: inserted.map((entry) => entry.id),
     matchedTaskIds: matched,
   };
+}
+
+/**
+ * Refresh the source's last-delivery time when it is older than
+ * EVENT_SOURCE_LAST_DELIVERY_REFRESH_MS. Only one delivery a minute writes the
+ * row, and a delivery that finds it locked (by another delivery refreshing it,
+ * or an edit of the source) skips it instead of waiting, so concurrent
+ * deliveries to one source never queue behind each other here. It is the last
+ * statement of the delivery, so the row stays locked only until the commit.
+ */
+async function touchEventSourceLastDelivery(
+  tx: Database,
+  workspaceId: string,
+  sourceId: string,
+): Promise<void> {
+  await tx.execute(
+    sql`update event_sources set last_delivery_at = now()
+      where workspace_id = ${workspaceId}::uuid and id = (
+        select id from event_sources
+        where workspace_id = ${workspaceId}::uuid and id = ${sourceId}::uuid
+          and (last_delivery_at is null or last_delivery_at < now() - make_interval(
+            secs => ${EVENT_SOURCE_LAST_DELIVERY_REFRESH_MS / 1000}::double precision))
+        for no key update skip locked)`,
+  );
 }
 
 type DeliveryRowRaw = {
@@ -1005,7 +1039,6 @@ async function queueMatchingEvents(
   input: RecordEventDeliveryInput,
   deliveryId: string,
   events: Array<{ id: string; event: StoredEventInput }>,
-  settleMs: number,
 ): Promise<string[]> {
   if (events.length === 0) return [];
   const triggers = await rawRows<{
@@ -1141,31 +1174,82 @@ async function queueMatchingEvents(
     })),
   );
   await tx.insert(schema.scheduledTaskEventInbox).values(rows).onConflictDoNothing();
-  const taskIds = [...queued.keys()];
-  // Without a quiet period the run is due a few seconds after the first
-  // pending event. With one, a group of events is ready once its quiet period
-  // has passed; the claim works out which groups are ready, so the due time
-  // only needs to be no later than the earliest a group can be. A due time
-  // that is only a claim's start deadline (see claimEventTriggerDispatch)
-  // never holds new events back.
+  return [...queued.keys()];
+}
+
+/**
+ * When an automation with newly queued events is next due, from its settings
+ * row `settings`.
+ *
+ * Without a quiet period the run is due a few seconds after the first
+ * pending event. With one, a group of events is ready once its quiet period
+ * has passed; the claim works out which groups are ready, so the due time
+ * only needs to be no later than the earliest a group can be. A due time
+ * that is only a claim's start deadline (see claimEventTriggerDispatch)
+ * never holds new events back.
+ */
+function eventDispatchDueAfterNewEvents(settleMs: number): SQL {
+  const settle = sql`now() + make_interval(secs => ${settleMs / 1000}::double precision)`;
+  return sql`case when settings.quiet_seconds is null
+      then case when settings.dispatch_due_at = settings.dispatch_start_deadline_at
+        then least(settings.dispatch_due_at, ${settle})
+        else coalesce(settings.dispatch_due_at, ${settle}) end
+      else least(settings.dispatch_due_at, now() + make_interval(secs => settings.quiet_seconds))
+    end`;
+}
+
+/**
+ * Make the automations that queued events due, writing each settings row only
+ * when its due time moves. During a burst nearly every delivery finds the
+ * automation already due, and rewriting the row anyway made every delivery
+ * that matched it wait for the one before it to commit.
+ *
+ * The rows are locked FOR KEY SHARE, which concurrent deliveries share but a
+ * dispatcher's claim (FOR UPDATE) does not: no claim can run between this
+ * check and this delivery's commit, so a claim either finished before (and
+ * the check sees the due time it left, cleared or not) or starts after and
+ * sees this delivery's inbox rows. Other deliveries only bring a due time
+ * earlier. Besides the claim, only a failed start's backoff
+ * (recordEventOccurrenceStartFailure) postpones it, and its lock doesn't wait
+ * for this one; the outcome is the same as when every delivery wrote the row,
+ * because that write kept a later due time it found (`coalesce`) as well.
+ * One statement, as the unconditional update was: `moves` is
+ * judged on the row version the lock returns (the newest committed one), and
+ * the update rereads the row it locks, so neither works from the statement's
+ * older snapshot.
+ */
+async function moveEventDispatchDue(
+  tx: Database,
+  workspaceId: string,
+  taskIds: string[],
+  settleMs: number,
+): Promise<void> {
+  if (taskIds.length === 0) return;
+  const dueAt = eventDispatchDueAfterNewEvents(settleMs);
+  const ids = sql`${`{${[...taskIds].sort().join(",")}}`}::uuid[]`;
+  // `locked` is read in full by the final select, so every row is locked
+  // even when none moves; the moving rows are then locked for the update in
+  // task order, so concurrent deliveries can't deadlock here.
   await tx.execute(
-    sql`update scheduled_task_event_settings
-      set dispatch_due_at = case when quiet_seconds is null
-          then case when dispatch_due_at = dispatch_start_deadline_at
-            then least(dispatch_due_at,
-              now() + make_interval(secs => ${settleMs / 1000}::double precision))
-            else coalesce(dispatch_due_at,
-              now() + make_interval(secs => ${settleMs / 1000}::double precision)) end
-          else least(dispatch_due_at, now() + make_interval(secs => quiet_seconds))
-        end,
-        updated_at = now()
-      where workspace_id = ${input.workspaceId}
-        and task_id in (${sql.join(
-          taskIds.map((taskId) => sql`${taskId}::uuid`),
-          sql`, `,
-        )})`,
+    sql`with locked as materialized (
+        select settings.task_id, (${dueAt}) is distinct from settings.dispatch_due_at as moves
+        from scheduled_task_event_settings settings
+        where settings.workspace_id = ${workspaceId}::uuid and settings.task_id = any(${ids})
+        order by settings.task_id
+        for key share
+      ), moved as (
+        update scheduled_task_event_settings settings
+        set dispatch_due_at = ${dueAt}, updated_at = now()
+        where settings.workspace_id = ${workspaceId}::uuid and settings.task_id in (
+          select target.task_id from scheduled_task_event_settings target
+          where target.workspace_id = ${workspaceId}::uuid
+            and target.task_id in (select locked.task_id from locked where locked.moves)
+          order by target.task_id
+          for no key update)
+        returning settings.task_id
+      )
+      select (select count(*) from locked)::int as locked, (select count(*) from moved)::int as moved`,
   );
-  return taskIds;
 }
 
 /** A stored delivery with what a replay needs. */
