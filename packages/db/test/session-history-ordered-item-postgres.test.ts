@@ -58,22 +58,43 @@ describe("model history", () => {
   /**
    * The aliases a text gives the table, that it then reads the dropped column
    * through. Drizzle's `item` is item_ordered, so in the source only an `item`
-   * that SQL goes on with counts.
+   * that SQL goes on with counts. Includes writes: an INSERT or COPY that lists
+   * the column, and an UPDATE that sets it.
    */
   function droppedColumnReads(source: string, then = ""): string[] {
     const text = source.replace(/--.*$/gm, "").replace(/\$\{[^{}]*\}/g, "");
     const aliases = new Set(["session_history_items"]);
     for (const match of text.matchAll(/\bsession_history_items\s+(?:as\s+)?([a-z_]\w*)/gi))
       aliases.add(match[1]!);
-    return [...aliases].filter((alias) => new RegExp(`\\b${alias}\\.item\\b${then}`).test(text));
+    const uses = [...aliases].filter((alias) =>
+      new RegExp(`\\b${alias}\\.item\\b${then}`).test(text),
+    );
+    const listed = [
+      ...text.matchAll(
+        /\b(?:insert\s+into|copy)\s+(?:\w+\.)?session_history_items\b[^(;]*\(([^)]*)\)/gi,
+      ),
+    ].some((match) => match[1]!.split(",").some((column) => column.trim() === "item"));
+    const set =
+      /\bupdate\s+(?:only\s+)?(?:\w+\.)?session_history_items\b[^;]*?\bset\b(?:(?!\bwhere\b)[^;])*?\bitem\s*=/i;
+    if (listed || set.test(text)) uses.push("(write)");
+    return uses;
   }
 
-  test("nothing in the database names the dropped jsonb copy", async () => {
+  test("no routine in the database reads or writes the dropped jsonb copy", async () => {
     expect(
       droppedColumnReads(
         "select history.item ->> 'a' from session_history_items history where true",
       ),
     ).toEqual(["history"]);
+    for (const write of [
+      "insert into session_history_items (id, item, position) values (1, '{}', 1)",
+      "COPY public.session_history_items (item) FROM stdin",
+      "update session_history_items h set active = true, item = null where id = 1",
+    ])
+      expect(droppedColumnReads(write)).toEqual(["(write)"]);
+    expect(
+      droppedColumnReads("insert into session_history_items (id, item_ordered) values (1, '{}')"),
+    ).toEqual([]);
     const routines = await shared.admin<
       { name: string; definition: string; fires: boolean }[]
     >`select routine.oid::regprocedure::text as name,
@@ -98,7 +119,7 @@ describe("model history", () => {
     expect(columns.map((column) => column.name)).toEqual(["item_codec_version", "item_ordered"]);
   });
 
-  test("no SQL in the source reads the dropped jsonb copy", async () => {
+  test("no SQL in the source reads or writes the dropped jsonb copy", async () => {
     const root = new URL("../../../", import.meta.url).pathname;
     const reading: string[] = [];
     for (const pattern of ["packages/*/src/**/*.ts", "apps/*/src/**/*.ts", "scripts/**/*.ts"]) {

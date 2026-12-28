@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { zstdDecompressSync } from "node:zlib";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { DecisionCardDraft } from "@opengeni/contracts";
 import { secretRedactionMatcherForValue } from "@opengeni/core";
 import {
@@ -1115,6 +1115,43 @@ describe("restoring an archived chat from long-term storage", () => {
       set claimed_at = now() - interval '1 hour' where session_id = ${scope.sessionId}`;
     expect((await activities.archiveIdleSessions()).objectsDeleted).toBeGreaterThanOrEqual(2);
     for (const key of keys) expect(objects.has(key)).toBe(false);
+  }, 180_000);
+
+  test("a bundle stored while model history had its jsonb copy restores without it", async () => {
+    const objects = new Map<string, Uint8Array>();
+    const activities = inMemoryArchive(objects);
+    const scope = await idleSession();
+    const before = (await restorableRows(scope)).session_history_items!;
+    expect(before.length).toBeGreaterThan(0);
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect((await restorableRows(scope)).session_history_items).toEqual([]);
+
+    // Until 2291 every stored history row also had the column item.
+    const [stored] = await shared.admin<
+      { manifest: { bundle: { key: string; bytes: number; sha256: string }; sha256: string } }[]
+    >`select content_archive as manifest from sessions where id = ${scope.sessionId}`;
+    const manifest = stored!.manifest;
+    let copies = 0;
+    const older = lines(objects.get(manifest.bundle.key)!).map((line) => {
+      if (line.table !== "session_history_items") return JSON.stringify(line);
+      const row = line.row as Record<string, unknown>;
+      expect(row).not.toHaveProperty("item");
+      copies += 1;
+      return JSON.stringify({ ...line, row: { ...row, item: row.item_ordered } });
+    });
+    expect(copies).toBe(before.length);
+    const bytes = new Uint8Array(zstdCompressSync(`${older.join("\n")}\n`));
+    const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    objects.set(manifest.bundle.key, bytes);
+    await shared.admin`update sessions set content_archive = ${shared.admin.json({
+      ...manifest,
+      sha256,
+      bundle: { ...manifest.bundle, bytes: bytes.byteLength, sha256 },
+    })} where id = ${scope.sessionId}`;
+
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    expect((await restorableRows(scope)).session_history_items).toEqual(before);
   }, 180_000);
 
   test("a stored chat's waiting card returns to the person's stack when it is restored", async () => {

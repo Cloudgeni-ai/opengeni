@@ -1,5 +1,6 @@
 -- deployment-mode: rolling
--- contract-step: 2207 (#9196) moved every reader and writer to item_ordered; the earlier releases still serving never name item.
+-- contract-step: 2207 (#9196) moved every reader and writer to item_ordered, except one reader: a secret scrub.
+-- One started on the earlier release during the rollout reports this table as failed and is run again.
 -- Last of three steps (docs/session-storage-lifecycle.md, "Model history stored
 -- once"): the jsonb mirror of item_ordered goes. Its triggers go first, the
 -- ones left out for good and the tool call ID's to come back without item.
