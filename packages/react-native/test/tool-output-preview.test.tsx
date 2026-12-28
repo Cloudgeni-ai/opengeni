@@ -8,6 +8,8 @@ import {
   type ReactNode,
 } from "react";
 import type { ToolCallItem } from "@opengeni/react/session";
+// What the storage pass leaves in the row of an old JSON result.
+import { shortJsonResult } from "../../db/src/sessions/stored-payload";
 import { registerDom, renderComponent } from "../../react/test/render-hook";
 
 /*
@@ -277,4 +279,26 @@ test("a running setup step names its environment and counts up while it runs", a
   } finally {
     await view.unmount();
   }
+});
+
+test("an old JSON result kept short in its row says how the call went, without loading it", async () => {
+  const text = JSON.stringify({ error: { message: "That file doesn't exist." }, trace: LONG });
+  const output = { isError: true, content: [{ type: "text", text }] };
+  const kept = shortJsonResult(JSON.stringify({ id: "call-1", output }))!;
+  expect(kept.path).toEqual(["output", "content", "0", "text"]);
+  const { item, loads } = previewItem("mcp__files__get");
+  const drawn = async (shown: Partial<ToolCallItem>) => {
+    const view = await renderComponent(
+      <ActivityRow item={{ ...item, status: "failed", ...shown } as ToolCallItem} />,
+    );
+    const label = view.container.textContent;
+    await view.unmount();
+    return label;
+  };
+  const whole = await drawn({ output, outputPreview: null });
+  expect(whole).toContain("That file doesn't exist.");
+  expect(
+    await drawn({ output: { isError: true, content: [{ type: "text", text: kept.text }] } }),
+  ).toBe(whole);
+  expect(loads()).toBe(0);
 });

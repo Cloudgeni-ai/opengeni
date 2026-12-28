@@ -24,6 +24,8 @@ export type ChatFile = {
   id: string;
   objectKey: string;
   rows: number;
+  /** Of the rows' content. */
+  chars: number;
   bytes: number;
   sha256: string;
   movedAt: Date | null;
@@ -60,9 +62,11 @@ export async function inChat<T>(
 const own = (scope: SessionArchiveScope) =>
   sql`workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid`;
 
-export const chatIsLive = (scope: SessionArchiveScope) => sql`exists (
+/** Not deleted, being archived or restored; nor archived, unless `archivedToo`. */
+export const chatIsLive = (scope: SessionArchiveScope, archivedToo = false) => sql`exists (
   select 1 from sessions s where s.workspace_id = ${scope.workspaceId}::uuid
-    and s.id = ${scope.sessionId}::uuid and s.content_archive_state is null)`;
+    and s.id = ${scope.sessionId}::uuid and (s.content_archive_state is null
+      or (${archivedToo} and s.content_archive_state = 'archived')))`;
 
 const STORED_BYTES_PER_READ = 256 * 1024;
 
@@ -108,8 +112,18 @@ type ChatFilesKind<Row> = {
     fileId: string,
     page: readonly Row[],
   ) => Promise<number>;
-  /** Its files have `put_back_at`: rows put back stay as long as new ones. */
-  rests?: boolean;
+  /**
+   * Put the content of those rows back; how many had left with this file. Its
+   * files have `put_back_at`: rows put back stay as long as new ones.
+   */
+  putIn?: (
+    tx: Database,
+    scope: SessionArchiveScope,
+    fileId: string,
+    page: readonly Row[],
+  ) => Promise<number>;
+  /** An archived chat keeps these rows, so they move there too. */
+  archivedToo?: boolean;
 };
 
 export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
@@ -120,6 +134,7 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
   const rowCount = sql.identifier(kind.rows);
   const chars = sql.identifier(kind.chars);
   const work = sql.raw(`opengeni_private.${kind.work}`);
+  const isLive = (scope: SessionArchiveScope) => chatIsLive(scope, kind.archivedToo);
   const signature = `opengeni_private.${kind.work}(timestamptz, boolean, uuid[], integer)`;
 
   // A secret scrub lists the files under the same lock, after it has changed
@@ -252,7 +267,7 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
           sql`update ${files} set bytes = ${file.bytes}, sha256 = ${file.sha256},
               ${rowCount} = ${found.rows}, ${chars} = ${found.chars}, compared_at = clock_timestamp()
             where ${own(scope)} and id = ${file.id}::uuid and compared_at is null
-              and ${chatIsLive(scope)}
+              and ${isLive(scope)}
             returning id`,
         );
         if (linked.length !== 1) throw new Error("stored file was removed while it was written");
@@ -271,8 +286,8 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
         >(
           tx,
           sql`select id::text as id, object_key as "objectKey", ${rowCount} as rows,
-              bytes::float8 as bytes, sha256, moved_at as "movedAt",
-              ${kind.rests ? sql`put_back_at` : sql`null`} as "putBackAt"
+              ${chars}::float8 as chars, bytes::float8 as bytes, sha256, moved_at as "movedAt",
+              ${kind.putIn ? sql`put_back_at` : sql`null`} as "putBackAt"
             from ${files} where ${own(scope)} and compared_at is not null
             order by ${first}, id`,
         );
@@ -282,6 +297,14 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
         movedAt: row.movedAt ? new Date(row.movedAt) : null,
         putBackAt: row.putBackAt ? new Date(row.putBackAt) : null,
       }));
+    },
+
+    /** False once a chat was deleted or its archive began: its rows go then, and that is no difference. */
+    async chatIsLive(db: Database, scope: SessionArchiveScope): Promise<boolean> {
+      const [chat] = await inChat(db, scope, (tx) =>
+        rawRows<{ live: boolean }>(tx, sql`select ${isLive(scope)} as live`),
+      );
+      return chat?.live === true;
     },
 
     /**
@@ -301,7 +324,7 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
           tx,
           sql`select id from ${files} where ${own(scope)} and id = ${file.id}::uuid
             and object_key = ${file.objectKey} and compared_at is not null and moved_at is null
-            and ${chatIsLive(scope)} for update`,
+            and ${isLive(scope)} for update`,
         );
         if (current.length === 0) return 0;
         let rows = 0;
@@ -316,6 +339,61 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
           where ${own(scope)} and id = ${file.id}::uuid`);
         return moved;
       });
+    },
+
+    /**
+     * Put a moved file's content back in its rows, in one transaction. The file
+     * stays: a later pass compares it with the rows and moves them out again.
+     * False when it was already done, or the file is gone or was scrubbed in
+     * the meantime.
+     */
+    async putBack(
+      db: Database,
+      scope: SessionArchiveScope,
+      file: Pick<ChatFile, "id" | "objectKey" | "rows">,
+      pages: AsyncIterable<readonly Row[]>,
+    ): Promise<boolean> {
+      const { putIn } = kind;
+      if (!putIn) throw new Error(`rows in ${kind.files} are never put back`);
+      return await inChat(db, scope, async (tx) => {
+        // Holds up a secret scrub that is about to list the files, and tells one
+        // that has already changed the rows (`putBackSince`).
+        await tx.execute(sql`insert into ${progress}
+            (session_id, account_id, workspace_id, put_back_at)
+          values (${scope.sessionId}::uuid, ${scope.accountId}::uuid, ${scope.workspaceId}::uuid,
+            clock_timestamp())
+          on conflict (session_id) do update set put_back_at = excluded.put_back_at`);
+        const current = await rawRows(
+          tx,
+          sql`select id from ${files} where ${own(scope)} and id = ${file.id}::uuid
+            and object_key = ${file.objectKey} and moved_at is not null for update`,
+        );
+        if (current.length === 0) return false;
+        let rows = 0;
+        let restored = 0;
+        for await (const page of pages) {
+          rows += page.length;
+          restored += await putIn(tx, scope, file.id, page);
+        }
+        const different = Math.max(rows, file.rows) - restored;
+        if (different !== 0) throw new StoredFileMismatchError(different);
+        await tx.execute(sql`update ${files}
+          set moved_at = null, put_back_at = clock_timestamp()
+          where ${own(scope)} and id = ${file.id}::uuid`);
+        return true;
+      });
+    },
+
+    /** Whether rows were put back since then. Ask after listing the files. */
+    async putBackSince(db: Database, scope: SessionArchiveScope, since: string): Promise<boolean> {
+      const rows = await inChat(db, scope, (tx) =>
+        rawRows(
+          tx,
+          sql`select 1 from ${progress}
+            where ${own(scope)} and put_back_at >= ${since}::timestamptz`,
+        ),
+      );
+      return rows.length > 0;
     },
 
     /**
@@ -395,4 +473,10 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
       });
     },
   };
+}
+
+/** The database's clock, as exact text. */
+export async function databaseTime(db: Database): Promise<string> {
+  const [now] = await rawRows<{ now: string }>(db, sql`select clock_timestamp()::text as now`);
+  return now!.now;
 }
