@@ -92,7 +92,10 @@ first run the rule also removes every version already older than the window.
 Clearing the setting stops further removal; versions already removed can only be
 restored while soft delete keeps them.
 
-See [recovering a file](../../../docs/backups.md#old-file-versions).
+Content that must be gone within a promised time, such as after an account
+deletion, needs a window that fits the promise. See
+[recovering a file](../../../docs/backups.md#old-file-versions) and
+[removing old copies now](../../../docs/backups.md#remove-old-copies-now).
 
 ## Validate
 

@@ -762,7 +762,10 @@ clear the setting in two steps: set `delete_retention_days` to the old window
 in the same apply that clears `old_version_retention_days`, then lower it in a
 later apply, at least 24 hours after the policy is gone.
 
-See [recovering a file](../../../docs/backups.md#old-file-versions).
+Content that must be gone within a promised time, such as after an account
+deletion, needs a window that fits the promise. See
+[recovering a file](../../../docs/backups.md#old-file-versions) and
+[removing old copies now](../../../docs/backups.md#remove-old-copies-now).
 
 ## Resource Records
 

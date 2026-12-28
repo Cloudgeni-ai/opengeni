@@ -105,7 +105,10 @@ bucket already has lifecycle rules made outside Terraform, add them to this
 module first: applying a lifecycle configuration replaces all of a bucket's
 rules.
 
-See [recovering a file](../../../docs/backups.md#old-file-versions).
+Content that must be gone within a promised time, such as after an account
+deletion, needs a window that fits the promise. See
+[recovering a file](../../../docs/backups.md#old-file-versions) and
+[removing old copies now](../../../docs/backups.md#remove-old-copies-now).
 
 ## Opengeni with sandbox hosts on EKS
 

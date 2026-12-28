@@ -378,9 +378,11 @@ point, explicitly quiesce writers and use the deployment's recovery procedure.
 
 With versioning on, a file that Opengeni deletes or replaces leaves an old
 version in the bucket. That is what lets a restored database find its files
-again, but the content of deleted files stays readable to anyone with storage
-administrator access until the version is removed. Without versioning, and
-without the provider's soft delete, a deleted file is gone at once.
+again. It also means the content of deleted files can still be recovered by
+storage administrators, and on Azure and Google Cloud by anyone holding the
+app's own storage credential, until the version and any soft-deleted copy of it
+are gone. Without versioning, and without the provider's soft delete, a deleted
+file is gone at once.
 
 The [AWS](../deploy/terraform/aws/README.md#old-file-versions),
 [Azure](../deploy/terraform/azure/README.md#old-file-versions) and
@@ -404,7 +406,9 @@ the full window.
 `aws s3api put-bucket-lifecycle-configuration`, `gcloud storage buckets update
 --lifecycle-file` and `az storage account management-policy create` replace all
 existing rules, so start from the current ones. Limit the rule to Opengeni's
-files if the bucket or account holds anything else.
+files if the bucket or account holds anything else. The AWS and Google Cloud
+modules' rules cover the whole bucket. If you must keep some files for longer,
+set a hold or immutability policy on them first.
 
 To recover a file, make its old version the current one again:
 
@@ -437,6 +441,27 @@ az storage blob copy start --account-name "$ACCOUNT" \
 ```
 
 Don't bring back files that were deleted on purpose or had a secret removed.
+
+#### Remove old copies now
+
+A [secret scrub](secrets.md#removing-secrets-from-stored-history) or an urgent deletion removes the current file but
+leaves its old versions. Rotate an exposed credential first; that is what makes
+the copies harmless. Then remove every old version of the file:
+
+- **Amazon S3 and MinIO:** delete each version by its version ID. That is
+  permanent.
+- **Google Cloud Storage:** a deleted version goes to the bucket's soft delete.
+  Set the bucket's soft-delete duration to zero, wait at least 30 seconds,
+  delete each generation, then restore the duration. A copy that is already
+  soft-deleted can't be removed early; it goes when its own time runs out.
+- **Azure Blob:** a deleted version goes to blob soft delete, for the whole
+  window if you set one. Disable the management policy, undelete the blob if its
+  versions are already soft-deleted, turn blob soft delete off, delete each
+  version by its version ID, then turn both settings back on. Accounts that
+  allow permanent delete can remove soft-deleted versions directly instead.
+
+While soft delete is off, anything else that removes an old version removes it
+for good. Terraform puts the settings back at its next apply.
 
 ### Archived chats need object storage
 
