@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { LOSSLESS_CONTENT_CODEC_VERSION, toPostgresLosslessJson } from "../src/lossless-json";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { SESSION_EVENT_STEP_TYPES } from "@opengeni/contracts/session-history";
 import {
@@ -31,7 +32,8 @@ async function seed(
     sequence: number;
     type: string;
     payload: unknown;
-    codec?: number;
+    /** As every writer stamps it, unless given. */
+    codec?: number | null;
   }>,
 ) {
   const suffix = crypto.randomUUID();
@@ -63,7 +65,8 @@ async function seed(
       insert into session_events
         (account_id,workspace_id,session_id,turn_id,sequence,type,payload,payload_codec_version)
       values (${grant.accountId},${grant.workspaceId},${session.id},${turnId},${row.sequence},
-        ${row.type},${shared.admin.json(row.payload as never)},${row.codec ?? null})`;
+        ${row.type},${shared.admin.json(row.payload as never)},
+        ${row.codec === undefined ? LOSSLESS_CONTENT_CODEC_VERSION : row.codec})`;
   }
   const read = (options: ListSessionEventPageOptions) =>
     withWorkspaceSubjectRls(client.db, grant.workspaceId, grant.subjectId, (tx) =>
@@ -124,18 +127,24 @@ test("step reads bound large tool outputs and keep everything else exact", async
       type: "agent.toolCall.output",
       payload: { id: "c5", output: Array.from({ length: 300 }, (_, index) => `item ${index}`) },
     },
-    // Lossless-codec rows are never shortened.
+    // A row with a string that PostgreSQL can't hold as it is is never shortened.
     {
       sequence: 7,
       type: "agent.toolCall.output",
-      payload: { id: "c6", output: "y".repeat(20_000) },
-      codec: 1,
+      payload: toPostgresLosslessJson({ id: "c6", output: `\0${"y".repeat(20_000)}` }),
     },
     // Only tool outputs are previewed.
     {
       sequence: 8,
       type: "agent.toolCall.created",
       payload: { id: "c7", name: "apply_patch", arguments: { patch: "z".repeat(20_000) } },
+    },
+    // Written before rows named their codec.
+    {
+      sequence: 9,
+      type: "agent.toolCall.output",
+      payload: { id: "c8", output: longOutput },
+      codec: null,
     },
   ]);
 
@@ -173,6 +182,8 @@ test("step reads bound large tool outputs and keep everything else exact", async
   expect(exec.outputPreview.originalBytes).toBeGreaterThan(60_000);
   expect(bytes(exec)).toBeLessThanOrEqual(SESSION_EVENT_TOOL_OUTPUT_PREVIEW_MAX_BYTES);
 
+  expect(payload(9).output).toBe(exec.output);
+
   // A structured result keeps its shape, flags and non-text items.
   const mcp = payload(4);
   expect(mcp.output.isError).toBe(true);
@@ -194,7 +205,8 @@ test("step reads bound large tool outputs and keep everything else exact", async
 
   expect(payload(6).output).toHaveLength(300);
   expect(payload(6).outputPreview).toBeUndefined();
-  expect(payload(7).output).toBe("y".repeat(20_000));
+  expect(payload(7).output).toBe(`\0${"y".repeat(20_000)}`);
+  expect(payload(7).outputPreview).toBeUndefined();
   expect(payload(8).arguments.patch).toBe("z".repeat(20_000));
 
   // One row's exact payload is an ordinary full read around its sequence.
