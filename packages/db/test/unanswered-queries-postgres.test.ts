@@ -63,7 +63,7 @@ async function until(what: string, ready: () => boolean | Promise<boolean>, time
 /** A path to the server on which single connections can go silent. */
 async function startNetwork(target: string) {
   const { hostname, port } = new URL(target);
-  type Link = { open: boolean; silence(): void };
+  type Link = { open: boolean; silence(): void; cut(): void };
   const links: Link[] = [];
   const network = {
     links,
@@ -92,6 +92,7 @@ async function startNetwork(target: string) {
         client.resume();
         upstream.resume();
       },
+      cut: () => void client.destroy(),
     };
     links.push(link);
     for (const [socket, other] of [
@@ -215,7 +216,7 @@ describe("a silent connection next to a slow query", () => {
         expect(stopped).toEqual([]);
         // Only the pool's own connections are left.
         await until("the check has ended", () => checks.now === 0);
-        expect(network.open().length).toBeLessThanOrEqual(2);
+        await until("its connection is closed", () => network.open().length <= 2);
       }, target());
     }, 20_000);
   }
@@ -281,27 +282,90 @@ describe("the check itself", () => {
     });
   }, 20_000);
 
-  for (const accept of ["silence", "close"] as const) {
-    test(`ends and counts "unknown" when the server ${accept === "close" ? "closes" : "ignores"} it, then recovers`, async () => {
-      await withNetwork(async (network, { pool, checks }) => {
-        const { sql, counted } = pool(network.url);
-        await sql`select 1`;
-        network.links[0]!.silence();
-        network.accept = accept;
-        const lost = outcomeOf(sql`select 1`);
-        await until("it is counted", () => counted.length === 1);
-        expect(counted).toEqual(["unknown"]);
-        await until("it asked again", () => checks.started >= 3);
-        expect(checks.most).toBe(1);
-        await until("the check has ended", () => checks.now === 0);
-        // One connection per check: the driver may not try again by itself.
-        expect(network.links).toHaveLength(1 + checks.started);
-        expect(network.open()).toHaveLength(1);
-        network.accept = "pass";
-        await until("the server is asked", () => counted.length === 2);
-        expect(counted).toEqual(["unknown", "gone"]);
-        expect(lost.settled).toBe(false);
+  test('ends and counts "unknown" when the server closes it, then recovers', async () => {
+    await withNetwork(async (network, { pool, checks }) => {
+      const { sql, counted } = pool(network.url);
+      await sql`select 1`;
+      network.links[0]!.silence();
+      network.accept = "close";
+      const lost = outcomeOf(sql`select 1`);
+      await until("it is counted", () => counted.length === 1);
+      expect(counted).toEqual(["unknown"]);
+      await until("it asked again", () => checks.started >= 3);
+      expect(checks.most).toBe(1);
+      await until("the check has ended", () => checks.now === 0);
+      // One connection per check: the driver may not try again by itself.
+      expect(network.links).toHaveLength(1 + checks.started);
+      await until("its connection is closed", () => network.open().length === 1);
+      network.accept = "pass";
+      await until("the server is asked", () => counted.length === 2);
+      expect(counted).toEqual(["unknown", "gone"]);
+      expect(lost.settled).toBe(false);
+    });
+  }, 20_000);
+
+  test("keeps the one whose login gets no answer, and opens no other until it closes", async () => {
+    await withNetwork(async (network, { pool, monitor, checks }) => {
+      const { sql, counted } = pool(network.url);
+      await sql`select 1`;
+      network.links[0]!.silence();
+      network.accept = "silence";
+      const lost = [outcomeOf(sql`select 1`)];
+      await until("it is counted", () => counted.length === 1);
+      // The next one would get through, but the server may still hold the first.
+      network.accept = "pass";
+      lost.push(outcomeOf(sql`select pg_sleep(5)`));
+      await until("the other is counted", () => counted.length === 2);
+      await pause(1_500);
+      expect(counted).toEqual(["unknown", "unknown"]);
+      expect(checks.started).toBe(1);
+      expect(network.open()).toHaveLength(3);
+      expect(monitor.state().checking).toBe(true);
+
+      network.links[1]!.cut();
+      await until("the server is asked", () => counted.length === 4);
+      expect([...counted].sort()).toEqual(["gone", "still_running", "unknown", "unknown"]);
+      expect(lost[0]!.settled).toBe(false);
+    });
+  }, 30_000);
+
+  for (const query of ["", "?sslmode=require", "?sslmode=require&sslnegotiation=direct"]) {
+    test(`says that its connection is still open when the login hangs (${query || "plain"})`, async () => {
+      const sockets: net.Socket[] = [];
+      const server = net.createServer((socket) => {
+        sockets.push(socket);
+        socket.on("error", () => {}).resume();
       });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as AddressInfo;
+      let open = () => false;
+      try {
+        const check = askDatabase(
+          {
+            databaseUrl: `postgres://app:secret@127.0.0.1:${port}/app${query}`,
+            serviceName: "test",
+            client: { options: {} },
+          },
+          { host: "127.0.0.1", address: "127.0.0.1", port },
+          [1],
+          {
+            signal: new AbortController().signal,
+            timeoutMs: 200,
+            closeTimeoutMs: 50,
+            hold: (still) => (open = still),
+          },
+        );
+        await expect(check).rejects.toThrow("took too long");
+        await pause(100);
+        expect(open()).toBe(true);
+        expect(sockets.map(({ destroyed }) => destroyed)).toEqual([false]);
+        sockets[0]!.destroy();
+        await until("it is closed", () => !open());
+        expect(sockets).toHaveLength(1);
+      } finally {
+        for (const socket of sockets) socket.destroy();
+        server.close();
+      }
     }, 20_000);
   }
 
@@ -334,7 +398,7 @@ describe("the check itself", () => {
         { databaseUrl: shared.appUrl, serviceName: "test", client: asking },
         waiting!,
         [waiting!.pid],
-        { signal: new AbortController().signal, timeoutMs: 2_000, closeTimeoutMs: 200 },
+        { signal: new AbortController().signal, timeoutMs: 2_000, closeTimeoutMs: 200, hold() {} },
       );
       if (backends === "pooler") throw new Error("There is no pooler");
       expect(unansweredQueryOutcome(waiting!.ageMs, backends.get(waiting!.pid))).toBe("unknown");

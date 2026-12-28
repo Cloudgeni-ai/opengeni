@@ -74,7 +74,7 @@ export type UnansweredQueryTimings = {
   maxRepeatMs: number;
   /** Everything a check does: connect, log in and ask. */
   checkTimeoutMs: number;
-  /** How long a check's connection may take to close before it is dropped. */
+  /** How long a check waits for its connection to close before it is held. */
   closeTimeoutMs: number;
 };
 
@@ -132,7 +132,14 @@ export function createUnansweredQueryMonitor(
   const pooled = new Set<string>();
   const announced = new Set<string>();
   let timer: ReturnType<typeof setInterval> | undefined;
-  let running: { databaseUrl: string; abort: AbortController } | undefined;
+  let running:
+    | {
+        databaseUrl: string;
+        abort: AbortController;
+        /** The check is over, but its connection isn't: whether it still is open. */
+        held?: () => boolean;
+      }
+    | undefined;
   let nextCheckAt = -Infinity;
   let failures = 0;
 
@@ -161,6 +168,7 @@ export function createUnansweredQueryMonitor(
     }
     if (running && ![...pools].some((other) => other.databaseUrl === running?.databaseUrl)) {
       running.abort.abort();
+      if (running.held) running = undefined;
     }
   }
 
@@ -191,7 +199,10 @@ export function createUnansweredQueryMonitor(
   function sweep() {
     const at = now();
     const due = [...pools].flatMap((pool) => look(pool, at));
-    if (running || at < nextCheckAt || due.length === 0) return;
+    if (running?.held && !running.held()) running = undefined;
+    if ((running && !running.held) || at < nextCheckAt || due.length === 0) return;
+    // Another connection could add to those the server hasn't let go of.
+    if (running) return conclude(due, undefined);
     // One server per check: the one whose query waited longest for its turn.
     const server = ({ pool, now: { address, port } }: Due) =>
       `${address ?? ""} ${port ?? ""} ${pool.databaseUrl}`;
@@ -203,6 +214,7 @@ export function createUnansweredQueryMonitor(
     const [{ pool, now: connection }] = due as [Due];
     const { databaseUrl } = pool;
     const abort = new AbortController();
+    let held: (() => boolean) | undefined;
     running = { databaseUrl, abort };
     let backends: Awaited<ReturnType<typeof askDatabase>> | undefined;
     try {
@@ -210,22 +222,27 @@ export function createUnansweredQueryMonitor(
         signal: abort.signal,
         timeoutMs: timings.checkTimeoutMs,
         closeTimeoutMs: timings.closeTimeoutMs,
+        hold: (open) => (held = open),
       });
     } catch {
       // Counted below: PostgreSQL could not be asked.
     }
-    running = undefined;
-    const at = now();
-    failures = backends ? 0 : failures + 1;
-    const pause = Math.min(timings.checkIntervalMs * 2 ** failures, timings.maxCheckIntervalMs);
-    // Servers that lost the database together must not all come back together.
-    nextCheckAt = at + (failures ? pause * (0.75 + random() / 4) : pause);
+    running = held && !abort.signal.aborted ? { databaseUrl, abort, held } : undefined;
     if (backends === "pooler") {
       pooled.add(databaseUrl);
       stop(databaseUrl, pool.listener, "pooler");
       for (const other of pools) if (other.databaseUrl === databaseUrl) unwatch(other);
-      return;
     }
+    conclude(due, backends === "pooler" ? new Map() : backends);
+  }
+
+  /** Count what a check found; without `backends` PostgreSQL couldn't be asked. */
+  function conclude(due: Due[], backends: Map<number, Backend> | undefined) {
+    const at = now();
+    failures = backends ? 0 : failures + 1;
+    const pause = Math.min(timings.checkIntervalMs * 2 ** failures, timings.maxCheckIntervalMs);
+    // Servers that lost the database together must not all come back together.
+    nextCheckAt = at + pause * (1 + random() / 4);
     for (const one of due) {
       if (!pools.has(one.pool)) continue;
       const { entry } = one;
@@ -307,14 +324,23 @@ export function unansweredQueryOutcome(
 
 /**
  * Asks PostgreSQL what these backends do, over a connection of its own to the
- * server the silent connection goes to. Settles only once that connection is
- * closed, so that there is never more than one. Rejects when it can't be asked.
+ * server the silent connection goes to. Rejects when it can't be asked.
+ *
+ * PostgreSQL doesn't notice that a connection was dropped while its login is
+ * stuck, so dropping it would leave a backend behind with every check. If it
+ * isn't closed when this settles, `hold` gets a way to see whether it still is
+ * open, and the caller waits for that. Aborting drops it.
  */
 export async function askDatabase(
   pool: Pick<WatchedPool, "databaseUrl" | "serviceName" | "client" | "password">,
   connection: Pick<Waiting, "host" | "address" | "port">,
   pids: number[],
-  limits: { signal: AbortSignal; timeoutMs: number; closeTimeoutMs: number },
+  limits: {
+    signal: AbortSignal;
+    timeoutMs: number;
+    closeTimeoutMs: number;
+    hold: (open: () => boolean) => void;
+  },
 ): Promise<Map<number, Backend> | "pooler"> {
   const { path } = pool.client.options;
   const { address, port, host } = connection;
@@ -330,7 +356,8 @@ export async function askDatabase(
     max: 1,
     prepare: false,
     fetch_types: false,
-    connect_timeout: Math.max(1, Math.ceil(limits.timeoutMs / 1_000)),
+    // The time limit is below; the driver's would drop the connection.
+    connect_timeout: 0,
     onnotice: noop,
     // As lists: the driver would split a string at the colons of an IPv6 address.
     ...(endpoint.kind === "tcp" ? { host: [host ?? endpoint.host], port: [endpoint.port] } : {}),
@@ -374,35 +401,38 @@ export async function askDatabase(
   };
 
   let deadline: ReturnType<typeof setTimeout> | undefined;
-  let onAbort = noop as () => void;
+  let answered = false;
+  const aborted = new Promise<never>((_, reject) => {
+    const drop = () => {
+      reject(new Error("The pool closed"));
+      client.end({ timeout: 0 }).catch(noop);
+      socket?.destroy();
+    };
+    if (limits.signal.aborted) drop();
+    else limits.signal.addEventListener("abort", drop, { once: true });
+  });
+  aborted.catch(noop);
   try {
-    const result = answer();
+    const result = answer().finally(() => (answered = true));
     result.catch(noop);
     return await Promise.race([
       result,
+      aborted,
       new Promise<never>((_, reject) => {
         deadline = setTimeout(() => reject(new Error("The check took too long")), limits.timeoutMs);
-        onAbort = () => reject(new Error("The pool closed"));
-        if (limits.signal.aborted) onAbort();
-        limits.signal.addEventListener("abort", onAbort, { once: true });
       }),
     ]);
   } finally {
     clearTimeout(deadline);
-    limits.signal.removeEventListener("abort", onAbort);
-    client.end({ timeout: 0 }).catch(noop);
-    await closed(socket, limits.closeTimeoutMs);
+    // With a login or an answer outstanding, the driver says goodbye after it.
+    // The driver drops our listeners, so the socket itself says if it got through.
+    const connected = socket !== undefined && !socket.connecting;
+    client.end(answered || !connected ? { timeout: 0 } : undefined).catch(noop);
+    if (!connected) socket?.destroy();
+    const open = () => socket !== undefined && !socket.destroyed;
+    for (const end = Date.now() + limits.closeTimeoutMs; open() && Date.now() < end;) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (open()) limits.hold(open);
   }
-}
-
-/** Wait for the server to close its side, then drop the connection. */
-async function closed(socket: net.Socket | undefined, timeoutMs: number): Promise<void> {
-  if (!socket || socket.destroyed) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await new Promise<void>((resolve) => {
-    socket.once("close", () => resolve());
-    timer = setTimeout(resolve, timeoutMs);
-  });
-  clearTimeout(timer);
-  socket.destroy();
 }

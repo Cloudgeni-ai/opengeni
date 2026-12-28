@@ -33,14 +33,19 @@ const waitingOn = (connection: number, over: Partial<Waiting> = {}): Waiting => 
 
 function harness() {
   let clock = 0;
-  const asked: { at: number; pids: number[]; signal: AbortSignal }[] = [];
+  const asked: {
+    at: number;
+    pids: number[];
+    signal: AbortSignal;
+    hold: (open: () => boolean) => void;
+  }[] = [];
   let reply: (pids: number[]) => Answer | Promise<Answer> = (pids) =>
     new Map(pids.map((pid) => [pid, running]));
   const monitor = createUnansweredQueryMonitor(UNANSWERED_QUERY_TIMINGS, {
     now: () => clock,
     random: () => 0,
-    ask: async (_pool, _connection, pids, { signal }) => {
-      asked.push({ at: clock, pids, signal });
+    ask: async (_pool, _connection, pids, { signal, hold }) => {
+      asked.push({ at: clock, pids, signal, hold });
       return await reply(pids);
     },
   });
@@ -136,6 +141,44 @@ describe("when PostgreSQL is asked", () => {
     expect(asked).toHaveLength(1);
   });
 
+  test("not again before the last check's connection has closed", async () => {
+    const { monitor, pool, pass, asked, replyWith } = harness();
+    let open = true;
+    replyWith(() => {
+      asked.at(-1)!.hold(() => open);
+      return Promise.reject(new Error("The check took too long"));
+    });
+    const [first, second] = [pool(), pool({ databaseUrl: "postgres://db.example/other" })];
+    first.waiting.push(waitingOn(1));
+    await pass(35 * SECOND);
+    second.waiting.push(waitingOn(2));
+    await pass(60 * MINUTE);
+    expect(asked).toHaveLength(1);
+    expect([first.counted, second.counted]).toEqual([["unknown"], ["unknown"]]);
+
+    open = false;
+    replyWith((pids) => new Map(pids.map((pid) => [pid, running])));
+    await pass(60 * MINUTE);
+    expect(asked.length).toBeGreaterThan(1);
+    expect(first.counted).toEqual(["unknown", "still_running"]);
+    expect(monitor.state().checking).toBe(false);
+  });
+
+  test("a connection still open is dropped with the last pool of its database", async () => {
+    const { monitor, pool, pass, asked, replyWith } = harness();
+    replyWith(() => {
+      asked.at(-1)!.hold(() => true);
+      return Promise.reject(new Error("The check took too long"));
+    });
+    const [watched] = [pool(), pool({ databaseUrl: "postgres://db.example/other" })];
+    watched.waiting.push(waitingOn(1));
+    await pass(35 * SECOND);
+    expect(monitor.state().checking).toBe(true);
+    watched.close();
+    expect(asked[0]!.signal.aborted).toBe(true);
+    expect(monitor.state()).toMatchObject({ pools: 1, checking: false });
+  });
+
   test("at most every five minutes while asking fails, and as before once it works", async () => {
     const { pool, pass, asked, replyWith } = harness();
     replyWith(() => Promise.reject(new Error("refused")));
@@ -151,8 +194,8 @@ describe("when PostgreSQL is asked", () => {
     await busy(60 * MINUTE);
     const gaps = asked.slice(1).map(({ at }, index) => at - asked[index]!.at);
     expect(gaps.length).toBeGreaterThan(10);
-    expect(gaps[0]).toBeGreaterThanOrEqual(45 * SECOND);
-    expect(Math.min(...gaps.slice(4))).toBeGreaterThanOrEqual(225 * SECOND);
+    expect(gaps[0]).toBeGreaterThanOrEqual(60 * SECOND);
+    expect(Math.min(...gaps.slice(4))).toBeGreaterThanOrEqual(300 * SECOND);
     expect(new Set(watched.counted)).toEqual(new Set(["unknown"]));
 
     replyWith((pids) => new Map(pids.map((pid) => [pid, running])));

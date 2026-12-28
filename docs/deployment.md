@@ -5179,9 +5179,11 @@ the caller gets. A query that keeps waiting is asked about again, and counts at
 most once per outcome. A statement that takes over 30 seconds to upload also
 counts as `gone`.
 
-- **Connections:** each process opens at most one extra connection, for up to
-  about 6 seconds at a time and at most every 30 seconds, and none while no
-  query is overdue. Count it in the connection budget.
+- **Connections:** each process opens at most one extra connection, at most every
+  30 seconds, and none while no query is overdue. It normally closes at once. If
+  PostgreSQL doesn't answer within about 5 seconds, overdue queries count as
+  `unknown`, and the process opens no other until that connection has closed.
+  Count it in the connection budget.
 - **Poolers:** behind PgBouncer or another pooler PostgreSQL's process ids can't
   be trusted, so the check stops and logs `Unanswered database queries are not
   checked` once. It also stops when `OPENGENI_DATABASE_PREPARED_STATEMENTS` is
