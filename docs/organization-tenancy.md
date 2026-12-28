@@ -1817,8 +1817,7 @@ identity key, and saving organization Skills and documents cover every
 workspace, so they need a credential for every workspace. A person signed in,
 and a change they confirm in their own chat, are not limited this way. A chat
 message sent with a limited credential passes on neither app-action changes nor
-organization administration, nor the chat's full access, and neither does the
-work it leads to (see [MCP surfaces](mcp-surfaces.md)).
+organization administration.
 
 Organization settings that aren't about which workspaces something reaches
 (name, retention, privacy, residency, single sign-on, model providers) follow
@@ -1834,6 +1833,10 @@ keeps what its parent's agent literally holds. A Workspace admin role never
 covers them. Existing keys are never
 narrowed by this rule. Recorded as a security exception in
 [the API compatibility policy](design/api-compatibility-policy.md#exception-log).
+
+A chat message sent with a limited credential doesn't use the chat's full
+access, and neither does the work it leads to (see
+[MCP surfaces](mcp-surfaces.md)).
 
 An agent's token also never exercises an organization power beyond what the
 one who started its turn holds in the organization right now. When a token
