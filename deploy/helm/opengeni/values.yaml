@@ -139,9 +139,9 @@ networkPolicy:
     podSelector: {}
   # Optional: allow a metrics scraper (Prometheus) to reach GET /metrics on the
   # relay's internal relay.metricsPort (its wss port when that is null) and the
-  # API's internal api.metricsPort, and on computeControl.metrics.port. Leave
-  # unset to omit those rules (the relay has no other ingress source than the
-  # ingress controller). When the
+  # API's internal api.metricsPort, and on computeControl.metrics.port and
+  # computeRunners.metrics.port. Leave unset to omit those rules (the relay has
+  # no other ingress source than the ingress controller). When the
   # kube-prometheus ServiceMonitor scrapes from a separate namespace, set both
   # selectors here.
   monitoring: {}
@@ -2291,6 +2291,15 @@ computeRunners:
     requests:
       cpu: 50m
       memory: 64Mi
+  metrics:
+    # Every pool's metrics, GET /metrics in Prometheus's text format, on this
+    # port of their pods and of a Service of its own, never the cache's port,
+    # which runners reach from outside the cluster. A ServiceMonitor scrapes
+    # it when observability.serviceMonitor.enabled is set, and with
+    # observability.prometheusRule.enabled alerts fire for a pool without a
+    # leader, and for one whose warm template no longer follows its branch.
+    # null (the default): no metrics.
+    port: null
   podSecurityContext: {}
   nodeSelector: {}
   tolerations: []

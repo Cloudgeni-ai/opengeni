@@ -15,6 +15,7 @@ anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "query", "tokio"] }
 base64 = "0.22"
 bytes = "1"
+chrono = { version = "0.4.34", default-features = false, features = ["alloc", "serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 form_urlencoded = "1"
 futures = "0.3"
