@@ -168,9 +168,10 @@ test("step reads bound large tool outputs and keep everything else exact", async
   expect(exec.id).toBe("c2");
   expect(exec.truncation).toEqual(truncation);
   expect(exec.output.startsWith("Chunk ID: 1\nProcess exited with code 3\n")).toBe(true);
-  expect(exec.output.endsWith("x\nlast line")).toBe(true);
-  expect(exec.output).toContain(
-    `…[${longOutput.length - 1536} characters omitted from this preview]…`,
+  // The cut leaves whole words before it and whole lines after it.
+  const head = "Chunk ID: 1\nProcess exited with code 3\nOutput:\n";
+  expect(exec.output).toBe(
+    `${head}\n…[${longOutput.length - head.length - "last line".length} characters omitted from this preview]…\nlast line`,
   );
   expect(exec.outputPreview).toEqual({
     truncated: true,
@@ -256,7 +257,7 @@ test("wide or deep structured outputs go straight to a bounded text preview", as
     Array.from({ length: 40 }, (_, index) => [`key${index}`, "v".repeat(500)]),
   );
   const deep = { a: { b: { c: { d: "deep ".repeat(5_000) } } } };
-  const multibyte = `${"æøå🙂".repeat(3_000)}end`;
+  const multibyte = `${"æøå 🙂\n".repeat(3_000)}end`;
   const mcpJson = JSON.stringify({ isError: true, rows: Array.from({ length: 400 }, (_, i) => i) });
   const { read } = await seed([
     {
@@ -302,15 +303,15 @@ test("wide or deep structured outputs go straight to a bounded text preview", as
   // Multibyte strings are cut on characters, not bytes.
   const cut = payload(4);
   expect(cut.outputPreview.shape).toBe("structured");
-  expect(cut.output.startsWith("æøå🙂")).toBe(true);
-  expect(cut.output.endsWith("æøå🙂end")).toBe(true);
+  expect(cut.output.startsWith("æøå 🙂")).toBe(true);
+  expect(cut.output.endsWith("æøå 🙂\nend")).toBe(true);
   expect(cut.output).not.toContain("\uFFFD");
 
-  // A string error survives; JSON text in an MCP result is cut like any text.
+  // JSON text says how the call went, so it is never cut.
   const failed = payload(5);
   expect(failed.error).toBe("command failed: exit 2");
-  expect(failed.outputPreview.shape).toBe("structured");
-  expect(failed.output.content[0].text).toContain("characters omitted from this preview");
+  expect(failed.outputPreview).toBeUndefined();
+  expect(failed.output.content[0].text).toBe(`${mcpJson}${" ".repeat(6_000)}`);
 
   expect(payload(6).output).toHaveLength(600);
   expect(payload(6).outputPreview).toBeUndefined();
@@ -343,3 +344,61 @@ test("a previewed page also bounds the source bytes it projects", async () => {
     }
   }
 }, 180_000);
+
+test("a preview never shows part of a credential", async () => {
+  const token = `ghp_${"A1b2C3d4".repeat(5)}`;
+  // One token lies across the end of the head, another across the start of the tail.
+  const end = `${" z".repeat(240)}\nlast line`;
+  const output = `${"x".repeat(1_000)} ${token} ${"y ".repeat(3_000)}\nAuthorization: Bearer ${token}${end}`;
+  expect(output.length - 512).toBeGreaterThan(output.lastIndexOf(token));
+  expect(end.length).toBeLessThan(512);
+
+  const key = `-----BEGIN PRIVATE KEY-----\n${`${"Mk9".repeat(21)}\n`.repeat(60)}-----END PRIVATE KEY-----`;
+  const { read } = await seed([
+    { sequence: 1, type: "agent.toolCall.output", payload: { id: "k1", output } },
+    { sequence: 2, type: "agent.toolCall.output", payload: { id: "k2", output: `key:\n${key}` } },
+    // One line without a break: only its head is shown.
+    {
+      sequence: 3,
+      type: "agent.toolCall.output",
+      payload: { id: "k3", output: `start ${"w ".repeat(4_000)}password: hunter2` },
+    },
+  ]);
+  const page = await read({ ...stepRead, toolOutputPreview: true });
+  const [straddled, privateKey, line] = page.events.map(
+    (event) => event.payload as Record<string, any>,
+  );
+  expect(straddled!.outputPreview.shape).toBe("structured");
+  expect(straddled!.output).not.toContain("ghp_");
+  expect(straddled!.output).not.toContain(token.slice(-12));
+  expect(straddled!.output.endsWith("…\nlast line")).toBe(true);
+  // A key is hidden only when it is whole, so its output is not cut.
+  expect(privateKey!.outputPreview).toBeUndefined();
+  expect(privateKey!.output).toBe(`key:\n${key}`);
+  expect(line!.output.startsWith("start w w")).toBe(true);
+  expect(line!.output).not.toContain("hunter2");
+}, 120_000);
+
+test("JSON results keep their exact text and are planned at their size", async () => {
+  const json = JSON.stringify({ ok: false, rows: Array.from({ length: 9_000 }, (_, i) => i) });
+  const outputs = [
+    json,
+    { type: "text", text: json },
+    [{ type: "text", text: `\n ${json}` }],
+    { isError: true, content: [{ type: "text", text: json }] },
+  ];
+  const { read } = await seed(
+    Array.from({ length: 40 }, (_, index) => ({
+      sequence: index + 1,
+      type: "agent.toolCall.output",
+      payload: { id: `j${index}`, output: outputs[index % outputs.length] },
+    })),
+  );
+  for (const limit of [40, 1_000]) {
+    const exact = await read({ ...stepRead, limit });
+    const previewed = await read({ ...stepRead, limit, toolOutputPreview: true });
+    expect(previewed.events).toEqual(exact.events);
+    expect(previewed.hasMore).toBe(true);
+    expect(previewed.fullPayloadsExact).toBe(true);
+  }
+}, 120_000);
