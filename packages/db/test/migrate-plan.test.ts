@@ -46,6 +46,21 @@ describe("migration plan", () => {
     expect(plan.requiresDrain).toBe(false);
   });
 
+  test("skipping the release a rolling migration needs means a drain", async () => {
+    const reader = "2207_history_readers_use_ordered_item.sql";
+    const mirror = "2290_history_mirror_not_stored.sql";
+    await recordApplied(
+      "plan_skipped",
+      shipped.filter((name) => name < reader),
+    );
+    expect((await planMigrations(blank.databaseUrl, "plan_skipped")).requiresDrain).toBe(true);
+    await recordApplied(
+      "plan_in_order",
+      shipped.filter((name) => name < mirror),
+    );
+    expect((await planMigrations(blank.databaseUrl, "plan_in_order")).requiresDrain).toBe(false);
+  });
+
   test("only rolling migrations pending means no drain", async () => {
     // The newest migration that runs in the maintenance span: no opengeni
     // directive (a concurrent index, for example, runs after the release) and

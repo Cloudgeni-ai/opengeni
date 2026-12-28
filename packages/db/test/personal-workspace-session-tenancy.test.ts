@@ -1289,35 +1289,21 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     // content, a wait_for_input reply; and an answer inside an open tool call.
     const forkable = events.slice(0, 5).map(([id]) => id);
     const unfinished = events[5]![0];
-    const withMirror = [];
-    for (const eventId of forkable) withMirror.push(await forkAt(eventId));
-    expect(withMirror.map((fork) => fork.count)).toEqual([2, 5, 6, 11, 12]);
+    const forks = [];
+    for (const eventId of forkable) forks.push(await forkAt(eventId));
+    expect(forks.map((fork) => fork.count)).toEqual([2, 5, 6, 11, 12]);
     await expect(forkAt(unfinished)).rejects.toThrow("Session tenancy request is invalid");
 
-    // Clear the jsonb mirror (what a later release stops writing) and fork again.
-    const [column] = await shared.admin<{ required: boolean }[]>`
-      select attnotnull as required from pg_attribute
-      where attrelid = 'session_history_items'::regclass and attname = 'item'`;
-    await shared.admin`alter table session_history_items alter column item drop not null`;
-    try {
-      await shared.admin.begin(async (tx) => {
-        await tx`set local session_replication_role = replica`;
-        await tx`update session_history_items set item = null where session_id = ${sourceSessionId}`;
-      });
-      const withoutMirror = [];
-      for (const eventId of forkable) withoutMirror.push(await forkAt(eventId));
-      expect(withoutMirror).toEqual(withMirror);
-      await expect(forkAt(unfinished)).rejects.toThrow("Session tenancy request is invalid");
-    } finally {
-      if (column!.required) {
-        await shared.admin.begin(async (tx) => {
-          await tx`set local session_replication_role = replica`;
-          await tx`update session_history_items set item = item_ordered::jsonb
-            where session_id = ${sourceSessionId} and item is null`;
-        });
-        await shared.admin`alter table session_history_items alter column item set not null`;
-      }
-    }
+    // Rows from before 2290 have a jsonb mirror. What it holds doesn't matter.
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_history_items set item = '{"type":"message"}'
+        where session_id = ${sourceSessionId}`;
+    });
+    const withMirror = [];
+    for (const eventId of forkable) withMirror.push(await forkAt(eventId));
+    expect(withMirror).toEqual(forks);
+    await expect(forkAt(unfinished)).rejects.toThrow("Session tenancy request is invalid");
   }, 180_000);
 
   test("message forks accept valid fractional reasoning controls but reject malformed and compacted history", async () => {

@@ -395,7 +395,7 @@ export class InvariantChecker {
       select exists (
         select 1 from session_history_items
         where turn_id = ${turnId}::uuid
-          and item::text like any (${wanted.map((nonce) => `%${nonce}%`)}::text[])
+          and item_ordered::text like any (${wanted.map((nonce) => `%${nonce}%`)}::text[])
       ) as found`;
     return rows[0]?.found === true;
   }

@@ -1059,7 +1059,7 @@ async function remainingContent(scope: SessionArchiveScope) {
     counts: await purgeTableCounts(scope),
     events: await shared.admin`select sequence, type from session_events
       where workspace_id = ${where.workspace} and session_id = ${where.session} order by sequence`,
-    items: await shared.admin`select position, item from session_history_items
+    items: await shared.admin`select position, item_ordered as item from session_history_items
       where workspace_id = ${where.workspace} and session_id = ${where.session} order by position`,
     updates: await shared.admin`select kind, dedupe_key, payload from session_system_updates
       where workspace_id = ${where.workspace} and session_id = ${where.session} order by dedupe_key`,
