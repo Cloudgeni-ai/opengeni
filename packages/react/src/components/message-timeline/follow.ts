@@ -70,6 +70,8 @@ export function useTimelineFollow({
     pinnedRef,
     hasNewerRef,
     wantPinRef,
+    pendingJumpToStartRef,
+    jumpToStartSeqRef,
     lastScrollTopRef,
     lastScrollHeightRef,
     disclosureKeepsUnpinnedRef,
@@ -446,6 +448,10 @@ export function useTimelineFollow({
     )
       selection.removeAllRanges();
     disclosureKeepsUnpinnedRef.current = false;
+    // The last press wins: a jump to start still loading must not scroll this
+    // reader to the top when it settles.
+    jumpToStartSeqRef.current += 1;
+    pendingJumpToStartRef.current = false;
     if (hasNewer) {
       // Do not pin against the current history page — its bottom
       // is not the tip. The pin + snap run when the tip window
@@ -494,6 +500,8 @@ export function useTimelineFollow({
     disclosureKeepsUnpinnedRef,
     wantPinRef,
     hasNewerRef,
+    pendingJumpToStartRef,
+    jumpToStartSeqRef,
   ]);
 
   // When the host opts in (the default), a new local send takes the reader back

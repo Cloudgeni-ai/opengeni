@@ -4566,6 +4566,41 @@ describe("MessageTimeline pagination affordances", () => {
     await r.unmount();
   });
 
+  test("Jump to latest replaces a jump to start that settles later", async () => {
+    stubNativeScrollAnchoringUnsupported();
+    let settle!: () => void;
+    const timeline = (from: number, state: { loadingOldest?: boolean; hasNewer: boolean }) => (
+      <MessageTimeline
+        events={manyEvents(12).map((evt) => event(evt.sequence + from))}
+        hasOlder
+        hasNewer={state.hasNewer}
+        loadingOldest={state.loadingOldest ?? false}
+        onJumpToStart={() => new Promise<void>((resolve) => (settle = resolve))}
+        onJumpToLatest={() => Promise.resolve()}
+      />
+    );
+    const r = await renderComponent(timeline(80, { hasNewer: true }));
+    await armOlderPrefetch(r.container);
+    const scroller = r.container.querySelector(".overflow-y-auto") as HTMLElement;
+    await readerScrollUp(scroller, 600);
+    await actRun(() =>
+      r.container.querySelector<HTMLButtonElement>("[data-og-jump-to-start]")!.click(),
+    );
+    await r.rerender(timeline(80, { loadingOldest: true, hasNewer: true }));
+    await actRun(() =>
+      r.container.querySelector<HTMLButtonElement>("[data-og-jump-to-latest]")!.click(),
+    );
+    await r.rerender(timeline(200, { hasNewer: false }));
+    await flush();
+    const atEnd = scroller.scrollTop;
+    expect(atEnd).toBeGreaterThan(0);
+
+    await actRun(() => settle());
+    await flush();
+    expect(scroller.scrollTop).toBe(atEnd);
+    await r.unmount();
+  });
+
   test("Jump to start stays the same button while an older page loads", async () => {
     const timeline = (loadingOlder: boolean) => (
       <MessageTimeline
