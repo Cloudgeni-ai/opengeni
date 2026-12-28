@@ -4530,6 +4530,61 @@ describe("MessageTimeline pagination affordances", () => {
     await r.unmount();
   });
 
+  test("Jump to start waits for the window that ends its load, however late that is drawn", async () => {
+    const frames: FrameRequestCallback[] = [];
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback): number => {
+      frames.push(cb);
+      return frames.length;
+    };
+    globalThis.cancelAnimationFrame = () => undefined;
+    stubNativeScrollAnchoringUnsupported();
+    const timeline = (from: number, loadingOldest: boolean, hasOlder = true) => (
+      <MessageTimeline
+        events={manyEvents(12).map((evt) => event(evt.sequence + from))}
+        hasOlder={hasOlder}
+        loadingOldest={loadingOldest}
+        onJumpToStart={() => undefined}
+      />
+    );
+    const r = await renderComponent(timeline(80, false));
+    await armOlderPrefetch(r.container);
+    await drainFrames(frames);
+    const scroller = r.container.querySelector(".overflow-y-auto") as HTMLElement;
+    await readerScrollUp(scroller, 600);
+    const button = r.container.querySelector<HTMLButtonElement>("[data-og-jump-to-start]")!;
+    await actRun(() => button.click());
+    await r.rerender(timeline(80, true));
+    // Resolved, and frames go by, before the low-priority commit comes.
+    await drainFrames(frames);
+    await actRun(() => {
+      scroller.scrollTop = 600;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await r.rerender(timeline(0, false, false));
+    await flush();
+    expect(scroller.scrollTop).toBe(0);
+    await r.unmount();
+  });
+
+  test("Jump to start stays the same button while an older page loads", async () => {
+    const timeline = (loadingOlder: boolean) => (
+      <MessageTimeline
+        events={manyEvents(12)}
+        hasOlder
+        loadingOlder={loadingOlder}
+        onJumpToStart={() => undefined}
+      />
+    );
+    const r = await renderComponent(timeline(false));
+    await armOlderPrefetch(r.container);
+    const button = r.container.querySelector("[data-og-jump-to-start]");
+    expect(button).not.toBeNull();
+    await r.rerender(timeline(true));
+    expect(r.container.querySelector("[data-og-jump-to-start]")).toBe(button);
+    expect(r.container.textContent).toContain("Loading earlier activity…");
+    await r.unmount();
+  });
+
   test("Jump to start resolving without a window change clears the pending flag", async () => {
     const frames: FrameRequestCallback[] = [];
     globalThis.requestAnimationFrame = (cb: FrameRequestCallback): number => {
