@@ -68,10 +68,13 @@ $grants$;
 -- Whatever removes or replaces a file's row (its expiry, the chat's or the
 -- workspace's deletion, a secret scrub, the archive that now holds the answers)
 -- also queues the object itself, in the same transaction.
+DO $migration$
+BEGIN
+  EXECUTE pg_catalog.replace($definition$
 CREATE FUNCTION opengeni_private.enqueue_codemode_answer_file_deletion()
 RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
-AS $$BEGIN
+AS $function$BEGIN
   -- Opengeni: an owner trigger lends its owner's rights to no other table owner.
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_class relation
@@ -102,7 +105,10 @@ BEGIN
   RETURN NULL;
 END;
 END
-$$;
+$function$
+$definition$, '{{schema}}', current_schema());
+END
+$migration$;
 REVOKE ALL ON FUNCTION opengeni_private.enqueue_codemode_answer_file_deletion() FROM PUBLIC;
 CREATE TRIGGER session_codemode_answer_files_object_deletion
   AFTER DELETE OR UPDATE OF object_key ON session_codemode_answer_files
