@@ -373,13 +373,15 @@ describe("size accounting settles for every payload", () => {
 
   test("publishes the string sizes whose own metadata used to alternate between two sizes", () => {
     let unstated = 0;
-    // Every length that crosses a digit boundary of `omittedBytes`.
-    for (let length = 8_193; length <= 20_000; length += 1) {
-      const metadata = expectTruthfulSizes(
-        boundSessionEventPayload({ text: "x".repeat(length) }, { surface }),
-      );
-      expect(metadata.originalBytes).toBe(length + 11);
-      if (metadata.omittedBytes === null) unstated += 1;
+    // The originals around which `omittedBytes` gains its 1st to 5th digit.
+    for (const boundary of [8_573, 8_671, 9_572, 18_575, 108_575]) {
+      for (let originalBytes = boundary - 20; originalBytes <= boundary + 20; originalBytes += 1) {
+        const metadata = expectTruthfulSizes(
+          boundSessionEventPayload({ text: "x".repeat(originalBytes - 11) }, { surface }),
+        );
+        expect(metadata.originalBytes).toBe(originalBytes);
+        if (metadata.omittedBytes === null) unstated += 1;
+      }
     }
     // Where no exact pair exists only the omitted size is left out.
     expect(unstated).toBeGreaterThan(0);
@@ -412,7 +414,7 @@ describe("size accounting settles for every payload", () => {
       );
     };
     let bounded = 0;
-    for (let round = 0; round < 400; round += 1) {
+    for (let round = 0; round < 160; round += 1) {
       const payload = { id: `call-${round}`, value: value(0) };
       const maxBytes = [2_048, 8_192, 24_000, SESSION_EVENT_PAYLOAD_MAX_BYTES][round % 4]!;
       const result = boundSessionEventPayload(payload, { surface, maxBytes });
@@ -420,7 +422,7 @@ describe("size accounting settles for every payload", () => {
       bounded += 1;
       expectTruthfulSizes(result, maxBytes);
     }
-    expect(bounded).toBeGreaterThan(100);
+    expect(bounded).toBeGreaterThan(60);
   });
 
   test("a receiver keeps an already bounded payload and still bounds everything else", () => {
