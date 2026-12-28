@@ -4,6 +4,7 @@ import {
   type CodexRealtimeMicrophoneErrorCode,
   type SessionRealtimeControllerSnapshot,
 } from "@opengeni/sdk/realtime";
+import { englishMessages } from "../messages/en";
 import { type OpenGeniText } from "../messages/runtime";
 
 /**
@@ -111,6 +112,42 @@ export function realtimeFailureText(
     default:
       return t("realtime.startFailure.generic");
   }
+}
+
+const UNAVAILABLE_MESSAGE_KEYS = {
+  insufficient_credits: "realtime.startFailure.insufficientCredits",
+  allowance_exhausted: "realtime.startFailure.usageLimitReached",
+  monthly_model_cost_limit: "realtime.startFailure.usageLimitReached",
+  credits_disabled: "realtime.startFailure.voiceUnavailable",
+  region_restricted: "realtime.startFailure.regionRestricted",
+} as const;
+
+/**
+ * Why a voice model in the list can't be used: the host's own words for its
+ * `unavailableCode`, otherwise the server's reason. Without purchase prompts,
+ * a reason about buying becomes a plain one.
+ */
+export function realtimeUnavailableText(
+  t: OpenGeniText,
+  model: {
+    unavailableReason: string | null;
+    unavailableCode?: string | null | undefined;
+  },
+  showPurchasePrompts: boolean,
+): string | null {
+  const { unavailableReason: reason, unavailableCode: code } = model;
+  if (!code) return reason;
+  if (
+    !showPurchasePrompts &&
+    (code === "insufficient_credits" || code === "subscription_plan_required")
+  ) {
+    return t("realtime.sessionRealtime.thisVoiceModelIsUnavailable");
+  }
+  if (reason === null || !Object.hasOwn(UNAVAILABLE_MESSAGE_KEYS, code)) return reason;
+  const key = UNAVAILABLE_MESSAGE_KEYS[code as keyof typeof UNAVAILABLE_MESSAGE_KEYS];
+  const text = t(key);
+  // The server's English says more than the built-in English, so only a host's words replace it.
+  return text === englishMessages[key] ? reason : text;
 }
 
 /** {@link realtimeBusyRetryText} as its two sentences: the reason, and what the call does. */

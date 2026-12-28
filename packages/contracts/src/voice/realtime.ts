@@ -557,6 +557,9 @@ export const SessionRealtimeStopInstruction = /* @__PURE__ */ defineSchema(() =>
   z.object({
     code: z.string().min(1).max(64),
     message: z.string().min(1).max(512),
+    /** `allowance_exhausted` only: whose limit is used up, and when it resets. */
+    scope: z.enum(["workspace", "member"]).optional(),
+    resetsAt: z.string().nullable().optional(),
   }),
 );
 

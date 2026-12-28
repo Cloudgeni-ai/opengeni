@@ -35042,7 +35042,9 @@
       "shape": {
         "$": "object",
         "$.code": "string!",
-        "$.message": "string!"
+        "$.message": "string!",
+        "$.resetsAt": "string? null",
+        "$.scope": "enum?=[\"\\\"member\\\"\",\"\\\"workspace\\\"\"]"
       }
     },
     "SessionRealtimeWebsocketRequest": {

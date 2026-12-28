@@ -1375,6 +1375,8 @@ describe("live voice without credit billing counts toward usage allowances (real
         from session_realtime_modes where id = ${call.mode.id}::uuid`;
       expect((await heartbeat(app, value, call)).stop).toMatchObject({
         code: "allowance_exhausted",
+        scope,
+        resetsAt: expect.any(String),
       });
       const [after] = await shared.admin`select lease_expires_at from session_realtime_modes
         where id = ${call.mode.id}::uuid`;
@@ -1388,7 +1390,7 @@ describe("live voice without credit billing counts toward usage allowances (real
       expect(await reconnect.json()).toMatchObject({ code: "allowance_exhausted", scope });
       const again = await begin(app, value, AZURE_MODEL);
       expect(again.response.status).toBe(402);
-      expect(await again.response.json()).toMatchObject({ code: "allowance_exhausted" });
+      expect(await again.response.json()).toMatchObject({ code: "allowance_exhausted", scope });
       expect(providerCalls).toBe(calls);
       await expectNoCharge(value);
     },

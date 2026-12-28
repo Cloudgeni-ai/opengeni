@@ -1,7 +1,14 @@
 import type { CodexRealtimeMicrophoneError } from "../codex-realtime";
-import { OpenGeniApiError } from "../errors";
+import { allowanceExhaustedFields, OpenGeniApiError } from "../errors";
 
-export type CodexRealtimeRefusal = { code: string; message: string };
+export type CodexRealtimeRefusal = {
+  code: string;
+  message: string;
+  /** `allowance_exhausted` only: whose limit is used up. */
+  scope?: "workspace" | "member" | undefined;
+  /** `allowance_exhausted` only: when the limit resets (ISO time), or null when it never does. */
+  resetsAt?: string | null | undefined;
+};
 
 /**
  * Stable reasons a voice call could not start or keep going, other than the
@@ -72,6 +79,7 @@ export function codexRealtimeRefusal(error: unknown): CodexRealtimeRefusal | nul
   if (!(error instanceof OpenGeniApiError) || !error.code) return null;
   if (!REALTIME_REFUSAL_CODES.has(error.code)) return null;
   const message = apiErrorMessage(error);
+  const allowance = allowanceExhaustedFields(error.body);
   return {
     code: error.code,
     message:
@@ -79,8 +87,17 @@ export function codexRealtimeRefusal(error: unknown): CodexRealtimeRefusal | nul
       (error.code === "insufficient_credits"
         ? "Live voice needs credits. Add credits to continue."
         : "Live voice is unavailable right now."),
+    ...(allowance ? { scope: allowance.scope, resetsAt: allowance.resetsAt } : {}),
   };
 }
+
+/** `OpenGeniApiError` and the kinds of it that the client throws. */
+const API_ERROR_NAMES: ReadonlySet<string> = new Set([
+  "OpenGeniApiError",
+  "OpenGeniAllowanceExhaustedError",
+  "OpenGeniSessionUsageLimitReachedError",
+  "OpenGeniSetupError",
+]);
 
 /**
  * The coded reason of a failed voice request: an Opengeni refusal's `code`,
@@ -89,7 +106,7 @@ export function codexRealtimeRefusal(error: unknown): CodexRealtimeRefusal | nul
  */
 export function codexRealtimeFailureCode(error: unknown): CodexRealtimeFailureCode | null {
   // By name too, so an error from another copy of this package still reads.
-  if (!(error instanceof Error) || error.name !== "OpenGeniApiError") return null;
+  if (!(error instanceof Error) || !API_ERROR_NAMES.has(error.name)) return null;
   const { code, details } = error as { code?: unknown; details?: Record<string, unknown> };
   if (typeof code === "string" && REALTIME_REFUSAL_CODES.has(code)) {
     return code as CodexRealtimeFailureCode;

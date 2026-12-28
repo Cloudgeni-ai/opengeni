@@ -390,6 +390,10 @@ export type EndSessionRealtimeRequest = RenewSessionRealtimeRequest & {
 export type SessionRealtimeStopInstruction = {
   code: string;
   message: string;
+  /** `allowance_exhausted` only: whose limit is used up. */
+  scope?: "workspace" | "member" | undefined;
+  /** `allowance_exhausted` only: when the limit resets (ISO time), or null when it never does. */
+  resetsAt?: string | null | undefined;
 };
 
 export type SessionRealtimeMutationResponse = {
