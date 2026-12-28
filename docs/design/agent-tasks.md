@@ -134,9 +134,8 @@ is settled, which means done or dropped.
 
 **`agent_task_log`**: created, given, handed back, changed, moved, note, done, dropped,
 opened again. Only added to. It holds the text of notes and results, who wrote them and in
-which turn. For a text, a reopening and a handover it also holds everything a queued message
-freezes today: the turn, the person it ran for, that turn's limits, and the accounts and
-connections it could use.
+which turn. That turn has the person it ran for, its limits, and the accounts and connections it
+could use, so none of them is copied.
 
 **`agent_task_told`**: one row each time a chat is told something about a task: which chat, in which
 turn, what (an assignment, a result, a standstill, a text it read, a note), and in which place,
@@ -175,7 +174,15 @@ every step.
   no such lock. So task writes in one workspace happen one after the other, and a check for
   circles can't be overtaken.
 - Every write that could be repeated is safe to repeat. The operation's identity
-  is made from the turn and the tool call, so agents don't send one.
+  is made from the turn's attempt and the tool call, so agents don't send one, and a repeated call
+  gets the first answer again, also when that was a refusal. A call from a turn that has been
+  replaced changes nothing.
+- **What a chat may see is asked before the call takes its locks**, because an embedding host may be
+  the one to answer. If the call then meets a chat nobody asked about, it is taken back, the question
+  is asked, and it starts again.
+- **New tasks come first, then the changes in the order given.** A circle is looked for once, when all
+  items are written. A call creates up to 1,000 tasks and changes up to 100 that exist, because
+  everybody else's task writes wait for it.
 - **A task is settled only by an owner that knows what it settles.** What an owner has been
   told has a name, made of the owner epoch, the text revision, the settled revision and the
   needs revision. If the task has another name now, the call is refused. That covers an
@@ -592,10 +599,10 @@ Opus 5.6.
 
 | Text | GPT | Claude | When |
 | --- | ---: | ---: | --- |
-| `task_set` | 452 | 690 | In every request, cached |
+| `task_set` | 461 | 699 | In every request, cached |
 | `task_read` | 136 | 218 | In every request, cached |
 | `task` on `session_create` | 36 | 62 | In every request, cached |
-| **All that is always there** | **624** | **970** | |
+| **All that is always there** | **633** | **979** | |
 | News: a task is yours (example 1) | 93 | 115 | Once per task |
 | News: 1,000 tasks are finished (example 2) | 66 | 96 | Once per group |
 | News: something needs the asker early (example 3) | 139 | 187 | At the 1st, 2nd, 4th, 8th… problem |
@@ -632,6 +639,14 @@ adds to a request. No system prompt text is added.
 
 Every field that takes a task's number takes both `120` and `#120`, as the news writes it.
 
+- `needs` is the whole list: what is left out is no longer needed.
+- `say` is the result, the reason, what is missing, or the words of a handover. Otherwise it is a note.
+- A key names a task only in the chat that gave it, and can't be only a number.
+- An item whose key the chat has used before changes nothing. The answer gives that task's number.
+
+A refusal says what to do next, and nothing in the call is changed. All of them are in one list, in
+`packages/db/src/agent-tasks/call-text.ts`.
+
 The schema, exactly as sent, together with `task_read`:
 
 ```json
@@ -666,7 +681,7 @@ The schema, exactly as sent, together with `task_read`:
             },
             "to": {
               "type": "string",
-              "description": "Owner: session ID, \"me\" (default) or \"back\" to whoever asked."
+              "description": "Owner: session ID, \"me\" (default for a new task) or \"back\" to whoever asked."
             },
             "under": {
               "type": "string",
@@ -678,7 +693,7 @@ The schema, exactly as sent, together with `task_read`:
                 "type": "string"
               },
               "maxItems": 50,
-              "description": "Tasks that must be settled first."
+              "description": "Tasks that must be settled first, by number or key."
             },
             "state": {
               "type": "string",
@@ -735,6 +750,9 @@ The schema, exactly as sent, together with `task_read`:
 
 > You are told when something needs you, so read only what you lack. Default: open
 > tasks you own or asked for, one line each. `task` gives one in full with its notes.
+
+An answer holds at most 100 lines and about 8,000 tokens, and says how to go on with `cursor`. A task
+that needs or is part of one the reader can't see says "a task you can't open".
 
 ### `task` on `session_create`
 

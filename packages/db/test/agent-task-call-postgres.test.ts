@@ -187,7 +187,7 @@ test("a turn that has ended changes nothing", async () => {
     reach: { read: everything, message: everything },
   });
   expect(await late).toBe("replaced");
-  expect(await rows()).toEqual([]);
+  expect(await rows()).toHaveLength(0);
 });
 
 test("all or nothing, and the refusal names the item", async () => {

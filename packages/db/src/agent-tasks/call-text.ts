@@ -70,7 +70,7 @@ export const agentTaskRefusals = {
     `${task} still waits for ${more > 0 ? `${others.join(", ")} and ${more} more` : list(others)}. End your turn and you are told when they are settled, or drop those that aren't needed.`,
   /** The results follow. */
   unread_results: (task: Name) =>
-    `${task} isn't closed, because you hadn't read these results under it. If they are good enough, close it again.`,
+    `${task} isn't closed, because you hadn't read these results under it. If they are good enough, close it again. If one isn't, open that one again and say what is missing.`,
   answer_settles: (task: Name) =>
     `Your final answer settles ${task}, so give the result there and end your turn. Only if it can't be done, drop it with the reason in say.`,
   private: (task: Name) =>
