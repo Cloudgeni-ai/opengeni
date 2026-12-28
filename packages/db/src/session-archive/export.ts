@@ -465,16 +465,22 @@ export async function purgeArchivedSessionContent(
     { accountId: scope.accountId, workspaceId: scope.workspaceId },
     async (scoped) => {
       // The bundle holds the moved answers now, and the rows that named their
-      // files are gone (codemode-answer-files.ts).
+      // files are gone (codemode-answer-files.ts). A database restored to before
+      // that still names the objects, so they keep the 35 days a replaced
+      // archive has (1999), but never longer than their own time.
+      const files = schema.sessionCodemodeAnswerFiles;
+      const compared = and(
+        eq(files.workspaceId, scope.workspaceId),
+        eq(files.sessionId, scope.sessionId),
+        isNotNull(files.comparedAt),
+      );
       await scoped
-        .delete(schema.sessionCodemodeAnswerFiles)
-        .where(
-          and(
-            eq(schema.sessionCodemodeAnswerFiles.workspaceId, scope.workspaceId),
-            eq(schema.sessionCodemodeAnswerFiles.sessionId, scope.sessionId),
-            isNotNull(schema.sessionCodemodeAnswerFiles.comparedAt),
-          ),
-        );
+        .update(files)
+        .set({
+          keepObjectUntil: sql`least(${files.expiresAt}, clock_timestamp() + interval '840 hours')`,
+        })
+        .where(compared);
+      await scoped.delete(files).where(compared);
       await scoped
         .update(schema.sessions)
         .set({ contentArchivePurgedAt: new Date() })

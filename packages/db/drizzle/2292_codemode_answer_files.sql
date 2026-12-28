@@ -4,7 +4,8 @@
 -- storage (docs/session-storage-lifecycle.md, "Answers of finished code calls").
 -- This adds the files; 2293 lets a call name the one its answer is in.
 --
--- Rolling: a new table that the previous release never touches.
+-- Rolling: a new table that the previous release never touches, and one more
+-- table for a trigger function that it already knows.
 -- contract-step: the previous release is unaffected; every revoke is on what this file creates.
 
 CREATE TABLE session_codemode_answer_files (
@@ -23,6 +24,9 @@ CREATE TABLE session_codemode_answer_files (
   -- From then on the answers are only here.
   moved_at timestamptz,
   expires_at timestamptz NOT NULL,
+  -- Set when the chat's archive takes over: a database restored to before that
+  -- still names the object, so it stays a while after this row is gone.
+  keep_object_until timestamptz,
   CONSTRAINT session_codemode_answer_files_pkey PRIMARY KEY (id),
   CONSTRAINT session_codemode_answer_files_session_unique UNIQUE (session_id, id),
   CONSTRAINT session_codemode_answer_files_session_fk FOREIGN KEY (session_id)
@@ -67,14 +71,14 @@ $grants$;
 
 -- Whatever removes or replaces a file's row (its expiry, the chat's or the
 -- workspace's deletion, a secret scrub, the archive that now holds the answers)
--- also queues the object itself, in the same transaction.
-DO $migration$
-BEGIN
-  EXECUTE pg_catalog.replace($definition$
-CREATE FUNCTION opengeni_private.enqueue_codemode_answer_file_deletion()
+-- also queues the object itself, in the same transaction. The function that
+-- queues a chat's archive files does it (1999), so the previous release already
+-- knows it; for sessions it does what it did.
+-- Deleting the chat or a scrub later ends a recovery window through sessions.
+CREATE OR REPLACE FUNCTION opengeni_private.enqueue_session_archive_object_deletion()
 RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'pg_catalog', '{{schema}}', 'pg_temp'
-AS $function$BEGIN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$BEGIN
   -- Opengeni: an owner trigger lends its owner's rights to no other table owner.
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_class relation
@@ -86,33 +90,46 @@ AS $function$BEGIN
   END IF;
 
 DECLARE
-  due_at timestamptz := clock_timestamp();
+  queued_at timestamptz := clock_timestamp();
+  due_at timestamptz := queued_at;
 BEGIN
-  IF TG_OP = 'UPDATE' AND NEW.object_key = OLD.object_key THEN RETURN NULL; END IF;
-  -- The archive holds the answers now. A database restored to before that still
-  -- names this file, so it keeps the window a replaced archive has (1999), but
-  -- never longer than its own time. Deleting the chat or a scrub ends the window.
-  IF TG_OP = 'DELETE' AND EXISTS (
-    SELECT 1 FROM sessions S WHERE S.workspace_id = OLD.workspace_id AND S.id = OLD.session_id
-      AND S.content_archive_state = 'archived'
-  ) THEN
-    due_at := greatest(due_at, least(OLD.expires_at, due_at + interval '840 hours'));
+  IF TG_TABLE_NAME = 'session_codemode_answer_files' THEN
+    IF TG_OP = 'UPDATE' AND NEW.object_key = OLD.object_key THEN RETURN OLD; END IF;
+    INSERT INTO opengeni_private.session_archive_object_deletions
+      (object_key, account_id, workspace_id, session_id, enqueued_at, delete_after)
+    VALUES (OLD.object_key, OLD.account_id, OLD.workspace_id, OLD.session_id, queued_at,
+      greatest(queued_at, OLD.keep_object_until))
+    ON CONFLICT (object_key) DO NOTHING;
+    RETURN OLD;
   END IF;
+  IF TG_OP = 'UPDATE' AND OLD.content_archive_state = 'archived'
+    AND NEW.content_archive_state IS NULL THEN
+    -- Exactly 35 elapsed days, independent of the connection's time zone.
+    due_at := queued_at + interval '840 hours';
+  ELSE
+    -- Erasure or scrub takes precedence over every prior restore. Never
+    -- reset a worker's outstanding claim, retry count or enqueue timestamp.
+    UPDATE opengeni_private.session_archive_object_deletions
+    SET delete_after = queued_at
+    WHERE workspace_id = OLD.workspace_id AND session_id = OLD.id
+      AND account_id = OLD.account_id AND delete_after > queued_at;
+    -- The scrub writer itself queues just the keys it replaced. Never
+    -- enqueue unchanged objects still named by the current manifest.
+    IF TG_OP = 'UPDATE' THEN RETURN OLD; END IF;
+  END IF;
+
   INSERT INTO opengeni_private.session_archive_object_deletions
-    (object_key, account_id, workspace_id, session_id, delete_after)
-  VALUES (OLD.object_key, OLD.account_id, OLD.workspace_id, OLD.session_id, due_at)
+    (object_key, account_id, workspace_id, session_id, enqueued_at, delete_after)
+  SELECT k, OLD.account_id, OLD.workspace_id, OLD.id, queued_at, due_at
+  FROM jsonb_array_elements_text(OLD.content_archive->'objectKeys') AS keys(k)
   ON CONFLICT (object_key) DO NOTHING;
-  RETURN NULL;
+  RETURN OLD;
 END;
 END
-$function$
-$definition$, '{{schema}}', current_schema());
-END
-$migration$;
-REVOKE ALL ON FUNCTION opengeni_private.enqueue_codemode_answer_file_deletion() FROM PUBLIC;
+$$;
 CREATE TRIGGER session_codemode_answer_files_object_deletion
   AFTER DELETE OR UPDATE OF object_key ON session_codemode_answer_files
-  FOR EACH ROW EXECUTE FUNCTION opengeni_private.enqueue_codemode_answer_file_deletion();
+  FOR EACH ROW EXECUTE FUNCTION opengeni_private.enqueue_session_archive_object_deletion();
 
 -- 2293's list of work reads every chat's files under its maintenance claim.
 DO $migration$

@@ -323,6 +323,8 @@ export const sessionCodemodeAnswerFiles = pgTable(
     /** From then on the answers are only in the file. */
     movedAt: timestamp("moved_at", { withTimezone: true }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    /** How long the object outlives this row, once the chat's archive has taken over. */
+    keepObjectUntil: timestamp("keep_object_until", { withTimezone: true }),
   },
   (table) => ({
     session: unique("session_codemode_answer_files_session_unique").on(table.sessionId, table.id),

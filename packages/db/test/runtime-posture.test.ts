@@ -4581,6 +4581,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "agent_task_counters",
     "agent_task_searches",
     "session_codemode_answer_files",
+    "session_attempt_codemode_calls",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
