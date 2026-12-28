@@ -1,3 +1,4 @@
+import { tool } from "@openai/agents";
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { withClaudeConnectionCatalog } from "@opengeni/config";
 import type { TurnExecutionPolicyV1 } from "@opengeni/contracts";
@@ -8,6 +9,7 @@ import {
   initializeSessionStartAtomically,
   listSessionEvents,
   readSubscriptionCoreTurnIdentity,
+  recoverSessionDispatch,
   setSessionModelInTransaction,
   subscriptionCoreProvider,
   subscriptionCoreRequests,
@@ -15,10 +17,11 @@ import {
   withSessionRlsActorContext,
   withWorkspaceSessionActivityRls,
 } from "@opengeni/db";
-import { createProductionAgentRuntime } from "@opengeni/runtime";
+import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
+import { z } from "zod";
 import { acceptedPolicy } from "../../../packages/contracts/test/fixtures/turn-serving-policy";
 import { failoverFixture } from "../../../packages/db/test/helpers/subscription-core-failover-fixture";
 import { createActivityTestHarness } from "../src/activities";
@@ -26,17 +29,19 @@ import { servingPolicyForSelection } from "../src/activities/agent-turn/subscrip
 
 // A turn that waits for Codex capacity and is switched to Claude, through the
 // production worker, request custody and PostgreSQL. Its history is too long
-// for one more request, so its first Claude request is the summary. Only
-// Claude's HTTP endpoint is scripted, and no request leaves the process.
+// for one more request, so its first Claude request is the summary. The
+// providers' HTTP endpoints are scripted, and no request leaves the process.
 
 const enabled = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const key = Buffer.alloc(32, 61);
 const CODEX = subscriptionCoreProvider("codex");
 const CLAUDE = subscriptionCoreProvider("claude");
-const CODEX_MODEL = "codex/switch-fixture";
+const CODEX_MODEL = "codex/gpt-6-luna";
 const UPSTREAM = "claude-opus-4-6";
 const CLAUDE_MODEL = `organization-claude-subscription/${UPSTREAM}`;
 const SUMMARY = "Earlier work: the first half of the list is done.";
+const LATE_TEXT = "The replaced worker's late answer.";
+const LATE_CALL = "call_late";
 const settings = testSettings({
   environmentsEncryptionKey: key.toString("base64"),
   claudeSubscriptionEnabled: true,
@@ -62,7 +67,7 @@ beforeAll(async () => {
       {
         id: CODEX_MODEL,
         provider: "codex",
-        upstreamModelId: "switch-fixture",
+        upstreamModelId: "gpt-6-luna",
         reasoningLevels: ["medium"],
       },
     ],
@@ -94,6 +99,15 @@ async function connections(org: Org) {
     set credential_encrypted = ${encryptEnvironmentValue(key, credential)},
       expires_at = ${expiresAt}::timestamptz, last_refresh_at = now()
     where id = ${claude}::uuid`;
+  const codexCredential = JSON.stringify({
+    access_token: "fixture-access",
+    refresh_token: "fixture-refresh",
+    id_token: "fixture-id",
+  });
+  await shared.admin`update subscription_connections
+    set credential_encrypted = ${encryptEnvironmentValue(key, codexCredential)},
+      expires_at = ${expiresAt}::timestamptz, last_refresh_at = now()
+    where id = ${codex}::uuid`;
   await shared.admin`insert into organization_model_provider_custom_models(
       account_id, provider_kind, upstream_model_id, create_operation_id, create_request_hash,
       created_by_subject_id)
@@ -102,8 +116,8 @@ async function connections(org: Org) {
   return { codex, claude };
 }
 
-/** A chat's first turn, claimed for Codex. */
-async function codexTurn(org: Org): Promise<Work> {
+/** A chat on Codex whose first turn is queued. */
+async function codexChat(org: Org): Promise<string> {
   const { accountId, workspaceId, subjectId } = org;
   const session = await withSessionRlsActorContext({ subjectId }, () =>
     createSession(fixture.client.db, {
@@ -133,11 +147,17 @@ async function codexTurn(org: Org): Promise<Work> {
   });
   await shared.admin`update sessions set codex_compaction_mode = 'portable'
     where id = ${session.id}::uuid`;
-  const attempt = await fixture.claim(workspaceId, session.id);
+  return session.id;
+}
+
+/** The chat's turn, claimed for Codex by its next attempt. */
+async function codexTurn(org: Org, sessionId: string): Promise<Work> {
+  const { accountId, workspaceId } = org;
+  const attempt = await fixture.claim(workspaceId, sessionId);
   const identity = await readSubscriptionCoreTurnIdentity(fixture.client.db, {
     accountId,
     workspaceId,
-    sessionId: session.id,
+    sessionId,
     turnId: attempt.turnId,
   });
   if (!identity) throw new Error("Missing turn identity");
@@ -234,8 +254,16 @@ async function switchToClaude(work: Work, org: Org) {
   expect(switched.releasedCapacityWaitTurnId).toBe(turnId);
 }
 
-/** Answers Claude's Messages endpoint; every other address is refused. */
-function scriptClaude() {
+/** Answers Claude's Messages endpoint; every other address is refused unless
+ * `codex` answers Codex. `beforeClaude` runs while Claude's answer is awaited. */
+function scriptClaude(
+  options: {
+    codex?: () => Response;
+    beforeClaude?: () => Promise<void>;
+    /** Claude's first answer calls `tick_item` with this item. */
+    firstTicks?: number;
+  } = {},
+) {
   const sent: Array<{ checkpoint: boolean; body: string }> = [];
   const local = globalThis.fetch;
   const spy = spyOn(globalThis, "fetch").mockImplementation((async (
@@ -244,11 +272,16 @@ function scriptClaude() {
   ) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return local(input, init);
+    if (options.codex && url.href.startsWith("https://chatgpt.com/backend-api/codex/responses"))
+      return options.codex();
     if (url.hostname !== "api.anthropic.com" || !url.pathname.endsWith("/messages"))
       throw new Error(`unexpected request to ${url.origin}${url.pathname}`);
     const body = input instanceof Request ? await input.text() : String(init?.body);
     const checkpoint = !body.includes(SUMMARY);
     sent.push({ checkpoint, body });
+    await options.beforeClaude?.();
+    const ticks = sent.length === 1 ? options.firstTicks : undefined;
+    const text = checkpoint && options.firstTicks === undefined ? SUMMARY : "The list is finished.";
     const events = [
       {
         type: "message_start",
@@ -260,16 +293,26 @@ function scriptClaude() {
           usage: { input_tokens: 1_000, output_tokens: 1 },
         },
       },
-      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block:
+          ticks === undefined
+            ? { type: "text", text: "" }
+            : { type: "tool_use", id: "toolu_1", name: "tick_item", input: {} },
+      },
       {
         type: "content_block_delta",
         index: 0,
-        delta: { type: "text_delta", text: checkpoint ? SUMMARY : "The list is finished." },
+        delta:
+          ticks === undefined
+            ? { type: "text_delta", text }
+            : { type: "input_json_delta", partial_json: JSON.stringify({ item: ticks }) },
       },
       { type: "content_block_stop", index: 0 },
       {
         type: "message_delta",
-        delta: { stop_reason: "end_turn" },
+        delta: { stop_reason: ticks === undefined ? "end_turn" : "tool_use" },
         usage: { output_tokens: 10 },
       },
       { type: "message_stop" },
@@ -283,13 +326,24 @@ function scriptClaude() {
   return sent;
 }
 
-async function runWorker(work: Work) {
-  const { accountId, workspaceId, sessionId } = work.identity;
+async function runWorker(
+  {
+    accountId,
+    workspaceId,
+    sessionId,
+  }: { accountId: string; workspaceId: string; sessionId: string },
+  options: { attemptId?: string; buildAgent?: OpenGeniRuntime["buildAgent"] } = {},
+) {
+  const runtime = createProductionAgentRuntime({});
   const activities = createActivityTestHarness({
     settings: { ...settings, databaseUrl: shared.appUrl },
     db: fixture.client.db,
     bus: new MemoryEventBus(),
-    runtime: { ...createProductionAgentRuntime({}), generateSessionTitle: undefined },
+    runtime: {
+      ...runtime,
+      generateSessionTitle: undefined,
+      buildAgent: options.buildAgent ?? runtime.buildAgent,
+    },
   });
   return await activities.runAgentTurn({
     accountId,
@@ -297,9 +351,72 @@ async function runWorker(work: Work) {
     sessionId,
     workflowId: `session-${sessionId}`,
     workflowRunId: crypto.randomUUID(),
-    attemptId: crypto.randomUUID(),
+    attemptId: options.attemptId ?? crypto.randomUUID(),
     trigger: { kind: "next" },
   });
+}
+
+/** A Codex answer that begins at once and ends, with a message, a tool call
+ * and its usage, when `finish` is called. */
+function heldCodexAnswer() {
+  const begun = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const output = [
+    {
+      type: "message",
+      id: "msg_late",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text: LATE_TEXT, annotations: [] }],
+    },
+    {
+      type: "function_call",
+      id: "fc_late",
+      call_id: LATE_CALL,
+      name: "tick_item",
+      arguments: JSON.stringify({ item: 1 }),
+      status: "completed",
+    },
+  ];
+  const answer = () => {
+    const encoder = new TextEncoder();
+    let sequence = 0;
+    const frame = (type: string, value: object) =>
+      encoder.encode(
+        `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence++, ...value })}\n\n`,
+      );
+    const response = { id: "resp_late", object: "response", model: "gpt-6-luna" };
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(
+            frame("response.created", {
+              response: { ...response, status: "in_progress", output: [] },
+            }),
+          );
+          begun.resolve();
+          await finish.promise;
+          for (const [output_index, item] of output.entries()) {
+            controller.enqueue(frame("response.output_item.added", { output_index, item }));
+            controller.enqueue(frame("response.output_item.done", { output_index, item }));
+          }
+          controller.enqueue(
+            frame("response.completed", {
+              response: {
+                ...response,
+                status: "completed",
+                output,
+                usage: { input_tokens: 4_321, output_tokens: 20, total_tokens: 4_341 },
+              },
+            }),
+          );
+          controller.close();
+        },
+      }),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  };
+  return { answer, begun: begun.promise, finish: finish.resolve };
 }
 
 describe.skipIf(!enabled)("a turn waiting for Codex capacity that is switched to Claude", () => {
@@ -307,7 +424,7 @@ describe.skipIf(!enabled)("a turn waiting for Codex capacity that is switched to
     test(`shortens its history and finishes, ${interrupted ? "also after an interrupted Codex request" : "after a refused Codex request"}`, async () => {
       const org = await fixture.organization();
       const { codex } = await connections(org);
-      let work = await codexTurn(org);
+      let work = await codexTurn(org, await codexChat(org));
       const first = work;
       await longHistory(work);
       if (interrupted) {
@@ -320,7 +437,7 @@ describe.skipIf(!enabled)("a turn waiting for Codex capacity that is switched to
       await switchToClaude(work, org);
       const sent = scriptClaude();
 
-      const result = await runWorker(work);
+      const result = await runWorker(work.identity);
       const events = await listSessionEvents(
         fixture.client.db,
         org.workspaceId,
@@ -351,4 +468,90 @@ describe.skipIf(!enabled)("a turn waiting for Codex capacity that is switched to
         "claude response_received",
       ]);
     }, 180_000);
+
+  test("an interrupted Codex request that finishes during Claude's answer adds nothing and runs no tool", async () => {
+    const org = await fixture.organization();
+    const { codex } = await connections(org);
+    const sessionId = await codexChat(org);
+    const chat = { ...org, sessionId };
+    const late = heldCodexAnswer();
+    const oldAttempt = crypto.randomUUID();
+    const ticked: number[] = [];
+    const old: { run?: Promise<unknown> } = {};
+    const sent = scriptClaude({
+      firstTicks: 2,
+      codex: late.answer,
+      // Claude has the request; now the old worker gets the rest of its answer.
+      beforeClaude: async () => {
+        late.finish();
+        await old.run;
+      },
+    });
+    const buildAgent: OpenGeniRuntime["buildAgent"] = (...args) => {
+      const agent = createProductionAgentRuntime({}).buildAgent(...args);
+      agent.tools.push(
+        tool({
+          name: "tick_item",
+          description: "Tick an item off the list.",
+          parameters: z.object({ item: z.number() }),
+          execute: ({ item }) => {
+            ticked.push(item);
+            return "ticked";
+          },
+        }),
+      );
+      return agent;
+    };
+    old.run = runWorker(chat, { attemptId: oldAttempt, buildAgent }).then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    await Promise.race([
+      late.begun,
+      old.run.then((ended) => {
+        throw new Error(`the old worker ended early: ${Bun.inspect(ended)}`);
+      }),
+    ]);
+    // Its worker is taken for lost while the request runs.
+    expect(
+      await recoverSessionDispatch(fixture.client.db, org.workspaceId, {
+        sessionId,
+        attemptId: oldAttempt,
+        timeoutType: "HEARTBEAT",
+        maxRedispatches: 5,
+      }),
+    ).toMatchObject({ action: "recovering" });
+    const work = await codexTurn(org, sessionId);
+    await codexRequest(work, codex, "refused");
+    await waitForCapacity(work);
+    await switchToClaude(work, org);
+
+    const result = await runWorker(chat, { buildAgent });
+    const ended = await old.run;
+    const events = await listSessionEvents(fixture.client.db, org.workspaceId, sessionId, {
+      after: 0,
+      limit: 1_000,
+    });
+    // The old worker did read its answer, and was refused with it.
+    expect(ended).toMatchObject({ error: { message: "TURN_ATTEMPT_FENCED" } });
+    const refused = events.filter((event) => event.turnAssociation === "late_rejected");
+    expect(refused.every((event) => event.turnAttemptId === oldAttempt)).toBe(true);
+    expect(JSON.stringify(refused)).toContain(LATE_TEXT);
+    // Only Claude's own call ran a tool, and Claude finished the same turn.
+    expect(result).toMatchObject({ status: "idle" });
+    expect(ticked).toEqual([2]);
+    expect(events.filter((event) => event.type === "turn.completed")).toMatchObject([
+      { turnId: work.identity.turnId },
+    ]);
+    const history = await shared.admin`
+      select item_ordered from session_history_items where session_id = ${sessionId}::uuid`;
+    expect(sent).toHaveLength(2);
+    expect(JSON.stringify(history)).toContain("toolu_1");
+    expect(sent[1]!.body).toContain("toolu_1");
+    const accepted = events.filter((event) => event.turnAssociation !== "late_rejected");
+    for (const kept of [history, sent, accepted]) {
+      expect(JSON.stringify(kept)).not.toContain(LATE_TEXT);
+      expect(JSON.stringify(kept)).not.toContain(LATE_CALL);
+    }
+  }, 180_000);
 });
