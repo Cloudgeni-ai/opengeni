@@ -53,6 +53,8 @@ CREATE TABLE session_history_storage (
   stored_through numeric NOT NULL DEFAULT -1,
   -- Nothing to do before then.
   check_after timestamptz NOT NULL DEFAULT clock_timestamp(),
+  -- When a fork last had moved items put back in the rows, for a secret scrub.
+  put_back_at timestamptz,
   CONSTRAINT session_history_storage_pkey PRIMARY KEY (session_id),
   CONSTRAINT session_history_storage_session_fk FOREIGN KEY (session_id)
     REFERENCES sessions(id) ON DELETE CASCADE

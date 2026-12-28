@@ -16,6 +16,7 @@ import {
 import { testSettings } from "@opengeni/testing/settings";
 import { createOldModelHistoryActivities } from "../src/activities/old-model-history";
 import { createSessionArchiveActivities } from "../src/activities/session-archive";
+import { createTechnicalEventActivities } from "../src/activities/technical-events";
 import type { ActivityServices } from "../src/activities/types";
 import { memoryStorage, type OldChat, oldChats } from "./old-chats";
 
@@ -32,9 +33,11 @@ beforeAll(async () => {
   if (!acquired) throw new Error("PostgreSQL test database unavailable");
   shared = acquired;
   await grantDeferredRuntimeAccess(shared.admin);
-  await shared.admin.unsafe(
-    "grant execute on function opengeni_private.list_session_history_file_work_v1(timestamptz, boolean, uuid[], integer) to opengeni_app",
-  );
+  for (const list of ["list_session_history_file_work_v1", "list_session_event_file_work_v1"]) {
+    await shared.admin.unsafe(
+      `grant execute on function opengeni_private.${list}(timestamptz, boolean, uuid[], integer) to opengeni_app`,
+    );
+  }
   client = createDb(shared.appUrl);
   old = oldChats(shared, client);
 }, 180_000);
@@ -137,11 +140,14 @@ function worker(mode: "off" | "compare" | "move", storage?: object, scan?: numbe
       observability: { info: () => undefined, warn: () => undefined },
       settings: testSettings({
         modelHistoryStorage: mode,
+        technicalEventStorage: mode,
         sessionArchiveEnabled: true,
         sessionArchiveIdleDays: 30,
       }),
     }) as unknown as ActivityServices;
   return {
+    technicalEvents: createTechnicalEventActivities(services, { minRowsPerFile: 1 })
+      .storeTechnicalEvents,
     pass: createOldModelHistoryActivities(services, {
       minRowsPerFile: 1,
       ...(scan ? { scan } : {}),
@@ -282,6 +288,42 @@ describe("old model history of live chats", () => {
     expect((await old.queuedObjects()).get(files.at(-1)!.key)).toBe(true);
   }, 120_000);
 
+  test("an early file is written again although a later one has moved", async () => {
+    const chat = await compactedChat();
+    const { storage } = memoryStorage();
+    await worker("compare", storage, 4).pass();
+    const [early, ...later] = await filesOf(chat);
+    expect(later.length).toBeGreaterThan(0);
+    // Out of the way while the later files move.
+    const [kept] = await shared.admin<{ row: string }[]>`
+      select row_to_json(f)::text as row from session_history_files f
+      where object_key = ${early!.key}`;
+    await old.direct(async (sql) => {
+      await sql`delete from session_history_files where object_key = ${early!.key}`;
+    });
+    expect(await worker("move", storage).pass()).toMatchObject({
+      movedRows: LARGE - early!.items,
+    });
+    const changed = { type: "reasoning", id: "rs_1", encrypted_content: long("changed") };
+    await old.direct(async (sql) => {
+      await sql`insert into session_history_files
+        select * from json_populate_record(null::session_history_files, ${kept!.row}::text::json)`;
+      await sql`update session_history_items
+        set item_ordered = ${JSON.stringify(changed)}::text::json
+        where session_id = ${chat.sessionId} and item_ordered ->> 'type' = 'reasoning'`;
+    });
+    const { pass } = worker("move", storage);
+    expect(await pass()).toMatchObject({ differentRows: 1, failedChats: 0 });
+    await shared.admin`update session_history_storage set check_after = now()`;
+    expect(await pass()).toMatchObject({ differentRows: 0, failedChats: 0 });
+    expect((await itemsOf(chat)).filter((row) => row.file)).toHaveLength(LARGE);
+    const files = await filesOf(chat);
+    expect(files.every((file) => file.moved)).toBe(true);
+    expect(files.map((file) => file.key)).toEqual(
+      expect.arrayContaining(later.map((file) => file.key)),
+    );
+  }, 120_000);
+
   test("a fork puts the items it needs back first", async () => {
     const chat = await compactedChat();
     const before = await itemsOf(chat);
@@ -394,4 +436,54 @@ describe("old model history of live chats", () => {
     expect(back).not.toContain(TOKEN);
     expect(back).toContain("token");
   }, 120_000);
+
+  test.each([
+    { early: "cleans the file", down: false },
+    { early: "can't read the file", down: true },
+  ])(
+    "a fork between the rows and the files of a scrub is reported when the first read $early",
+    async ({ down }) => {
+      const chat = await old.agedChat(async (created) => {
+        await shared.admin`update session_history_items set active = false
+          where session_id = ${created.sessionId}`;
+        await addItems(created, [says("assistant", long(`token ${TOKEN}`))], false);
+        await addItems(created, [says("user", "summary")], true);
+        await shared.admin`insert into session_events
+            (account_id, workspace_id, session_id, turn_id, sequence, type, payload)
+          select ${created.accountId}, ${created.workspaceId}, ${created.sessionId},
+            ${created.turnId}, max(sequence) + 1, 'turn.startup.phase.started',
+            '{"phase":"model"}'::jsonb
+          from session_events where session_id = ${created.sessionId}`;
+      });
+      const { storage } = memoryStorage();
+      const { pass, technicalEvents } = worker("move", storage);
+      expect(await pass()).toMatchObject({ movedRows: 1 });
+      expect(await technicalEvents()).toMatchObject({ movedRows: 1 });
+      const [history] = await filesOf(chat);
+
+      // The technical events are read after the rows, before the model history.
+      let forked = false;
+      const between = {
+        ...storage,
+        getObjectRange: async (input: Parameters<typeof storage.getObjectRange>[0]) => {
+          if (down && !forked && input.key === history!.key) throw new Error("down");
+          if (!forked && input.key.startsWith("session-events/")) {
+            forked = true;
+            await fork(chat, storage);
+          }
+          return await storage.getObjectRange(input);
+        },
+      };
+      const report = await scrub(between, chat, false);
+      expect(forked).toBe(true);
+      expect(await filesOf(chat)).toEqual([]);
+      expect(report.failures).toEqual([
+        { sessionId: chat.sessionId, table: "model_history_files", code: "stored_file_changed" },
+      ]);
+      expect(JSON.stringify(await itemsOf(chat)).includes(TOKEN)).toBe(down);
+      expect((await scrub(storage, chat, false)).failures).toEqual([]);
+      expect(JSON.stringify(await itemsOf(chat))).not.toContain(TOKEN);
+    },
+    120_000,
+  );
 });

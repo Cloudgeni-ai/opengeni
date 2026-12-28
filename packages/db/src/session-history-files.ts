@@ -182,6 +182,29 @@ export async function* readSessionHistoryToStore(
   }
 }
 
+/** The database's clock, as exact text. */
+export async function databaseTime(db: Database): Promise<string> {
+  const [now] = await rawRows<{ now: string }>(db, sql`select clock_timestamp()::text as now`);
+  return now!.now;
+}
+
+/** Whether a fork had moved items put back since then. Ask after listing the files. */
+export async function sessionHistoryPutBackSince(
+  db: Database,
+  scope: SessionArchiveScope,
+  since: string,
+): Promise<boolean> {
+  return await inChat(db, scope, async (tx) => {
+    const rows = await rawRows(
+      tx,
+      sql`select 1 from session_history_storage
+        where workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid
+          and put_back_at >= ${since}::timestamptz`,
+    );
+    return rows.length > 0;
+  });
+}
+
 /** The files whose items a refused fork needs back in the database, or null. */
 export function sessionForkNeedsFiles(error: unknown): Set<string> | null {
   for (const current of nestedErrorRecords(error)) {
@@ -204,6 +227,13 @@ export async function putSessionHistoryBack(
   pages: AsyncIterable<readonly StoredHistoryItem[]>,
 ): Promise<boolean> {
   return await inChat(db, scope, async (tx) => {
+    // Holds up a secret scrub that is about to list the files, and tells one
+    // that has already changed the rows (`sessionHistoryPutBackSince`).
+    await tx.execute(sql`insert into session_history_storage
+        (session_id, account_id, workspace_id, put_back_at)
+      values (${scope.sessionId}::uuid, ${scope.accountId}::uuid, ${scope.workspaceId}::uuid,
+        clock_timestamp())
+      on conflict (session_id) do update set put_back_at = excluded.put_back_at`);
     const current = await rawRows(
       tx,
       sql`select id from session_history_files

@@ -18,7 +18,9 @@ import {
   replaceCodemodeAnswerObject,
   replaceJsonMembers,
   sessionEventFiles,
+  databaseTime,
   sessionHistoryFiles,
+  sessionHistoryPutBackSince,
   sessionSecretRedactionEncodedColumns,
   type JsonObjectMember,
   replaceSessionArchiveManifestForRedaction,
@@ -639,7 +641,8 @@ const STORED_FILE_KINDS: readonly StoredFileKind[] = [
 /**
  * Scrub a chat's files of one kind. Read after the rows: a file written from a
  * row the scrub had not reached is then listed here, and one written later is
- * compared with the scrubbed row before it counts.
+ * compared with the scrubbed row before it counts. Model history is also read
+ * before the rows, since a fork can put a file's items back in them.
  */
 async function scrubStoredFiles(
   db: Database,
@@ -748,6 +751,24 @@ export async function runSessionSecretRedaction(
   scope: SessionSecretRedactionScope,
   input: SessionSecretRedactionRunInput,
 ): Promise<SessionSecretRedactionReport> {
+  const early = new Map<string, SecretRedactionCounts>();
+  const startedAt = await databaseTime(db);
+  if (!input.dryRun && input.matchers.length > 0) {
+    const history = STORED_FILE_KINDS.find((kind) => kind.table === MODEL_HISTORY_FILES_TABLE)!;
+    for (const sessionId of new Set(input.sessionIds)) {
+      const counts = emptyCounts();
+      early.set(sessionId, counts);
+      // What fails here is tried again after the rows, and reported then.
+      await scrubStoredFiles(
+        db,
+        input.storage,
+        { ...scope, sessionId },
+        history,
+        input,
+        counts,
+      ).catch(() => undefined);
+    }
+  }
   const report = await scrubSessionSecretHistory(db, scope, {
     sessionIds: input.sessionIds,
     matchers: input.matchers,
@@ -764,9 +785,15 @@ export async function runSessionSecretRedaction(
   for (const session of report.sessions) {
     const chat = { ...scope, sessionId: session.sessionId };
     for (const kind of STORED_FILE_KINDS) {
-      const counts = emptyCounts();
+      const history = kind.table === MODEL_HISTORY_FILES_TABLE;
+      const counts = (history && early.get(session.sessionId)) || emptyCounts();
       try {
         await scrubStoredFiles(db, input.storage, chat, kind, input, counts);
+        // Its items may have come from a file written since, and gone back into
+        // rows that were already done.
+        if (history && !input.dryRun && (await sessionHistoryPutBackSince(db, chat, startedAt))) {
+          throw Object.assign(new Error("items were put back"), { code: "stored_file_changed" });
+        }
       } catch (error) {
         report.failures.push({
           sessionId: session.sessionId,

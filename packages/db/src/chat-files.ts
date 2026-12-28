@@ -324,28 +324,25 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
 
     /**
      * Forget every file from this one on whose rows are still there, and store
-     * those again later. Files are moved in order, so no later one has moved.
+     * those again later. The walk passes over the rows of later files that have
+     * moved.
      */
     async storeAgain(db: Database, scope: SessionArchiveScope, fileId: string): Promise<void> {
       await inChat(db, scope, async (tx) => {
-        const removed = await rawRows(
+        await lockProgress(tx, scope, sql`update`);
+        const [start] = await rawRows<{ place: string }>(
           tx,
-          sql`with start as materialized (
-              select ${first} as place from ${files} where ${own(scope)} and id = ${fileId}::uuid)
-            delete from ${files} f using start
-            where f.workspace_id = ${scope.workspaceId}::uuid
-              and f.session_id = ${scope.sessionId}::uuid and f.moved_at is null
-              and f.${first} >= start.place
-              and not exists (select 1 from ${files} later
-                where later.session_id = f.session_id and later.moved_at is not null
-                  and later.${first} > start.place)
-            returning f.id`,
+          sql`select ${first}::text as place from ${files}
+            where ${own(scope)} and id = ${fileId}::uuid and moved_at is null`,
         );
-        if (removed.length === 0) return;
-        // Back to the end of the files that are left; -1 is before every row.
+        if (!start) return;
+        await tx.execute(sql`delete from ${files} where ${own(scope)} and moved_at is null
+          and ${first} >= ${start.place}::numeric`);
+        // Back to the end of the files before it; -1 is before every row.
         await tx.execute(sql`update ${progress} set check_after = clock_timestamp(),
             stored_through = least(stored_through, coalesce(
-              (select max(${last}) from ${files} where ${own(scope)} and compared_at is not null), -1))
+              (select max(${last}) from ${files} where ${own(scope)} and compared_at is not null
+                and ${first} < ${start.place}::numeric), -1))
           where ${own(scope)}`);
       });
     },

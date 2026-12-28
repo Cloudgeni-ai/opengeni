@@ -907,7 +907,9 @@ without migration 2303: its forks would copy what is left of the moved items.
 
 **Keeping, deletion and secrets.** As for technical events. The bundle of an
 archived chat holds what the row held, so moved items stay in their files. The secret
-scrub reports the files as `model_history_files`.
+scrub reports the files as `model_history_files`. It cleans them both before and after
+the rows, since a fork can put items back in rows in between. If a fork put items
+back at any time during the scrub, it reports `stored_file_changed`: run it again.
 
 ## Streamed text deltas
 
