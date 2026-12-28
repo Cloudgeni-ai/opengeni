@@ -21,6 +21,7 @@ import {
 } from "../src";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
+import { dropAgentTaskStandIns, standInAgentTasks } from "./fixtures/before-agent-tasks";
 
 // The database stops before the settlement: the column, its trigger and its
 // index exist (the application writes history with them), and the turn's
@@ -59,6 +60,7 @@ beforeAll(async () => {
   await owned.admin`alter table session_turn_attempts add column if not exists provider_refusal jsonb`;
   // And it registers pending calls, whose resume_started_at 2154 adds.
   await owned.admin`alter table session_pending_tool_calls add column if not exists resume_started_at timestamptz`;
+  await standInAgentTasks(owned.admin);
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";
@@ -219,6 +221,7 @@ describe.skipIf(!realDatabase)("1981 settles durable pending tool receipts", () 
       ).map((row) => `${row.turn_id === first.scope.turnId ? "first" : "second"}:${row.call_id}`);
     expect(await receipts()).toHaveLength(7);
 
+    await dropAgentTaskStandIns(owned!.admin);
     await migrate(owned!.ownerUrl);
 
     expect(await receipts()).toEqual(

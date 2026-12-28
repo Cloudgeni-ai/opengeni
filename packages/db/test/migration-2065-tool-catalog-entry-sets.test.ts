@@ -23,6 +23,7 @@ import {
 } from "../src";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
+import { dropAgentTaskStandIns, standInAgentTasks } from "./fixtures/before-agent-tasks";
 
 // The first file of the change: the database stops before the column exists.
 const firstMigration = "2065_session_attempt_tool_catalogs_entry_set_digest.sql";
@@ -56,6 +57,7 @@ beforeAll(async () => {
   // And its attempts, whose provider_refusal 2278 adds.
   await owned.admin`alter table session_turn_attempts
     add column if not exists provider_refusal jsonb`;
+  await standInAgentTasks(owned.admin);
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";
@@ -156,6 +158,7 @@ describe.skipIf(!realDatabase)("2065-2070 tool catalog entry sets", () => {
         where attempt.session_id = ${session.id}`;
     });
 
+    await dropAgentTaskStandIns(owned!.admin);
     await migrate(owned!.ownerUrl);
 
     const rows = await admin<
