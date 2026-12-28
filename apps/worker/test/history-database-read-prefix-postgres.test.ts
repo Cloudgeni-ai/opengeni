@@ -87,7 +87,7 @@ async function roundTrip(
   try {
     await shared.admin.begin(async (tx) => {
       await tx`set local session_replication_role = replica`;
-      await tx`update session_history_items set item = null
+      await tx`update session_history_items set item_ordered = null
         where workspace_id = ${grant.workspaceId} and session_id = ${session.id}`;
     });
     return await read();
@@ -95,7 +95,7 @@ async function roundTrip(
     if (column!.required) {
       await shared.admin.begin(async (tx) => {
         await tx`set local session_replication_role = replica`;
-        await tx`update session_history_items set item = item_ordered::jsonb
+        await tx`update session_history_items set item_ordered = item_ordered::jsonb
           where workspace_id = ${grant.workspaceId} and session_id = ${session.id}`;
       });
       await shared.admin`alter table session_history_items alter column item set not null`;

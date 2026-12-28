@@ -431,7 +431,7 @@ describe("atomic tool receipt and timeline checkpoints", () => {
     await checkpoint(input);
     await checkpoint(input, resultItem);
     // A long turn: 2,000 rows of other calls, their results and messages.
-    await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+    await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item_ordered)
       select ${input.accountId}, ${input.workspaceId}, ${input.sessionId}, ${input.turnId}, 100 + n,
         case n % 4
           when 0 then jsonb_build_object('type','function_call','callId','other-' || (n / 4),'name','x','arguments','{}')
@@ -453,7 +453,7 @@ describe("atomic tool receipt and timeline checkpoints", () => {
     expect(JSON.stringify(plan)).toContain("session_history_items_scope_turn_tool_call_idx");
     // The later write that carries the pair and the call ID again retires it,
     // reading only those two rows.
-    await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+    await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item_ordered)
       values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},3000,
         ${shared.admin.json(input.callItem as never)}),
       (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},3001,
@@ -477,12 +477,12 @@ describe("atomic tool receipt and timeline checkpoints", () => {
       await checkpoint(call, resultOf(call.callId));
     }
     const insert = (position: number, item: Record<string, unknown>) =>
-      shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+      shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item_ordered)
         values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},${position},${shared.admin.json(item as never)})`;
     // A row written before the column existed has no derived call ID.
     await shared.admin.begin(async (tx) => {
       await tx`alter table session_history_items disable trigger session_history_items_tool_call_id`;
-      await tx`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+      await tx`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item_ordered)
         values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},100,${tx.json(input.callItem as never)})`;
       await tx`alter table session_history_items enable trigger session_history_items_tool_call_id`;
     });
@@ -780,10 +780,10 @@ describe("pending tool registration rollback retries", () => {
         if (codec === null && JSON.stringify(original).match(/\\u0000|\\ud800/)) continue;
         const item = { ...original, output: "large retained output".repeat(4000) };
         const encoded = codec === 1 ? toPostgresLosslessJson(item) : item;
-        await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item,item_codec_version)
+        await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item_ordered,item_codec_version)
         values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},${nextPosition++},${shared.admin.json(encoded as never)},${codec})`;
       }
-    await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+    await shared.admin`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item_ordered)
       values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},${nextPosition++},'null'::jsonb)`;
     const toolTypes = new Set([
       ...Object.keys(TOOL_RESULT_TYPE_BY_CALL_TYPE),

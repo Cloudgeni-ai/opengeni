@@ -136,7 +136,7 @@ async function claimedTurn(label: string) {
       if (legacy)
         await tx`alter table session_history_items disable trigger session_history_items_tool_call_id`;
       for (const item of items)
-        await tx`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+        await tx`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item_ordered)
           values (${scope.accountId},${scope.workspaceId},${scope.sessionId},${scope.turnId},${position++},${tx.json(item as never)})`;
       if (legacy)
         await tx`alter table session_history_items enable trigger session_history_items_tool_call_id`;

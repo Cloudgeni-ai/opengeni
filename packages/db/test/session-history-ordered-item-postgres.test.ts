@@ -1,0 +1,241 @@
+import { readFile } from "node:fs/promises";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  bootstrapWorkspace,
+  clearedContextMarkerItem,
+  createDb,
+  createSession,
+  readActiveSessionHistory,
+} from "../src/index";
+
+// session_history_items holds the model history once, in item_ordered: the
+// bytes the model is sent. It had a jsonb copy in a column called item until
+// 2291.
+
+let shared: SharedTestDatabase;
+let client: ReturnType<typeof createDb>;
+beforeAll(async () => {
+  const acquired = await acquireSharedTestDatabase("session-history-ordered-item");
+  if (!acquired) throw new Error("Restricted PostgreSQL fixture required");
+  shared = acquired;
+  client = createDb(shared.appUrl, { max: 2 });
+}, 180_000);
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+}, 60_000);
+
+async function sessionFixture() {
+  const id = crypto.randomUUID();
+  const {
+    workspaceGrants: [grant],
+  } = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "test",
+    accountExternalId: id,
+    accountName: "Model history",
+    workspaceExternalSource: "test",
+    workspaceExternalId: id,
+    workspaceName: "Model history",
+    subjectId: id,
+  });
+  if (!grant) throw new Error("Missing fixture grant");
+  const session = await createSession(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    initialMessage: "",
+    resources: [],
+    metadata: {},
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  return { accountId: grant.accountId, workspaceId: grant.workspaceId, sessionId: session.id };
+}
+
+describe("model history", () => {
+  /**
+   * The aliases a text gives the table, that it then reads the dropped column
+   * through. Drizzle's `item` is item_ordered, so in the source only an `item`
+   * that SQL goes on with counts.
+   */
+  function droppedColumnReads(source: string, then = ""): string[] {
+    const text = source.replace(/--.*$/gm, "").replace(/\$\{[^{}]*\}/g, "");
+    const aliases = new Set(["session_history_items"]);
+    for (const match of text.matchAll(/\bsession_history_items\s+(?:as\s+)?([a-z_]\w*)/gi))
+      aliases.add(match[1]!);
+    return [...aliases].filter((alias) => new RegExp(`\\b${alias}\\.item\\b${then}`).test(text));
+  }
+
+  test("nothing in the database names the dropped jsonb copy", async () => {
+    expect(
+      droppedColumnReads(
+        "select history.item ->> 'a' from session_history_items history where true",
+      ),
+    ).toEqual(["history"]);
+    const routines = await shared.admin<
+      { name: string; definition: string; fires: boolean }[]
+    >`select routine.oid::regprocedure::text as name,
+        pg_get_functiondef(routine.oid) as definition,
+        exists (select 1 from pg_trigger hook where hook.tgfoid = routine.oid
+          and hook.tgrelid = 'session_history_items'::regclass) as fires
+      from pg_proc routine
+      join pg_namespace space on space.oid = routine.pronamespace
+      where space.nspname not in ('pg_catalog', 'information_schema')
+        and routine.prokind in ('f', 'p')`;
+    const reading = routines.filter(
+      ({ definition, fires }) =>
+        (definition.includes("session_history_items") &&
+          droppedColumnReads(definition).length > 0) ||
+        (fires && /\b(?:NEW|OLD)\.item\b/.test(definition)),
+    );
+    expect(reading.map((routine) => routine.name)).toEqual([]);
+    const columns = await shared.admin<{ name: string }[]>`
+      select attname as name from pg_attribute
+      where attrelid = 'session_history_items'::regclass and attnum > 0 and not attisdropped
+        and attname like 'item%' order by 1`;
+    expect(columns.map((column) => column.name)).toEqual(["item_codec_version", "item_ordered"]);
+  });
+
+  test("no SQL in the source reads the dropped jsonb copy", async () => {
+    const root = new URL("../../../", import.meta.url).pathname;
+    const reading: string[] = [];
+    for (const pattern of ["packages/*/src/**/*.ts", "apps/*/src/**/*.ts", "scripts/**/*.ts"]) {
+      for await (const path of new Bun.Glob(pattern).scan({ cwd: root })) {
+        if (path.includes("node_modules")) continue;
+        const source = await readFile(`${root}${path}`, "utf8");
+        if (!source.includes("session_history_items")) continue;
+        if (droppedColumnReads(source, "\\s*(?:->|@>|#>|::|`|as\\b)").length > 0)
+          reading.push(path);
+      }
+    }
+    expect(reading).toEqual([]);
+  });
+
+  // A context clear is the latest turn-less row equal to the marker as a JSON
+  // value. How its stored text looks (whitespace of any length, key order,
+  // escapes, an earlier duplicate key) must not decide whether it counts.
+  const marker = JSON.stringify(clearedContextMarkerItem());
+  const storedMarkers: Array<[string, string, boolean]> = [
+    ["compact", marker, true],
+    ["padded past any size cut-off", `${" ".repeat(4_200)}${marker}`, true],
+    [
+      "keys reordered and escaped",
+      '{"content":"[context \\u0063leared]","role":"user","type":"message"}',
+      true,
+    ],
+    [
+      "an earlier duplicate key",
+      '{"type":"message","role":"user","content":"stale","content":"[context cleared]"}',
+      true,
+    ],
+    [
+      "the marker's content with another key",
+      '{"type":"message","role":"user","content":"[context cleared]","extra":1}',
+      false,
+    ],
+  ];
+  for (const [name, stored, isClear] of storedMarkers) {
+    test(`the stored transcript starts at a clear stored ${name}: ${isClear}`, async () => {
+      const fixture = await sessionFixture();
+      const rows = [
+        {
+          text: JSON.stringify({ type: "message", role: "user", content: "PRE_CLEAR" }),
+          active: false,
+        },
+        { text: stored, active: true },
+        {
+          text: JSON.stringify({ type: "message", role: "assistant", content: "AFTER" }),
+          active: true,
+        },
+      ];
+      for (const [position, row] of rows.entries()) {
+        await shared.admin`insert into session_history_items
+          (account_id, workspace_id, session_id, turn_id, position, item_ordered, active)
+          values (${fixture.accountId}, ${fixture.workspaceId}, ${fixture.sessionId}, null,
+            ${position}, ${row.text}::text::json, ${row.active})`;
+      }
+      const { items } = await readActiveSessionHistory(
+        client.db,
+        fixture.workspaceId,
+        fixture.sessionId,
+        { rows: "stored_transcript" },
+      );
+      expect(items).toHaveLength(isClear ? 2 : 3);
+      expect(JSON.stringify(items).includes("PRE_CLEAR")).toBe(!isClear);
+      expect(JSON.stringify(items.at(-1))).toContain("AFTER");
+    });
+  }
+
+  async function insertStored(
+    fixture: Awaited<ReturnType<typeof sessionFixture>>,
+    stored: string[],
+  ) {
+    for (const [position, text] of stored.entries()) {
+      await shared.admin`insert into session_history_items
+        (account_id, workspace_id, session_id, turn_id, position, item_ordered)
+        values (${fixture.accountId}, ${fixture.workspaceId}, ${fixture.sessionId}, null,
+          ${position}, ${text}::text::json)`;
+    }
+  }
+
+  test("the stored transcript starts at the latest of several clears", async () => {
+    const fixture = await sessionFixture();
+    const said = (content: string) => JSON.stringify({ type: "message", role: "user", content });
+    await insertStored(fixture, [
+      said("FIRST"),
+      marker,
+      said("SECOND"),
+      marker,
+      // A tool result whose output quotes the marker is not a clear.
+      JSON.stringify({ type: "function_call", callId: "c1", name: "t", arguments: "{}" }),
+      JSON.stringify({
+        type: "function_call_result",
+        callId: "c1",
+        content: "[context cleared]",
+        output: "[context cleared]",
+      }),
+      said("THIRD"),
+    ]);
+    const { items } = await readActiveSessionHistory(
+      client.db,
+      fixture.workspaceId,
+      fixture.sessionId,
+      { rows: "stored_transcript" },
+    );
+    expect(items).toHaveLength(4);
+    expect(JSON.stringify(items)).not.toMatch(/FIRST|SECOND/);
+    expect(JSON.stringify(items.at(-1))).toContain("THIRD");
+  });
+
+  test("only reasoning and compaction rows can be marked as rejected provider data", async () => {
+    const fixture = await sessionFixture();
+    await insertStored(fixture, [
+      JSON.stringify({ type: "message", role: "user", content: "hello" }),
+      JSON.stringify({ type: "reasoning", id: "rs_1", content: [] }),
+      JSON.stringify({ type: "compaction", id: "cmp_1" }),
+    ]);
+    const invalidate = async (position: number) => {
+      try {
+        // Only the check is under test: the attempt it names does not exist.
+        await shared.admin.begin(async (tx) => {
+          await tx`set local session_replication_role = replica`;
+          await tx`update session_history_items
+            set provider_artifact_invalidated_at = now(),
+              provider_artifact_invalidation_reason = 'encrypted_content_rejected',
+              provider_artifact_invalidated_by_attempt_id = ${crypto.randomUUID()}
+            where session_id = ${fixture.sessionId} and position = ${position}`;
+        });
+        return "accepted";
+      } catch (error) {
+        return (error as { constraint_name?: string }).constraint_name;
+      }
+    };
+    expect([await invalidate(0), await invalidate(1), await invalidate(2)]).toEqual([
+      "session_history_items_provider_artifact_invalidation_shape_chk",
+      "accepted",
+      "accepted",
+    ]);
+  });
+});

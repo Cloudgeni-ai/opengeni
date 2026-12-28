@@ -115,7 +115,7 @@ async function idleSession(into?: { accountId: string; workspaceId: string; subj
   );
   const turnId = await completeNextTurn(scope);
   await shared.admin`insert into session_history_items
-    (id, account_id, workspace_id, session_id, turn_id, position, item, created_at, active)
+    (id, account_id, workspace_id, session_id, turn_id, position, item_ordered, created_at, active)
     values (${crypto.randomUUID()}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId},
       ${turnId}, 1, ${shared.admin.json({ type: "message", role: "assistant", content: "Report written." })}, now(), true)`;
   await ageSession(scope);

@@ -159,7 +159,7 @@ async function idleSession(options: { backdateDays?: number } = {}) {
     ],
   });
   await shared.admin`insert into session_history_items
-    (id, account_id, workspace_id, session_id, turn_id, position, item, created_at, active)
+    (id, account_id, workspace_id, session_id, turn_id, position, item_ordered, created_at, active)
     values (${crypto.randomUUID()}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId},
       ${claimed.turn.id}, 1, ${shared.admin.json({ type: "message", role: "assistant" })}, now(), true)`;
   const days = options.backdateDays ?? 45;
@@ -838,7 +838,7 @@ describe("idle-session archive lifecycle", () => {
         [deliveredItem, 11],
       ] as const)
         await sql`insert into session_history_items
-          (id, account_id, workspace_id, session_id, turn_id, position, item, created_at, active)
+          (id, account_id, workspace_id, session_id, turn_id, position, item_ordered, created_at, active)
           values (${id}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, ${turn!.id},
             ${position}, ${json({ type: "message", role: "user" })}, now(), true)`;
       for (const [id, kind, runId, itemId] of [
@@ -1010,7 +1010,7 @@ async function archivedSessionWithBulkContent(): Promise<SessionArchiveScope> {
       const id = crypto.randomUUID();
       items.push(id);
       await sql`insert into session_history_items
-        (id, account_id, workspace_id, session_id, turn_id, position, item, created_at, active)
+        (id, account_id, workspace_id, session_id, turn_id, position, item_ordered, created_at, active)
         values (${id}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, ${turn!.id},
           ${position}, ${json({ type: "message", role: "user", position })}, now(), true)`;
     }
@@ -1331,7 +1331,7 @@ describe("idle-session archive export reads", () => {
       await tx`set local session_replication_role = replica`;
       // Half the positions are fractional, as when items are inserted between others.
       await tx`insert into session_history_items
-          (account_id, workspace_id, session_id, turn_id, position, item, active)
+          (account_id, workspace_id, session_id, turn_id, position, item_ordered, active)
         select ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, ${turn!.id},
           1 + n / 2.0, jsonb_build_object('type', 'message', 'n', n), true
         from generate_series(1, ${rows}) n`;
