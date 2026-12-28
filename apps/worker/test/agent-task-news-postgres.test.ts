@@ -106,6 +106,10 @@ test("a chat that may not have the tools any more hands its tasks back, and no o
   const on = { agentTasksEnabled: true };
   expect(await ownerAfter(on)).toBe(owner);
   expect(await ownerAfter({ ...on, agentTasksChats: [owner] })).toBe(owner);
+  // A newer release may write what this one can't read.
+  for (const newer of [{ voiceInput: "newer" }, { agentTasksChats: "newer" }]) {
+    expect(await ownerAfter({ ...on, ...newer })).toBe(owner);
+  }
   // Turning tasks off leaves the records as they are.
   expect(await ownerAfter({ agentTasksEnabled: false, agentTasksChats: [] })).toBe(owner);
   expect(await ownerAfter({ ...on, agentTasksChats: [crypto.randomUUID()] })).toBeNull();

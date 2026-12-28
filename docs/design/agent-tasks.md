@@ -965,8 +965,9 @@ the nearest on the way up, and is told of the task below.
   were turned off, hands them back at its next turn. Nobody owns them then, so they stand still
   and the nearest asker is told, by the one rule. The task its final answer settles stays. This
   goes by what the chat is set up with, so a turn where the tools are missing because something
-  is down costs it nothing. The price is that the asker hears at that turn and not at once, and a
-  chat that waits for other tasks may keep its own until it runs again.
+  is down costs it nothing, and neither do settings that this release can't read. The price is that
+  the asker hears at that turn and not at once, and a chat that waits for other tasks may keep its
+  own until it runs again.
 - **A limit on a chat holds for tasks too.** One without `session_queue_message`, such as a worker
   with `subagents: false`, can only give tasks to itself, or `back` to whoever asked.
 - **Off means unchanged.** No tool, no parameter on `session_create`, no text, no
