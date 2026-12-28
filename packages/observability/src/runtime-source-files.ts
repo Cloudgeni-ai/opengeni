@@ -17,6 +17,7 @@ export const RUNTIME_SOURCE_FILES = [
   "packages/runtime/src/compaction/remote-v2.ts",
   "packages/runtime/src/compaction/replacement.ts",
   "packages/runtime/src/compaction/responses-model.ts",
+  "packages/runtime/src/compaction/streamed-response.ts",
   "packages/runtime/src/compaction/summarize.ts",
   "packages/runtime/src/compaction/summary.ts",
   "packages/runtime/src/compaction/token-estimates.ts",
