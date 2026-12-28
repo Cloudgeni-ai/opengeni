@@ -19,6 +19,7 @@ import { inboxOrigin, turnHuman } from "../inbox-execution-context";
 import { runIdempotentPersistenceTransaction } from "../persistence-errors";
 import * as schema from "../schema";
 import { evaluateSessionControl } from "../session-control/effective-control";
+import { SessionControlInvariantError } from "../session-control/errors";
 import type { SessionCommandActor } from "../session-control/types";
 import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { lockSessionEventWriteRows, type SequencedSessionRow } from "../session-control/write-lock";
@@ -266,8 +267,18 @@ async function insertMessage(
 ): Promise<{ id: string; sourceId: string } | null> {
   const { accountId, workspaceId, id: targetSessionId } = session;
   const operationId = crypto.randomUUID();
-  const sourceId = message.actor?.sessionId ?? targetSessionId;
   const chat = { accountId, workspaceId, targetSessionId };
+  let { actor } = message;
+  let authority: AgentMessageAuthority;
+  try {
+    authority = await agentMessageAuthorityInTransaction(tx, { ...chat, actor });
+  } catch (error) {
+    if (actor === null || !(error instanceof SessionControlInvariantError)) throw error;
+    // Its chat was deleted since it was found. The news goes without it, as if that was earlier.
+    actor = null;
+    authority = await agentMessageAuthorityInTransaction(tx, { ...chat, actor });
+  }
+  const sourceId = actor?.sessionId ?? targetSessionId;
   const { id, state } = await insertAgentMessageInTransaction(tx, {
     ...chat,
     sourceId,
@@ -280,10 +291,7 @@ async function insertMessage(
       operationId,
       [MARK]: { mark: message.mark, work: workOf(message.news) },
     },
-    authority: withAccountsOf(
-      message.lead,
-      await agentMessageAuthorityInTransaction(tx, { ...chat, actor: message.actor }),
-    ),
+    authority: withAccountsOf(message.lead, authority),
   });
   return state === "pending" ? { id, sourceId } : null;
 }
