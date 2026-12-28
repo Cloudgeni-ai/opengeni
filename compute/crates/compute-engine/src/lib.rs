@@ -521,9 +521,11 @@ pub trait Engine: Send + Sync + 'static {
     /// Whether the kernel, asked to take memory of `vm` for the high of a
     /// [`Engine::bound_memory`], was last found unable to: what is left of
     /// it does not compress. Known while the engine is still bringing the
-    /// VM down as well as after. `false` where nobody knows.
-    fn incompressible(&self, vm: &Self::Vm) -> bool {
-        let _ = vm;
+    /// VM down as well as after, and forgotten once it `held` no more than
+    /// the low it was last given: whatever it takes after that is other
+    /// memory. `false` where nobody knows.
+    fn incompressible(&self, vm: &Self::Vm, held: u64) -> bool {
+        let _ = (vm, held);
         false
     }
 

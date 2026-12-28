@@ -578,6 +578,8 @@ pub struct Outgrowth {
     /// is due on the host, which its kernel hands back in steps two seconds
     /// apart: its VM is not ended before, if the room lasts until then.
     pub returns: Duration,
+    /// How long after a VM was ended all its memory is back on the host.
+    pub comes_back: Duration,
     /// How long after dropping the page cache kept for sandboxes within
     /// their request it may be dropped again: a sandbox that reads it
     /// back at once gains nobody anything, so meanwhile the host goes on as
@@ -605,6 +607,7 @@ impl Default for Outgrowth {
             too_late: Duration::from_millis(350),
             last_answer: Duration::from_secs(2),
             returns: Duration::from_millis(2500),
+            comes_back: Duration::from_millis(1500),
             cache_rest: Duration::from_secs(60),
             least: 256 << 20,
             step: 64 << 20,

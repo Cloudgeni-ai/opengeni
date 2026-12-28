@@ -1137,8 +1137,8 @@ impl Engine for Firecracker {
         vm.bounds.descending()
     }
 
-    fn incompressible(&self, vm: &FirecrackerVm) -> bool {
-        vm.bounds.incompressible()
+    fn incompressible(&self, vm: &FirecrackerVm, held: u64) -> bool {
+        vm.bounds.incompressible(held)
     }
 
     fn set_memory_limit(&self, vm: &FirecrackerVm, bytes: Option<u64>) -> Result<(), EngineError> {

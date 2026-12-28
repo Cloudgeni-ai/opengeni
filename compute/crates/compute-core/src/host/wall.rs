@@ -89,6 +89,17 @@ impl Wall {
                 >= u128::from(went) * time.as_millis()
     }
 
+    /// Bytes that go in `time` at the rate of the last readings; none when
+    /// there are too few to tell, or more room comes than goes.
+    pub fn goes(&self, time: Duration) -> u64 {
+        let (over, oldest, newest) = self.lately();
+        if over < APART {
+            return 0;
+        }
+        let went = u128::from(oldest.saturating_sub(newest));
+        u64::try_from(went * time.as_millis() / over.as_millis()).unwrap_or(u64::MAX)
+    }
+
     /// The room left at the latest reading.
     pub fn room(&self) -> u64 {
         self.readings[0].map_or(u64::MAX, |reading| reading.room)
@@ -205,6 +216,20 @@ mod tests {
         }
         assert!(!wall.lasts(Duration::from_secs(2), 0));
         assert!(wall.lasts(Duration::from_secs(2), 100 * MIB));
+    }
+
+    #[test]
+    fn what_goes_in_a_while_follows_the_rate() {
+        let mut wall = Wall::default();
+        let mut goes = |second, room: u64| {
+            let at = At::from_duration(Duration::from_secs(second));
+            wall.read(at, Some(room * MIB));
+            wall.goes(Duration::from_secs(10)) / MIB
+        };
+        assert_eq!(goes(0, 900), 0, "one reading has no rate");
+        assert_eq!(goes(1, 700), 2000);
+        assert_eq!(goes(2, 600), 1500);
+        assert_eq!(goes(3, 2000), 0, "more comes than goes");
     }
 
     #[test]

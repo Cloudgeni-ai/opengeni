@@ -228,6 +228,12 @@ samples once a second.
     nothing. Only its guest can give that memory back. Any other VM the
     kernel usually brings down in the end, though it can take ten seconds
     to start, and borrowing should cost a sandbox speed, not programs.
+    What was found is forgotten once the VM holds no more than its
+    request: what it borrows next is other memory.
+  - It is asked for what it holds above its high and what goes in the next
+    10 s at the present rate, though never for more than it borrowed: asked
+    for the first alone, a guest had to end the next program seconds later,
+    or its VM ended with programs left that could have been.
   - With less than 128 MiB left, the guest of any VM above its bound is
     asked, at whatever rate the room goes. No earlier, because the host
     cannot know that growth is about to stop: in CI, a neighbour that took
@@ -246,7 +252,19 @@ samples once a second.
   - If its guest has answered that it freed at least 256 MiB, that is due
     2.5 s after the answer: a guest's kernel hands back what it freed in
     steps two seconds apart. Its VM is ended before then only if the room
-    will not last until then.
+    will not last until then. After that it is a borrower like any other:
+    left alone if it is back within its high, and asked again before its
+    VM is ended if it is not.
+  - **The next borrower does not wait 10 s either.** It is asked, or its
+    VM ended, once what the last one gives back is due: 2.5 s after an
+    answer, 1.5 s after a VM was ended, at once after a guest that did not
+    answer. One that can give nothing more is passed over while there is
+    time to ask another. With less than 128 MiB left the next waits no
+    longer than the room lasts, but at least 0.6 s after a VM was ended,
+    when the first of its memory should show.
+    With the 10 s, a model of the host with two to six borrowers reached
+    the wall in 156 of 360 cases, from 300 MiB a second and four borrowers;
+    now in none, at up to 600.
   - Until the guest answers, its high is lifted by a quarter of the room
     left and at most 64 MiB, not by 256: it is room taken from the others.
 - **Cache goes before programs** (amended 2026-12-27). Before a guest is
@@ -338,6 +356,9 @@ samples once a second.
   of the processor to spare, reaches that sooner.
 - Growth that comes within 128 MiB of the wall and then stops by itself
   costs the borrower a program or its VM for nothing.
+- A borrower that is idle is paused and saved, not asked or ended, and its
+  memory is back only once it is saved. A neighbour that grows fast can
+  reach the wall before that.
 - Guests older than this release cannot shrink; on a short host they go
   from compression to an ended VM.
 - Not done: overflow of compressed pages to an encrypted local SSD, and

@@ -262,15 +262,19 @@ async fn a_borrower_is_compressed_and_its_neighbour_within_its_request_never_wai
     host.finish().await;
 }
 
-/// Takes 3.25 GiB of random bytes, which do not compress, in 64 MiB
+/// Takes `mib` MiB of random bytes, which do not compress, in 64 MiB
 /// pieces, and holds it; says how it ended.
-const INCOMPRESSIBLE: &str = r#"python3 - <<'EOF'
+fn incompressible(mib: u64) -> String {
+    format!(
+        r#"python3 - <<'EOF'
 import os, time
-held = [os.urandom(64 << 20) for _ in range(52)]
+held = [os.urandom(64 << 20) for _ in range({mib} // 64)]
 open('/tmp/filled', 'w').close()
 time.sleep(600)
 EOF
-echo "exit $?""#;
+echo "exit $?""#
+    )
+}
 
 /// A sandbox borrowing memory that does not compress, which the kernel
 /// therefore cannot hold to its bound, gives it back when its neighbour
@@ -301,7 +305,7 @@ async fn a_borrower_whose_memory_does_not_compress_loses_only_the_program_that_t
     let work = async {
         let ran = tokio::join!(
             async {
-                let ran = borrower_shell.run(INCOMPRESSIBLE).await;
+                let ran = borrower_shell.run(&incompressible(3328)).await;
                 let ended = started.elapsed();
                 // Given back: the neighbour may stop.
                 let _ = neighbour_shell.run("touch /tmp/given-back").await;
@@ -384,10 +388,43 @@ const GROWING_SHARE: &[&str] = &[
     "0",
 ];
 
-/// What the neighbour takes in [`grows_beside_a_borrower`], within its
-/// request, and how many MiB of it a second.
-const GROWN_MIB: u64 = 2048;
-const GROWTH: u64 = 100;
+/// Who borrows and who grows in [`grows_beside`].
+#[derive(Clone, Copy)]
+struct Growing {
+    /// Borrowers of 4 GiB, one or two.
+    borrowers: usize,
+    /// What each is guaranteed, and what its program takes, in MiB.
+    request: u32,
+    taken: u64,
+    /// The neighbour's size and what it is guaranteed.
+    neighbour: (u32, u32),
+    /// What it takes, within its request, and how many MiB of it a second.
+    grown: u64,
+    rate: u64,
+}
+
+/// One borrower. From the low watermark to the most the VMs may hold the
+/// neighbour needs less than the ten seconds the host otherwise gives the
+/// kernel.
+const BESIDE_ONE: Growing = Growing {
+    borrowers: 1,
+    request: 1024,
+    taken: 3328,
+    neighbour: (3072, 2560),
+    grown: 2048,
+    rate: 100,
+};
+
+/// Two that borrow as much together, and a neighbour that needs what both
+/// give back: what the first does is gone in less than ten seconds too.
+const BESIDE_TWO: Growing = Growing {
+    borrowers: 2,
+    request: 512,
+    taken: 1792,
+    neighbour: (4096, 4096),
+    grown: 3700,
+    rate: 300,
+};
 
 /// Takes `mib` MiB that do not compress, `rate` MiB a second, and holds
 /// them for 10 s. In one process: where the host is a VM itself, a guest
@@ -408,39 +445,48 @@ EOF"
     )
 }
 
-/// A borrower fills the host with memory that does not compress, and its
-/// neighbour then grows within its request at [`GROWTH`]: from the low
-/// watermark to the most the VMs may hold it needs less than the ten
-/// seconds the host otherwise gives the kernel. The host asks the
-/// borrower's guest in time, or ends its VM in time: the kernel ends
-/// nothing, and the neighbour runs on. `args` are given to the host too.
-async fn grows_beside_a_borrower(name: &str, args: &[&str]) {
+/// Borrowers fill the host with memory that does not compress, and their
+/// neighbour then grows within its request (see [`BESIDE_ONE`] and
+/// [`BESIDE_TWO`]). The host asks a borrower's guest in time, or ends its
+/// VM in time: the kernel ends nothing, and the neighbour runs on. `args`
+/// are given to the host too.
+async fn grows_beside(name: &str, growing: Growing, args: &[&str]) {
     let Some((lab, guest)) = setup() else {
         return;
     };
     let image = image(&lab, &guest, SANDBOX);
     let host = start_with(&lab, name, &image, &[GROWING_SHARE, args].concat()).await;
-    let (borrower, neighbour) = (id(0), id(1));
-    let borrower_shell = start_held(&host, borrower, 4096, 1024).await;
-    let neighbour_shell = start_held(&host, neighbour, 3072, 2560).await;
+    let neighbour = id(0);
+    let neighbour_shell =
+        start_held(&host, neighbour, growing.neighbour.0, growing.neighbour.1).await;
+    let mut shells = Vec::new();
+    for borrower in 1..=growing.borrowers {
+        shells.push(start_held(&host, id(borrower), 4096, growing.request).await);
+    }
     let kills = oom_kills();
     let launches = find(&host.status().await, neighbour).launches;
-    // It holds its memory for ten minutes if nobody takes it back.
-    let filling =
-        tokio::time::timeout(Duration::from_secs(150), borrower_shell.run(INCOMPRESSIBLE));
-    let growing = async {
-        while !borrower_shell
-            .run("test -e /tmp/filled && echo yes")
-            .await
-            .is_ok_and(|ran| ran.stdout.contains("yes"))
-        {
-            sleep(Duration::from_millis(500)).await;
+    // They hold their memory for ten minutes if nobody takes it back.
+    let script = incompressible(growing.taken);
+    let fill = async |shell: Option<&Envd<'_>>| {
+        let shell = shell?;
+        Some(tokio::time::timeout(Duration::from_secs(150), shell.run(&script)).await)
+    };
+    let grow = async {
+        for shell in &shells {
+            while !shell
+                .run("test -e /tmp/filled && echo yes")
+                .await
+                .is_ok_and(|ran| ran.stdout.contains("yes"))
+            {
+                sleep(Duration::from_millis(500)).await;
+            }
         }
         neighbour_shell
-            .run(&growing_script(GROWN_MIB, GROWTH))
+            .run(&growing_script(growing.grown, growing.rate))
             .await
     };
-    let (borrower_ran, neighbour_ran) = tokio::join!(filling, growing);
+    let (first, second, neighbour_ran) =
+        tokio::join!(fill(shells.first()), fill(shells.get(1)), grow);
     let log = agent_log(&host);
     let told: Vec<&str> = log
         .lines()
@@ -470,22 +516,28 @@ async fn grows_beside_a_borrower(name: &str, args: &[&str]) {
         "the neighbour was launched again:\n{told}"
     );
     eprintln!(
-        "neighbour {}; borrower {borrower_ran:?}\n{told}",
+        "neighbour {}; borrowers {first:?} {second:?}\n{told}",
         neighbour_ran.stdout.trim()
     );
     host.finish().await;
 }
 
-/// See [`grows_beside_a_borrower`], with every VM's out-of-memory score
-/// lowered by its request.
+/// See [`grows_beside`], with every VM's out-of-memory score lowered by its
+/// request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_neighbour_that_grows_fast_within_its_request_is_never_ended_for_a_borrower() {
-    grows_beside_a_borrower("growing", &[]).await;
+    grows_beside("growing", BESIDE_ONE, &[]).await;
 }
 
-/// See [`grows_beside_a_borrower`], on a host that gives every VM one
-/// score, so that the kernel's choice knows nothing of requests (ADR 26).
+/// See [`grows_beside`], on a host that gives every VM one score, so that
+/// the kernel's choice knows nothing of requests (ADR 26).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_neighbour_that_grows_fast_is_never_ended_where_all_vms_have_one_score() {
-    grows_beside_a_borrower("one-score", &["--vm-oom-score-adj", "1000"]).await;
+    grows_beside("one-score", BESIDE_ONE, &["--vm-oom-score-adj", "1000"]).await;
+}
+
+/// See [`grows_beside`], with two borrowers that both have to give back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_neighbour_that_grows_fast_is_never_ended_for_the_second_of_two_borrowers() {
+    grows_beside("two", BESIDE_TWO, &["--vm-oom-score-adj", "1000"]).await;
 }

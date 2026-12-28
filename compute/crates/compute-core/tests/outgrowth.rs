@@ -1305,10 +1305,221 @@ fn a_vm_whose_guest_does_not_answer_is_ended_while_its_memory_can_still_come_bac
     assert_eq!(ended(&actions), [1], "the one that borrowed");
     // One at a time: its memory is on its way back.
     rig.running(3, GIB, 16 * GIB, 9 * GIB, true);
+    rig.now = At::from_duration(Duration::from_millis(4500));
+    rig.uses(3, 9 * GIB, 0, 0, 0);
+    let actions = rig.near(0, 80 * MIB, 0);
+    assert_eq!((shrinks(&actions), ended(&actions)), (vec![], vec![]));
+    // It should have begun to come, and what is left does not last until
+    // all of it would have.
     rig.at(5);
     rig.uses(3, 9 * GIB, 0, 0, 0);
     let actions = rig.near(0, 48 * MIB, 0);
-    assert_eq!((shrinks(&actions), ended(&actions)), (vec![], vec![]));
+    assert_eq!(ended(&actions), [3]);
+}
+
+/// Two borrowers, 1 with the most, and a neighbour that may still take
+/// 10 GiB within its request: the guest of 1 is asked at second 2, when
+/// 1.2 GiB of room goes by 400 MiB a second.
+fn two_borrow() -> (Rig, ShrinkRequest) {
+    let mut rig = Rig::new();
+    rig.running(1, GIB, 16 * GIB, 5 * GIB, true);
+    rig.running(2, GIB, 16 * GIB, 4 * GIB + 512 * MIB, true);
+    rig.running(3, 12 * GIB, 12 * GIB, 2 * GIB, true);
+    let mut asked = Vec::new();
+    for second in 0..3 {
+        rig.at(second);
+        rig.uses(1, 5 * GIB, 0, 0, 0);
+        rig.uses(2, 4 * GIB + 512 * MIB, 0, 0, 0);
+        asked.extend(shrinks(&rig.near(GIB, (2048 - second * 400) * MIB, 0)));
+    }
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].0, 1);
+    (rig, asked[0].3)
+}
+
+#[test]
+fn a_guest_that_gave_back_what_it_was_asked_keeps_its_vm_and_the_next_is_asked() {
+    let (mut rig, request) = two_borrow();
+    rig.now = At::from_duration(Duration::from_millis(2300));
+    rig.send(Input::Shrunk {
+        sandbox: SandboxId(1),
+        request,
+        freed: 3 * GIB,
+        spent: false,
+    });
+    // What it freed is back at second 5, and goes again.
+    let (mut asked, mut done) = (Vec::new(), Vec::new());
+    for quarter in 10..60_u64 {
+        if !done.is_empty() {
+            break;
+        }
+        rig.now = At::from_duration(Duration::from_millis(quarter * 250));
+        let room = if quarter < 20 {
+            1200 - (quarter - 10) * 40
+        } else {
+            3800_u64.saturating_sub((quarter - 20) * 125).max(100)
+        };
+        let actions = if quarter % 4 == 0 {
+            let held = if quarter < 20 { 5 * GIB } else { 2 * GIB };
+            rig.uses(1, held, 0, 0, 0);
+            rig.uses(2, 4 * GIB + 512 * MIB, 0, 0, 0);
+            rig.near((room - 60) * MIB, room * MIB, 0)
+        } else {
+            rig.look(room * MIB, 0)
+        };
+        asked.extend(shrinks(&actions).iter().map(|shrink| shrink.0));
+        done.extend(ended(&actions));
+    }
+    assert_eq!(asked, [2], "the one still above its bound");
+    assert_eq!(done, [2], "its guest never answered");
+}
+
+/// What the host does from second 3 on as the room left goes down slowly,
+/// from 200 MiB, and the sandboxes of [`two_borrow`] hold as much as they
+/// did: whose guest is asked, and whose VM is ended, by quarters of a
+/// second.
+fn slowly(rig: &mut Rig, quarters: u64) -> Vec<(u64, u128, bool)> {
+    let mut done = Vec::new();
+    for quarter in 12..12 + quarters {
+        rig.now = At::from_duration(Duration::from_millis(quarter * 250));
+        let room = 200_u64.saturating_sub((quarter - 12) * 10).max(100) * MIB;
+        let actions = if quarter % 4 == 0 {
+            rig.uses(1, 5 * GIB, 0, 0, 0);
+            rig.uses(2, 4 * GIB + 512 * MIB, 0, 0, 0);
+            rig.near(0, room, 0)
+        } else {
+            rig.look(room, 0)
+        };
+        let asked = shrinks(&actions);
+        done.extend(asked.iter().map(|shrink| (quarter, shrink.0, false)));
+        done.extend(ended(&actions).iter().map(|id| (quarter, *id, true)));
+    }
+    done
+}
+
+#[test]
+fn what_a_guest_freed_is_waited_for_and_then_it_is_asked_again_before_its_vm_is_ended() {
+    let (mut rig, request) = two_borrow();
+    rig.now = At::from_duration(Duration::from_millis(3000));
+    rig.send(Input::Shrunk {
+        sandbox: SandboxId(1),
+        request,
+        freed: GIB,
+        spent: false,
+    });
+    // Under 128 MiB from second 5 on, and what it freed is due at 5.5.
+    // Then, still above its bound, its guest has two seconds again.
+    assert_eq!(slowly(&mut rig, 20), [(22, 1, false), (30, 1, true)]);
+}
+
+#[test]
+fn nothing_is_waited_for_after_a_guest_that_failed() {
+    let (mut rig, request) = two_borrow();
+    rig.now = At::from_duration(Duration::from_millis(2300));
+    rig.send(Input::ShrinkFailed {
+        sandbox: SandboxId(1),
+        request,
+    });
+    // The other is asked while there is time, in place of ending this one.
+    rig.at(3);
+    rig.uses(1, 5 * GIB, 0, 0, 0);
+    rig.uses(2, 4 * GIB + 512 * MIB, 0, 0, 0);
+    let actions = rig.near(GIB, 1000 * MIB, 0);
+    let asked = shrinks(&actions).iter().map(|shrink| shrink.0).collect();
+    assert_eq!((asked, ended(&actions)), (vec![2], vec![]));
+}
+
+#[test]
+fn a_guest_back_within_its_bound_that_has_not_answered_holds_up_nobody() {
+    let (mut rig, _) = two_borrow();
+    let mut actions = Vec::new();
+    for (second, room) in [(3, 200), (4, 160), (5, 140), (6, 126)] {
+        assert_eq!(shrinks(&actions), [], "by {second} s");
+        rig.at(second);
+        rig.uses(1, 2 * GIB, 0, 0, 0);
+        rig.uses(2, 4 * GIB + 512 * MIB, 0, 0, 0);
+        actions = rig.near(0, room * MIB, 0);
+    }
+    let asked = shrinks(&actions).iter().map(|shrink| shrink.0).collect();
+    assert_eq!((asked, ended(&actions)), (vec![2], vec![]));
+}
+
+#[test]
+fn a_guest_with_nothing_left_waits_for_the_others_while_there_is_time() {
+    let (mut rig, request) = two_borrow();
+    rig.now = At::from_duration(Duration::from_millis(2300));
+    rig.send(Input::Shrunk {
+        sandbox: SandboxId(1),
+        request,
+        freed: 256 * MIB,
+        spent: true,
+    });
+    let mut asked = Vec::new();
+    for second in 3..=5 {
+        rig.at(second);
+        rig.uses(1, 4 * GIB + 768 * MIB, 0, 0, 0);
+        rig.uses(2, 4 * GIB + 512 * MIB, 0, 0, 0);
+        let actions = rig.near(GIB, (2000 - second * 300) * MIB, 0);
+        assert_eq!(ended(&actions), [], "at {second} s");
+        asked.extend(shrinks(&actions).iter().map(|shrink| shrink.0));
+    }
+    assert_eq!(asked, [2]);
+}
+
+#[test]
+fn a_vm_restored_since_its_guest_was_asked_is_asked_again_before_it_is_ended() {
+    let (mut rig, _) = two_borrow();
+    rig.now = At::from_duration(Duration::from_millis(2300));
+    let sandbox = SandboxId(1);
+    rig.send(Input::Lost { sandbox });
+    rig.send(Input::Remove { sandbox });
+    rig.running(1, GIB, 16 * GIB, 5 * GIB, true);
+    rig.send(Input::Lost {
+        sandbox: SandboxId(2),
+    });
+    let mut actions = Vec::new();
+    for (second, room) in [(3, 200), (4, 160), (5, 140), (6, 126)] {
+        assert_eq!(shrinks(&actions), [], "by {second} s");
+        rig.at(second);
+        rig.uses(1, 5 * GIB, 0, 0, 0);
+        actions = rig.near(0, room * MIB, 0);
+    }
+    assert_eq!(ended(&actions), [], "{actions:?}");
+    assert_eq!(shrinks(&actions).len(), 1, "{actions:?}");
+}
+
+#[test]
+fn in_a_rush_a_guest_is_asked_for_what_goes_until_the_next_can_have_answered_too() {
+    let over = |fell: u64| {
+        let mut rig = Rig::new();
+        let asked = shrinks(&falling(&mut rig, fell, false));
+        assert_eq!(asked.len(), 1);
+        asked[0].1
+    };
+    // Ten seconds at 40 MiB a second more.
+    assert_eq!(over(440) - over(400), 400 * MIB);
+    // Never more than it borrowed.
+    assert_eq!(over(900), 8 * GIB);
+}
+
+#[test]
+fn a_vm_ended_in_time_is_ended_for_what_its_guest_was_asked_for() {
+    // Everyone held to their request leaves the host 1 GiB short.
+    let mut rig = Rig::new();
+    rig.running(1, 2 * GIB, 16 * GIB, 4 * GIB, true);
+    rig.running(2, 8 * GIB, 8 * GIB, 7 * GIB, true);
+    let mut actions = Vec::new();
+    for (second, room) in [(0, 2000), (1, 1400), (2, 700), (3, 100)] {
+        rig.at(second);
+        rig.uses(1, 4 * GIB, 0, 0, 0);
+        actions = rig.near(GIB, room * MIB, 0);
+    }
+    let cause = causes(&actions);
+    assert_eq!(ended(&actions), [1], "{actions:?}");
+    assert!(
+        matches!(cause[..], [(1, ShrinkCause::Short { shortfall, .. })] if shortfall == GIB),
+        "{cause:?}"
+    );
 }
 
 #[test]

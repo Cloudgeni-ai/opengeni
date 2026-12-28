@@ -183,6 +183,8 @@ struct State {
     settled: Option<u64>,
     /// What the steps since the latest reset showed of the VM's memory.
     shown: Shown,
+    /// The low of the latest bound applied.
+    low: u64,
 }
 
 /// What a descent's steps showed of a VM's memory since the latest reset.
@@ -278,9 +280,15 @@ impl Bounds {
 
     /// Whether the steps last showed that what is left of the VM's memory
     /// does not compress, so that only its guest can give more of it back.
-    /// Often long before the descent ends: its cache may still go.
-    pub(super) fn incompressible(&self) -> bool {
-        self.lock().shown.incompressible
+    /// Often long before the descent ends: its cache may still go. A VM
+    /// that `held` no more than its low has given back all it borrowed, so
+    /// nothing is known of what it takes next.
+    pub(super) fn incompressible(&self, held: u64) -> bool {
+        let mut state = self.lock();
+        if held <= state.low {
+            state.shown.incompressible = false;
+        }
+        state.shown.incompressible
     }
 
     /// Applies the latest bound asked, then reclaims down to its high,
@@ -298,6 +306,7 @@ impl Bounds {
                 // Under the lock, so a reset cannot run between the check
                 // and the write. Both writes return as soon as they apply:
                 // the high is never below what the VM holds.
+                state.low = low;
                 let settled = state.settled;
                 match first(group, low, high, settled) {
                     Ok(None) => {
@@ -937,10 +946,14 @@ mod tests {
         let bounds = Bounds::default();
         let found = || {
             apply(&bounds, &vm, GIB, Some(2 * GIB));
-            let found = bounds.incompressible();
+            let found = bounds.incompressible(3 * GIB);
             // The next bound starts from what the VM holds again.
             apply(&bounds, &vm, GIB, None);
-            assert_eq!(bounds.incompressible(), found, "whatever it is let hold");
+            assert_eq!(
+                bounds.incompressible(3 * GIB),
+                found,
+                "whatever it is let hold"
+            );
             found
         };
         assert!(found());
@@ -956,8 +969,12 @@ mod tests {
         holding(&vm, 2 * GIB, &[2, 3]);
         vm.kernel().takeable = 5 * RECLAIM_STEP;
         assert!(found());
+        assert!(bounds.incompressible(GIB + 1), "it still borrows");
+        assert!(!bounds.incompressible(GIB), "it gave all of it back");
+        assert!(!bounds.incompressible(3 * GIB), "other memory since");
+        assert!(found());
         bounds.reset(|| Ok(())).unwrap();
-        assert!(!bounds.incompressible(), "other memory since");
+        assert!(!bounds.incompressible(3 * GIB), "other memory since");
     }
 
     #[test]
