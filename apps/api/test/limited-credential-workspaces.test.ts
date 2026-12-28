@@ -14,6 +14,7 @@ import {
   createMcpOAuthAuthorizationRequest,
   createWorkspace,
   installTeamsBot,
+  saveEntraSsoConnection,
   type DbClient,
 } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -808,12 +809,98 @@ describe("credentials limited to selected workspaces", () => {
     expect(outcome(await change(limitedKey))).toEqual(LIMITED);
     expect((await limitedKey("GET", policy)).status).toBe(200);
     expect((await change(await organizationKey(administers, { kind: "all" }))).status).toBe(200);
-    // Organization administration covers the policy whatever the workspaces are.
-    const administrator = await organizationKey(
-      [...administers, "account:admin"],
-      selected(inside),
-    );
-    expect((await change(administrator)).status).toBe(200);
+  }, 120_000);
+
+  test("organization administration limited to selected workspaces reads organization-wide settings but doesn't change them", async () => {
+    await saveEntraSsoConnection(client.db, {
+      accountId: organizationId,
+      tenantId: crypto.randomUUID(),
+      tenantName: null,
+      verifiedDomains: ["acme.example"],
+      connectedBySubjectId: owner.subjectId,
+      connectedByLabel: null,
+    });
+    const operationId = () => crypto.randomUUID();
+    const read = async (name: string) => (await signedIn("GET", `${base()}/${name}`)).body;
+    /** Each setting's change, saving what a signed-in owner reads now. */
+    const changes: Record<string, (caller: Caller) => Promise<Result>> = {
+      "sso/microsoft": async (caller) =>
+        caller("PATCH", `${base()}/sso/microsoft`, {
+          expectedRevision: (await read("sso/microsoft")).connection.revision,
+          enabled: false,
+        }),
+      "integration-policy": async (caller) =>
+        caller("PUT", `${base()}/integration-policy`, {
+          mode: "unrestricted",
+          allowedIntegrationKeys: [],
+          expectedRevision: (await read("integration-policy")).revision,
+          operationId: operationId(),
+        }),
+      "private-session-settings": async (caller) =>
+        caller("PATCH", `${base()}/private-session-settings`, {
+          enabled: true,
+          expectedVersion: (await read("private-session-settings")).version,
+          operationId: operationId(),
+        }),
+      "privacy-settings": async (caller) =>
+        caller("PATCH", `${base()}/privacy-settings`, { defaultVisibility: "workspace" }),
+      "retention-policy": async (caller) =>
+        caller("PATCH", `${base()}/retention-policy`, {
+          mode: "delete_after",
+          retentionDays: 90,
+          expectedVersion: (await read("retention-policy")).version,
+          operationId: operationId(),
+        }),
+      "inference-residency": async (caller) =>
+        caller("PATCH", `${base()}/inference-residency`, {
+          euOnly: true,
+          expectedVersion: (await read("inference-residency")).version,
+          operationId: operationId(),
+        }),
+    };
+    // Organization keys never read or change how long chats are kept.
+    const people = Object.keys(changes);
+    const keys = people.filter((name) => name !== "retention-policy");
+    const settings = async () => await Promise.all(people.map(read));
+
+    const before = await settings();
+    for (const [limited, names] of [
+      [await personalKey(selected(inside)), people],
+      [agent(selected(inside)), people],
+      [await organizationKey(FULL, selected(inside)), keys],
+    ] as const) {
+      for (const name of names) {
+        expect([name, (await limited("GET", `${base()}/${name}`)).status]).toEqual([name, 200]);
+        expect([name, outcome(await changes[name]!(limited))]).toEqual([name, LIMITED]);
+      }
+      for (const [method, path] of [
+        ["DELETE", "sso/microsoft"],
+        ["POST", "sso/microsoft/connect"],
+      ] as const)
+        expect(outcome(await limited(method, `${base()}/${path}`))).toEqual(LIMITED);
+    }
+    expect(await settings()).toEqual(before);
+
+    const everywhere = { kind: "all" } as const;
+    for (const [index, [caller, names]] of (
+      [
+        [signedIn, people],
+        [await personalKey(everywhere), people],
+        [agent(everywhere), people],
+        [agent(selected(inside), { inChat: true }), people],
+        [await organizationKey(FULL, everywhere), keys],
+      ] as const
+    ).entries())
+      for (const name of names) {
+        const changed = await changes[name]!(caller);
+        expect([index, name, changed.status, changed.body?.error]).toEqual([
+          index,
+          name,
+          200,
+          undefined,
+        ]);
+      }
+    expect((await signedIn("DELETE", `${base()}/sso/microsoft`)).status).toBe(204);
   }, 120_000);
 
   test("revoking a workspace key that isn't there answers 404", async () => {

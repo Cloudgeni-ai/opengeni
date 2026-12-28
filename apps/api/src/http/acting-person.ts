@@ -5,8 +5,11 @@ import {
   type Permission,
 } from "@opengeni/contracts";
 import {
+  type ApiRouteDeps,
+  credentialWorkspaceLimit,
   delegatedHumanWorkspaceLimit,
   MissingPermissionRefusal,
+  requireAccessContext,
   requireReachWithinLimit,
   requireWorkspaceWithinLimit,
   verifiedDelegatedHumanAuthorizationForRequest,
@@ -90,6 +93,24 @@ export function requireAgentWorkspace(c: Context, workspaceId: string): void {
 /** Refuse the same agent or key on something that reaches the whole organization. */
 export function requireAgentEveryWorkspace(c: Context, what: string): void {
   requireReachWithinLimit(agentWorkspaceLimit(c), null, what);
+}
+
+/**
+ * The same for organization keys too: a setting that holds in every workspace
+ * is changed by a person signed in or a credential for every workspace.
+ */
+export async function requireEveryWorkspace(
+  c: Context,
+  deps: ApiRouteDeps,
+  what: string,
+): Promise<void> {
+  requireAgentEveryWorkspace(c, what);
+  if (!c.req.header("authorization")) return;
+  requireReachWithinLimit(
+    credentialWorkspaceLimit(await requireAccessContext(c, deps)),
+    null,
+    what,
+  );
 }
 
 const FULL_ACCESS = organizationAccessPresetPermissions("full");

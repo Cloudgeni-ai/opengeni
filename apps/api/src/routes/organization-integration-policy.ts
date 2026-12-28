@@ -1,6 +1,7 @@
 import { UpdateOrganizationIntegrationPolicyRequest } from "@opengeni/contracts";
 import {
   accountScopedApiKeyWorkspaceAuthority,
+  credentialWorkspaceLimit,
   holdsOrganizationAdministration,
   organizationIntegrationCatalog,
   requireAccessContext,
@@ -144,15 +145,12 @@ export function registerOrganizationIntegrationPolicyRoutes(app: Hono, deps: Api
             accountId,
             true,
           );
-          // The policy decides which integrations every workspace may use, so
-          // an organization key's workspace administration has to cover them all.
-          const access = await requireAccessContext(context, deps);
-          const key = accountScopedApiKeyWorkspaceAuthority(access);
-          const administersOrganization = access.accountGrants.some(
-            (grant) => grant.accountId === accountId && grant.permissions.includes("account:admin"),
+          // The policy decides which integrations every workspace may use.
+          requireReachWithinLimit(
+            credentialWorkspaceLimit(await requireAccessContext(context, deps)),
+            null,
+            "The integration policy",
           );
-          if (key && !administersOrganization)
-            requireReachWithinLimit(key.workspaceScope, null, "The integration policy");
           return actor;
         }),
       ),

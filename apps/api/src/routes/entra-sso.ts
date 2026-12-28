@@ -8,7 +8,11 @@ import {
   UpdateEntraSsoResponse,
   type EntraSsoConnection,
 } from "@opengeni/contracts/entra-sso";
-import type { ApiRouteDeps } from "@opengeni/core";
+import {
+  type ApiRouteDeps,
+  credentialWorkspaceLimit,
+  requireReachWithinLimit,
+} from "@opengeni/core";
 import {
   deleteEntraSsoConnection,
   EntraSsoConflictError,
@@ -19,7 +23,7 @@ import {
   updateEntraSsoConnection,
   type EntraSsoConnectionRow,
 } from "@opengeni/db";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { isActiveOrganizationAdmin } from "../auth/entra-sso-sign-in";
@@ -189,6 +193,17 @@ function conflict(error: unknown): never {
 
 type IntegrationScope = Awaited<ReturnType<typeof requireOrganizationIntegrationScope>>;
 
+/** The same scope for a change: single sign-on holds in every workspace. */
+async function requireChangeScope(
+  c: Context,
+  deps: ApiRouteDeps,
+  organizationId: string | undefined,
+): Promise<IntegrationScope> {
+  const scope = await requireOrganizationIntegrationScope(c, deps, organizationId);
+  requireReachWithinLimit(credentialWorkspaceLimit(scope.context), null, "Single sign-on");
+  return scope;
+}
+
 function requireOwner(
   context: IntegrationScope["context"],
   accountId: string,
@@ -276,7 +291,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
   });
 
   app.post(`${base}/connect`, async (c) => {
-    const { accountId, subjectId, context } = await requireOrganizationIntegrationScope(
+    const { accountId, subjectId, context } = await requireChangeScope(
       c,
       deps,
       c.req.param("organizationId"),
@@ -306,7 +321,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
   });
 
   app.patch(base, async (c) => {
-    const { accountId, subjectId, context } = await requireOrganizationIntegrationScope(
+    const { accountId, subjectId, context } = await requireChangeScope(
       c,
       deps,
       c.req.param("organizationId"),
@@ -362,7 +377,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
   });
 
   app.delete(base, async (c) => {
-    const { accountId, subjectId, context } = await requireOrganizationIntegrationScope(
+    const { accountId, subjectId, context } = await requireChangeScope(
       c,
       deps,
       c.req.param("organizationId"),
@@ -391,7 +406,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
     const state = parsed;
     try {
       // The browser must still be the admin who started connecting.
-      const scope = await requireOrganizationIntegrationScope(c, deps, state.organizationId);
+      const scope = await requireChangeScope(c, deps, state.organizationId);
       if (scope.subjectId !== state.subjectId) return back(state, "not_organization_admin");
       // Require SSO may have turned on since connecting started.
       if ((await getEntraSsoConnection(deps.db, state.organizationId))?.requireSso) {

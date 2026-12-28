@@ -65,7 +65,8 @@ native organization-administrator session. Workspace keys, host-delegated
 users (`asUser()`) and an agent turn's own credentials cannot administer this
 policy. A person's agent acting as them (a connected agent, or a chat they gave
 full access) counts as that person when its access includes `account:admin`;
-the database still checks their live owner or admin role. Browser writes also
+the database still checks their live owner or admin role. A key or agent limited
+to selected workspaces can read the policy but not change it. Browser writes also
 require the existing same-origin mutation checks.
 
 The SDK subpath `@opengeni/sdk/organization-integration-policy` exports:
