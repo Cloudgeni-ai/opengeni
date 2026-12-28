@@ -268,6 +268,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/sandbox/workspace-mutation-authority.ts",
   "packages/db/src/sandbox/workspace-mutations.ts",
   "packages/db/src/scheduled-tasks/authority.ts",
+  "packages/db/src/scheduled-tasks/limited-credential.ts",
   "packages/db/src/scheduled-tasks/rows.ts",
   "packages/db/src/scheduled-tasks/runs.ts",
   "packages/db/src/scheduled-tasks/session-targets.ts",

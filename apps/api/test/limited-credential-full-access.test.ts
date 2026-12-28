@@ -774,6 +774,53 @@ describe("a chat's full access and a credential limited to selected workspaces",
     ]);
   });
 
+  test("a child's result follows its last turn with an agent's message in between", async () => {
+    const parent = await chat();
+    await send(signedIn, parent);
+    const starting = await next(parent);
+    const child = await chat(null, parent, starting);
+    await send(signedIn, child);
+    await finish(await next(child));
+    await tell(starting, child);
+    await finish(starting);
+    await finish(await next(child));
+    await send(limitedKey, child);
+    await finish(await next(child));
+    await report(child);
+    expect(await reach(await next(parent))).toBe("limited");
+  });
+
+  test("messages and results after a limited turn keep its limit until someone without it writes", async () => {
+    const target = await chat();
+    await send(signedIn, target);
+    const starting = await next(target);
+    const child = await chat(null, target, starting);
+    await finish(starting);
+    await send(limitedKey, target);
+    await finish(await next(target));
+
+    const seen = [];
+    const source = await chat(null);
+    await send(signedIn, source);
+    const telling = await next(source);
+    const receive = async () => {
+      const turn = await next(target);
+      seen.push(await reach(turn));
+      await finish(turn);
+    };
+    await tell(telling, target);
+    await receive();
+    await send(signedIn, child);
+    await finish(await next(child));
+    await report(child);
+    await receive();
+    await send(signedIn, target);
+    await receive();
+    await tell(telling, target);
+    await receive();
+    expect(seen).toEqual(["limited", "limited", "full_access", "full_access"]);
+  });
+
   test("limited and other input waiting together each start a turn of their own", async () => {
     for (const order of [
       [signedIn, limitedKey],

@@ -313,7 +313,9 @@ upgraded workers always send it on provision and renewal.
 
 When the turn was sent with, or follows from, a credential limited to selected
 workspaces, `context` also holds `opengeniLimitedCredential: true`. Opengeni
-sets it; a host can't.
+sets it; a host can't. It can be added during a turn, when such a credential
+answers a question or decides an approval. It is never removed, and nothing else
+in the accepted context changes.
 
 Agent-created children inherit their calling turn's service identity and
 `context.via` records the exact calling session, turn, attempt, and execution
@@ -323,7 +325,8 @@ target causal turn's session/turn ids, identity, and context. Each hop's context
 excludes its own `via`, avoiding recursive chains. Chains retain the root and
 newest hops, up to 32, with `viaTruncated: true` when clipped. Coalesced internal
 turns carry their own batch's `context.updateIds`, never a sender's older batch.
-Retries and renewals retain the same accepted facts. No historical missing
+Retries and renewals retain the same accepted facts, apart from that one
+addition. No historical missing
 service provenance is reconstructed from current session state.
 
 Usage records (`usage_events`) copy the accepted context of the session or turn

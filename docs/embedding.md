@@ -1325,8 +1325,9 @@ used as a portable path segment (for example, a Windows-reserved device name)
 can still be attached with a safe explicit `mountPath`.
 
 Every request carries the current `sessionId`, root-session lineage,
-turn/attempt/execution generation, frozen initiator, and immutable initiator
-provenance. A host must authorize that authority against its own session binding
+turn/attempt/execution generation, frozen initiator, and initiator provenance.
+The provenance is immutable, except that `opengeniLimitedCredential` can be
+added during a turn. A host must authorize that authority against its own session binding
 and selected repositories immediately before minting either a token or stable
 Git identity. Opengeni reuses the same frozen authority for initial provisioning,
 deferred identity resolution, lazy provisioning, and proactive renewal; it fails
