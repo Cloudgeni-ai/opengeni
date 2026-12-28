@@ -145,7 +145,7 @@ beforeAll(async () => {
   await owned.admin`alter table session_history_items add column if not exists tool_call_id text`;
   await owned.admin`alter table session_history_items add column if not exists pasted_text_projection jsonb`;
   await owned.admin`alter table session_history_items add column if not exists image_note text`;
-  // And item_file_id, which 2298 adds.
+  // And item_file_id, which 2303 adds.
   await owned.admin`alter table session_history_items add column item_file_id uuid`;
   // Today's session code counts only visible background commands, which
   // 2075's purpose column marks.

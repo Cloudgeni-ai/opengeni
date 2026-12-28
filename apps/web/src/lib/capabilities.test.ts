@@ -889,6 +889,20 @@ describe("connectionHealth", () => {
       });
     });
 
+    test("a refused key is replaced in the account's own workspace too", () => {
+      const byKey = item({
+        enabled: true,
+        connectionRef: { ...binding.connectionRef!, kind: "api_key" },
+      });
+      const account = own({ kind: "api_key", status: "needs_reauth" });
+      expect(capabilityReconnectPlan(byKey, connectionHealth(byKey, [account], true))).toEqual({
+        kind: "api_key",
+        connectionId: "own-gmail",
+        ownership: "personal",
+        connectionWorkspaceId: "integration-tests",
+      });
+    });
+
     test("a working account turned on here wins over one off here", () => {
       const off = own({ id: "off", turnedOnHere: false });
       const on = own({ id: "on" });

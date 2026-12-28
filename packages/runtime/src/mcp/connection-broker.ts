@@ -37,6 +37,7 @@ import type {
   ResolveConnectionCredentialInput,
   ResolveConnectionCredentialResult,
 } from "./connection-credentials";
+import { forbiddenCredentialRefusal } from "./credential-refusal";
 import { MCP_TOOL_LIST_CACHE_METHODS } from "./tool-list-cache-binding";
 import { mcpOutcomeUncertainResponse } from "./tool-outcomes";
 
@@ -174,14 +175,28 @@ export function connectionBrokerFetch(
         response.status !== 401 &&
         !(response.status === 404 && mcpRequestHasSession(input, init)) &&
         (request.method !== "server/discover" || response.status === 403 || response.status >= 500);
+      // A 403 that says the credential itself isn't accepted counts toward
+      // stopping the connection. Any other 403 can be about the request or
+      // the network.
+      const refused =
+        setupRequest &&
+        credential.reportMcpCredentialRefused &&
+        (await forbiddenCredentialRefusal(response))
+          ? credential.reportMcpCredentialRefused
+          : undefined;
       const setupAnswer = !setupRequest
         ? undefined
         : response.ok
           ? undefined
-          : failed && credential.reportMcpSetupFailure
-            ? credential.reportMcpSetupFailure.bind(undefined, response.status)
-            : undefined;
-      if (request.method === "tools/list") {
+          : refused
+            ? refused.bind(undefined, response.status)
+            : failed && credential.reportMcpSetupFailure
+              ? credential.reportMcpSetupFailure.bind(undefined, response.status)
+              : undefined;
+      // Registered by every accepted setup answer: a turn that then uses its
+      // cached tool list sends no tools/list. The client clears it only once
+      // it has a list, and a live listing registers it again.
+      if (setupRequest) {
         if (response.ok && credential.clearMcpSetupFailure) {
           destinationPolicyFailure.clearSetupFailure = credential.clearMcpSetupFailure;
         } else {
@@ -281,6 +296,14 @@ export function connectionBrokerFetch(
       }
       if (retry.status === 401) {
         await cancelMcpResponseBody(retry);
+        // Refused twice during setup, so it isn't about one tool.
+        if (setupRequest) {
+          try {
+            await refreshed.reportMcpCredentialRefused?.(retry.status);
+          } catch {
+            // Saving it must not replace the provider answer.
+          }
+        }
         return await authNeeded(request, {
           status: "auth_needed",
           reason: "expired",

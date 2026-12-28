@@ -29,7 +29,7 @@ import { dismissToHome } from "@/navigation";
 import { startFeedback } from "@/feedback/draft";
 import { setShakeToSendFeedback, useShakeToSendFeedback } from "@/feedback/preference";
 import { unsentCardsWarning } from "@/sign-out-unsent";
-import { isPublicIosApp, openOpengeniPrivacyPolicy } from "@/store-review";
+import { isStoreApp, openOpengeniPrivacyPolicy } from "@/store-review";
 import { AppThemeProvider } from "@/theme";
 import { useVoiceCommands } from "@/voice-commands";
 import { callAssistantName, offerWakePhraseSetup, voiceCommandRequest } from "@/wake-phrase";
@@ -292,7 +292,7 @@ function Settings() {
     });
   }
 
-  if (isPublicIosApp()) {
+  if (isStoreApp()) {
     sections.push({
       id: "about",
       title: "About Opengeni",

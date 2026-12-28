@@ -9,7 +9,7 @@
 -- Rolling: new tables and a nullable column that the previous release never
 -- touches, one more table for a trigger function that it already knows, a fork
 -- that does the same as before while nothing has moved, and a function that the
--- runtime may not call until a later release or an operator grants it. 2300
+-- runtime may not call until a later release or an operator grants it. 2305
 -- validates the new constraints.
 -- contract-step: the previous release is unaffected; every revoke is on what this file creates.
 
@@ -126,7 +126,7 @@ BEGIN
 END
 $migration$;
 
--- As 2297, with one more table whose files are queued: whatever removes or
+-- As 2302, with one more table whose files are queued: whatever removes or
 -- replaces a file's row also queues its object, in the same transaction.
 CREATE OR REPLACE FUNCTION opengeni_private.enqueue_session_archive_object_deletion()
 RETURNS trigger

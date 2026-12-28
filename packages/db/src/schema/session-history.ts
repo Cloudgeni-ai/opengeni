@@ -186,7 +186,7 @@ export const sessionHistoryItems = pgTable(
     position: numeric("position", { mode: "number" }).notNull(),
     item: losslessOrderedJson("item_ordered").$type<Record<string, unknown>>().notNull(),
     itemCodecVersion: losslessCodecVersion("item_codec_version"),
-    // Migration 2298: the file in object storage that alone holds this item.
+    // Migration 2303: the file in object storage that alone holds this item.
     // `item` then keeps only what identifies it. Never on a live row.
     itemFileId: uuid("item_file_id"),
     pastedTextProjection:

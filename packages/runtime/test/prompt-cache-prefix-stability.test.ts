@@ -24,6 +24,7 @@ import { OpenGeniChatCompletionsModel } from "../src/model-provider-routing";
 import { promptCacheRequestFingerprint } from "../src/prompt-cache-fingerprint";
 import { projectHistoryForProvider } from "../src/provider-history-adapter";
 import { ReplayableJsonOpenAI, requestBodyText } from "../src/replayable-json-body";
+import { claudeMessageStream } from "./support/claude-message-stream";
 
 // Prompt-cache guardrail. A provider serves its prompt cache only for the
 // longest byte-identical prefix of tools → system → history it has seen. Each
@@ -112,17 +113,15 @@ function textStream(): Response {
   );
 }
 
-function textMessage(): Response {
-  return new Response(
-    JSON.stringify({
-      id: "msg_summary",
-      type: "message",
-      role: "assistant",
-      content: [{ type: "text", text: "Checkpoint summary" }],
-      stop_reason: "end_turn",
-      usage: { input_tokens: 10, cache_read_input_tokens: 0, output_tokens: 5 },
-    }),
-  );
+function checkpointStream(): Response {
+  return claudeMessageStream({
+    id: "msg_summary",
+    type: "message",
+    role: "assistant",
+    content: [{ type: "text", text: "Checkpoint summary" }],
+    stop_reason: "end_turn",
+    usage: { input_tokens: 10, cache_read_input_tokens: 0, output_tokens: 5 },
+  });
 }
 
 /** One agent whose ordinary requests go through the real Claude wire conversion. */
@@ -253,7 +252,7 @@ async function checkpointBody(
   const bodies: Body[] = [];
   globalThis.fetch = (async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
     bodies.push(JSON.parse(String(init?.body)));
-    return textMessage();
+    return checkpointStream();
   }) as typeof fetch;
   const summary = await summarizeForCompaction(
     harness.settings,

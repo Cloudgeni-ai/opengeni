@@ -54,7 +54,7 @@ beforeAll(async () => {
   await owned.admin`alter table scheduled_task_runs add column if not exists steer_outcome text`;
   // It also stores history rows, whose image_note 2208 adds.
   await owned.admin`alter table session_history_items add column if not exists image_note text`;
-  // And item_file_id, which 2298 adds.
+  // And item_file_id, which 2303 adds.
   await owned.admin`alter table session_history_items add column item_file_id uuid`;
   // And its attempts, whose provider_refusal 2278 adds.
   await owned.admin`alter table session_turn_attempts

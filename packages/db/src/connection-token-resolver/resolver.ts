@@ -68,6 +68,11 @@ import { type ConnectionCredentialForBroker, type RefreshTransportOptions } from
 export const SHARED_GRANT_REFUSED_ERROR =
   "The provider ended the sign-in this connection shares with another connection of the same account (invalid_grant). Reconnect to restore access.";
 
+/** last_error of a connection whose own server refused its credential. */
+function credentialRefusedError(status: number): string {
+  return `The server refused the saved credential (HTTP ${status}). Reconnect to restore access.`;
+}
+
 function detachGrantSiblingCheck(check: Promise<void>): void {
   void check;
 }
@@ -130,6 +135,7 @@ export function buildConnectionTokenResolver(
       serverId: string;
       toolName?: string;
       onBehalfOf?: CredentialReferenceResolution["onBehalfOf"];
+      accepted?: AcceptedConnectionUseContext;
     } = { serverId: "" },
   ): Promise<ResolveConnectionCredentialResult> => {
     if (cred.status !== "active") {
@@ -287,6 +293,22 @@ export function buildConnectionTokenResolver(
                 ? false
                 : await recordSetupDiagnostic(mcpSetupConnectionError(status)),
             ...(savedSetupError ? { clearMcpSetupFailure: () => recordSetupDiagnostic(null) } : {}),
+            // Only a key this connection holds itself. An OAuth sign-in is
+            // judged by its refresh, and a key read from a vault can be
+            // replaced there without this connection changing.
+            ...(deps.recordCredentialRefusal &&
+            cred.addedByPerson &&
+            cred.kind !== "oauth2" &&
+            !isVaultCredentialConnection(cred.metadata)
+              ? {
+                  reportMcpCredentialRefused: (status: number) =>
+                    recordRefusedCredential(
+                      { ...cred, version: current.version },
+                      status,
+                      use.accepted,
+                    ),
+                }
+              : {}),
           }
         : {};
     return {
@@ -479,14 +501,24 @@ export function buildConnectionTokenResolver(
       })
       .catch(() => false);
     if (!transitioned) return false;
-    if (!options.onConnectionNeedsReauth) return true;
+    await tellOwnerNeedsReauth(cred, error.httpStatus, use);
+    return true;
+  };
+
+  /** Tells the owner that this call moved the connection to needs_reauth. */
+  const tellOwnerNeedsReauth = async (
+    cred: ConnectionCredentialForBroker,
+    httpStatus: number,
+    use?: AcceptedConnectionUseContext,
+  ): Promise<void> => {
+    if (!options.onConnectionNeedsReauth) return;
     try {
       await options.onConnectionNeedsReauth({
         workspaceId: cred.workspaceId,
         connectionId: cred.id,
         subjectId: cred.subjectId,
         providerDomain: cred.providerDomain,
-        httpStatus: error.httpStatus,
+        httpStatus,
         ...(use
           ? {
               use: {
@@ -502,7 +534,29 @@ export function buildConnectionTokenResolver(
     } catch {
       // Telling the owner never changes the credential result.
     }
-    return true;
+  };
+
+  /**
+   * The connector's own server refused this exact credential. Stops the
+   * connection, and tells the owner once, when that confirms an earlier
+   * refusal. True when this call stopped it.
+   */
+  const recordRefusedCredential = async (
+    cred: ConnectionCredentialForBroker,
+    status: number,
+    use?: AcceptedConnectionUseContext,
+  ): Promise<boolean> => {
+    if (!deps.recordCredentialRefusal || !cred.addedByPerson) return false;
+    const stopped = await deps
+      .recordCredentialRefusal(
+        db,
+        cred.workspaceId,
+        { status, reauthError: credentialRefusedError(status), at: deps.now() },
+        { id: cred.id, version: cred.version, subjectId: cred.subjectId },
+      )
+      .catch(() => false);
+    if (stopped) await tellOwnerNeedsReauth(cred, status, use);
+    return stopped;
   };
 
   /**
@@ -699,6 +753,17 @@ export function buildConnectionTokenResolver(
             );
           }
         } else if (
+          // The server just refused setup's token (a request without a tool
+          // name), and there is no refresh token to get another one with.
+          error instanceof ConnectionNotRefreshableError &&
+          input.forceRefresh === true &&
+          input.connectionUseContext !== undefined &&
+          (input.credentialTarget ?? "mcp") === "mcp" &&
+          (input.toolName ?? input.toolId) === undefined &&
+          !stringValue((cred.credential as { refresh_token?: unknown }).refresh_token)
+        ) {
+          await recordRefusedCredential(cred, 401, input.connectionUseContext);
+        } else if (
           !(error instanceof ConnectionNotRefreshableError) &&
           // Another request is refreshing it, and this one didn't need to wait.
           !(works && error instanceof ConnectionRefreshNotAttemptedError)
@@ -732,6 +797,7 @@ export function buildConnectionTokenResolver(
       {
         serverId: input.serverId,
         ...((input.toolName ?? input.toolId) ? { toolName: input.toolName ?? input.toolId } : {}),
+        ...(input.connectionUseContext ? { accepted: input.connectionUseContext } : {}),
         onBehalfOf: {
           ...((subjectId ?? input.subjectId) ? { subjectId: (subjectId ?? input.subjectId)! } : {}),
           ...(input.connectionUseContext

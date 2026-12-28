@@ -13,7 +13,7 @@ import { nestedErrorRecords } from "./persistence-errors";
 import type { SessionArchiveScope } from "./session-archive";
 
 /**
- * Old model history of live chats in object storage (migration 2298,
+ * Old model history of live chats in object storage (migration 2303,
  * docs/session-storage-lifecycle.md, "Old model history"), by the steps in
  * chat-files.ts. Only large items that the model is no longer sent move. The
  * row stays, names its file in `item_file_id` and keeps what identifies the

@@ -2,7 +2,6 @@
 // approve without the full card reads it here: the web and phone inbox, and
 // the desktop's and phone's notifications, so none of them approves an action
 // another would hold back. Pure: no wording, no DOM.
-import { toolKnownToReachNobody } from "./approvable-unseen";
 import type { ToolActionReview } from "./tool-action-review";
 
 /** The tool a settings-through-chat action calls; its card asks a plain question. */
@@ -179,36 +178,6 @@ function reachesOut(phrase: string, namesSomeone: boolean): boolean {
 
 /** Microsoft Graph's sharing of a file: "drives_…_createlink", "drives_…_invite". */
 const SHARES_FILE = /(^| )drives? .*(createlink|create link|invite)$/;
-const PERSON_NOUN =
-  "(members?|memberships?|collaborators?|permissions?|invites?|invitations?|guests?|attendees?|participants?|shares?|(shared|sharing) links?)";
-const GIVES = "(add|create|insert|grant|give|send)";
-/** "invite user", "add team member", "grant access": reaches someone, even one the call only gives an ID. */
-const INVOLVES_PERSON = new RegExp(
-  [
-    "(invite|share)",
-    `${GIVES}( .*)? ${PERSON_NOUN}(?! (sets?|fields?|types?|templates?|roles?)( |$))`,
-    `${PERSON_NOUN} ${GIVES}`,
-    "(add|grant|give)( .*)? access( to .*)?$",
-    "(add|assign)( .*)? (users?|people|person)(?! stor(y|ies))( .*)? to",
-    "(add|enroll) users?$",
-    "assign( .*)? to users?",
-    "set( .*)? permissions?",
-  ]
-    .map((part) => `(^| )${part}( |$)`)
-    .join("|"),
-);
-/** "revoke invite", "list shares": works on an invitation or share without making one, unlike "add remove members". */
-const KEEPS_PERSON_OUT = new RegExp(
-  `(^| )(${GIVES}( and| or)? )?(revoke|cancel|delete|remove|get|list|read|search|undo|disable)( (?!(and|or) )[a-z]+)*? ${PERSON_NOUN}(?= |$)`,
-  "g",
-);
-
-const withoutTakingBack = (phrase: string) =>
-  phrase
-    .replace(KEEPS_PERSON_OUT, (match, _start, gives) => (gives ? match : " "))
-    .replace(/(^| )(market shares?|shares? (class(es)?|prices?))( |$)/g, " ")
-    .replace(/ +/g, " ")
-    .trim();
 
 const CHANGE_VERB =
   "(update|patch|(permanent)?delete|cancel|move|reschedule|postpone|modify|edit|change|remove|(tentatively)?accept|decline|respond|rsvp)";
@@ -290,7 +259,6 @@ type ToolReach = {
   chats: boolean;
   invites: boolean;
   shares: boolean;
-  involvesPerson: boolean;
   changesEvent: boolean;
   /** Makes, changes or answers an event, so its title and time say what it does. */
   namesEvent: boolean;
@@ -383,7 +351,6 @@ function toolReach(
     chats: !generic && (has(CHAT_WORD) || /(^| )direct messages?( |$)/.test(phrase)),
     invites: has(/^(invite|event|meeting|calendar)s?$/),
     shares: has(/^(permission|share|sharing|collaborator)s?$/) || SHARES_FILE.test(phrase),
-    involvesPerson: SHARES_FILE.test(phrase) || INVOLVES_PERSON.test(withoutTakingBack(phrase)),
     changesEvent,
     namesEvent: changesEvent || onEvent(MAKES_EVENT),
     readsEvent,
@@ -722,10 +689,12 @@ function movesMailToTrash(review: ToolActionReview): boolean {
 /**
  * Whether an action may be approved where nothing says who it reaches, such as
  * a notification: it waits, can be approved as it is, and is known to reach
- * nobody, spend nothing and remove nothing. A tool nobody here knows is not.
+ * nobody, spend nothing and remove nothing. The server knows the tool or app
+ * action (`knownHarmless`); its people are read here, from this call.
  */
 export function approvableUnseen(review: ToolActionReview): boolean {
   if (
+    !review.knownHarmless ||
     review.status !== "pending" ||
     !review.availableActions.includes("approve") ||
     review.accessNeeded ||
@@ -734,7 +703,6 @@ export function approvableUnseen(review: ToolActionReview): boolean {
     // Nothing says what it does.
     !review.toolName ||
     review.consequenceKind === "external" ||
-    // For an app action, the server decides from the action itself.
     review.approveOnCard ||
     review.changeKind === "delete"
   )
@@ -744,27 +712,11 @@ export function approvableUnseen(review: ToolActionReview): boolean {
     return ![review.title, ...review.fields.map((field) => field.preview)].some((text) =>
       text.includes("@"),
     );
-  return (
-    toolKnownToReachNobody(review.toolName) &&
-    !movesMailToTrash(review) &&
-    readsAsReachingNobody(review)
-  );
-}
-
-/**
- * Whether nothing in a tool's name or fields says that it reaches someone. It
- * never vouches for a tool: a name nobody here knows can do anything.
- */
-export function readsAsReachingNobody(review: ToolActionReview): boolean {
-  // Its guests see the change in their calendar, emailed or not.
+  // Guests see the change in their calendar, emailed or not, and nothing says
+  // whether an event that wasn't read has any.
   if (review.fields.some((field) => field.path === GUEST_EMAILS)) return false;
-  // The person may be named only by an ID, which says nothing to a reader.
-  const reach = actionReach(review);
-  if (!reach || reach.involvesPerson) return false;
-  if (reach.bodyNamesPeople && review.fields.some((field) => field.path.startsWith("/body")))
-    return false;
-  // Nothing says whether the event it changes has guests.
-  if (reach.changesEvent && !review.fields.some(isEventRow)) return false;
+  if (review.toolName === "update_event" && !review.fields.some(isEventRow)) return false;
+  if (movesMailToTrash(review)) return false;
   const { facts, complete } = toolReviewReach(review);
   // An event's own title and time reach nobody.
   return complete && facts.every((fact) => fact.about);

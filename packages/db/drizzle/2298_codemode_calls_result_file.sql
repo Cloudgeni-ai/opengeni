@@ -1,11 +1,11 @@
 -- deployment-mode: rolling
--- Where a finished code call's answer went (2292), and the list of chats with
+-- Where a finished code call's answer went (2297), and the list of chats with
 -- answers to write, move or delete. Nothing moves until a deployment turns that on.
 --
 -- Rolling: two nullable columns that the previous release never writes, and a
 -- function that the runtime may not call until a later release or an operator
 -- grants it. The new lifecycle check holds for every row the old one allows, so
--- it needs no scan here; 2296 validates it.
+-- it needs no scan here; 2301 validates it.
 -- contract-step: the previous release is unaffected; the replaced check only allows more, and the revoke is on what this file creates.
 
 ALTER TABLE session_attempt_codemode_calls

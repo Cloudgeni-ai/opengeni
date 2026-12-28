@@ -11,7 +11,7 @@ import { type Database, rawRows } from "./database";
 import type { SessionArchiveScope } from "./session-archive";
 
 /**
- * Old technical events of live chats in object storage (migration 2297,
+ * Old technical events of live chats in object storage (migration 2302,
  * docs/session-storage-lifecycle.md, "Old technical events"), by the steps in
  * chat-files.ts. A moved event's row is deleted: readers already step over such
  * gaps, since an archived chat loses the same events.

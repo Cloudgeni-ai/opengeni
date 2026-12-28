@@ -47,7 +47,7 @@ beforeAll(async () => {
   // Today's claim stamps pasted_text_projection, which 2040 adds (idempotently).
   await owned.admin`alter table session_history_items add column if not exists pasted_text_projection jsonb`;
   await owned.admin`alter table session_history_items add column if not exists image_note text`;
-  // And item_file_id, which 2298 adds.
+  // And item_file_id, which 2303 adds.
   await owned.admin`alter table session_history_items add column item_file_id uuid`;
   // It also reads realtime owners, whose video_intervals 2053 adds.
   await owned.admin`alter table session_realtime_modes add column if not exists video_intervals jsonb`;

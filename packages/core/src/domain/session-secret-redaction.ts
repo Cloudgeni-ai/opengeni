@@ -677,7 +677,7 @@ async function scrubStoredFiles(
       if (changed === 0 || input.dryRun) continue;
       const objectKey = kind.objectKey(chat, randomUUID());
       await uploadWorkspaceArchiveSpool(storage, objectKey, spool);
-      // Replacing the key queues the old object for deletion (2292, 2297, 2298). On an
+      // Replacing the key queues the old object for deletion (2297, 2302, 2303). On an
       // error the swap may have committed, so the new object is left alone.
       const swapped = await kind.replace(db, chat, file, {
         objectKey,

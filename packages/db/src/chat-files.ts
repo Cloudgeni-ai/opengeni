@@ -4,8 +4,8 @@ import type { SessionArchiveScope } from "./session-archive";
 
 /**
  * Rows of a live chat that move to files in object storage once they are old
- * (docs/session-storage-lifecycle.md). Technical events (migration 2297) and
- * model history (2298) use the same steps: the worker walks a chat's rows in
+ * (docs/session-storage-lifecycle.md). Technical events (migration 2302) and
+ * model history (2303) use the same steps: the worker walks a chat's rows in
  * order, writes the ones that are due to a file, reads the file back and
  * compares every row (`link`). Only a later step, which reads the file from
  * storage and compares once more in the same transaction, changes the rows

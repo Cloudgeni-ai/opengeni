@@ -111,7 +111,7 @@ BEGIN
 END
 $migration$;
 
--- As 2292, with one more table whose files are queued: whatever removes or
+-- As 2297, with one more table whose files are queued: whatever removes or
 -- replaces a file's row also queues its object, in the same transaction.
 CREATE OR REPLACE FUNCTION opengeni_private.enqueue_session_archive_object_deletion()
 RETURNS trigger

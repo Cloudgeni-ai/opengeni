@@ -221,12 +221,14 @@ describe("Approve on the lock screen", () => {
     preview,
     truncated: false,
   });
-  const review = (toolName: string, fields: unknown[] = []) => ({
+  // The server says which tools it knows (`knownHarmless`).
+  const review = (toolName: string, fields: unknown[] = [], knownHarmless = true) => ({
     status: "pending",
     availableActions: ["approve", "reject"],
     toolName,
     fields,
     moreFields: 0,
+    ...(knownHarmless ? { knownHarmless } : {}),
   });
   async function press(action: string, read: () => Promise<unknown>) {
     const decisions: unknown[] = [];
@@ -268,9 +270,9 @@ describe("Approve on the lock screen", () => {
     expect(await press("og.approve", draft)).toEqual({ settled: false, decisions: [] });
   });
 
-  test("a tool nobody knows opens the chat, which shows what it does", async () => {
-    for (const toolName of ["launch_campaign", "transfer_funds", "delete_customer"]) {
-      const run = async () => review(toolName, [field("/id", "ID", "1")]);
+  test("a tool the server doesn't know opens the chat, which shows what it does", async () => {
+    for (const toolName of ["launch_campaign", "transfer_funds", "create_label"]) {
+      const run = async () => review(toolName, [field("/id", "ID", "1")], false);
       expect(await press("og.approve", run)).toEqual({ settled: false, decisions: [] });
     }
   });
@@ -297,6 +299,7 @@ test("Approve on a notification opens the app when that email was changed there 
       toolName: "create_draft",
       fields: [{ path: "/$email/textBody", label: "Message", preview: "Hi", truncated: false }],
       moreFields: 0,
+      knownHarmless: true,
     }),
     sendApprovalDecision: async (...decision: unknown[]) => void sent.push(decision[2]),
   } as unknown as Parameters<typeof actOnNotification>[0];

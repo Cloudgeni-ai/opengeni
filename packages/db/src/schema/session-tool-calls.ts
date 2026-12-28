@@ -300,7 +300,7 @@ export const workspaceContentBlobs = pgTable(
 // Durable idempotency and outcome journal for calls made programmatically from
 // an attempt's sandbox. The active worker executes these through the exact same
 // in-memory AttemptToolEnvironment as model MCP calls.
-/** 2292: files in object storage with the answers of a chat's finished code calls. */
+/** 2297: files in object storage with the answers of a chat's finished code calls. */
 export const sessionCodemodeAnswerFiles = pgTable(
   "session_codemode_answer_files",
   {
@@ -393,10 +393,10 @@ export const sessionAttemptCodemodeCalls = pgTable(
     claimExpiresAt: timestamp("claim_expires_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-    /** 2293: the file that also holds this answer or, once `result` is null, the
+    /** 2298: the file that also holds this answer or, once `result` is null, the
      *  only one that does. */
     resultFileId: uuid("result_file_id"),
-    /** 2293: when the moved answer was deleted. The rest of the row stays. */
+    /** 2298: when the moved answer was deleted. The rest of the row stays. */
     resultExpiredAt: timestamp("result_expired_at", { withTimezone: true }),
   },
   (table) => ({
@@ -457,7 +457,7 @@ export const sessionAttemptCodemodeCalls = pgTable(
     resultFileLink: index("session_attempt_codemode_calls_result_file_idx")
       .on(table.sessionId, table.resultFileId)
       .where(sql`${table.resultFileId} is not null`),
-    // Answers that can be stored once their turn has ended, oldest first (2294).
+    // Answers that can be stored once their turn has ended, oldest first (2299).
     answersToStore: index("session_attempt_codemode_calls_answers_to_store_idx")
       .on(table.completedAt)
       .where(

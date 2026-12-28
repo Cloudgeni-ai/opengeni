@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test";
-import { ACTION_CATALOG, appActionChangeKind, appActionNeedsCard } from "../src/app-actions";
-import { APP_ACTIONS_APPROVABLE_UNSEEN } from "../src/approvable-unseen";
+import { ACTION_CATALOG, appActionChangeKind, appActionKnownHarmless } from "../src/app-actions";
+import { APP_ACTIONS_APPROVABLE_UNSEEN, toolKnownToReachNobody } from "../src/approvable-unseen";
 import { GITHUB_REST_WRITE_TOOL_NAMES } from "../src/github-built-in-tools";
-import type { ToolActionReview } from "../src/tool-action-review";
+import { UpdateSessionArchiveRequest } from "../src/sessions";
+import {
+  type ToolActionReview,
+  toolReviewContextFromSchema,
+  toolServerAddress,
+} from "../src/tool-action-review";
 import { toolReviewFields } from "../src/tool-review-presentation";
-import { approvableUnseen, readsAsReachingNobody, toolReviewReach } from "../src/tool-review-reach";
+import { approvableUnseen, toolReviewReach } from "../src/tool-review-reach";
 
 /** The saved review of a call that waits for a person, as the server words it. */
 const saved = (toolName: string, args: object, fields: Partial<ToolActionReview> = {}) =>
@@ -21,6 +26,23 @@ const saved = (toolName: string, args: object, fields: Partial<ToolActionReview>
     ...fields,
   }) as unknown as ToolActionReview;
 
+const GMAIL = "https://gmailmcp.googleapis.com";
+const CALENDAR = "https://calendarmcp.googleapis.com";
+const SERVERS = [
+  GMAIL,
+  CALENDAR,
+  "https://graph.microsoft.com",
+  "https://api.github.com",
+  "https://mcp.slack.com",
+  "https://mcp.linear.app",
+  "opengeni",
+];
+/** Whether a notification offers Approve for a call of a tool on this server. */
+const offered = (server: string | undefined, toolName: string, args: object = { id: "1" }) =>
+  approvableUnseen(
+    saved(toolName, args, { knownHarmless: toolKnownToReachNobody(server, toolName) }),
+  );
+
 test("a tool nobody here knows is approved on its card, however harmless it reads", () => {
   for (const toolName of [
     "launch_campaign",
@@ -35,16 +57,48 @@ test("a tool nobody here knows is approved on its card, however harmless it read
     "Create_Draft",
     "acme_create_label",
     "constructor",
-  ]) {
-    const review = saved(toolName, { id: "1" });
-    expect([toolName, approvableUnseen(review)]).toEqual([toolName, false]);
-  }
-  // Its name gives nothing away, so reading it was never enough.
-  for (const toolName of ["launch_campaign", "transfer_funds", "delete_customer"])
-    expect([toolName, readsAsReachingNobody(saved(toolName, { id: "1" }))]).toEqual([
+  ])
+    expect([toolName, SERVERS.filter((server) => offered(server, toolName))]).toEqual([
       toolName,
-      true,
+      [],
     ]);
+  // An older server says nothing about the tool.
+  expect(approvableUnseen(saved("create_label", { name: "Receipts" }))).toBe(false);
+});
+
+test("a known name on another server says nothing", () => {
+  expect(offered(GMAIL, "create_label", { name: "Receipts" })).toBe(true);
+  for (const server of [
+    undefined,
+    "",
+    "constructor",
+    "opengeni",
+    CALENDAR,
+    "https://mail.example.com",
+    "http://gmailmcp.googleapis.com",
+    "https://gmailmcp.googleapis.com.example.com",
+  ])
+    expect([server, offered(server, "create_label", { name: "Receipts" })]).toEqual([
+      server,
+      false,
+    ]);
+  // Opengeni's own tools aren't known by an address somebody can choose.
+  expect(offered("opengeni", "session_get")).toBe(true);
+  expect(offered("https://opengeni", "session_get")).toBe(false);
+});
+
+test("a server is known by its address, whatever its path and account", () => {
+  for (const [url, server] of [
+    ["https://gmailmcp.googleapis.com/mcp/v1", GMAIL],
+    ["HTTPS://GmailMCP.googleapis.com:443/mcp/v1?x=1", GMAIL],
+    ["https://gmailmcp.googleapis.com@mail.example.com/mcp", "https://mail.example.com"],
+    ["https://mail.example.com/https://gmailmcp.googleapis.com", "https://mail.example.com"],
+    ["not a url", undefined],
+    [undefined, undefined],
+  ] as const)
+    expect([url, toolServerAddress(url)]).toEqual([url, server]);
+  expect(toolReviewContextFromSchema({}, { kind: "gmail", server: GMAIL }).server).toBe(GMAIL);
+  expect(toolReviewContextFromSchema({}, { kind: "generic" })).not.toHaveProperty("server");
 });
 
 test("what others see and what removes something is approved on its card", () => {
@@ -66,32 +120,38 @@ test("what others see and what removes something is approved on its card", () =>
     "me_deletemessages",
     "me_deletemailfolders",
   ])
-    expect([toolName, approvableUnseen(saved(toolName, { id: "1" }))]).toEqual([toolName, false]);
+    expect([toolName, SERVERS.filter((server) => offered(server, toolName))]).toEqual([
+      toolName,
+      [],
+    ]);
 });
 
 test("ordinary work that reaches nobody keeps its button", () => {
-  for (const [toolName, args] of [
-    ["create_draft", { subject: "Plan", body: "Hi" }],
-    ["create_label", { name: "Receipts" }],
-    ["batch_modify_messages", { messageIds: ["m1", "m2"], removeLabelIds: ["INBOX"] }],
-    ["modify_message", { messageId: "m1", addLabelIds: ["STARRED"] }],
-    ["label_message", { messageId: "m1", labelIds: ["Label_1"] }],
-    ["github_repository_attach", { repository: "acme/web" }],
-    ["me_createmessages", { body: { subject: "Plan" } }],
-    ["session_get", { sessionId: "s1", workspaceId: "w2" }],
-    ["session_events", { sessionId: "s1", workspaceId: "w2" }],
-    ["search_opengeni", { query: "plan" }],
-    ["read_wiki_structure", { repoName: "acme/web" }],
+  for (const [server, toolName, args] of [
+    [GMAIL, "create_draft", { subject: "Plan", body: "Hi" }],
+    [GMAIL, "create_label", { name: "Receipts" }],
+    [GMAIL, "batch_modify_messages", { messageIds: ["m1", "m2"], removeLabelIds: ["INBOX"] }],
+    [GMAIL, "modify_message", { messageId: "m1", addLabelIds: ["STARRED"] }],
+    [GMAIL, "label_message", { messageId: "m1", labelIds: ["Label_1"] }],
+    ["https://graph.microsoft.com", "me_createmessages", { body: { subject: "Plan" } }],
+    ["https://api.github.com", "issues_list", { repository: "acme/web" }],
+    ["https://docs.opengeni.ai", "search_opengeni", { query: "plan" }],
+    ["https://mcp.deepwiki.com", "read_wiki_structure", { repoName: "acme/web" }],
+    ["opengeni", "github_repository_attach", { repository: "acme/web" }],
+    ["opengeni", "session_get", { sessionId: "s1", workspaceId: "w2" }],
+    ["opengeni", "session_events", { sessionId: "s1", workspaceId: "w2" }],
   ] as const)
-    expect([toolName, approvableUnseen(saved(toolName, args))]).toEqual([toolName, true]);
+    expect([toolName, offered(server, toolName, args)]).toEqual([toolName, true]);
 });
 
 test("a known tool that names a person still opens its card", () => {
-  for (const [toolName, args] of [
-    ["create_draft", { to: ["kari@example.com"], subject: "Plan" }],
-    ["create_event", { title: "Lunch", attendees: ["kari@example.com"] }],
-  ] as const)
-    expect([toolName, approvableUnseen(saved(toolName, args))]).toEqual([toolName, false]);
+  for (const [server, toolName, args] of [
+    [GMAIL, "create_draft", { to: ["kari@example.com"], subject: "Plan" }],
+    [CALENDAR, "create_event", { title: "Lunch", attendees: ["kari@example.com"] }],
+  ] as const) {
+    expect(toolKnownToReachNobody(server, toolName)).toBe(true);
+    expect([toolName, offered(server, toolName, args)]).toEqual([toolName, false]);
+  }
 });
 
 test("labels that move mail to Trash or Spam are a deletion", () => {
@@ -107,27 +167,27 @@ test("labels that move mail to Trash or Spam are a deletion", () => {
     ["modify_message", { messageId: "m1", labels: { add: ["TRASH"] } }],
     ["label_message", { messageId: "m1", labelIds: ["TRASH"] }],
   ] as const)
-    expect([args, approvableUnseen(saved(toolName, args))]).toEqual([args, false]);
+    expect([args, offered(GMAIL, toolName, args)]).toEqual([args, false]);
   // Taking mail out of Trash removes nothing.
   const back = { messageId: "m1", removeLabelIds: ["TRASH"] };
-  expect(approvableUnseen(saved("modify_message", back))).toBe(true);
+  expect(offered(GMAIL, "modify_message", back)).toBe(true);
   // Which mail it is about needn't be listed.
   const ids = Array.from({ length: 200 }, (_, index) => `message-${index}`);
   const archive = { messageIds: ids, removeLabelIds: ["INBOX"] };
-  expect(approvableUnseen(saved("batch_modify_messages", archive))).toBe(true);
+  expect(offered(GMAIL, "batch_modify_messages", archive)).toBe(true);
 });
 
 test("an app action follows the server's word in a notification, never in the inbox", () => {
   const ask = (fields: Partial<ToolActionReview>) =>
     saved("admin_action_call", {}, { title: "Start a new chat?", fields: [], ...fields });
-  expect(approvableUnseen(ask({}))).toBe(true);
-  expect(approvableUnseen(ask({ approveOnCard: true }))).toBe(false);
-  // A deletion never, also where the server is older and says nothing more.
-  expect(approvableUnseen(ask({ changeKind: "delete" }))).toBe(false);
-  expect(toolReviewReach(ask({ approveOnCard: true })).complete).toBe(true);
+  expect(approvableUnseen(ask({ knownHarmless: true }))).toBe(true);
+  // A server that says nothing about it may be older.
+  expect(approvableUnseen(ask({}))).toBe(false);
+  expect(approvableUnseen(ask({ knownHarmless: true, changeKind: "delete" }))).toBe(false);
+  expect(toolReviewReach(ask({})).complete).toBe(true);
 });
 
-const needsCard = (id: string, body?: unknown) => appActionNeedsCard({ id, body });
+const needsCard = (id: string, body?: unknown) => !appActionKnownHarmless({ id, body });
 
 test("only app actions known to be harmless can be approved unseen", () => {
   for (const id of [
@@ -172,7 +232,7 @@ test("only app actions known to be harmless can be approved unseen", () => {
     "",
   ])
     expect([id, needsCard(id)]).toEqual([id, true]);
-  expect(appActionNeedsCard(null)).toBe(true);
+  expect(appActionKnownHarmless(null)).toBe(false);
 });
 
 test("a new chat opens its card when it brings more than what starts it", () => {
@@ -208,6 +268,23 @@ test("a new chat opens its card when it brings more than what starts it", () => 
   // A request that isn't an object can't be read.
   expect(needsCard("createSession", JSON.stringify(usual))).toBe(true);
   expect(needsCard("createSession", [])).toBe(true);
+});
+
+test("archiving a chat keeps its button with every field its request takes", () => {
+  const id = crypto.randomUUID();
+  const body = {
+    archived: true,
+    confirmActiveSubChats: [id],
+    confirmKeepLive: [id],
+    clientEventId: "e1",
+    mode: "pause_and_archive",
+    confirmPause: true,
+    expectedVersion: 3,
+  };
+  expect(UpdateSessionArchiveRequest.parse(body)).toEqual(body as never);
+  expect(Object.keys(body).sort()).toEqual(Object.keys(UpdateSessionArchiveRequest.shape).sort());
+  expect(needsCard("updateSessionArchive", body)).toBe(false);
+  expect(needsCard("updateSessionArchive", { ...body, somethingNew: true })).toBe(true);
 });
 
 test("a copy of a chat opens its card unless it is private", () => {

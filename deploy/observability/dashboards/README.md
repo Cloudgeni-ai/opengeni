@@ -35,7 +35,10 @@ on the full window.
 The API Latency dashboard also selects one exact deployment, then a method and
 route (session creation by default). Successful latency uses the bounded
 `status_class="2xx"` histogram label; 1xx through 5xx and `unknown` are separate
-series. Existing all-status queries remain valid by summing away that label.
+series. Existing all-status queries remain valid by summing away that label,
+except that a query for one route no longer includes its quick refusals:
+requests refused with a 4xx in under a second share `route="rejected"` in this
+histogram. Count refusals per route with `opengeni_http_requests_total`.
 Success-only history starts when the new emitter is deployed and covers only
 updated processes during a mixed rollout. Never compare a success-only P95 with
 an older all-status P95. The adjacent counts and exact ≤500 ms bucket fraction
