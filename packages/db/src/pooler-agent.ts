@@ -361,7 +361,8 @@ export async function anotherPoolerServes(
 
 /**
  * While the Service still lists this pod beside another, one look reaches the
- * other by chance. This many in a row, 1.5 s at the usual pause, rarely all do.
+ * other by chance. Asking for this many in a row, 1.5 s at the usual pause, makes
+ * leaving too early less likely; it doesn't rule it out.
  */
 const LOOKS_IN_A_ROW = 4;
 

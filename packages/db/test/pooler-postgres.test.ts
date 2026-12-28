@@ -404,11 +404,14 @@ describe("the pooler restarts while clients work", () => {
 
   test("an evicted pooler keeps serving while the Service still sends it connections", async () => {
     const service = await startTestService(0);
+    // The agent's looks take turns by themselves, however often clients connect.
+    const agentService = await startTestService(0);
     const second = await startTestPooler(shared.appUrl);
     const first = await startTestPooler(shared.appUrl, {
-      OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}`,
+      OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${agentService.port}`,
     });
     service.pointTo(first.port, second.port);
+    agentService.pointTo(first.port, second.port);
     try {
       const drained = first.drain();
       await Bun.sleep(5_000);
@@ -418,10 +421,11 @@ describe("the pooler restarts while clients work", () => {
       }
       expect(first.agentLog()).not.toContain("drained");
       service.pointTo(second.port);
+      agentService.pointTo(second.port);
       await drained;
       expect(stopped(first).nextPooler).toBe(true);
     } finally {
-      await service.close();
+      await Promise.all([service.close(), agentService.close()]);
       await Promise.all([first.close(), second.close()]);
     }
   }, 60_000);
