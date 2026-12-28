@@ -11,6 +11,7 @@
 // `useRecorder` and the reading hooks come from `@opengeni/react/recordings`.
 import { useMemo } from "react";
 import { PermissionsAndroid, Platform } from "react-native";
+import { keepTimersInBackground } from "../background-timers";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { Directory, File, Paths } from "expo-file-system";
 import * as Crypto from "expo-crypto";
@@ -50,7 +51,9 @@ export {
 
 /** The native capture module, or null in a build without it (Expo Go, web). */
 export function nativeAudioCapture(): NativeAudioCapture | null {
-  return requireOptionalNativeModule<NativeAudioCapture>("OpenGeniAudioCapture");
+  const native = requireOptionalNativeModule<NativeAudioCapture>("OpenGeniAudioCapture");
+  if (native) keepTimersInBackground();
+  return native;
 }
 
 /** {@link RecordingFileSystem} on expo-file-system. */

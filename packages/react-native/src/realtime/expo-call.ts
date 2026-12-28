@@ -1,5 +1,6 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { Platform } from "react-native";
+import { keepTimersInBackground } from "../background-timers";
 import {
   parseNativeCallEvent,
   parseNativeIncomingCall,
@@ -69,6 +70,7 @@ export function createExpoCallAdapter(
 ): NativeCallAdapter | null {
   const native = requireOptionalNativeModule<OpenGeniCallNativeModule>("OpenGeniCall");
   if (!native) return null;
+  keepTimersInBackground();
   native.configure(options.includeInRecents ?? true);
   const ios = Platform.OS === "ios";
   const capabilities = ios ? null : (native.capabilities?.() ?? null);
