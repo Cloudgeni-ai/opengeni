@@ -30,7 +30,7 @@ import {
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { sql } from "drizzle-orm";
+import { sql as statement } from "drizzle-orm";
 import { createCodeCallAnswerActivities } from "../src/activities/code-call-answers";
 import { createSessionArchiveActivities } from "../src/activities/session-archive";
 import type { ActivityServices } from "../src/activities/types";
@@ -373,9 +373,9 @@ describe("answers of finished code calls", () => {
     const rowsRead = async (work: (db: typeof client.db) => Promise<unknown>) =>
       await client.db.transaction(async (tx) => {
         // What a statement gets once its connection has run it a few times.
-        await tx.execute(sql`set local plan_cache_mode = force_generic_plan`);
+        await tx.execute(statement`set local plan_cache_mode = force_generic_plan`);
         await work(tx as unknown as typeof client.db);
-        const [stats] = (await tx.execute(sql`
+        const [stats] = (await tx.execute(statement`
           select (seq_tup_read + idx_tup_fetch)::integer as rows from pg_stat_xact_user_tables
           where relname = 'session_attempt_codemode_calls'`)) as unknown as { rows: number }[];
         return stats!.rows;
