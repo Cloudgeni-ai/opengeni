@@ -9,8 +9,10 @@ import {
   createSession,
   deleteSessionTreeIfQuiescent,
   initializeSessionStartAtomically,
+  linkSessionEventFile,
   listSessionEventPage,
   readSessionEventStorageGapEnd,
+  readSessionEventsToStore,
   toPostgresLosslessJson,
   unarchiveSession,
 } from "@opengeni/db";
@@ -270,6 +272,18 @@ function worker(input: {
   };
 }
 
+const scrubIn = (storage: object) => (chat: Chat, dryRun: boolean) =>
+  runSessionSecretRedaction(
+    client.db,
+    { accountId: chat.accountId, workspaceId: chat.workspaceId },
+    {
+      sessionIds: [chat.sessionId],
+      matchers: [secretRedactionMatcherForValue(TOKEN, "secret:test/token")!],
+      dryRun,
+      storage: storage as unknown as ObjectStorage,
+    },
+  );
+
 describe("old technical events of live chats", () => {
   test("compare writes and checks the files, and every row stays", async () => {
     const chat = await chatWithEvents([...ANSWER, ...ANSWER]);
@@ -321,19 +335,33 @@ describe("old technical events of live chats", () => {
     ).toBe(next.sequence - 1);
   }, 120_000);
 
-  test("text without its whole message and failed start-up phases stay", async () => {
+  test("text without its whole message and what says why a turn failed stay", async () => {
+    const { storage } = memoryStorage();
+    // The model never answered: the started row stays too, since the timeline
+    // draws the failure from both.
+    const silent = await chatWithEvents([
+      ["agent.model.request", { phase: "started" }],
+      ["agent.model.request", { phase: "timed_out", durationMs: 30_000 }],
+    ]);
+    expect(await worker({ mode: "move", storage }).events()).toMatchObject({ movedEvents: 0 });
+    expect((await typesOf(silent)).filter((type) => type === "agent.model.request")).toHaveLength(
+      2,
+    );
+
     const chat = await chatWithEvents([
       ["agent.message.delta", { text: "cut off", messageId: "m2" }],
       ["agent.message.delta", { text: "no message" }],
       ["turn.startup.phase.failed", { phase: "model" }],
-      ["agent.model.request", { phase: "failed" }],
+      ["agent.model.request", { phase: "started" }],
+      ["agent.model.request", { phase: "timed_out", durationMs: 30_000 }],
+      ["agent.model.request", { phase: "failed", error: "\u0000 refused" }],
+      ["agent.model.usage", { inputTokens: 10 }],
     ]);
-    const { storage } = memoryStorage();
     expect(await worker({ mode: "move", storage }).events()).toMatchObject({ movedEvents: 1 });
     const left = await typesOf(chat);
     expect(left.filter((type) => type === "agent.message.delta")).toHaveLength(2);
     expect(left).toContain("turn.startup.phase.failed");
-    expect(left).not.toContain("agent.model.request");
+    expect(left.filter((type) => type === "agent.model.request")).toHaveLength(2);
   }, 120_000);
 
   test("off, a recent event and a turn that has not ended stop the walk", async () => {
@@ -513,25 +541,15 @@ describe("old technical events of live chats", () => {
 
   test("a secret scrub reaches moved and compared events", async () => {
     const secret: [string, Payload][] = [
-      ["agent.model.request", { phase: "failed", error: `token ${TOKEN}` }],
-      ["agent.model.request", { phase: "failed", error: `\u0000 token ${TOKEN}` }],
-      ["agent.model.request", { phase: "completed" }],
+      ["agent.model.request", { phase: "completed", model: `token ${TOKEN}` }],
+      ["agent.model.request", { phase: "completed", model: `\u0000 token ${TOKEN}` }],
+      ["agent.model.request", { phase: "first_byte" }],
     ];
     const { objects, storage } = memoryStorage();
+    const scrub = scrubIn(storage);
     const moved = await chatWithEvents(secret);
     await worker({ mode: "move", storage }).events();
     const [old] = await filesOf(moved);
-    const scrub = (chat: Chat, dryRun: boolean) =>
-      runSessionSecretRedaction(
-        client.db,
-        { accountId: chat.accountId, workspaceId: chat.workspaceId },
-        {
-          sessionIds: [chat.sessionId],
-          matchers: [secretRedactionMatcherForValue(TOKEN, "secret:test/token")!],
-          dryRun,
-          storage: storage as unknown as ObjectStorage,
-        },
-      );
     expect((await scrub(moved, true)).tables.technical_event_files).toEqual({
       rowsMatched: 2,
       rowsChanged: 0,
@@ -555,4 +573,52 @@ describe("old technical events of live chats", () => {
       movedEvents: 3,
     });
   }, 180_000);
+
+  test("a secret scrub waits for a file that is being linked", async () => {
+    const chat = await chatWithEvents([
+      ["agent.model.request", { phase: "first_byte", model: `token ${TOKEN}` }],
+    ]);
+    const { storage } = memoryStorage();
+    await worker({ mode: "compare", storage }).events();
+    // Back to just before the link: the file is written and read back.
+    const [file] = await shared.admin<{ id: string; bytes: number; sha256: string }[]>`
+      select id::text as id, bytes::float8 as bytes, sha256 from session_event_files
+      where session_id = ${chat.sessionId}`;
+    const [stored] = await shared.admin<{ through: number }[]>`
+      select stored_through as through from session_event_storage
+      where session_id = ${chat.sessionId}`;
+    await direct(async (sql) => {
+      await sql`update session_event_files set compared_at = null, bytes = null, sha256 = null
+        where session_id = ${chat.sessionId}`;
+      await sql`update session_event_storage set stored_through = 0
+        where session_id = ${chat.sessionId}`;
+    });
+    const due = (await eventsOf(chat))
+      .filter((event) => isTechnical(event.type))
+      .map((event) => ({ sequence: event.sequence, storedBytes: 1 }));
+    let scrubbed: ReturnType<ReturnType<typeof scrubIn>> | undefined;
+    async function* pages() {
+      for await (const event of readSessionEventsToStore(client.db, chat, due)) yield [event];
+      // Every row is compared; now the scrub changes the rows and lists the files.
+      scrubbed = scrubIn(storage)(chat, false);
+      const deadline = Date.now() + 30_000;
+      while (JSON.stringify(await eventsOf(chat)).includes(TOKEN) && Date.now() < deadline) {
+        await Bun.sleep(20);
+      }
+      await Bun.sleep(300);
+    }
+    await linkSessionEventFile(
+      client.db,
+      chat,
+      file!,
+      { after: 0, through: stored!.through, events: due.length },
+      pages(),
+    );
+    const report = await scrubbed!;
+    expect(report.failures).toEqual([]);
+    expect(report.tables.technical_event_files).toMatchObject({ rowsChanged: 1 });
+    expect((await scrubIn(storage)(chat, true)).tables.technical_event_files).toMatchObject({
+      rowsMatched: 0,
+    });
+  }, 120_000);
 });

@@ -232,6 +232,7 @@ export {
   type ListSessionEventPageOptions,
   type SessionEventPage,
   readSessionEventStorageGapEnd,
+  readSessionEventStorageGapEnds,
   listSessionEventPage,
   type SessionEventConversationTurn,
   listSessionEventConversationBookkeeping,

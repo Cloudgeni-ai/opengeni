@@ -15,7 +15,11 @@ import type { SessionArchiveScope } from "./session-archive";
  * archive: archiving and restoring leave them where they are.
  */
 
-/** Read only while their turn runs. Deltas only once the whole message is stored. */
+/**
+ * Read only while their turn runs. Deltas only once the whole message is
+ * stored, and no request that failed or whose turn the model never answered:
+ * the timeline shows those.
+ */
 const TECHNICAL_EVENT_TYPES = [
   "agent.model.request",
   "turn.startup.phase.started",
@@ -123,8 +127,9 @@ export async function readSessionEventsStoredThrough(
  * The walk stops before the first event that is younger than `before`, and
  * before a technical event whose turn has not ended for good. `through` is how
  * far it came, `ended` whether it stopped there rather than at its limits.
- * A delta whose message was never completed is the only copy of its text: it
- * is passed over and stays.
+ * A delta whose message was never completed is the only copy of its text, and
+ * the requests of a turn that the model never answered say why. They are passed
+ * over and stay, as does every request that failed or timed out.
  */
 export async function listSessionEventsToStore(
   db: Database,
@@ -141,7 +146,10 @@ export async function listSessionEventsToStore(
     }>(
       tx,
       sql`with scanned as materialized (
-          select e.sequence, e.type, e.turn_id, e.created_at, e.payload ->> 'messageId' as message_id,
+          select e.sequence, e.type, e.turn_id, e.created_at,
+            -- Only for these types: other payloads can be large and are never unpacked.
+            case e.type when 'agent.message.delta' then e.payload ->> 'messageId'
+              when 'agent.model.request' then e.payload ->> 'phase' end as detail,
             pg_column_size(e.payload)::bigint as size
           from session_events e
           where e.workspace_id = ${scope.workspaceId}::uuid and e.session_id = ${scope.sessionId}::uuid
@@ -162,14 +170,31 @@ export async function listSessionEventsToStore(
           where c.workspace_id = ${scope.workspaceId}::uuid and c.session_id = ${scope.sessionId}::uuid
             and c.type = 'agent.message.completed'
             and c.turn_id in (select turn_id from scanned where type = 'agent.message.delta')
+        ), answered as materialized (
+          select t.turn_id from (
+            select distinct turn_id from scanned where type = 'agent.model.request'
+          ) t
+          where exists (
+            select 1 from session_events a
+            where a.workspace_id = ${scope.workspaceId}::uuid and a.turn_id = t.turn_id
+              and a.session_id = ${scope.sessionId}::uuid
+              and a.type in ('agent.model.usage', 'agent.message.completed', 'agent.toolCall.created')
+          ) or exists (
+            select 1 from session_events a
+            where a.workspace_id = ${scope.workspaceId}::uuid and a.turn_id = t.turn_id
+              and a.session_id = ${scope.sessionId}::uuid and a.type = 'agent.model.request'
+              and a.payload ->> 'phase' in ('first_byte', 'first_event')
+          )
         ), due as (
           select e.sequence, e.size,
             sum(e.size) over (order by e.sequence) - e.size as before_it
           from scanned e
           where e.type = any(${types}) and e.turn_id is not null
             and e.sequence < coalesce((select sequence from stop), 2147483647)
-            and (e.type <> 'agent.message.delta' or (e.turn_id, e.message_id) in
+            and (e.type <> 'agent.message.delta' or (e.turn_id, e.detail) in
               (select turn_id, message_id from messages where message_id is not null))
+            and (e.type <> 'agent.model.request' or (e.detail not in ('failed', 'timed_out')
+              and e.turn_id in (select turn_id from answered)))
         )
         select (select sequence from stop) as stop,
           (select max(sequence) from scanned) as last,
@@ -261,6 +286,9 @@ export async function linkSessionEventFile(
   pages: AsyncIterable<readonly StoredSessionEvent[]>,
 ): Promise<{ events: number; eventChars: number }> {
   return await inChat(db, scope, async (tx) => {
+    // A secret scrub lists the files under the same lock, after it has changed
+    // the rows. So it sees this file, or this compares with the changed rows.
+    await tx.execute(sql`select 1 from session_event_storage where ${own(scope)} for update`);
     let events = 0;
     let same = 0;
     let eventChars = 0;
@@ -324,20 +352,25 @@ export async function postponeSessionEventStorage(
   });
 }
 
-/** A chat's compared files, oldest events first. */
+/**
+ * A chat's compared files, oldest events first. Waits for a file that is being
+ * linked, so that one is listed too.
+ */
 export async function listSessionEventFiles(
   db: Database,
   scope: SessionArchiveScope,
 ): Promise<SessionEventFile[]> {
-  const rows = await inChat(db, scope, async (tx) =>
-    rawRows<Omit<SessionEventFile, "movedAt"> & { movedAt: Date | string | null }>(
+  const rows = await inChat(db, scope, async (tx) => {
+    // On its own: a statement doesn't see what was committed while it waited.
+    await tx.execute(sql`select 1 from session_event_storage where ${own(scope)} for share`);
+    return await rawRows<Omit<SessionEventFile, "movedAt"> & { movedAt: Date | string | null }>(
       tx,
       sql`select id::text as id, object_key as "objectKey", first_sequence as "firstSequence",
           events, bytes::float8 as bytes, sha256, moved_at as "movedAt"
         from session_event_files where ${own(scope)} and compared_at is not null
         order by first_sequence, id`,
-    ),
-  );
+    );
+  });
   return rows.map((row) => ({ ...row, movedAt: row.movedAt ? new Date(row.movedAt) : null }));
 }
 

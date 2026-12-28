@@ -821,14 +821,19 @@ from PostgreSQL too, once they are old. It is off by default:
 | `OPENGENI_TECHNICAL_EVENT_AFTER_DAYS` | 14 | Age of an event before it may be written |
 
 Event lists and streams then step over the missing sequence numbers, as they do
-in an archived chat. These stay in the database:
+in an archived chat. In a compact conversation read, the event before such a gap
+covers it with `coveredThrough`, so the web chat doesn't offer steps that are not
+there. These stay in the database:
 
 - `turn.event.rejected_late`, which counts towards credit totals
 - `codex.credential.selected`, which usage facts are repaired from
 - `system.update.*`, which later deliveries and duplicate checks read
 - `agent.reasoning.delta` and `sandbox.command.output.delta`, the only copy of
   text that people see
-- a delta whose message was never completed, and `turn.startup.phase.failed`
+- a delta whose message was never completed
+- `turn.startup.phase.failed`, every `agent.model.request` with the phase `failed` or
+  `timed_out`, and all requests of a turn that the model never answered: the web chat
+  shows why the turn has no answer
 
 **How it is proved.** The storage maintenance run walks each chat's events in
 order, 20,000 at a time. It stops before the first event that is too young, and
