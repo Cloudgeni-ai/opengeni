@@ -270,6 +270,7 @@ describe("cut-polling quiet return for servers, watchers and prompts", () => {
       "\u001b]0;my title\u0007$ ",
       "\u001b]0;my title\u001b\\$ ",
       "\u001b]8;;https://example.com\u001b\\docs\u001b]8;;\u001b\\ Continue? ",
+      "\u001b]133;A\u001b\\~/x > \u001b]133;B\u001b\\",
     ]) {
       expect(looksLikeInputPrompt(prompt)).toBe(true);
     }
