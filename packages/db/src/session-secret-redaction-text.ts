@@ -344,35 +344,40 @@ export function replaceJsonMembers(
 
 const CODEC_SUFFIX = "_codec_version";
 
+/** The column with a content column's codec version, and whether it holds text rather than JSON. */
+export type EncodedColumn = { codec: string; text: boolean };
+
 /**
  * Redact a database row written as JSON (`row_to_json`, as in the session
- * archive bundle). A column with a `<column>_codec_version` of 1 is decoded
- * and re-encoded through the lossless codec; `textColumns` names the columns
- * stored as text rather than JSON, which use the text form of the codec.
+ * archive bundle). A column whose codec version is 1 is decoded and re-encoded
+ * through the lossless codec. `encoded` says where each column's version is,
+ * since several columns can share one. For any other column, such as one that
+ * only older bundles have, it is `<column>_codec_version`.
  */
 export function redactJsonRowText(
   json: string,
-  textColumns: ReadonlySet<string>,
+  encoded: ReadonlyMap<string, EncodedColumn>,
   matchers: readonly SecretRedactionMatcher[],
 ): SecretRedactionTextResult {
   if (!json.includes(`${CODEC_SUFFIX}"`)) return redactJsonText(json, null, matchers);
   const members = jsonObjectMembers(json);
-  const codecs = new Map<string, number>();
+  const encodedBy = new Set<string>();
   for (const member of members) {
     if (!member.key.endsWith(CODEC_SUFFIX)) continue;
     const version = Number(json.slice(member.start, member.end));
-    if (version === LOSSLESS_CONTENT_CODEC_VERSION) {
-      codecs.set(member.key.slice(0, -CODEC_SUFFIX.length), version);
-    }
+    if (version === LOSSLESS_CONTENT_CODEC_VERSION) encodedBy.add(member.key);
   }
-  if (codecs.size === 0) return redactJsonText(json, null, matchers);
+  if (encodedBy.size === 0) return redactJsonText(json, null, matchers);
   const replacements: { member: JsonObjectMember; text: string }[] = [];
   let matches = 0;
   for (const member of members) {
     const text = json.slice(member.start, member.end);
-    const codec = codecs.get(member.key) ?? null;
+    const column = encoded.get(member.key);
+    const codec = encodedBy.has(column?.codec ?? member.key + CODEC_SUFFIX)
+      ? LOSSLESS_CONTENT_CODEC_VERSION
+      : null;
     let result: SecretRedactionTextResult;
-    if (codec !== null && textColumns.has(member.key) && text.startsWith('"')) {
+    if (codec !== null && column?.text && text.startsWith('"')) {
       const stored = redactStoredText(JSON.parse(text) as string, codec, matchers);
       result =
         stored.matches === 0
