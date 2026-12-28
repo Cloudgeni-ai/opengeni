@@ -852,6 +852,7 @@ function registerSessionReadTools(
                 withStoredToolCalls(
                   deps,
                   "agent_event_read",
+                  { workspaceId: grant.workspaceId, sessionId },
                   () =>
                     listSessionEventSlices(
                       deps.db,
@@ -860,12 +861,6 @@ function registerSessionReadTools(
                       options,
                       (legacyOptions) =>
                         listSessionEventPage(deps.db, grant.workspaceId, sessionId, legacyOptions),
-                    ),
-                  (slices) =>
-                    slices.events.filter((event) =>
-                      event.type === "agent.toolCall.output"
-                        ? options.includeOutput
-                        : options.includeArguments,
                     ),
                 ),
             );
@@ -919,6 +914,7 @@ function registerSessionReadTools(
           const dbPage = await withStoredToolCalls(
             deps,
             "agent_event_read",
+            { workspaceId: grant.workspaceId, sessionId },
             () =>
               listSessionEventPage(deps.db, grant.workspaceId, sessionId, {
                 after: after ?? 0,
@@ -937,7 +933,6 @@ function registerSessionReadTools(
                 ...(latestClass ? { authoritativeLatest: true } : {}),
                 maxBytes: SESSION_EVENT_MCP_MAX_BYTES * 4,
               }),
-            (page) => (payloadMode === "full" ? page.events : []),
           );
           if (requestedResultMode === "compact") {
             const event = dbPage.events[0];

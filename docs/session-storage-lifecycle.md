@@ -958,16 +958,19 @@ compares it with the rows and moves them out again.
 
 Opening an old chat asks for neither arguments nor results. Opening its steps asks for
 results as previews, but for arguments in full, so large arguments come back then.
-So do results that a row draws in full, such as pictures. If object storage is
+So do results that a row draws in full, such as pictures and lists of hits. If object storage is
 down or the database can't be written, only the full read fails, with a 503.
 
 **What it would bring back** is known before `move` is turned on. In `compare` and `move`,
 `opengeni_stored_tool_calls_read_total` and `opengeni_stored_tool_call_chars_read_total`
 count, by `reader` and `content`, the calls whose files a full read has put back, or would
-have. `content` is what was asked for: `arguments`, `picture`, `run_on` or any other `result`.
-The rest of the same files is `neighbour`. Each file counts once per 14 days, so a neighbour
+have. Every reader names the calls it needs whole, also those it then has no room for.
+`content` is what was asked for: `arguments`, `run_on`, `picture` or any other `result`. The
+rest of the same files is `neighbour`. Each file counts once per 14 days, so a neighbour
 that someone asks for later is still counted as one: keeping neighbours out would save at
-most that much. Compare the counts with the characters the pass says it stored.
+most that much. In `compare` an opened row counts when its tool draws the whole result
+(`RESULT_DRAWING_TOOLS`). That includes `run_on`, which only apps that aren't updated still
+ask for. Compare the counts with the characters the pass says it stored.
 
 **How it is proved, and turning it on.** The steps are those of
 [old technical events](#old-technical-events), with files under

@@ -6,8 +6,8 @@ export type StoredChatRowsDeps = { db: Database; objectStorage?: ObjectStorage |
 /**
  * Put the content of these files back in the rows it came from, for a reader
  * that needs it (docs/session-storage-lifecycle.md). `unavailable` is what the
- * reader gets when object storage can't give a file back. Returns the files that
- * this call put back.
+ * reader gets when object storage can't give a file back. `onBack` gets
+ * each file that this call put back.
  */
 export async function putStoredChatRowsBack<Row>(
   deps: StoredChatRowsDeps,
@@ -18,8 +18,8 @@ export async function putStoredChatRowsBack<Row>(
     pages: (path: string) => AsyncIterable<Row[]>;
   },
   unavailable: (cause?: unknown) => Error,
-): Promise<string[]> {
-  const done: string[] = [];
+  onBack?: (fileId: string) => void,
+): Promise<void> {
   for (const file of await kind.files.list(deps.db, chat)) {
     if (!needed.has(file.id) || !file.movedAt) continue;
     if (!deps.objectStorage) throw unavailable();
@@ -31,11 +31,10 @@ export async function putStoredChatRowsBack<Row>(
     });
     try {
       if (await kind.files.putBack(deps.db, chat, file, kind.pages(spool.path))) {
-        done.push(file.id);
+        onBack?.(file.id);
       }
     } finally {
       await spool.dispose();
     }
   }
-  return done;
 }

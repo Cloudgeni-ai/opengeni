@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { SessionEvent } from "@opengeni/contracts";
 import { type SQL, type SQLWrapper, sql } from "drizzle-orm";
 
@@ -32,6 +33,38 @@ export class StoredToolCallsNeededError extends Error {
   ) {
     super("the full content of these old tool calls is in object storage");
     this.name = "StoredToolCallsNeededError";
+  }
+}
+
+/** A tool call that a read needed whole. */
+export type WholeToolCall = {
+  sequence: number;
+  type: string;
+  /** Absent when the read hasn't loaded it at this point. */
+  payload?: unknown;
+  /** Absent when the read doesn't know it. */
+  occurredAt?: Date | string;
+  /** The read asked for results as previews. */
+  preview: boolean;
+};
+
+const wholeReads = new AsyncLocalStorage<(call: WholeToolCall) => void>();
+
+/** Runs a read and names every tool call it needs whole, also those it then has no room for. */
+export const observeWholeToolCalls = <T>(
+  observe: (call: WholeToolCall) => void,
+  read: () => Promise<T>,
+): Promise<T> => wholeReads.run(observe, read);
+
+export function noteWholeToolCalls(
+  rows: readonly Omit<WholeToolCall, "preview">[],
+  preview = false,
+): void {
+  const observe = wholeReads.getStore();
+  if (!observe) return;
+  for (const row of rows) {
+    if (row.type !== "agent.toolCall.created" && row.type !== "agent.toolCall.output") continue;
+    observe({ ...row, preview });
   }
 }
 
@@ -94,7 +127,7 @@ const SHORT_JSON_MAX_CHARS = 1_536;
 export function shortJsonResult(payloadText: string): { path: string[]; text: string } | null {
   try {
     const first = firstText((JSON.parse(payloadText) as { output?: unknown }).output);
-    if (!first || !/^\s*[[{]/u.test(first.text) || first.text.includes('"artifactId"')) return null;
+    if (!first || !/^\s*[[{]/u.test(first.text) || /"artifactId\\*"/u.test(first.text)) return null;
     const value: unknown = JSON.parse(first.text);
     for (const [chars, entries] of [
       [1_024, 8],
@@ -124,9 +157,20 @@ function firstText(output: unknown): { path: string[]; text: string } | null {
   return null;
 }
 
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
 function shorter(value: unknown, chars: number, entries: number): unknown {
   if (typeof value === "string") {
     if (value.length <= chars) return value;
+    const inner = /^\s*[[{]/u.test(value) ? parsed(value) : undefined;
+    // JSON inside JSON is read the same way, so it stays JSON too.
+    if (inner !== undefined) return JSON.stringify(shorter(inner, chars, entries));
     // At white space, so that no part of a credential is left. The same words as
     // in a preview, which readers know.
     const head = value.slice(0, chars).replace(/\S+$/u, "");

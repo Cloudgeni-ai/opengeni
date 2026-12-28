@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
 // What the storage pass leaves in the row of an old JSON result.
+import { RESULT_DRAWING_TOOLS } from "../../db/src/session-tool-call-files";
 import { shortJsonResult } from "../../db/src/sessions/stored-payload";
 import { createOpenGeniText } from "../src/messages/runtime";
 import { toolRowPresentation } from "../src/timeline-model";
 import { buildTimeline } from "../src/timeline/projection";
 import { presentsToolOutputPreview } from "../src/timeline/tool-presentation";
+import { PRESENTERS_BY_NAME } from "../src/timeline/tool-presentation/presenters";
+import { defaultToolRegistry, rendersToolOutputPreview } from "../src/timeline/tool-renderers";
 import type { ToolCallItem } from "../src/timeline/types";
 
 const t = createOpenGeniText();
@@ -33,18 +36,22 @@ function versions(output: unknown): { whole: object; short: object } {
   return { whole, short };
 }
 
+const event = (sequence: number, type: SessionEvent["type"], payload: unknown): SessionEvent => ({
+  id: `e${sequence}`,
+  workspaceId: "w",
+  sessionId: "s",
+  sequence,
+  type,
+  payload,
+  occurredAt: new Date(sequence * 1_000).toISOString(),
+  clientEventId: null,
+  turnId: "t",
+});
+
+const workerRow = (events: SessionEvent[]) =>
+  buildTimeline(t, events).find((one) => one.kind === "worker");
+
 function row(name: string, output: object) {
-  const event = (sequence: number, type: SessionEvent["type"], payload: unknown): SessionEvent => ({
-    id: `e${sequence}`,
-    workspaceId: "w",
-    sessionId: "s",
-    sequence,
-    type,
-    payload,
-    occurredAt: new Date(sequence * 1_000).toISOString(),
-    clientEventId: null,
-    turnId: "t",
-  });
   const items = buildTimeline(t, [
     event(1, "agent.toolCall.created", { id: "c1", name, arguments: { skill: "s1" } }),
     event(2, "agent.toolCall.output", output),
@@ -72,6 +79,9 @@ test("a closed row says the same of an old JSON result as of the whole", () => {
       "failed",
     ],
     ["skill_read", text(skill), "complete"],
+    ["machines__run_on", text({ targetName: "build-host", output: long }), "complete"],
+    ["machines__run_on", { ...text(failure), isError: true }, "failed"],
+    ["knowledge_save", text({ entryId: "k1", body: long }), "complete"],
   ];
   for (const [name, output, status] of cases) {
     const { whole, short } = versions(output);
@@ -85,6 +95,47 @@ test("a closed row says the same of an old JSON result as of the whole", () => {
     expect(after.item.outputPreview).not.toBeNull();
     expect(presentsToolOutputPreview(after.item)).toBe(true);
   }
+});
+
+test("a worker that could not start still says why", () => {
+  // JSON inside JSON text.
+  for (const output of [
+    { type: "text", text: JSON.stringify({ isError: true, ...text(failure) }) },
+    { ...text({ result: JSON.stringify(failure) }), isError: true },
+  ]) {
+    const { whole, short } = versions(output);
+    const worker = (payload: object) =>
+      workerRow([
+        event(1, "agent.toolCall.created", {
+          id: "c1",
+          name: "session_create",
+          arguments: { initialMessage: "go" },
+        }),
+        event(2, "agent.toolCall.output", payload),
+      ]);
+    expect(worker(whole)).toMatchObject({ status: "failed" });
+    expect(worker(short)).toEqual(worker(whole));
+  }
+});
+
+test("the server knows every tool whose closed row needs the whole result", async () => {
+  const source = await Bun.file(
+    new URL("../src/timeline/tool-renderers.tsx", import.meta.url),
+  ).text();
+  const names = new Set([
+    ...[...source.matchAll(/\bname: "([a-z_]+)"/gu)].map(([, name]) => name!),
+    ...Object.keys(PRESENTERS_BY_NAME),
+    ...RESULT_DRAWING_TOOLS,
+  ]);
+  const { short } = versions(text({ rows: long }));
+  const drawing = [...names].filter((name) => {
+    const item = { ...row("mcp__issues__list", short).item, name, raw: undefined };
+    const web = rendersToolOutputPreview(defaultToolRegistry.resolve(item), item);
+    return !web || !presentsToolOutputPreview(item);
+  });
+  // Apps that aren't updated still ask for a `run_on` result.
+  const leaves = new Set([...drawing.map((name) => name.replace(/^.*__/u, "")), "run_on"]);
+  expect([...leaves].sort()).toEqual([...RESULT_DRAWING_TOOLS]);
 });
 
 test("a credential in an old JSON result is never cut in two", () => {

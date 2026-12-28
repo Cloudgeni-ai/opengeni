@@ -190,13 +190,7 @@ function reader(storage: object | null, mode: "compare" | "move" = "move") {
   return {
     counted,
     read: (chat: OldChat, options?: ListSessionEventPageOptions) =>
-      withStoredToolCalls(
-        deps,
-        "events_page",
-        () => page(chat, options),
-        (result) => result.events,
-        options?.toolOutputPreview,
-      ),
+      withStoredToolCalls(deps, "events_page", chat, () => page(chat, options)),
     /** Calls and characters by content. */
     counts: () => {
       const total: Record<string, [calls: number, chars: number]> = {};
@@ -205,7 +199,14 @@ function reader(storage: object | null, mode: "compare" | "move" = "move") {
       }
       return total;
     },
-    run: <T>(read: () => Promise<T>) => withStoredToolCalls(deps, "agent_event_read", read),
+    agentRead: (chat: OldChat) =>
+      withStoredToolCalls(deps, "agent_event_read", chat, () =>
+        listSessionEventSlices(client.db, chat.workspaceId, chat.sessionId, {
+          view: "tools",
+          includeTypes: ["agent.toolCall.output"],
+          includeOutput: true,
+        }),
+      ),
   };
 }
 
@@ -540,6 +541,70 @@ describe("old tool calls", () => {
     expect(counts().run_on![0]).toBe(2);
   }, 180_000);
 
+  test("compare counts the same as move for agents and for rows that draw their result", async () => {
+    const listed = () =>
+      JSON.stringify({ rows: Array.from({ length: 300 }, () => ({ id: crypto.randomUUID() })) });
+    const text = (value: string) => ({ content: [{ type: "text", text: value }] });
+    const chat = await chatWith([
+      created("r1", "machines__run_on", "{}"),
+      output("r1", text(listed())),
+      created("s1", "tool_invoke", JSON.stringify({ name: "docs__knowledge_search" })),
+      output("s1", text(listed())),
+      created("g1", "files__list", "{}"),
+      output("g1", text(listed())),
+      // Its preview is text alone, so its JSON can't stay readable there.
+      output("w1", { ...text(listed()), structuredContent: wide() }),
+    ]);
+    const { storage } = memoryStorage();
+    await worker("compare", storage, 1).pass();
+    const options: ListSessionEventPageOptions = {
+      includeTypes: ["agent.toolCall.output"],
+      toolOutputPreview: true,
+    };
+    const compared = reader(storage, "compare");
+    await compared.read(chat, options);
+    expect(compared.counts()).toEqual({
+      run_on: [1, expect.any(Number)],
+      result: [2, expect.any(Number)],
+    });
+
+    await shared.admin`update session_tool_call_files set put_back_at = null`;
+    await shared.admin`update session_tool_call_storage set check_after = now()`;
+    expect(await worker("move", storage, 1).pass()).toMatchObject({ movedRows: 4 });
+    const moved = reader(storage);
+    // As the row does: the preview, then its own result.
+    for (const event of (await moved.read(chat, options)).events) {
+      const { id, outputPreview } = event.payload as Payload;
+      expect(Boolean(outputPreview)).toBe(id !== "w1");
+      if (id === "r1" || id === "s1") {
+        await moved.read(chat, { after: event.sequence - 1, before: event.sequence + 1 });
+      }
+    }
+    expect(moved.counts()).toEqual(compared.counts());
+    expect((await shortened(chat)).map((row) => row.call)).toEqual(["g1"]);
+
+    const other = await chatWith();
+    await shared.admin`update session_tool_call_storage set check_after = now()`;
+    await worker("compare", storage).pass();
+    const before = reader(storage, "compare");
+    await before.agentRead(other);
+    expect(before.counts()).toEqual({
+      result: [3, expect.any(Number)],
+      neighbour: [3, expect.any(Number)],
+    });
+    await shared.admin`update session_tool_call_files set put_back_at = null
+      where session_id = ${other.sessionId}`;
+    await shared.admin`update session_tool_call_storage set check_after = now()`;
+    await worker("move", storage).pass();
+    expect(await shortened(other)).toHaveLength(LARGE);
+    const after = reader(storage);
+    await after.agentRead(other);
+    expect(after.counts()).toEqual(before.counts());
+    expect(new Set(after.counted.map((count) => count.reader))).toEqual(
+      new Set(["agent_event_read"]),
+    );
+  }, 180_000);
+
   test("storage that fails halfway through a page gives an error, and later the page", async () => {
     const chat = await chatWith();
     const whole = (await page(chat)).events;
@@ -554,7 +619,11 @@ describe("old tool calls", () => {
         return await storage.getObjectRange(input);
       },
     };
-    await expect(reader(failing).read(chat)).rejects.toMatchObject({ status: 503 });
+    const failed = reader(failing);
+    await expect(failed.read(chat)).rejects.toMatchObject({ status: 503 });
+    // What came back before it failed is counted.
+    const back = Object.values(failed.counts()).reduce((sum, [calls]) => sum + calls, 0);
+    expect(back).toBe(files.slice(0, -1).reduce((sum, file) => sum + file.calls, 0));
     await expect(reader(null).read(chat)).rejects.toMatchObject({ status: 503 });
     expect((await filesOf(chat)).map((file) => file.moved)).toEqual(
       files.map((_, index) => index === files.length - 1),
@@ -574,6 +643,7 @@ describe("old tool calls", () => {
         withStoredToolCalls(
           { db: readOnly.db, objectStorage: storage as unknown as ObjectStorage },
           "events_page",
+          chat,
           () => listSessionEventPage(readOnly.db, chat.workspaceId, chat.sessionId, {}),
         ),
       ).rejects.toMatchObject({ status: 503 });

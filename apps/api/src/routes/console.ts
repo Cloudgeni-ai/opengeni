@@ -367,6 +367,7 @@ export function registerConsoleRoutes(app: Hono, deps: ApiRouteDeps): void {
       withStoredToolCalls(
         deps,
         "console",
+        { workspaceId: workspace.id, sessionId: detail.summary.id },
         () =>
           listSessionEventPage(deps.db, workspace.id, detail.summary.id, {
             after: query.after,
@@ -375,7 +376,6 @@ export function registerConsoleRoutes(app: Hono, deps: ApiRouteDeps): void {
             payloadMode: "full",
             defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES,
           }),
-        (read) => read.events,
       ),
     );
     return c.json({

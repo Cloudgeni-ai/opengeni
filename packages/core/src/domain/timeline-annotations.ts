@@ -153,11 +153,8 @@ async function validateTimelineAnnotations(
     : DraftTimelineAnnotations.parse(annotations);
   const validated: DraftTimelineAnnotation[] = [];
   for (const annotation of parsed) {
-    const event = await withStoredToolCalls(
-      deps,
-      "annotation",
-      () => getSessionEvent(deps.db, workspaceId, annotation.source.eventId),
-      (found) => (found ? [found] : []),
+    const event = await withStoredToolCalls(deps, "annotation", { workspaceId, sessionId }, () =>
+      getSessionEvent(deps.db, workspaceId, annotation.source.eventId),
     );
     if (
       !event ||

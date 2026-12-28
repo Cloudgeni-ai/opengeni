@@ -1,11 +1,12 @@
-import type { SessionEvent } from "@opengeni/contracts";
 import {
   nestedPostgresSqlState,
   noteToolCallsRead,
+  observeWholeToolCalls,
   sessionToolCallFiles,
   shortJsonResult,
   StoredToolCallsNeededError,
   visibleChatScope,
+  type WholeToolCall,
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
 import { HTTPException } from "hono/http-exception";
@@ -48,86 +49,79 @@ const READ_ONLY_TRANSACTION = "25006";
 export async function withStoredToolCalls<T>(
   deps: StoredToolCallDeps,
   reader: StoredToolCallReader,
+  chat: { workspaceId: string; sessionId: string },
   read: () => Promise<T>,
-  eventsOf?: (result: T) => readonly SessionEvent[],
-  /** Whether `read` asks for results as previews. */
-  previews = false,
 ): Promise<T> {
   const rounds = new Map<string, number>();
   const putBack: string[] = [];
-  for (;;) {
-    try {
-      const result = await read();
-      if (eventsOf) await noteReads(deps, reader, eventsOf(result), previews, putBack);
-      return result;
-    } catch (error) {
-      if (!(error instanceof StoredToolCallsNeededError)) throw error;
-      for (const id of error.fileIds) {
-        const round = (rounds.get(id) ?? 0) + 1;
-        if (round > ROUNDS_PER_FILE) throw unavailable(error);
-        rounds.set(id, round);
+  const calls = new Map<number, WholeToolCall>();
+  try {
+    for (;;) {
+      try {
+        return await observeWholeToolCalls((call) => calls.set(call.sequence, call), read);
+      } catch (error) {
+        if (!(error instanceof StoredToolCallsNeededError)) throw error;
+        for (const id of error.fileIds) {
+          const round = (rounds.get(id) ?? 0) + 1;
+          if (round > ROUNDS_PER_FILE) throw unavailable(error);
+          rounds.set(id, round);
+        }
+        const scope = await visibleChatScope(deps.db, error.workspaceId, error.sessionId);
+        if (!scope) throw unavailable(error);
+        await putStoredChatRowsBack(
+          deps,
+          scope,
+          error.fileIds,
+          {
+            files: sessionToolCallFiles,
+            pages: (path) => sessionToolCallPages(readSessionToolCallFile(path)),
+          },
+          unavailable,
+          (file) => putBack.push(file),
+        ).catch((cause: unknown) => {
+          throw nestedPostgresSqlState(cause) === READ_ONLY_TRANSACTION
+            ? unavailable(cause)
+            : cause;
+        });
       }
-      const chat = await visibleChatScope(deps.db, error.workspaceId, error.sessionId);
-      if (!chat) throw unavailable(error);
-      const files = await putStoredChatRowsBack(
-        deps,
-        chat,
-        error.fileIds,
-        {
-          files: sessionToolCallFiles,
-          pages: (path) => sessionToolCallPages(readSessionToolCallFile(path)),
-        },
-        unavailable,
-      ).catch((cause: unknown) => {
-        throw nestedPostgresSqlState(cause) === READ_ONLY_TRANSACTION ? unavailable(cause) : cause;
-      });
-      putBack.push(...files);
     }
+  } finally {
+    await noteReads(deps, reader, chat, [...calls.values()], putBack);
   }
 }
-
-/** JSON results are whole in a preview, but most would show there without their file. */
-const previewNeedsFile = (event: SessionEvent): boolean =>
-  event.type !== "agent.toolCall.output" || shortJsonResult(JSON.stringify(event.payload)) === null;
-
-/** Old enough and large enough that it could be in a file. */
-const mayBeStored = (event: SessionEvent, before: number): boolean =>
-  (event.type === "agent.toolCall.created" || event.type === "agent.toolCall.output") &&
-  Date.parse(event.occurredAt) < before &&
-  !(
-    event.type === "agent.toolCall.output" && Object.hasOwn(Object(event.payload), "outputPreview")
-  );
 
 async function noteReads(
   deps: StoredToolCallDeps,
   reader: StoredToolCallReader,
-  events: readonly SessionEvent[],
-  previews: boolean,
+  chat: { workspaceId: string; sessionId: string },
+  calls: readonly WholeToolCall[],
   putBack: readonly string[],
 ): Promise<void> {
   const { settings } = deps;
   const counts = settings !== undefined && settings.toolCallStorage !== "off";
-  if (!counts && putBack.length === 0) return;
   const before = Date.now() - (settings?.toolCallAfterDays ?? 0) * DAY_MS;
-  const old = events.filter(
-    (event) => mayBeStored(event, before) && (!previews || previewNeedsFile(event)),
+  const old = calls.filter(
+    ({ occurredAt }) => occurredAt === undefined || new Date(occurredAt).getTime() < before,
   );
-  const [first] = old;
-  if (!first) return;
+  if (putBack.length === 0 && (!counts || old.length === 0)) return;
   try {
     const read = await noteToolCallsRead(deps.db, {
-      workspaceId: first.workspaceId,
-      sessionId: first.sessionId,
-      sequences: old.map((event) => event.sequence),
+      ...chat,
+      calls: old.flatMap(({ sequence, type, payload, preview }) => {
+        if (!preview || type !== "agent.toolCall.output") return [{ sequence, readable: false }];
+        // Already a preview, so nothing had to be whole.
+        if (Object.hasOwn(Object(payload), "outputPreview")) return [];
+        return [{ sequence, readable: shortJsonResult(JSON.stringify(payload)) !== null }];
+      }),
       since: counts ? new Date(before) : null,
       putBack,
     });
-    for (const { content, calls, chars } of read) {
+    for (const { content, calls: count, chars } of read) {
       deps.observability?.incrementCounter({
         name: "opengeni_stored_tool_calls_read_total",
         help: "Old tool calls whose files a full read puts back in the database, or would once they are moved",
         labels: { reader, content },
-        amount: calls,
+        amount: count,
       });
       deps.observability?.incrementCounter({
         name: "opengeni_stored_tool_call_chars_read_total",
@@ -137,7 +131,7 @@ async function noteReads(
       });
     }
   } catch (error) {
-    // Only a count; the reader has the whole content.
+    // Only a count; the reader has its answer.
     deps.observability?.warn("a read of old tool calls was not counted", {
       errorName: error instanceof Error ? error.name : "unknown",
       sqlState: nestedPostgresSqlState(error) ?? undefined,

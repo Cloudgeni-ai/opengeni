@@ -458,13 +458,13 @@ async function drainRoute(
         withStoredToolCalls(
           deps,
           "teams",
+          { workspaceId: routeSessionWorkspace(r), sessionId: r.session_id },
           () =>
             listSessionEventPage(deps.db, routeSessionWorkspace(r), r.session_id, {
               after: Number(r.delivered_sequence),
               limit: 100,
               maxBytes: 256 * 1024,
             }),
-          (read) => read.events,
         ),
       );
       for (const event of page.events) {

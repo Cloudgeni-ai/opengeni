@@ -217,12 +217,8 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
     let read: Awaited<ReturnType<typeof readPage>>;
     try {
       signal.throwIfAborted();
-      read = await withStoredToolCalls(
-        deps,
-        "events_page",
-        () => withDatabaseQueryCancellation(db, signal, readPage),
-        (page) => (dbPayloadMode === "full" ? page.dbPage.events : []),
-        toolOutputPreview,
+      read = await withStoredToolCalls(deps, "events_page", { workspaceId, sessionId }, () =>
+        withDatabaseQueryCancellation(db, signal, readPage),
       );
     } catch (error) {
       if (signal.aborted) return new Response(null, { status: 499 });

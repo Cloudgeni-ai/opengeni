@@ -28,7 +28,7 @@ import {
   sql,
 } from "drizzle-orm";
 import * as schema from "../schema";
-import { requireWholePayloads } from "./stored-payload";
+import { noteWholeToolCalls, requireWholePayloads } from "./stored-payload";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
 import { excludeUnclaimedHumanPromptEventFilter } from "../session-prompt-visibility";
 import {
@@ -768,6 +768,7 @@ export async function listSessionEventPage(
       }
 
       // All at once, so the caller has every file of the page put back together.
+      if (payloadMode === "full") noteWholeToolCalls(rows, toolOutputPreview);
       requireWholePayloads(rows);
       for (const row of rows) {
         if (events.length >= requestedLimit) {
@@ -1049,6 +1050,9 @@ export async function listSessionEvents(
           : asc(schema.sessionEvents.sequence),
       )
       .limit(limit);
+    if ((options.payloadMode ?? "full") === "full") {
+      noteWholeToolCalls(rows, options.toolOutputPreview);
+    }
     requireWholePayloads(rows);
     return (direction === "before" ? rows.reverse() : rows).map(mapProjectedEvent);
   });

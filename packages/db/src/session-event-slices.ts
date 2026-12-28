@@ -12,6 +12,7 @@ import {
 import * as schema from "./schema";
 import { typedCandidateRows } from "./sessions/event-pages";
 import {
+  noteWholeToolCalls,
   requireWholePayloads,
   STORED_PAYLOAD_KEY,
   storedPayloadMarker,
@@ -273,6 +274,7 @@ async function listSessionEventSlicesInternal(
           (options.view !== "tools" || options.includeArguments),
     );
     if (whole.length > 0) {
+      noteWholeToolCalls(whole.map(({ sequence, type }) => ({ sequence, type })));
       const event = schema.sessionEvents;
       const markers = await tx
         .select({ id: event.id, marker: storedPayloadMarker(event) })

@@ -343,8 +343,8 @@ export async function sseSessionStream(
     withStoredToolCalls(
       options.storedToolCalls ?? { db },
       "event_stream",
+      { workspaceId, sessionId },
       read,
-      (page) => page.events,
     );
   if (isHttp1BrowserBatch(options)) {
     const { events } = await readWhole(() =>

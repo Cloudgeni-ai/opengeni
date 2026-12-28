@@ -272,72 +272,130 @@ export async function visibleChatScope(
 export type ToolCallsReadContent = "arguments" | "picture" | "run_on" | "result" | "neighbour";
 export type ToolCallsRead = { content: ToolCallsReadContent; calls: number; chars: number };
 
-const RUN_ON = sql.raw("'(^|__)run_on$'");
+/**
+ * Tools whose closed row the web chat or the phone app draws from the whole
+ * result, by the last part of their name. They ask for it as soon as they get a
+ * preview, which a JSON result only becomes when it moves. A test in
+ * packages/react keeps this equal to what they do. `run_on` no longer asks, but
+ * apps that aren't updated do.
+ */
+export const RESULT_DRAWING_TOOLS = [
+  "artifacts_create",
+  "artifacts_publish",
+  "browser_act",
+  "browser_observe",
+  "browser_screenshot",
+  "computer_act",
+  "computer_call",
+  "computer_click",
+  "computer_double_click",
+  "computer_drag",
+  "computer_keypress",
+  "computer_move",
+  "computer_observe",
+  "computer_open",
+  "computer_screenshot",
+  "computer_scroll",
+  "computer_type",
+  "environment_set_variable",
+  "generate_image",
+  "generate_video",
+  "image_generation_call",
+  "interaction_discover",
+  "knowledge_search",
+  "memory_propose",
+  "request_human_input",
+  "run_on",
+  "sandbox_file_publish",
+  "sandbox_swap",
+  "sandboxes_list",
+  "search_documents",
+  "set_other_session_title",
+  "set_session_title",
+  "tool_search",
+  "variable_set_set_variable",
+  "view_image",
+  "web_search_call",
+] as const;
 
 /**
- * What a read of these calls in full has put back (`putBack`, once the rows are
- * whole again). With `since`, also what it would have: files that are compared
- * while their rows are still whole. Those then rest as if the rows had been put
- * back, so what `move` would have cost is known beforehand. Each file counts
- * once per rest, so a neighbour that is asked for later stays a neighbour here.
+ * What a read of these calls has put back (`putBack`, once the rows are whole
+ * again). With `since`, also what it would have: files that are compared while
+ * their rows are still whole. Those then rest as if the rows had been put back,
+ * so what `move` would have cost is known beforehand. Each file counts once per
+ * rest, so a neighbour that is asked for later stays a neighbour here.
+ *
+ * `readable` is a JSON result in a preview that can stay readable in its row. It
+ * only needs its file when the row can't keep its shape or its tool draws it.
  */
 export async function noteToolCallsRead(
   db: Database,
   input: {
     workspaceId: string;
     sessionId: string;
-    sequences: readonly number[];
+    calls: readonly { sequence: number; readable: boolean }[];
     since: Date | null;
     putBack: readonly string[];
   },
 ): Promise<ToolCallsRead[]> {
   const chat = (row: SQL) => sql`${row}.workspace_id = ${input.workspaceId}::uuid
     and ${row}.session_id = ${input.sessionId}::uuid`;
+  const putBack = sql`${`{${input.putBack.join(",")}}`}::uuid[]`;
+  const unmoved = sql`(${input.since !== null}::boolean
+    and f.compared_at is not null and f.moved_at is null
+    and (f.put_back_at is null
+      or f.put_back_at < ${input.since?.toISOString() ?? null}::timestamptz))`;
+  const drawing = `{${RESULT_DRAWING_TOOLS.join(",")}}`;
   return await withWorkspaceRls(db, input.workspaceId, async (tx) => {
     const read = await rawRows<ToolCallsRead>(
       tx,
-      sql`with noted as (
-          update session_tool_call_files f set put_back_at = clock_timestamp()
-          where ${chat(sql`f`)} and f.compared_at is not null and f.moved_at is null
-            and f.id <> all(${`{${input.putBack.join(",")}}`}::uuid[])
-            and (f.put_back_at is null
-              or f.put_back_at < ${input.since?.toISOString() ?? null}::timestamptz)
-            and ${input.since !== null}::boolean
-            and exists (select 1 from unnest(${`{${input.sequences.join(",")}}`}::integer[]) as s(at)
-              where s.at between f.first_sequence and f.last_sequence)
-          returning f.first_sequence, f.last_sequence, f.calls, f.call_chars
-        ), files as materialized (
-          select * from noted
-          union all
-          select f.first_sequence, f.last_sequence, f.calls, f.call_chars
+      sql`with files as materialized (
+          select f.id, f.first_sequence, f.last_sequence, f.calls, f.call_chars
           from session_tool_call_files f
-          where ${chat(sql`f`)} and f.id = any(${`{${input.putBack.join(",")}}`}::uuid[])
-        ), asked as materialized (
-          select length(e.payload::text) as chars,
-            case when e.type = 'agent.toolCall.created' then 'arguments'
-              when exists (select 1 from session_events c
-                where ${chat(sql`c`)} and c.type = 'agent.toolCall.created'
-                  and c.tool_call_id = e.tool_call_id and octet_length(c.tool_call_id) <= 2048
-                  and (c.tool_name ~ ${RUN_ON} or (c.tool_name = 'tool_invoke'
-                    and substring(c.payload ->> 'arguments'
-                      from '"name"\\s*:\\s*"([^"]{1,255})"') ~ ${RUN_ON}))) then 'run_on'
-              when position('artifactId' in e.payload::text) > 0 then 'picture'
-              else 'result' end as content
-          from session_events e
-          where ${chat(sql`e`)}
-            and e.sequence = any(${`{${input.sequences.join(",")}}`}::integer[])
-            and exists (select 1 from files
-              where e.sequence between files.first_sequence and files.last_sequence)
-            and e.type in ('agent.toolCall.created', 'agent.toolCall.output')
-            and e.turn_id is not null and pg_column_size(e.payload) > ${LARGE_PAYLOAD_STORED_BYTES}
+          where ${chat(sql`f`)} and (f.id = any(${putBack}) or ${unmoved})
+        ), calls as materialized (
+          select files.id as file, length(e.payload::text) as chars, e.type, call.readable,
+            short.payload #>> '{outputPreview,shape}' as shape, tool.leaf,
+            position('artifactId' in e.payload::text) > 0 as picture
+          from json_to_recordset(${JSON.stringify(input.calls)}::json)
+              as call(sequence integer, readable boolean)
+            join files on call.sequence between files.first_sequence and files.last_sequence
+            join session_events e on ${chat(sql`e`)} and e.sequence = call.sequence
+            cross join lateral (select case when pg_column_size(e.payload) > ${LARGE_PAYLOAD_STORED_BYTES}
+              then ${SHORTENED} end as payload offset 0) short
+            left join lateral (select regexp_replace(case when c.tool_name = 'tool_invoke'
+                  then substring(c.payload ->> 'arguments' from '"name"\\s*:\\s*"([^"]{1,255})"')
+                  else c.tool_name end, '^.*__', '') as leaf
+              from session_events c
+              where ${chat(sql`c`)} and c.type = 'agent.toolCall.created'
+                and c.tool_call_id = e.tool_call_id and octet_length(c.tool_call_id) <= 2048
+              limit 1) tool on e.type = 'agent.toolCall.output'
+          where e.type in ('agent.toolCall.created', 'agent.toolCall.output')
+            and e.turn_id is not null and short.payload is not null
             and (e.type <> 'agent.toolCall.created' or not ${presentedToolName(sql`coalesce(e.tool_name, '')`)})
-            and ${SHORTENED} is not null
+        ), asked as materialized (
+          select file, chars, case when type = 'agent.toolCall.created' then 'arguments'
+              when leaf = 'run_on' then 'run_on'
+              when picture then 'picture' else 'result' end as content
+          from calls
+          where not readable or shape is distinct from 'structured'
+            or leaf = any(${drawing}::text[]) or leaf like 'cua\\_%'
+        ), noted as (
+          update session_tool_call_files f set put_back_at = clock_timestamp()
+          where ${chat(sql`f`)} and f.id in (select file from asked)
+            and f.id <> all(${putBack}) and ${unmoved}
+          returning f.id
+        ), back as materialized (
+          select files.* from files
+          where files.id = any(${putBack}) or files.id in (select id from noted)
+        ), wanted as materialized (
+          select asked.* from asked join back on back.id = asked.file
         ), counted as (
-          select content, count(*) as calls, sum(chars) as chars from asked group by content
+          select content, count(*) as calls, sum(chars) as chars from wanted group by content
           union all
-          select 'neighbour', sum(calls) - (select count(*) from asked),
-            sum(call_chars) - (select coalesce(sum(chars), 0) from asked)
-          from files having count(*) > 0
+          select 'neighbour', sum(calls) - (select count(*) from wanted),
+            sum(call_chars) - (select coalesce(sum(chars), 0) from wanted)
+          from back having count(*) > 0
         ) select content, calls::float8 as calls, greatest(chars, 0)::float8 as chars
           from counted where calls > 0 order by content`,
     );
