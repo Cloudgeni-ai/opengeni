@@ -2,14 +2,17 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import {
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
+  createConnection,
   createDb,
   createSession,
+  enableCapabilityInstallation,
   grantWorkspaceAccess,
   initializeSessionStartAtomically,
   listInboxItems,
   listSessionEvents,
   persistProviderOAuthConnection,
   setConnectionStatus,
+  upsertCapabilityCatalogItem,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -28,6 +31,9 @@ test("reconnect notices name the service, not its endpoint host", () => {
   expect(connectionProviderName("MCP.Atlassian.com")).toBe("Atlassian");
   expect(connectionProviderName("gmailmcp.googleapis.com")).toBe("Gmail");
   expect(connectionProviderName("github.com")).toBe("Github");
+  expect(connectionProviderName("api.example.com")).toBe("Example");
+  expect(connectionProviderName("mcp.example.co.uk")).toBe("Example");
+  expect(connectionProviderName("api.dev")).toBe("Api");
 });
 
 /* A connection that exists but stopped working is named to the agent (which
@@ -302,5 +308,141 @@ describe("connections that need reconnecting", () => {
     );
     expect(inbox).toHaveLength(1);
     expect(inbox[0]).toMatchObject({ title: "Mail needs reconnecting" });
+  });
+
+  test("the notice names the connector as its workspace does, and asks for a key or a sign-in", async () => {
+    if (!shared) return;
+    const { db, scope: team, ada, connect, personalWorkspaces } = await setup();
+    const home = { ...team, workspaceId: personalWorkspaces.get(ada)! };
+    const add = async (
+      id: string,
+      name: string,
+      endpointUrl: string,
+      { connectionId, scope = team }: { connectionId?: string; scope?: typeof team } = {},
+    ) => {
+      await upsertCapabilityCatalogItem(db, {
+        ...scope,
+        id,
+        kind: "mcp",
+        source: "manual",
+        name,
+        endpointUrl,
+        authModel: "credential_ref",
+      });
+      await enableCapabilityInstallation(db, {
+        ...scope,
+        capabilityId: id,
+        kind: "mcp",
+        config: {
+          connectionRef: {
+            providerDomain: new URL(endpointUrl).hostname,
+            kind: "api_key",
+            ...(connectionId ? { connectionId } : { subjectScope: "subject" }),
+          },
+        },
+        metadata: { mcpConnectivity: { status: "ok" } },
+      });
+    };
+    const key = async (
+      mcpUrl: string,
+      { scope = team, ...own }: { label?: string; subjectId?: string; scope?: typeof team } = {},
+    ) =>
+      await createConnection(db, {
+        ...scope,
+        providerDomain: new URL(mcpUrl).hostname,
+        kind: "api_key",
+        ...own,
+        credentialEncrypted: "test-ciphertext-never-resolved",
+        metadata: { mcpUrl },
+        createdBySubjectId: ada,
+      });
+    /** What a person reads when this connection stops, in a chat of its workspace. */
+    const notice = async (
+      connection: Pick<
+        Awaited<ReturnType<typeof key>>,
+        "id" | "workspaceId" | "providerDomain" | "subjectId"
+      >,
+    ) => {
+      const scope = { ...team, workspaceId: connection.workspaceId };
+      const session = await createSession(db, {
+        ...scope,
+        initialMessage: "Go on",
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium" as const,
+        latencyMode: "standard" as const,
+        sandboxBackend: "none",
+        createdBy: { kind: "subject", subjectId: ada, label: "Ada" },
+        createdByContext: { label: "Ada" },
+      });
+      await postConnectionNeedsReauthNotice(
+        { db, bus: new MemoryEventBus() },
+        {
+          workspaceId: scope.workspaceId,
+          connectionId: connection.id,
+          subjectId: connection.subjectId,
+          providerDomain: connection.providerDomain,
+          use: { workspaceId: scope.workspaceId, sessionId: session.id },
+        },
+      );
+      const [posted] = (await listSessionEvents(db, scope.workspaceId, session.id)).filter(
+        (event) => event.type === "session.notification.posted",
+      );
+      return posted!.payload as {
+        title: string;
+        subtitle?: string;
+        body: string;
+        origin: { facts: Record<string, unknown> };
+      };
+    };
+
+    // Two connectors to one service: each notice says which one it is.
+    await add("mcp:crm-north", "CRM (North)", "https://api.crm.example.test/mcp");
+    await add("mcp:crm-south", "CRM (South)", "https://api.crm.example.test/south/mcp");
+    const north = await key("https://api.crm.example.test/mcp", { label: "Ada's key" });
+    const south = await key("https://api.crm.example.test/south/mcp");
+    const northNotice = await notice(north);
+    expect(northNotice).toMatchObject({
+      title: "CRM (North) needs a new key",
+      body: "It stopped accepting the saved key, so agents can't use it. Add a new key under Connections in Capabilities. The connection keeps its settings.",
+      origin: { facts: { service: "Crm", connector: "CRM (North)" } },
+    });
+    // What the person called the account stays out of a shared chat.
+    expect(JSON.stringify(northNotice)).not.toContain("Ada's key");
+    // In her own Personal workspace it says which account it is.
+    await add("mcp:crm-north", "CRM (North)", "https://api.crm.example.test/mcp", { scope: home });
+    const own = await key("https://api.crm.example.test/mcp", {
+      label: "Ada's key",
+      subjectId: ada,
+      scope: home,
+    });
+    expect(await notice(own)).toMatchObject({
+      title: "CRM (North) needs a new key",
+      subtitle: "Ada's key",
+      body: expect.stringContaining("the saved key for Ada's key, so agents"),
+    });
+    expect((await notice(south)).title).toBe("CRM (South) needs a new key");
+
+    // Two connectors at one address: only one bound to this connection names it.
+    await add("mcp:crm-east", "CRM (East)", "https://api.crm.example.test/mcp");
+    expect((await notice(north)).title).toBe("Crm needs a new key");
+    await add("mcp:crm-bound", "CRM (Bound)", "https://api.crm.example.test/mcp", {
+      connectionId: north.id,
+    });
+    expect((await notice(north)).title).toBe("CRM (Bound) needs a new key");
+
+    // A long name keeps the end of the title.
+    await add("mcp:long", "Long ".repeat(30), "https://long.example.test/mcp");
+    const long = (await notice(await key("https://long.example.test/mcp"))).title;
+    expect(long).toHaveLength(80);
+    expect(long).toEndWith("… needs a new key");
+
+    // A sign-in keeps its own words, with the name in place.
+    await add("mcp:mail", "Mail (Team)", MAIL_MCP);
+    expect(await notice(await connect(null, "team@example.test", "needs_reauth"))).toMatchObject({
+      title: "Mail (Team) needs reconnecting",
+      body: "Mail (Team) stopped accepting its saved sign-in, so agents can't use it until it is reconnected. Reconnect it from Connections in settings, or from the card an agent shows when it needs it; reconnecting keeps the same connection and its settings.",
+    });
   });
 });

@@ -205,7 +205,7 @@ async function pushFor(calls: Call[], settings?: Record<string, unknown>) {
         connectionId: "session-mcp:connector:synthetic",
         approvalMode: "session_mcp",
         defaultDecision: "ask",
-        reviewContext: reviewContext ?? { kind: "generic", title: "Run" },
+        reviewContext: { kind: "generic", title: "Run", server: GMAIL, ...reviewContext },
         ...call,
       } as never,
     );
@@ -255,7 +255,8 @@ async function pushFor(calls: Call[], settings?: Record<string, unknown>) {
 const category = async (calls: Call[], settings?: Record<string, unknown>) =>
   (await pushFor(calls, settings)).push.body.aps.category;
 
-const issue: Call = { toolName: "save_issue", arguments: { title: "Fix login", team: "Web" } };
+const GMAIL = "https://gmailmcp.googleapis.com";
+const label: Call = { toolName: "create_label", arguments: { name: "Receipts" } };
 const email = { to: ["anna@example.test"], subject: "Friday", body: "See you Friday." };
 /** Names nobody yet, so only its card's editing can hold it back. */
 const draft: Call = {
@@ -279,17 +280,31 @@ const draft: Call = {
 
 test("an action that reaches nobody can still be approved on the lock screen", async () => {
   if (!client) return;
-  expect(await category([issue])).toBe("og.approval");
-  expect(await category([issue, { ...issue, arguments: { title: "Fix logout" } }])).toBe(
-    "og.approval",
-  );
+  expect(await category([label])).toBe("og.approval");
+  expect(await category([label, { ...label, arguments: { name: "Travel" } }])).toBe("og.approval");
 });
 
 test("an action that reaches people offers no Approve, alone or beside another", async () => {
   if (!client) return;
   const send: Call = { toolName: "send_email", arguments: email };
   expect(await category([send])).toBeUndefined();
-  expect(await category([issue, send])).toBeUndefined();
+  expect(await category([label, send])).toBeUndefined();
+});
+
+test("an action that isn't known to be harmless offers no Approve", async () => {
+  if (!client) return;
+  const save: Call = { toolName: "save_issue", arguments: { title: "Fix login", team: "Web" } };
+  expect(await category([save])).toBeUndefined();
+  expect(await category([label, save])).toBeUndefined();
+});
+
+test("a known tool's name on another server, or on none, offers no Approve", async () => {
+  if (!client) return;
+  for (const server of ["https://mail.example.com", undefined]) {
+    const same: Call = { ...label, reviewContext: { server } };
+    expect(await category([same])).toBeUndefined();
+    expect(await category([label, same])).toBeUndefined();
+  }
 });
 
 test("an email that can be changed on its card offers no Approve", async () => {
@@ -301,12 +316,12 @@ test("an email that can be changed on its card offers no Approve", async () => {
 
 test("an approval nothing is known about offers no Approve", async () => {
   if (!client) return;
-  expect(await category([{ ...issue, noReview: true }])).toBeUndefined();
+  expect(await category([{ ...label, noReview: true }])).toBeUndefined();
 });
 
 test("a pause's approvals are read from its own event only", async () => {
   if (!client) return;
-  const { push, scope, subjectId, sessionId, approvals } = await pushFor([issue]);
+  const { push, scope, subjectId, sessionId, approvals } = await pushFor([label]);
   const [event] = await owned!.admin<Array<{ sequence: number }>>`
     select sequence from session_events
     where session_id = ${sessionId} and type = 'session.requiresAction'`;

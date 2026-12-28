@@ -459,7 +459,7 @@
         "w": 14,
         "h": 9
       },
-      "description": "Includes legacy unlabelled and new status-class buckets, so historical continuity is retained. Fast failures can make this percentile look better. Compare this only with all-status history, never with success-only P95. Previous is the immediately preceding equal-length window.",
+      "description": "Includes legacy unlabelled and new status-class buckets, so historical continuity is retained. Refusals (4xx) under a second share the route \"rejected\"; in older data they count towards their own route and can make its percentile look better. Compare this only with all-status history, never with success-only P95. Previous is the immediately preceding equal-length window.",
       "fieldConfig": {
         "defaults": {
           "unit": "s",

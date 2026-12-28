@@ -1,5 +1,6 @@
 import { ACTION_CATALOG } from "./app-action-catalog.gen";
 import type { ActionCatalogEntry } from "./app-action-catalog-types";
+import { appActionKnownToBeHarmless } from "./approvable-unseen";
 import {
   toolReviewBeforeValues,
   toolReviewChangeFacts,
@@ -535,6 +536,17 @@ export function appActionChangeKind(args: unknown): "create" | "update" | "delet
     return "update";
   if (method === "POST" && ["create", "add"].includes(verb)) return "create";
   return undefined;
+}
+
+/**
+ * Whether an app action's whole request is known to be harmless, so that a
+ * notification may offer to approve it. A read always is; a deletion never.
+ */
+export function appActionKnownHarmless(args: unknown): boolean {
+  const call = callArguments(args);
+  const entry = typeof call?.id === "string" ? findAppAction(call.id) : undefined;
+  if (!entry || appActionChangeKind(args) === "delete") return false;
+  return !appActionChangesState(entry) || appActionKnownToBeHarmless(entry.id, call?.body);
 }
 
 /**

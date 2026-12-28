@@ -286,7 +286,7 @@ test("a claim never takes another session's results or already delivered results
   const delivered = await connected(owner);
   await settleConnectedMachineSessionBackgroundCommand(client.db, delivered);
   const historyId = crypto.randomUUID();
-  await shared.admin`insert into session_history_items ${shared.admin({ id: historyId, account_id: owner.accountId, workspace_id: owner.workspaceId, session_id: owner.sessionId, position: 900, item: shared.admin.json({ type: "message", role: "user", content: "claimed result" }) })}`;
+  await shared.admin`insert into session_history_items ${shared.admin({ id: historyId, account_id: owner.accountId, workspace_id: owner.workspaceId, session_id: owner.sessionId, position: 900, item_ordered: shared.admin.json({ type: "message", role: "user", content: "claimed result" }) })}`;
   await shared.admin`update session_system_updates set state='delivered',
     delivered_history_item_id=${historyId}, delivered_at=now()
     where source_id=${delivered.commandId}`;

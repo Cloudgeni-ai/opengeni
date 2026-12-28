@@ -178,36 +178,6 @@ function reachesOut(phrase: string, namesSomeone: boolean): boolean {
 
 /** Microsoft Graph's sharing of a file: "drives_…_createlink", "drives_…_invite". */
 const SHARES_FILE = /(^| )drives? .*(createlink|create link|invite)$/;
-const PERSON_NOUN =
-  "(members?|memberships?|collaborators?|permissions?|invites?|invitations?|guests?|attendees?|participants?|shares?|(shared|sharing) links?)";
-const GIVES = "(add|create|insert|grant|give|send)";
-/** "invite user", "add team member", "grant access": reaches someone, even one the call only gives an ID. */
-const INVOLVES_PERSON = new RegExp(
-  [
-    "(invite|share)",
-    `${GIVES}( .*)? ${PERSON_NOUN}(?! (sets?|fields?|types?|templates?|roles?)( |$))`,
-    `${PERSON_NOUN} ${GIVES}`,
-    "(add|grant|give)( .*)? access( to .*)?$",
-    "(add|assign)( .*)? (users?|people|person)(?! stor(y|ies))( .*)? to",
-    "(add|enroll) users?$",
-    "assign( .*)? to users?",
-    "set( .*)? permissions?",
-  ]
-    .map((part) => `(^| )${part}( |$)`)
-    .join("|"),
-);
-/** "revoke invite", "list shares": works on an invitation or share without making one, unlike "add remove members". */
-const KEEPS_PERSON_OUT = new RegExp(
-  `(^| )(${GIVES}( and| or)? )?(revoke|cancel|delete|remove|get|list|read|search|undo|disable)( (?!(and|or) )[a-z]+)*? ${PERSON_NOUN}(?= |$)`,
-  "g",
-);
-
-const withoutTakingBack = (phrase: string) =>
-  phrase
-    .replace(KEEPS_PERSON_OUT, (match, _start, gives) => (gives ? match : " "))
-    .replace(/(^| )(market shares?|shares? (class(es)?|prices?))( |$)/g, " ")
-    .replace(/ +/g, " ")
-    .trim();
 
 const CHANGE_VERB =
   "(update|patch|(permanent)?delete|cancel|move|reschedule|postpone|modify|edit|change|remove|(tentatively)?accept|decline|respond|rsvp)";
@@ -289,7 +259,6 @@ type ToolReach = {
   chats: boolean;
   invites: boolean;
   shares: boolean;
-  involvesPerson: boolean;
   changesEvent: boolean;
   /** Makes, changes or answers an event, so its title and time say what it does. */
   namesEvent: boolean;
@@ -382,7 +351,6 @@ function toolReach(
     chats: !generic && (has(CHAT_WORD) || /(^| )direct messages?( |$)/.test(phrase)),
     invites: has(/^(invite|event|meeting|calendar)s?$/),
     shares: has(/^(permission|share|sharing|collaborator)s?$/) || SHARES_FILE.test(phrase),
-    involvesPerson: SHARES_FILE.test(phrase) || INVOLVES_PERSON.test(withoutTakingBack(phrase)),
     changesEvent,
     namesEvent: changesEvent || onEvent(MAKES_EVENT),
     readsEvent,
@@ -701,12 +669,32 @@ export function splitRecipients(text: string): string[] {
   return people;
 }
 
+/** Mail tools that add labels, where "TRASH" and "SPAM" are labels like any other. */
+const LABELS_MAIL =
+  /^(label_message|label_thread|modify_message|modify_thread|batch_modify_messages)$/;
+/** Whether labels put mail in Trash or Spam, which are emptied later, or may: a field isn't shown whole. */
+function movesMailToTrash(review: ToolActionReview): boolean {
+  if (!LABELS_MAIL.test(review.toolName ?? "")) return false;
+  return (
+    review.moreFields > 0 ||
+    review.fields.some(
+      (field) =>
+        // Which mail it is about, and labels it takes off, move nothing there.
+        !/^((message|thread)ids?|remove.*)$/.test(fieldName(field)) &&
+        (field.truncated || /\b(trash|spam)\b/i.test(field.preview)),
+    )
+  );
+}
+
 /**
  * Whether an action may be approved where nothing says who it reaches, such as
- * a notification: it waits, can be approved as it is, and reaches nobody.
+ * a notification: it waits, can be approved as it is, and is known to reach
+ * nobody, spend nothing and remove nothing. The server knows the tool or app
+ * action (`knownHarmless`); its people are read here, from this call.
  */
 export function approvableUnseen(review: ToolActionReview): boolean {
   if (
+    !review.knownHarmless ||
     review.status !== "pending" ||
     !review.availableActions.includes("approve") ||
     review.accessNeeded ||
@@ -714,26 +702,21 @@ export function approvableUnseen(review: ToolActionReview): boolean {
     review.editable ||
     // Nothing says what it does.
     !review.toolName ||
-    review.consequenceKind === "external"
+    review.consequenceKind === "external" ||
+    review.approveOnCard ||
+    review.changeKind === "delete"
   )
     return false;
   // Its question may name the person it invites, and a notification can cut that off.
-  if (
-    review.toolName === APP_ACTION_TOOL_NAME &&
-    [review.title, ...review.fields.map((field) => field.preview)].some((text) =>
+  if (review.toolName === APP_ACTION_TOOL_NAME)
+    return ![review.title, ...review.fields.map((field) => field.preview)].some((text) =>
       text.includes("@"),
-    )
-  )
-    return false;
-  // Its guests see the change in their calendar, emailed or not.
+    );
+  // Guests see the change in their calendar, emailed or not, and nothing says
+  // whether an event that wasn't read has any.
   if (review.fields.some((field) => field.path === GUEST_EMAILS)) return false;
-  // The person may be named only by an ID, which says nothing to a reader.
-  const reach = actionReach(review);
-  if (!reach || reach.involvesPerson) return false;
-  if (reach.bodyNamesPeople && review.fields.some((field) => field.path.startsWith("/body")))
-    return false;
-  // Nothing says whether the event it changes has guests.
-  if (reach.changesEvent && !review.fields.some(isEventRow)) return false;
+  if (review.toolName === "update_event" && !review.fields.some(isEventRow)) return false;
+  if (movesMailToTrash(review)) return false;
   const { facts, complete } = toolReviewReach(review);
   // An event's own title and time reach nobody.
   return complete && facts.every((fact) => fact.about);

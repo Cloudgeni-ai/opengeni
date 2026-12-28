@@ -415,6 +415,10 @@ The compaction model receives:
    If the model still calls a tool, one retry sets `tool_choice:none` (tools
    and instructions stay cached); a reply with a tool call never becomes the
    checkpoint.
+   A Claude checkpoint is streamed like an ordinary request and then collected,
+   so the same limits on silence apply and none on its length. Asked for in one
+   piece, a summary sends nothing until it is finished, and the runtime's
+   `fetch` gives up on a request after five silent minutes.
    Chat Completions providers (Gemini through Antigravity, workspace and
    organization endpoints and the other chat routes) do the same through the
    route's own chat model: the checkpoint is the prepared request with the

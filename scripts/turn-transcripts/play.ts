@@ -665,7 +665,7 @@ async function main() {
         await admin`select turn_id, turn_generation, turn_association, type, payload, client_event_id, duplicate_reason, tool_name, tool_call_id
         from session_events where session_id = ${sessionId} order by sequence`,
       history:
-        await admin`select turn_id, position, active, tool_call_id, item_ordered, item, provider_artifact_invalidation_reason
+        await admin`select turn_id, position, active, tool_call_id, item_ordered, provider_artifact_invalidation_reason
         from session_history_items where session_id = ${sessionId} order by position, active`,
       pendingCalls:
         await admin`select turn_id, execution_generation, call_id, call_type, call_item_ordered, result_item_ordered, event_output, interruption_kind, tied_reasoning_items_ordered, mcp_input_request

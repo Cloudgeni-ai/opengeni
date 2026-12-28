@@ -75,13 +75,13 @@ async function longChat() {
   const insert = async (position: number, item: unknown, active = true) => {
     const id = crypto.randomUUID();
     await shared.admin`
-      insert into session_history_items (id, account_id, workspace_id, session_id, position, item, active)
+      insert into session_history_items (id, account_id, workspace_id, session_id, position, item_ordered, active)
       values (${id}, ${accountId}, ${workspaceId}, ${session.id}, ${position},
         ${JSON.stringify(item)}::text::jsonb, ${active})`;
     return id;
   };
   await shared.admin`
-    insert into session_history_items (account_id, workspace_id, session_id, position, item, active)
+    insert into session_history_items (account_id, workspace_id, session_id, position, item_ordered, active)
     select ${accountId}, ${workspaceId}, ${session.id}, 100000 + n,
       ${JSON.stringify(work)}::text::jsonb, n % 2 = 0
     from generate_series(1, ${WORK_ROWS}) n`;

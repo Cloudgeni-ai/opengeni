@@ -3,7 +3,10 @@ import type { ToolActionReview } from "../src/tool-action-review";
 import { toolReviewFields } from "../src/tool-review-presentation";
 import { approvableUnseen, approvalNeedsCard, toolReviewReach } from "../src/tool-review-reach";
 
-/** The saved review of a call, as the server words it. */
+/**
+ * The saved review of a call, as the server words it. The server knows every
+ * tool here, so only what the call itself says can hold it back.
+ */
 function saved(
   toolName: string,
   args: unknown,
@@ -18,6 +21,7 @@ function saved(
     status: "pending",
     title: "Run",
     toolName,
+    knownHarmless: true,
     effects: [],
     ...toolReviewFields(args, presentation, toolName),
     reason: "",
@@ -36,6 +40,12 @@ const row = (path: string, label: string, preview: string) => ({
   truncated: false,
 });
 
+/** Whether a row in the inbox offers Approve and names nobody. */
+const namesNobody = (review: ToolActionReview) => {
+  const { facts, complete } = toolReviewReach(review);
+  return complete && facts.every((fact) => fact.about);
+};
+
 test("an email a person can change is never approved where its text isn't shown", () => {
   const draft = saved("create_draft", {}, { fields: [row("/$email/textBody", "Message", "Hi")] });
   expect(approvableUnseen(draft)).toBe(true);
@@ -44,8 +54,7 @@ test("an email a person can change is never approved where its text isn't shown"
 });
 
 test("only an action that reaches nobody can be approved where nobody is named", () => {
-  const issue = { title: "Fix login", team: "Web" };
-  expect(approvableUnseen(saved("save_issue", issue))).toBe(true);
+  expect(approvableUnseen(saved("create_label", { name: "Receipts" }))).toBe(true);
   for (const [toolName, args] of [
     ["send_email", { to: "kari@example.com", subject: "Lunch" }],
     // Nothing says who gets it.
@@ -57,7 +66,7 @@ test("only an action that reaches nobody can be approved where nobody is named",
 });
 
 test("an action that is decided, lacks access or isn't named is never approved unseen", () => {
-  const issue = { title: "Fix login" };
+  const label = { name: "Receipts" };
   for (const fields of [
     { status: "approved" },
     { availableActions: ["reject"] },
@@ -65,7 +74,10 @@ test("an action that is decided, lacks access or isn't named is never approved u
     { consequenceKind: "external" },
     { toolName: undefined },
   ] as unknown as Partial<ToolActionReview>[])
-    expect([fields, approvableUnseen(saved("save_issue", issue, fields))]).toEqual([fields, false]);
+    expect([fields, approvableUnseen(saved("create_label", label, fields))]).toEqual([
+      fields,
+      false,
+    ]);
 });
 
 test("an app action is approved unseen unless its question names a person", () => {
@@ -282,22 +294,6 @@ test("a change that emails guests is incomplete when its event couldn't be read"
   expect(toolReviewReach(quiet).complete).toBe(true);
 });
 
-test("an invite or share that names its person by ID is never approved unseen", () => {
-  for (const [toolName, args] of [
-    ["invite_user", { user_id: "U1", role: "member" }],
-    ["teams_add_member", { team: "T1", user: "U1" }],
-    ["share_file", { file_id: "F1", user_id: "U1" }],
-    ["create_permission", { fileId: "F1", principal: "U1" }],
-  ] as const)
-    expect([toolName, approvableUnseen(saved(toolName, args))]).toEqual([toolName, false]);
-  for (const [toolName, args] of [
-    ["revoke_invite", { invite_id: "I1" }],
-    ["remove_team_member", { team: "T1", user: "U1" }],
-    ["create_issue", { title: "Share the plan" }],
-  ] as const)
-    expect([toolName, approvableUnseen(saved(toolName, args))]).toEqual([toolName, true]);
-});
-
 test("a calendar call with fields left out may hide a guest; other actions stay as they were", () => {
   const many = Object.fromEntries(
     Array.from({ length: 17 }, (_, index) => [`option${index}`, "x"]),
@@ -305,8 +301,8 @@ test("a calendar call with fields left out may hide a guest; other actions stay 
   const meeting = saved("create_event", { ...many, attendees: ["kari@example.com"] });
   expect(meeting.moreFields).toBeGreaterThan(0);
   expect(toolReviewReach(meeting).complete).toBe(false);
-  expect(approvableUnseen(meeting)).toBe(false);
-  expect(approvableUnseen(saved("create_issue", many))).toBe(true);
+  expect(namesNobody(meeting)).toBe(false);
+  expect(namesNobody(saved("create_issue", many))).toBe(true);
 });
 
 test("a call that changes an event nobody read is held back, whatever its server calls it", () => {
@@ -327,7 +323,7 @@ test("a call that changes an event nobody read is held back, whatever its server
     ["cancel_meeting", { meeting_id: "m1" }],
   ] as const) {
     const review = saved(toolName, args);
-    expect([toolName, args, toolReviewReach(review).complete, approvableUnseen(review)]).toEqual([
+    expect([toolName, args, toolReviewReach(review).complete, namesNobody(review)]).toEqual([
       toolName,
       args,
       false,
@@ -343,8 +339,10 @@ test("a change that says it notifies nobody is complete in its row, but not appr
   ] as const) {
     const review = saved(toolName, args);
     expect([toolName, toolReviewReach(review).complete]).toEqual([toolName, true]);
-    expect([toolName, approvableUnseen(review)]).toEqual([toolName, false]);
   }
+  // Its guests, if it has any, see the change without an email.
+  const quiet = saved("update_event", { eventId: "e1", notificationLevel: "NONE" });
+  expect(approvableUnseen(quiet)).toBe(false);
 });
 
 test("a generic call is held back when its path or body may reach someone it doesn't show", () => {
@@ -388,7 +386,7 @@ test("a generic call is held back when its path or body may reach someone it doe
     ["POST", "/me/events/m1/permanentDelete"],
   ] as [string, string, (object | string)?][]) {
     const review = generic(method, path, body);
-    expect([path, toolReviewReach(review).complete, approvableUnseen(review)]).toEqual([
+    expect([path, toolReviewReach(review).complete, namesNobody(review)]).toEqual([
       path,
       false,
       false,
@@ -406,17 +404,6 @@ test("a generic call is held back when its path or body may reach someone it doe
   ] as [string, string, (object | string)?][]) {
     const review = generic(method, path, body);
     expect([path, toolReviewReach(review).complete]).toEqual([path, true]);
-  }
-});
-
-test("a generic call that shares or adds a member by ID is never approved unseen", () => {
-  for (const [path, body] of [
-    ["/me/drive/items/i/createLink", { type: "view", scope: "anonymous" }],
-    ["/teams/t/members", { userId: "U1" }],
-    ["/groups/g/members/$ref", { "@odata.id": "https://graph.microsoft.com/v1.0/users/U1" }],
-  ] as const) {
-    const review = saved("call_change_operation", { method: "POST", path, body });
-    expect([path, approvableUnseen(review)]).toEqual([path, false]);
   }
 });
 
@@ -495,7 +482,7 @@ test("a tool that writes to or calls someone without saying send is held back; l
     "download_email_invoice",
     "create_alert_group",
   ];
-  const unseen = (toolName: string) => approvableUnseen(saved(toolName, { ref: "1" }));
+  const unseen = (toolName: string) => namesNobody(saved(toolName, { ref: "1" }));
   expect(held.filter(unseen)).toEqual([]);
   expect(free.filter((toolName) => !unseen(toolName))).toEqual([]);
 });
@@ -503,7 +490,7 @@ test("a tool that writes to or calls someone without saying send is held back; l
 test("the fields decide when a name can be read both ways", () => {
   // "text" may be the verb or the kind of channel, and "twilio" a service or "pause" a verb.
   for (const toolName of ["twilio_text_customer", "pause_text_channel", "acme_email_contact"]) {
-    const unseen = (args: object) => approvableUnseen(saved(toolName, args));
+    const unseen = (args: object) => namesNobody(saved(toolName, args));
     expect([toolName, unseen({ ref: "1" })]).toEqual([toolName, true]);
     for (const args of [
       { ref: "1", recipient_id: "u1" },
@@ -515,7 +502,7 @@ test("the fields decide when a name can be read both ways", () => {
       expect([toolName, args, unseen(args)]).toEqual([toolName, args, false]);
     // A field the review leaves out may be the one that says it.
     const cut = { ...saved(toolName, { ref: "1" }), moreFields: 1 };
-    expect([toolName, approvableUnseen(cut)]).toEqual([toolName, false]);
+    expect([toolName, namesNobody(cut)]).toEqual([toolName, false]);
   }
   // Another verb settles it, whatever the fields are.
   for (const toolName of ["buy_phone_number", "rename_text_channel"])
@@ -532,41 +519,20 @@ test("a row says who such a tool reaches, and doesn't offer Approve when it can'
   expect(reach("call_customer", { ref: "1" }).complete).toBe(false);
 });
 
-test("invites and shares are recognised by any usual name, and look-alikes are not", () => {
+test("a change to an event is recognised by any usual name, and look-alikes are not", () => {
   const held = [
-    "add_user_to_team",
-    "add_team_membership",
-    "permissions_create",
-    "invitations_create",
-    "grant_access",
-    "create_shared_link",
-    "invite_member_and_list_members",
-    "add_remove_members",
-    "assign_role_to_user",
-    "set_file_permissions",
-    "enroll_user",
     "cancel_booking",
     "postpone_meeting",
     "update_event_summary",
     "delete_calendar_item",
   ];
   const free = [
-    "update_market_share",
-    "add_member_field",
-    "create_permission_set",
-    "disable_invite_link",
-    "delete_shared_link",
-    "list_members",
-    "create_access_token",
-    "create_or_update_file",
     "update_event_type",
     "delete_event_hub",
     "edit_meeting_agenda",
-    "update_share_price",
-    "add_user_story_to_sprint",
     "delete_meeting_notes",
   ];
-  const unseen = (toolName: string) => approvableUnseen(saved(toolName, { id: "1" }));
+  const unseen = (toolName: string) => namesNobody(saved(toolName, { id: "1" }));
   expect(held.filter(unseen)).toEqual([]);
   expect(free.filter((toolName) => !unseen(toolName))).toEqual([]);
 });
@@ -744,9 +710,9 @@ test("a draft's update shows who it leaves out only when its current recipients 
 
 test("the server's word holds back the inbox and every notification", () => {
   const held = { approveOnCard: true };
-  const issue = saved("save_issue", { title: "Fix login" }, held);
-  expect(approvableUnseen(issue)).toBe(false);
-  expect(toolReviewReach(issue).complete).toBe(false);
+  const label = saved("create_label", { name: "Receipts" }, held);
+  expect(approvableUnseen(label)).toBe(false);
+  expect(toolReviewReach(label).complete).toBe(false);
   const mail = { to: [ann], subject: "Hi" };
   expect(toolReviewReach(saved("send_email", mail)).complete).toBe(true);
   expect(toolReviewReach(saved("send_email", mail, held)).complete).toBe(false);
@@ -803,7 +769,7 @@ test("a conversation ID is a chat only where the tool says so: it may be an emai
 
 test("a send is recognised when its name is one word or names only the provider", () => {
   const unseen = (toolName: string) =>
-    approvableUnseen(saved(toolName, { conversation_id: "c1", body: "Hi" }));
+    namesNobody(saved(toolName, { conversation_id: "c1", body: "Hi" }));
   const offered = (toolName: string) =>
     toolReviewReach(saved(toolName, { conversation_id: "c1", body: "Hi" })).complete;
   const sends = [
@@ -872,9 +838,9 @@ test("a name that only looks like a send stays approvable", () => {
     "create_domain_forward",
     "url_forward",
   ];
-  expect(
-    free.filter((toolName) => !approvableUnseen(saved(toolName, { id: "1", body: "Hi" }))),
-  ).toEqual([]);
+  expect(free.filter((toolName) => !namesNobody(saved(toolName, { id: "1", body: "Hi" })))).toEqual(
+    [],
+  );
 });
 
 test("a name of many joined words is read quickly", () => {

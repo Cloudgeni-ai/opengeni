@@ -782,6 +782,11 @@ describe("what an inbox row leaves out of an action it can approve", () => {
     });
   });
 
+  test("an app action a notification can't approve is still approved here", () => {
+    const review = { fields: [], title: "Change this workspace's settings?", approveOnCard: true };
+    expect(row("admin_action_call", review)).toMatchObject({ approve: "offered", deny: true });
+  });
+
   test("a version the person changed is approved in the chat, which shows it", () => {
     const review = { fields: [to, subject], consequence: "It can't be unsent." };
     expect(row("send_message", review, true)).toEqual({

@@ -499,7 +499,7 @@ describe("a person's Stop", () => {
     await shared.admin`
       update sessions set codex_compaction_mode = 'remote_v2' where id = ${session.id}`;
     await shared.admin`
-      insert into session_history_items (account_id, workspace_id, session_id, position, item)
+      insert into session_history_items (account_id, workspace_id, session_id, position, item_ordered)
       values (${grant.accountId}, ${grant.workspaceId}, ${session.id}, 1000000,
         ${shared.admin.json({ type: "compaction", encrypted_content: "opaque" })})`;
     const requested = await convertSessionToPortableCompactionForModelSwitch(

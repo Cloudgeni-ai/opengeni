@@ -117,6 +117,31 @@ describe("observability", () => {
     expect(sample("bucket", "4xx", "0.5")).toBe(100);
   });
 
+  test("quick refusals share one latency route; counts, slow refusals and 5xx keep theirs", async () => {
+    const obs = createObservability(settings, { component: "api" });
+    const record = (route: string, status: number, durationSeconds: number) =>
+      obs.recordHttpRequest({ method: "GET", route, status, durationSeconds });
+    for (let index = 0; index < 50; index += 1) {
+      record(`/v1/route-${index}`, 401, 0.004);
+      record(`/v1/route-${index}`, 404, 0.999);
+    }
+    record("/v1/slow", 409, 1);
+    record("/v1/broken", 500, 0.004);
+    record("/v1/works", 200, 0.004);
+    const metrics = (await obs.prometheusMetrics()).split("\n");
+    const routes = (name: string) =>
+      metrics
+        .filter((line) => line.startsWith(`${name}{`))
+        .map((line) => [/route="([^"]+)"/.exec(line)![1]!, Number(line.split(" ").at(-1))]);
+    expect(routes("opengeni_http_request_duration_seconds_count").sort()).toEqual([
+      ["/v1/broken", 1],
+      ["/v1/slow", 1],
+      ["/v1/works", 1],
+      ["rejected", 100],
+    ]);
+    expect(routes("opengeni_http_requests_total")).toHaveLength(103);
+  });
+
   test("HTTP duration status classes have a closed vocabulary", async () => {
     const obs = createObservability(settings, { component: "api" });
     for (const status of [100, 199, 200, 299, 300, 399, 400, 499, 500, 599, 99, 600, 200.5, NaN]) {

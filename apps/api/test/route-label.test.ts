@@ -65,9 +65,9 @@ describe("HTTP route labels", () => {
     expect(counts.find((line) => line.includes('route="/healthz"'))).toContain(
       'status_class="2xx"',
     );
-    expect(
-      counts.find((line) => line.includes('route="/v1/workspaces/:workspaceId/sessions"')),
-    ).toContain('status_class="4xx"');
+    expect(counts.find((line) => line.includes('route="rejected"'))).toContain(
+      'status_class="4xx"',
+    );
   });
 
   test("labels previously unknown product routes with their registered template", async () => {
@@ -137,6 +137,21 @@ describe("HTTP route labels", () => {
     }
     expect(seen.size).toBeGreaterThan(300);
     expect(unlabeled).toEqual([]);
+
+    // The sweep above is what a signed-out scanner does. Every refusal must
+    // still be counted by route, and must not store latency buckets by route.
+    const metrics = (await subject.observability.prometheusMetrics()).split("\n");
+    const refused = (name: string) =>
+      metrics.filter((line) => line.startsWith(name) && /status(_class)?="4(xx|\d\d)"/.test(line));
+    const refusedRoutes = new Set(
+      refused("opengeni_http_requests_total{").map((line) => /route="([^"]+)"/.exec(line)![1]!),
+    );
+    expect(refusedRoutes.size).toBeGreaterThan(200);
+    // At most one label set per method, of 12 bounds, +Inf, sum and count,
+    // plus room for a few refusals slower than a second on a busy machine.
+    expect(refused("opengeni_http_request_duration_seconds_").length).toBeLessThanOrEqual(
+      (5 + 10) * 15,
+    );
   }, 60_000);
 
   test("Better Auth provider endpoints behind one wildcard stay distinguishable", () => {

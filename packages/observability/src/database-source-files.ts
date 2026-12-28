@@ -75,6 +75,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/connections/connections.ts",
   "packages/db/src/connections/connector-action-edits.ts",
   "packages/db/src/connections/connector-actions.ts",
+  "packages/db/src/connections/credential-refusal.ts",
   "packages/db/src/connections/credentials.ts",
   "packages/db/src/connections/github-repository-selections.ts",
   "packages/db/src/connections/oauth-clients.ts",

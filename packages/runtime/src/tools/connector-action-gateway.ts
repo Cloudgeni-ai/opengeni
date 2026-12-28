@@ -7,6 +7,7 @@ import {
   type ToolReviewEditedFields,
   toolPolicyActionName,
   toolReviewContextFromSchema,
+  toolServerAddress,
 } from "@opengeni/contracts";
 import type { ToolGatewayCallLifecycle } from "@opengeni/tool-gateway";
 import { approvedEmailArguments } from "../gmail-rest-mcp/approved-email";
@@ -149,6 +150,7 @@ export function installAttemptConnectorActionGatewayLifecycle(
               config && isOfficialGmailMcpConfig(config.url ?? "", config.connectionRef)
                 ? "gmail"
                 : "generic",
+            server: toolServerAddress(config?.url),
             ...(title ? { title } : {}),
             ...(accountLabels?.get(identity.serverId)
               ? {

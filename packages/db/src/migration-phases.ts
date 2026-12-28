@@ -55,6 +55,26 @@ export function migrationReleaseDirectives(sqlText: string): Set<string> {
   return markers;
 }
 
+const REQUIRES_EARLIER_RELEASE = /^-- requires-earlier-release: (\S+\.sql)$/;
+
+/**
+ * Migrations a release must have shipped, and that release must have run here,
+ * before this one may apply while Opengeni is in use. Only lines in the leading
+ * comment block count.
+ */
+export function migrationRequiredEarlierReleases(sqlText: string): string[] {
+  const required: string[] = [];
+  for (const raw of sqlText.replaceAll("\r\n", "\n").split("\n")) {
+    const line = raw.trim();
+    if (line && !line.startsWith("--")) break;
+    if (!line.startsWith("-- requires-earlier-release:")) continue;
+    const match = REQUIRES_EARLIER_RELEASE.exec(line);
+    if (!match) throw new Error(`Malformed migration header: ${line}`);
+    required.push(match[1]!);
+  }
+  return required;
+}
+
 export function parseMigrationPhase(value: string | undefined): MigrationPhase {
   if (value === undefined) return "post";
   if (value === "pre" || value === "maintenance" || value === "post") return value;

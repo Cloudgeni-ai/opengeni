@@ -48,13 +48,15 @@ const inboxOf = (items: unknown[]) =>
     needsYouCount: items.length,
     unreadCount: 0,
   }) as unknown as ListInboxResponse;
-const review = (toolName: string, fields: unknown[]) => ({
+/** The server says which tools it knows (`knownHarmless`). */
+const review = (toolName: string, fields: unknown[], knownHarmless = true) => ({
   status: "pending",
   availableActions: ["approve", "reject"],
   toolName,
   title: "",
   fields,
   moreFields: 0,
+  ...(knownHarmless ? { knownHarmless } : {}),
 });
 const field = (key: string, preview: string) => ({
   path: `/${key}`,
@@ -118,9 +120,7 @@ test("a send whose name is one word or names only the provider isn't approved un
 });
 
 test("an action that reaches nobody is still approved from its notification", async () => {
-  const { seen } = await notifying(async () =>
-    review("run_migration", [field("name", "add_index")]),
-  );
+  const { seen } = await notifying(async () => review("create_label", [field("name", "Receipts")]));
   expect(labels()).toEqual([["Approve", "Deny"]]);
   FakeNotification.shown[0]!.press("Approve");
   await Bun.sleep(5);
@@ -128,9 +128,22 @@ test("an action that reaches nobody is still approved from its notification", as
   expect(seen.opened).toEqual([]);
 });
 
+test("a known tool that names a person opens the app", async () => {
+  await notifying(async () => review("create_draft", [field("to", "kari@example.com")]));
+  expect(labels()).toEqual([["Open session", "Deny"]]);
+});
+
+test("a tool the server doesn't know opens the app instead of being approved", async () => {
+  for (const toolName of ["launch_campaign", "transfer_funds", "create_label"]) {
+    FakeNotification.shown = [];
+    await notifying(async () => review(toolName, [field("id", "1")], false));
+    expect([toolName, labels()]).toEqual([toolName, [["Open session", "Deny"]]]);
+  }
+});
+
 test("an email the person may have changed on its card is never approved from its notification", async () => {
   // Saving a draft nobody is named in yet reaches nobody.
-  const draft = review("gmail_create_draft", [
+  const draft = review("create_draft", [
     { ...field("textBody", "Hi"), path: "/$email/textBody", label: "Message" },
   ]);
   const editable = { kind: "email", to: [], cc: [], bcc: [], subject: [], body: [{ text: "Hi" }] };
@@ -143,7 +156,7 @@ test("an email the person may have changed on its card is never approved from it
 });
 
 test("an old notification doesn't approve an email that can be changed by now", async () => {
-  const draft = review("gmail_create_draft", []);
+  const draft = review("create_draft", []);
   let now: object = draft;
   const { seen } = await notifying(async () => now);
   expect(labels()).toEqual([["Approve", "Deny"]]);

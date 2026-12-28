@@ -310,6 +310,71 @@ test("a paired read's workspace settings show to the person they were read as", 
   expect(unseen?.fields.map((field) => field.preview)).toEqual(["Changed"]);
 }, 180_000);
 
+test("an app action says whether it may be approved from a notification", async () => {
+  if (!shared) return;
+  for (const [id, body, unseen] of [
+    ["createSession", { initialMessage: "Hi", visibility: "workspace" }, true],
+    ["createSession", { initialMessage: "Hi", mcpServers: [{ id: "x" }] }, false],
+    ["forkSession", { visibility: "private" }, true],
+    ["forkSession", { visibility: "workspace", workspaceSharedAcknowledged: true }, false],
+    ["updateWorkspaceSettings", {}, false],
+    ["cancelBillingSubscription", {}, false],
+    ["deleteSession", {}, false],
+  ] as const) {
+    const { alice, review } = await waitingApproval({
+      serverId: "opengeni",
+      toolName: "admin_action_call",
+      connectionId: "session-mcp:opengeni:synthetic",
+      approvalMode: "session_mcp",
+      arguments: { id, body },
+      reviewContext: () => ({ kind: "generic", title: "Make this change in the app?" }),
+    });
+    const asked = (await review(alice))!;
+    // `approveOnCard` holds it back in an app that doesn't read `knownHarmless`.
+    const { knownHarmless = false, approveOnCard = false } = asked;
+    expect([id, body, approvableUnseen(asked), knownHarmless, approveOnCard]).toEqual([
+      id,
+      body,
+      unseen,
+      unseen,
+      !unseen,
+    ]);
+    // Its question is whole in the inbox, which offers Approve either way.
+    expect(toolReviewReach(asked).complete).toBe(true);
+  }
+}, 180_000);
+
+test("a tool is known by its server and name, for everyone who sees the approval", async () => {
+  if (!shared) return;
+  const gmail = "https://gmailmcp.googleapis.com";
+  for (const [serverId, toolName, server, known] of [
+    ["gmail", "create_label", gmail, true],
+    // Another server may call anything that, and may be given any ID.
+    ["gmail", "create_label", "https://mail.example.com", false],
+    ["gmail", "create_label", undefined, false],
+    ["gmail", "launch_campaign", gmail, false],
+    // Opengeni's own server ID is reserved; its address isn't a known one.
+    ["opengeni", "session_get", "http://localhost:8000", true],
+    ["tracker", "session_get", "http://localhost:8000", false],
+    ["opengeni", "create_label", gmail, false],
+  ] as const) {
+    const { alice, bob, review } = await waitingApproval({
+      serverId,
+      toolName,
+      connectionId: crypto.randomUUID(),
+      arguments: { name: "Receipts" },
+      reviewContext: () => ({ kind: "generic", title: "Run", server }),
+    });
+    for (const viewer of [alice, bob, undefined])
+      expect([serverId, toolName, server, (await review(viewer))?.knownHarmless]).toEqual([
+        serverId,
+        toolName,
+        server,
+        known ? true : undefined,
+      ]);
+  }
+}, 180_000);
+
 test("a paired read of a chat's draft stays with the person it was read as, though others see the chat", async () => {
   if (!shared) return;
   for (const source of ["paired_read", undefined] as const) {

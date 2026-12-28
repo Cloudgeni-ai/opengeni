@@ -1247,7 +1247,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     ];
     for (const [turnId, position, item] of history) {
       await shared.admin`insert into session_history_items (
-        account_id, workspace_id, session_id, turn_id, position, item
+        account_id, workspace_id, session_id, turn_id, position, item_ordered
       ) values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId},
         ${position}, ${shared.admin.json(item)})`;
     }
@@ -1289,35 +1289,10 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     // content, a wait_for_input reply; and an answer inside an open tool call.
     const forkable = events.slice(0, 5).map(([id]) => id);
     const unfinished = events[5]![0];
-    const withMirror = [];
-    for (const eventId of forkable) withMirror.push(await forkAt(eventId));
-    expect(withMirror.map((fork) => fork.count)).toEqual([2, 5, 6, 11, 12]);
+    const forks = [];
+    for (const eventId of forkable) forks.push(await forkAt(eventId));
+    expect(forks.map((fork) => fork.count)).toEqual([2, 5, 6, 11, 12]);
     await expect(forkAt(unfinished)).rejects.toThrow("Session tenancy request is invalid");
-
-    // Clear the jsonb mirror (what a later release stops writing) and fork again.
-    const [column] = await shared.admin<{ required: boolean }[]>`
-      select attnotnull as required from pg_attribute
-      where attrelid = 'session_history_items'::regclass and attname = 'item'`;
-    await shared.admin`alter table session_history_items alter column item drop not null`;
-    try {
-      await shared.admin.begin(async (tx) => {
-        await tx`set local session_replication_role = replica`;
-        await tx`update session_history_items set item = null where session_id = ${sourceSessionId}`;
-      });
-      const withoutMirror = [];
-      for (const eventId of forkable) withoutMirror.push(await forkAt(eventId));
-      expect(withoutMirror).toEqual(withMirror);
-      await expect(forkAt(unfinished)).rejects.toThrow("Session tenancy request is invalid");
-    } finally {
-      if (column!.required) {
-        await shared.admin.begin(async (tx) => {
-          await tx`set local session_replication_role = replica`;
-          await tx`update session_history_items set item = item_ordered::jsonb
-            where session_id = ${sourceSessionId} and item is null`;
-        });
-        await shared.admin`alter table session_history_items alter column item set not null`;
-      }
-    }
   }, 180_000);
 
   test("message forks accept valid fractional reasoning controls but reject malformed and compacted history", async () => {
@@ -1352,7 +1327,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
         [index + 1, { type: "message", role: "user", content: "Question" }],
       ] as const) {
         await shared.admin`insert into session_history_items (
-          account_id, workspace_id, session_id, turn_id, position, item
+          account_id, workspace_id, session_id, turn_id, position, item_ordered
         ) values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId},
           ${position}, ${shared.admin.json(item)})`;
       }
@@ -1385,11 +1360,11 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       { ...controls[0], opengeniReasoningConfiguration: { version: 1, effort: "low" } },
       { type: "compaction", encrypted_content: "test" },
     ]) {
-      await shared.admin`update session_history_items set item = ${shared.admin.json(invalid)}
+      await shared.admin`update session_history_items set item_ordered = ${shared.admin.json(invalid)}
         where session_id = ${sourceSessionId} and position = 0.75`;
       await expect(fork()).rejects.toThrow("Session tenancy request is invalid");
     }
-    await shared.admin`update session_history_items set item = ${shared.admin.json(controls[0]!)}, active = false
+    await shared.admin`update session_history_items set item_ordered = ${shared.admin.json(controls[0]!)}, active = false
       where session_id = ${sourceSessionId} and position = 0.75`;
     await expect(fork()).rejects.toThrow("Session tenancy request is invalid");
   }, 180_000);
@@ -1426,7 +1401,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
         [index + 1, { type: "message", role: "user", content: "Question" }],
       ] as const) {
         await shared.admin`insert into session_history_items (
-          account_id, workspace_id, session_id, turn_id, position, item
+          account_id, workspace_id, session_id, turn_id, position, item_ordered
         ) values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId},
           ${position}, ${shared.admin.json(item)})`;
       }
@@ -1459,11 +1434,11 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       { ...controls[0], content: "<opengeni_skill_catalog>\nmissing close" },
       { type: "compaction", encrypted_content: "test" },
     ]) {
-      await shared.admin`update session_history_items set item = ${shared.admin.json(invalid)}
+      await shared.admin`update session_history_items set item_ordered = ${shared.admin.json(invalid)}
         where session_id = ${sourceSessionId} and position = 0.75`;
       await expect(fork()).rejects.toThrow("Session tenancy request is invalid");
     }
-    await shared.admin`update session_history_items set item = ${shared.admin.json(controls[0]!)}, active = false
+    await shared.admin`update session_history_items set item_ordered = ${shared.admin.json(controls[0]!)}, active = false
       where session_id = ${sourceSessionId} and position = 0.75`;
     await expect(fork()).rejects.toThrow("Session tenancy request is invalid");
   }, 180_000);
@@ -1624,12 +1599,12 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     // A compacted suffix is not part of either earlier message's copy, even
     // while the source turn is still executing.
     await shared.admin`insert into session_history_items
-      (account_id, workspace_id, session_id, turn_id, position, item, active)
+      (account_id, workspace_id, session_id, turn_id, position, item_ordered, active)
       values (${human.accountId}, ${workspaceId}, ${sourceSessionId},
         ${claim.turn.id}, ${boundary + 3},
         ${shared.admin.json({ type: "message", role: "user", content: "Later secret" })}, false)`;
     await shared.admin`insert into session_history_items
-      (account_id, workspace_id, session_id, turn_id, position, item)
+      (account_id, workspace_id, session_id, turn_id, position, item_ordered)
       values (${human.accountId}, ${workspaceId}, ${sourceSessionId},
         ${claim.turn.id}, ${boundary + 3.5},
         ${shared.admin.json({ type: "compaction", content: "Later summary" })})`;
@@ -1742,7 +1717,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       where session_id = ${sourceSessionId}`;
     const afterPosition = historyTail!.position + 1;
     await shared.admin`insert into session_history_items
-      (account_id, workspace_id, session_id, turn_id, position, item)
+      (account_id, workspace_id, session_id, turn_id, position, item_ordered)
       values (${human.accountId}, ${workspaceId}, ${sourceSessionId},
         ${claim.turn.id}, ${afterPosition},
         ${shared.admin.json({ type: "message", role: "assistant", content: "After compaction" })})`;
@@ -1799,7 +1774,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
         values (${event.id}, ${human.accountId}, ${workspaceId}, ${sourceSessionId},
           ${turnId}, ${index + 1}, ${event.type}, ${shared.admin.json({ text: event.text })})`;
       await shared.admin`insert into session_history_items
-        (account_id, workspace_id, session_id, turn_id, position, item)
+        (account_id, workspace_id, session_id, turn_id, position, item_ordered)
         values (${human.accountId}, ${workspaceId}, ${sourceSessionId},
           ${turnId}, ${index + 1}, ${shared.admin.json({
             type: "message",
@@ -1810,11 +1785,11 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     // A later compaction supersedes only the suffix. Neither the inactive row
     // nor its summary can appear in a fork through the earlier messages.
     await shared.admin`insert into session_history_items
-      (account_id, workspace_id, session_id, turn_id, position, item, active)
+      (account_id, workspace_id, session_id, turn_id, position, item_ordered, active)
       values (${human.accountId}, ${workspaceId}, ${sourceSessionId},
         ${turnId}, 3, ${shared.admin.json({ type: "message", role: "user", content: "Later secret" })}, false)`;
     await shared.admin`insert into session_history_items
-      (account_id, workspace_id, session_id, turn_id, position, item)
+      (account_id, workspace_id, session_id, turn_id, position, item_ordered)
       values (${human.accountId}, ${workspaceId}, ${sourceSessionId},
         ${turnId}, 3.5, ${shared.admin.json({ type: "compaction", content: "Later summary" })})`;
     const fork = (sourceEventId: string, operationKey = crypto.randomUUID()) =>
@@ -1855,7 +1830,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     await shared.admin`update session_history_items set active = false
       where session_id = ${sourceSessionId}`;
     await shared.admin`insert into session_history_items
-      (account_id, workspace_id, session_id, turn_id, position, item)
+      (account_id, workspace_id, session_id, turn_id, position, item_ordered)
       values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId}, 4,
         ${shared.admin.json({ type: "compaction", encrypted_content: "checkpoint" })})`;
     const compactedEventId = crypto.randomUUID();
@@ -1881,7 +1856,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
         values (${event.id}, ${human.accountId}, ${workspaceId}, ${sourceSessionId},
           ${nextTurnId}, ${index + 4}, ${event.type}, ${shared.admin.json({ text: event.text })})`;
       await shared.admin`insert into session_history_items
-        (account_id, workspace_id, session_id, turn_id, position, item)
+        (account_id, workspace_id, session_id, turn_id, position, item_ordered)
         values (${human.accountId}, ${workspaceId}, ${sourceSessionId},
           ${nextTurnId}, ${index + 5}, ${shared.admin.json({
             type: "message",
@@ -1938,7 +1913,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
           values (${event.id}, ${human.accountId}, ${workspaceId}, ${sourceSessionId},
             ${turnId}, ${sequence}, ${event.type}, ${admin.json({ text: event.text })})`;
         await admin`insert into session_history_items
-          (account_id, workspace_id, session_id, turn_id, position, item)
+          (account_id, workspace_id, session_id, turn_id, position, item_ordered)
           values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId},
             ${position + offset}, ${admin.json({ type: "message", role: event.role, content: event.text })})`;
       }
@@ -1957,7 +1932,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       await admin`update session_history_items set active = false
         where session_id = ${sourceSessionId}`;
       await admin`insert into session_history_items
-        (account_id, workspace_id, session_id, turn_id, position, item)
+        (account_id, workspace_id, session_id, turn_id, position, item_ordered)
         values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, null, ${replacementFrom},
           ${admin.json({ type: "message", role: "user", content: retained })}),
         (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId}, ${summaryPosition},
@@ -1981,7 +1956,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
     await admin`update session_history_items set active = false
       where session_id = ${sourceSessionId}`;
     await admin`insert into session_history_items
-      (account_id, workspace_id, session_id, turn_id, position, item)
+      (account_id, workspace_id, session_id, turn_id, position, item_ordered)
       values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, null, 11,
         ${admin.json({ type: "message", role: "user", content: "[context cleared]" })})`;
     sequence += 1;
@@ -2091,7 +2066,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
         content: [{ type: "output_text", text: "Later answer must not be copied" }],
       },
     ].entries()) {
-      await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item)
+      await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item_ordered)
         values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId}, ${index + 1}, ${shared.admin.json(item)})`;
     }
     const input = {
@@ -2151,13 +2126,13 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       ],
     ];
     for (const [call, result] of completedPairs) {
-      await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item)
+      await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item_ordered)
         values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId}, -2, ${shared.admin.json(call)})`;
       await expect(
         forkSessionContent(client.db, { ...input, operationKey: crypto.randomUUID() }),
       ).rejects.toThrow();
       // A matching result before its call cannot settle this prefix.
-      await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item)
+      await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item_ordered)
         values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId}, -3, ${shared.admin.json(result)})`;
       await expect(
         forkSessionContent(client.db, { ...input, operationKey: crypto.randomUUID() }),
@@ -2170,14 +2145,14 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       expect(pairedFork.copiedHistoryItemCount).toBe(4);
       await shared.admin`delete from session_history_items where session_id = ${sourceSessionId} and position < 0`;
     }
-    await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item)
+    await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item_ordered)
       values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId}, 0,
         ${shared.admin.json({ type: "function_call", call_id: "unfinished", name: "test", arguments: "{}" })})`;
     await expect(
       forkSessionContent(client.db, { ...input, operationKey: crypto.randomUUID() }),
     ).rejects.toThrow();
     await shared.admin`delete from session_history_items where session_id = ${sourceSessionId} and position = 0`;
-    await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item)
+    await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item_ordered)
       values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId}, 4,
         ${shared.admin.json({ type: "message", role: "assistant", content: [{ type: "output_text", text: "First answer" }] })})`;
     await expect(
@@ -2257,7 +2232,7 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
         content: [{ type: "output_text", text: "Later work must not be copied" }],
       },
     ].entries()) {
-      await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item)
+      await shared.admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item_ordered)
         values (${human.accountId}, ${workspaceId}, ${sourceSessionId}, ${turnId}, ${index + 1}, ${shared.admin.json(item)})`;
     }
     const input = {

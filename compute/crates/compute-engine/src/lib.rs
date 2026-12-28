@@ -64,6 +64,18 @@ pub enum RoomKept {
     Unsupported,
 }
 
+/// How far the VMs together are from the most they may ever hold, past
+/// which the kernel ends one of them; see [`Engine::memory_wall`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryWall {
+    /// Bytes they may still take, page cache the kernel drops by itself
+    /// counted as free.
+    pub room: u64,
+    /// Bytes of page cache single VMs keep for themselves, which only
+    /// [`Engine::drop_kept_cache`] drops.
+    pub kept_cache: u64,
+}
+
 /// Whether an engine can load memory images made under some runtime.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Readable {
@@ -299,6 +311,19 @@ pub trait Engine: Send + Sync + 'static {
         RoomKept::Free
     }
 
+    /// How far its VMs are from the most they may hold together, past
+    /// which the kernel ends one of them. `None` where nothing does.
+    fn memory_wall(&self) -> Result<Option<MemoryWall>, EngineError> {
+        Ok(None)
+    }
+
+    /// Drops page cache that its VMs keep for themselves, `first`'s before
+    /// that of the others, until `reserve` is free under the limit on what
+    /// they hold together, in the background. Those VMs read again what
+    /// they need of it, so the host asks this only where it would otherwise
+    /// end something.
+    fn drop_kept_cache(&self, _first: &Self::Vm, _reserve: u64) {}
+
     /// Bytes of host memory the VM holds right now; with huge-page guest
     /// memory, the huge pages it holds. Page cache the host can drop at
     /// once, such as what its disk writes and saved images leave, is not
@@ -490,6 +515,17 @@ pub trait Engine: Send + Sync + 'static {
     /// an engine that applies a bound at once or cannot bound a VM.
     fn bringing_down(&self, vm: &Self::Vm) -> bool {
         let _ = vm;
+        false
+    }
+
+    /// Whether the kernel, asked to take memory of `vm` for the high of a
+    /// [`Engine::bound_memory`], was last found unable to: what is left of
+    /// it does not compress. Known while the engine is still bringing the
+    /// VM down as well as after, and forgotten once it `held` no more than
+    /// the low it was last given: whatever it takes after that is other
+    /// memory. `false` where nobody knows.
+    fn incompressible(&self, vm: &Self::Vm, held: u64) -> bool {
+        let _ = (vm, held);
         false
     }
 

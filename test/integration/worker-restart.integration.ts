@@ -706,7 +706,7 @@ describe("worker restart resilience", () => {
       // commits. Whatever committed alongside it is lost with it.
       await admin.unsafe(`CREATE FUNCTION ${functionName}() RETURNS trigger
         LANGUAGE plpgsql AS $$ BEGIN
-        IF NEW.session_id = '${session.id}'::uuid AND NEW.item::text LIKE '%first answer%' THEN
+        IF NEW.session_id = '${session.id}'::uuid AND NEW.item_ordered::text LIKE '%first answer%' THEN
           PERFORM pg_advisory_xact_lock(6791, ${lockKey});
           PERFORM pg_sleep(30);
         END IF; RETURN NEW; END $$;

@@ -163,6 +163,18 @@ test("a bridge passing a remote server's tools through marks only its own reads"
   expect(marks(gateway)).toEqual(expected);
 });
 
+test("the server's address is saved with every call, directly and through the gateway", async () => {
+  // A notification offers Approve by the server and the tool, never the name alone.
+  const { direct, gateway } = await checkedCalls("server");
+  for (const calls of [direct, gateway]) {
+    const asked = calls.filter((call) => call.reviewContext);
+    expect([...new Set(asked.map((call) => call.toolName))].sort()).toEqual([...toolNames].sort());
+    expect(new Set(asked.map((call) => call.reviewContext?.server))).toEqual(
+      new Set(["https://pages-local.invalid"]),
+    );
+  }
+});
+
 test("another server's own read-only hint never marks a call", async () => {
   const { direct, gateway } = await checkedCalls("server");
   const expected = { get_page: false, list_changes: false, update_page: false };

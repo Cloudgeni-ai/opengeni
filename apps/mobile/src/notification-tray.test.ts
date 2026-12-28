@@ -221,12 +221,14 @@ describe("Approve on the lock screen", () => {
     preview,
     truncated: false,
   });
-  const review = (toolName: string, fields: unknown[] = []) => ({
+  // The server says which tools it knows (`knownHarmless`).
+  const review = (toolName: string, fields: unknown[] = [], knownHarmless = true) => ({
     status: "pending",
     availableActions: ["approve", "reject"],
     toolName,
     fields,
     moreFields: 0,
+    ...(knownHarmless ? { knownHarmless } : {}),
   });
   async function press(action: string, read: () => Promise<unknown>) {
     const decisions: unknown[] = [];
@@ -256,11 +258,23 @@ describe("Approve on the lock screen", () => {
   });
 
   test("an action that reaches nobody is approved in place", async () => {
-    const run = async () => review("run_migration", [field("/name", "Name", "add_index")]);
+    const run = async () => review("create_label", [field("/name", "Name", "Receipts")]);
     expect(await press("og.approve", run)).toEqual({
       settled: true,
       decisions: [{ approvalId: "a1", decision: "approve" }],
     });
+  });
+
+  test("a known tool that names a person opens the chat", async () => {
+    const draft = async () => review("create_draft", [field("/to", "To", "kari@example.com")]);
+    expect(await press("og.approve", draft)).toEqual({ settled: false, decisions: [] });
+  });
+
+  test("a tool the server doesn't know opens the chat, which shows what it does", async () => {
+    for (const toolName of ["launch_campaign", "transfer_funds", "create_label"]) {
+      const run = async () => review(toolName, [field("/id", "ID", "1")], false);
+      expect(await press("og.approve", run)).toEqual({ settled: false, decisions: [] });
+    }
   });
 
   test("Deny always works in place", async () => {
@@ -285,6 +299,7 @@ test("Approve on a notification opens the app when that email was changed there 
       toolName: "create_draft",
       fields: [{ path: "/$email/textBody", label: "Message", preview: "Hi", truncated: false }],
       moreFields: 0,
+      knownHarmless: true,
     }),
     sendApprovalDecision: async (...decision: unknown[]) => void sent.push(decision[2]),
   } as unknown as Parameters<typeof actOnNotification>[0];

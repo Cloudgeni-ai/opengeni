@@ -123,6 +123,9 @@ spec:
             - --cache-days={{ int64 ($cache.days | default 14) }}
             {{- end }}
             - --listen=0.0.0.0:8080
+            {{- with ($cr.metrics).port }}
+            - --metrics-listen=0.0.0.0:{{ int64 . }}
+            {{- end }}
           env:
             - name: RUST_LOG
               value: info
@@ -151,6 +154,10 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            {{- with ($cr.metrics).port }}
+            - name: metrics
+              containerPort: {{ int64 . }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -274,10 +281,34 @@ spec:
 {{- end }}
 {{- end }}
 {{- end }}
+{{- with ($cr.metrics).port }}
+---
+# Every pool's metrics, apart from the caches' Services, which runners reach
+# from outside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "opengeni.computeRunners.name" $root }}
+  labels:
+    {{- include "opengeni.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: compute-runners
+    opengeni.ai/metrics-endpoint: "true"
+spec:
+  type: ClusterIP
+  ports:
+    - name: metrics
+      port: {{ int64 . }}
+      targetPort: metrics
+      protocol: TCP
+  selector:
+    {{- include "opengeni.selectorLabels" $root | nindent 4 }}
+    app.kubernetes.io/component: compute-runners
+{{- end }}
 {{- if .Values.networkPolicy.enabled }}
 ---
-# Pools take no connections but their caches' (each pool's own policy);
-# their egress follows networkPolicy.egress.
+# Pools take no connections but their caches' (each pool's own policy) and
+# the scraper's of networkPolicy.monitoring; their egress follows
+# networkPolicy.egress.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -295,7 +326,21 @@ spec:
     {{- if .Values.networkPolicy.egress.enabled }}
     - Egress
     {{- end }}
+  {{- if and ($cr.metrics).port .Values.networkPolicy.monitoring }}
+  ingress:
+    - from:
+        {{- with .Values.networkPolicy.monitoring }}
+        - namespaceSelector:
+            {{- toYaml .namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .podSelector | nindent 12 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ int64 $cr.metrics.port }}
+  {{- else }}
   ingress: []
+  {{- end }}
   {{- if .Values.networkPolicy.egress.enabled }}
   egress:
     {{- toYaml .Values.networkPolicy.egress.rules | nindent 4 }}
