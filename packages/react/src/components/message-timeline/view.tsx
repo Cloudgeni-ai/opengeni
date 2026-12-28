@@ -446,6 +446,9 @@ export function MessageTimelineView({
                                             const seq = ++jumpToStartSeqRef.current;
                                             void Promise.resolve(onJumpToStart!()).then(
                                               () => {
+                                                // Replaced by a jump to the latest message: its
+                                                // reader is no longer going to the start.
+                                                if (jumpToStartSeqRef.current !== seq) return;
                                                 // The commit that swaps in the oldest window consumes
                                                 // the flag against the new DOM; this write covers the
                                                 // already-committed order and the no-window-change

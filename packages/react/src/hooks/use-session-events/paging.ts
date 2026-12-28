@@ -777,16 +777,19 @@ export function useEventPaging({
     // An old host retry closure must not clear a replacement session's error
     // or abort its live feed before the passive effect cleanup has run.
     if (!ownsNavigation()) return;
-    if (loadingTargetRef.current) {
-      navigationGenerationRef.current += 1;
-      loadingTargetRef.current = false;
-      setLoadingTarget(false);
-    }
-    if (!sessionId || navigationBusy()) {
+    if (!sessionId || loadingLatestRef.current) {
       return;
     }
+    // Returning to the end supersedes any other move through history: scrolling
+    // on starts a page by itself, and the press must not be dropped because of it.
     navigationGenerationRef.current += 1;
     setQuestionEvidence(null);
+    loadingTargetRef.current = loadingOldestRef.current = false;
+    loadingOlderRef.current = loadingNewerRef.current = false;
+    setLoadingTarget(false);
+    setLoadingOldest(false);
+    setLoadingOlder(false);
+    setLoadingNewer(false);
     loadingLatestRef.current = true;
     setLoadingLatest(true);
     setNewerError(null);
@@ -822,13 +825,18 @@ export function useEventPaging({
       }
     }
   }, [
-    navigationBusy,
     after,
     sessionId,
     ownsNavigation,
     loadingTargetRef,
+    loadingOldestRef,
+    loadingOlderRef,
+    loadingNewerRef,
     navigationGenerationRef,
     setLoadingTarget,
+    setLoadingOldest,
+    setLoadingOlder,
+    setLoadingNewer,
     setQuestionEvidence,
     loadingLatestRef,
     setLoadingLatest,
