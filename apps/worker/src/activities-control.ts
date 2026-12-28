@@ -22,6 +22,7 @@ import { createScheduledTaskActivities } from "./activities/scheduled-tasks/acti
 import { createSiteAuthMaintenanceActivities } from "./activities/site-auth-maintenance";
 import { createSessionStateActivities } from "./activities/session-state";
 import { createCodeCallAnswerActivities } from "./activities/code-call-answers";
+import { createTechnicalEventActivities } from "./activities/technical-events";
 import { createSessionArchiveActivities } from "./activities/session-archive";
 import { createSessionStorageActivities } from "./activities/session-storage";
 import { createTurnTimingProfileActivities } from "./activities/turn-timing-profiles";
@@ -49,6 +50,7 @@ export function createControlActivitiesFromServices(
     ...createSessionStorageActivities(services),
     ...createSessionArchiveActivities(services),
     ...createCodeCallAnswerActivities(services),
+    ...createTechnicalEventActivities(services),
     ...createScheduledTaskActivities(services),
     ...createSiteAuthMaintenanceActivities(services),
     ...createGoalActivities(services),

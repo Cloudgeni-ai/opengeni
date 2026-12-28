@@ -140,6 +140,7 @@ export const advanceAccountDeletion = defaultControlActivities.advanceAccountDel
 export const maintainSessionStorage = defaultControlActivities.maintainSessionStorage;
 export const archiveIdleSessions = defaultControlActivities.archiveIdleSessions;
 export const storeCodeCallAnswers = defaultControlActivities.storeCodeCallAnswers;
+export const storeTechnicalEvents = defaultControlActivities.storeTechnicalEvents;
 export const stopArchivedSessionWork = defaultControlActivities.stopArchivedSessionWork;
 export const storeArchivedSession = defaultControlActivities.storeArchivedSession;
 export const restoreArchivedSessions = defaultControlActivities.restoreArchivedSessions;

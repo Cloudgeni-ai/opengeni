@@ -715,7 +715,20 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
     answers: {
       activityType: "storeCodeCallAnswers",
       run: async (context) => {
-        const result = await context.activity("storeCodeCallAnswers")();
+        await context.activity("storeCodeCallAnswers")();
+        return next("events", "storeTechnicalEvents", { state: context.state });
+      },
+      onFailure: (context, failure) => {
+        warnStepFailed(context, failure);
+        return next("events", "storeTechnicalEvents", {
+          state: { error: context.state?.error ?? failure.message },
+        });
+      },
+    },
+    events: {
+      activityType: "storeTechnicalEvents",
+      run: async (context) => {
+        const result = await context.activity("storeTechnicalEvents")();
         return context.state?.error === undefined ? done(result) : failed(context.state.error);
       },
     },

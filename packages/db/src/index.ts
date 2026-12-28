@@ -891,6 +891,7 @@ export * from "./session-prompt-epochs";
 export * from "./session-secret-redaction";
 export * from "./session-archive";
 export * from "./codemode-answer-files";
+export * from "./session-event-files";
 export * from "./session-unattended";
 export * from "./codemode-operations";
 export * from "./codemode-approvals";

@@ -819,6 +819,56 @@ scrub rewrites a matching file under a new key and queues the old object; it
 reports them as `code_call_answer_files`. A file that was never finished is
 removed after two hours.
 
+## Old technical events
+
+Some events are read only while their turn runs: `agent.model.request`,
+`turn.startup.phase.started`, `turn.startup.phase.completed`, and the
+`agent.message.delta` pieces of a message whose `agent.message.completed` is
+stored. An archived chat keeps them in its bundle alone. Live chats can lose them
+from PostgreSQL too, once they are old. It is off by default:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `OPENGENI_TECHNICAL_EVENT_STORAGE` | `off` | `compare` writes and checks the copies; `move` then also deletes the rows |
+| `OPENGENI_TECHNICAL_EVENT_AFTER_DAYS` | 14 | Age of an event before it may be written |
+
+Event lists and streams then step over the missing sequence numbers, as they do
+in an archived chat. These stay in the database:
+
+- `turn.event.rejected_late`, which counts towards credit totals
+- `codex.credential.selected`, which usage facts are repaired from
+- `system.update.*`, which later deliveries and duplicate checks read
+- `agent.reasoning.delta` and `sandbox.command.output.delta`, the only copy of
+  text that people see
+- a delta whose message was never completed, and `turn.startup.phase.failed`
+
+**How it is proved.** The storage maintenance run walks each chat's events in
+order, 20,000 at a time. It stops before the first event that is too young, and
+before a technical event whose turn has not ended for good. It writes the
+technical events among them, up to about 4 MB as stored, to one compressed file
+(`session-events/<workspace>/<session>/<id>.jsonl.zst`), each as its whole row.
+Then it downloads the file and compares every row. Only when all are equal does
+the file get `compared_at`, and the chat's `session_event_storage.stored_through`
+moves on. `compare` ends there. `move` downloads the file again and deletes the
+rows with a statement that compares each of them once more. If one differs, none
+of the file's rows goes, and they are written again. Each pass logs its counts,
+`differentEvents` among them. Fewer than 200 events at the end of a chat wait for
+more; the chat is looked at again after a week.
+
+**Turning it on.** Grant the runtime role
+`opengeni_private.list_session_event_file_work_v1(timestamptz, boolean, uuid[], integer)`,
+which migration 2297 withholds; until then the pass does nothing. Run `compare`
+until its passes find nothing more, check the counts, and only then use `move`.
+After `move` has run, don't roll back to a release without migration 2297: its
+secret scrub wouldn't reach the files.
+
+**Keeping, deletion and secrets.** The files belong to the chat and are kept as
+long as it is. Archiving and restoring leave them alone, so the bundle of a chat
+whose events had moved doesn't contain those. Deleting a file's row, also by
+deleting its chat or workspace, queues the object for deletion in the same
+transaction. The secret scrub rewrites a matching file under a new key and queues
+the old object; it reports them as `technical_event_files`.
+
 ## Streamed text deltas
 
 A model answer or reasoning stream arrives as many small provider fragments.

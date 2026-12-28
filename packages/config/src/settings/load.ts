@@ -294,6 +294,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     sessionArchiveEnabled: optional("OPENGENI_SESSION_ARCHIVE_ENABLED"),
     sessionArchiveIdleDays: optional("OPENGENI_SESSION_ARCHIVE_IDLE_DAYS"),
     sessionArchiveMaxIdleDays: optional("OPENGENI_SESSION_ARCHIVE_MAX_IDLE_DAYS"),
+    technicalEventStorage: optional("OPENGENI_TECHNICAL_EVENT_STORAGE"),
+    technicalEventAfterDays: optional("OPENGENI_TECHNICAL_EVENT_AFTER_DAYS"),
     codeCallAnswerStorage: optional("OPENGENI_CODE_CALL_ANSWER_STORAGE"),
     codeCallAnswerAfterHours: optional("OPENGENI_CODE_CALL_ANSWER_AFTER_HOURS"),
     codeCallAnswerRetentionDays: optional("OPENGENI_CODE_CALL_ANSWER_RETENTION_DAYS"),

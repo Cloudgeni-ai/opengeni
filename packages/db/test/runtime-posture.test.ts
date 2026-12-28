@@ -4582,6 +4582,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "agent_task_searches",
     "session_codemode_answer_files",
     "session_attempt_codemode_calls",
+    "session_event_files",
+    "session_event_storage",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
@@ -4711,6 +4713,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_due_decision_cards_v1(integer)",
       "list_agent_task_searches_v1(integer)",
       "list_codemode_answer_work_v1(timestamp with time zone, boolean, uuid[], integer)",
+      "list_session_event_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "prune_event_intake_v1(integer, integer, integer)",
       "list_stalled_recording_work_v1(integer)",
       "list_due_mcp_event_subscriptions_v1(integer)",
@@ -4810,6 +4813,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_due_decision_cards_v1(integer)",
       "list_agent_task_searches_v1(integer)",
       "list_codemode_answer_work_v1(timestamp with time zone, boolean, uuid[], integer)",
+      "list_session_event_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "delete_published_file_v1(uuid, uuid, uuid)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
