@@ -201,7 +201,10 @@ export type Receipts = {
     inputTokens: number;
     cachedTokens: number;
     outputTokens: number;
+    /** The known charges of the turns; null when no turn reported one. */
     costMicros: number | null;
+    /** Turns that ended without a recorded price; `costMicros` leaves them out. */
+    unpricedTurns: number;
   };
 };
 

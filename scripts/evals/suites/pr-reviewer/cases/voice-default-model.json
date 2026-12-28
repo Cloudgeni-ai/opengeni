@@ -1,0 +1,18 @@
+{
+  "repository": "https://github.com/cloudgeni-ai/opengeni.git",
+  "pullRequest": 5443,
+  "title": "feat(models): organization and workspace default voice model",
+  "description": "## What\n\nOrganizations and workspaces can choose which voice model a new voice conversation starts with.\n\n- **Settings:** Organization → Models → Voice and a workspace's Voice settings gain a **Default voice model** select, above the per-model voice rows. A workspace follows its organization (\"Acme's default: …\") unless it picks its own. \"Automatic\" keeps today's behaviour.\n- **API:** `OrganizationModelDefaults.realtimeDefaultModel` (PATCH via model defaults), `UpdateWorkspaceSettingsRequest.realtimeDefaultModel` (null follows the organization), and the realtime model catalog marks `workspaceDefault` / `organizationDefault`.\n- **Packaged voice control (`@opengeni/react`):** starts with the person's own pick while it's usable, then the workspace default, then the organization default (when available), then the previous automatic order. A pick is remembered in memory when storage is unavailable.\n- **DB:** rolling migration 0903 adds one nullable column to organization model defaults.\n\nWhy: embedders that use the packaged voice control can't choose a starting model today; the client always starts on GPT Realtime when it's available.\n\nNot model-facing (settings, API, client voice selection only).\n\n## Verification\n\n- Web: `realtime-voice-settings.test.tsx` + `model-support-cache.test.tsx` 14/14 (two new tests for the org and workspace selects).\n- React: `realtime-control.test.tsx` 28/28; the new selection-order test fails before the change.\n- API (real Postgres): `session-realtime-routes.test.ts` 14/14 including the new catalog-defaults test; `xai-subscription-core.test.ts` 15/15. (Running those two files in one process fails on main too; a pre-existing isolation issue.)\n- DB: migration 0903 test; `release-schema-contract.test.ts` 27/27; migration guards (ordinals, deployment mode, online safety, schema contract, lock order, RLS backfills, test budgets) pass.\n- Typecheck: contracts, sdk, db, react, api, web. `check:public-api`: 0 breaking, 5 additive (surface refreshed). oxfmt/oxlint clean; public hygiene passes.\n- Rendered: the model-defaults preview browser run passes on desktop (1100 px) and mobile (390 px): organization select, workspace following, the open menu, and a workspace's own choice saving.\n",
+  "baseSha": "8a4b63d322070b848cb2c8b54289e3e4986b8c4a",
+  "headSha": "d6d4e2873f7bb3fa4d80512f0cdc8ec3835b7160",
+  "kind": "bug",
+  "bugs": [
+    {
+      "file": "packages/react/src/realtime/session-realtime.ts",
+      "startLine": 768,
+      "endLine": 775,
+      "summary": "applyCatalog picks the starting model again on every catalog load, so a catalog that arrives during a running voice call replaces that call's model with the workspace or organization default."
+    }
+  ],
+  "evidence": "Fixed by #5451 (486abe4e2a): keep the active model when one is set."
+}
