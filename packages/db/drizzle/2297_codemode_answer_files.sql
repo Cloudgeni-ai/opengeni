@@ -2,7 +2,7 @@
 -- The answer of a call an agent made from code is read only while its turn
 -- runs. A day after the turn has ended, the worker may move it to object
 -- storage (docs/session-storage-lifecycle.md, "Answers of finished code calls").
--- This adds the files; 2293 lets a call name the one its answer is in.
+-- This adds the files; 2298 lets a call name the one its answer is in.
 --
 -- Rolling: a new table that the previous release never touches, and one more
 -- table for a trigger function that it already knows.
@@ -131,7 +131,7 @@ CREATE TRIGGER session_codemode_answer_files_object_deletion
   AFTER DELETE OR UPDATE OF object_key ON session_codemode_answer_files
   FOR EACH ROW EXECUTE FUNCTION opengeni_private.enqueue_session_archive_object_deletion();
 
--- 2293's list of work reads every chat's files under its maintenance claim.
+-- 2298's list of work reads every chat's files under its maintenance claim.
 DO $migration$
 DECLARE
   owner_role name;

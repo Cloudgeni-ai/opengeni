@@ -4,7 +4,7 @@ import * as schema from "./schema";
 import type { SessionArchiveScope } from "./session-archive";
 
 /**
- * Answers of finished code calls in object storage (migrations 2292 and 2293,
+ * Answers of finished code calls in object storage (migrations 2297 and 2298,
  * docs/session-storage-lifecycle.md, "Answers of finished code calls").
  *
  * An answer is read only while its turn runs. Some time after the turn has
@@ -56,7 +56,7 @@ const context = (scope: SessionArchiveScope) => ({
 
 const uuidArray = (ids: Iterable<string>) => sql`${`{${[...ids].join(",")}}`}::uuid[]`;
 
-/** False until the runtime may call the list (2293 withholds it). */
+/** False until the runtime may call the list (2298 withholds it). */
 export async function codemodeAnswerWorkAvailable(db: Database): Promise<boolean> {
   const [routine] = await rawRows<{ granted: boolean | null }>(
     db,

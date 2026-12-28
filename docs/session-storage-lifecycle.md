@@ -786,11 +786,11 @@ unavailable, the answers stay in the database.
 
 **Turning it on.** Grant the runtime role
 `opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, uuid[], integer)`,
-which migration 2293 withholds; until then the pass does nothing. Run `compare`
+which migration 2298 withholds; until then the pass does nothing. Run `compare`
 until its passes find nothing more, check the counts, and only then use `move`.
 Each step writes a new version of the row, so vacuum has work to do. Rewrite the
 table afterwards (see "Returning disk space") to give the space back. After `move`
-has run, don't roll back to a release without migrations 2292 and 2293: it would archive a
+has run, don't roll back to a release without migrations 2297 and 2298: it would archive a
 chat without its moved answers, and its scrub wouldn't reach them.
 
 **How long copies are kept.** 60 days after a file was written it is deleted, and

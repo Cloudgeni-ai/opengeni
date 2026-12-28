@@ -88,7 +88,7 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * its list of agents' unused browsers, ids only (2174), its list of
  * decision cards whose agent goes on without an answer, ids only (2233), its
  * list of workspaces where a search for task news may start, ids only (2288),
- * its list of chats with code call answers to move, ids only (2293), and
+ * its list of chats with code call answers to move, ids only (2298), and
  * deleting a published file for a person (2218). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in

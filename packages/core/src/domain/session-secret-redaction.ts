@@ -596,7 +596,7 @@ async function scrubCodemodeAnswerFiles(
       if (changed === 0 || input.dryRun) continue;
       const objectKey = codemodeAnswerObjectKey(chat, randomUUID());
       await uploadWorkspaceArchiveSpool(storage, objectKey, spool);
-      // Replacing the key queues the old object for deletion (2292). On an
+      // Replacing the key queues the old object for deletion (2297). On an
       // error the swap may have committed, so the new object is left alone.
       const swapped = await replaceCodemodeAnswerObject(db, chat, file, {
         objectKey,
