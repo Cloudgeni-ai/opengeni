@@ -31,7 +31,7 @@ BEGIN
       CONTINUE;
     END IF;
     IF (length(definition) - length(replace(definition, anchor, ''))) / length(anchor) <> expected THEN
-      RAISE EXCEPTION '2307 scheduled task execution exclusion drift in %', routine
+      RAISE EXCEPTION '2309 scheduled task execution exclusion drift in %', routine
         USING ERRCODE = '55000';
     END IF;
     EXECUTE replace(definition, anchor, anchor || $a$, 'limited_credential'$a$);
@@ -52,7 +52,7 @@ BEGIN
     RETURN;
   END IF;
   IF (length(definition) - length(replace(definition, anchor, ''))) / length(anchor) <> 1 THEN
-    RAISE EXCEPTION '2307 session turn initiator guard drift' USING ERRCODE = '55000';
+    RAISE EXCEPTION '2309 session turn initiator guard drift' USING ERRCODE = '55000';
   END IF;
   EXECUTE replace(definition, anchor, '(' || anchor || $a$
       AND NEW.initiator_context IS DISTINCT FROM

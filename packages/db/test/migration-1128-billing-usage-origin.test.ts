@@ -105,7 +105,7 @@ test("upgrading after 1115 adds billing_origin to each exclusion list and keeps 
     expect(previous).not.toContain("'billing_origin'");
     expect(current).toContain("'billing_origin'");
     // Only the inserted name differs: 1115's creator_locked and the rest of
-    // main's current body survive. 2184 and 2307 add their own columns after it.
+    // main's current body survive. 2184 and 2309 add their own columns after it.
     expect(
       unwrapped(current)
         .replaceAll(", 'limited_credential'", "")

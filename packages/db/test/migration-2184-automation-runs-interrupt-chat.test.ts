@@ -117,7 +117,7 @@ test("each exclusion list gains the column and keeps the rest, and rerunning cha
   for (const routine of ROUTINES) {
     expect(before.get(routine)).not.toContain("'steers_any_turn'");
     expect(after.get(routine)).toContain("'steers_any_turn'");
-    // 2307 adds its own column after it.
+    // 2309 adds its own column after it.
     expect(
       after
         .get(routine)!

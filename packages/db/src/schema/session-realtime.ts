@@ -53,7 +53,7 @@ export const sessionRealtimeModes = pgTable(
     connectionAccountIntent: jsonb(
       "connection_account_intent",
     ).$type<ConnectionAccountIntent | null>(),
-    // A credential limited to selected workspaces started or used this call (2307).
+    // A credential limited to selected workspaces started or used this call (2309).
     limitedCredential: boolean("limited_credential"),
     version: integer("version").notNull().default(1),
     connectionEpoch: integer("connection_epoch").notNull().default(1),
