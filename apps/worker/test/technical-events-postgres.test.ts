@@ -16,9 +16,11 @@ import {
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
+import postgres from "postgres";
 import { createSessionArchiveActivities } from "../src/activities/session-archive";
 import { createTechnicalEventActivities } from "../src/activities/technical-events";
 import type { ActivityServices } from "../src/activities/types";
+import { restoreTechnicalEvents } from "../../../scripts/operator/restore-technical-events";
 import { memoryStorage, type OldChat, oldChats } from "./old-chats";
 
 // docs/session-storage-lifecycle.md, "Old technical events".
@@ -491,5 +493,212 @@ describe("old technical events of live chats", () => {
     expect((await scrubIn(storage)(chat, true)).tables.technical_event_files).toMatchObject({
       rowsMatched: 0,
     });
+  }, 120_000);
+
+  /** Every other table's row count, and the chat's own rows that an event can change. */
+  async function everythingElse(chat: OldChat) {
+    const counts = await shared.admin<{ name: string; rows: string }[]>`
+      select format('%I.%I', schemaname, tablename) as name,
+        (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I.%I',
+          schemaname, tablename), false, true, '')))[1]::text as rows
+      from pg_tables where schemaname in ('public', 'opengeni_private')
+        and tablename <> 'session_events' order by 1`;
+    const own = await shared.admin<{ row: string }[]>`
+      select row_to_json(s)::text as row from sessions s where id = ${chat.sessionId}
+      union all select row_to_json(t)::text from session_turns t where session_id = ${chat.sessionId}
+      union all select row_to_json(w)::text from workspaces w where id = ${chat.workspaceId}
+      union all select row_to_json(p)::text from session_event_storage p
+        where session_id = ${chat.sessionId}`;
+    return { counts: [...counts], own: [...own] };
+  }
+
+  const restore = (storage: object, chat: OldChat, apply: boolean, fileId?: string) =>
+    Array.fromAsync(
+      restoreTechnicalEvents(shared.admin, storage as never, {
+        sessionId: chat.sessionId,
+        apply,
+        ...(fileId ? { fileId } : {}),
+      }),
+    );
+
+  test("the restore puts every moved row back exactly as it was, and does nothing else", async () => {
+    const chat = await chatWithEvents([
+      ...ANSWER,
+      ["agent.model.request", { phase: "completed", error: "\u0000 odd \ud83d\ude80", n: 1.5 }],
+      [
+        "agent.model.request",
+        { phase: "completed", big: "x".repeat(20_000), nested: [{ a: null }] },
+      ],
+      ...ANSWER,
+    ]);
+    // What the writers fill in on a live chat, and times with microseconds.
+    await direct(async (sql) => {
+      await sql`update session_events e set
+          client_event_id = 'client-' || sequence, producer_id = 'producer "1"',
+          producer_seq = sequence, turn_generation = 1, turn_association = 'current',
+          turn_attempt_id = (select id from session_turn_attempts a
+            where a.workspace_id = e.workspace_id limit 1),
+          occurred_at = occurred_at + interval '1.000001 seconds'
+        where session_id = ${chat.sessionId} and sequence % 2 = 0`;
+      await sql`update session_event_storage set check_after = now()`;
+    });
+    const rows = await eventsOf(chat);
+    const attempts = rows.filter((event) => JSON.parse(event.row).turn_attempt_id !== null);
+    expect(attempts.some((event) => isTechnical(event.type))).toBe(true);
+    const codecs = rows.map((event) => JSON.parse(event.row).payload_codec_version);
+    expect(codecs).toContain(1);
+
+    const { storage } = memoryStorage();
+    await worker({ mode: "compare", storage, scan: 9 }).events();
+    const technical = rows.filter((event) => isTechnical(event.type));
+    expect(await worker({ mode: "move", storage }).events()).toMatchObject({
+      movedRows: technical.length,
+      failedChats: 0,
+    });
+    const without = await eventsOf(chat);
+    expect(without).toHaveLength(rows.length - technical.length);
+    const others = await everythingElse(chat);
+
+    const files = await filesOf(chat);
+    expect(files.length).toBeGreaterThan(1);
+    // Without `apply` it only reads.
+    expect((await restore(storage, chat, false)).map((file) => file.restored)).toEqual(
+      files.map(() => false),
+    );
+    expect(await eventsOf(chat)).toEqual(without);
+
+    // One file, although a release has added and dropped columns since; then the rest.
+    await shared.admin`alter table session_events add column added_later text not null default 'x'`;
+    expect(await restore(storage, chat, true, files[1]!.id)).toMatchObject([
+      { file: files[1]!.id, events: files[1]!.events, restored: true },
+    ]);
+    expect(
+      await shared.admin`select count(*)::integer as n from session_events
+      where session_id = ${chat.sessionId} and added_later <> 'x'`,
+    ).toMatchObject([{ n: 0 }]);
+    await shared.admin`alter table session_events drop column added_later`;
+    expect((await restore(storage, chat, true)).map((file) => file.restored)).toEqual(
+      files.slice(1).map(() => true),
+    );
+    expect(await eventsOf(chat)).toEqual(rows);
+    expect(await restore(storage, chat, true)).toEqual([]);
+    expect(await eventsOf(chat)).toEqual(rows);
+    // No cursor, export, webhook, notification or usage row came of it.
+    expect(await everythingElse(chat)).toEqual(others);
+
+    // The files are compared ones again, so the rows can move once more.
+    expect(await filesOf(chat)).toEqual(files.map((file) => ({ ...file, moved: false })));
+    expect(await worker({ mode: "move", storage }).events()).toMatchObject({
+      movedRows: technical.length,
+      differentRows: 0,
+    });
+    expect(await eventsOf(chat)).toEqual(without);
+  }, 180_000);
+
+  test("a restore that can't give back exactly the same rows changes nothing", async () => {
+    const chat = await chatWithEvents();
+    const { objects, storage } = memoryStorage();
+    await worker({ mode: "move", storage }).events();
+    const without = await eventsOf(chat);
+    const [file] = await filesOf(chat);
+    const unchanged = async () => {
+      expect(await eventsOf(chat)).toEqual(without);
+      expect(await filesOf(chat)).toEqual([file!]);
+    };
+    const fails = async (why: string) => {
+      const [result, ...more] = await restore(storage, chat, true);
+      expect(more).toEqual([]);
+      expect(result).toMatchObject({ file: file!.id, restored: false });
+      expect(result!.error).toContain(why);
+    };
+
+    // Storage has lost the file, or gives back something else.
+    const [key, object] = [...objects.entries()][0]!;
+    objects.delete(key);
+    await fails("");
+    await unchanged();
+    objects.set(key, Buffer.from("something else") as never);
+    await fails("");
+    await unchanged();
+    objects.set(key, object);
+
+    // One of its rows is in the database already.
+    const first = await shared.admin<{ first: number }[]>`
+      select first_sequence as first from session_event_files where id = ${file!.id}`;
+    await direct(async (sql) => {
+      await sql`insert into session_events (account_id, workspace_id, session_id, turn_id,
+          sequence, type, payload)
+        values (${chat.accountId}, ${chat.workspaceId}, ${chat.sessionId}, ${chat.turnId},
+          ${first[0]!.first}, 'agent.model.request', '{}')`;
+    });
+    await fails("duplicate key");
+    await direct(async (sql) => {
+      await sql`delete from session_events where session_id = ${chat.sessionId}
+        and sequence = ${first[0]!.first}`;
+    });
+    await unchanged();
+
+    // Their turn is gone, which no foreign key would notice.
+    await direct(async (sql) => {
+      await sql`update session_turns set id = gen_random_uuid() where id = ${chat.turnId}`;
+    });
+    await fails("0 the same in the database");
+    await unchanged();
+
+    // The chat is archived.
+    await direct(async (sql) => {
+      await sql`update sessions set content_archive_state = 'archiving',
+          content_archive_started_at = now(), content_archive = '{}'
+        where id = ${chat.sessionId}`;
+    });
+    await expect(restore(storage, chat, true)).rejects.toThrow("is archived");
+    await unchanged();
+  }, 120_000);
+
+  test("a restore goes on after a file that fails, and after columns came and went", async () => {
+    const chat = await chatWithEvents([...ANSWER, ...ANSWER, ...ANSWER]);
+    const rows = await eventsOf(chat);
+    await shared.admin`alter table session_events add column gone_later text`;
+    const { objects, storage } = memoryStorage();
+    await worker({ mode: "move", storage, scan: 9 }).events();
+    await shared.admin`alter table session_events drop column gone_later`;
+    const files = await filesOf(chat);
+    expect(files.length).toBeGreaterThan(2);
+
+    const lost = files[1]!;
+    const object = objects.get(lost.key)!;
+    objects.delete(lost.key);
+    const outcome = files.map((file) => ({ file: file.id, restored: file !== lost }));
+    const done = await restore(storage, chat, true);
+    expect(done).toMatchObject(outcome);
+    expect(done.map((file) => file.error !== undefined)).toEqual(files.map((f) => f === lost));
+    expect((await filesOf(chat)).map((file) => file.moved)).toEqual(files.map((f) => f === lost));
+    objects.set(lost.key, object);
+    expect(await restore(storage, chat, true)).toMatchObject([{ file: lost.id, restored: true }]);
+    expect(await eventsOf(chat)).toEqual(rows);
+  }, 120_000);
+
+  test("a restore that would find nothing says why", async () => {
+    const chat = await chatWithEvents();
+    const { storage } = memoryStorage();
+    await worker({ mode: "move", storage }).events();
+    const nobody = crypto.randomUUID();
+    await expect(restore(storage, { ...chat, sessionId: nobody }, false)).rejects.toThrow(
+      `no chat ${nobody}`,
+    );
+    await expect(restore(storage, chat, false, nobody)).rejects.toThrow(`file ${nobody} isn't`);
+    // Row security would hide every chat from this role.
+    const runtime = postgres(shared.appUrl, { max: 1 });
+    try {
+      for (const apply of [false, true]) {
+        const files = restoreTechnicalEvents(runtime, storage as never, {
+          sessionId: chat.sessionId,
+          apply,
+        });
+        await expect(Array.fromAsync(files)).rejects.toThrow("must be a superuser");
+      }
+    } finally {
+      await runtime.end();
+    }
   }, 120_000);
 });
