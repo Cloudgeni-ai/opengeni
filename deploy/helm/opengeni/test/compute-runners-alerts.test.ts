@@ -8,9 +8,9 @@ import {
 } from "../../../observability/dashboards/compute-metrics";
 import { run, testTool } from "./queue-demand-tooling";
 
-// The alerts for runner pools whose warm template is old, evaluated by
-// Prometheus's own test tool: a pool refreshed every 6 hours, each refresh
-// given 2, is late after 14.
+// The alerts for runner pools without a leader, or whose warm template no
+// longer follows its branch, evaluated by Prometheus's own test tool: a pool
+// refreshed every 6 hours, each refresh given 2, is late after 14.
 
 type Rule = {
   alert: string;
@@ -91,6 +91,8 @@ async function render(values: object): Promise<Manifest[]> {
 const own = 'namespace="fixture",release="fixture",pool="ci"';
 const behind = `compute_runners_warm_template_behind_seconds{${own},pod="a"}`;
 const missing = `compute_runners_warm_template_missing{${own},pod="a"}`;
+const unread = `compute_runners_warm_branch_unread{${own},pod="a"}`;
+const leader = `compute_runners_leader{${own},pod="a"}`;
 const refreshes = (result: string, pod = "a") =>
   `compute_runners_warm_refreshes_total{${own},pod="${pod}",result="${result}"}`;
 
@@ -104,6 +106,8 @@ type Case = {
   at: string;
   /** What the alert says it found; absent, it does not fire. */
   says?: string;
+  /** Whether an alert that names no value fires. */
+  fires?: boolean;
 };
 
 async function evaluate(groups: { rules: Rule[] }[], cases: Case[]) {
@@ -134,20 +138,24 @@ async function evaluate(groups: { rules: Rule[] }[], cases: Case[]) {
               {
                 eval_time: item.at,
                 alertname: item.alert,
-                exp_alerts: item.says
-                  ? [
-                      {
-                        exp_labels: {
-                          namespace: "fixture",
-                          release: "fixture",
-                          environment: "production",
-                          pool: "ci",
-                          ...rule.labels,
+                exp_alerts:
+                  item.says || item.fires
+                    ? [
+                        {
+                          exp_labels: {
+                            namespace: "fixture",
+                            release: "fixture",
+                            environment: "production",
+                            pool: "ci",
+                            ...rule.labels,
+                          },
+                          exp_annotations: {
+                            ...annotations,
+                            ...(item.says ? { value: item.says } : {}),
+                          },
                         },
-                        exp_annotations: { ...annotations, value: item.says },
-                      },
-                    ]
-                  : [],
+                      ]
+                    : [],
               },
             ],
           };
@@ -231,24 +239,96 @@ describe("warm template alerts", () => {
   }
 
   test("cover the pools that keep one, by their own settings", async () => {
-    const found = (await rules()).flatMap((group) => group.rules);
-    expect(found.map((rule) => rule.alert)).toEqual([
-      "OpenGeniRunnerTemplateOld",
-      "OpenGeniRunnerTemplateMissing",
+    const all = (await rules()).flatMap((group) => group.rules);
+    const found = all.filter((rule) => rule.expr.includes('pool="ci"'));
+    expect(found.map((rule) => [rule.alert, rule.for])).toEqual([
+      ["OpenGeniRunnerPoolNoLeader", "15m"],
+      ["OpenGeniRunnerTemplateOld", "15m"],
+      ["OpenGeniRunnerTemplateMissing", "50400s"],
+      ["OpenGeniRunnerBranchUnread", "50400s"],
     ]);
-    expect(found[0]!.expr).toContain("> 50400");
-    expect(found[1]!.for).toBe("50400s");
+    expect(found[1]!.expr).toContain("> 50400");
     const emitted = computeMetricNames();
     for (const rule of found) {
-      expect(rule.expr).toContain('pool="ci"');
-      for (const name of selectedMetrics(rule.expr)) expect(emitted).toContain(name);
+      const named = selectedMetrics(rule.expr);
+      expect(named.length).toBeGreaterThan(0);
+      for (const name of named) expect(emitted).toContain(name);
     }
-    const none = await render({
-      ...enabled,
-      computeRunners: { ...pools, pools: [pool] },
-    });
-    expect(none.some((manifest) => manifest.kind === "PrometheusRule")).toBe(false);
+    // One that keeps none is only watched for a leader.
+    const others = all.filter((rule) => !found.includes(rule));
+    expect(others.map((rule) => [rule.alert, rule.labels.pool])).toEqual([
+      ["OpenGeniRunnerPoolNoLeader", "cold"],
+    ]);
   });
+
+  test("fire while the branch cannot be read, through a restart, but not for a passing fault", async () => {
+    const alert = "OpenGeniRunnerBranchUnread";
+    const b = unread.replace('pod="a"', 'pod="b"');
+    const current = { series: behind, values: "0x1199" };
+    await evaluate(await rules(), [
+      {
+        name: "not yet two refreshes",
+        series: [current, { series: unread, values: "1x1199" }],
+        alert,
+        at: "13h55m",
+      },
+      {
+        name: "two refreshes, a restart between them",
+        series: [
+          current,
+          { series: unread, values: "1x599" },
+          { series: b, values: "_x609 1x600" },
+        ],
+        alert,
+        at: "14h35m",
+        fires: true,
+      },
+      {
+        name: "read once in between",
+        series: [current, { series: unread, values: "1x599 0 1x599" }],
+        alert,
+        at: "15h",
+      },
+      {
+        name: "read again",
+        series: [current, { series: unread, values: "1x900 0x299" }],
+        alert,
+        at: "15h5m",
+      },
+    ]);
+  }, 60_000);
+
+  test("fire while no replica leads or none is scraped, but not while another takes over", async () => {
+    const alert = "OpenGeniRunnerPoolNoLeader";
+    const b = leader.replace('pod="a"', 'pod="b"');
+    const other = { series: leader.replace('pool="ci"', 'pool="cold"'), values: "1x120" };
+    await evaluate(await rules(), [
+      {
+        name: "two standing by",
+        series: [other, { series: leader, values: "1x60 0x60" }, { series: b, values: "0x120" }],
+        alert,
+        at: "1h20m",
+        fires: true,
+      },
+      {
+        name: "none scraped",
+        series: [other, { series: leader, values: "1x60 _x60" }],
+        alert,
+        at: "1h30m",
+        fires: true,
+      },
+      {
+        name: "another took over",
+        series: [
+          other,
+          { series: leader, values: "1x60 _x60" },
+          { series: b, values: "0x65 1x55" },
+        ],
+        alert,
+        at: "1h30m",
+      },
+    ]);
+  }, 60_000);
 
   test("fire after two missed refreshes, not after one, and not on a quiet branch", async () => {
     const old = "OpenGeniRunnerTemplateOld";

@@ -524,9 +524,11 @@ impl Github {
         Ok(sha.into())
     }
 
-    /// When the first commit of `repo`'s `branch` made at or after `since`
-    /// was, in seconds. `None` when there is none, or there are more than
-    /// GitHub lists at once, newest first.
+    /// When `repo`'s `branch` got its first commit made at or after
+    /// `since`, in seconds. Only its own line of commits counts, from each
+    /// to its first parent: GitHub also lists those a merge brought in,
+    /// which were made before the branch had them. `None` when there is
+    /// none, or there are more than GitHub lists at once, newest first.
     pub async fn first_commit_since(
         &self,
         repo: &str,
@@ -535,7 +537,13 @@ impl Github {
     ) -> Result<Option<u64>> {
         #[derive(serde::Deserialize)]
         struct Listed {
+            sha: String,
             commit: Commit,
+            parents: Vec<Parent>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Parent {
+            sha: String,
         }
         #[derive(serde::Deserialize)]
         struct Commit {
@@ -563,11 +571,19 @@ impl Github {
         if listed.len() >= PER_PAGE {
             return Ok(None);
         }
-        Ok(listed
-            .into_iter()
-            .filter_map(|listed| listed.commit.committer?.date)
-            .filter_map(|date| u64::try_from(date.timestamp()).ok())
-            .min())
+        let mut next = listed.first().map(|head| head.sha.as_str());
+        let mut first = None;
+        // A parent is listed after its child, so one pass is enough.
+        for one in &listed {
+            if next != Some(one.sha.as_str()) {
+                continue;
+            }
+            next = one.parents.first().map(|parent| parent.sha.as_str());
+            let made = one.commit.committer.as_ref().and_then(|by| by.date);
+            let made = made.and_then(|date| u64::try_from(date.timestamp()).ok());
+            first = first.into_iter().chain(made).min();
+        }
+        Ok(first)
     }
 
     /// Repository `repo`'s default branch.

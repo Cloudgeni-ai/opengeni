@@ -11,6 +11,9 @@
 //! good one. It counts from the time in the template's name, or from the
 //! first commit it lacks when that came later, so neither a restart nor a
 //! new leader starts it over.
+//!
+//! A branch that cannot be read is told apart: what was last seen of it
+//! may no longer be so, and no refresh can start.
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,10 +36,11 @@ pub enum Standing {
     Unknown,
     /// The pool has none: runners start from the base template.
     Missing,
-    /// It has the branch's head.
-    Current,
-    /// The branch has commits it lacks, `since` this time (in seconds).
-    Behind { since: u64 },
+    /// It had the branch's head, last `seen` at this time (in seconds).
+    Current { seen: u64 },
+    /// The branch has commits it lacks, `since` this time (in seconds), or
+    /// later while the first of them is not `known`.
+    Behind { since: u64, known: bool },
 }
 
 /// How a refresh of the warm template ended.
@@ -74,6 +78,8 @@ pub struct Metrics {
     warm: bool,
     leading: watch::Receiver<bool>,
     standing: Mutex<Standing>,
+    /// Whether the branch could be read when last looked at.
+    read: Mutex<Option<bool>>,
     refreshed: [AtomicU64; Refreshed::ALL.len()],
 }
 
@@ -87,6 +93,7 @@ impl Metrics {
             warm,
             leading,
             standing: Mutex::default(),
+            read: Mutex::default(),
             refreshed: Default::default(),
         }
     }
@@ -100,6 +107,12 @@ impl Metrics {
     #[must_use]
     pub fn standing(&self) -> Standing {
         *self.standing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes in whether the branch could be read, or that this replica
+    /// does not look at it.
+    pub fn reads(&self, read: Option<bool>) {
+        *self.read.lock().unwrap_or_else(PoisonError::into_inner) = read;
     }
 
     /// Counts one refresh.
@@ -156,21 +169,36 @@ impl Metrics {
         }
         let behind = match standing {
             Standing::Unknown | Standing::Missing => None,
-            Standing::Current => Some(0),
-            Standing::Behind { since } => Some(now.saturating_sub(since)),
+            Standing::Current { .. } => Some(0),
+            Standing::Behind { since, .. } => Some(now.saturating_sub(since)),
         };
         if let Some(behind) = behind {
             family(
                 &mut out,
                 "compute_runners_warm_template_behind_seconds",
                 "gauge",
-                "How long the warm template in use has lacked a commit its branch has, 0 while it has them all, from the replica that leads. The branch is looked at when a refresh is due.",
+                "How long the warm template in use has lacked a commit its branch has, 0 while it has them all, from the replica that leads. As last read: the branch is looked at when a refresh is due.",
             );
             self.sample(
                 &mut out,
                 "compute_runners_warm_template_behind_seconds",
                 None,
                 behind,
+            );
+        }
+        let read = *self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(read) = read.filter(|_| leads) {
+            family(
+                &mut out,
+                "compute_runners_warm_branch_unread",
+                "gauge",
+                "1 while the branch the warm template follows cannot be read, so that no refresh starts, from the replica that leads.",
+            );
+            self.sample(
+                &mut out,
+                "compute_runners_warm_branch_unread",
+                None,
+                u64::from(!read),
             );
         }
         family(
@@ -217,7 +245,11 @@ mod tests {
     fn only_the_replica_that_leads_says_how_the_template_stands() {
         let (leading, leads) = watch::channel(false);
         let metrics = Metrics::new("ci", true, leads);
-        metrics.stands(Standing::Behind { since: 1000 });
+        metrics.stands(Standing::Behind {
+            since: 1000,
+            known: true,
+        });
+        metrics.reads(Some(false));
         metrics.refreshed(Refreshed::Failed);
         let refreshes = [
             r#"compute_runners_warm_refreshes_total{pool="ci",result="made"} 0"#,
@@ -234,6 +266,7 @@ mod tests {
             r#"compute_runners_leader{pool="ci"} 1"#,
             r#"compute_runners_warm_template_missing{pool="ci"} 0"#,
             r#"compute_runners_warm_template_behind_seconds{pool="ci"} 600"#,
+            r#"compute_runners_warm_branch_unread{pool="ci"} 1"#,
         ];
         leader.extend(refreshes);
         assert_eq!(samples(&metrics, 1600), leader);
@@ -244,7 +277,7 @@ mod tests {
         let (_leading, leads) = watch::channel(true);
         let metrics = Metrics::new("ci", true, leads);
         assert!(!metrics.render(5000).contains("warm_template"));
-        metrics.stands(Standing::Current);
+        metrics.stands(Standing::Current { seen: 4000 });
         assert!(
             metrics
                 .render(5000)

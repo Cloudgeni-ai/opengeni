@@ -156,11 +156,15 @@ delivery can be late or missed.
   (`--metrics-listen`), never the cache's, which is reached from outside
   the cluster. The replica that leads says how long the template in use
   has lacked a commit of its branch: from the time in the template's name,
-  or from the first commit it lacks when that is later. A branch that does
+  or from the first commit it lacks when that is later. Only the branch's
+  own line of commits counts, for those a merge brings in were made before
+  the branch had them. A branch that does
   not move therefore never makes a template old, one refresh missed after
   a quiet spell counts as one, and neither a restart nor another leader
   starts the count over. A pool that has no warm template yet has no such
-  time, so it says that instead, and the alert counts for how long. The
+  time, so it says that instead, and the alert counts for how long. So it
+  does when the branch cannot be read, as when the token has lost its
+  right to: the template may be good or old, and no refresh starts. The
   branch is still read only when a refresh is due, so a pool within its
   interval is not known to be behind; the alerts wait two intervals and
   the time a refresh is given, which one missed refresh stays under.

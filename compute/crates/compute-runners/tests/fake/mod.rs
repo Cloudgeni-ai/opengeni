@@ -85,8 +85,14 @@ pub struct World {
     pub timeouts: Vec<(String, u64)>,
     /// The repository's default branch's head.
     pub head: String,
-    /// When the default branch's commits were made, in seconds.
+    /// When the default branch's own commits were made, in seconds.
     pub commits: Vec<i64>,
+    /// When those the newest of them merged were made.
+    pub merged: Vec<i64>,
+    /// GitHub no longer knows the default branch.
+    pub branch_gone: bool,
+    /// GitHub refuses to list commits.
+    pub commits_refused: bool,
     pub processes: Vec<Process>,
     /// How long a command takes to run.
     pub process_delay: Duration,
@@ -566,7 +572,11 @@ async fn commit(
         ["application/vnd.github.sha"],
         "one media type, the commit alone"
     );
-    fake.world().head.clone().into_response()
+    let world = fake.world();
+    if world.branch_gone {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    world.head.clone().into_response()
 }
 
 /// The default branch's commits since a time, newest first, a page of them.
@@ -576,15 +586,39 @@ async fn commits(
 ) -> Response {
     assert_eq!(query["sha"], "main");
     let since: chrono::DateTime<chrono::Utc> = query["since"].parse().unwrap();
-    let mut made = fake.world().commits.clone();
-    made.retain(|at| *at >= since.timestamp());
-    made.sort_unstable_by(|a, b| b.cmp(a));
-    made.truncate(query["per_page"].parse().unwrap());
-    let listed: Vec<Value> = made
+    let world = fake.world();
+    if world.commits_refused {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    // Each commit's parent is the one before it of its own line, and the
+    // newest of the branch's has the newest merged one as its second.
+    let line = |of: &str, made: &[i64]| {
+        let mut made = made.to_vec();
+        made.sort_unstable();
+        let named: Vec<(i64, String)> = made.iter().map(|at| (*at, format!("{of}{at}"))).collect();
+        named
+    };
+    let (own, merged) = (line("own", &world.commits), line("merged", &world.merged));
+    let mut listed: Vec<(i64, String, Vec<String>)> = Vec::new();
+    for commits in [&own, &merged] {
+        for (n, (at, sha)) in commits.iter().enumerate() {
+            let parent = n.checked_sub(1).map(|before| commits[before].1.clone());
+            listed.push((*at, sha.clone(), parent.into_iter().collect()));
+        }
+    }
+    if let (Some(newest), Some((_, side))) = (own.last(), merged.last()) {
+        let newest = listed.iter_mut().find(|(_, sha, _)| *sha == newest.1);
+        newest.unwrap().2.push(side.clone());
+    }
+    listed.retain(|(at, ..)| *at >= since.timestamp());
+    listed.sort_unstable_by(|a, b| b.cmp(a));
+    listed.truncate(query["per_page"].parse().unwrap());
+    let listed: Vec<Value> = listed
         .into_iter()
-        .map(|at| {
+        .map(|(at, sha, parents)| {
             let date = chrono::DateTime::from_timestamp_secs(at).unwrap();
-            json!({"commit": {"committer": {"date": date}}})
+            let parents: Vec<Value> = parents.iter().map(|sha| json!({"sha": sha})).collect();
+            json!({"sha": sha, "commit": {"committer": {"date": date}}, "parents": parents})
         })
         .collect();
     axum::Json(listed).into_response()

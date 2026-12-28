@@ -2296,8 +2296,9 @@ computeRunners:
     # port of their pods and of a Service of its own, never the cache's port,
     # which runners reach from outside the cluster. A ServiceMonitor scrapes
     # it when observability.serviceMonitor.enabled is set, and with
-    # observability.prometheusRule.enabled an alert fires for a pool whose
-    # warm template is old. null (the default): no metrics.
+    # observability.prometheusRule.enabled alerts fire for a pool without a
+    # leader, and for one whose warm template no longer follows its branch.
+    # null (the default): no metrics.
     port: null
   podSecurityContext: {}
   nodeSelector: {}

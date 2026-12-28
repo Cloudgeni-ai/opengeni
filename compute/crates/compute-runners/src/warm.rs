@@ -252,6 +252,7 @@ pub async fn keep(
             }
         } else {
             settings.metrics.stands(Standing::Unknown);
+            settings.metrics.reads(None);
             cleared = false;
         }
         tokio::select! {
@@ -290,7 +291,7 @@ async fn renew(
         Ok(made) => {
             tracing::info!(template = %made.name, "runners start from a fresh warm template");
             settings.metrics.refreshed(Refreshed::Made);
-            settings.metrics.stands(Standing::Current);
+            settings.metrics.stands(Standing::Current { seen: made.at });
             Some(made)
         }
         Err(_) if stop.is_cancelled() => None,
@@ -343,13 +344,34 @@ async fn adopt(
 }
 
 /// The branch's head, when no template has it yet, and tells the metrics
-/// how the template in use stands to it.
+/// how the template in use stands to it, or that it could not be read.
 async fn look(
     settings: &Settings,
     github: &Github,
     branch: &mut Option<String>,
     have: Option<&Ours>,
 ) -> Result<Option<String>> {
+    let read = head(settings, github, branch).await;
+    settings.metrics.reads(Some(read.is_ok()));
+    let (name, head) = read?;
+    let Some(have) = have else {
+        return Ok(Some(head));
+    };
+    if head.starts_with(&have.commit) {
+        settings.metrics.stands(Standing::Current { seen: now_s() });
+        return Ok(None);
+    }
+    let behind = behind(settings, github, &name, have).await;
+    settings.metrics.stands(behind);
+    Ok(Some(head))
+}
+
+/// The branch's name, found and kept when not given, and its head.
+async fn head(
+    settings: &Settings,
+    github: &Github,
+    branch: &mut Option<String>,
+) -> Result<(String, String)> {
     let name = if let Some(name) = branch {
         name.clone()
     } else {
@@ -358,41 +380,34 @@ async fn look(
         found
     };
     let head = github.branch_head(&settings.repo, &name).await?;
-    let Some(have) = have else {
-        return Ok(Some(head));
-    };
-    if head.starts_with(&have.commit) {
-        settings.metrics.stands(Standing::Current);
-        return Ok(None);
-    }
-    // The first commit it lacks stays the first until there is another
-    // template.
-    if !matches!(settings.metrics.standing(), Standing::Behind { .. }) {
-        match lacks_since(settings, github, &name, have).await {
-            Ok(since) => settings.metrics.stands(Standing::Behind { since }),
-            Err(error) => tracing::warn!(
-                error = format!("{error:#}"),
-                "reading what the warm template lacks failed"
-            ),
-        }
-    }
-    Ok(Some(head))
+    Ok((name, head))
 }
 
-/// Since when `have` lacks a commit `branch` has: from its own time on, or
-/// from the first commit after that. When GitHub names no such commit
-/// (one pushed later than it was made), or more than it lists at once,
-/// the template's own time, which is the earliest it can be.
-async fn lacks_since(
-    settings: &Settings,
-    github: &Github,
-    branch: &str,
-    have: &Ours,
-) -> Result<u64> {
+/// Since when `have` lacks a commit `branch` has: from the first commit
+/// after it, which stays the first until there is another template. When
+/// GitHub names no such commit (one pushed later than it was made), or
+/// more than it lists at once, or refuses to say, from the earliest it can
+/// be: when the template was last seen to have the head, or its own time.
+/// Refused, it is asked again at the next look.
+async fn behind(settings: &Settings, github: &Github, branch: &str, have: &Ours) -> Standing {
+    let earliest = match settings.metrics.standing() {
+        known @ Standing::Behind { known: true, .. } => return known,
+        Standing::Behind { since, .. } => since,
+        Standing::Current { seen } => seen.max(have.at),
+        Standing::Unknown | Standing::Missing => have.at,
+    };
     let first = github
         .first_commit_since(&settings.repo, branch, have.at)
-        .await?;
-    Ok(first.map_or(have.at, |first| first.max(have.at)))
+        .await;
+    if let Err(error) = &first {
+        tracing::warn!(
+            error = format!("{error:#}"),
+            "reading what the warm template lacks failed"
+        );
+    }
+    let known = first.is_ok();
+    let since = first.ok().flatten().map_or(earliest, |at| at.max(earliest));
+    Standing::Behind { since, known }
 }
 
 /// Ends the pool's builders other than `kept`: those a stopped service

@@ -10,7 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use compute_runners::compute::Compute;
 use compute_runners::github::{Credentials, Github, Scope};
-use compute_runners::metrics::Metrics;
+use compute_runners::metrics::{Metrics, Standing};
 use compute_runners::room::Room;
 use compute_runners::warm::{self, BUILDER_KEY};
 use fake::Fake;
@@ -876,6 +876,137 @@ async fn a_pool_still_on_its_base_template_says_so() {
     says(&metrics, 8000, &missing(1)).await;
     fake.world().failing = None;
     says(&metrics, 8000, &missing(0)).await;
+    stop.cancel();
+    keeping.await.unwrap();
+}
+
+/// What a merge brought in was made before the branch had it: only the
+/// branch's own commits count.
+#[tokio::test]
+async fn commits_a_merge_brought_in_count_from_the_merge() {
+    let fake = Fake::start().await;
+    {
+        let mut world = fake.world();
+        world.head = "b".repeat(40);
+        world.commits = vec![900, 7000, 7400];
+        world.merged = vec![2000, 3000];
+        world.create_failures = u32::MAX;
+        world.templates.push((
+            "tpl-a".into(),
+            "ci-1000-aaaaaaaaaaaa".into(),
+            "sbx-gone".into(),
+        ));
+    }
+    let settings = rarely();
+    let metrics = Arc::clone(&settings.metrics);
+    let (_current, stop, keeping) = keep_warm(&fake, settings);
+    says(
+        &metrics,
+        8000,
+        r#"compute_runners_warm_template_behind_seconds{pool="ci"} 1000"#,
+    )
+    .await;
+    stop.cancel();
+    keeping.await.unwrap();
+}
+
+/// A commit made long ago and pushed now is lacked only since the template
+/// was last seen to have the branch's head.
+#[tokio::test]
+async fn an_old_commit_pushed_now_counts_from_when_the_branch_last_had_none() {
+    let fake = Fake::start().await;
+    {
+        let mut world = fake.world();
+        world.head = "a".repeat(40);
+        world.commits = vec![900, 2000];
+        world.create_failures = u32::MAX;
+        world.templates.push((
+            "tpl-a".into(),
+            "ci-1000-aaaaaaaaaaaa".into(),
+            "sbx-gone".into(),
+        ));
+    }
+    let settings = rarely();
+    let metrics = Arc::clone(&settings.metrics);
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (_current, stop, keeping) = keep_warm(&fake, settings);
+    let zero = r#"compute_runners_warm_template_behind_seconds{pool="ci"} 0"#;
+    says(&metrics, u64::MAX, zero).await;
+    fake.world().head = "b".repeat(40);
+    fake.until("a builder asked for", |world| {
+        world.create_failures < u32::MAX
+    })
+    .await;
+    let Standing::Behind { since, known } = metrics.standing() else {
+        panic!("it lacks a commit: {:?}", metrics.standing());
+    };
+    assert!(known && since >= before, "{since} against {before}");
+    stop.cancel();
+    keeping.await.unwrap();
+}
+
+/// A branch that cannot be read is told, also by a replica that never read
+/// it, and what is known of the template stays.
+#[tokio::test]
+async fn a_branch_that_cannot_be_read_is_told() {
+    let fake = Fake::start().await;
+    {
+        let mut world = fake.world();
+        world.head = "a".repeat(40);
+        world.templates.push((
+            "tpl-a".into(),
+            "ci-1000-aaaaaaaaaaaa".into(),
+            "sbx-gone".into(),
+        ));
+    }
+    let unread = |is: u8| format!(r#"compute_runners_warm_branch_unread{{pool="ci"}} {is}"#);
+    let settings = rarely();
+    let metrics = Arc::clone(&settings.metrics);
+    let (_current, stop, keeping) = keep_warm(&fake, settings);
+    says(&metrics, 8000, &unread(0)).await;
+    fake.world().branch_gone = true;
+    says(&metrics, 8000, &unread(1)).await;
+    stop.cancel();
+    keeping.await.unwrap();
+
+    let settings = rarely();
+    let metrics = Arc::clone(&settings.metrics);
+    let (_current, stop, keeping) = keep_warm(&fake, settings);
+    says(&metrics, 8000, &unread(1)).await;
+    fake.world().branch_gone = false;
+    says(&metrics, 8000, &unread(0)).await;
+    stop.cancel();
+    keeping.await.unwrap();
+}
+
+/// While GitHub lists no commits, the template is behind from its own
+/// time, and from the first it lacks once GitHub lists them again.
+#[tokio::test]
+async fn a_template_is_behind_while_the_commits_it_lacks_cannot_be_listed() {
+    let fake = Fake::start().await;
+    {
+        let mut world = fake.world();
+        world.head = "b".repeat(40);
+        world.commits = vec![5000];
+        world.commits_refused = true;
+        world.create_failures = u32::MAX;
+        world.templates.push((
+            "tpl-a".into(),
+            "ci-1000-aaaaaaaaaaaa".into(),
+            "sbx-gone".into(),
+        ));
+    }
+    let behind =
+        |by: u64| format!(r#"compute_runners_warm_template_behind_seconds{{pool="ci"}} {by}"#);
+    let settings = rarely();
+    let metrics = Arc::clone(&settings.metrics);
+    let (_current, stop, keeping) = keep_warm(&fake, settings);
+    says(&metrics, 8000, &behind(7000)).await;
+    fake.world().commits_refused = false;
+    says(&metrics, 8000, &behind(3000)).await;
     stop.cancel();
     keeping.await.unwrap();
 }
