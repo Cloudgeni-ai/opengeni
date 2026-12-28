@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
+  MCP_OAUTH_SCOPE,
   organizationAccessPresetPermissions,
   type OrganizationWorkspaceScope,
   type Permission,
@@ -10,6 +11,7 @@ import { externalVaultConnectionMetadata, stampDelegatedHumanAuthorization } fro
 import {
   createDb,
   createManagedOrganization,
+  createMcpOAuthAuthorizationRequest,
   createWorkspace,
   installTeamsBot,
   type DbClient,
@@ -201,6 +203,7 @@ function agent(
       members: "membershipId",
       "api-keys": "apiKeyId",
       "mcp-trusted-issuers": "trustedIssuerId",
+      entries: "entryId",
     };
     const pathParameters: Record<string, string> = {};
     const pattern = path
@@ -1128,4 +1131,229 @@ describe("credentials limited to selected workspaces", () => {
       expect((await reclassify(limited, target)).status).toBe(403);
     }
   }, 120_000);
+
+  test("organization Knowledge is written only with every workspace", async () => {
+    const entries = `/v1/workspaces/${inside}/knowledge/entries`;
+    const entry = (scope: string, content = "We ship on Tuesdays.") => ({
+      operationId: crypto.randomUUID(),
+      expectedVersion: 0,
+      scope,
+      entry: { title: "Shipping day", kind: "fact", content },
+    });
+    const saved = await signedIn("POST", entries, entry("organization"));
+    expect(saved.status, JSON.stringify(saved.body)).toBe(201);
+    const { entryId, version, revisionId } = saved.body;
+    const shared_ = `${entries}/${entryId}`;
+    const operationId = () => crypto.randomUUID();
+
+    // An organization key acts for no person, so it never reviews or archives.
+    for (const [limited, archives] of [
+      [await personalKey(selected(inside)), 200],
+      [await organizationKey(FULL, selected(inside)), 403],
+      [agent(selected(inside)), 200],
+    ] as const) {
+      expect(outcome(await limited("POST", entries, entry("organization")))).toEqual(LIMITED);
+      for (const [method, path, body] of [
+        [
+          "POST",
+          entries,
+          { ...entry("organization", "Changed."), entryId, expectedVersion: version },
+        ],
+        // Without the scope, the entry keeps its own.
+        [
+          "POST",
+          entries,
+          {
+            ...entry("organization", "Changed."),
+            scope: undefined,
+            entryId,
+            expectedVersion: version,
+          },
+        ],
+        ["POST", `${shared_}/archive`, { operationId: operationId(), expectedVersion: version }],
+        [
+          "POST",
+          `${shared_}/restore`,
+          { operationId: operationId(), revisionId, expectedVersion: version },
+        ],
+        ["PUT", `${shared_}/reach`, { allowedWorkspaceIds: [], allowPersonalWorkspaces: false }],
+      ] as const) {
+        const refused = await limited(method, path, body);
+        expect(refused.status, `${method} ${path} ${JSON.stringify(refused.body)}`).toBe(403);
+      }
+      // It still reads the organization's Knowledge and writes the workspace's.
+      const read = await limited("GET", shared_);
+      expect([read.status, JSON.stringify(read.body).includes("We ship on Tuesdays.")]).toEqual([
+        200,
+        true,
+      ]);
+      const own = await limited("POST", entries, entry("workspace"));
+      expect(own.status, JSON.stringify(own.body)).toBe(201);
+      const corrected = await limited("POST", entries, {
+        ...entry("workspace", "We ship on Wednesdays."),
+        entryId: own.body.entryId,
+        expectedVersion: own.body.version,
+      });
+      expect(corrected.status, JSON.stringify(corrected.body)).toBeLessThan(300);
+      const archived = await limited("POST", `${entries}/${own.body.entryId}/archive`, {
+        operationId: operationId(),
+        expectedVersion: corrected.body.version,
+      });
+      expect(archived.status, JSON.stringify(archived.body)).toBe(archives);
+    }
+
+    for (const [unlimited, archives] of [
+      [signedIn, 200],
+      [await personalKey({ kind: "all" }), 200],
+      [await organizationKey(FULL, { kind: "all" }), 403],
+      [agent({ kind: "all" }), 200],
+      [agent(selected(inside), { inChat: true }), 200],
+    ] as const) {
+      const made = await unlimited("POST", entries, entry("organization"));
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      const archived = await unlimited("POST", `${entries}/${made.body.entryId}/archive`, {
+        operationId: operationId(),
+        expectedVersion: made.body.version,
+      });
+      expect(archived.status, JSON.stringify(archived.body)).toBe(archives);
+    }
+  }, 120_000);
+});
+
+describe("approving an outside client's sign-in to a workspace", () => {
+  const callback = "https://client.example/callback";
+  const refusal = "Only a signed-in person can approve or decline this sign-in";
+  let clientId: string;
+  const page = async (headers: Record<string, string>, workspaceId = inside) => {
+    const query = new URLSearchParams({
+      response_type: "code",
+      scope: MCP_OAUTH_SCOPE,
+      client_id: clientId,
+      redirect_uri: callback,
+      code_challenge: createHash("sha256").update("v".repeat(43)).digest("base64url"),
+      code_challenge_method: "S256",
+      resource: `${origin}/v1/workspaces/${workspaceId}/mcp`,
+      state: "state",
+    });
+    const response = await app.request(`/oauth/authorize?${query}`, { headers });
+    const text = await response.text();
+    return { status: response.status, text, request: /ogmcp_req_[A-Za-z0-9_-]+/.exec(text)?.[0] };
+  };
+  const decide = async (
+    headers: Record<string, string>,
+    request: string,
+    decision: "approve" | "deny",
+    workspaceId = inside,
+  ) => {
+    const response = await app.request("/oauth/authorize", {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ request, decision, workspace_id: workspaceId }).toString(),
+    });
+    return { status: response.status, text: await response.text() };
+  };
+  const browser = () => ({ cookie: owner.cookie, origin, "sec-fetch-site": "same-origin" });
+  beforeAll(async () => {
+    const registered = await app.request("/oauth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_name: "Client", redirect_uris: [callback] }),
+    });
+    expect(registered.status).toBe(201);
+    clientId = ((await registered.json()) as { client_id: string }).client_id;
+  });
+
+  test("a key neither opens nor answers one, and leaves a person's open", async () => {
+    // A key made from an access level belongs to the workspaces it creates, so
+    // it has one to choose here.
+    const made = await signedIn("POST", `${base()}/api-keys`, {
+      name: "Automation",
+      access: "full",
+    });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const key = { authorization: `Bearer ${made.body.token}` };
+    const created = await http(key)("POST", "/v1/workspaces", {
+      accountId: organizationId,
+      name: `Made by a key ${crypto.randomUUID().slice(0, 8)}`,
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const opened = await page(key, created.body.id);
+    expect([opened.status, opened.text.includes(refusal), opened.request], opened.text).toEqual([
+      403,
+      true,
+      undefined,
+    ]);
+
+    // One an earlier release let the key open.
+    const own = `ogmcp_req_${crypto.randomUUID()}`;
+    await createMcpOAuthAuthorizationRequest(client.db, {
+      requestHash: createHash("sha256").update(own).digest("hex"),
+      clientId,
+      accountId: organizationId,
+      workspaceId: created.body.id,
+      subjectId: `api_key:${made.body.apiKey.id}`,
+      resource: `${origin}/v1/workspaces/${created.body.id}/mcp`,
+      redirectUri: callback,
+      codeChallenge: createHash("sha256").update("v".repeat(43)).digest("base64url"),
+      state: "state",
+      permissions: ["workspace:read"],
+      toolIdentities: [],
+      organizationAccess: null,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const open = await page(browser());
+    expect(open.status, open.text).toBe(200);
+    for (const [request, workspaceId] of [
+      [own, created.body.id],
+      [open.request!, inside],
+    ] as const) {
+      for (const decision of ["deny", "approve"] as const) {
+        const answered = await decide(key, request, decision, workspaceId);
+        expect([answered.status, answered.text.includes(refusal)], answered.text).toEqual([
+          403,
+          true,
+        ]);
+      }
+    }
+    const approved = await decide(browser(), open.request!, "approve");
+    expect([approved.status, approved.text.includes("code=")]).toEqual([200, true]);
+  }, 60_000);
+
+  test("a signed-in person approves and declines", async () => {
+    for (const [decision, answer] of [
+      ["approve", "code="],
+      ["deny", "error=access_denied"],
+    ] as const) {
+      const { request } = await page(browser());
+      const answered = await decide(browser(), request!, decision);
+      expect([answered.status, answered.text.includes(answer)], answered.text).toEqual([200, true]);
+    }
+  });
+
+  test("a person signed in through an embedding product approves and declines", async () => {
+    const made = await signedIn("POST", `${base()}/api-keys`, keyPolicy(FULL, { kind: "all" }));
+    const service = { authorization: `Bearer ${made.body.token}` };
+    const identity = { source: "example:instance", externalId: crypto.randomUUID() };
+    const ensured = await http(service)("POST", `/v1/workspaces/${inside}/external-members`, {
+      identity,
+      permissions: ["workspace:read", "sessions:read", "sessions:create"],
+      operationId: crypto.randomUUID(),
+    });
+    expect(ensured.status, JSON.stringify(ensured.body)).toBe(200);
+    const person = {
+      ...service,
+      "x-opengeni-external-actor": encodeURIComponent(
+        JSON.stringify({ mode: "external", identity }),
+      ),
+    };
+    for (const [decision, answer] of [
+      ["approve", "code="],
+      ["deny", "error=access_denied"],
+    ] as const) {
+      const opened = await page(person);
+      expect(opened.status, opened.text).toBe(200);
+      const answered = await decide(person, opened.request!, decision);
+      expect([answered.status, answered.text.includes(answer)], answered.text).toEqual([200, true]);
+    }
+  }, 60_000);
 });
