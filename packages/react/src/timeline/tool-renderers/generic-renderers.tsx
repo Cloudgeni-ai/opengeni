@@ -7,7 +7,7 @@ import { useHasToolReview, useRecordedToolReview } from "../../components/tool-r
 import { tryParseJson } from "../../lib/format";
 import { useShowPurchasePrompts } from "../../lib/purchase-presentation";
 import { type OpenGeniText, useOpenGeniText } from "../../messages/runtime";
-import { toolActionTitle } from "../../tool-action-wording";
+import { toolActionTitleInWords } from "../../tool-action-wording";
 import { redactDeep, signedValuesDeep } from "../credential-redaction";
 import { KnowledgeReceiptRow } from "../knowledge-receipt";
 import { parseToolArgs, retainedToolResultImages, unwrapMcpOutput } from "../parsers";
@@ -154,7 +154,7 @@ function ReviewedGenericRenderer(props: ToolRendererProps) {
     <ActivityDisclosure
       icon={icon}
       iconTone={chip?.tone === "bad" ? "failed" : waiting ? "accent" : "muted"}
-      title={toolActionTitle(msg, review.toolName) ?? review.title}
+      title={toolActionTitleInWords(msg, review.toolName, review.title)}
       running={running}
       chip={chip}
       preview={

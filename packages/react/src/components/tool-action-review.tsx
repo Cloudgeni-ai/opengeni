@@ -45,7 +45,7 @@ import {
   type ReviewSampleIcon,
 } from "../approval-review-model";
 import { ReviewChanges } from "../ui/review-changes";
-import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
+import { toolActionTitleInWords, wordedToolActionReview } from "../tool-action-wording";
 import { localTimes } from "../tool-review-local-times";
 import {
   editedToolReview,
@@ -1204,7 +1204,7 @@ export function ToolActionReviewDetails({
             "m-0 min-w-0 break-words text-og-md font-semibold outline-hidden [overflow-wrap:anywhere]"
           }
         >
-          {toolActionTitle(t, review.toolName) ?? review.title}
+          {toolActionTitleInWords(t, review.toolName, review.title)}
         </h2>
         {review.changeKind === "create" || review.changeKind === "delete" ? (
           <span
@@ -1334,7 +1334,11 @@ export function ToolActionReviewDetails({
               <span className="text-og-fg-muted tabular-nums">
                 {page.total === 0
                   ? t("toolActionReview.noItems")
-                  : `${(offset + 1).toLocaleString(t.locale)}–${(offset + page.items.length).toLocaleString(t.locale)} of ${page.total.toLocaleString(t.locale)}`}
+                  : t("toolActionReview.itemsOfTotal", {
+                      from: (offset + 1).toLocaleString(t.locale),
+                      to: (offset + page.items.length).toLocaleString(t.locale),
+                      total: page.total.toLocaleString(t.locale),
+                    })}
               </span>
               <button
                 type="button"

@@ -20,7 +20,11 @@ import type { PendingApproval } from "./approvals";
 import type { OpenGeniText } from "./messages/runtime";
 import { toolDisplayName } from "./timeline/tool-display-name";
 import { builtInToolStep } from "./timeline/tool-steps";
-import { toolActionTitle, wordedToolActionReview } from "./tool-action-wording";
+import {
+  toolActionTitle,
+  toolActionTitleInWords,
+  wordedToolActionReview,
+} from "./tool-action-wording";
 
 export { accessAlreadyAllowed, type ApprovalAccessNeeded } from "./approval-access";
 export {
@@ -646,7 +650,9 @@ export function pendingApprovalReview(
     kind: "generic" as const,
     title:
       hostTitle ||
-      (approval.display?.title ??
+      ((titleOnly
+        ? toolActionTitleInWords(titleOnly.t, toolName, approval.display?.title)
+        : approval.display?.title) ??
         (titleOnly ? formatApprovalToolName(titleOnly.t, toolName) : formatToolName(toolName))),
     ...(!titleOnly && approvalTargetFacts(approval)),
   };

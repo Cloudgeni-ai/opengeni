@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import { toolReviewAction } from "@opengeni/contracts";
 import type { ToolActionReview } from "@opengeni/sdk";
 import { pendingApprovalReview } from "../src/approval-review-model";
+import { englishMessages } from "../src/messages/en";
 import {
   createOpenGeniText,
   OpenGeniMessagesProvider,
@@ -8,7 +10,7 @@ import {
 } from "../src/messages/runtime";
 import { toolDisplayName } from "../src/timeline/tool-display-name";
 import { noticeDisplayText } from "../src/timeline/notice-presentation";
-import { wordedToolActionReview } from "../src/tool-action-wording";
+import { toolActionTitleInWords, wordedToolActionReview } from "../src/tool-action-wording";
 import { flush, registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 
 registerDom();
@@ -217,4 +219,96 @@ test("the history line after a decision names the action in the host's words", (
   expect(noticeDisplayText(createOpenGeniText(), notice)).toBe(
     "You approved “Create a calendar event”.",
   );
+});
+
+// Every Gmail action, as the server titles it for one, several and an unknown number.
+const GMAIL_TITLES = [
+  "send_message",
+  "send_draft",
+  "create_draft",
+  "update_draft",
+  "delete_draft",
+  "create_label",
+  "update_label",
+  "delete_label",
+  "batch_modify_messages",
+  "modify_message",
+  "modify_thread",
+  "label_message",
+  "label_thread",
+  "unlabel_message",
+  "unlabel_thread",
+  "trash_message",
+  "restore_message",
+  "trash_thread",
+  "restore_thread",
+].flatMap((toolName) =>
+  [
+    {},
+    { messageId: "a", threadId: "a" },
+    { messageIds: ["a", "b"] },
+    { messageIds: Array.from({ length: 1240 }, (_, index) => `m${index}`) },
+    { messageId: "a", threadId: "a", labelIds: ["TRASH"], addLabelIds: ["TRASH"] },
+    { addLabelIds: ["TRASH"] },
+  ].map((args) => ({
+    toolName,
+    title: toolReviewAction(toolName, args, { kind: "gmail", title: "Fallback" }).title,
+  })),
+);
+
+test("every title the server writes for Gmail can be translated, and reads the same in English", () => {
+  const titles = [...new Set(GMAIL_TITLES.map(({ title }) => title))];
+  expect(titles).toContain("Move 1,240 messages to Trash");
+  expect(titles).toContain("Remove 1 conversation from Trash");
+  expect(titles).not.toContain("Fallback");
+  const english = createOpenGeniText();
+  const marked = createOpenGeniText({
+    messages: Object.fromEntries(
+      Object.entries(englishMessages)
+        .filter(([key]) => key.startsWith("toolActionReview.title."))
+        .map(([key, value]) => [key, `[${value}]`]),
+    ),
+  });
+  for (const title of titles) {
+    // A number keeps the word after it on its line.
+    expect(toolActionTitleInWords(english, undefined, title).replaceAll("\u00a0", " ")).toBe(title);
+    expect(toolActionTitleInWords(marked, undefined, title).replaceAll("\u00a0", " ")).toBe(
+      `[${title}]`,
+    );
+  }
+});
+
+test("a Gmail action reads in the host's language on its card and in the line after the answer", () => {
+  const t = createOpenGeniText({
+    messages: {
+      ...NORWEGIAN,
+      "toolActionReview.title.deleteDraft": "Slett e-postutkast",
+      "toolActionReview.title.trashMessageCount_one": "Flytt {number} e-post til papirkurven",
+      "toolActionReview.title.trashMessageCount_other": "Flytt {number} e-poster til papirkurven",
+    },
+    locale: "nb-NO",
+  });
+  const line = (title: string, toolName: string) =>
+    noticeDisplayText(t, {
+      text: "Approval needed",
+      approval: true,
+      resolvedAt: "2026-01-01T00:01:00Z",
+      approvalActions: [{ id: "a", title, toolName, decision: "approve" }],
+    }).replaceAll("\u00a0", " ");
+  expect(line("Delete email draft", "delete_draft")).toBe("Du godkjente «Slett e-postutkast».");
+  expect(line("Move 1 message to Trash", "trash_message")).toBe(
+    "Du godkjente «Flytt 1 e-post til papirkurven».",
+  );
+  expect(line("Move 1,240 messages to Trash", "batch_modify_messages")).toBe(
+    "Du godkjente «Flytt 1 240 e-poster til papirkurven».",
+  );
+  const card = wordedToolActionReview(
+    { ...saved, toolName: "delete_draft", title: "Delete email draft" },
+    t,
+  );
+  expect(card.title).toBe("Slett e-postutkast");
+  expect(wordedToolActionReview(card, t).title).toBe("Slett e-postutkast");
+  // Anything else stays as it was saved, also when it only begins alike.
+  for (const title of ["Move 2 messages to Archive", "Update 2 labels", "Send email to Kari", ""])
+    expect(toolActionTitleInWords(t, undefined, title)).toBe(title);
 });

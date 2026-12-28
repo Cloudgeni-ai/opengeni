@@ -25,6 +25,78 @@ export function toolActionTitle(t: OpenGeniText, toolName: string | undefined): 
 }
 
 /**
+ * The catalog's words for the titles the server writes for Gmail's actions
+ * (`toolReviewAction` in contracts), by the exact title. Saved chats hold
+ * those titles too, so a reader's own language reaches them as well.
+ */
+const WRITTEN_TITLES = {
+  "Send email": "toolActionReview.title.sendEmail",
+  "Send draft": "toolActionReview.title.sendDraft",
+  "Create email draft": "toolActionReview.title.createDraft",
+  "Update email draft": "toolActionReview.title.updateDraft",
+  "Delete email draft": "toolActionReview.title.deleteDraft",
+  "Create label": "toolActionReview.title.createLabel",
+  "Update label": "toolActionReview.title.updateLabel",
+  "Delete label": "toolActionReview.title.deleteLabel",
+  "Move messages to Trash": "toolActionReview.title.trashMessages",
+  "Move conversations to Trash": "toolActionReview.title.trashConversations",
+  "Remove messages from Trash": "toolActionReview.title.restoreMessages",
+  "Remove conversations from Trash": "toolActionReview.title.restoreConversations",
+  "Update messages": "toolActionReview.title.updateMessages",
+  "Update conversations": "toolActionReview.title.updateConversations",
+} as const;
+
+const COUNTED_TITLES = {
+  "Move message to Trash": "toolActionReview.title.trashMessageCount",
+  "Move conversation to Trash": "toolActionReview.title.trashConversationCount",
+  "Remove message from Trash": "toolActionReview.title.restoreMessageCount",
+  "Remove conversation from Trash": "toolActionReview.title.restoreConversationCount",
+  "Update message": "toolActionReview.title.updateMessageCount",
+  "Update conversation": "toolActionReview.title.updateConversationCount",
+} as const;
+
+const COUNTED_TITLE =
+  /^(Move|Remove|Update) ([\d,]+) (message|conversation)s?( (?:to|from) Trash)?$/;
+
+function writtenTitle(t: OpenGeniText, title: string): string | undefined {
+  if (Object.hasOwn(WRITTEN_TITLES, title))
+    return t(WRITTEN_TITLES[title as keyof typeof WRITTEN_TITLES]);
+  const counted = COUNTED_TITLE.exec(title);
+  if (!counted) return undefined;
+  const [, verb, digits, noun, place = ""] = counted;
+  const action = `${verb} ${noun}${place}`;
+  if (!Object.hasOwn(COUNTED_TITLES, action)) return undefined;
+  const count = Number(digits!.replaceAll(",", ""));
+  return t(COUNTED_TITLES[action as keyof typeof COUNTED_TITLES], {
+    count,
+    number: count.toLocaleString(t.locale),
+  });
+}
+
+/**
+ * What an action is called where a person reads it: the host's own title,
+ * else the catalog's words for a title the server is known to write, else
+ * the title as it was saved.
+ */
+export function toolActionTitleInWords(
+  t: OpenGeniText,
+  toolName: string | undefined,
+  title: string,
+): string;
+export function toolActionTitleInWords(
+  t: OpenGeniText,
+  toolName: string | undefined,
+  title: string | undefined,
+): string | undefined;
+export function toolActionTitleInWords(
+  t: OpenGeniText,
+  toolName: string | undefined,
+  title: string | undefined,
+): string | undefined {
+  return toolActionTitle(t, toolName) ?? (title && writtenTitle(t, title)) ?? title;
+}
+
+/**
  * The host's label for one argument of a tool action: that action's own
  * (`toolAction.<toolName>.field.<argument>`), else the one for every tool
  * (`toolField.<argument>`).
@@ -115,7 +187,7 @@ export function wordedToolActionReview(
   /** Defaults to the reader's own. */
   timeZone?: string,
 ): ToolActionReview {
-  const title = toolActionTitle(t, review.toolName);
+  const title = toolActionTitleInWords(t, review.toolName, review.title);
   const approveLabel =
     review.approveLabelCode === "approve_action"
       ? t("approvalSurface.approveAction")
@@ -154,7 +226,7 @@ export function wordedToolActionReview(
     });
   const reason = review.reasonCode ? reasonText(t, review.reasonCode) : review.reason;
   if (
-    !title &&
+    title === review.title &&
     approveLabel === review.approveLabel &&
     fields === review.fields &&
     samples === review.samples &&
@@ -164,7 +236,7 @@ export function wordedToolActionReview(
     return review;
   return {
     ...review,
-    ...(title ? { title } : {}),
+    title,
     approveLabel,
     fields,
     ...(samples ? { samples } : {}),

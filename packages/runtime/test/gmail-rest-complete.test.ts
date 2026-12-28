@@ -1154,6 +1154,17 @@ describe("Gmail review snapshots", () => {
     expect(await sender(`"${"x".repeat(900)}" <a@example.test>`)).toMatch(
       /^x+… <a@example\.test>$/u,
     );
+    // Several senders are all shown, by address: none hides behind the first.
+    expect(await sender("Boss <boss@example.test>, Eve <evil@other.test>")).toBe(
+      "boss@example.test, evil@other.test",
+    );
+    expect(await sender("Kari <kari@example.test>, kari@example.test")).toBe(
+      "Kari <kari@example.test>",
+    );
+    const crowd = Array.from({ length: 40 }, (_, index) => `person${index}@example.test`);
+    const listed = await sender(crowd.join(", "));
+    expect(listed).toMatch(/^person0@example\.test, person1@.+ and \d+ more$/u);
+    expect(listed!.length).toBeLessThanOrEqual(200);
     const odd = (await read("a@example.test", encoded(`\u202EPay\nnow ${"é".repeat(900)}`)))
       .samples![0]!;
     expect(odd.title).toMatch(/^Pay now é+…$/u);
