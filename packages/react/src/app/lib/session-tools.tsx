@@ -120,16 +120,18 @@ const FIRST_PARTY_ACTION_LABELS: Partial<Record<FirstPartyMcpToolName, string>> 
 let allFirstPartySessionToolOptions: Array<{ id: FirstPartyMcpToolName; name: string }> | undefined;
 
 /**
- * Tools only a ready-made agent's setup chat gets (it saves its plan), never
- * anyone's pick. Listed here rather than read from the contracts' tool
+ * Tools the chat or its workspace alone brings, never anyone's pick: a setup
+ * chat's (it saves its plan) and those of tasks. Listed here rather than read from the contracts' tool
  * authorization table, which would load that table on every page; a test
  * keeps the two the same.
  */
-export const SETUP_CHAT_ONLY_FIRST_PARTY_MCP_TOOLS: ReadonlySet<FirstPartyMcpToolName> = new Set([
+export const UNSELECTABLE_FIRST_PARTY_MCP_TOOLS: ReadonlySet<FirstPartyMcpToolName> = new Set([
   "agent_setup_plan_save",
+  "task_set",
+  "task_read",
 ]);
 const pickableFirstPartyMcpTools = () =>
-  FIRST_PARTY_MCP_TOOL_NAMES.filter((name) => !SETUP_CHAT_ONLY_FIRST_PARTY_MCP_TOOLS.has(name));
+  FIRST_PARTY_MCP_TOOL_NAMES.filter((name) => !UNSELECTABLE_FIRST_PARTY_MCP_TOOLS.has(name));
 
 export function clientFirstPartyMcpToolPolicy(config: Pick<ClientConfig, "firstPartyMcpTools">): {
   default: FirstPartyMcpToolName[];

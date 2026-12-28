@@ -80,6 +80,9 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       // Whether agents may post decision cards (docs/decision-cards.md).
       // Absent is off.
       decisionCardsEnabled: primitives.optionalBoolean,
+      // Whether agents may give each other tasks (docs/design/agent-tasks.md).
+      // Absent is off.
+      agentTasksEnabled: primitives.optionalBoolean,
       // Whether agents get the Jev-backed `code_search` tool. Absent or null
       // follows the deployment default; the deployment can always keep it off.
       codeSearchEnabled: z.boolean().nullable().optional(),
@@ -212,6 +215,12 @@ export function resolveWorkspaceDecisionCardsEnabled(settings: unknown): boolean
   return parsed.success && parsed.data.decisionCardsEnabled === true;
 }
 
+/** Whether agents may give each other tasks in this workspace (off when unset). */
+export function resolveWorkspaceAgentTasksEnabled(settings: unknown): boolean {
+  const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
+  return parsed.success && parsed.data.agentTasksEnabled === true;
+}
+
 /**
  * Resolve whether voice input is enabled for a workspace.
  *
@@ -308,6 +317,7 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional(),
       agentHumanInputEnabled: primitives.optionalBoolean,
       decisionCardsEnabled: primitives.optionalBoolean,
+      agentTasksEnabled: primitives.optionalBoolean,
       // null returns the workspace to the deployment default.
       codeSearchEnabled: z.boolean().nullable().optional(),
       slackReactionSummon: WorkspaceSlackReactionSummonSettings.optional(),

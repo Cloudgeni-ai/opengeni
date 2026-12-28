@@ -4,6 +4,7 @@ import {
   resolveSessionFirstPartyMcpTools,
   retainedImageWorkspaceQuotaBytes,
   sessionArchiveMaxIdleDays,
+  withAgentTaskTools,
 } from "@opengeni/config";
 import {
   AGENT_SETUP_METADATA_KEY,
@@ -164,6 +165,7 @@ import {
   githubRepositoryAttachUri,
   withRepositoryAttachApproval,
 } from "../repository-attach-approval";
+import { withFirstRequestTaskTools } from "../agent-task-tools";
 import { questionToolKnowsCards } from "../question-tool-cards";
 import { repositorySkillReaderMode } from "../repository-skill-reader";
 import { waitForTurnOperation } from "../sandbox-provision";
@@ -629,17 +631,25 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   const skillConfiguration = skillConfigurationResult.value;
   const sharedSkillDescriptors = sharedSkillsResult.value;
   // A session that started unattended has no tool that waits for a person to act.
-  const selectedFirstPartyMcpTools = firstPartyToolsForAttendance(
-    toolFamilies.firstPartyTools(
-      scheduledTurnMcpServerIds(turn) !== null
-        ? allowedFirstPartyMcpToolsForSession(
-            runSettings,
-            scheduledTurnFirstPartyMcpTools(turn) ?? session.firstPartyMcpTools,
-          )
-        : resolveSessionFirstPartyMcpTools(runSettings, session, workspaceSettings),
+  const selectedFirstPartyMcpTools = withAgentTaskTools(
+    runSettings,
+    firstPartyToolsForAttendance(
+      toolFamilies.firstPartyTools(
+        scheduledTurnMcpServerIds(turn) !== null
+          ? allowedFirstPartyMcpToolsForSession(
+              runSettings,
+              scheduledTurnFirstPartyMcpTools(turn) ?? session.firstPartyMcpTools,
+            )
+          : resolveSessionFirstPartyMcpTools(runSettings, session, workspaceSettings),
+      ),
+      startedUnattended,
     ),
-    startedUnattended,
+    workspaceSettings,
   );
+  const turnToolRefs = withFirstRequestTaskTools(githubRestMcp.tools, {
+    listed: selectedFirstPartyMcpTools,
+    epoch: await promptEpochRead,
+  });
   // Written after the selection, which its reconnect guidance follows.
   const mcpAvailabilityNote = unavailableMcpOperationalContext({
     connectors: unavailableMcpConnectors,
@@ -1293,7 +1303,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   const toolRouterExpected = turnToolRouterExpected({
     agentConfig: session.agent,
     routerInHistory: toolRouterInHistory,
-    toolRefs: githubRestMcp.tools,
+    toolRefs: turnToolRefs,
     mcpServers: githubRestMcp.settings.mcpServers,
     remoteFirstPartyTools: titleToolPlan.remoteFirstPartyMcpTools,
     functionToolNames: attemptToolDefinitions.map((tool) => tool.modelName),
@@ -1516,7 +1526,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   const secretOutputRedaction = attemptSecretOutputRedaction(eventing, db, input);
   try {
     eventing.preparedTools = await waitForTurnOperation(
-      runtime.prepareTools(githubRestMcp.settings, githubRestMcp.tools, {
+      runtime.prepareTools(githubRestMcp.settings, turnToolRefs, {
         // A connect still running when the turn is cancelled is counted and
         // logged as cancelled, never as a failing server.
         ...(cancellationSignal ? { cancellationSignal } : {}),

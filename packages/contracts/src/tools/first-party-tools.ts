@@ -62,6 +62,8 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "inbox_tidy",
   "call_user",
   "decision_card",
+  "task_set",
+  "task_read",
   "goal_set",
   "goal_update",
   "goal_progress",
@@ -345,6 +347,12 @@ export const FirstPartyMcpToolName = /* @__PURE__ */ defineSchema(() =>
 
 export type FirstPartyMcpToolName = z.infer<typeof FirstPartyMcpToolName>;
 
+/** The tools of tasks between chats (docs/design/agent-tasks.md). */
+export const AGENT_TASK_TOOL_NAMES = [
+  "task_set",
+  "task_read",
+] as const satisfies readonly FirstPartyMcpToolName[];
+
 /**
  * First-party interaction tools executed inside the frozen attempt rather than
  * registered on the remote `opengeni` MCP server. They still belong to the
@@ -603,6 +611,8 @@ export const DEFAULT_FIRST_PARTY_MCP_TOOLS = FIRST_PARTY_MCP_TOOL_NAMES.filter(
     !name.startsWith("slack_agent_") &&
     // Only a ready-made agent's setup chat lists it, whatever the selection.
     name !== "agent_setup_plan_save" &&
+    // Only a workspace that turned tasks on has them, whatever the selection.
+    !(AGENT_TASK_TOOL_NAMES as readonly string[]).includes(name) &&
     !name.startsWith("fiken_") &&
     !name.startsWith("atlassian_"),
 ) satisfies readonly FirstPartyMcpToolName[];

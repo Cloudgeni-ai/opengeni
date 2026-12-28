@@ -22,6 +22,8 @@ export type FirstPartyMcpToolName =
   | "inbox_tidy"
   | "call_user"
   | "decision_card"
+  | "task_set"
+  | "task_read"
   | "goal_set"
   | "goal_update"
   | "goal_progress"

@@ -1,5 +1,6 @@
 import {
   resolveSessionFirstPartyMcpTools,
+  withAgentTaskTools,
   codeSearchDeploymentPolicy,
   resolveModelProviderForTurn,
   resolveFirstPartyDelegationSecret,
@@ -25,6 +26,7 @@ import {
   resolveAgentToolFamilies,
   resolveAgentMediaToolSurface,
   resolveWorkspaceAgentHumanInputEnabled,
+  AGENT_TASK_TOOL_NAMES,
   resolveWorkspaceDecisionCardsEnabled,
   resolveWorkspaceSessionToolDefaults,
   workspaceSettingsAllowCreditModels,
@@ -582,7 +584,11 @@ export function sessionEffectiveToolProjectionInput(
     session.titleSource !== "user" &&
     (!session.title?.trim() || session.title.trim() === AUTOMATIC_SESSION_TITLE_FALLBACK);
   const selectedFirstPartyMcpTools = context
-    ? resolveSessionFirstPartyMcpTools(context.settings, session, context.workspaceSettings)
+    ? withAgentTaskTools(
+        context.settings,
+        resolveSessionFirstPartyMcpTools(context.settings, session, context.workspaceSettings),
+        context.workspaceSettings,
+      )
     : [];
   const firstPartyMcpTools =
     context && toolRefs.some((ref) => ref.id === "opengeni")
@@ -676,6 +682,10 @@ export function sessionEffectiveToolProjectionInput(
     ...firstPartyMcpTools.filter((name) => name === "browser_open" || name === "computer_open"),
     // The harness control tools are in the first request on every path.
     ...firstPartyMcpTools.filter((name) => HARNESS_CONTROL_TOOLS.has(name)),
+    // So are those of tasks, in a chat that began with them.
+    ...firstPartyMcpTools.filter((name) =>
+      (AGENT_TASK_TOOL_NAMES as readonly string[]).includes(name),
+    ),
     ...(toolRefs.some((ref) => ref.id === "opengeni" && ref.eager === true) ||
     !progressiveDisclosure
       ? firstPartyMcpTools.filter((name) => !interactionNames.has(name) || !progressiveDisclosure)

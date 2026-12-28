@@ -34,6 +34,7 @@ import { registerExcelTools } from "./excel-tools";
 import { registerFikenTools } from "./fiken-tools";
 import { registerGitHubConnectTool, registerGitHubRepositoryTools } from "./github-tools";
 import { registerGoalTools } from "./goal-tools";
+import { registerAgentTaskTools } from "./agent-task-tools";
 import { registerKnowledgeEntryTools } from "./knowledge-entries";
 import { registerDecisionCardTool } from "./decision-card-tool";
 import { registerConnectedMachineTools, registerFleetTools } from "./machine-tools";
@@ -344,6 +345,19 @@ export function buildOpenGeniMcpServer(
       attempt: () => exactAgentCommandContext(grant, sessionId),
       reach: sessionAdminReach,
       json,
+    });
+  }
+
+  // Work the chats of this workspace give each other (agent-task-tools.ts).
+  if (sessionId !== null && attemptClaims !== null && options.agentTasks === true) {
+    registerAgentTaskTools({
+      server,
+      deps,
+      grant,
+      authorize: async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
+      attempt: () => exactAgentCommandContext(grant, sessionId),
     });
   }
 

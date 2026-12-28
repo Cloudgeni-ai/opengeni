@@ -51,6 +51,11 @@ export type McpServerOptions = {
    */
   decisionCards?: boolean | undefined;
   /**
+   * Whether the bound session's workspace has tasks between chats on, so that
+   * `task_set` and `task_read` are listed. Omitted, they aren't.
+   */
+  agentTasks?: boolean | undefined;
+  /**
    * Native social providers a Nango-backed integration currently serves
    * (docs/nango.md). Their provider tools are not listed; calls are refused
    * either way.

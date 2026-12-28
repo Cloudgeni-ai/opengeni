@@ -1,11 +1,13 @@
 import {
+  AGENT_TASK_TOOL_NAMES,
   DEFAULT_FIRST_PARTY_MCP_TOOLS,
   FIRST_PARTY_MCP_TOOL_NAMES,
   type FirstPartyMcpToolName as FirstPartyMcpToolNameType,
   type Session,
   agentConfigFirstPartyMcpTools,
   currentAgentLearningToolSelection,
-  isSetupChatFirstPartyMcpTool,
+  isUnselectableFirstPartyMcpTool,
+  resolveWorkspaceAgentTasksEnabled,
   resolveWorkspaceSessionToolDefaults,
 } from "@opengeni/contracts";
 import { isRetiredNativeAtlassianTool } from "@opengeni/contracts/atlassian-native-retirement";
@@ -79,8 +81,8 @@ export function selectableFirstPartyMcpToolPolicy(
 ): FirstPartyMcpToolPolicy {
   const policy = resolveFirstPartyMcpToolPolicy(settings);
   return {
-    default: policy.default.filter((tool) => !isSetupChatFirstPartyMcpTool(tool)),
-    allowed: policy.allowed.filter((tool) => !isSetupChatFirstPartyMcpTool(tool)),
+    default: policy.default.filter((tool) => !isUnselectableFirstPartyMcpTool(tool)),
+    allowed: policy.allowed.filter((tool) => !isUnselectableFirstPartyMcpTool(tool)),
   };
 }
 
@@ -97,7 +99,7 @@ export function allowedFirstPartyMcpToolsForSession(
   const tools = new Set(currentAgentLearningToolSelection(selected ?? policy.default));
   // Existing sessions with pause authority also receive its resume counterpart.
   if (tools.has("goal_pause")) tools.add("goal_resume");
-  return [...tools].filter((tool) => allowed.has(tool) && !isSetupChatFirstPartyMcpTool(tool));
+  return [...tools].filter((tool) => allowed.has(tool) && !isUnselectableFirstPartyMcpTool(tool));
 }
 
 /**
@@ -137,4 +139,20 @@ export function resolveSessionFirstPartyMcpTools(
   }
   const allowed = allowedFirstPartyMcpToolsForSession(settings, selected);
   return session.agent ? agentConfigFirstPartyMcpTools(session.agent, allowed) : allowed;
+}
+
+/**
+ * The tools a chat has, with those of tasks where its workspace turned them on
+ * and the chat has goals: a chat that owns a task is kept going on it like one.
+ * No selection holds them, so nothing changes while tasks are off.
+ */
+export function withAgentTaskTools(
+  settings: FirstPartyMcpToolPolicySettings,
+  tools: readonly FirstPartyMcpToolNameType[],
+  workspaceSettings: unknown,
+): FirstPartyMcpToolNameType[] {
+  if (!tools.includes("goal_set") || !resolveWorkspaceAgentTasksEnabled(workspaceSettings))
+    return [...tools];
+  const { allowed } = resolveFirstPartyMcpToolPolicy(settings);
+  return [...tools, ...AGENT_TASK_TOOL_NAMES.filter((tool) => allowed.includes(tool))];
 }
