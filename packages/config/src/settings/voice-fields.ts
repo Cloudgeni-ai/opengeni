@@ -59,6 +59,14 @@ export const voiceFields = {
   /** Days before a technical event may be written. */
   technicalEventAfterDays: z.coerce.number().int().min(1).max(3650).default(14),
   /**
+   * What happens to model history that a live chat no longer sends
+   * (docs/session-storage-lifecycle.md, "Old model history"): "off", "compare"
+   * and "move", as above.
+   */
+  modelHistoryStorage: z.enum(["off", "compare", "move"]).default("off"),
+  /** Days before such an item may be written. */
+  modelHistoryAfterDays: z.coerce.number().int().min(1).max(3650).default(14),
+  /**
    * What happens to the answers of code calls once their turn has ended
    * (docs/session-storage-lifecycle.md, "Answers of finished code calls").
    * "off" leaves them in PostgreSQL, "compare" also writes them to object

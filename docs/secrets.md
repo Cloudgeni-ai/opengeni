@@ -1189,6 +1189,8 @@ a Personal workspace, removes it with
   are rewritten there, and counted as `code_call_answer_files`.
 - [Old technical events](session-storage-lifecycle.md#old-technical-events) in object
   storage are rewritten the same way, and counted as `technical_event_files`.
+- [Old model history](session-storage-lifecycle.md#old-model-history) in object storage
+  is rewritten the same way, and counted as `model_history_files`.
 - An audit event (`session.secret_history.redacted`, or
   `session.secret_history.counted` for a dry run) records the match label,
   sessions and totals, and is written even when the run stops part way

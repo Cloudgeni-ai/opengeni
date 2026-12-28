@@ -401,9 +401,12 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
     const shown = await page.evaluate(() => {
       const composer = document.getElementById("notice-composer")!;
       const control = document.getElementById("notice-control")!;
-      const read = (width: number, notice: string, longEndLabel = false) => {
+      const footer = composer.querySelector(".og-composer-footer")!;
+      const read = (width: number, notice: string | null, longEndLabel = false) => {
         composer.style.width = `${width}px`;
-        control.setAttribute("data-live-notice", notice);
+        footer.toggleAttribute("data-footer-realtime-attention", notice !== null);
+        control.toggleAttribute("data-live-notice", notice !== null);
+        if (notice !== null) control.setAttribute("data-live-notice", notice);
         control.toggleAttribute("data-long-end-label", longEndLabel);
         return ["mute-microphone", "mute-output", "end-call", "end-label", "arrow"].filter(
           (id) => document.getElementById(`notice-${id}`)!.getClientRects().length > 0,
@@ -422,6 +425,9 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
         })(),
         narrowCamera: read(300, "camera"),
         wide: read(700, "camera", true),
+        ordinary: read(395, null),
+        ordinaryLongEndLabel: read(395, null, true),
+        ordinaryWideLongEndLabel: read(700, null, true),
       };
     });
     expect(shown).toEqual({
@@ -433,6 +439,16 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
       narrowMenuOpen: ["mute-microphone", "end-call", "arrow"],
       narrowCamera: ["end-call"],
       wide: ["mute-microphone", "mute-output", "end-call", "end-label", "arrow"],
+      // A long "End call" keeps its icon in a call with nothing to say too.
+      ordinary: ["mute-microphone", "mute-output", "end-call", "end-label", "arrow"],
+      ordinaryLongEndLabel: ["mute-microphone", "mute-output", "end-call", "arrow"],
+      ordinaryWideLongEndLabel: [
+        "mute-microphone",
+        "mute-output",
+        "end-call",
+        "end-label",
+        "arrow",
+      ],
     });
   });
 

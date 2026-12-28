@@ -470,6 +470,8 @@ describe("changes during the copy", () => {
 test("only a transaction that asks for it checks the history's keys late", async () => {
   const keys = await database.admin`select conname, condeferrable, condeferred, convalidated
     from pg_constraint where conrelid = 'session_history_items'::regclass and contype = 'f'
+      -- Always checked late: deleting a chat removes the file and the item in either order.
+      and conname <> 'session_history_items_item_file_fk'
     order by conname`;
   expect([...keys]).toEqual(
     ["account_id", "session_id", "turn_id", "workspace_id"].map((column) => ({
