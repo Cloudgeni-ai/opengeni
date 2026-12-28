@@ -120,7 +120,12 @@ async function untilStopped<T>(work: Promise<T>, signal: AbortSignal | undefined
   work.catch(() => {});
   let onAbort: (() => void) | undefined;
   const stopped = new Promise<never>((_, reject) => {
-    onAbort = () => reject(new Error("The compute orphan sweep was stopped."));
+    onAbort = () => {
+      const error = new Error("The compute orphan sweep was stopped.");
+      // Callers that log only an error's name still say what happened.
+      error.name = "ComputeOrphanSweepStopped";
+      reject(error);
+    };
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
   });

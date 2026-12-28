@@ -510,6 +510,33 @@ describe("the compute orphan sweep over real records", () => {
     expect(inventory.deletes).toEqual([]);
   });
 
+  test("a stale inventory read the sweep stopped is logged as stopped", async () => {
+    if (!shared) return;
+    const server = serve(new Inventory());
+    const warnings: Record<string, unknown>[] = [];
+    try {
+      // The time is up before the stale inventory has answered.
+      await runComputeOrphanSweep(
+        configured(server),
+        onTransaction(() => Bun.sleepSync(100)),
+        {
+          info: () => {},
+          warn: (message: string, fields: Record<string, unknown>) =>
+            warnings.push({ message, ...fields }),
+        } as never,
+        50,
+      );
+    } finally {
+      await server.stop(true);
+    }
+    expect(warnings).toEqual([
+      {
+        message: "sandbox reaper: stale compute enrollment inventory failed",
+        error: "ComputeOrphanSweepStopped",
+      },
+    ]);
+  });
+
   test("a failure PostgreSQL did not explain is logged without the driver's query", async () => {
     if (!shared) return;
     const inventory = new Inventory();

@@ -1275,16 +1275,24 @@ describe("compute sandbox client", () => {
       signal: budget.signal,
     });
     const started = Date.now();
+    const answered: string[] = [];
     const sweeping = sweepComputeOrphans({
-      control: controlClient,
+      control: {
+        list: async (filter) => await controlClient.list(filter),
+        delete: async (sandboxId) => {
+          await controlClient.delete(sandboxId);
+          answered.push(sandboxId);
+        },
+      },
       gateway: GATEWAY,
       named: async () => false,
       revokeEnrollment: async () => {},
       concurrency: 2,
       signal: budget.signal,
     });
-    // The healthy siblings are deleted while the stuck delete hangs.
-    for (let i = 0; i < 100 && control.boxes.size > 1; i += 1) await Bun.sleep(10);
+    // The healthy siblings are deleted while the stuck delete hangs. Wait for
+    // the answers: a box is gone before the sweep has heard that it is.
+    for (let i = 0; i < 400 && answered.length < 3; i += 1) await Bun.sleep(10);
     expect([...control.boxes.keys()]).toEqual(["sbx-stuck"]);
     budget.abort();
     const result = await sweeping;
