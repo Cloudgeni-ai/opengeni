@@ -1479,7 +1479,8 @@ A failure is shown once. If your host shows a session failure itself together
 with what to do about it (for example a banner with Retry), pass that failure's
 event ids as `presentedFailureEventIds`: the turn's row then says only "Failed"
 and the timeline leaves the text to you. Without it, the turn's row carries the
-failure text. An attempt that Retry replaced is always one quiet
+failure text, and where the row is too narrow for all of it, the whole text
+stands below. An attempt that Retry replaced is always one quiet
 "Attempt failed · retried" step with its text behind the disclosure.
 
 `turnSummary.renderLiveMark` leads the live Working, Waiting or Paused row with
