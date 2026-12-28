@@ -1,0 +1,118 @@
+// `task_set` and `task_read` as an agent calls them, between real chats on
+// PostgreSQL (docs/design/agent-tasks.md).
+import { expect, setDefaultTimeout, test } from "bun:test";
+import type { RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { type AccessGrant, Permission, type SessionAuthorizationPort } from "@opengeni/contracts";
+import type { ApiRouteDeps } from "@opengeni/core";
+import { testSettings } from "@opengeni/testing/settings";
+import {
+  actorOf,
+  begin,
+  cancel,
+  chat,
+  claim,
+  client,
+  end,
+  lead,
+  search,
+  type Turn,
+  useAgentTaskChats,
+  worker,
+  world,
+} from "../../../packages/db/test/fixtures/agent-task-chats";
+import { buildOpenGeniMcpServer } from "../src/mcp/server";
+import { ToolRefusal } from "../src/mcp/tool-refusal";
+
+setDefaultTimeout(120_000);
+useAgentTaskChats("api-agent-task-tools");
+
+/** The two tools as the turn's agent has them; `host` is an embedding product that decides. */
+function toolsOf(turn: Turn, host: SessionAuthorizationPort | null = null) {
+  const actor = actorOf(turn);
+  const server = buildOpenGeniMcpServer(
+    {
+      settings: testSettings(),
+      db: client.db,
+      sessionAuthorization: host,
+    } as never as ApiRouteDeps,
+    {
+      ...world.scope,
+      subjectId: "worker:first-party-mcp",
+      permissions: [...Permission.options],
+      principalKind: "agent_attempt",
+      metadata: { ...actor, firstPartyMcpTools: ["goal_set", "task_set", "task_read"] },
+    } as unknown as AccessGrant,
+    { agentTasks: true },
+  );
+  const { _registeredTools: tools } = server as unknown as {
+    _registeredTools: Record<string, RegisteredTool>;
+  };
+  const use = (name: string) => async (args: Record<string, unknown>) => {
+    const run = tools[name]!.handler as unknown as (
+      args: Record<string, unknown>,
+      extra: object,
+    ) => Promise<{ content: { text: string }[] }>;
+    return (await run(args, {})).content[0]!.text;
+  };
+  return { set: use("task_set"), read: use("task_read") };
+}
+
+const refusal = async (call: Promise<string>) => {
+  const error = await call.then(
+    (text) => text,
+    (thrown: unknown) => thrown,
+  );
+  expect(error).toBeInstanceOf(ToolRefusal);
+  return (error as ToolRefusal).message;
+};
+
+test("a chat gives a task, its owner finishes it, and the chat that asked hears", async () => {
+  const asking = await begin(lead);
+  await toolsOf(asking).set({
+    tasks: [{ title: "Look it up", text: "Name the port.", to: worker }],
+  });
+  await end(asking);
+  await search();
+  const working = (await claim(worker))!;
+  expect(working.news.join("\n")).toContain("#1");
+  const its = toolsOf(working);
+  // The news writes #1; both ways of writing it work.
+  for (const task of ["1", "#1"]) expect(await its.read({ task })).toContain("Name the port.");
+  await its.set({ tasks: [{ task: "#1", state: "done", say: "It is 443." }] });
+  await end(working);
+  await search();
+  expect((await claim(lead))!.news.join("\n")).toContain("It is 443.");
+});
+
+test("a refusal and a turn that was replaced change nothing and say so", async () => {
+  const turn = await begin(lead);
+  const { set, read } = toolsOf(turn);
+  expect(
+    await refusal(set({ tasks: [{ title: "Fine" }, { task: "#7", say: "Which?" }] })),
+  ).toStartWith("Nothing was changed.");
+  expect(await read({})).not.toContain("Fine");
+  await refusal(read({ task: "7" }));
+  await cancel(turn);
+  expect(await refusal(set({ tasks: [{ title: "Too late" }] }))).toBe(
+    "The calling turn was replaced before the tasks were saved.",
+  );
+});
+
+test("an embedding product decides which chats a task may reach and be read from", async () => {
+  const other = await chat();
+  await toolsOf(await begin(other)).set({ tasks: [{ title: "Theirs" }] });
+  const asked: string[] = [];
+  const host: SessionAuthorizationPort = {
+    authorizeSession: async ({ operation, sessionId }) => {
+      asked.push(operation);
+      return sessionId === lead ? { allowed: true } : { allowed: false, reason: "forbidden" };
+    },
+    resolveListScope: async () => ({ kind: "all" }),
+  };
+  const turn = await begin(lead);
+  const its = toolsOf(turn, host);
+  await refusal(its.set({ tasks: [{ title: "For them", to: worker }] }));
+  await refusal(its.read({ task: "1" }));
+  expect(asked).toEqual(expect.arrayContaining(["session.append", "session.read"]));
+  expect(await toolsOf(turn).read({ task: "1" })).toContain("Theirs");
+});

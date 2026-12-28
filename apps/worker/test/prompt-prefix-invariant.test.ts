@@ -75,6 +75,7 @@ import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-ro
 import { registerSiteDataTools } from "../../api/src/mcp/site-data-tools";
 import { registerSiteSqlTools } from "../../api/src/mcp/site-sql-tools";
 import { registerScheduledTaskTools } from "../../api/src/mcp/scheduled-task-tools";
+import { registerAgentTaskTools } from "../../api/src/mcp/agent-task-tools";
 import { registerDecisionCardTool } from "../../api/src/mcp/decision-card-tool";
 import beforeAudiencesDefinitions from "./fixtures/app-data-tools-before-audiences.json";
 
@@ -188,6 +189,13 @@ function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]>
     attempt: () => ({}) as never,
     reach: null,
     json,
+  });
+  registerAgentTaskTools({
+    server,
+    deps,
+    grant,
+    authorize: async () => {},
+    attempt: () => ({}) as never,
   });
   return configs;
 }
@@ -1741,6 +1749,35 @@ for (const wire of WIRES) {
       expect(
         requests[1]!.prefix.items.slice(requests[0]!.prefix.items.length).join("\n"),
       ).toContain("decision_card");
+    }, 60_000);
+    test("tasks: a chat that starts with them has both tools first, and one already going finds them by search", async () => {
+      const on = { ...INITIAL_STATE, agentTasks: true };
+      const tools = {
+        firstPartyToolConfigs: apiToolConfigs(),
+        firstPartyMcpTools: "workspace_default" as const,
+      };
+      const names = ["opengeni__task_set", "opengeni__task_read"];
+      const first = (request: CapturedRequest | undefined) =>
+        names.filter((name) => sentTool(request!, name) !== undefined);
+      const born = prefixChat(wire, tools);
+      await born.turn(on, MESSAGE);
+      await born.turn(on, MESSAGE);
+      expect(born.requests.map(first)).toEqual([names, names]);
+      expect(prefixBreaks(born.requests[0]!, born.requests[1]!)).toEqual([]);
+
+      const chat = prefixChat(wire, tools);
+      const never = prefixChat(wire, tools);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await never.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(on, MESSAGE);
+      await never.turn(INITIAL_STATE, MESSAGE);
+      expect(chat.requests.map(first)).toEqual([[], []]);
+      expect(chat.requests[1]!.prefix).toEqual(never.requests[1]!.prefix);
+      expect(prefixBreaks(chat.requests[0]!, chat.requests[1]!)).toEqual([]);
+      // Its next epoch starts with them.
+      chat.compact();
+      await chat.turn(on, MESSAGE);
+      expect(first(chat.requests.at(-1))).toEqual(names);
     }, 60_000);
     test("file transfer progress and failure results append after delivered items", async () => {
       // Each result is built from the texts the tools really send.

@@ -511,16 +511,14 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   // the rest of preparation. It decides how repository_skill_read is offered
   // (repository-skill-reader.ts). A failed read lists the reader, as every
   // request did before.
-  const promptEpochRead = turnStartReads.promptEpochs.take().then(
-    (epochs) => epochs.latest,
-    (error: unknown) => {
-      observability.warn("Prompt epoch read failed; repository_skill_read stays listed", {
-        sessionId: input.sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return null;
-    },
-  );
+  const promptEpochsRead = turnStartReads.promptEpochs.take().catch((error: unknown) => {
+    observability.warn("Prompt epoch read failed; repository_skill_read stays listed", {
+      sessionId: input.sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  });
+  const promptEpochRead = promptEpochsRead.then((epochs) => epochs?.latest ?? null);
   const githubRestMcp = await buildGitHubRestMcpForTurn({
     db,
     settings: runSettings,
@@ -648,7 +646,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   );
   const turnToolRefs = withFirstRequestTaskTools(githubRestMcp.tools, {
     listed: selectedFirstPartyMcpTools,
-    epoch: await promptEpochRead,
+    epoch: (await promptEpochsRead)?.current,
   });
   // Written after the selection, which its reconnect guidance follows.
   const mcpAvailabilityNote = unavailableMcpOperationalContext({

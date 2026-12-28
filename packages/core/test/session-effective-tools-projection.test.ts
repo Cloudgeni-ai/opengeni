@@ -329,6 +329,22 @@ describe("server effectiveTools environment projection", () => {
     }
   });
 
+  test("the tools of tasks are there where the workspace has tasks on and the chat has goals", () => {
+    const names = ["opengeni__task_set", "opengeni__task_read"];
+    const tasks = (row: Session, workspaceSettings: Record<string, unknown>) =>
+      projected(row, context({ workspaceSettings })).effectiveTools!.tools.filter((tool) =>
+        names.includes(tool.name),
+      );
+    const on = { agentTasksEnabled: true };
+    for (const parentSessionId of [null, "44444444-4444-4444-8444-444444444444"]) {
+      const row = session("all", { parentSessionId });
+      expect(tasks(row, {})).toEqual([]);
+      expect(tasks(row, on).map((tool) => tool.name)).toEqual(names);
+      expect(new Set(tasks(row, on).map((tool) => tool.visibility))).toEqual(new Set(["upfront"]));
+    }
+    expect(tasks(session("all", { firstPartyMcpTools: ["session_get"] }), on)).toEqual([]);
+  });
+
   test.each([true, false])("interaction entries stay upfront with lazy=%s", (lazy) => {
     const env = context({ settings: { ...settings, lazyToolSearchEnabled: lazy } });
     const row = session("all", {

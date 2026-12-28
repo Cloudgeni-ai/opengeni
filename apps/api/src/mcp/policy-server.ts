@@ -77,6 +77,11 @@ export class PolicyMcpServer extends FirstPartyMcpServer {
     const policy: FirstPartyToolAuthorization = FIRST_PARTY_TOOL_AUTHORIZATION[toolName];
     if (policy.personSessionRequired || policy.setupChatRequired || policy.workspaceTasksRequired)
       return false;
+    return this.holdsAuthorizedTool(toolName);
+  }
+
+  private holdsAuthorizedTool(toolName: FirstPartyMcpToolName): boolean {
+    const policy: FirstPartyToolAuthorization = FIRST_PARTY_TOOL_AUTHORIZATION[toolName];
     const authorized =
       (policy.allOf?.every((permission) => hasPermission(this.grant.permissions, permission)) ??
         true) &&
@@ -120,7 +125,7 @@ export class PolicyMcpServer extends FirstPartyMcpServer {
       } else {
         admitted =
           (!policy.sessionRequired || this.sessionId !== null) &&
-          this.holdsSelectableTool(toolName);
+          this.holdsAuthorizedTool(toolName);
       }
     }
     if (!admitted) {

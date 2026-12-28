@@ -16,7 +16,7 @@ export function withFirstRequestTaskTools(
   refs: ToolRef[],
   input: {
     listed: readonly FirstPartyMcpToolName[];
-    /** The newest epoch of the chat on this model. */
+    /** The epoch of the chat's live history on this model; none after a compaction. */
     epoch: SessionPromptEpoch | null | undefined;
   },
 ): ToolRef[] {

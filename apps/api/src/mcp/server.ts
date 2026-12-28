@@ -2,6 +2,7 @@ import * as z4 from "zod/v4";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   allowedFirstPartyMcpToolsForSession,
+  withAgentTaskTools,
   resolveFirstPartyMcpToolPolicy,
 } from "@opengeni/config";
 import {
@@ -158,14 +159,14 @@ export function buildOpenGeniMcpServer(
     | FirstPartyMcpToolName[]
     | undefined;
 
-  const selectedTools =
-    sessionId !== null
-      ? new Set(
-          signedSelection === undefined
-            ? []
-            : allowedFirstPartyMcpToolsForSession(deps.settings, signedSelection),
-        )
-      : null;
+  const allowedTools = allowedFirstPartyMcpToolsForSession(deps.settings, signedSelection ?? []);
+
+  // The tools of tasks need both the worker's word and the workspace's setting now.
+  const taskTools = withAgentTaskTools(deps.settings, allowedTools, {
+    agentTasksEnabled: options.agentTasks === true,
+  }).filter((tool) => signedSelection?.includes(tool));
+
+  const selectedTools = sessionId !== null ? new Set([...allowedTools, ...taskTools]) : null;
 
   const nestedAgentDepth = grant.metadata?.["nestedAgentDepth"];
 

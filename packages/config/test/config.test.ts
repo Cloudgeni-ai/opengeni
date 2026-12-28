@@ -4827,6 +4827,29 @@ test("a setup chat's own tool is never part of a selection or the picker", async
   ).toEqual(["session_get"]);
 });
 
+test("a chat has the tools of tasks where its workspace turned them on and it has goals", async () => {
+  const {
+    allowedFirstPartyMcpToolsForSession,
+    selectableFirstPartyMcpToolPolicy,
+    withAgentTaskTools,
+  } = await import("../src/index");
+  const { FIRST_PARTY_MCP_TOOL_NAMES } = await import("@opengeni/contracts");
+  const on = { agentTasksEnabled: true };
+  const both = ["task_set", "task_read"];
+  // No selection holds them, also one that names them.
+  expect(selectableFirstPartyMcpToolPolicy({}).allowed).not.toEqual(expect.arrayContaining(both));
+  const everything = allowedFirstPartyMcpToolsForSession({}, [...FIRST_PARTY_MCP_TOOL_NAMES]);
+  expect(everything.filter((tool) => both.includes(tool))).toEqual([]);
+  expect(withAgentTaskTools({}, ["goal_set"], on)).toEqual(["goal_set", "task_set", "task_read"]);
+  for (const off of [{}, null, { agentTasksEnabled: false }]) {
+    expect(withAgentTaskTools({}, everything, off)).toEqual(everything);
+  }
+  expect(withAgentTaskTools({}, ["session_get"], on)).toEqual(["session_get"]);
+  // The deployment's own limit holds.
+  const limited = { allowedFirstPartyMcpTools: ["goal_set" as const] };
+  expect(withAgentTaskTools(limited, ["goal_set"], on)).toEqual(["goal_set"]);
+});
+
 describe("managed auth email verification switch", () => {
   test("keeps the environment default unless explicitly overridden", () => {
     expect(withEnv({}, () => getSettings()).managedAuthRequireEmailVerification).toBeUndefined();
