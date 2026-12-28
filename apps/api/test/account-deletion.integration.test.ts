@@ -983,6 +983,17 @@ test("both erasers cover every workspace-owned external object column", async ()
       pg_get_functiondef('opengeni_private.account_deletion_work_v1(text,jsonb)'::regprocedure) as closure,
       pg_get_functiondef('opengeni_private.organization_retention_object_candidates(uuid,uuid)'::regprocedure) as retention`;
   for (const storage of sources) {
+    // Its rows go with the workspace, and a trigger then queues each object for
+    // deletion, as for a chat's archive files. So no eraser has to list them.
+    if (storage.table_name === "session_codemode_answer_files") {
+      const [queues] = await shared.admin`select pg_get_triggerdef(oid) as definition
+        from pg_trigger where tgname = 'session_codemode_answer_files_object_deletion'
+          and tgrelid = ${`${shared.schema}.session_codemode_answer_files`}::regclass
+          and tgenabled = 'O'`;
+      expect(queues?.definition).toContain("AFTER DELETE OR UPDATE OF object_key");
+      expect(queues?.definition).toContain("enqueue_session_archive_object_deletion()");
+      continue;
+    }
     const definition = storage.table_name === "files" ? functions?.files : functions?.stored;
     expect(definition).toContain(storage.table_name);
     expect(definition).toContain(storage.column_name);

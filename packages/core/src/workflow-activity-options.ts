@@ -126,6 +126,11 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
     retry: once,
   },
   archiveIdleSessions: { startToCloseTimeout: 60 * MINUTE, heartbeatTimeout: MINUTE, retry: once },
+  storeCodeCallAnswers: {
+    startToCloseTimeout: 30 * MINUTE,
+    heartbeatTimeout: MINUTE,
+    retry: once,
+  },
   // session-title.ts (turn queue)
   reconcileSessionTitle: {
     startToCloseTimeout: MINUTE,

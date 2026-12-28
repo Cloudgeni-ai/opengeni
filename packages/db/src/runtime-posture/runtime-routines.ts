@@ -87,7 +87,8 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * ledger, which returns totals and the workspaces that are wrong (2148),
  * its list of agents' unused browsers, ids only (2174), its list of
  * decision cards whose agent goes on without an answer, ids only (2233), its
- * list of workspaces where a search for task news may start, ids only (2288), and
+ * list of workspaces where a search for task news may start, ids only (2288),
+ * its list of chats with code call answers to move, ids only (2298), and
  * deleting a published file for a person (2218). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -99,6 +100,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "sync_decision_card_pushes_v1(uuid)",
   "list_due_decision_cards_v1(integer)",
   "list_agent_task_searches_v1(integer)",
+  "list_codemode_answer_work_v1(timestamp with time zone, boolean, uuid[], integer)",
   "prune_event_intake_v1(integer, integer, integer)",
   "list_stalled_recording_work_v1(integer)",
   "list_due_mcp_event_subscriptions_v1(integer)",
@@ -291,6 +293,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
   "list_due_decision_cards_v1(integer)",
   "list_agent_task_searches_v1(integer)",
+  "list_codemode_answer_work_v1(timestamp with time zone, boolean, uuid[], integer)",
   "delete_published_file_v1(uuid, uuid, uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
@@ -331,6 +334,12 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "agent_task_counters",
     "agent_task_searches",
     "workspaces",
+  ],
+  "list_codemode_answer_work_v1(timestamp with time zone, boolean, uuid[], integer)": [
+    "session_attempt_codemode_calls",
+    "session_codemode_answer_files",
+    "session_turns",
+    "sessions",
   ],
   "sync_decision_card_pushes_v1(uuid)": [
     "decision_card_alerts",

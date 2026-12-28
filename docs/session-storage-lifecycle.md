@@ -753,6 +753,60 @@ queued the new objects for recovery. If the manifest disappears between the
 live and archive passes, the run reports `archive_manifest_changed`: retry
 the scrub to include the newly restored rows and release the old copies.
 
+## Answers of finished code calls
+
+A call an agent makes from code (`session_attempt_codemode_calls`) keeps its
+answer in `result`. The program reads it while the turn runs: the API answers
+code-mode requests only for the running turn, attempt and generation. Once the
+turn has ended, only the archive, the secret scrub and deletion touch it, so it
+need not stay in PostgreSQL. It is off by default:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `OPENGENI_CODE_CALL_ANSWER_STORAGE` | `off` | `compare` writes and checks the copies; `move` then also empties the rows |
+| `OPENGENI_CODE_CALL_ANSWER_AFTER_HOURS` | 24 | Hours since both the turn and the call ended |
+| `OPENGENI_CODE_CALL_ANSWER_RETENTION_DAYS` | 60 | Days a copy is kept |
+
+Only turns that have ended for good count: `completed`, `failed`, `cancelled`,
+`superseded` and `withdrawn_for_edit`. One that waits for an approval, an answer
+or capacity, or that is recovering, keeps its answers. Everything else in the row
+(the call, its arguments, state and times) stays.
+
+**How it is proved.** The storage maintenance run takes a chat's answers, oldest
+first, up to about 4 MB as stored or 64 million characters at a time, and writes them
+to one compressed file (`code-call-answers/<workspace>/<session>/<id>.jsonl.zst`),
+each as the exact text PostgreSQL gives for it. Then it downloads the file and compares every answer with
+its row, text and codec version. Only when all are equal do the rows get the
+file's id (`result_file_id`) and the file `compared_at`. `compare` ends there, and
+the rows still hold their answers. `move` downloads the file again and empties the
+rows in a transaction that compares each of them once more. If one answer differs,
+no row changes, the file is discarded and a later pass writes a new one. Each pass
+logs its counts, `differentAnswers` among them. With storage missing or
+unavailable, the answers stay in the database.
+
+**Turning it on.** Grant the runtime role
+`opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, uuid[], integer)`,
+which migration 2298 withholds; until then the pass does nothing. Run `compare`
+until its passes find nothing more, check the counts, and only then use `move`.
+Each step writes a new version of the row, so vacuum has work to do. Rewrite the
+table afterwards (see "Returning disk space") to give the space back. After `move`
+has run, don't roll back to a release without migrations 2297 and 2298: it would archive a
+chat without its moved answers, and its scrub wouldn't reach them.
+
+**How long copies are kept.** 60 days after a file was written it is deleted, and
+its rows get `result_expired_at`. That also happens when the setting is `off`
+again. An answer still in its row stays. A chat's archive holds everything by
+itself: the bundle gets the moved answers back into their rows, the files are
+queued for deletion when the purge ends (after the recovery window of a replaced
+archive, but never later than their own time), and a restore puts the answers back
+into the rows. If a file can't be read, the chat isn't archived.
+
+**Deletion and secrets.** Deleting a file's row, also by deleting its chat or
+workspace, queues the object for deletion in the same transaction. The secret
+scrub rewrites a matching file under a new key and queues the old object; it
+reports them as `code_call_answer_files`. A file that was never finished is
+removed after two hours.
+
 ## Streamed text deltas
 
 A model answer or reasoning stream arrives as many small provider fragments.
