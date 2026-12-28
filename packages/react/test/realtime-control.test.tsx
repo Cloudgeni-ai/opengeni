@@ -481,6 +481,8 @@ describe("ordinary session Codex realtime control", () => {
     const factory: SessionRealtimeControllerFactory = (options) => {
       factoryCalls += 1;
       capturedContext = options.getModelContext;
+      // A host with its own controls has not said that it shows a muted voice.
+      expect(options.canShowVoiceQuiet).toBeUndefined();
       return {
         snapshot: () => idle,
         subscribe(listener) {
@@ -1233,10 +1235,9 @@ describe("ordinary session Codex realtime control", () => {
     );
     await act(async () => line()?.click());
     expect(calls).toEqual(["hear"]);
-    // Whatever else is wrong, the silence is explained and can be undone.
+    // Whatever else is wrong with the sound, the silence is explained and can be undone.
     await render({
       voiceQuiet: true,
-      status: "recovering",
       audibleOutput: "blocked",
       diagnostic: {
         kind: "output_silent",
@@ -1248,6 +1249,12 @@ describe("ordinary session Codex realtime control", () => {
     });
     expect(line()).not.toBeNull();
     expect(container.querySelector('[data-testid="realtime-audio-blocked"]')).toBeNull();
+    // A lost connection hears nothing they say, which matters more.
+    await render({ voiceQuiet: true, status: "recovering" });
+    expect(line()).toBeNull();
+    expect(announced()).not.toContain("Voice muted");
+    await render({ voiceQuiet: true });
+    expect(line()).not.toBeNull();
     await render({ voiceQuiet: false });
     expect(line()).toBeNull();
   });
@@ -1261,7 +1268,9 @@ describe("ordinary session Codex realtime control", () => {
       mode: activeMode,
     };
     const listeners = new Set<(snapshot: typeof current) => void>();
-    const factory: SessionRealtimeControllerFactory = () => {
+    const factory: SessionRealtimeControllerFactory = (options) => {
+      // The stock control has the line and the button.
+      expect(options.canShowVoiceQuiet).toBe(true);
       const controller: SessionRealtimeController = {
         snapshot: () => current,
         subscribe(listener) {

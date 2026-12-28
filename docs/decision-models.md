@@ -163,7 +163,8 @@ the question or the limit. The deployment pays for the checks, one at a time
 while someone speaks over the voice, and at most ten words each.
 
 - The call shows that the voice is muted, with a button that opens it at once
-  without the server. The person's own mute always wins.
+  without the server. A host with its own call controls passes
+  `canShowVoiceQuiet` once it shows both; until then its calls are never muted. The person's own mute always wins.
 - The voice is heard again for the reply to something else, for an answer,
   question or approval once the old answer has been silent for three seconds, or
   when the connection is replaced.

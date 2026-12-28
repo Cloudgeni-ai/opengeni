@@ -220,8 +220,9 @@ export function RealtimeVoiceControl(props: {
   // or plug in waits for them: then trying again is the main action.
   const retryIsMain = retryConnection && MICROPHONE_WAITS_FOR_PERSON.has(props.snapshot.microphone);
   // Silence that isn't explained looks like a broken call, so this comes before
-  // everything else the row could say.
-  const voiceQuiet = modeOwned && !busy && props.snapshot.voiceQuiet === true;
+  // everything else the row could say about a call that is connected.
+  const voiceQuiet =
+    modeOwned && !busy && props.snapshot.status === "active" && props.snapshot.voiceQuiet === true;
   const audioBlocked =
     !busy &&
     !voiceQuiet &&

@@ -223,6 +223,8 @@ export function call(...answers: Answer[]) {
   /** The spoken stop: whether the server offers it, what it answers, what it was asked. */
   const spokenStop = {
     offered: false,
+    /** The host shows a voice that is muted this way. */
+    shown: true,
     judge: (_said: string): boolean | Promise<boolean> => false,
     checks: [] as Array<{ said: string; saying: string }>,
     ended: [] as Array<{ durationMs: number; endedBy: string }>,
@@ -245,6 +247,9 @@ export function call(...answers: Answer[]) {
     workspaceId: WORKSPACE_ID,
     sessionId: SESSION_ID,
     model: MODEL,
+    get canShowVoiceQuiet() {
+      return spokenStop.shown;
+    },
     storage: {
       getItem: (key) => owners.get(key) ?? null,
       setItem: (key, value) => void owners.set(key, value),

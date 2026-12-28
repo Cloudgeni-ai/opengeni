@@ -114,6 +114,7 @@ export function SessionRealtimeControl(props: {
     video: selectedModel.capabilities?.videoInput === true,
     instantConnect: selectedModel.capabilities?.instantConnect === true,
     preNegotiatedDataChannel: selectedModel.capabilities?.preNegotiatedDataChannel === true,
+    canShowVoiceQuiet: true,
   });
   const autostartModelRef = useRef(props.realtimeAutostartModel ?? null);
   const autostartStartedRef = useRef(false);

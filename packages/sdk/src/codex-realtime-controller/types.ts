@@ -337,6 +337,12 @@ export type CreateCodexRealtimeControllerOptions = {
    * the caller; it never affects the call. Omit to not record.
    */
   callRecording?: { client: CallRecorderClient; sources: CallCaptureSources } | undefined;
+  /**
+   * The host shows `snapshot().voiceQuiet` and has a button that calls
+   * `hearVoiceAgain()`. Without it a spoken stop never mutes the voice, even
+   * where the deployment offers it: the person could not tell why it is silent.
+   */
+  canShowVoiceQuiet?: boolean | undefined;
 };
 
 export type RealtimeControllerTransportStarter = (input: {

@@ -52,9 +52,10 @@ afterEach(() => {
 const isStop = (said: string): boolean => /^(stopp?|vänta|vent litt)[.!]?$/iu.test(said.trim());
 
 /** A call in which the voice is in the middle of an answer. */
-async function speaking(offered = true) {
+async function speaking(offered = true, shown = true) {
   const live = call("accept");
   live.spokenStop.offered = offered;
+  live.spokenStop.shown = shown;
   live.spokenStop.judge = isStop;
   await live.controller.start();
   const session = live.lives[0]!;
@@ -105,6 +106,18 @@ describe("a spoken stop", () => {
     expect("voiceQuiet" in live.controller.snapshot()).toBe(false);
     expect(live.session.told("session.commentary.append")).toEqual(["The offer is sent."]);
     expect(FakeAudioContext.open).toBe(0);
+    await live.controller.stop();
+  });
+
+  test("is not looked for when the host can't show it", async () => {
+    const live = await speaking(true, false);
+    live.session.hears("Stopp!");
+    live.update("The offer is sent.", "speakable");
+    await pass(10_000);
+    expect(live.spokenStop.checks).toEqual([]);
+    expect(live.hears(0)).toBe(true);
+    expect("voiceQuiet" in live.controller.snapshot()).toBe(false);
+    expect(live.session.told("session.commentary.append")).toEqual(["The offer is sent."]);
     await live.controller.stop();
   });
 

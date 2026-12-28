@@ -928,14 +928,15 @@ export function createCodexRealtimeController(
     });
   };
 
-  /** Null unless this call has the spoken stop, on the server and in this browser. */
+  /** Null unless this call has the spoken stop: on the server, in this browser and in the host. */
   const startSpokenStop = (
     realtimeId: string,
     transport: CodexRealtimeWebrtcSession,
     audioFlow: RealtimeAudioFlowWatch | null,
   ): SpokenStop | null => {
     const voice = transport.spokenStop;
-    if (!voice || !options.client.checkSessionRealtimeSpokenStop) return null;
+    if (!options.canShowVoiceQuiet || !voice) return null;
+    if (!options.client.checkSessionRealtimeSpokenStop) return null;
     return createSpokenStop({
       voice,
       check: async (words, signal) => {
