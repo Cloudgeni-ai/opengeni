@@ -989,8 +989,12 @@ nor refused for 30 seconds counts as accepted, unless an error that names no
 append came meanwhile. That time only runs once the session has shown that its
 timeline runs, since it can start on standby and answers nothing until the
 first wake. Azure names the append only in errors, so its
-acknowledgments are matched in order. Canonical:
-`packages/sdk/src/gpt-live-context-outbox.ts`.
+acknowledgments are matched in order. What the voice says aloud also waits while
+the person speaks, because the model starts on it at once: until their words
+(`session.input_transcript.delta`) have stopped for 1.5 seconds, or for at most
+fifteen seconds. Later appends wait behind it, so the order holds. It counts as
+undelivered meanwhile, and a session about to be replaced leaves it to the next.
+Canonical: `packages/sdk/src/gpt-live-context-outbox.ts`.
 
 Pinned V3 exposes no provider receipt for either append event, so
 the bridge records provider delivery (`providerAckedAt`) itself: a row fully
