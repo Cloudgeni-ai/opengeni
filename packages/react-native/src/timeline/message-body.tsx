@@ -48,6 +48,7 @@ export function MessageBody({
 export function SidewaysScroll({
   children,
   scrollRef,
+  style,
   ...props
 }: Omit<ScrollViewProps, "horizontal"> & {
   children: ReactNode;
@@ -55,7 +56,9 @@ export function SidewaysScroll({
 }) {
   const tap = useContext(MessageTapContext);
   return (
-    <ScrollView ref={scrollRef} {...props} horizontal>
+    // As high as its content. React Native lets a scroll view grow, which made
+    // a message with only code as tall as the room around it.
+    <ScrollView ref={scrollRef} {...props} style={[{ flexGrow: 0 }, style]} horizontal>
       {tap ? <Pressable {...tap}>{children}</Pressable> : children}
     </ScrollView>
   );
