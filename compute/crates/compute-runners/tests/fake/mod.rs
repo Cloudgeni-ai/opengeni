@@ -85,6 +85,8 @@ pub struct World {
     pub timeouts: Vec<(String, u64)>,
     /// The repository's default branch's head.
     pub head: String,
+    /// When the default branch's commits were made, in seconds.
+    pub commits: Vec<i64>,
     pub processes: Vec<Process>,
     /// How long a command takes to run.
     pub process_delay: Duration,
@@ -172,6 +174,7 @@ impl Fake {
             .route("/sandboxes/{id}", delete(kill))
             .route("/sandboxes/{id}/timeout", post(set_timeout))
             .route("/repos/acme/web", get(repository))
+            .route("/repos/acme/web/commits", get(commits))
             .route("/repos/acme/web/commits/{branch}", get(commit))
             .route("/process.Process/Start", post(start_process))
             .route("/process.Process/Connect", post(connect_process))
@@ -564,6 +567,27 @@ async fn commit(
         "one media type, the commit alone"
     );
     fake.world().head.clone().into_response()
+}
+
+/// The default branch's commits since a time, newest first, a page of them.
+async fn commits(
+    State(fake): State<Fake>,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Response {
+    assert_eq!(query["sha"], "main");
+    let since: chrono::DateTime<chrono::Utc> = query["since"].parse().unwrap();
+    let mut made = fake.world().commits.clone();
+    made.retain(|at| *at >= since.timestamp());
+    made.sort_unstable_by(|a, b| b.cmp(a));
+    made.truncate(query["per_page"].parse().unwrap());
+    let listed: Vec<Value> = made
+        .into_iter()
+        .map(|at| {
+            let date = chrono::DateTime::from_timestamp_secs(at).unwrap();
+            json!({"commit": {"committer": {"date": date}}})
+        })
+        .collect();
+    axum::Json(listed).into_response()
 }
 
 /// One Connect envelope.

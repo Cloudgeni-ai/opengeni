@@ -10,6 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use compute_runners::compute::Compute;
 use compute_runners::github::{Credentials, Github, Scope};
+use compute_runners::metrics::Metrics;
 use compute_runners::room::Room;
 use compute_runners::warm::{self, BUILDER_KEY};
 use fake::Fake;
@@ -37,6 +38,7 @@ fn settings() -> warm::Settings {
         every: Duration::ZERO,
         within: Duration::from_secs(60),
         look: Duration::from_millis(50),
+        metrics: Arc::new(Metrics::new("ci", true, watch::channel(true).1)),
     }
 }
 
@@ -739,6 +741,141 @@ async fn a_builder_refused_for_want_of_room_is_asked_for_again() {
         assert_eq!(world.templates.len(), 1, "{:?}", world.templates);
         assert!(world.sandboxes.is_empty());
     }
+    stop.cancel();
+    keeping.await.unwrap();
+}
+
+/// Waits up to ten seconds for `metrics` to say `line` at `now`.
+async fn says(metrics: &Metrics, now: u64, line: &str) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !metrics.render(now).lines().any(|said| said == line) {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "waited in vain for {line}: {}",
+            metrics.render(now)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// How long the template has lacked a commit counts from the first it
+/// lacks, whatever became of its refreshes, and the same after a restart;
+/// a template that has the head is not behind, however old it is.
+#[tokio::test]
+async fn a_template_is_behind_from_the_first_commit_it_lacks() {
+    let fake = Fake::start().await;
+    {
+        let mut world = fake.world();
+        world.head = "b".repeat(40);
+        world.commits = vec![900, 5000, 7000];
+        world.failing = Some("git fetch".into());
+        world.templates.push((
+            "tpl-a".into(),
+            "ci-1000-aaaaaaaaaaaa".into(),
+            "sbx-gone".into(),
+        ));
+    }
+    let behind = r#"compute_runners_warm_template_behind_seconds{pool="ci"} 3000"#;
+    let current = r#"compute_runners_warm_template_behind_seconds{pool="ci"} 0"#;
+    let once = |how: &str| {
+        format!(r#"compute_runners_warm_refreshes_total{{pool="ci",result="{how}"}} 1"#)
+    };
+    for _restart in 0..2 {
+        let settings = rarely();
+        let metrics = Arc::clone(&settings.metrics);
+        let (_current, stop, keeping) = keep_warm(&fake, settings);
+        says(&metrics, 8000, behind).await;
+        says(&metrics, 8000, &once("failed")).await;
+        says(&metrics, 8000, behind).await;
+        stop.cancel();
+        keeping.await.unwrap();
+    }
+
+    fake.world().failing = None;
+    let settings = rarely();
+    let metrics = Arc::clone(&settings.metrics);
+    let (_current, stop, keeping) = keep_warm(&fake, settings);
+    says(&metrics, 8000, &once("made")).await;
+    says(&metrics, u64::MAX, current).await;
+    stop.cancel();
+    keeping.await.unwrap();
+
+    // Long after, the branch has not moved.
+    {
+        let mut world = fake.world();
+        world.templates.clear();
+        world.templates.push((
+            "tpl-b".into(),
+            "ci-6000-bbbbbbbbbbbb".into(),
+            "sbx-gone".into(),
+        ));
+    }
+    let settings = rarely();
+    let metrics = Arc::clone(&settings.metrics);
+    let (_current, stop, keeping) = keep_warm(&fake, settings);
+    says(&metrics, u64::MAX, current).await;
+    stop.cancel();
+    keeping.await.unwrap();
+}
+
+/// Where GitHub names no commit the template lacks, or more than it lists
+/// at once, it is behind from its own time.
+#[tokio::test]
+async fn a_template_is_behind_from_its_own_time_when_no_first_commit_is_known() {
+    for commits in [vec![900], (0..150).map(|n| 5000 + n).collect()] {
+        let fake = Fake::start().await;
+        {
+            let mut world = fake.world();
+            world.head = "b".repeat(40);
+            world.commits = commits;
+            world.create_failures = u32::MAX;
+            world.templates.push((
+                "tpl-a".into(),
+                "ci-1000-aaaaaaaaaaaa".into(),
+                "sbx-gone".into(),
+            ));
+        }
+        let settings = rarely();
+        let metrics = Arc::clone(&settings.metrics);
+        let (_current, stop, keeping) = keep_warm(&fake, settings);
+        says(
+            &metrics,
+            8000,
+            r#"compute_runners_warm_template_behind_seconds{pool="ci"} 7000"#,
+        )
+        .await;
+        // Asked for again at each look, a builder that never comes counts
+        // each time.
+        says(
+            &metrics,
+            8000,
+            r#"compute_runners_warm_refreshes_total{pool="ci",result="not_started"} 2"#,
+        )
+        .await;
+        stop.cancel();
+        keeping.await.unwrap();
+    }
+}
+
+/// A pool whose first refresh never succeeds says that it has no template
+/// of its own.
+#[tokio::test]
+async fn a_pool_still_on_its_base_template_says_so() {
+    let fake = Fake::start().await;
+    {
+        let mut world = fake.world();
+        world.head = "b".repeat(40);
+        world.failing = Some("git fetch".into());
+    }
+    let missing = |is: u8| format!(r#"compute_runners_warm_template_missing{{pool="ci"}} {is}"#);
+    let settings = settings();
+    let metrics = Arc::clone(&settings.metrics);
+    let (_current, stop, keeping) = keep_warm(&fake, settings);
+    fake.until("a failed refresh", |world| !world.killed.is_empty())
+        .await;
+    says(&metrics, 8000, &missing(1)).await;
+    fake.world().failing = None;
+    says(&metrics, 8000, &missing(0)).await;
     stop.cancel();
     keeping.await.unwrap();
 }

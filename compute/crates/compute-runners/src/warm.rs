@@ -16,6 +16,10 @@
 //! maximum. A builder no host has room for is asked for again at the next
 //! look, not when the next refresh is due.
 //!
+//! What it finds and does goes to [`crate::metrics`]: a template that
+//! falls behind its branch costs time in every job and breaks nothing, so
+//! nobody notices it by the jobs.
+//!
 //! A refresh outlives restarts of compute's control service, which come
 //! with every release and cut whatever was streaming through it: the
 //! builder is created again (and one made by a create cut short ended), a
@@ -36,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::compute::{Again, CREATE_WITHIN, Compute, Created, NewSandbox, Snapshot, unreachable};
 use crate::github::Github;
+use crate::metrics::{Metrics, Refreshed, Standing};
 use crate::room::Room;
 
 /// The metadata key a template builder's sandbox carries, naming its
@@ -87,6 +92,8 @@ pub struct Settings {
     pub within: Duration,
     /// How often the branch's head is read ([`LOOK_EVERY`]).
     pub look: Duration,
+    /// Where it says how the template stands.
+    pub metrics: Arc<Metrics>,
 }
 
 /// A template of the pool, as its name says.
@@ -184,6 +191,10 @@ pub async fn keep(
     loop {
         if *leading.borrow() {
             if !cleared && adopt(&settings, &compute, &current, &mut have, &mut tried).await {
+                settings.metrics.stands(match &have {
+                    Some(_) => Standing::Unknown,
+                    None => Standing::Missing,
+                });
                 clear_builders(&compute, &settings.pool, None).await;
                 cleared = true;
             }
@@ -211,42 +222,24 @@ pub async fn keep(
                                 );
                                 None
                             });
-                        if let Some(commit) = commit {
-                            // Without a builder nothing was refreshed, so
-                            // the next look asks for one again.
-                            let refreshed =
-                                match start_builder(&settings, &compute, &mut leading, &stop).await
-                                {
-                                    Ok(builder) => {
-                                        tried = Some(now_s());
-                                        refresh(
-                                            &settings,
-                                            &github,
-                                            &compute,
-                                            &builder,
-                                            &commit,
-                                            &mut leading,
-                                            &stop,
-                                        )
-                                        .await
-                                    }
-                                    Err(error) => Err(error.context("starting a template builder")),
-                                };
-                            if stop.is_cancelled() {
-                                return;
-                            }
-                            match refreshed {
-                                Ok(made) => {
-                                    tracing::info!(template = %made.name, "runners start from a fresh warm template");
-                                    current.send_replace(made.name.clone());
-                                    forget_older(&compute, &settings.pool, &made).await;
-                                    have = Some(made);
-                                }
-                                Err(error) => tracing::warn!(
-                                    error = format!("{error:#}"),
-                                    "refreshing the warm template failed; runners keep the last one"
-                                ),
-                            }
+                        if let Some(commit) = commit
+                            && let Some(made) = renew(
+                                &settings,
+                                &github,
+                                &compute,
+                                &commit,
+                                &mut tried,
+                                &mut leading,
+                                &stop,
+                            )
+                            .await
+                        {
+                            current.send_replace(made.name.clone());
+                            forget_older(&compute, &settings.pool, &made).await;
+                            have = Some(made);
+                        }
+                        if stop.is_cancelled() {
+                            return;
                         }
                         drop(place);
                     }
@@ -258,11 +251,60 @@ pub async fn keep(
                 }
             }
         } else {
+            settings.metrics.stands(Standing::Unknown);
             cleared = false;
         }
         tokio::select! {
             () = tokio::time::sleep(settings.look) => {}
             () = stop.cancelled() => return,
+        }
+    }
+}
+
+/// Refreshes the template to `commit` in a builder of its own, and says
+/// when it was `tried`: not when no builder started, for then nothing was
+/// refreshed and the next look asks for one again. `None` when it made
+/// none, which leaves the last good one in use.
+async fn renew(
+    settings: &Settings,
+    github: &Github,
+    compute: &Compute,
+    commit: &str,
+    tried: &mut Option<u64>,
+    leading: &mut watch::Receiver<bool>,
+    stop: &CancellationToken,
+) -> Option<Ours> {
+    let (refreshed, failed) = match start_builder(settings, compute, leading, stop).await {
+        Ok(builder) => {
+            *tried = Some(now_s());
+            let refreshed =
+                refresh(settings, github, compute, &builder, commit, leading, stop).await;
+            (refreshed, Refreshed::Failed)
+        }
+        Err(error) => (
+            Err(error.context("starting a template builder")),
+            Refreshed::NotStarted,
+        ),
+    };
+    match refreshed {
+        Ok(made) => {
+            tracing::info!(template = %made.name, "runners start from a fresh warm template");
+            settings.metrics.refreshed(Refreshed::Made);
+            settings.metrics.stands(Standing::Current);
+            Some(made)
+        }
+        Err(_) if stop.is_cancelled() => None,
+        Err(error) => {
+            settings.metrics.refreshed(if *leading.borrow() {
+                failed
+            } else {
+                Refreshed::CutShort
+            });
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "refreshing the warm template failed; runners keep the last one"
+            );
+            None
         }
     }
 }
@@ -300,7 +342,8 @@ async fn adopt(
     true
 }
 
-/// The branch's head, when no template has it yet.
+/// The branch's head, when no template has it yet, and tells the metrics
+/// how the template in use stands to it.
 async fn look(
     settings: &Settings,
     github: &Github,
@@ -315,7 +358,41 @@ async fn look(
         found
     };
     let head = github.branch_head(&settings.repo, &name).await?;
-    Ok((have.is_none_or(|have| !head.starts_with(&have.commit))).then_some(head))
+    let Some(have) = have else {
+        return Ok(Some(head));
+    };
+    if head.starts_with(&have.commit) {
+        settings.metrics.stands(Standing::Current);
+        return Ok(None);
+    }
+    // The first commit it lacks stays the first until there is another
+    // template.
+    if !matches!(settings.metrics.standing(), Standing::Behind { .. }) {
+        match lacks_since(settings, github, &name, have).await {
+            Ok(since) => settings.metrics.stands(Standing::Behind { since }),
+            Err(error) => tracing::warn!(
+                error = format!("{error:#}"),
+                "reading what the warm template lacks failed"
+            ),
+        }
+    }
+    Ok(Some(head))
+}
+
+/// Since when `have` lacks a commit `branch` has: from its own time on, or
+/// from the first commit after that. When GitHub names no such commit
+/// (one pushed later than it was made), or more than it lists at once,
+/// the template's own time, which is the earliest it can be.
+async fn lacks_since(
+    settings: &Settings,
+    github: &Github,
+    branch: &str,
+    have: &Ours,
+) -> Result<u64> {
+    let first = github
+        .first_commit_since(&settings.repo, branch, have.at)
+        .await?;
+    Ok(first.map_or(have.at, |first| first.max(have.at)))
 }
 
 /// Ends the pool's builders other than `kept`: those a stopped service

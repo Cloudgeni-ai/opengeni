@@ -633,6 +633,37 @@ grant the team the offer (`--team-reach TEAM=NAME`). Its sandboxes, created
 through the front door, reach every offer their team is given and go only
 to hosts that offer them; other pools' teams reach none.
 
+#### A warm template that is old
+
+A warm template whose refreshes fail stays in use, and jobs only get
+slower. With `computeRunners.metrics.port` set (and
+`observability.serviceMonitor` and `observability.prometheusRule`
+enabled), each pool that keeps one has two alerts, both after twice its
+`warm.everySeconds` plus its `warm.withinSeconds`:
+
+- `OpenGeniRunnerTemplateOld`: the template in use has lacked commits of
+  its branch for that long
+  (`compute_runners_warm_template_behind_seconds`). On a branch that does
+  not move it stays 0, however old the template is.
+- `OpenGeniRunnerTemplateMissing`: the pool has had no warm template for
+  that long (`compute_runners_warm_template_missing`), so its runners
+  start from the base template.
+
+Both say how the refreshes in that time ended
+(`compute_runners_warm_refreshes_total`), which tells where to look:
+
+- `failed`: the clone, the prepare command or the save failed, or took
+  longer than `warm.withinSeconds`. The pool's log has the last lines of
+  what it ran. A prepare command that has grown too slow needs a larger
+  `withinSeconds`, or less to do.
+- `not_started`: compute had no room for the builder's sandbox. It is
+  asked for again every minute, and each time counts.
+- `cut_short`: the replica stopped leading while it built, as when it
+  keeps losing its session with GitHub.
+- none started: every place of the pool is taken by jobs, so the builder
+  never gets one; raise `max`. Or the service cannot read the branch,
+  which its log says.
+
 **Refreshing the runner image.** Everything in
 `docker/github-runner.Dockerfile` is pinned, so a new runner release or
 security updates are a change of its arguments:
