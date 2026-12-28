@@ -100,6 +100,15 @@ export type ResolveConnectionCredentialResult =
        * Present only while one is saved, so a healthy connection writes nothing.
        */
       clearMcpSetupFailure?: () => Promise<boolean>;
+      /**
+       * Record that the connector's server refused this exact credential while
+       * MCP setup used it: the connection moves to `needs_reauth`, nothing
+       * sends the credential again until it is reconnected, and the owner is
+       * told once, as after a refused refresh. Present for a key the
+       * connection holds itself. Resolves false, writing nothing, when the
+       * connection changed since.
+       */
+      reportMcpCredentialRefused?: (status: number) => Promise<boolean>;
       /** Actual provider grants; never inferred from requested connection scopes. */
       grantedScopes?: string[];
       /** Metadata-only owner attribution from the immediate pre-use fence. */
@@ -270,7 +279,7 @@ export type ConnectionTokenResolverOptions = {
   onTransientRefreshFailure?: (failure: { connectionId: string }) => void;
   /**
    * Called once, when this resolve is the one that moved an active connection
-   * to `needs_reauth` because its provider rejected the stored grant. A later
+   * to `needs_reauth` because its provider rejected the stored grant or key. A later
    * resolve of the already-broken connection, a transient failure or a lost
    * status race never calls it, so the owner can be told exactly once.
    */

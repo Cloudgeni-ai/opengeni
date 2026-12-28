@@ -39,11 +39,13 @@ import {
   replaceIntegrationOAuthClientIfCurrent,
   revokeConnection,
   setConnectionStatus,
+  updateConnection,
   storeIntegrationOAuthClient,
   transitionConnectionState,
   withDatabaseStatementTimeout,
   type ConnectionBrokerDeps,
   type ConnectionCredentialForBroker,
+  type ConnectionNeedsReauth,
   type Database,
   type DbClient,
 } from "../src/index";
@@ -454,6 +456,178 @@ describe("connections table and helpers", () => {
     ).toBe(true);
     expect(await changed.reportMcpSetupFailure!(503)).toBe(false);
     expect((await getConnectionMetadata(db, workspaceId, failing.id))!.lastError).toBe("expired");
+  });
+
+  test("a key its server refused stops being used and tells its owner once", async () => {
+    if (!available) return;
+    const { workspaceId, accountId } = await freshWorkspace();
+    const encrypted = (token: string) => enc({ headers: { Authorization: `Bearer ${token}` } });
+    const refused = await createConnection(db, {
+      workspaceId,
+      accountId,
+      providerDomain: "refusing.example.test",
+      kind: "api_key",
+      credentialEncrypted: encrypted("old"),
+    });
+    const broken: ConnectionNeedsReauth[] = [];
+    let used = 0;
+    const accepted = { ...acceptedConnectionUseContext(), accountId, workspaceId };
+    const resolver = buildConnectionTokenResolver(
+      db,
+      settings,
+      {
+        ...resolverDeps().deps,
+        keyBytes: environmentsEncryptionKeyBytes,
+        loadCredential: loadConnectionCredentialForBroker,
+        setStatus: setConnectionStatus,
+        recordUsed: async (...args) => {
+          used += 1;
+          await recordConnectionUsed(...args);
+        },
+        recordDiagnostic: recordConnectionDiagnostic,
+        authorizeAcceptedUse: async () => ({
+          status: "authorized",
+          connectionKind: "api_key",
+          originWorkspaceId: workspaceId,
+          attribution: {
+            organizationId: accountId,
+            workspaceId,
+            sessionId: authorityIds.sessionId,
+            connectionId: refused.id,
+            connectionGeneration: (await getConnectionMetadata(db, workspaceId, refused.id))!
+              .connectionAuthorityGeneration!,
+            scope: "workspace",
+            ownerSubjectId: null,
+            authorityId: null,
+            grantId: null,
+          },
+        }),
+      },
+      { onConnectionNeedsReauth: (connection) => void broken.push(connection) },
+    );
+    const request = {
+      workspaceId,
+      serverId: "refusing",
+      destinationUrl: "https://refusing.example.test/mcp",
+      connectionRef: {
+        providerDomain: "refusing.example.test",
+        connectionId: refused.id,
+        kind: "api_key" as const,
+      },
+      connectionUseContext: accepted,
+    };
+    // Two turns are refused at the same time, and one read the key long before.
+    const [first, second, late] = await Promise.all([
+      resolver(request),
+      resolver(request),
+      resolver(request),
+    ]);
+    if (first.status !== "ok" || second.status !== "ok" || late.status !== "ok")
+      throw new Error("Expected credentials");
+    expect(
+      (
+        await Promise.all([
+          first.reportMcpCredentialRefused!(403),
+          second.reportMcpCredentialRefused!(403),
+        ])
+      ).sort(),
+    ).toEqual([false, true]);
+    expect(await getConnectionMetadata(db, workspaceId, refused.id)).toMatchObject({
+      status: "needs_reauth",
+      lastError: "The server refused the saved credential (HTTP 403). Reconnect to restore access.",
+    });
+    expect(broken).toEqual([
+      {
+        workspaceId,
+        connectionId: refused.id,
+        subjectId: null,
+        providerDomain: "refusing.example.test",
+        httpStatus: 403,
+        use: {
+          workspaceId,
+          sessionId: accepted.sessionId,
+          turnId: accepted.turnId,
+          attemptId: accepted.attemptId,
+          executionGeneration: accepted.executionGeneration,
+        },
+      },
+    ]);
+    // No later use gets the key.
+    used = 0;
+    expect((await resolver(request)).status).toBe("auth_needed");
+    expect(used).toBe(0);
+    // A new key works again, and a late refusal of the old one doesn't stop it.
+    await updateConnection(db, {
+      workspaceId,
+      connectionId: refused.id,
+      visibleToSubjectId: "user:admin",
+      updatedBySubjectId: "user:admin",
+      credentialEncrypted: encrypted("new"),
+      status: "active",
+    });
+    expect(await late.reportMcpCredentialRefused!(401)).toBe(false);
+    expect(await resolver(request)).toMatchObject({
+      status: "ok",
+      headers: { Authorization: "Bearer new" },
+    });
+    expect(broken).toHaveLength(1);
+  });
+
+  test.each([
+    ["setup's token has no refresh token", {}, {}, 1],
+    ["one tool's token has no refresh token", {}, { toolName: "echo" }, 0],
+    ["it can still be refreshed", { refresh_token: "RF" }, {}, 0],
+  ] as const)("a refused OAuth token when %s", async (_, credential, request, expected) => {
+    const { deps, counts } = resolverDeps({
+      loadCredential: async () =>
+        brokerCredential({
+          id: authorityIds.connectionId,
+          accountId: authorityIds.organizationId,
+          workspaceId: authorityIds.workspaceId,
+          authorityGeneration: 7,
+          providerDomain: "oauth.example.com",
+          kind: "oauth2",
+          credential: { access_token: "AC", token_type: "Bearer", ...credential },
+        }),
+      refresh: async () => {
+        throw new ConnectionNotRefreshableError("connection has no refresh token endpoint");
+      },
+      authorizeAcceptedUse: async () => ({
+        status: "authorized",
+        originWorkspaceId: authorityIds.workspaceId,
+        connectionKind: "oauth2",
+        attribution: {
+          organizationId: authorityIds.organizationId,
+          workspaceId: authorityIds.workspaceId,
+          sessionId: authorityIds.sessionId,
+          connectionId: authorityIds.connectionId,
+          connectionGeneration: 7,
+          scope: "workspace",
+          ownerSubjectId: null,
+          authorityId: null,
+          grantId: null,
+        },
+      }),
+    });
+    const broken: number[] = [];
+    const result = await buildConnectionTokenResolver({} as Database, settings, deps, {
+      onConnectionNeedsReauth: ({ httpStatus }) => void broken.push(httpStatus),
+    })({
+      workspaceId: authorityIds.workspaceId,
+      serverId: "srv_1",
+      destinationUrl: "https://oauth.example.com/mcp",
+      connectionRef: {
+        connectionId: authorityIds.connectionId,
+        providerDomain: "oauth.example.com",
+        kind: "oauth2",
+      },
+      connectionUseContext: acceptedConnectionUseContext(),
+      forceRefresh: true,
+      ...request,
+    });
+    expect(result).toMatchObject({ status: "auth_needed", reason: "refresh_failed" });
+    expect(counts.status).toBe(expected);
+    expect(broken).toEqual(expected ? [401] : []);
   });
 
   test("provider OAuth persistence locks effective connections:write authority", async () => {

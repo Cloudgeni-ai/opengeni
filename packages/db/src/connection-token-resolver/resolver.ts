@@ -68,6 +68,11 @@ import { type ConnectionCredentialForBroker, type RefreshTransportOptions } from
 export const SHARED_GRANT_REFUSED_ERROR =
   "The provider ended the sign-in this connection shares with another connection of the same account (invalid_grant). Reconnect to restore access.";
 
+/** last_error of a connection whose own server refused its credential. */
+function credentialRefusedError(status: number): string {
+  return `The server refused the saved credential (HTTP ${status}). Reconnect to restore access.`;
+}
+
 function detachGrantSiblingCheck(check: Promise<void>): void {
   void check;
 }
@@ -130,6 +135,7 @@ export function buildConnectionTokenResolver(
       serverId: string;
       toolName?: string;
       onBehalfOf?: CredentialReferenceResolution["onBehalfOf"];
+      accepted?: AcceptedConnectionUseContext;
     } = { serverId: "" },
   ): Promise<ResolveConnectionCredentialResult> => {
     if (cred.status !== "active") {
@@ -287,6 +293,20 @@ export function buildConnectionTokenResolver(
                 ? false
                 : await recordSetupDiagnostic(mcpSetupConnectionError(status)),
             ...(savedSetupError ? { clearMcpSetupFailure: () => recordSetupDiagnostic(null) } : {}),
+            // Only a key this connection holds itself. An OAuth sign-in is
+            // judged by its refresh, and a key read from a vault can be
+            // replaced there without this connection changing.
+            ...(cred.kind !== "oauth2" && !isVaultCredentialConnection(cred.metadata)
+              ? {
+                  reportMcpCredentialRefused: (status: number) =>
+                    moveToNeedsReauth(
+                      { ...cred, version: current.version },
+                      status,
+                      credentialRefusedError(status),
+                      use.accepted,
+                    ),
+                }
+              : {}),
           }
         : {};
     return {
@@ -469,6 +489,20 @@ export function buildConnectionTokenResolver(
         // Falls back to the generic transition.
       }
     }
+    return await moveToNeedsReauth(cred, error.httpStatus, lastError, use);
+  };
+
+  /**
+   * Moves the exact credential that was refused to needs_reauth, so nothing
+   * sends it again until it is reconnected, and tells the owner once. True
+   * when this call made the transition.
+   */
+  const moveToNeedsReauth = async (
+    cred: ConnectionCredentialForBroker,
+    httpStatus: number,
+    lastError: string,
+    use?: AcceptedConnectionUseContext,
+  ): Promise<boolean> => {
     const transitioned = await deps
       // A personal credential may originate outside the workspace
       // consuming it. Apply the CAS to the same row we refreshed.
@@ -486,7 +520,7 @@ export function buildConnectionTokenResolver(
         connectionId: cred.id,
         subjectId: cred.subjectId,
         providerDomain: cred.providerDomain,
-        httpStatus: error.httpStatus,
+        httpStatus,
         ...(use
           ? {
               use: {
@@ -699,6 +733,22 @@ export function buildConnectionTokenResolver(
             );
           }
         } else if (
+          // The server just refused setup's token (a request without a tool
+          // name), and there is no refresh token to get another one with.
+          error instanceof ConnectionNotRefreshableError &&
+          input.forceRefresh === true &&
+          input.connectionUseContext !== undefined &&
+          (input.credentialTarget ?? "mcp") === "mcp" &&
+          (input.toolName ?? input.toolId) === undefined &&
+          !stringValue((cred.credential as { refresh_token?: unknown }).refresh_token)
+        ) {
+          await moveToNeedsReauth(
+            cred,
+            401,
+            credentialRefusedError(401),
+            input.connectionUseContext,
+          );
+        } else if (
           !(error instanceof ConnectionNotRefreshableError) &&
           // Another request is refreshing it, and this one didn't need to wait.
           !(works && error instanceof ConnectionRefreshNotAttemptedError)
@@ -732,6 +782,7 @@ export function buildConnectionTokenResolver(
       {
         serverId: input.serverId,
         ...((input.toolName ?? input.toolId) ? { toolName: input.toolName ?? input.toolId } : {}),
+        ...(input.connectionUseContext ? { accepted: input.connectionUseContext } : {}),
         onBehalfOf: {
           ...((subjectId ?? input.subjectId) ? { subjectId: (subjectId ?? input.subjectId)! } : {}),
           ...(input.connectionUseContext

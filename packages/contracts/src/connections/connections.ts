@@ -35,7 +35,8 @@ const MCP_SETUP_CONNECTION_REASONS = {
 /**
  * The safe diagnostic MCP setup records on an active connection when the
  * connector's server answered connecting or listing its tools with an HTTP
- * error (other than 401, which renews or asks for sign-in), shown in
+ * error (other than 401, which renews or asks for sign-in, and a 403 that says
+ * the credential isn't accepted, which stops the connection), shown in
  * connection settings. Only the status is kept, never the server's text. The
  * connection stays active, every later setup tries again, and the next setup
  * that lists its tools clears it.

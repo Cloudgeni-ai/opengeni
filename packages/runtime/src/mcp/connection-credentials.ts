@@ -56,6 +56,11 @@ export type ResolveConnectionCredentialResult =
       reportMcpSetupFailure?: (status: number) => Promise<boolean>;
       /** Clear that saved diagnostic once setup listed the server's tools. */
       clearMcpSetupFailure?: () => Promise<boolean>;
+      /**
+       * Record that the server refused this exact credential during setup. The
+       * connection stops being used until it is reconnected.
+       */
+      reportMcpCredentialRefused?: (status: number) => Promise<boolean>;
       /** Metadata-only immutable authority binding supplied by the trusted worker resolver. */
       operationAuthorityDigest?: string;
       expiresAt?: Date | null;
