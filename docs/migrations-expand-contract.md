@@ -167,6 +167,21 @@ receipt; already committed migration receipts are used on retry.
    why the previous release is unaffected (for example a fill trigger covers
    its writes).
 
+When skipping releases would break the one still running, also name the last
+migration it must have applied, in the leading comment block:
+
+```sql
+-- requires-earlier-release: 2207_history_readers_use_ordered_item.sql
+```
+
+If that migration is still pending when the run starts, the release in use is
+older than it. The runner then refuses before it applies anything, and
+`--plan` reports `requiresDrain: true`. It goes ahead when the database has no
+chats, when nothing else has been connected to the database for ten seconds, or
+when `OPENGENI_MIGRATION_SERVICES_STOPPED=true` (`servicesStopped` for a
+programmatic run) says that every service is stopped. The named migration must
+not be pre-release eligible, or a phased upgrade would count it as run.
+
 A step that only adds is safe in the same release as the code that uses it. A
 contract step must ship in a release **after** the release whose code stopped
 using the old shape: the release that drops a column can only follow a release
