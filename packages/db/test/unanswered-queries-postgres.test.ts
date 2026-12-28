@@ -345,7 +345,7 @@ describe("the check itself", () => {
     ["its login over TLS", "?sslmode=require", undefined],
     ["its login over direct TLS", "?sslmode=require&sslnegotiation=direct", undefined],
     // Login accepted, a process id, ready for a query.
-    ["its question", "", "520000000800000000" + "4b0000000c0000000100000002" + "5a0000000549"],
+    ["its question", "", "5200000008000000004b0000000c00000001000000025a0000000549"],
   ] as const) {
     test(`takes no longer than its time when ${silent} gets no answer, and says what is open`, async () => {
       const sockets: net.Socket[] = [];
