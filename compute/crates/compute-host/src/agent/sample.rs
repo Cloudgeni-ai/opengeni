@@ -28,11 +28,28 @@ const LOOKS: u32 = 12;
 /// Of those, how often it is: every third, until there is little of it.
 const CALM: u32 = 3;
 
-/// When to read that room, on an agent that samples `every` so often.
-pub(super) fn looks(every: Duration) -> tokio::time::Interval {
-    let mut looks = tokio::time::interval(every / LOOKS);
-    looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    looks
+/// The agent's looks at that room.
+#[derive(Debug)]
+pub(super) struct Wall {
+    /// The room at the last look.
+    room: Option<u64>,
+    /// Turns there were to look between samples.
+    turns: u32,
+    /// When the next turn is.
+    pub(super) look: tokio::time::Interval,
+}
+
+impl Wall {
+    /// Not looked at yet, by an agent that samples `every` so often.
+    pub(super) fn looked_at_between(every: Duration) -> Self {
+        let mut look = tokio::time::interval(every / LOOKS);
+        look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        Self {
+            room: None,
+            turns: 0,
+            look,
+        }
+    }
 }
 
 /// The VMs' processor share and the processor time the host last told
@@ -347,13 +364,13 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     /// at every turn once less is left than four times what the last call
     /// is made at.
     pub(super) fn look_at_the_wall(&mut self) {
-        self.looks = self.looks.wrapping_add(1);
+        self.wall.turns = self.wall.turns.wrapping_add(1);
         let little = self
             .memory_policy
             .and_then(|memory| memory.outgrowth)
-            .zip(self.wall_room)
+            .zip(self.wall.room)
             .is_some_and(|(rule, room)| room < rule.last_room.saturating_mul(4));
-        if !little && !self.looks.is_multiple_of(CALM) {
+        if !little && !self.wall.turns.is_multiple_of(CALM) {
             return;
         }
         let _turn = super::busy::Turn::of("a look at the VMs' wall");
@@ -368,9 +385,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             tracing::warn!(%error, "could not read how near the VMs are to their memory limit");
             None
         });
-        self.wall_room = wall.map(|wall| wall.room);
+        self.wall.room = wall.map(|wall| wall.room);
         Input::MemoryWall {
-            room: self.wall_room,
+            room: self.wall.room,
             kept_cache: wall.map_or(0, |wall| wall.kept_cache),
         }
     }
