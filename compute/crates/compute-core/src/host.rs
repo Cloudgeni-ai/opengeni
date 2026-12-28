@@ -431,6 +431,10 @@ pub enum Input {
         /// written gigabytes, the kernel may age its pages for many
         /// seconds of a busy host's time.
         bringing_down: bool,
+        /// Whether the kernel was last found unable to take more of it:
+        /// what is left does not compress, and only its guest can give it
+        /// back. `false` where the engine cannot tell.
+        incompressible: bool,
     },
     /// How far sandboxes together are from the wall, read with every
     /// [`Input::Memory`], and between them a few times a second while the

@@ -194,6 +194,32 @@ struct Shown {
     /// Whether the latest step spent most of its swap on pages zswap
     /// refused.
     refused: bool,
+    /// Whether the steps last showed that what is left does not compress:
+    /// one closed the VM's swap for it, or took next to nothing, and none
+    /// since compressed.
+    incompressible: bool,
+}
+
+/// What one step of a descent showed.
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    /// It spent most of its swap on pages zswap refused.
+    refusing: bool,
+    /// What the kernel freed of what it asked for.
+    freed: Freed,
+    /// It brought the VM down by [`PROGRESS`] or more.
+    progressed: bool,
+}
+
+/// What the kernel freed of what a step asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Freed {
+    /// Less than it asked, and little of that compressed.
+    Little,
+    /// All of it, most of it perhaps cache.
+    Asked,
+    /// At least half of it, compressed.
+    Compressed,
 }
 
 /// What the writer did with a VM's swap (`memory.swap.max`).
@@ -248,6 +274,13 @@ impl Bounds {
     /// has not yet shown that it can take no more.
     pub(super) fn descending(&self) -> bool {
         self.lock().descending
+    }
+
+    /// Whether the steps last showed that what is left of the VM's memory
+    /// does not compress, so that only its guest can give more of it back.
+    /// Often long before the descent ends: its cache may still go.
+    pub(super) fn incompressible(&self) -> bool {
+        self.lock().shown.incompressible
     }
 
     /// Applies the latest bound asked, then reclaims down to its high,
@@ -352,10 +385,21 @@ impl Bounds {
             // By this reclaim or any other, the VM's own included.
             let kept = group.stored().map_or(0, |now| now.saturating_sub(stored));
             let refused = swap_used(group).saturating_sub(slots).saturating_sub(kept);
-            let compressing = took || kept >= asked / 2;
-            let refusing = meters && !closed && refused >= RECLAIM_STEP / 2;
+            let freed = if kept >= asked / 2 {
+                Freed::Compressed
+            } else if took {
+                Freed::Asked
+            } else {
+                Freed::Little
+            };
+            let compressing = freed != Freed::Little;
             let progressed = before.saturating_sub(after) >= PROGRESS;
-            if self.shows_refusal(epoch, refusing, compressing, progressed) {
+            let step = Step {
+                refusing: meters && !closed && refused >= RECLAIM_STEP / 2,
+                freed,
+                progressed,
+            };
+            if self.shows_refusal(epoch, step) {
                 // Most of the step's swap went to pages zswap refused: what
                 // is left of the VM's memory does not compress, or zswap
                 // has no room. Nothing scans it again.
@@ -389,18 +433,19 @@ impl Bounds {
     }
 
     /// Records what a step of the bound of `epoch` showed of the VM's
-    /// memory, and whether that shows its swap should close: it spent most
-    /// of its swap on pages zswap refused (`refusing`), and no step before
-    /// it showed that the VM's memory compresses, the step before it
-    /// refused too, or it brought the VM down by less than [`PROGRESS`].
-    /// Nothing is recorded after a reset.
-    fn shows_refusal(
-        &self,
-        epoch: u64,
-        refusing: bool,
-        compressing: bool,
-        progressed: bool,
-    ) -> bool {
+    /// memory, and whether that shows its swap should close: it was
+    /// `refusing`, and no step before it showed that the VM's memory
+    /// compresses, the step before it refused too, or it did not progress.
+    /// Only a step that compressed most of what it asked for shows that
+    /// memory found not to compress does after all: any other may have
+    /// taken nothing but cache. Nothing is recorded after a reset.
+    fn shows_refusal(&self, epoch: u64, step: Step) -> bool {
+        let Step {
+            refusing,
+            freed,
+            progressed,
+        } = step;
+        let compressing = freed != Freed::Little;
         let mut state = self.lock();
         if state.epoch != epoch {
             return false;
@@ -409,6 +454,11 @@ impl Bounds {
         let close = refusing && (!shown.compresses || shown.refused || !progressed);
         shown.refused = refusing;
         shown.compresses |= compressing && !refusing;
+        if close || !progressed && !compressing {
+            shown.incompressible = true;
+        } else if freed == Freed::Compressed {
+            shown.incompressible = false;
+        }
         close
     }
 

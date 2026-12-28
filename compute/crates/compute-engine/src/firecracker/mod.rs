@@ -1137,6 +1137,10 @@ impl Engine for Firecracker {
         vm.bounds.descending()
     }
 
+    fn incompressible(&self, vm: &FirecrackerVm) -> bool {
+        vm.bounds.incompressible()
+    }
+
     fn set_memory_limit(&self, vm: &FirecrackerVm, bytes: Option<u64>) -> Result<(), EngineError> {
         let ceiling = crate::spec::memory_ceiling(vm.memory);
         vm.cgroup

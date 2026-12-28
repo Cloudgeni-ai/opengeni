@@ -155,6 +155,7 @@ impl Rig {
             stall,
             high,
             bringing_down,
+            incompressible: !bringing_down,
         }));
         actions
     }

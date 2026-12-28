@@ -518,6 +518,15 @@ pub trait Engine: Send + Sync + 'static {
         false
     }
 
+    /// Whether the kernel, asked to take memory of `vm` for the high of a
+    /// [`Engine::bound_memory`], was last found unable to: what is left of
+    /// it does not compress. Known while the engine is still bringing the
+    /// VM down as well as after. `false` where nobody knows.
+    fn incompressible(&self, vm: &Self::Vm) -> bool {
+        let _ = vm;
+        false
+    }
+
     /// Tells the guest of `vm`, started from `spec`, how long each of its
     /// writable drives is now: their files grew since it last learned
     /// that, at its boot or in the state it was restored from. A paused

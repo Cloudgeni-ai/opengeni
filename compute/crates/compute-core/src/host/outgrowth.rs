@@ -107,6 +107,9 @@ pub(crate) struct Paging {
     /// the latest reading: the kernel has not yet shown that it can take
     /// no more.
     pub bringing_down: bool,
+    /// Whether the kernel was last found unable to take more of it: what
+    /// is left does not compress.
+    pub incompressible: bool,
     /// Its resident size on the reading before, to tell a VM the kernel
     /// is bringing down from one it cannot.
     pub before: u64,
@@ -264,16 +267,16 @@ impl Paging {
         self.unheld_since.map(|since| self.unheld_at(since, rule))
     }
 
-    /// Whether, held above its bound, it is not given that long in `rush`,
-    /// with the latest reading at `read_at`. One the kernel has given up
-    /// on, found so on more than one reading, is not. While the engine still
-    /// brings one down the kernel usually takes enough in the end, so that
-    /// one is given all the time there is before the last call.
-    fn pays_in(&self, rush: Rush, read_at: Option<At>) -> bool {
+    /// Whether, held above its bound, it is not given that long in `rush`:
+    /// not one whose memory the kernel found it cannot compress, for only
+    /// its guest can give that back. Any other the kernel usually brings
+    /// down in the end, so it is given all the time there is before the
+    /// last call.
+    fn pays_in(&self, rush: Rush) -> bool {
         self.unheld_since.is_some()
             && match rush {
                 Rush::None => false,
-                Rush::Soon => !self.bringing_down && self.unheld_since < read_at,
+                Rush::Soon => self.incompressible,
                 Rush::Close | Rush::Last => true,
             }
     }
@@ -435,6 +438,7 @@ impl Host {
                 stall,
                 high,
                 bringing_down,
+                incompressible,
             } => self.memory_use(
                 sandbox,
                 Paging {
@@ -442,6 +446,7 @@ impl Host {
                     swapped,
                     stall,
                     bringing_down,
+                    incompressible,
                     high,
                     ..Paging::default()
                 },
@@ -473,6 +478,7 @@ impl Host {
         slot.paging.stall = read.stall;
         slot.paging.high = read.high;
         slot.paging.bringing_down = read.bringing_down;
+        slot.paging.incompressible = read.incompressible;
         // Back within its request, its guest may be asked again.
         if slot.held_above_request() == 0 && slot.shrink == Shrink::Spent {
             slot.shrink = Shrink::Open;
@@ -597,6 +603,7 @@ impl Host {
                 slot.bound = None;
                 slot.paging.unheld_since = None;
                 slot.paging.bringing_down = false;
+                slot.paging.incompressible = false;
                 slot.paging.lifted = false;
                 slot.paging.before = 0;
                 continue;
@@ -698,10 +705,9 @@ impl Host {
             .outgrown
             .short_since
             .is_some_and(|since| rush >= Rush::Soon || now.saturating_since(since) >= rule.hold);
-        let read_at = self.outgrown.read_at;
         let unheld = |slot: &Sandbox| {
             let due = slot.paging.unheld_due(rule);
-            due.is_some_and(|due| now >= due) || slot.paging.pays_in(rush, read_at)
+            due.is_some_and(|due| now >= due) || slot.paging.pays_in(rush)
         };
         let levels = self.outgrown.levels;
         let idle_rule = self.idle_rule();
@@ -758,7 +764,7 @@ impl Host {
             let lift = if rush == Rush::None {
                 rule.least
             } else {
-                rule.step
+                rule.step.min(self.outgrown.wall.room() / 4)
             };
             slot.lift(id, lift, out);
             self.outgrown.last_asked = Some((id, now));

@@ -563,6 +563,10 @@ pub struct Outgrowth {
     /// that finds it due may be as late. No longer than that: growth that
     /// stops by itself would cost a VM for nothing.
     pub last_call: Duration,
+    /// However fast that room goes, none of that is done while this much
+    /// is left: a program that takes its memory at once also stops at
+    /// once, and nobody can tell before it does.
+    pub last_room: u64,
     /// How long after a guest answered that it freed at least `least` that
     /// is due on the host, which its kernel hands back in steps two seconds
     /// apart: its VM is not ended before, if the room lasts until then.
@@ -590,6 +594,7 @@ impl Default for Outgrowth {
             settle: Duration::from_secs(10),
             soon: Duration::from_secs(5),
             last_call: Duration::from_millis(600),
+            last_room: 256 << 20,
             returns: Duration::from_millis(2500),
             cache_rest: Duration::from_secs(60),
             least: 256 << 20,

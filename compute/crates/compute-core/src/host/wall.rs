@@ -107,11 +107,17 @@ impl Wall {
                 >= u128::from(went) * time.as_millis()
     }
 
+    /// The room left at the latest reading.
+    pub fn room(&self) -> u64 {
+        self.readings[0].map_or(u64::MAX, |reading| reading.room)
+    }
+
     /// How little time is left before the wall.
     pub fn rush(&self, rule: Outgrowth) -> Rush {
-        if !self.lasts(rule.last_call, 0) {
+        let little = self.room() < rule.last_room;
+        if little && !self.lasts(rule.last_call, 0) {
             Rush::Last
-        } else if !self.lasts(rule.last_call + BEFORE_LAST, 0) {
+        } else if little && !self.lasts(rule.last_call + BEFORE_LAST, 0) {
             Rush::Close
         } else if !self.lasts(rule.soon, 0) {
             Rush::Soon
