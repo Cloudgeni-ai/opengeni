@@ -298,13 +298,25 @@ export function useEventPaging({
   );
 
   const loadOldest = useCallback(async (): Promise<boolean> => {
-    if (!ownsNavigation() || !sessionId || navigationBusy() || !hasOlderRef.current) {
+    if (
+      !ownsNavigation() ||
+      !sessionId ||
+      loadingTargetRef.current ||
+      loadingOldestRef.current ||
+      loadingLatestRef.current ||
+      !hasOlderRef.current
+    ) {
       return false;
     }
-    // Explicit window replacement supersedes unresolved question destinations.
+    // Explicit window replacement supersedes unresolved question destinations
+    // and adjacent-page requests: scrolling up to reach "Jump to start" is what
+    // starts an older page, and the click must not be dropped because of it.
     const generation = ++navigationGenerationRef.current;
     const isCurrent = () => ownsNavigation() && navigationGenerationRef.current === generation;
     setQuestionEvidence(null);
+    loadingOlderRef.current = loadingNewerRef.current = false;
+    setLoadingOlder(false);
+    setLoadingNewer(false);
     loadingOldestRef.current = true;
     setLoadingOldest(true);
     let published = false;
@@ -374,7 +386,6 @@ export function useEventPaging({
       }
     }
   }, [
-    navigationBusy,
     client,
     workspaceId,
     sessionId,
@@ -385,7 +396,13 @@ export function useEventPaging({
     hasOlderRef,
     navigationGenerationRef,
     setQuestionEvidence,
+    loadingTargetRef,
+    loadingOlderRef,
+    loadingNewerRef,
     loadingOldestRef,
+    loadingLatestRef,
+    setLoadingOlder,
+    setLoadingNewer,
     setLoadingOldest,
     setHasOlder,
     streamAbortRef,
