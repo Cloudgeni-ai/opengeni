@@ -296,4 +296,32 @@ describe("scheduled occurrences without a model use the resolved default", () =>
       select reasoning_effort from sessions where id = ${run.sessionId}`;
     expect(session?.reasoning_effort).toBe("medium");
   }, 120_000);
+
+  test("an install without any usable model provider refuses the occurrence", async () => {
+    if (!available) return;
+    const grant = await workspace();
+    const report = await dailyReport(grant);
+    const dispatch = (overrides: Partial<Settings>) =>
+      activities({
+        openaiModel: "gpt-6.3-astra",
+        openaiAllowedModels: "gpt-6.3-astra",
+        resolvedOpenRouterModelsJson: undefined,
+        billingMode: "disabled",
+        ...overrides,
+      }).dispatchScheduledTaskRun({
+        workspaceId: grant.workspaceId,
+        taskId: report,
+        triggerType: "scheduled",
+        producerKey: `scheduled-default-${crypto.randomUUID()}`,
+      });
+
+    // Only an OpenRouter key, which offers no models.
+    const refused = await dispatch({ openaiApiKey: undefined });
+    expect(refused.action).not.toBe("start");
+    const [run] = await listScheduledTaskRuns(client.db, grant.workspaceId, report, 1);
+    expect(run).toMatchObject({ error: "scheduled_model_unavailable", sessionId: null });
+
+    // The same task runs once the provider has its key.
+    expect((await dispatch({ openaiApiKey: "test-key" })).action).toBe("start");
+  }, 120_000);
 });

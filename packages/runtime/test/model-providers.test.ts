@@ -18,7 +18,9 @@ import {
   configuredProviders,
   resolveModelProvider,
   type ResolvedModelProvider,
+  DEFAULT_OPENROUTER_MODEL_ID,
   OPENGENI_OPENROUTER_MODELS,
+  TurnExecutionPolicyModelUnavailableError,
 } from "@opengeni/config";
 import {
   CODEX_MODEL_ID_PREFIX,
@@ -3124,6 +3126,34 @@ describe("MultiProviderModelProvider — routes a model NAME to its provider (th
     await expect(
       new MultiProviderModelProvider(settings).getModel(XAI_TURN_MODEL),
     ).rejects.toBeInstanceOf(XaiSubscriptionUnavailableError);
+  });
+
+  test("the removed free OpenRouter model is refused instead of reaching OpenAI or Azure", async () => {
+    const builtins = [
+      { openaiApiKey: "sk-test" },
+      {
+        openaiProvider: "azure" as const,
+        azureOpenaiBaseUrl: "https://example.openai.azure.com/openai/v1",
+        azureOpenaiApiKey: "az-test-key",
+      },
+    ];
+    for (const builtin of builtins) {
+      for (const id of [
+        DEFAULT_OPENROUTER_MODEL_ID,
+        "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
+      ]) {
+        const settings = multiProviderSettings({
+          ...builtin,
+          openrouterApiKey: "or-test-key",
+          resolvedOpenRouterModelsJson: undefined,
+          // The worker sets the default model to the turn's model.
+          openaiModel: id,
+        });
+        await expect(new MultiProviderModelProvider(settings).getModel(id)).rejects.toBeInstanceOf(
+          TurnExecutionPolicyModelUnavailableError,
+        );
+      }
+    }
   });
 
   test("SuperGrok resolves to the subscription proxy on connected-machine and in-process paths", async () => {

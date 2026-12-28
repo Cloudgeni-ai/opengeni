@@ -387,6 +387,15 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         task.agentConfig.model || targetSessionExecutionBase
           ? null
           : await resolveScheduledTaskDefaultModel(db, settings, task);
+      // No model provider is set up, so no model can run. Refuse as a new chat
+      // does instead of starting a run that fails inside the provider client.
+      if (resolvedDefault?.missingCredential) {
+        return await refuseAdmission(
+          "scheduled_model_unavailable",
+          false,
+          `model is not selectable: ${resolvedDefault.model}`,
+        );
+      }
       const model = task.agentConfig.model ?? resolvedDefault?.model ?? settings.openaiModel;
       const reasoningEffort =
         (task.agentConfig.reasoningEffort
