@@ -7,6 +7,7 @@ import {
 import {
   claudeProviderId,
   DEFAULT_OPENROUTER_MODEL_ID,
+  OPENGENI_OPENROUTER_MODELS,
   ORGANIZATION_OPENROUTER_MODEL_ID_PREFIX,
   WORKSPACE_OPENROUTER_MODEL_ID_PREFIX,
   withClaudeConnectionCatalog,
@@ -367,7 +368,7 @@ describe("managed OpenRouter free route", () => {
     sandboxBackend: "none",
     openrouterApiKey: "deployment-openrouter-key",
     modelProvidersJson: "[]",
-    resolvedOpenRouterModelsJson: undefined,
+    resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
   });
 
   test("skips title requests only on the deployment-funded free route", () => {

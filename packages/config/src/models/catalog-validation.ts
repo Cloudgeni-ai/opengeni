@@ -21,6 +21,8 @@ import {
   configuredGatewayCatalogModels,
   configuredOpenRouterCatalogModels,
   configuredOpperCatalogModels,
+  isRemovedOpenRouterModelId,
+  openRouterKeyHasNoModelList,
 } from "./gateway-catalogs";
 import { configuredModelDefinitions } from "./live-definitions";
 import {
@@ -34,6 +36,15 @@ import { parseModelProvidersJson } from "./provider-registry-parsing";
 import { TENANT_OVERLAY_PROVIDER_KINDS } from "./provider-registry-schema";
 import { resolveProviderApiKey } from "./registry-normalization";
 import { settingsForTurnExecutionPolicy } from "./turn-execution-policy";
+
+const warnedRemovedOpenRouterModel = new Set<string>();
+
+/** Validation also runs on catalog reads, so each problem is logged once. */
+function warnRemovedOpenRouterModelOnce(message: string): void {
+  if (warnedRemovedOpenRouterModel.has(message)) return;
+  warnedRemovedOpenRouterModel.add(message);
+  console.warn(message);
+}
 
 /** Validate one fully resolved, secret-bearing executable catalog. */
 export function validateModelCatalogSettings(
@@ -177,17 +188,29 @@ export function validateModelCatalogSettings(
   }
   const defaultCatalogModels =
     defaultCatalogSettings === settings ? models : configuredModels(defaultCatalogSettings);
-  if (models.length === 0 && defaultCatalogModels.length === 0) {
-    throw new Error("The resolved model catalog contains no executable models");
-  }
   const defaultModelId = canonicalizeConfiguredModelId(
     defaultCatalogSettings,
     settings.openaiModel,
   );
-  if (!defaultCatalogModels.some((model) => model.id === defaultModelId)) {
-    throw new Error(
-      `The default model ${settings.openaiModel} is not executable in the resolved model catalog`,
+  if (openRouterKeyHasNoModelList(settings)) {
+    warnRemovedOpenRouterModelOnce(
+      "OPENGENI_OPENROUTER_API_KEY offers no models: Opengeni no longer includes a free OpenRouter model. Chats need another model provider, such as OPENGENI_OPENAI_API_KEY or your own OpenRouter model list (docs/model-providers.md).",
     );
+  }
+  if (!defaultCatalogModels.some((model) => model.id === defaultModelId)) {
+    // An upgrade removed this default, so the deployment still starts: chats
+    // use another model, or are refused until the operator configures one.
+    if (isRemovedOpenRouterModelId(settings, settings.openaiModel)) {
+      warnRemovedOpenRouterModelOnce(
+        `The default model ${settings.openaiModel} is no longer included in Opengeni. Add a model provider and set OPENGENI_OPENAI_MODEL to one of its models (docs/model-providers.md).`,
+      );
+    } else if (models.length === 0 && defaultCatalogModels.length === 0) {
+      throw new Error("The resolved model catalog contains no executable models");
+    } else {
+      throw new Error(
+        `The default model ${settings.openaiModel} is not executable in the resolved model catalog`,
+      );
+    }
   }
   // An operator-set credits default must name a credits-billed model in the
   // env catalog; a typo would otherwise fall back silently to the first

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_OPENROUTER_MODEL_ID,
+  OPENGENI_OPENROUTER_MODELS,
   WORKSPACE_OPENROUTER_MODEL_ID_PREFIX,
   configuredModels,
   applyModelCatalogDocument,
@@ -301,7 +302,10 @@ describe("workspace model catalog availability", () => {
 
   test("makes managed OpenRouter selectable from deployment configuration alone", () => {
     const model = buildWorkspaceModelCatalog({
-      settings: testSettings({ openrouterApiKey: "openrouter-workspace-secret" }),
+      settings: testSettings({
+        openrouterApiKey: "openrouter-workspace-secret",
+        resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
+      }),
       policy: null,
       codexSubscriptionActive: false,
       workspaceGatewayConnectionActive: false,
@@ -858,6 +862,7 @@ describe("workspace model catalog defaults", () => {
   test("publishes the resolved new-chat default and the credits default beside the rows", () => {
     const settings = testSettings({
       openrouterApiKey: "openrouter-key",
+      resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
       openaiModel: DEFAULT_OPENROUTER_MODEL_ID,
       openaiAllowedModels: "gpt-6-astra,gpt-6-sol,gpt-6-luna",
     });

@@ -1,7 +1,13 @@
 // Immutable configuration defaults, independent of settings validation and provider adapters.
+/**
+ * @deprecated Opengeni no longer offers this model with the deployment's
+ * OpenRouter key. The id stays exported for existing importers, and to price
+ * and recognise the model on a workspace's own OpenRouter connection.
+ */
 export const DEFAULT_OPENROUTER_MODEL_ID =
   "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free" as const;
 
+/** Keeps an operator's own list that still names the free model free of charge. */
 export const DEFAULT_MODEL_COST_POLICY_JSON = JSON.stringify({
   [DEFAULT_OPENROUTER_MODEL_ID]: "free",
 });

@@ -252,7 +252,7 @@ describe("curated AI Gateway catalogue", () => {
       ...withEnv({}, () => getSettings()),
       modelProvidersJson: "[]",
       openrouterApiKey: "test-key",
-      resolvedOpenRouterModelsJson: undefined,
+      resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
     };
     const model = configuredModels(settings).find(
       (candidate) => candidate.id === "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -2398,20 +2398,20 @@ describe("configuredModelPricing", () => {
   test("keeps current GPT-5.6 OpenAI list rates and long-context tiers", () => {
     expect(defaultModelPricing["gpt-5.6-sol"]).toEqual({
       default: {
-        inputMicrosPerMillionTokens: 4_000_000,
-        cachedInputMicrosPerMillionTokens: 400_000,
-        cacheWriteMicrosPerMillionTokens: 5_000_000,
-        outputMicrosPerMillionTokens: 20_000_000,
+        inputMicrosPerMillionTokens: 5_000_000,
+        cachedInputMicrosPerMillionTokens: 500_000,
+        cacheWriteMicrosPerMillionTokens: 6_250_000,
+        outputMicrosPerMillionTokens: 30_000_000,
         marginBps: 500,
       },
       inputTokenTiers: [
         {
           minimumInputTokens: 272_001,
           pricing: {
-            inputMicrosPerMillionTokens: 8_000_000,
-            cachedInputMicrosPerMillionTokens: 800_000,
-            cacheWriteMicrosPerMillionTokens: 10_000_000,
-            outputMicrosPerMillionTokens: 30_000_000,
+            inputMicrosPerMillionTokens: 10_000_000,
+            cachedInputMicrosPerMillionTokens: 1_000_000,
+            cacheWriteMicrosPerMillionTokens: 12_500_000,
+            outputMicrosPerMillionTokens: 45_000_000,
             marginBps: 500,
           },
         },

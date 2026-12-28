@@ -130,6 +130,7 @@ export {
   configuredOpperWorkspaceProductModelIds,
   configuredOpperOrganizationProductModelIds,
   gatewayRequestPolicyForUpstreamModel,
+  isRemovedOpenRouterModelId,
 } from "./gateway-catalogs";
 export {
   serviceTierForLatencyMode,

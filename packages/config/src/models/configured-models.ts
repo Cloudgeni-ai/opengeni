@@ -31,6 +31,7 @@ import { definitionVersionFor } from "./definition-versions";
 import {
   configuredGatewayCatalogModels,
   gatewayRequestPolicyForUpstreamModel,
+  isRemovedOpenRouterModelId,
 } from "./gateway-catalogs";
 import { applyLiveModelDefinition } from "./live-definitions";
 import { legacyModelCapabilities } from "./model-capabilities";
@@ -162,6 +163,7 @@ export function deriveConfiguredModels(settings: Settings): ConfiguredModel[] {
     // `bedrock/` ids belong to Bedrock (or a registry provider that lists
     // them); the built-in OpenAI provider never claims one.
     id.startsWith(BEDROCK_MODEL_ID_PREFIX) ||
+    isRemovedOpenRouterModelId(settings, id) ||
     registryAliases.has(id) ||
     (id.includes("/") && registryOwnedIds.has(id));
   const builtinProvider = providerById.get(builtinId);

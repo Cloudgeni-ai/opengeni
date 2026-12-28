@@ -404,8 +404,9 @@ secret:
   # an ExternalSecret. Never commit real secrets in values.
   # With OPENGENI_MANAGED_EMAIL_DELIVERY=smtp, OPENGENI_SMTP_PASSWORD belongs
   # here and OPENGENI_RESEND_API_KEY must be absent.
-  # OPENGENI_OPENROUTER_API_KEY enables the deployment-managed reviewed
-  # OpenRouter catalog. It belongs here, never in config or catalog JSON.
+  # OPENGENI_OPENROUTER_API_KEY serves the OpenRouter models you list in
+  # OPENGENI_MANAGED_MODELS_JSON or the deployment catalog; alone it offers
+  # none. It belongs here, never in config or catalog JSON.
   # OPENGENI_OPPER_API_KEY likewise enables the reviewed Opper catalog
   # (default: Claude Opus 5.5 EU).
   # When integrations are enabled, this Secret must provide

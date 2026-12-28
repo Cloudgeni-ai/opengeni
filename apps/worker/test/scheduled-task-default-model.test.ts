@@ -1,6 +1,11 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import * as codex from "@opengeni/codex";
-import { DEFAULT_OPENROUTER_MODEL_ID, getSettings, type Settings } from "@opengeni/config";
+import {
+  DEFAULT_OPENROUTER_MODEL_ID,
+  OPENGENI_OPENROUTER_MODELS,
+  getSettings,
+  type Settings,
+} from "@opengeni/config";
 import { TurnExecutionPolicyV1 } from "@opengeni/contracts";
 import { resolveScheduledTaskPreflightModel } from "@opengeni/core";
 import {
@@ -54,6 +59,7 @@ function settings(overrides: Partial<Settings> = {}): Settings {
     databaseUrl: shared!.appUrl,
     sandboxBackend: "none",
     openrouterApiKey: "openrouter-test-key",
+    resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
     openaiModel: DEFAULT_OPENROUTER_MODEL_ID,
     openaiAllowedModels: "gpt-6-astra,gpt-6-sol,gpt-6-luna",
     billingMode: "stripe",

@@ -18,6 +18,7 @@ import {
   configuredProviders,
   resolveModelProvider,
   type ResolvedModelProvider,
+  OPENGENI_OPENROUTER_MODELS,
 } from "@opengeni/config";
 import {
   CODEX_MODEL_ID_PREFIX,
@@ -1734,7 +1735,7 @@ describe("buildModelInstance — chat vs responses Model selection per provider 
     const settings = testSettings({
       openrouterApiKey: "test-key",
       modelProvidersJson: "[]",
-      resolvedOpenRouterModelsJson: undefined,
+      resolvedOpenRouterModelsJson: JSON.stringify(OPENGENI_OPENROUTER_MODELS),
     });
     const { provider, model: configured } = resolveModelProvider(
       settings,

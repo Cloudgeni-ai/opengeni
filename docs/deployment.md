@@ -5206,8 +5206,10 @@ The runtime secret must provide values such as:
 - `OPENGENI_STARTUP_DEPENDENCY_RETRY_*` when dependencies need longer startup windows
 - optional `OPENGENI_WORKSPACE_CONTROL_LOCK_TIMEOUT_MS` (positive integer milliseconds, default `20000`): how long one HTTP-originated session/workspace mutation may wait to enter the workspace control prefix before the API answers the retryable 503 `WORKSPACE_CONTROL_BUSY`; the API validates it at boot and worker settlement never uses it. `generateRuntimeArtifacts` carries it into `runtime.env` only when set
 - `OPENGENI_OPENAI_API_KEY` or Azure OpenAI equivalents
-- optional `OPENGENI_OPENROUTER_API_KEY` for the deployment-managed reviewed
-  OpenRouter rail; keep it in the runtime Secret, never catalog JSON
+- optional `OPENGENI_OPENROUTER_API_KEY` for the deployment-managed OpenRouter
+  rail, which serves only the models you list (alone it offers none, so also
+  configure another model provider); keep it in the runtime Secret, never
+  catalog JSON
 - optional `OPENGENI_OPPER_API_KEY` for the deployment-managed reviewed Opper
   rail (EU-pinned `opper/…` routes billed in Opengeni credits at Opper's
   reported cost plus the configured credit margin; default Claude Opus 5.5 EU); keep it in the runtime Secret,
