@@ -18,9 +18,10 @@ import { questionNavTarget } from "../../timeline/question-nav-model";
  *   amount, so rendered content is visible immediately. Only debt that already
  *   existed before the growth goes through the camera ease.
  * - One continuous follow while hot (faster τ when behind); sleeps when cold.
- * - While pinned, tip-debt from growth/collapse must NEVER unpin — only
- *   wheel/keys/pointer-armed scroll-up, or a settled scrollend away from the
- *   tip while the tip-follow camera is idle (Vimium / unfocused PageUp).
+ * - While pinned, tip-debt from growth/collapse must NEVER unpin, however far
+ *   the tip got away — only wheel/keys/pointer-armed scroll-up, or a settled
+ *   scrollend after an upward movement that neither the camera nor a shrinking
+ *   range explains (Vimium / unfocused PageUp).
  *   Moving the view is the only reader signal for follow: focus and clicks
  *   inside the conversation (a card's buttons, Copy, a menu) never unpin, so
  *   answering one approval after another keeps the newest card in view. A
