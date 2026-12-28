@@ -886,17 +886,15 @@
 
   .og-composer-footer [data-realtime-attention] .og-realtime-failure-label {
     max-width: none;
-    -webkit-line-clamp: 3;
   }
 
-  /* While a call says that it is reconnecting, nobody hears either side: the
-     mute buttons give their room to the words. */
-  .og-composer-footer .og-realtime-control[data-reconnecting] .og-realtime-mutes {
-    display: none;
+  /* The words may take a line of their own; every button stays on the last. */
+  .og-composer-footer .og-composer-actions:has(> .og-realtime-control > .og-realtime-failure) {
+    align-items: flex-end;
   }
 
-  /* A live call that says what is wrong keeps only the microphone's mute: the
-     person can still be heard. */
+  /* A call that says what is wrong keeps only the microphone's mute: the
+     person can always mute themselves. */
   .og-composer-footer
     .og-realtime-control[data-live-notice]
     .og-realtime-mutes
@@ -923,18 +921,6 @@
     ) {
     display: none;
   }
-
-  .og-composer-footer .og-realtime-busy-text {
-    max-height: 3.75em;
-  }
-
-  .og-composer-footer .og-realtime-notice-text {
-    -webkit-line-clamp: 3;
-  }
-
-  .og-composer-footer .og-realtime-busy-reason {
-    white-space: normal;
-  }
 }
 
 /* At touch size the mutes, the voice menu's arrow, dictation and Send leave a
@@ -955,14 +941,29 @@
   }
 }
 
-/* The narrowest rows: the voice menu's arrow waits until the words are gone,
-   unless its menu is open and hangs from it. So do both mutes, for the few
-   seconds that a call says the camera isn't allowed. */
-@media (max-width: 359.98px) {
+/* Beside the model's name there is no room for all of a call's buttons and what
+   it says: only the microphone's mute stays, and "End call" is its icon. The
+   long words about a camera need that a little further up. */
+@media (max-width: 47.999rem) {
+  .og-realtime-control[data-live-notice]
+    :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
+    display: none;
+  }
+}
+
+@media (max-width: 55.999rem) {
+  .og-realtime-control[data-live-notice="camera"]
+    :is(.og-realtime-end-label, .og-realtime-mutes > div > :not(:first-child)) {
+    display: none;
+  }
+}
+
+/* On a phone the voice menu's arrow waits until the words are gone, unless its
+   menu is open and hangs from it. */
+@media (max-width: 26.999rem) {
   .og-composer-footer
     .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
-    .og-realtime-model-trigger,
-  .og-composer-footer .og-realtime-control[data-live-notice="camera"] .og-realtime-mutes {
+    .og-realtime-model-trigger {
     display: none;
   }
 

@@ -256,7 +256,9 @@ describe("voice call start failures read in the host's words, never the server's
     expect(realtimeUnavailableText(nb, model, false)).toBe("Kan ikke brukes nå.");
     expect(realtimeUnavailableText(en, model, true)).toBe(model.unavailableReason);
     const unknown = { unavailableReason: "Something new.", unavailableCode: "new_code" };
-    expect(realtimeUnavailableText(nb, unknown, true)).toBe("Something new.");
+    // A code from a newer server: the host's general words, never the server's English among them.
+    expect(realtimeUnavailableText(nb, unknown, true)).toBe("Kan ikke brukes nå.");
+    expect(realtimeUnavailableText(en, unknown, true)).toBe("Something new.");
     expect(
       realtimeUnavailableText(nb, { unavailableReason: null, unavailableCode: null }, true),
     ).toBeNull();
@@ -320,6 +322,24 @@ describe("voice call start failures read in the host's words, never the server's
         "browser",
       ),
     ).toBe("Recovering the realtime provider connection");
+    expect(
+      realtimeErrorText(
+        createOpenGeniText({
+          locale: "nb",
+          messages: {
+            "realtime.realtimeControl.keepingThisVoiceConversationConnected":
+              "Holder samtalen tilkoblet.",
+          },
+        }),
+        {
+          error: "Recovering the realtime provider connection",
+          microphone: "active",
+          status: "recovering",
+          failureCode: null,
+        },
+        "browser",
+      ),
+    ).toBe("Holder samtalen tilkoblet.");
     expect(
       realtimeErrorText(
         en,

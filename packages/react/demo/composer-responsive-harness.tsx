@@ -46,6 +46,38 @@ const endCallLabel = params.get("endCall");
 const quietParam = params.get("quiet");
 const initialVoiceQuiet = quietParam !== null;
 const [quietWords, quietButton] = quietParam?.split("|") ?? [];
+// `?notice=<kind>|<words>` shows a call that says something, in these words:
+// failure, busy, reconnecting, microphone, replies, silent or camera.
+const [noticeKind, noticeWords] = params.get("notice")?.split("|") ?? [];
+const noticeSnapshot: Partial<SessionRealtimeControllerSnapshot> =
+  noticeKind === "failure"
+    ? { status: "error", error: "x", failureCode: "allowance_exhausted" }
+    : noticeKind === "busy"
+      ? { status: "starting", busyRetry: { retryAt: Date.now() + 25_000, reconnecting: false } }
+      : noticeKind === "reconnecting"
+        ? { status: "recovering", microphone: "active" }
+        : noticeKind === "replies"
+          ? { audibleOutput: "blocked" }
+          : noticeKind === "microphone" || noticeKind === "silent"
+            ? {
+                diagnostic: {
+                  kind: noticeKind === "silent" ? "output_silent" : "no_input_audio",
+                  message: "x",
+                  recoverable: true,
+                  connectionGeneration: 1,
+                  attempt: 0,
+                },
+              }
+            : {};
+const noticeKey = {
+  failure: "realtime.startFailure.usageLimitReached",
+  busy: "realtime.busyRetry.busy",
+  reconnecting: "realtime.realtimeControl.reconnecting",
+  microphone: "realtime.realtimeControl.noMicrophoneSound",
+  replies: "realtime.realtimeControl.tapToHearReplies",
+  silent: "realtime.realtimeControl.replyNotPlayed",
+  camera: "realtime.realtimeControl.cameraNotAllowed",
+}[noticeKind ?? ""];
 // `?context=excel` adds a host context pill, as the Excel add-in's selection shows.
 const contextStore =
   params.get("context") === "excel"
@@ -323,6 +355,7 @@ function ResponsiveComposerHarness() {
         reconnectAttempt: 0,
         diagnostic: null,
         error: null,
+        ...noticeSnapshot,
       }
     : {
         status: "idle",
@@ -337,6 +370,7 @@ function ResponsiveComposerHarness() {
         reconnectAttempt: 0,
         diagnostic: null,
         error: null,
+        ...(noticeKind === "failure" ? noticeSnapshot : undefined),
       };
 
   return (
@@ -485,6 +519,13 @@ function ResponsiveComposerHarness() {
                   onSetInputMuted={() => {}}
                   onSetOutputMuted={() => {}}
                   onHearVoiceAgain={() => setVoiceQuiet(false)}
+                  {...(noticeKind === "camera"
+                    ? {
+                        video: { available: true, source: null },
+                        onShareVideo: () =>
+                          Promise.reject(new DOMException("Not allowed", "NotAllowedError")),
+                      }
+                    : undefined)}
                 />
               }
               commands={commands}
@@ -510,6 +551,7 @@ createRoot(document.getElementById("root")!).render(
         ...(endCallLabel
           ? { "realtime.realtimeControl.endVoiceConversation": endCallLabel }
           : undefined),
+        ...(noticeKey && noticeWords ? { [noticeKey]: noticeWords } : undefined),
         ...(quietWords && quietButton
           ? {
               "realtime.realtimeControl.voiceQuiet": quietWords,
