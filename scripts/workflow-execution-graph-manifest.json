@@ -130,7 +130,7 @@
     },
     {
       "path": ".github/workflows/publish-cli.yml",
-      "sha256": "6bbce62d560f2797defdff0142d54d0c8fe45ce921f6a531175a3736919e1bce"
+      "sha256": "dc1ae12e586598ed65b5860a17f1d6e69bce9d661e75bfa1df3a6fa6a1fd0839"
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
@@ -2070,6 +2070,12 @@
       "job": "publish",
       "step": "Require successful protected source CI",
       "sha256": "9bfdec38a5dcf4415e7d5cde38d4906b9885ca88852cafb0a4fb9c019e592ea6"
+    },
+    {
+      "workflow": ".github/workflows/publish-cli.yml",
+      "job": "publish",
+      "step": "Require the library entry",
+      "sha256": "15f78e028197982ff0f3c88f940205f0ae827f02fc3572b1dec279a66dead07b"
     },
     {
       "workflow": ".github/workflows/publish-cli.yml",

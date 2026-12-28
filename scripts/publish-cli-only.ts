@@ -24,6 +24,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -222,6 +223,13 @@ function stagedManifest(outDir: string): Manifest {
   return JSON.parse(readFileSync(join(outDir, "package/package.json"), "utf8")) as Manifest;
 }
 
+/** Pack a package directory without running its scripts; returns the tarball path. */
+function packed(directory: string, destination: string): string {
+  const args = ["pack", "--json", "--ignore-scripts", "--pack-destination", destination];
+  const [{ filename }] = JSON.parse(run("npm", args, directory)) as [{ filename: string }];
+  return join(destination, filename);
+}
+
 async function stage(outDir: string): Promise<void> {
   run("bun", ["run", "build"], contractsDir);
   run("bun", ["run", "build"], cliDir);
@@ -251,21 +259,26 @@ async function stage(outDir: string): Promise<void> {
   if (external.length > 0)
     throw new Error(`bin requires non-builtin modules: ${[...new Set(external)].join(", ")}`);
 
-  const tarball = run("npm", ["pack", "--json", "--pack-destination", outDir], packageDir);
-  const [{ filename }] = JSON.parse(tarball) as [{ filename: string }];
-  writeFileSync(join(outDir, "tarball"), `${join(outDir, filename)}\n`);
+  const tarball = packed(packageDir, outDir);
+  writeFileSync(join(outDir, "tarball"), `${tarball}\n`);
 
-  // Install the exact tarball into an empty project and use it on Node. The
-  // install only reads public packages, so it gets no publishing credentials.
-  const { NODE_AUTH_TOKEN: _token, NPM_CONFIG_USERCONFIG: _config, ...env } = process.env;
+  // Install the exact tarball into an empty project, offline, and use it on
+  // Node. This runs in the publishing job, so it must not run newly downloaded
+  // code: the dependencies are the copies the frozen lockfile installed.
   const consumer = mkdtempSync(join(tmpdir(), "opengeni-cli-consumer-"));
   try {
     writeFileSync(join(consumer, "package.json"), '{"name":"consumer","private":true}\n');
+    const locked = dependencies.map((name) => {
+      const owner = [cliDir, contractsDir].find((directory) =>
+        existsSync(join(directory, "node_modules", name)),
+      );
+      if (!owner) throw new Error(`${name} is not installed in the CLI or contracts package`);
+      return packed(realpathSync(join(owner, "node_modules", name)), consumer);
+    });
     run(
       "npm",
-      ["install", "--ignore-scripts", "--no-audit", "--no-fund", join(outDir, filename)],
+      ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", tarball, ...locked],
       consumer,
-      env,
     );
     const bin = join(consumer, "node_modules/.bin/opengeni");
     const version = run(bin, ["--version"], consumer).trim();
@@ -276,7 +289,7 @@ async function stage(outDir: string): Promise<void> {
   } finally {
     rmSync(consumer, { recursive: true, force: true });
   }
-  console.log(`staged ${manifest.name}@${manifest.version} at ${join(outDir, filename)}`);
+  console.log(`staged ${manifest.name}@${manifest.version} at ${tarball}`);
 }
 
 function publishedVersion(version: string): boolean {
