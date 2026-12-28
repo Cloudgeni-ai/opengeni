@@ -44,6 +44,7 @@ import {
   admittedProviderCommandHandle,
   withoutProviderCommandHandle,
 } from "../provider-command-session";
+import type { PlaceFileRequest } from "../selfhosted/session/place-file";
 import {
   isConnectedMachineAbsolutePath,
   resolveConnectedMachinePath,
@@ -131,6 +132,16 @@ export class RoutingSandboxSession extends RoutingCommands implements RoutableBa
       }
       return s.writeFile(args);
     });
+  }
+
+  /** Put one small finished file on the active Connected Machine. False when
+   * another backend is active: nothing was written, and the caller uses a
+   * command there. */
+  async placeFile(args: PlaceFileRequest): Promise<boolean> {
+    if ((await this.resolve()).kind !== "selfhosted") return false;
+    return await this.dispatch("placeFile", true, async (session) =>
+      session.placeFile ? await session.placeFile(args) : false,
+    );
   }
 
   /** Stage one bounded controller-owned file outside /workspace without

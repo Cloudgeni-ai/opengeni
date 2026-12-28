@@ -9,9 +9,17 @@ import {
 import type { Settings } from "@opengeni/config";
 import { normalizeResourceMountPath } from "@opengeni/contracts";
 import { errorMessage } from "@opengeni/contracts/values";
+import { createHash } from "node:crypto";
 import { posix as posixPath } from "node:path";
 import { sandboxCommandExitCode, sandboxCommandOutput } from "../sandbox/command-result";
 import { withSandboxOperationPurpose } from "../sandbox/operation-purpose";
+import type { RoutableBackendSession } from "../sandbox/routing/routing-session/types";
+import { SELFHOSTED_PLACED_FILE_MAX_BYTES } from "../sandbox/selfhosted/session/place-file";
+import {
+  isConnectedMachineAbsolutePath,
+  isWindowsConnectedMachinePath,
+  resolveConnectedMachinePath,
+} from "../sandbox/selfhosted/workspace-path";
 import { TurnSandboxCommandCancelledError } from "../sandbox/turn-tool-cancellation/types";
 import {
   SANDBOX_LIFECYCLE_COMMAND_TIMEOUT_MS,
@@ -27,6 +35,10 @@ export type SandboxFileDownload = {
   filename: string;
   url?: string;
   content?: Uint8Array;
+  /** Read the stored bytes here instead of on the box. A small file with a
+   * known size then reaches a Connected Machine through its own file
+   * operations, without a shell command. */
+  read?: () => Promise<Uint8Array>;
   expiresAt?: Date | string;
   sizeBytes?: number;
   /** Finalized lowercase SHA-256 hex for integrity verification when available. */
@@ -237,6 +249,19 @@ async function materializeOneSandboxFileDownload(
   }
   let result: unknown;
   try {
+    if (await placedOnConnectedMachine(session, download, targetRelativePath, context)) {
+      await context.onRuntimeEvent?.({
+        type: "sandbox.operation.completed",
+        payload: { name: "file-resource-download", ...payload },
+      });
+      return undefined;
+    }
+    if (isWindowsConnectedMachinePath(workspaceRoot)) {
+      // The download command below is written for a POSIX shell.
+      throw new Error(
+        `Only files up to ${SELFHOSTED_PLACED_FILE_MAX_BYTES / 1024} KiB are copied to a Windows machine`,
+      );
+    }
     result = await runSandboxLifecycleCommand(
       session,
       {
@@ -272,6 +297,34 @@ async function materializeOneSandboxFileDownload(
     });
     return failure;
   }
+}
+
+/** True when the active box is a Connected Machine and now holds the file.
+ * False means nothing was written and the download command is the way. */
+async function placedOnConnectedMachine(
+  session: SandboxSessionLike,
+  download: SandboxFileDownload,
+  path: string,
+  context: SandboxFileDownloadMaterializationContext,
+): Promise<boolean> {
+  const machine = session as Pick<RoutableBackendSession, "placeFile">;
+  const { read, sizeBytes, sha256 } = download;
+  if (!machine.placeFile || !read || sizeBytes === undefined) return false;
+  if (sizeBytes > SELFHOSTED_PLACED_FILE_MAX_BYTES) return false;
+  return await machine.placeFile({
+    path,
+    read: async () => {
+      const content = await read();
+      if (
+        content.byteLength !== sizeBytes ||
+        (sha256 && createHash("sha256").update(content).digest("hex") !== sha256)
+      ) {
+        throw new Error("Downloaded attachment failed size or SHA-256 verification");
+      }
+      return content;
+    },
+    ...(context.runAs ? { runAs: context.runAs } : {}),
+  });
 }
 
 function sandboxFileDownloadFailure(
@@ -329,9 +382,11 @@ export function sandboxFileDownloadFailureNote(failures: SandboxFileDownloadFail
     return "";
   }
   return [
-    "The following attached files could not be loaded into the sandbox and are unavailable this turn:",
-    ...failures.map((failure) => `- ${failure.filename} (${failure.reason})`),
-    "Continue without them or tell the user.",
+    "These attached files could not be copied into the sandbox and are not in their mountDirectory:",
+    ...failures.map(
+      (failure) => `- ${failure.filename} (fileId=${failure.fileId}): ${failure.reason}`,
+    ),
+    "If you need one, call files__files_get_download_url with its fileId and download it with the shell, or tell the user.",
   ].join("\n");
 }
 
@@ -413,14 +468,17 @@ function sandboxDownloadRelativePath(download: SandboxFileDownload): string {
 
 function sandboxSessionWorkspaceRoot(session: SandboxSessionLike): string {
   const root = (session as { state?: { manifest?: { root?: unknown } } }).state?.manifest?.root;
-  return typeof root === "string" && posixPath.isAbsolute(root) ? root : "/workspace";
+  return typeof root === "string" && isConnectedMachineAbsolutePath(root) ? root : "/workspace";
 }
 
 function sandboxDownloadLogicalPath(
   download: SandboxFileDownload,
   workspaceRoot = "/workspace",
 ): string {
-  return posixPath.join(workspaceRoot, sandboxDownloadRelativePath(download));
+  const relativePath = sandboxDownloadRelativePath(download);
+  return isWindowsConnectedMachinePath(workspaceRoot)
+    ? resolveConnectedMachinePath(workspaceRoot, relativePath)
+    : posixPath.join(workspaceRoot, relativePath);
 }
 
 function sandboxFileDownloadCommand(download: SandboxFileDownload, targetPath: string): string {

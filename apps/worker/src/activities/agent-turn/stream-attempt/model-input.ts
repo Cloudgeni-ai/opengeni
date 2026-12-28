@@ -129,6 +129,7 @@ export async function prepareRunAttemptInput(run: TurnStream) {
     historySink,
     media,
     unavailableSandboxFilesNote,
+    unavailableSandboxFileIds,
     runCredentialsNote,
     mcpAvailabilityNote,
     attendanceNote,
@@ -251,6 +252,7 @@ export async function prepareRunAttemptInput(run: TurnStream) {
         ? { codemodeContinuationNote: run.codemodeContinuationNote }
         : {}),
       ...(unavailableSandboxFilesNote ? { unavailableSandboxFilesNote } : {}),
+      unavailableSandboxFileIds,
       ...(runCredentialsNote ? { runCredentialsNote } : {}),
       ...(mcpAvailabilityNote ? { mcpAvailabilityNote } : {}),
       ...(attendanceNote ? { attendanceNote } : {}),

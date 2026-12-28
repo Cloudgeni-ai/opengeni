@@ -5,6 +5,7 @@ import type {
   ProviderCommandPersistence,
   ProviderCommandSession,
 } from "../../provider-command-session";
+import type { PlaceFileRequest } from "../../selfhosted/session/place-file";
 import type { ExposedPortEndpoint } from "../../stream-port";
 import type { SynchronousCommandPage } from "../../synchronous-command";
 import type { DefaultBackendLossResult, RoutingTransitionEvent } from "./errors";
@@ -55,6 +56,8 @@ export interface RoutableBackendSession extends ProviderCommandSession {
   cancelPendingExecCommand?(): Promise<void>;
   readFile?(args: unknown): Promise<string | Uint8Array>;
   writeFile?(args: unknown): Promise<unknown>;
+  /** Write one small finished file with the machine's own file operations. */
+  placeFile?(args: PlaceFileRequest): Promise<boolean>;
   writePlacementPrivate?(args: unknown): Promise<unknown>;
   deletePlacementPrivate?(path: string, runAs?: string): Promise<void>;
   /** Backend-native secret-file cleanup (connected machines); else `rm -rf`. */
