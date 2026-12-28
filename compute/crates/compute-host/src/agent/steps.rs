@@ -502,7 +502,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                     "host out of memory with every sandbox at its request: ending a VM"
                 );
                 "VM ended for host memory: the host was short with every sandbox at its request, \
-                 and its guest did not free enough"
+                 and its guest did not free enough in time"
             }
             ShrinkCause::OverBound { over, available } => {
                 tracing::error!(
@@ -510,10 +510,10 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                     over_mib = over >> 20,
                     available_mib = available >> 20,
                     "the kernel cannot hold a sandbox to its memory bound and its guest did not \
-                     free enough: ending a VM"
+                     free enough in time: ending a VM"
                 );
                 "VM ended for host memory: the kernel could not hold it to its memory bound, and \
-                 its guest did not free enough"
+                 its guest did not free enough in time"
             }
         };
         self.count_ended(id, EndedBy::BusyRule, self.commands_of(id));

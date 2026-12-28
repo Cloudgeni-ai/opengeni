@@ -153,7 +153,7 @@ mod tests {
     fn room_that_lasts_is_no_rush() {
         assert_eq!(rush(1000, &[]), Rush::None);
         assert_eq!(rush(1000, &[100]), Rush::None, "one reading has no rate");
-        assert_eq!(rush(1000, &[100, 100]), Rush::None);
+        assert_eq!(rush(1000, &[200, 200]), Rush::None);
         assert_eq!(rush(1000, &[100, 900]), Rush::None, "it grows");
         // 100 MiB/s with 600 left: six seconds.
         assert_eq!(rush(1000, &[800, 700, 600]), Rush::None);

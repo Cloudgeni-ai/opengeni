@@ -688,28 +688,7 @@ impl Host {
         if rush == Rush::Last && self.end_in_time(now, rule, out) {
             return;
         }
-        let under_way = self
-            .sandboxes
-            .values()
-            .any(|slot| matches!(slot.shrink, Shrink::Asked { .. } | Shrink::Ending { .. }));
-        // The next only on a reading taken once what the last freed has
-        // had time to reach the host, and after the last drop of cache: of
-        // the wall alone where that is what hurries.
-        let read = self.outgrown.read_at.is_some_and(|read| {
-            self.outgrown
-                .acted
-                .is_none_or(|at| read.saturating_since(at) >= rule.settle)
-                && self
-                    .outgrown
-                    .cache_dropped
-                    .is_none_or(|at| read > at || rush != Rush::None)
-        });
-        let drops = if rush == Rush::Last {
-            CACHE_DROPS_LAST
-        } else {
-            CACHE_DROPS
-        };
-        if under_way || !read || self.cache_dropping(drops) {
+        if !self.may_act(rush, rule) {
             return;
         }
         let short = self
@@ -795,6 +774,32 @@ impl Host {
             });
         }
         self.outgrown.acted = Some(now);
+    }
+
+    /// Whether a guest may be asked or a VM ended now: none is under way, and
+    /// what the last one freed, or the last drop of cache, had time to reach
+    /// the host and was read since. After a drop that is a reading of the
+    /// wall alone where that is what hurries.
+    fn may_act(&self, rush: Rush, rule: Outgrowth) -> bool {
+        let under_way = self
+            .sandboxes
+            .values()
+            .any(|slot| matches!(slot.shrink, Shrink::Asked { .. } | Shrink::Ending { .. }));
+        let read = self.outgrown.read_at.is_some_and(|read| {
+            self.outgrown
+                .acted
+                .is_none_or(|at| read.saturating_since(at) >= rule.settle)
+                && self
+                    .outgrown
+                    .cache_dropped
+                    .is_none_or(|at| read > at || rush != Rush::None)
+        });
+        let drops = if rush == Rush::Last {
+            CACHE_DROPS_LAST
+        } else {
+            CACHE_DROPS
+        };
+        !under_way && read && !self.cache_dropping(drops)
     }
 
     /// Counts a guest that has not answered in time as unable to shrink,
