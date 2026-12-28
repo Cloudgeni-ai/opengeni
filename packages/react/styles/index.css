@@ -942,7 +942,7 @@
    While the call says something, the rest of the row has made room. */
 @media (max-width: 26.999rem) and (pointer: coarse) {
   .og-composer-footer:not([data-footer-realtime-attention])
-    .og-realtime-control:has(.og-realtime-model-trigger)
+    .og-realtime-control[data-attached-voice-menu]
     .og-realtime-end-label {
     display: none;
   }

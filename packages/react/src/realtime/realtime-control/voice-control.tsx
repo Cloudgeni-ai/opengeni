@@ -357,6 +357,7 @@ export function RealtimeVoiceControl(props: {
       aria-label={t("realtime.realtimeControl.realtimeVoice")}
       data-picker-side={props.menuSide ?? "top"}
       data-model-menu={modelMenu}
+      data-attached-voice-menu={showAttachedModelMenu ? "" : undefined}
       data-call-open={modeOwned ? "" : undefined}
       data-reconnecting={showReconnecting ? "" : undefined}
       data-live-notice={liveNotice}

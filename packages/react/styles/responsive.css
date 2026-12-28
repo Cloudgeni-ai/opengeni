@@ -309,7 +309,7 @@
   @container og-composer (max-width: 25.999rem) {
     [data-og-responsive-basis="container"]
       .og-composer-footer:not([data-footer-realtime-attention])
-      .og-realtime-control:has(.og-realtime-model-trigger)
+      .og-realtime-control[data-attached-voice-menu]
       .og-realtime-end-label {
       display: none;
     }
