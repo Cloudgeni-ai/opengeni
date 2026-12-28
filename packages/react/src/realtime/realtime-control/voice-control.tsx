@@ -64,10 +64,11 @@ const MICROPHONE_WAITS_FOR_PERSON: ReadonlySet<SessionRealtimeControllerSnapshot
   new Set(["permission_denied", "device_not_found", "device_unavailable", "acquisition_failed"]);
 
 /**
- * The longest "End call" that a phone row has room for beside other words, in
- * characters. A longer translation shows its icon alone there.
+ * The longest "End call" that a phone row has room for beside its other
+ * controls, in characters. The English one just fits on a 390px screen; a
+ * longer translation shows its icon alone there.
  */
-const LONG_END_LABEL = 12;
+const LONG_END_LABEL = "End call".length;
 
 export function RealtimeVoiceControl(props: {
   snapshot: SessionRealtimeControllerSnapshot;

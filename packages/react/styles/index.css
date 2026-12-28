@@ -906,8 +906,9 @@
   }
 
   /* A long "End call", or any beside the long words about a camera, keeps its
-     icon and accessible name. */
-  .og-composer-footer[data-footer-realtime-attention]
+     icon and accessible name. That goes for the whole call: beside the mutes
+     and the model's name a long one doesn't fit either. */
+  .og-composer-footer
     .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"])
     .og-realtime-end-label {
     display: none;
@@ -933,6 +934,24 @@
 
   .og-composer-footer .og-realtime-busy-reason {
     white-space: normal;
+  }
+}
+
+/* At touch size the mutes, the voice menu's arrow, dictation and Send leave a
+   phone no room for even a short "End call": its icon and accessible name stay.
+   While the call says something, the rest of the row has made room. */
+@media (max-width: 26.999rem) and (pointer: coarse) {
+  .og-composer-footer:not([data-footer-realtime-attention])
+    .og-realtime-control:has(.og-realtime-model-trigger)
+    .og-realtime-end-label {
+    display: none;
+  }
+}
+
+/* The narrowest phones have no room for it without the arrow either. */
+@media (max-width: 22.999rem) and (pointer: coarse) {
+  .og-composer-footer:not([data-footer-realtime-attention]) .og-realtime-end-label {
+    display: none;
   }
 }
 
