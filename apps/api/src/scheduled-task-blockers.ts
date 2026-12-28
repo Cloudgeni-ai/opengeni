@@ -385,7 +385,7 @@ function cardRequiredBlocker(
     events && !events.once ? " Events that arrive while it is paused aren't handled." : "";
   return {
     reason: SANDBOX_CARD_REQUIRED,
-    text: `The last ${runs.length} ${events ? "" : "scheduled "}runs failed because the organization needs a verified card to use sandboxes and its free sandbox time is used up. Once the organization's owner has verified one on the web, under Billing in the organization settings, resume the schedule.${missed}`,
+    text: `The last ${runs.length} ${events ? "" : "scheduled "}runs failed because the organization had no verified card and its free sandbox time was used up. The organization's owner can verify one on the web, under Billing in the organization settings. Then resume the automation.${eventsText(runs)}${missed}`,
   };
 }
 
@@ -610,15 +610,16 @@ export function decideScheduledTaskBlocker(
   // Before the notice check: the owner may already know the runs fail.
   const refused = cardRequiredRuns(facts);
   if (refused && cardTrialUsedUp(task)) {
-    const card = withEvents(cardRequiredBlocker(refused, task.events), refused);
-    const first = refused.at(-1)!;
+    const card = cardRequiredBlocker(refused, task.events);
     return {
       kind: "block",
       state: "paused",
       reason: card.reason,
       message: card.text,
-      blockedRunId: first.id,
-      blockedSince: first.createdAt,
+      // The run that paused it, as every self-pause records: the inbox item is
+      // kept per run, and the first failure may already have one.
+      blockedRunId: latest.id,
+      blockedSince: latest.createdAt,
       reviewedRunId: latest.id,
       notice: notice(facts, latest, "paused", card),
     };

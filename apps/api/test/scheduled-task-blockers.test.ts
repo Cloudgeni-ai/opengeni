@@ -490,7 +490,7 @@ describe("decideScheduledTaskBlocker", () => {
   });
 
   const cardPause =
-    "The last 3 scheduled runs failed because the organization needs a verified card to use sandboxes and its free sandbox time is used up. Once the organization's owner has verified one on the web, under Billing in the organization settings, resume the schedule.";
+    "The last 3 scheduled runs failed because the organization had no verified card and its free sandbox time was used up. The organization's owner can verify one on the web, under Billing in the organization settings. Then resume the automation.";
   const usedUp = () => true;
   const onEvents = {
     task: { schedule: { type: "manual" }, events: { once: false, completed: false } },
@@ -506,8 +506,8 @@ describe("decideScheduledTaskBlocker", () => {
         state: "paused",
         reason: "sandbox_card_required",
         message: cardPause,
-        blockedRunId: runs[1]!.id,
-        blockedSince: runs[1]!.createdAt,
+        blockedRunId: runs[3]!.id,
+        blockedSince: runs[3]!.createdAt,
         reviewedRunId: runs[3]!.id,
         notice: { sessionId: chatId, payload: { title: "Schedule paused itself" } },
       });
@@ -526,7 +526,7 @@ describe("decideScheduledTaskBlocker", () => {
     );
     expect(decision).toMatchObject({ kind: "block", state: "paused" });
     expect(decision.kind === "block" && decision.message).toBe(
-      "The last 3 runs failed because the organization needs a verified card to use sandboxes and its free sandbox time is used up. Once the organization's owner has verified one on the web, under Billing in the organization settings, resume the schedule. Events that arrive while it is paused aren't handled. The 3 events that started them may not have been handled and aren't tried again.",
+      "The last 3 runs failed because the organization had no verified card and its free sandbox time was used up. The organization's owner can verify one on the web, under Billing in the organization settings. Then resume the automation. The 3 events that started them may not have been handled and aren't tried again. Events that arrive while it is paused aren't handled.",
     );
   });
 

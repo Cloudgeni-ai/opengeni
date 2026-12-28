@@ -233,7 +233,7 @@ test("the third run in a row refused for want of a card pauses the automation, w
   const posted = await notices(sessionId);
   expect(posted).toMatchObject([{ type: POSTED, payload: { title: "Schedule paused itself" } }]);
   expect(String(posted[0]?.payload.body)).toContain(
-    "its free sandbox time is used up. Once the organization's owner has verified one on the web, under Billing in the organization settings, resume the schedule.",
+    "its free sandbox time was used up. The organization's owner can verify one on the web, under Billing in the organization settings. Then resume the automation.",
   );
   await review();
   expect(await notices(sessionId)).toHaveLength(1);
@@ -303,6 +303,31 @@ test("a daily automation told of its first failure pauses at the third, leaving 
   expect(await status(task)).toBe("paused");
   expect(await Promise.all(chats.map(noticeTypes))).toEqual([[POSTED, WITHDRAWN], [], [POSTED]]);
   expect(await ownerInbox(task)).toEqual([]);
+});
+
+test("an owner told in the inbox of the first failure is told there of the pause too", async () => {
+  // An Only me automation is never named in the shared chat it runs in.
+  for (const onEvents of [false, true]) {
+    const sessionId = await chat();
+    const task = await automation({
+      sessionId,
+      onEvents,
+      schedule: { type: "calendar", hour: 7, minute: 0, timeZone: "UTC" },
+    });
+    await shared.admin`update scheduled_tasks set visibility = 'user_private' where id = ${task.id}`;
+    for (let failure = 1; failure <= 3; failure += 1) {
+      await settle(task, "sandbox_card_required", { sessionId, event: onEvents });
+      await review();
+      const open = (await ownerInbox(task)).filter((item) => item.status === "open");
+      expect([onEvents, failure, open]).toMatchObject([
+        onEvents,
+        failure,
+        [{ title: failure < 3 ? "Automation needs attention" : "Automation paused itself" }],
+      ]);
+    }
+    expect(await status(task)).toBe("paused");
+    expect(await notices(sessionId)).toEqual([]);
+  }
 });
 
 test("a notice in an earlier run's chat goes before the pause is told in the latest one", async () => {
