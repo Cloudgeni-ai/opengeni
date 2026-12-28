@@ -43,7 +43,7 @@ dropped occurrence. The run carries `admissionRefusal`
 | `machine_target_unavailable` | no | `failed` | The Connected Machine target or its enrollment is gone, or a self-hosted task names no machine. |
 | `variable_set_unavailable` | no | `failed` | Legacy only: a task created before the vault migration still names a Variable Set that is no longer visible to its authority. Clear the task's set (vaults need no attachment). |
 | `rig_version_unavailable` | no | `failed` | The Sandbox Environment has no active version. |
-| `scheduled_target_chat_unavailable` | no | `failed` | The schedule's owner can't use the chat it runs in: it is another person's Only me chat, or its Sandbox Environment is gone or out of the owner's reach. The receipt doesn't say which, and names nothing about the chat (migration `2307_scheduled_target_chat_unavailable_refusal.sql`, rolling). |
+| `scheduled_target_chat_unavailable` | no | `failed` | The schedule's owner can't use the chat it runs in: it is another person's Only me chat, or its Sandbox Environment is gone or out of the owner's reach. The receipt doesn't say which, and names nothing about the chat (migration `2310_scheduled_target_chat_unavailable_refusal.sql`, rolling). |
 | `machine_enrollment_inactive` | yes | `skipped` | The machine's enrollment is not active right now. |
 | `insufficient_credits`, `monthly_model_cost_limit`, `monthly_agent_run_limit` | yes | `skipped` | Billing admission refused this occurrence. |
 

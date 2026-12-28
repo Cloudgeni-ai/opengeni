@@ -209,7 +209,7 @@ test("an admission refusal is a terminal or skipped receipt, never accepted exec
       runId: transient.id,
     }),
   ).toBeNull();
-  // A chat its owner can't use is terminal (migration 2307).
+  // A chat its owner can't use is terminal (migration 2310).
   expect(
     await db.recordScheduledTaskAdmissionRefusal(client.db, {
       ...base,
