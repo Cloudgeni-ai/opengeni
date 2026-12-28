@@ -629,19 +629,11 @@ function convergeDeliveredSizes(
     sizes = next;
   }
 
-  // Re-measuring can alternate forever between two sizes when `omittedBytes`
-  // gains a digit as `deliveredBytes` loses one. Try every possible size.
+  // Re-measuring alternates forever between two sizes when `omittedBytes`
+  // gains a digit as `deliveredBytes` loses one. Leave it unstated then: the
+  // remaining digits grow by at most one per extra byte, so one size always fits.
   const first = constantBytes + MIN_DELIVERED_SIZE_DIGITS;
   const last = constantBytes + MAX_DELIVERED_SIZE_DIGITS;
-  for (let deliveredBytes = first; deliveredBytes <= last; deliveredBytes += 1) {
-    const candidate = sizesFor(deliveredBytes);
-    if (isExact(candidate)) {
-      Object.assign(truncation, candidate);
-      return;
-    }
-  }
-  // No exact size exists with `omittedBytes` stated, so leave it unstated. The
-  // remaining digits grow by at most one per extra byte, so one always fits.
   for (let deliveredBytes = first; deliveredBytes <= last; deliveredBytes += 1) {
     const candidate = { ...sizesFor(deliveredBytes), omittedBytes: null };
     if (isExact(candidate)) {
