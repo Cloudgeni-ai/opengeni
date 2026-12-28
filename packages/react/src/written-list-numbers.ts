@@ -22,6 +22,7 @@ const MARKER = /^(\d{1,9})([.)])(?=[ \t\r\n]|$)[ \t]*([^\r\n]*)/;
  */
 const BEFORE_FIRST_WORD = /^(?:\[[ xX]\][ \t]+)?[*_~[("'“«]*/;
 const STARTS_LOWERCASE = /^\p{Ll}/u;
+const CHECKBOX = /^\[[ xX]\](?=[ \t]|$)/;
 
 /** Read the marker that a list item's source starts with. */
 export function readWrittenListMarker(source: string): WrittenListMarker | null {
@@ -40,7 +41,7 @@ export function readWrittenListMarker(source: string): WrittenListMarker | null 
  *   can't be steps: one item that isn't number 1, or several that don't count up
  *   by one. `3. november`, or `3. november` and `10. november` on two lines.
  *   `3. november` and `4. november` can't be told from steps 3 and 4, so they
- *   stay a list.
+ *   stay a list, and so does a list with a checkbox.
  * - Otherwise each item keeps its own number.
  * - Markdown authors may write every item as `1.` and let the renderer count.
  *   That still counts up, unless an item starts with a lowercase letter:
@@ -61,7 +62,8 @@ export function writtenListNumbers(
     items.length === 1
       ? items[0]!.number === 1
       : items.every((item, index) => index === 0 || item.number === items[index - 1]!.number + 1);
-  if (lowercase === items.length && !steps) return null;
+  const checklist = items.some((item) => CHECKBOX.test(item.text));
+  if (lowercase === items.length && !steps && !checklist) return null;
   const countsUp = items.length > 1 && lowercase === 0 && items.every((item) => item.number === 1);
   return items.map((item, index) => (countsUp ? index + 1 : item.number));
 }

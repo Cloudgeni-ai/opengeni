@@ -7,6 +7,17 @@ import { WRITTEN_LIST_CASES } from "./written-list-numbers.cases";
 
 registerDom();
 
+/** Text as the browser draws it: white space collapsed, one line for each line break. */
+function drawnLines(nodes: readonly Node[]): string[] {
+  const text = nodes
+    .map((node) => ((node as Element).tagName === "BR" ? "\0" : node.textContent!))
+    .join("");
+  return text
+    .replace(/\s+/g, " ")
+    .split("\0")
+    .map((line) => line.trim());
+}
+
 /** The blocks a reader sees, with the marker the browser draws for each item. */
 function outline(root: Element, indent = ""): string[] {
   const lines: string[] = [];
@@ -15,25 +26,23 @@ function outline(root: Element, indent = ""): string[] {
       for (const item of Array.from(child.children)) {
         const marker = child.tagName === "UL" ? "•" : `${(item as HTMLLIElement).value}.`;
         const nested = item.querySelector("ul, ol, p") ? outline(item, `${indent}  `) : [];
-        const own = Array.from(item.childNodes)
-          .filter((node) => !["UL", "OL", "P"].includes((node as Element).tagName ?? ""))
-          .map((node) => node.textContent)
-          .join("")
-          .replace(/\s+/g, " ")
-          .trim();
+        const [own, ...more] = drawnLines(
+          Array.from(item.childNodes).filter(
+            (node) => !["UL", "OL", "P"].includes((node as Element).tagName ?? ""),
+          ),
+        );
         // The first paragraph of a loose item stands on the marker's line.
         const first = own || (item.children[0]?.tagName === "P" ? nested.shift()!.trim() : "");
-        lines.push(`${indent}${marker} ${first}`.trimEnd(), ...nested);
+        lines.push(
+          `${indent}${marker} ${first}`.trimEnd(),
+          ...more.map((line) => `${indent}  ${line}`),
+          ...nested,
+        );
       }
     } else if (child.tagName === "BLOCKQUOTE" || child.tagName === "DIV") {
       lines.push(...outline(child, indent));
     } else if (child.tagName === "P") {
-      // White space as the browser draws it, and one line for each line break.
-      const text = Array.from(child.childNodes)
-        .map((node) => ((node as Element).tagName === "BR" ? "\0" : node.textContent!))
-        .join("");
-      for (const line of text.replace(/\s+/g, " ").split("\0"))
-        lines.push(`${indent}${line.trim()}`);
+      lines.push(...drawnLines(Array.from(child.childNodes)).map((line) => `${indent}${line}`));
     }
   }
   return lines;
@@ -98,6 +107,13 @@ describe("Markdown shows the numbers a list was written with", () => {
     await r.unmount();
   });
 
+  test("a checklist keeps its checkboxes", async () => {
+    const r = await renderComponent(<Markdown>{"1. [ ] measure\n1. [x] cut"}</Markdown>);
+    expect(r.container.querySelectorAll("ol > li")).toHaveLength(2);
+    expect(r.container.textContent).not.toContain("[x]");
+    await r.unmount();
+  });
+
   test("a number before a code block stays above it", async () => {
     const r = await renderComponent(<Markdown>{"- 3.\n     ```\n     npm\n     ```"}</Markdown>);
     expect(r.container.querySelector("ol")).toBeNull();
@@ -112,8 +128,8 @@ describe("Markdown shows the numbers a list was written with", () => {
         lines.map((line) => readWrittenListMarker(line)!),
         { afterMarker: false },
       );
-    expect(numbers("1. [ ] januar", "1. [x] mai")).toBeNull();
-    expect(numbers("1. [ ] januar", "1. [x] Mai")).toEqual([1, 1]);
+    expect(numbers("1. [ ] januar", "1. [x] mai")).toEqual([1, 1]);
+    expect(numbers("2. [x] cut")).toEqual([2]);
     expect(numbers("1. [ ] Measure", "1. [x] Cut")).toEqual([1, 2]);
   });
 

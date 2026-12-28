@@ -32,6 +32,7 @@ export function remarkWrittenListNumbers() {
 
 function walk(node: MdNode, source: string): void {
   if (!node.children) return;
+  let textAgain = false;
   // Backwards: putting a list back as text changes how many children follow it.
   for (let index = node.children.length - 1; index >= 0; index -= 1) {
     const child = node.children[index]!;
@@ -46,6 +47,7 @@ function walk(node: MdNode, source: string): void {
       node.position?.start.line === child.position?.start.line;
     const numbers = writtenListNumbers(markers, { afterMarker });
     if (numbers === null) {
+      textAgain = true;
       // The blank line between the item's blocks now lies in the item that
       // holds it; without it they would run together on one line.
       if (items.some((item) => item.spread)) node.spread = true;
@@ -63,15 +65,20 @@ function walk(node: MdNode, source: string): void {
       };
     });
   }
+  // A list item without blank lines draws its paragraphs without a break
+  // between them, so the text of a list in it joins the line above.
+  if (textAgain && node.type === "listItem") {
+    node.children = joinLines(node.children.map((child) => [child]));
+  }
 }
 
 /**
- * Items written on lines right after each other are one paragraph with line
- * breaks, as other lines of text are.
+ * Blocks of text written on lines right after each other are one paragraph with
+ * line breaks, as other lines of text are.
  */
-function joinLines(items: MdNode[][]): MdNode[] {
+function joinLines(groups: MdNode[][]): MdNode[] {
   const blocks: MdNode[] = [];
-  for (const [first, ...rest] of items) {
+  for (const [first, ...rest] of groups) {
     const before = blocks.at(-1);
     if (
       before?.type === "paragraph" &&

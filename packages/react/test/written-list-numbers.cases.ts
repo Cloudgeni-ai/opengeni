@@ -79,6 +79,18 @@ export const WRITTEN_LIST_CASES: readonly {
     text: true,
   },
   {
+    name: "dates right under the text of their bullet",
+    source: "- Timer:\n  1. mai: 2 timer\n  1. juni: 3 timer",
+    shown: ["• Timer:", "  1. mai: 2 timer", "  1. juni: 3 timer"],
+    text: true,
+  },
+  {
+    name: "two kinds of dates right under the text of their bullet",
+    source: "- Timer:\n  1. mai: 2 timer\n  1. juni: 3 timer\n  3) juli: 1 time\n- Ferdig",
+    shown: ["• Timer:", "  1. mai: 2 timer", "  1. juni: 3 timer", "  3) juli: 1 time", "• Ferdig"],
+    text: true,
+  },
+  {
     name: "days in a row can't be told from steps",
     source: "3. november\n4. november",
     shown: ["3. november", "4. november"],
