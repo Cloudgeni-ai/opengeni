@@ -88,8 +88,8 @@ export const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * its list of agents' unused browsers, ids only (2174), its list of
  * decision cards whose agent goes on without an answer, ids only (2233), its
  * list of workspaces where a search for task news may start, ids only (2288),
- * its lists of chats with code call answers (2298) and old technical events
- * (2302) to move, ids only, and
+ * its lists of chats with code call answers (2298), old technical events (2302)
+ * and old model history (2303) to move, ids only, and
  * deleting a published file for a person (2218). Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -103,6 +103,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "list_agent_task_searches_v1(integer)",
   "list_codemode_answer_work_v1(timestamp with time zone, boolean, uuid[], integer)",
   "list_session_event_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
+  "list_session_history_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
   "prune_event_intake_v1(integer, integer, integer)",
   "list_stalled_recording_work_v1(integer)",
   "list_due_mcp_event_subscriptions_v1(integer)",
@@ -297,6 +298,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_agent_task_searches_v1(integer)",
   "list_codemode_answer_work_v1(timestamp with time zone, boolean, uuid[], integer)",
   "list_session_event_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
+  "list_session_history_file_work_v1(timestamp with time zone, boolean, uuid[], integer)",
   "delete_published_file_v1(uuid, uuid, uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
@@ -347,6 +349,11 @@ export const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   "list_session_event_file_work_v1(timestamp with time zone, boolean, uuid[], integer)": [
     "session_event_files",
     "session_event_storage",
+    "sessions",
+  ],
+  "list_session_history_file_work_v1(timestamp with time zone, boolean, uuid[], integer)": [
+    "session_history_files",
+    "session_history_storage",
     "sessions",
   ],
   "sync_decision_card_pushes_v1(uuid)": [

@@ -9,7 +9,6 @@ import {
   hydrateModelContextSnapshotFromValues,
   jsonObjectMembers,
   listCodemodeAnswerFiles,
-  listSessionEventFiles,
   listSessionsForSecretRedaction,
   modelContextSnapshotRefDigests,
   readSessionArchiveManifestForRedaction,
@@ -18,8 +17,10 @@ import {
   redactJsonValue,
   replaceCodemodeAnswerObject,
   replaceJsonMembers,
-  replaceSessionEventObject,
-  sessionEventFileObjectKey,
+  sessionEventFiles,
+  databaseTime,
+  sessionHistoryFiles,
+  sessionHistoryPutBackSince,
   sessionSecretRedactionEncodedColumns,
   type JsonObjectMember,
   replaceSessionArchiveManifestForRedaction,
@@ -43,12 +44,13 @@ import {
 } from "@opengeni/storage";
 import { readCodemodeAnswerFile, writeCodemodeAnswerFile } from "./codemode-answer-file";
 import { readSessionEventFile, writeSessionEventFile } from "./session-event-file";
+import { readSessionHistoryFile, writeSessionHistoryFile } from "./session-history-file";
 
 /**
  * The secret history scrub with the session archive (docs/secrets.md,
  * "Removing secrets from stored history"): the database pass, then the files
- * with answers of finished code calls and old technical events and, for each
- * archived session, its bundle and transcript in object storage.
+ * with answers of finished code calls, old technical events and old model
+ * history and, for each archived session, its bundle and transcript in object storage.
  *
  * An archive object is rewritten line by line into a new object under a fresh
  * archive id (published keys are never overwritten), and the session's
@@ -61,6 +63,7 @@ export const ARCHIVE_BUNDLE_TABLE = "archive_bundle";
 export const ARCHIVE_TRANSCRIPT_TABLE = "archive_transcript";
 export const CODE_CALL_ANSWER_FILES_TABLE = "code_call_answer_files";
 export const TECHNICAL_EVENT_FILES_TABLE = "technical_event_files";
+export const MODEL_HISTORY_FILES_TABLE = "model_history_files";
 
 type ArchiveObject = { key: string; bytes: number; sha256: string };
 
@@ -600,9 +603,9 @@ const STORED_FILE_KINDS: readonly StoredFileKind[] = [
   },
   {
     table: TECHNICAL_EVENT_FILES_TABLE,
-    list: listSessionEventFiles,
-    objectKey: sessionEventFileObjectKey,
-    replace: replaceSessionEventObject,
+    list: sessionEventFiles.list,
+    objectKey: sessionEventFiles.objectKey,
+    replace: sessionEventFiles.replaceObject,
     rewrite: async (source, target, matchers, found) =>
       await writeSessionEventFile(
         target,
@@ -616,12 +619,30 @@ const STORED_FILE_KINDS: readonly StoredFileKind[] = [
         })(),
       ),
   },
+  {
+    table: MODEL_HISTORY_FILES_TABLE,
+    list: sessionHistoryFiles.list,
+    objectKey: sessionHistoryFiles.objectKey,
+    replace: sessionHistoryFiles.replaceObject,
+    rewrite: async (source, target, matchers, found) =>
+      await writeSessionHistoryFile(
+        target,
+        (async function* () {
+          for await (const stored of readSessionHistoryFile(source)) {
+            const result = redactJsonText(stored.item, stored.codec, matchers);
+            found(result.matches);
+            yield { ...stored, item: result.text };
+          }
+        })(),
+      ),
+  },
 ];
 
 /**
  * Scrub a chat's files of one kind. Read after the rows: a file written from a
  * row the scrub had not reached is then listed here, and one written later is
- * compared with the scrubbed row before it counts.
+ * compared with the scrubbed row before it counts. Model history is also read
+ * before the rows, since a fork can put a file's items back in them.
  */
 async function scrubStoredFiles(
   db: Database,
@@ -659,7 +680,7 @@ async function scrubStoredFiles(
       if (changed === 0 || input.dryRun) continue;
       const objectKey = kind.objectKey(chat, randomUUID());
       await uploadWorkspaceArchiveSpool(storage, objectKey, spool);
-      // Replacing the key queues the old object for deletion (2297, 2302). On an
+      // Replacing the key queues the old object for deletion (2297, 2302, 2303). On an
       // error the swap may have committed, so the new object is left alone.
       const swapped = await kind.replace(db, chat, file, {
         objectKey,
@@ -730,6 +751,24 @@ export async function runSessionSecretRedaction(
   scope: SessionSecretRedactionScope,
   input: SessionSecretRedactionRunInput,
 ): Promise<SessionSecretRedactionReport> {
+  const early = new Map<string, SecretRedactionCounts>();
+  const startedAt = await databaseTime(db);
+  if (!input.dryRun && input.matchers.length > 0) {
+    const history = STORED_FILE_KINDS.find((kind) => kind.table === MODEL_HISTORY_FILES_TABLE)!;
+    for (const sessionId of new Set(input.sessionIds)) {
+      const counts = emptyCounts();
+      early.set(sessionId, counts);
+      // What fails here is tried again after the rows, and reported then.
+      await scrubStoredFiles(
+        db,
+        input.storage,
+        { ...scope, sessionId },
+        history,
+        input,
+        counts,
+      ).catch(() => undefined);
+    }
+  }
   const report = await scrubSessionSecretHistory(db, scope, {
     sessionIds: input.sessionIds,
     matchers: input.matchers,
@@ -746,9 +785,15 @@ export async function runSessionSecretRedaction(
   for (const session of report.sessions) {
     const chat = { ...scope, sessionId: session.sessionId };
     for (const kind of STORED_FILE_KINDS) {
-      const counts = emptyCounts();
+      const history = kind.table === MODEL_HISTORY_FILES_TABLE;
+      const counts = (history && early.get(session.sessionId)) || emptyCounts();
       try {
         await scrubStoredFiles(db, input.storage, chat, kind, input, counts);
+        // Its items may have come from a file written since, and gone back into
+        // rows that were already done.
+        if (history && !input.dryRun && (await sessionHistoryPutBackSince(db, chat, startedAt))) {
+          throw Object.assign(new Error("items were put back"), { code: "stored_file_changed" });
+        }
       } catch (error) {
         report.failures.push({
           sessionId: session.sessionId,
