@@ -5,6 +5,7 @@ import {
   type EventLogger,
   natsClusterServersGauge,
   natsRecoveryCounter,
+  natsSubscriptionMessageDropCounter,
   natsSubscriptionTerminationCounter,
 } from "@opengeni/events";
 import {
@@ -37,16 +38,21 @@ import {
   MCP_TOOL_CALLS_METRIC,
 } from "./worker-outcomes";
 
-/** Logger plus the closed-label subscription-termination and recovery counters and cluster gauge for NATS connections. */
+/** Logger plus the closed-label subscription-termination, message-drop and recovery counters and cluster gauge for NATS connections. */
 export function observabilityEventBusOptions(
   observability: Observability,
 ): Pick<
   EventBusOptions,
-  "logger" | "onSubscriptionTerminated" | "onRecovery" | "onClusterServers"
+  | "logger"
+  | "onSubscriptionTerminated"
+  | "onSubscriptionMessageDropped"
+  | "onRecovery"
+  | "onClusterServers"
 > {
   return {
     logger: observabilityEventLogger(observability),
     onSubscriptionTerminated: natsSubscriptionTerminationCounter(observability),
+    onSubscriptionMessageDropped: natsSubscriptionMessageDropCounter(observability),
     onRecovery: natsRecoveryCounter(observability),
     onClusterServers: natsClusterServersGauge(observability),
   };

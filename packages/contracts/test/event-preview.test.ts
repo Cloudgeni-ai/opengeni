@@ -355,3 +355,97 @@ describe("bounded session event payloads", () => {
     expect(sessionEventJsonBytes(bounded)).toBeLessThanOrEqual(SESSION_EVENT_PAYLOAD_MAX_BYTES);
   });
 });
+
+describe("size accounting settles for every payload", () => {
+  const surface = "nats_legacy_guard" as const;
+
+  function expectTruthfulSizes(bounded: unknown, maxBytes = SESSION_EVENT_PAYLOAD_MAX_BYTES) {
+    const metadata = sessionEventPayloadTruncation(bounded)!;
+    const deliveredBytes = sessionEventJsonBytes(bounded);
+    expect(metadata.deliveredBytes).toBe(deliveredBytes);
+    expect(metadata.estimatedDeliveredTokens).toBe(Math.ceil(deliveredBytes / 4));
+    expect(deliveredBytes).toBeLessThanOrEqual(maxBytes);
+    if (metadata.omittedBytes !== null) {
+      expect(metadata.omittedBytes).toBe(Math.max(0, metadata.originalBytes! - deliveredBytes));
+    }
+    return metadata;
+  }
+
+  test("publishes the string sizes whose own metadata used to alternate between two sizes", () => {
+    let unstated = 0;
+    // Every length that crosses a digit boundary of `omittedBytes`.
+    for (let length = 8_193; length <= 20_000; length += 1) {
+      const metadata = expectTruthfulSizes(
+        boundSessionEventPayload({ text: "x".repeat(length) }, { surface }),
+      );
+      expect(metadata.originalBytes).toBe(length + 11);
+      if (metadata.omittedBytes === null) unstated += 1;
+    }
+    // Where no exact pair exists only the omitted size is left out.
+    expect(unstated).toBeGreaterThan(0);
+    expect(unstated).toBeLessThan(10);
+  });
+
+  test("states truthful sizes for generated payloads at every limit", () => {
+    let seed = 20_261_228;
+    const random = () => {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff;
+      return seed / 0x80000000;
+    };
+    const units = ["a", "é", "😀", '"', "\n", "\u0001"];
+    const value = (depth: number): unknown => {
+      const kind = random();
+      if (depth > 3 || kind < 0.4) {
+        return units[Math.floor(random() * units.length)]!.repeat(
+          Math.floor(random() ** 3 * 9_000),
+        );
+      }
+      if (kind < 0.5) return Math.floor(random() * 1e9);
+      if (kind < 0.7) {
+        return Array.from({ length: Math.floor(random() ** 2 * 60) }, () => value(depth + 2));
+      }
+      return Object.fromEntries(
+        Array.from({ length: Math.floor(random() ** 2 * 12) }, (_, index) => [
+          `field${index}`,
+          value(depth + 1),
+        ]),
+      );
+    };
+    let bounded = 0;
+    for (let round = 0; round < 400; round += 1) {
+      const payload = { id: `call-${round}`, value: value(0) };
+      const maxBytes = [2_048, 8_192, 24_000, SESSION_EVENT_PAYLOAD_MAX_BYTES][round % 4]!;
+      const result = boundSessionEventPayload(payload, { surface, maxBytes });
+      if ((result as unknown) === payload) continue;
+      bounded += 1;
+      expectTruthfulSizes(result, maxBytes);
+    }
+    expect(bounded).toBeGreaterThan(100);
+  });
+
+  test("a receiver keeps an already bounded payload and still bounds everything else", () => {
+    const keep = { surface, keepAlreadyBounded: true } as const;
+    for (const entries of [41, 60, 500, 5_000]) {
+      const sent = boundSessionEventPayload(
+        { ids: Array.from({ length: entries }, (_, index) => index) },
+        { surface },
+      );
+      const received = JSON.parse(JSON.stringify(sent));
+      expect(boundSessionEventPayload(received, keep)).toBe(received);
+      expect(JSON.stringify(received)).toBe(JSON.stringify(sent));
+    }
+
+    const marked = boundSessionEventPayload({ text: "x".repeat(9_000) }, { surface });
+    const oversized = { ...marked, extra: "y".repeat(SESSION_EVENT_PAYLOAD_MAX_BYTES) };
+    const unmarked = { text: "x".repeat(9_000) };
+    const unstated = { ...unmarked, truncation: { truncated: true } };
+    const misstated = { ...marked, text: "x".repeat(9_000) };
+    const unmeasurable: Record<string, unknown> = { ...marked };
+    unmeasurable.self = unmeasurable;
+    for (const payload of [oversized, unmarked, unstated, misstated, unmeasurable]) {
+      const bounded = boundSessionEventPayload(payload, keep);
+      expect(bounded as unknown).not.toBe(payload);
+      expectTruthfulSizes(bounded);
+    }
+  });
+});

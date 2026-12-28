@@ -143,6 +143,12 @@ export const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp
     "placementOrganizationId",
     /^(?:none|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/,
   ],
+  // Which NATS subscription role dropped a live message (packages/events
+  // NATS_SUBSCRIPTION_KINDS). Never a subject or identifier.
+  [
+    "subscriptionKind",
+    /^(?:session_events|workspace_control|request_responder|agent_events|auth_callout)$/,
+  ],
   ["placementVia", /^(?:default_organization|invitation|entra_sso|self_created|onboarding)$/],
   [
     "writerKinds",

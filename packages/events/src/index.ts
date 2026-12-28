@@ -61,6 +61,12 @@ export type EventBusOptions = {
    */
   onSubscriptionTerminated?: (termination: NatsSubscriptionTermination) => void;
   /**
+   * Metrics seam: called once for every live message a subscription could not
+   * deliver (see {@link natsSubscriptionMessageDropCounter}). A throwing sink
+   * is ignored.
+   */
+  onSubscriptionMessageDropped?: (drop: NatsSubscriptionMessageDrop) => void;
+  /**
    * Metrics seam: called once for every recovery signal the bus sends its
    * subscribers (see {@link natsRecoveryCounter}). A throwing sink is ignored.
    */
@@ -321,6 +327,60 @@ export function natsSubscriptionTerminationCounter(sink: {
 }
 
 /**
+ * Where a subscription failed to handle one message (closed label set):
+ *
+ *  - `decode`: the message was not the JSON shape this subscription carries.
+ *  - `size_limit`: the event could not be bounded to its size limit.
+ *  - `consumer`: the consumer's own handler failed.
+ */
+export const NATS_SUBSCRIPTION_MESSAGE_DROP_REASONS = ["decode", "size_limit", "consumer"] as const;
+export type NatsSubscriptionMessageDropReason =
+  (typeof NATS_SUBSCRIPTION_MESSAGE_DROP_REASONS)[number];
+
+export type NatsSubscriptionMessageDrop = {
+  kind: NatsSubscriptionKind;
+  reason: NatsSubscriptionMessageDropReason;
+};
+
+/** Prometheus counter name for {@link natsSubscriptionMessageDropCounter}. */
+export const NATS_SUBSCRIPTION_MESSAGES_DROPPED_METRIC =
+  "opengeni_nats_subscription_messages_dropped_total";
+
+/**
+ * Adapt a counter sink (the API/worker `Observability`) into the
+ * `onSubscriptionMessageDropped` hook. Labels are the closed kind/reason sets.
+ */
+export function natsSubscriptionMessageDropCounter(sink: {
+  incrementCounter(input: { name: string; help?: string; labels?: Record<string, string> }): void;
+}): (drop: NatsSubscriptionMessageDrop) => void {
+  return ({ kind, reason }) => {
+    sink.incrementCounter({
+      name: NATS_SUBSCRIPTION_MESSAGES_DROPPED_METRIC,
+      help: "Live NATS messages a subscription could not deliver, by subscription kind and failed step.",
+      labels: { kind, reason },
+    });
+  };
+}
+
+/** Names the step that failed for {@link pumpSubscription}; the cause is only described, never logged. */
+class SubscriptionMessageError extends Error {
+  constructor(
+    readonly reason: NatsSubscriptionMessageDropReason,
+    override readonly cause: unknown,
+  ) {
+    super("NATS subscription message could not be handled");
+  }
+}
+
+function subscriptionMessageStep<T>(reason: NatsSubscriptionMessageDropReason, run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    throw new SubscriptionMessageError(reason, error);
+  }
+}
+
+/**
  * Why the bus told its subscribers to recover (closed label set):
  *
  *  - `reconnect`: this process's own connection came back after a disconnect.
@@ -436,6 +496,7 @@ type SubscriptionContext = {
   queue?: string;
   logger?: EventLogger | undefined;
   onSubscriptionTerminated?: ((termination: NatsSubscriptionTermination) => void) | undefined;
+  onSubscriptionMessageDropped?: ((drop: NatsSubscriptionMessageDrop) => void) | undefined;
 };
 
 type SubscriptionEnd = { error: unknown } | { error?: undefined };
@@ -467,14 +528,23 @@ function pumpSubscription<T>(
         try {
           await onMessage(message);
         } catch (error) {
+          const step = error instanceof SubscriptionMessageError ? error : null;
+          const reason = step?.reason ?? "consumer";
           try {
             warn("NATS subscription message dropped", {
               label: context.label,
               subject: context.subject,
-              ...subscriptionFailureAttributes(error),
+              subscriptionKind: context.kind,
+              reason,
+              ...subscriptionFailureAttributes(step ? step.cause : error),
             });
           } catch {
             // Logging must never end delivery.
+          }
+          try {
+            context.onSubscriptionMessageDropped?.({ kind: context.kind, reason });
+          } catch {
+            // A metrics sink must never end delivery.
           }
         }
       }
@@ -1074,13 +1144,17 @@ export async function createNatsEventBus(
           subject: workspaceControlSubject(workspaceId),
           logger: options.logger,
           onSubscriptionTerminated: options.onSubscriptionTerminated,
+          onSubscriptionMessageDropped: options.onSubscriptionMessageDropped,
         },
         async (msg: Msg) => {
-          await onEvent(
-            boundWorkspaceControlEvent(codec.decode(msg.data) as WorkspaceControlEvent, {
-              surface: "nats_legacy_guard",
-            }),
+          const decoded = subscriptionMessageStep(
+            "decode",
+            () => codec.decode(msg.data) as WorkspaceControlEvent,
           );
+          const event = subscriptionMessageStep("size_limit", () =>
+            boundWorkspaceControlEvent(decoded, { surface: "nats_legacy_guard" }),
+          );
+          await onEvent(event);
         },
         subscriptionOptions,
       ),
@@ -1155,6 +1229,7 @@ export async function createResponderConnection(
     logger?: EventLogger;
     connect?: typeof connect;
     onSubscriptionTerminated?: (termination: NatsSubscriptionTermination) => void;
+    onSubscriptionMessageDropped?: (drop: NatsSubscriptionMessageDrop) => void;
     resubscribeDelayMs?: (attempt: number) => number;
   } = {},
 ): Promise<ResponderConnection> {
@@ -1184,6 +1259,7 @@ export async function createResponderConnection(
       subject,
       logger: options.logger,
       onSubscriptionTerminated: options.onSubscriptionTerminated,
+      onSubscriptionMessageDropped: options.onSubscriptionMessageDropped,
     },
     async (msg: Msg) => {
       if (!msg.reply) {
@@ -1501,11 +1577,18 @@ function subscribeSession(
       subject: sessionSubject(workspaceId, sessionId),
       logger: busOptions.logger,
       onSubscriptionTerminated: busOptions.onSubscriptionTerminated,
+      onSubscriptionMessageDropped: busOptions.onSubscriptionMessageDropped,
     },
     async (msg: Msg) => {
-      const decoded = codec.decode(msg.data) as SessionBusMessage | SessionEvent;
-      const events = ("events" in decoded ? decoded.events : [decoded]).map((event) =>
-        boundSessionEventForSurface(event, "nats_legacy_guard"),
+      const decoded = subscriptionMessageStep("decode", () => {
+        const message = codec.decode(msg.data) as SessionBusMessage | SessionEvent;
+        return "events" in message ? message.events : [message];
+      });
+      // The publisher bounded these already; only what it did not is cut here.
+      const events = subscriptionMessageStep("size_limit", () =>
+        decoded.map((event) =>
+          boundSessionEvent(event, { surface: "nats_legacy_guard", keepAlreadyBounded: true }),
+        ),
       );
       await onEvents(events);
     },
@@ -1560,6 +1643,7 @@ function subscribeRequests(
       subject,
       logger: busOptions.logger,
       onSubscriptionTerminated: busOptions.onSubscriptionTerminated,
+      onSubscriptionMessageDropped: busOptions.onSubscriptionMessageDropped,
     },
     async (msg: Msg) => {
       // A request always carries a reply inbox; a plain publish to this subject
@@ -1603,6 +1687,7 @@ function subscribeAgentEvents(
       ...(subscriptionOptions?.queue ? { queue: subscriptionOptions.queue } : {}),
       logger: busOptions.logger,
       onSubscriptionTerminated: busOptions.onSubscriptionTerminated,
+      onSubscriptionMessageDropped: busOptions.onSubscriptionMessageDropped,
     },
     async (msg: Msg) => {
       try {
