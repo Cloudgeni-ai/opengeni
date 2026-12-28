@@ -370,10 +370,7 @@ It goes away in three steps, each in its own release:
 
 Step 2 stops the growth but frees nothing: older rows keep their mirror, and a
 rewrite of the table copies it along. The space comes back when the table is
-rewritten after step 3 (see "Returning disk space" above). `UPDATE
-session_history_items SET item = NULL` on older rows makes their mirror's TOAST
-pages reusable for new rows of the same table before that. It leaves
-`item_ordered` and its codec version as they are.
+rewritten after step 3 (see "Returning disk space" above).
 
 A new reader must not use `item`.
 `session-history-mirror-independence-postgres.test.ts` reads a chat's history in

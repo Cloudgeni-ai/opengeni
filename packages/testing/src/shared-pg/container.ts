@@ -139,6 +139,9 @@ async function waitForReady(url: string): Promise<void> {
  * externally owned cluster instead and fails on unavailable/invalid fixtures.
  */
 export async function ensureContainerAndAcquire(): Promise<ContainerHandle | null> {
+  // Tests of one migration start from an old prefix, seed rows and upgrade over
+  // open connections. No release runs beside them, so say so to the runner.
+  process.env.OPENGENI_MIGRATION_SERVICES_STOPPED ??= "true";
   let claimedCleanup = false;
   const handle = await withLock(async (): Promise<ContainerHandle | null> => {
     if (NATIVE_PG_URL) {
