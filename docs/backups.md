@@ -417,8 +417,9 @@ To recover a file, make its old version the current one again:
 # Amazon S3 and MinIO (add --endpoint-url for MinIO). Lists versions and
 # delete markers.
 aws s3api list-object-versions --bucket "$BUCKET" --prefix "$KEY"
-# Deleted file: remove its latest delete marker. Check the ID: with a version's
-# ID, this command permanently deletes that version.
+# Deleted file: remove its latest delete marker, and repeat until a file version
+# is the latest. Check the ID: with a version's ID, this command permanently
+# deletes that version.
 aws s3api delete-object --bucket "$BUCKET" --key "$KEY" --version-id "$DELETE_MARKER_ID"
 # Replaced file, up to 5 GB. URL-encode special characters in --copy-source.
 aws s3api copy-object --bucket "$BUCKET" --key "$KEY" \
@@ -447,19 +448,23 @@ Don't bring back files that were deleted on purpose or had a secret removed.
 
 A [secret scrub](secrets.md#removing-secrets-from-stored-history) or an urgent deletion removes the current file but
 leaves its old versions. Rotate an exposed credential first; that is what makes
-the copies harmless. Then remove every old version of the file:
+the copies harmless. Then remove every old version of the file, but not its
+current version if the file still exists:
 
-- **Amazon S3 and MinIO:** delete each version by its version ID. That is
+- **Amazon S3 and MinIO:** delete each old version by its version ID. That is
   permanent.
 - **Google Cloud Storage:** a deleted version goes to the bucket's soft delete.
   Set the bucket's soft-delete duration to zero, wait at least 30 seconds,
-  delete each generation, then restore the duration. A copy that is already
+  delete each old generation, then restore the duration. A copy that is already
   soft-deleted can't be removed early; it goes when its own time runs out.
 - **Azure Blob:** a deleted version goes to blob soft delete, for the whole
-  window if you set one. Disable the management policy, undelete the blob if its
-  versions are already soft-deleted, turn blob soft delete off, delete each
-  version by its version ID, then turn both settings back on. Accounts that
-  allow permanent delete can remove soft-deleted versions directly instead.
+  window if you set one. Disable the management policy's rule and wait 24 hours
+  for any current run to stop, or that run permanently deletes old versions of
+  other files too. Undelete the blob if its versions are already soft-deleted,
+  turn blob soft delete off, delete each old version by its version ID, then
+  turn both settings back on. Don't apply Terraform until you finish: it turns
+  them back on. Accounts that allow permanent delete can remove soft-deleted
+  versions directly instead.
 
 Then list the file's versions again, including soft-deleted ones, to confirm
 what is left.

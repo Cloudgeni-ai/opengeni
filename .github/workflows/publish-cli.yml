@@ -1,9 +1,10 @@
 name: Publish opengeni CLI
 run-name: publish-cli:${{ inputs.source_sha }}
 
-# Publishes ONLY the unscoped `opengeni` CLI (bin-only, no dependencies) with
-# dist-tag latest. It never publishes or retags an @opengeni/* package; the
-# full stable release (publish-packages.yml) stays the path for those.
+# Publishes ONLY the unscoped `opengeni` package (the command and its library
+# entry, without @opengeni/* dependencies) with dist-tag latest. It never
+# publishes or retags an @opengeni/* package; the full stable release
+# (publish-packages.yml) stays the path for those.
 on:
   workflow_dispatch:
     inputs:
@@ -104,8 +105,15 @@ jobs:
           node-version: "24.24.0"
           registry-url: https://registry.npmjs.org
 
-      - name: Stage, pack and smoke-test the bin-only CLI
+      - name: Stage, pack and smoke-test the CLI
         run: bun scripts/publish-cli-only.ts stage "$RUNNER_TEMP/opengeni-cli"
+
+      # The publisher comes from source_sha. Older ones ship only the command,
+      # which would break everyone who imports the library.
+      - name: Require the library entry
+        run: |
+          jq -e '.exports["."].import == "./dist/index.js" and .exports["."].types == "./dist/index.d.ts"' \
+            "$RUNNER_TEMP/opengeni-cli/package/package.json"
 
       # The npm settle check comes from this workflow's own commit.
       - name: Check out this workflow's publication scripts

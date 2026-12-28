@@ -756,16 +756,17 @@ the window, raise it first, and raise database retention only once the added
 days have passed.
 
 Clearing the setting removes the policy and returns soft delete to
-`delete_retention_days`. A policy run that has already started still finishes,
-and what it removes then gets only that shorter time. To keep the full window,
-clear the setting in two steps: set `delete_retention_days` to the old window
-in the same apply that clears `old_version_retention_days`, then lower it in a
-later apply, at least 24 hours after the policy is gone.
+`delete_retention_days`. Deleting a policy doesn't stop a run that has already
+started, and what that run removes then gets only the shorter time. To keep the
+full window, first disable the policy's `expire-old-versions` rule in the Azure
+portal or CLI and wait 24 hours, which is how long Azure may take to stop a run.
+Then clear the setting and apply. Don't apply in between: that enables the rule
+again.
 
 Clearing the setting also removes any rules you added to that policy, so
 recreate those separately afterwards. Going back to an older module version acts
 like clearing it, even if your inputs still set it, and removal starts again when
-you upgrade. Set `delete_retention_days` to the old window before you go back.
+you upgrade. Disable the rule and wait in the same way before you go back.
 
 Content that must be gone within a promised time, such as after an account
 deletion, needs a window that fits the promise. See

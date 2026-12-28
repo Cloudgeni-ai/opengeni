@@ -1191,6 +1191,8 @@ a Personal workspace, removes it with
   storage are rewritten the same way, and counted as `technical_event_files`.
 - [Old model history](session-storage-lifecycle.md#old-model-history) in object storage
   is rewritten the same way, and counted as `model_history_files`.
+- [Old tool calls](session-storage-lifecycle.md#old-tool-calls) in object storage
+  are rewritten the same way, and counted as `tool_call_files`.
 - With versioning or soft delete on, object storage keeps the old copy of every
   file the scrub rewrites. Rotate the credential, then
   [remove the old copies](backups.md#remove-old-copies-now).
