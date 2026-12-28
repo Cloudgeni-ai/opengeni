@@ -10,8 +10,12 @@ import {
 import { type Database, rawRows, withWorkspaceRls } from "./database";
 import type { SessionArchiveScope } from "./session-archive";
 import { presentedToolName } from "./sessions/event-pages";
-import { toolOutputPreview } from "./sessions/event-projection";
-import { SHORTENED_PAYLOAD_MAX_BYTES, STORED_PAYLOAD_KEY } from "./sessions/stored-payload";
+import { shortenedToolOutput, toolOutputIsJson } from "./sessions/event-projection";
+import {
+  shortJsonResult,
+  SHORTENED_PAYLOAD_MAX_BYTES,
+  STORED_PAYLOAD_KEY,
+} from "./sessions/stored-payload";
 
 /**
  * Large arguments and results of old tool calls in object storage (migration
@@ -40,12 +44,12 @@ const samePage = (scope: SessionArchiveScope, page: readonly StoredToolCall[]) =
     and e.payload::text = stored.payload`;
 
 /**
- * A result as the previews show it. Null, so that it stays, unless the preview
- * is shorter and everything beside the output survives in it.
+ * A result as the previews show it, with JSON text cut as well. Null, so that it
+ * stays, unless this is shorter and everything beside the output survives in it.
  */
 const SHORT_OUTPUT = sql`(
   select shown.payload from (
-    select ${toolOutputPreview({ type: sql`e.type`, payload: sql`e.payload`, payloadCodecVersion: sql`e.payload_codec_version` })}
+    select ${shortenedToolOutput({ type: sql`e.type`, payload: sql`e.payload`, payloadCodecVersion: sql`e.payload_codec_version` })}
       as payload offset 0) shown
   where shown.payload -> 'outputPreview' is not null and e.payload -> 'outputPreview' is null
     and (e.payload #> '{output,isError}' is distinct from 'true'::jsonb
@@ -100,22 +104,41 @@ export const sessionToolCallFiles = chatFiles<StoredToolCall>({
     return Number(found?.same ?? 0);
   },
   takeOut: async (tx, scope, fileId, page) => {
+    const results = page.flatMap((call) => {
+      const json = shortJsonResult(call.payload);
+      return json ? [{ sequence: call.sequence, ...json }] : [];
+    });
     const [taken] = await rawRows<{ moved: number }>(
       tx,
       sql`with same as materialized (
-          select e.id, e.tool_name, e.tool_call_id, octet_length(e.payload::text) as bytes,
-            ${SHORTENED} as short
+          select e.id, e.sequence, e.tool_name, e.tool_call_id,
+            octet_length(e.payload::text) as bytes, ${SHORTENED} as short,
+            e.type = 'agent.toolCall.output'
+              and ${toolOutputIsJson(sql`e.payload -> 'output'`)} as json
           from session_events e, ${samePage(scope, page)}
+        ), readable as (
+          select same.id, same.tool_name, same.tool_call_id, same.bytes,
+            case when result.text is null then same.short
+              else jsonb_set(jsonb_set(same.short, result.path, to_jsonb(result.text)),
+                '{outputPreview,previewBytes}', to_jsonb(octet_length(jsonb_set(
+                  same.short - 'outputPreview', result.path, to_jsonb(result.text))::text)))
+              end as short,
+            case when same.json and result.text is null
+              then '{"json": true}'::jsonb else '{}'::jsonb end as facts
+          from same left join json_to_recordset(${JSON.stringify(results)}::json)
+              as result(sequence integer, path text[], text text)
+            on result.sequence = same.sequence and same.json
+              and same.short #>> '{outputPreview,shape}' = 'structured'
         ), moved as (
           update session_events e
-          set payload = same.short || jsonb_build_object(${key},
-            jsonb_build_object('fileId', ${fileId}::text, 'bytes', same.bytes))
-          from same
+          set payload = readable.short || jsonb_build_object(${key},
+            jsonb_build_object('fileId', ${fileId}::text, 'bytes', readable.bytes) || readable.facts)
+          from readable
           where e.workspace_id = ${scope.workspaceId}::uuid
-            and e.session_id = ${scope.sessionId}::uuid and e.id = same.id
-            and same.short is not null
-          returning e.tool_name is not distinct from same.tool_name
-            and e.tool_call_id is not distinct from same.tool_call_id as recognized
+            and e.session_id = ${scope.sessionId}::uuid and e.id = readable.id
+            and readable.short is not null
+          returning e.tool_name is not distinct from readable.tool_name
+            and e.tool_call_id is not distinct from readable.tool_call_id as recognized
         )
         select count(*) filter (where recognized)::integer as moved from moved`,
     );

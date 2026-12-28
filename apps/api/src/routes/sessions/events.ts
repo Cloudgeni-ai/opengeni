@@ -222,6 +222,7 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
         "events_page",
         () => withDatabaseQueryCancellation(db, signal, readPage),
         (page) => (dbPayloadMode === "full" ? page.dbPage.events : []),
+        toolOutputPreview,
       );
     } catch (error) {
       if (signal.aborted) return new Response(null, { status: 499 });

@@ -4,7 +4,9 @@ import { type SQL, type SQLWrapper, sql } from "drizzle-orm";
 /**
  * The payload of an old tool call may be shortened in its row, with the whole of
  * it in object storage (`session-tool-call-files.ts`). This key inside the
- * shortened payload names the file and the size of the whole. A shortened
+ * shortened payload names the file and the size of the whole, and says when a
+ * result was JSON text that is no longer readable (`json`): previews show JSON
+ * whole, so that one is put back first. A shortened
  * payload is never returned as if it were the event: a read that asks for the
  * full content stops with `StoredToolCallsNeededError`.
  */
@@ -77,4 +79,64 @@ export function transcriptPayload(event: { type: string; payload: unknown }): un
       projectedPayloadBytes: (marker as { bytes?: number }).bytes ?? null,
     },
   };
+}
+
+/** No longer than the head and tail that stay of any other long text. */
+const SHORT_JSON_MAX_CHARS = 1_536;
+
+/**
+ * The JSON text a tool answered with, made short enough to stay in the row and
+ * still JSON: long strings lose their end and long lists their last entries, but
+ * every field stays. What reads the whole text to know how the call went (the
+ * web chat and the phone app do) then finds the same in this one. Null when it
+ * can't be made short enough, or names an image that the row has to draw.
+ */
+export function shortJsonResult(payloadText: string): { path: string[]; text: string } | null {
+  try {
+    const first = firstText((JSON.parse(payloadText) as { output?: unknown }).output);
+    if (!first || !/^\s*[[{]/u.test(first.text) || first.text.includes('"artifactId"')) return null;
+    const value: unknown = JSON.parse(first.text);
+    for (const [chars, entries] of [
+      [1_024, 8],
+      [512, 8],
+      [160, 3],
+      [80, 1],
+    ] as const) {
+      const text = JSON.stringify(shorter(value, chars, entries));
+      if (text.length <= SHORT_JSON_MAX_CHARS) return { path: first.path, text };
+    }
+  } catch {
+    // Not JSON after all, or nested too deep to walk.
+  }
+  return null;
+}
+
+/** The text `toolOutputIsJson` looks at, and where it stands in the payload. */
+function firstText(output: unknown): { path: string[]; text: string } | null {
+  if (typeof output === "string") return { path: ["output"], text: output };
+  for (const path of [["text"], ["0", "text"], ["content", "0", "text"]]) {
+    let value = output;
+    for (const key of path) {
+      value = value !== null && typeof value === "object" ? Reflect.get(value, key) : undefined;
+    }
+    if (typeof value === "string") return { path: ["output", ...path], text: value };
+  }
+  return null;
+}
+
+function shorter(value: unknown, chars: number, entries: number): unknown {
+  if (typeof value === "string") {
+    if (value.length <= chars) return value;
+    // At white space, so that no part of a credential is left. The same words as
+    // in a preview, which readers know.
+    const head = value.slice(0, chars).replace(/\S+$/u, "");
+    return `${head}\n…[${value.length - head.length} characters omitted from this preview]…\n`;
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, entries).map((entry) => shorter(entry, chars, entries));
+  }
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, field]) => [key, shorter(field, chars, entries)]),
+  );
 }

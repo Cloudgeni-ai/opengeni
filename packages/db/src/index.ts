@@ -895,7 +895,7 @@ export * from "./chat-files";
 export * from "./session-event-files";
 export * from "./session-history-files";
 export * from "./session-tool-call-files";
-export { StoredToolCallsNeededError } from "./sessions/stored-payload";
+export { shortJsonResult, StoredToolCallsNeededError } from "./sessions/stored-payload";
 export * from "./session-unattended";
 export * from "./codemode-operations";
 export * from "./codemode-approvals";

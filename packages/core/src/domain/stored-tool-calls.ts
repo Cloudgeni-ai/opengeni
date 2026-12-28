@@ -3,6 +3,7 @@ import {
   nestedPostgresSqlState,
   noteToolCallsRead,
   sessionToolCallFiles,
+  shortJsonResult,
   StoredToolCallsNeededError,
   visibleChatScope,
 } from "@opengeni/db";
@@ -49,12 +50,14 @@ export async function withStoredToolCalls<T>(
   reader: StoredToolCallReader,
   read: () => Promise<T>,
   eventsOf?: (result: T) => readonly SessionEvent[],
+  /** Whether `read` asks for results as previews. */
+  previews = false,
 ): Promise<T> {
   const rounds = new Map<string, number>();
   for (;;) {
     try {
       const result = await read();
-      if (eventsOf) await noteReads(deps, reader, eventsOf(result));
+      if (eventsOf) await noteReads(deps, reader, eventsOf(result), previews);
       return result;
     } catch (error) {
       if (!(error instanceof StoredToolCallsNeededError)) throw error;
@@ -82,6 +85,10 @@ export async function withStoredToolCalls<T>(
   }
 }
 
+/** JSON results are whole in a preview, but most would show there without their file. */
+const previewNeedsFile = (event: SessionEvent): boolean =>
+  event.type !== "agent.toolCall.output" || shortJsonResult(JSON.stringify(event.payload)) === null;
+
 /** Old enough and large enough that it could be in a file. */
 const mayBeStored = (event: SessionEvent, before: number): boolean =>
   (event.type === "agent.toolCall.created" || event.type === "agent.toolCall.output") &&
@@ -94,11 +101,14 @@ async function noteReads(
   deps: StoredToolCallDeps,
   reader: StoredToolCallReader,
   events: readonly SessionEvent[],
+  previews: boolean,
 ): Promise<void> {
   const { settings } = deps;
   if (!settings || settings.toolCallStorage === "off") return;
   const since = new Date(Date.now() - settings.toolCallAfterDays * DAY_MS);
-  const old = events.filter((event) => mayBeStored(event, since.getTime()));
+  const old = events.filter(
+    (event) => mayBeStored(event, since.getTime()) && (!previews || previewNeedsFile(event)),
+  );
   const [first] = old;
   if (!first) return;
   try {

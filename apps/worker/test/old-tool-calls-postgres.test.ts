@@ -194,6 +194,7 @@ function reader(storage: object | null, mode: "compare" | "move" = "move") {
         "events_page",
         () => page(chat, options),
         (result) => result.events,
+        options?.toolOutputPreview,
       ),
     run: <T>(read: () => Promise<T>) => withStoredToolCalls(deps, "agent_event_read", read),
   };
@@ -353,6 +354,76 @@ describe("old tool calls", () => {
     expect([...objects.keys()]).toEqual(keys);
     expect(await old.queuedObjects()).toEqual(new Map());
   }, 180_000);
+
+  test("previews of JSON results: readable ones stay in storage, others come back", async () => {
+    const answer = { ok: false, error: "no such file", body: long("json") };
+    const rows = Array.from({ length: 300 }, () => ({ id: crypto.randomUUID() }));
+    const listed = JSON.stringify({ rows });
+    const picture = JSON.stringify({ artifactId: "a1", body: long("picture") });
+    const text = (value: string) => ({ content: [{ type: "text", text: value }] });
+    const chat = await chatWith([
+      output("t1", long("text")),
+      output("j1", listed),
+      output("j2", { ...text(listed), isError: true }),
+      output("j3", [{ type: "text", text: listed }]),
+      output("j4", { type: "text", text: JSON.stringify(answer) }),
+      // Too many fields to stay short, an image, and cut-off JSON.
+      output("w1", JSON.stringify({ ...answer, rows: [wide()] })),
+      output("w2", text(picture)),
+      output("w3", listed.slice(0, -5)),
+      output("p1", `-----BEGIN PRIVATE KEY-----\n${long("key")}`),
+    ]);
+    const options: ListSessionEventPageOptions = {
+      includeTypes: ["agent.toolCall.output"],
+      toolOutputPreview: true,
+    };
+    const previews = (await page(chat, options)).events;
+    expect(
+      previews
+        .filter((event) => "outputPreview" in (event.payload as Payload))
+        .map((event) => (event.payload as Payload).id),
+    ).toEqual(["t1"]);
+    const { storage } = memoryStorage();
+    // Each call in a file of its own. Before they move, only what a preview would
+    // have to put back is counted.
+    await worker("compare", storage, 1).pass();
+    const compared = reader(storage, "compare");
+    await compared.read(chat, options);
+    expect(compared.counted[0]).toMatchObject({ reader: "events_page", amount: 3 });
+    await shared.admin`update session_tool_call_files set put_back_at = null`;
+    expect(await worker("move", storage, 1).pass()).toMatchObject({ movedRows: 8 });
+    const only = (count: number) => ({
+      ...options,
+      before: previews[count]!.sequence,
+    });
+    const readable = (await page(chat, only(5))).events.map((event) => event.payload as any);
+    expect(readable[0]).toEqual(previews[0]!.payload);
+    const short = { rows: rows.slice(0, 8) };
+    expect(JSON.parse(readable[1].output)).toEqual(short);
+    expect(readable[2].output.isError).toBe(true);
+    expect(JSON.parse(readable[2].output.content[0].text)).toEqual(short);
+    expect(JSON.parse(readable[3].output[0].text)).toEqual(short);
+    expect(JSON.parse(readable[4].output.text)).toMatchObject({ ok: false, error: "no such file" });
+    for (const payload of readable) {
+      const { outputPreview, ...rest } = payload;
+      expect(outputPreview).toMatchObject({ truncated: true, shape: "structured" });
+      expect(outputPreview.previewBytes).toBeLessThan(3_000);
+      expect(outputPreview.originalBytes).toBeGreaterThan(4_096);
+      expect(JSON.stringify(rest)).not.toContain("opengeniStoredPayload");
+    }
+    expect(await shortened(chat)).toHaveLength(8);
+
+    await expect(page(chat, options)).rejects.toThrow(StoredToolCallsNeededError);
+    const { counted, read } = reader(storage);
+    const back = (await read(chat, options)).events;
+    expect(back.slice(5)).toEqual(previews.slice(5));
+    expect(counted[0]).toMatchObject({ reader: "events_page", amount: 3 });
+    expect((await shortened(chat)).map((row) => row.call)).toEqual(["t1", "j1", "j2", "j3", "j4"]);
+    expect((await read(chat, { ...options, toolOutputPreview: false })).events).toEqual(
+      (await page(chat, { ...options, toolOutputPreview: false })).events,
+    );
+    expect(await shortened(chat)).toHaveLength(0);
+  }, 120_000);
 
   test("a page is planned by the size of the whole content", async () => {
     const chat = await chatWith();

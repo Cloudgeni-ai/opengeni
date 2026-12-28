@@ -926,7 +926,11 @@ then leave it, in live and archived chats alike. It is off by default:
 more than 2,000 bytes as stored, their payload is over 4 KB, and what stays is at most half
 of it. The event stays, with its ID, sequence and time:
 
-- A result keeps exactly what the web chat's preview of it shows.
+- A result keeps exactly what the web chat's preview of it shows. A preview never cuts
+  JSON text, since a row reads it to know how the call went. Here it stays JSON with every
+  field, but with shorter strings and lists, so the row finds the same in it. When that is
+  still too long, or the JSON names an image, the row is marked and a preview puts the
+  content back first.
 - A call keeps everything but `raw` and its arguments. Of those it keeps `id` and `name`,
   which readers of old rows look at.
 - The payload names its file and full size in `opengeniStoredPayload`. No reader ever
@@ -934,7 +938,7 @@ of it. The event stays, with its ID, sequence and time:
 
 These stay whole: calls of a turn that has not ended for good, calls that the conversation
 shows itself (images, published files, app actions), and results whose preview would lose
-something beside the output or that hold an encoded string.
+something beside the output or that hold an encoded string or a private key.
 
 **A full read puts the content back.** A read that asks for the full content stops in the
 database when it meets a shortened call (`StoredToolCallsNeededError`), so it can't
@@ -946,14 +950,15 @@ compares it with the rows and moves them out again.
 
 | Puts it back | Doesn't |
 | --- | --- |
-| Event pages with `payloadMode=full`, except results asked for as previews | `payloadMode=summary` and `none`: they give the full size and say that the payload is cut |
+| Event pages with `payloadMode=full`, except results asked for as previews. Of those, only JSON that could not stay readable is put back | `payloadMode=summary` and `none`: they give the full size and say that the payload is cut |
 | The event stream, when a client resumes before the call | Lists of chats, search, counts, turn timings and maintenance |
 | Agents' `session_events` with a call's arguments or output, or full payloads | `session_events` without them |
 | The console's, the Teams bot's and an agent's test chat's transcripts | Forks: they copy no events |
 | An annotation on a result | |
 
 Opening an old chat asks for neither arguments nor results. Opening its steps asks for
-results as previews, but for arguments in full. If object storage is
+results as previews, but for arguments in full, so large arguments come back then.
+So do results that a row draws in full, such as pictures. If object storage is
 down or the database can't be written, only the full read fails, with a 503.
 
 **What it would bring back** is known before `move` is turned on. In `compare` and `move`,
