@@ -572,6 +572,10 @@ nothing in chats (`required` is false), but `ownCardMissing` is true, and
 Billing alone shows them the action: other members' work, and work with no
 acting person (an API key's), needs this organization's own card. The same card can be verified in both.
 
+An automation whose last three runs were all refused for the card pauses itself
+once the organization's card-free sandbox time is used up, and its owner is told
+to add a card and resume it ([Blocked schedules](scheduled-admission-diagnostics.md#blocked-schedules)).
+
 When an agent's own tool is refused for the card (opening a browser or a
 computer, for example), the chat shows Add a card at that step right away.
 The tool result keeps the code `sandbox_card_required` and tells the agent to

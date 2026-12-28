@@ -65,6 +65,8 @@ export type ScheduledTaskBlockerFacts = {
     deleted: boolean;
     runMode: string;
     reusableSessionId: string | null;
+    /** Whose work its runs are: the person sandbox admission checks. */
+    ownerSubjectId: string | null;
     updatedAt: Date;
     /** The stored schedule spec, unvalidated: its cadence decides when to tell the owner. */
     schedule: unknown;
@@ -173,13 +175,14 @@ function turnFailure(value: unknown): ScheduledTaskBlockerTurnFailure | null {
  * Review one schedule under its task lock (the lock run admission also takes),
  * so a decision never races a freshly accepted run or a concurrent edit.
  * Returns whether the schedule was paused and whether a notice awaits delivery.
+ * `reviewAgain` says the run is still to be reviewed, once that notice is gone.
  */
 export async function reviewScheduledTaskBlockers(
   db: Database,
   workspaceId: string,
   taskId: string,
   decide: (facts: ScheduledTaskBlockerFacts) => ScheduledTaskBlockerDecision,
-): Promise<{ paused: boolean; noticePending: boolean }> {
+): Promise<{ paused: boolean; noticePending: boolean; reviewAgain?: true }> {
   return withWorkspaceRls(db, workspaceId, async (scopedDb) =>
     scopedDb.transaction(async (tx) => {
       const exec = tx as unknown as Database;
@@ -298,6 +301,7 @@ export async function reviewScheduledTaskBlockers(
           deleted: task.deleted_at !== null,
           runMode: task.run_mode,
           reusableSessionId: task.reusable_session_id,
+          ownerSubjectId: task.owner_subject_id,
           updatedAt: new Date(task.updated_at),
           schedule:
             typeof task.schedule === "string"
@@ -360,7 +364,23 @@ export async function reviewScheduledTaskBlockers(
         (review.noticePending === "withdraw" || barred.includes(review.noticeSessionId))
       ) {
         await withdrawBarredScheduledTaskNotice(exec, workspaceId, taskId);
-        return { paused: false, noticePending: true };
+        return { paused: false, noticePending: true, reviewAgain: true };
+      }
+      // The same when an automation that starts a new chat per run told its owner
+      // in an earlier run's chat: both notices would stay open. Clearing the
+      // review as well keeps the inbox from telling the owner in between.
+      if (
+        notice !== null &&
+        review?.noticeSessionId != null &&
+        review.noticeSessionId !== notice.sessionId
+      ) {
+        await exec.execute(sql`
+          update scheduled_task_blocker_reviews
+          set state = 'clear', reason = null, message = null, blocked_run_id = null,
+            blocked_since = null, notice_pending = 'withdraw', notice_payload = null,
+            updated_at = now()
+          where workspace_id = ${workspaceId} and task_id = ${taskId}`);
+        return { paused: false, noticePending: true, reviewAgain: true };
       }
       // Without a chat for this notice the owner is told in the inbox, which
       // the trigger does once no chat carries an earlier one.

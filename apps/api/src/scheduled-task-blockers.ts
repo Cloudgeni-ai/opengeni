@@ -31,6 +31,9 @@ import { errorMessage } from "@opengeni/contracts/values";
  *   unavailable, it was refused as non-retryable, or its turn failed in a way
  *   every later run repeats), the schedule pauses itself with that reason and
  *   its owner is told once.
+ * - When its last {@link SCHEDULED_TASK_BLOCKER_STREAK} runs all failed for
+ *   want of a verified card and the organization's free sandbox time is really
+ *   used up, it pauses itself the same way.
  * - When a run fails or is skipped for a reason that may clear by itself, the
  *   owner is told once and the schedule keeps running. Only a schedule that
  *   runs at least hourly waits for {@link SCHEDULED_TASK_BLOCKER_STREAK} such
@@ -56,6 +59,9 @@ const SETTLED = new Set(["succeeded", "failed", "skipped"]);
  * resumed and finishes, or is stopped.
  */
 const SCHEDULED_PREVIOUS_RUN_PAUSED = "scheduled_previous_run_paused";
+
+/** The turn failure of a run refused a sandbox until a card is verified. */
+const SANDBOX_CARD_REQUIRED = "sandbox_card_required";
 
 type Blocker = { reason: string; text: string };
 
@@ -199,7 +205,7 @@ const TURN_FAILURE_TEXT: Record<string, FailureText> = {
   },
   // Also reported while the organization's one trial sandbox is in use, so this
   // doesn't say the trial is used up. The iOS app has no way to verify a card.
-  sandbox_card_required: {
+  [SANDBOX_CARD_REQUIRED]: {
     cause: "the organization needs a verified card to use sandboxes",
     fix: "The organization's owner can verify one on the web, under Billing in the organization settings.",
   },
@@ -344,6 +350,43 @@ export function scheduledRunHardBlocker(
     default:
       return null;
   }
+}
+
+/**
+ * The runs, newest first, that make an automation pause for want of a verified
+ * card, or null. All of its last runs since its last edit or resume must have
+ * failed with that typed code: a success, another failure, a skip or a run
+ * still going ends the count. One that only gave way to a newer run is no
+ * attempt and is left out. Pausing spares later runs, so one is due.
+ */
+function cardRequiredRuns(facts: ScheduledTaskBlockerFacts): ScheduledTaskBlockerRun[] | null {
+  const { task } = facts;
+  const last = facts.runs
+    .filter((run) => run.error !== SCHEDULED_RUN_REPLACED_BY_NEWER_RUN)
+    .slice(0, SCHEDULED_TASK_BLOCKER_STREAK);
+  return last.length === SCHEDULED_TASK_BLOCKER_STREAK &&
+    last.every(
+      (run) =>
+        run.status === "failed" &&
+        run.error === "scheduled_turn_failed" &&
+        run.turnFailure?.code === SANDBOX_CARD_REQUIRED &&
+        run.createdAt >= task.updatedAt,
+    ) &&
+    scheduledTaskBlockerCadence(task.schedule, last[0]!, task.events).laterRuns
+    ? last
+    : null;
+}
+
+function cardRequiredBlocker(
+  runs: readonly ScheduledTaskBlockerRun[],
+  events: ScheduledTaskBlockerFacts["task"]["events"],
+): Blocker {
+  const missed =
+    events && !events.once ? " Events that arrive while it is paused aren't handled." : "";
+  return {
+    reason: SANDBOX_CARD_REQUIRED,
+    text: `The last ${runs.length} ${events ? "" : "scheduled "}runs failed because the organization needs a verified card to use sandboxes and its free sandbox time is used up. Once the organization's owner has verified one on the web, under Billing in the organization settings, resume the schedule.${missed}`,
+  };
 }
 
 /** Whether the schedule itself, events aside, has another run after this one. */
@@ -519,9 +562,14 @@ function withEvents<B extends Blocker | null>(
   return blocker && { ...blocker, text: `${blocker.text}${eventsText(runs)}` };
 }
 
-/** The pure review of one schedule's newest settled scheduled run. */
+/**
+ * The pure review of one schedule's newest settled scheduled run.
+ * `cardTrialUsedUp` is asked only about an automation whose last runs all
+ * failed for want of a verified card, and pauses it by answering true.
+ */
 export function decideScheduledTaskBlocker(
   facts: ScheduledTaskBlockerFacts,
+  cardTrialUsedUp: (task: ScheduledTaskBlockerFacts["task"]) => boolean = () => false,
 ): ScheduledTaskBlockerDecision {
   const { task, review, runs } = facts;
   const blocked = review !== null && review.state !== "clear";
@@ -557,6 +605,22 @@ export function decideScheduledTaskBlocker(
       blockedSince: latest.createdAt,
       reviewedRunId: latest.id,
       notice: notice(facts, latest, "paused", hard),
+    };
+  }
+  // Before the notice check: the owner may already know the runs fail.
+  const refused = cardRequiredRuns(facts);
+  if (refused && cardTrialUsedUp(task)) {
+    const card = withEvents(cardRequiredBlocker(refused, task.events), refused);
+    const first = refused.at(-1)!;
+    return {
+      kind: "block",
+      state: "paused",
+      reason: card.reason,
+      message: card.text,
+      blockedRunId: first.id,
+      blockedSince: first.createdAt,
+      reviewedRunId: latest.id,
+      notice: notice(facts, latest, "paused", card),
     };
   }
   if (review?.state === "notified") return none(latest.id);
@@ -600,7 +664,18 @@ type Dependencies = {
   db: Database;
   bus: EventBus;
   observability?: Pick<Observability, "error"> | undefined;
+  /**
+   * Whether the organization needs a verified card for this person's work and
+   * its free sandbox time is used up, read now. Without it nothing pauses for
+   * want of a card.
+   */
+  cardTrialUsedUp?: CardTrialUsedUp | undefined;
 };
+
+export type CardTrialUsedUp = (input: {
+  accountId: string;
+  subjectId: string | null;
+}) => Promise<boolean>;
 
 function sessionMissing(error: unknown): boolean {
   return error instanceof Error && /^Session not found: /u.test(error.message);
@@ -645,6 +720,48 @@ export async function deliverScheduledTaskBlockerNotice(
   }
 }
 
+/**
+ * Review one schedule. Whether the free sandbox time is used up is read
+ * between two reviews rather than under the task lock, where it would hold a
+ * second connection. The second review reads the runs, the status and any edit
+ * or resume again, so only the card itself can be moments old.
+ */
+async function reviewOnce(deps: Dependencies, workspaceId: string, taskId: string) {
+  const { cardTrialUsedUp } = deps;
+  if (!cardTrialUsedUp) {
+    return await reviewScheduledTaskBlockers(
+      deps.db,
+      workspaceId,
+      taskId,
+      decideScheduledTaskBlocker,
+    );
+  }
+  const asked: Array<{ accountId: string; subjectId: string | null }> = [];
+  const result = await reviewScheduledTaskBlockers(deps.db, workspaceId, taskId, (facts) => {
+    const decision = decideScheduledTaskBlocker(facts, (task) => {
+      asked.push({ accountId: task.accountId, subjectId: task.ownerSubjectId });
+      return false;
+    });
+    // Leaves the run unreviewed for the second review.
+    return asked.length > 0 ? none(null) : decision;
+  });
+  const [question] = asked;
+  if (!question) return result;
+  const usedUp = await cardTrialUsedUp(question).catch((error: unknown) => {
+    deps.observability?.error("Free sandbox time unread; the schedule isn't paused for it", {
+      taskId,
+      error: errorMessage(error),
+    });
+    return false;
+  });
+  return await reviewScheduledTaskBlockers(deps.db, workspaceId, taskId, (facts) =>
+    decideScheduledTaskBlocker(
+      facts,
+      (task) => usedUp && task.ownerSubjectId === question.subjectId,
+    ),
+  );
+}
+
 /** One bounded pass over schedules with a run to review or a notice to deliver. */
 /** True when some review failed or the page was full: more may be due now. */
 export async function reviewScheduledTaskBlockerInventory(deps: Dependencies): Promise<boolean> {
@@ -652,13 +769,13 @@ export async function reviewScheduledTaskBlockerInventory(deps: Dependencies): P
   let failed = false;
   for (const candidate of candidates) {
     try {
-      await reviewScheduledTaskBlockers(
-        deps.db,
-        candidate.workspace_id,
-        candidate.id,
-        decideScheduledTaskBlocker,
-      );
+      const { reviewAgain } = await reviewOnce(deps, candidate.workspace_id, candidate.id);
       await deliverScheduledTaskBlockerNotice(deps, candidate.workspace_id, candidate.id);
+      // Its earlier notice is gone now, so the run can be reviewed.
+      if (reviewAgain) {
+        await reviewOnce(deps, candidate.workspace_id, candidate.id);
+        await deliverScheduledTaskBlockerNotice(deps, candidate.workspace_id, candidate.id);
+      }
     } catch (error) {
       failed = true;
       deps.observability?.error("Scheduled task blocker review will retry", {
