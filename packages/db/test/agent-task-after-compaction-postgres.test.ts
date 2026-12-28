@@ -15,6 +15,7 @@ import {
   run,
   search,
   settle,
+  shared,
   tasksOn,
   useAgentTaskChats,
   worker,
@@ -123,4 +124,26 @@ test("when a chat owns more than fits, the rest come as titles and then as a num
   const many = (await item(worker))!;
   expect(many.length).toBeLessThan(16_200);
   expect(many).toMatch(/\n\d+ more didn't fit\. task_read lists them\.$/);
+});
+
+test("a title that somebody else wrote since isn't shown for what the chat asked for", async () => {
+  const [parent] = await give(await begin(lead), [{ title: "All of it", owner: worker }]);
+  await search();
+  const works = (await claim(worker))!;
+  const helper = await chat();
+  const [part] = await give(works, [{ title: "A part", owner: helper }], parent);
+  const [first] = await give(works, [
+    { title: "First", owner: helper },
+    { title: "Second", owner: helper },
+  ]);
+  const line = `Open, owner chat ${helper}. Part of #1.`;
+  expect(await item(worker)).toContain(`#2 A part. ${line}`);
+  expect(await item(worker)).toContain("2 tasks given together, the first #3 (First): 2 open.");
+  for (const taskId of [part!, first!]) {
+    await shared!.admin`insert into agent_task_log
+        (account_id, workspace_id, task_id, kind, session_id)
+      values (${world.scope.accountId}, ${world.scope.workspaceId}, ${taskId}, 'changed', ${lead})`;
+  }
+  expect(await item(worker)).toContain(`\n#2. ${line}`);
+  expect(await item(worker)).toContain("2 tasks given together, the first #3: 2 open.");
 });

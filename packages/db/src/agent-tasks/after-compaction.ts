@@ -33,7 +33,8 @@ type Owned = {
 
 type Asked = {
   first: number;
-  title: string;
+  /** Null when somebody else wrote it last: the chat may not have heard of that. */
+  title: string | null;
   owner: string | null;
   above: number | null;
   total: number;
@@ -120,8 +121,16 @@ const ownedTasks = (tx: Database, { workspaceId }: AgentTaskScope, chat: string)
 async function askedGroups(tx: Database, scope: AgentTaskScope, chat: string) {
   const groups = await rawRows<Asked>(
     tx,
-    sql`select min(t.number) as first, (array_agg(t.title order by t.number))[1] as title,
-        (array_agg(t.owner_session_id order by t.number))[1] as owner, above.number as above,
+    sql`select min(t.number) as first, min(above.number) as above,
+        (select case when writer.session_id = ${chat} then its.title end
+          from agent_tasks its
+          cross join lateral (select l.session_id from agent_task_log l
+            where l.workspace_id = its.workspace_id and l.task_id = its.id
+              and l.kind in ('created', 'changed')
+            order by l.id desc limit 1) writer
+          where its.workspace_id = ${scope.workspaceId}
+            and its.id = (array_agg(t.id order by t.number))[1]) as title,
+        (array_agg(t.owner_session_id order by t.number))[1] as owner,
         count(*)::int as total, count(*) filter (where t.state = 'done')::int as done,
         count(*) filter (where t.state = 'dropped')::int as dropped,
         json_agg(t.id) filter (where t.state = 'open') as open
@@ -130,7 +139,7 @@ async function askedGroups(tx: Database, scope: AgentTaskScope, chat: string) {
       left join agent_tasks above
         on above.workspace_id = g.workspace_id and above.id = g.under_task_id
       where g.workspace_id = ${scope.workspaceId} and g.asker_session_id = ${chat}
-      group by coalesce(g.under_task_id, g.id), above.number
+      group by coalesce(g.under_task_id, g.id)
       having bool_or(t.state = 'open' and t.owner_session_id is distinct from ${chat})
       order by min(t.number)`,
   );
@@ -179,13 +188,17 @@ function ownedText(task: Owned, chat: string): { heading: string; rest: string[]
 }
 
 function askedText(group: Awaited<ReturnType<typeof askedGroups>>[number]): string {
-  const { first, title, owner, above, total, done, dropped, open, standing } = group;
+  const { first, owner, above, total, done, dropped, open, standing } = group;
+  const { title } = group;
   if (total === 1) {
     const state = standing > 0 ? "Stands still" : "Open";
     const who = owner === null ? "nobody owns it" : `owner chat ${owner}`;
-    return `#${first} ${title}. ${state}, ${who}.${above === null ? "" : ` Part of #${above}.`}`;
+    return `#${first}${title === null ? "" : ` ${title}`}. ${state}, ${who}.${above === null ? "" : ` Part of #${above}.`}`;
   }
-  const which = above === null ? `tasks from #${first} (${title})` : `tasks under #${above}`;
+  const which =
+    above === null
+      ? `tasks given together, the first #${first}${title === null ? "" : ` (${title})`}`
+      : `tasks under #${above}`;
   const states = [
     ...(done > 0 ? [`${count(done)} done`] : []),
     ...(dropped > 0 ? [`${count(dropped)} dropped`] : []),

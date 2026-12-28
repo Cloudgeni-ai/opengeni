@@ -10,11 +10,8 @@ export type AgentTaskReach = Record<"read" | "take", Ask> & {
 type Ask = (chats: string[]) => Promise<ReadonlySet<string>>;
 
 /** Chats whose rights haven't been asked. The transaction is taken back, and made again with the answer. */
-class MustAsk extends Error {
-  constructor(
-    readonly question: "read" | "take",
-    readonly chats: string[],
-  ) {
+export class MustAsk extends Error {
+  constructor(readonly chats: { read?: string[]; take?: string[] }) {
     super("An agent task names chats whose access is not known yet");
   }
 }
@@ -42,8 +39,12 @@ export async function askingWhoMayRead<T>(
       return await act(known.read, known.take);
     } catch (error) {
       if (!(error instanceof MustAsk)) throw error;
-      const allowed = await reach[error.question]!(error.chats);
-      for (const id of error.chats) known[error.question].set(id, allowed.has(id));
+      for (const question of ["read", "take"] as const) {
+        const chats = [...new Set(error.chats[question])];
+        if (chats.length === 0) continue;
+        const allowed = await reach[question]!(chats);
+        for (const id of chats) known[question].set(id, allowed.has(id));
+      }
     }
   }
 }
@@ -65,7 +66,7 @@ export function seenAgentTasks<
     for (const id of chats) if (!mayRead.has(id)) unknown.add(id);
     return false;
   });
-  if (unknown.size > 0) throw new MustAsk("read", [...unknown]);
+  if (unknown.size > 0) throw new MustAsk({ read: [...unknown] });
   return seen;
 }
 
@@ -74,14 +75,14 @@ const NUMBER = /^#?0*([1-9]\d{0,8})$/;
 /** Whether the caller may read this chat. */
 export function mayReadChat(mayRead: MayRead, chat: string): boolean {
   const may = mayRead.get(chat);
-  if (may === undefined) throw new MustAsk("read", [chat]);
+  if (may === undefined) throw new MustAsk({ read: [chat] });
   return may;
 }
 
 /** Whether this chat has the tools of tasks, without which it can't take one. */
 export function chatCanTake(canTake: CanTake, chat: string): boolean {
   const can = canTake.get(chat);
-  if (can === undefined) throw new MustAsk("take", [chat]);
+  if (can === undefined) throw new MustAsk({ take: [chat] });
   return can;
 }
 

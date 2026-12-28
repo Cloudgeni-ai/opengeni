@@ -647,3 +647,18 @@ test("a chat without the tools of tasks isn't given one, also when it goes back 
   await done(working, back);
   expect((await rows())[0]!.owner).toBe(lead);
 });
+
+test("a call asks about all the chats it names at once", async () => {
+  const owners = [await chat(), await chat(), await chat(), await chat()];
+  for (const owner of owners) await done(await begin(owner), [{ title: "Theirs" }]);
+  const asked: string[][] = [];
+  const mayRead = async (chats: string[]) => {
+    asked.push(chats);
+    return new Set(chats);
+  };
+  const items = owners.map((_, at) => ({ task: `${at + 1}`, state: "done" as const, say: "Yes" }));
+  const text = await refused(await begin(lead), items, { reach: { read: mayRead } });
+  for (const owner of owners) expect(text).toContain(`Chat ${owner} owns it.`);
+  expect(asked).toHaveLength(1);
+  expect(new Set(asked[0])).toEqual(new Set(owners));
+});

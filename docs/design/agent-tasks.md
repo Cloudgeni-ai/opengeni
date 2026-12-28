@@ -850,6 +850,10 @@ You asked for:
 #128 Review the parser change. Open, owner chat 5d1e8c02-6a47-4b19-9c3e-2f7a80b4d615.
 ```
 
+A title is there only if this chat wrote it last, since it may not have heard of another. New
+tasks that are part of none are counted by the call they came in: "3 tasks given together, the
+first #12 (Check the parser): 1 done, 2 open."
+
 ### Example 5: the chat stopped, but still owns work
 
 This is the text of the goal the server makes:
@@ -983,7 +987,8 @@ the nearest on the way up, and is told of the task below.
   text it had in a running chat until then too, since its new parameters only allow more.
 - **Turning it off** keeps the records readable for people and wakes nobody any
   more. Chats that owned tasks are told once, with the list, so nothing disappears
-  quietly.
+  quietly. A running chat that had `task` on `session_create` gets the older, narrower tool back,
+  so its cached start is lost once.
 - It can be turned on only when every worker has the version that writes down what was told. An
   older one would start the turn without that, and the chat would be told again.
 

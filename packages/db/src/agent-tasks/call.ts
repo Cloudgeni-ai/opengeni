@@ -33,6 +33,7 @@ import {
   askingWhoMayRead,
   given,
   type MayRead,
+  MustAsk,
   mayReadChat,
   seenAgentTasks,
 } from "./reach";
@@ -253,6 +254,8 @@ export class Call {
   /** What a refusal calls the tasks this call made, which are gone with it, by number. */
   private readonly madeNames = new Map<number, string>();
   private readonly faults: Refused[] = [];
+  /** Chats that items name whose access isn't known. All are asked about at once. */
+  private readonly unasked: MustAsk[] = [];
   /** The tasks that items with a fault would have changed. */
   private readonly unsure = new Set<string>();
   /** Looked up once, since many items may need the same. */
@@ -298,7 +301,7 @@ export class Call {
       });
     }
     // Without all of them, what the others are part of or need may be missing.
-    if (this.faults.length === 0) {
+    if (this.right()) {
       const mine = await this.openTasksOfMine();
       if (mine.length === 1) await this.placeUnder(mine[0]!, creations);
       lines.unshift(...(await this.create(creations)));
@@ -327,7 +330,13 @@ export class Call {
       if (!right && task) this.unsure.add((task as AgentTaskRow).id);
     }
     if (changed.length > 0) lines.push(`Changed ${changed.join(", ")}.`);
-    if (this.faults.length === 0) {
+    if (this.unasked.length > 0) {
+      throw new MustAsk({
+        read: this.unasked.flatMap(({ chats }) => chats.read ?? []),
+        take: this.unasked.flatMap(({ chats }) => chats.take ?? []),
+      });
+    }
+    if (this.right()) {
       const circle = await agentTaskCircle(tx, scope, waits);
       if (circle) {
         const names = await this.namesOf(circle.slice(0, 10));
@@ -341,13 +350,18 @@ export class Call {
     return lines.join("\n");
   }
 
-  /** Notes what is wrong with an item, and goes on with the next. */
+  private right(): boolean {
+    return this.faults.length + this.unasked.length === 0;
+  }
+
+  /** Notes what is wrong with an item, or not known yet, and goes on with the next. */
   private async trying(act: () => Promise<void>): Promise<boolean> {
     try {
       await act();
       return true;
     } catch (error) {
       if (error instanceof Refused) this.faults.push(error);
+      else if (error instanceof MustAsk) this.unasked.push(error);
       else if (!(error instanceof Follows)) throw error;
       return false;
     }

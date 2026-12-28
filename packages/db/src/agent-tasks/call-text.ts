@@ -54,7 +54,7 @@ export const agentTaskRefusals = {
   not_yours: (task: Name, owner: string | null) =>
     `${task} isn't yours, so you can't close it as done.${owner === null ? "" : ` Chat ${owner} owns it. If you have a result, send it to that chat with session_queue_message.`}`,
   not_yours_any_more: (task: Name) =>
-    `${task} was given to you again after you last read it. End your turn, and it comes with your next one.`,
+    `${task} was given to you, or given again, after you were last told of it. End your turn, and it comes with your next one.`,
   may_not_change: (task: Name, asker: string | null) =>
     `Only a chat that asked for ${task} may change its title, text, needs or place, or open it again.${tell("something should change", asker)}`,
   may_not_give: (task: Name, asker: string | null) =>
