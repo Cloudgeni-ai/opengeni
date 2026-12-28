@@ -2078,23 +2078,73 @@ The deployment's OpenRouter key offers no models by default. Until December
 
 - **A deployment with only `OPENGENI_OPENROUTER_API_KEY`** still starts, and the
   API and workers log that the key offers no models. Add a provider, for example
-  `OPENGENI_OPENAI_API_KEY`, or list your own OpenRouter models.
+  `OPENGENI_OPENAI_API_KEY`, or list your own OpenRouter models (example below).
 - **A chat or scheduled task that names the removed model** is refused and asks
   for another model. It is never switched silently, and the id is never sent to
   OpenAI or Azure.
 - **`OPENGENI_OPENAI_MODEL` set to the removed model** logs a warning at start.
   Set it to a model you offer.
-- **Older cost policies and notes** that name the model still load.
+- **A scheduled task that names no model** skips its runs while no provider is
+  ready, for example without any key or while the only subscription needs a new
+  sign-in. It stays active, its owner is told, and runs start again once a
+  provider is ready.
+- **Older cost policies, notes, credit promotions and
+  `OPENGENI_CREDITS_DEFAULT_MODEL`** that name the model still load.
 - **A workspace's own OpenRouter connection** is unchanged.
 
 To offer OpenRouter models with the deployment's key, list them as
 `openrouterModels` in `OPENGENI_MANAGED_MODELS_JSON` (`code` mode) or in the
 deployment catalog (`database` mode). Production never mirrors `GET /models`,
-and the v1 schema accepts `:free` slugs only. The provider settles through the
-deployment's OpenRouter account and appears in the Opengeni picker group, while
-`OPENGENI_MODEL_COST_POLICY_JSON` independently decides whether the workspace
-sees `free` or `credits`. With `credits`, managed billing also requires a
-separate `OPENGENI_MODEL_PRICING_JSON` entry.
+and the v1 schema accepts `:free` slugs only. Without a cost policy entry a
+listed model costs credits, so a free one needs both settings:
+
+```bash
+OPENGENI_MANAGED_MODELS_JSON='{
+  "openrouterModels": [
+    {
+      "upstreamModelId": "vendor/model:free",
+      "label": "My model",
+      "shortLabel": "My model",
+      "aliases": [],
+      "capabilities": {
+        "reasoning": { "upstream": "unknown", "runnable": false, "efforts": [], "defaultEffort": null, "required": false },
+        "functionCalling": { "upstream": "supported", "runnable": true },
+        "structuredOutput": { "upstream": "unknown", "runnable": false },
+        "hostedTools": {
+          "webSearch": { "upstream": "unknown", "runnable": false },
+          "xSearch": { "upstream": "unknown", "runnable": false },
+          "codeExecution": { "upstream": "unknown", "runnable": false },
+          "imageGeneration": { "upstream": "unknown", "runnable": false }
+        },
+        "inputModalities": ["text"],
+        "inputFileMediaTypes": [],
+        "outputModalities": ["text"],
+        "transports": {
+          "sse": { "upstream": "supported", "runnable": true },
+          "responsesWebSocket": { "upstream": "unknown", "runnable": false },
+          "realtimeAudio": { "upstream": "unsupported", "runnable": false }
+        },
+        "latencyModes": [{ "id": "standard", "upstream": "unknown", "runnable": true }]
+      },
+      "contextWindowTokens": 131072,
+      "effectiveContextWindowTokens": 117964,
+      "autoCompactTokenLimit": 100000
+    }
+  ]
+}'
+OPENGENI_MODEL_COST_POLICY_JSON='{"openrouter/vendor/model:free":"free"}'
+OPENGENI_OPENAI_MODEL=openrouter/vendor/model:free
+```
+
+Replace `vendor/model:free`, the labels and the token limits with those of a
+model on OpenRouter, and mark a capability `runnable` only if that model
+supports it.
+
+The provider settles through the deployment's OpenRouter account and appears in
+the Opengeni picker group, while `OPENGENI_MODEL_COST_POLICY_JSON`
+independently decides whether the workspace sees `free` or `credits`. With
+`credits`, managed billing also requires a separate
+`OPENGENI_MODEL_PRICING_JSON` entry.
 
 The generic dispatch path can carry future reviewed deployment OpenRouter chat
 models, but paid deployment-managed OpenRouter membership is intentionally not
@@ -2951,7 +3001,7 @@ current funding, independently of provider availability.
 
 ## Default model for new work
 
-The deployment default (for example the free OpenRouter model) stays in the
+The deployment default (for example `gpt-6-sol`) stays in the
 catalog, but it is only the last resort for new work that names no model. The
 server resolves the default in `packages/core/src/default-session-model.ts`,
 first match wins:

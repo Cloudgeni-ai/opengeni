@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  assertTurnExecutionPolicyMatchesConfigV1,
   calculateModelUsageCostBreakdown,
   configuredModelListPricingSchedules,
   configuredModelPricing,
@@ -7,7 +8,9 @@ import {
   getSettings,
   ORGANIZATION_AZURE_OPENAI_MODEL_ID_PREFIX,
   ORGANIZATION_OPENAI_MODEL_ID_PREFIX,
+  resolveTurnExecutionPolicyV1,
   servedModelPricingSchedules,
+  TurnExecutionPolicyDefinitionMismatchError,
   withOrganizationDirectCatalogProvider,
   type Settings,
 } from "../src";
@@ -103,6 +106,51 @@ describe("GPT-5.6 Sol", () => {
       const settings = { ...provider, modelPricingJson: JSON.stringify(own) };
       expect(servedModelPricingSchedules(settings)[id]).toEqual({ default: own[id]! });
     }
+  });
+
+  test("a registry provider that calls OpenAI beside a built-in Azure pays OpenAI's price", () => {
+    const settings: Settings = {
+      ...azure,
+      openaiModel: "gpt-6-sol",
+      openaiAllowedModels: "gpt-6-sol",
+      modelProvidersJson: JSON.stringify([
+        {
+          id: "direct-openai",
+          label: "OpenAI",
+          kind: "api-key",
+          api: "responses",
+          baseUrl: "https://api.openai.com/v1",
+          apiKey: "key",
+          models: [{ id }],
+        },
+      ]),
+    };
+    expect(servedModelPricingSchedules(settings)[id]).toEqual(openaiSchedule);
+  });
+
+  // An accepted turn may wait or recover across the upgrade under a definition
+  // that is only recomputed when it is checked.
+  test("turns accepted under an older definition still run", () => {
+    const expected = { modelId: id, reasoningEffort: "medium" as const };
+    const accept = (settings: Settings) =>
+      resolveTurnExecutionPolicyV1(settings, {
+        modelId: id,
+        requestedModelId: id,
+        modelSource: "explicit",
+        reasoningEffort: "medium",
+        reasoningSource: "explicit",
+      });
+    const current = accept(openai);
+    const olderLimit = accept({ ...openai, modelToolOutputTruncationTokens: 10_000 });
+    const older = { ...current, definitionVersion: olderLimit.definitionVersion };
+    expect(older.definitionVersion).not.toBe(current.definitionVersion);
+    expect(() => assertTurnExecutionPolicyMatchesConfigV1(openai, older, expected)).not.toThrow();
+
+    // An operator's equal price is that operator's own declaration.
+    const own = { ...openai, modelPricingJson: JSON.stringify({ [id]: openaiSchedule.default }) };
+    expect(() => assertTurnExecutionPolicyMatchesConfigV1(own, older, expected)).toThrow(
+      TurnExecutionPolicyDefinitionMismatchError,
+    );
   });
 
   // The digests the previous release computes. Old and new processes accept

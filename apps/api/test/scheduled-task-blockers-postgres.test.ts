@@ -250,6 +250,27 @@ test("a daily schedule tells its owner on the first refused run, once, without p
   expect(await notices(sessionId)).toHaveLength(1);
 });
 
+test("a schedule skipped because no model provider is ready stays active and its owner is told", async () => {
+  const { task, sessionId } = await scheduleInChat();
+  await refuse(task, "scheduled_model_unavailable", true);
+  await review();
+  const posted = await notices(sessionId);
+  expect(posted).toHaveLength(1);
+  expect(posted[0]?.payload).toMatchObject({ title: "Schedule needs attention" });
+  expect(String(posted[0]?.payload.body)).toContain(
+    "The last scheduled run was skipped because no model provider is ready to use. Runs start again once that clears.",
+  );
+  expect((await getScheduledTask(client.db, workspace.workspaceId, task.id))?.status).toBe(
+    "active",
+  );
+  // A task whose own model is gone still pauses: it needs an edit.
+  await refuse(task, "scheduled_model_unavailable", false);
+  await review();
+  expect((await getScheduledTask(client.db, workspace.workspaceId, task.id))?.status).toBe(
+    "paused",
+  );
+});
+
 /** A run whose turn failed, settled as the turn's settlement records it (2074). */
 async function turnFailed(task: ScheduledTask, turnFailure: Record<string, unknown>) {
   await shared.admin.begin(async (sql) => {

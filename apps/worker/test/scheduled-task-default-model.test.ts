@@ -319,7 +319,13 @@ describe("scheduled occurrences without a model use the resolved default", () =>
     const refused = await dispatch({ openaiApiKey: undefined });
     expect(refused.action).not.toBe("start");
     const [run] = await listScheduledTaskRuns(client.db, grant.workspaceId, report, 1);
-    expect(run).toMatchObject({ error: "scheduled_model_unavailable", sessionId: null });
+    // Skipped, not failed: a later run needs no change to the task.
+    expect(run).toMatchObject({
+      status: "skipped",
+      error: "scheduled_model_unavailable",
+      sessionId: null,
+      admissionRefusal: { reason: "scheduled_model_unavailable", retryable: true },
+    });
 
     // The same task runs once the provider has its key.
     expect((await dispatch({ openaiApiKey: "test-key" })).action).toBe("start");

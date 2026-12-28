@@ -3,6 +3,7 @@ import { CODEX_MODEL_ID_PREFIX } from "@opengeni/codex/constants";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
 import { BEDROCK_MODEL_ID_PREFIX, bedrockModelsRevision } from "../bedrock";
 import { configuredModelPricingSchedules } from "../billing/pricing-schedules";
+import { defaultModelPricing } from "../billing/reviewed-pricing";
 import { splitCsv, uniqueValues } from "../settings/env-values";
 import { copyPlainData, memoizedSettingsJson } from "../settings/json-cache";
 import type { Settings } from "../settings/schema";
@@ -375,6 +376,11 @@ export function resolveModelProvider(
   if (!provider) {
     return undefined;
   }
-  // The catalog is shared; the caller gets a model of its own.
-  return { provider, model: copyPlainData(model, new Map(), false) as ConfiguredModel };
+  // The catalog is shared; the caller gets a model of its own. Only a built-in
+  // price stays the same object: that is how `definitionPricing` tells it from
+  // an operator's equal price when an older definition is recomputed.
+  const shared = new Map<object, unknown>();
+  if (model.pricing && model.pricing === defaultModelPricing[model.upstreamModelId])
+    shared.set(model.pricing, model.pricing);
+  return { provider, model: copyPlainData(model, shared, false) as ConfiguredModel };
 }

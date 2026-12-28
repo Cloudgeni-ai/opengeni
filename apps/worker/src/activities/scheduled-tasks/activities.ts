@@ -387,12 +387,14 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         task.agentConfig.model || targetSessionExecutionBase
           ? null
           : await resolveScheduledTaskDefaultModel(db, settings, task);
-      // No model provider is set up, so no model can run. Refuse as a new chat
+      // No model provider is ready, so no model can run. Refuse as a new chat
       // does instead of starting a run that fails inside the provider client.
+      // The task names no model, so nothing about it needs a change: later
+      // occurrences run once a provider has its key or sign-in again.
       if (resolvedDefault?.missingCredential) {
         return await refuseAdmission(
           "scheduled_model_unavailable",
-          false,
+          true,
           `model is not selectable: ${resolvedDefault.model}`,
         );
       }

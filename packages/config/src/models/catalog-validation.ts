@@ -22,6 +22,7 @@ import {
   configuredOpenRouterCatalogModels,
   configuredOpperCatalogModels,
   isRemovedOpenRouterModelId,
+  namesRemovedOpenRouterModel,
   openRouterKeyHasNoModelList,
 } from "./gateway-catalogs";
 import { configuredModelDefinitions } from "./live-definitions";
@@ -180,6 +181,12 @@ export function validateModelCatalogSettings(
     ...Object.values(policy.offers).flatMap((offer) => offer.eligibleModelIds ?? []),
   ]);
   for (const modelId of promotionalModelIds) {
+    if (namesRemovedOpenRouterModel(modelId) && !models.some((model) => model.id === modelId)) {
+      warnRemovedOpenRouterModelOnce(
+        `OPENGENI_CREDIT_PROMOTION_POLICY_JSON names ${modelId}, which is no longer included in Opengeni. Remove it from the policy.`,
+      );
+      continue;
+    }
     if (!models.some((model) => model.id === modelId && model.cost === "credits")) {
       throw new Error(
         `Promotional credit model ${modelId} must be a canonical credits-billed model in the catalog`,
@@ -194,7 +201,7 @@ export function validateModelCatalogSettings(
   );
   if (openRouterKeyHasNoModelList(settings)) {
     warnRemovedOpenRouterModelOnce(
-      "OPENGENI_OPENROUTER_API_KEY offers no models: Opengeni no longer includes a free OpenRouter model. Chats need another model provider, such as OPENGENI_OPENAI_API_KEY or your own OpenRouter model list (docs/model-providers.md).",
+      "OPENGENI_OPENROUTER_API_KEY offers no models: Opengeni no longer includes a free OpenRouter model. Chats need another model provider, such as OPENGENI_OPENAI_API_KEY or your own OpenRouter models with their cost policy (docs/model-providers.md).",
     );
   }
   if (!defaultCatalogModels.some((model) => model.id === defaultModelId)) {
@@ -227,7 +234,11 @@ export function validateModelCatalogSettings(
   ) {
     const creditsDefaultId = canonicalizeConfiguredModelId(settings, settings.creditsDefaultModel);
     const creditsDefault = models.find((model) => model.id === creditsDefaultId);
-    if (creditsDefault?.cost !== "credits") {
+    if (!creditsDefault && namesRemovedOpenRouterModel(creditsDefaultId)) {
+      warnRemovedOpenRouterModelOnce(
+        `OPENGENI_CREDITS_DEFAULT_MODEL ${settings.creditsDefaultModel} is no longer included in Opengeni, so another credits model is used. Set it to a model you offer.`,
+      );
+    } else if (creditsDefault?.cost !== "credits") {
       throw new Error(
         `OPENGENI_CREDITS_DEFAULT_MODEL ${settings.creditsDefaultModel} is not a credits-billed model in the resolved model catalog`,
       );
@@ -265,7 +276,7 @@ export function validateModelCatalogSettings(
   }
   if (settings.modelCatalogSource === "code") {
     for (const productId of Object.keys(costPolicy)) {
-      if (!deploymentProductIds.has(productId)) {
+      if (!deploymentProductIds.has(productId) && !namesRemovedOpenRouterModel(productId)) {
         throw new Error(
           `OPENGENI_MODEL_COST_POLICY_JSON references unknown deployment model ${productId}`,
         );
@@ -273,7 +284,7 @@ export function validateModelCatalogSettings(
     }
   }
   for (const productId of Object.keys(notes)) {
-    if (!noteProductIds.has(productId)) {
+    if (!noteProductIds.has(productId) && !namesRemovedOpenRouterModel(productId)) {
       throw new Error(`OPENGENI_MODEL_NOTES_JSON references unknown catalog model ${productId}`);
     }
   }

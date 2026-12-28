@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEFAULT_OPENROUTER_MODEL_ID,
@@ -41,8 +42,23 @@ function startupWarnings(env: Record<string, string>): string {
     cwd: join(import.meta.dir, ".."),
     env: { PATH: process.env.PATH ?? "", ...env },
   });
-  expect(run.exitCode).toBe(0);
-  return run.stderr.toString();
+  const stderr = run.stderr.toString();
+  expect(run.exitCode, stderr).toBe(0);
+  return stderr;
+}
+
+/** The copyable example in docs/model-providers.md. */
+function documentedOpenRouterExample(): {
+  openrouterModels: { upstreamModelId: string }[];
+  costPolicy: Record<string, string>;
+} {
+  const docs = readFileSync(join(import.meta.dir, "../../../docs/model-providers.md"), "utf8");
+  const value = (name: string) =>
+    JSON.parse(docs.match(new RegExp(`^${name}='(\\{"?[^']*openrouter[^']*)'$`, "m"))![1]!);
+  return {
+    openrouterModels: value("OPENGENI_MANAGED_MODELS_JSON").openrouterModels,
+    costPolicy: value("OPENGENI_MODEL_COST_POLICY_JSON"),
+  };
 }
 
 const admit = (settings: Settings, modelId: string) =>
@@ -139,6 +155,85 @@ describe("the removed free OpenRouter model", () => {
       ).not.toThrow();
     }
   });
+
+  test("an operator's own OpenRouter list loads, also beside old settings that name it", () => {
+    const [listed] = documentedOpenRouterExample().openrouterModels;
+    const example = documentedOpenRouterExample();
+    const id = `openrouter/${listed!.upstreamModelId}`;
+    const env = {
+      OPENGENI_OPENROUTER_API_KEY: "openrouter-test-key",
+      OPENGENI_OPENAI_MODEL: id,
+      OPENGENI_MANAGED_MODELS_JSON: JSON.stringify({ openrouterModels: example.openrouterModels }),
+      OPENGENI_MODEL_COST_POLICY_JSON: JSON.stringify(example.costPolicy),
+    };
+    expect(openrouterModels(load(env))).toMatchObject([{ id, cost: "free" }]);
+    const old = Object.fromEntries(REMOVED_IDS.map((removed) => [removed, "free"]));
+    for (const extra of [
+      { OPENGENI_MODEL_COST_POLICY_JSON: undefined },
+      { OPENGENI_OPENAI_API_KEY: "openai-test-key" },
+      {
+        OPENGENI_MODEL_COST_POLICY_JSON: JSON.stringify({ ...old, ...example.costPolicy }),
+        OPENGENI_MODEL_NOTES_JSON: JSON.stringify(old),
+      },
+    ]) {
+      expect(openrouterModels(load({ ...env, ...extra })).map((model) => model.id)).toEqual([id]);
+    }
+    const empty = { ...env, OPENGENI_MANAGED_MODELS_JSON: '{"openrouterModels":[]}' };
+    expect(
+      openrouterModels(
+        load({
+          ...empty,
+          OPENGENI_OPENAI_API_KEY: "openai-test-key",
+          OPENGENI_OPENAI_MODEL: "gpt-6-sol",
+          OPENGENI_MODEL_COST_POLICY_JSON: undefined,
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("other unknown ids in a cost policy or note still stop the start", () => {
+    for (const name of ["OPENGENI_MODEL_COST_POLICY_JSON", "OPENGENI_MODEL_NOTES_JSON"]) {
+      expect(() =>
+        load({
+          OPENGENI_OPENAI_API_KEY: "openai-test-key",
+          [name]: JSON.stringify({ "openrouter/example/unknown:free": "free" }),
+        }),
+      ).toThrow(name);
+    }
+  });
+
+  test("a credit promotion or credits default that names it starts with a warning", () => {
+    const base = {
+      OPENGENI_OPENAI_API_KEY: "openai-test-key",
+      OPENGENI_OPENROUTER_API_KEY: "openrouter-test-key",
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+      OPENGENI_BILLING_MODE: "stripe",
+      OPENGENI_STRIPE_SECRET_KEY: "sk_test_example",
+      OPENGENI_STRIPE_WEBHOOK_SECRET: "whsec_example",
+    };
+    for (const id of REMOVED_IDS) {
+      const promotion = {
+        ...base,
+        OPENGENI_CREDIT_PROMOTION_POLICY_JSON: JSON.stringify({
+          defaultModelIds: [id],
+          offers: {},
+        }),
+      };
+      expect(startupWarnings(promotion)).toContain(
+        `OPENGENI_CREDIT_PROMOTION_POLICY_JSON names ${id}`,
+      );
+      expect(startupWarnings({ ...base, OPENGENI_CREDITS_DEFAULT_MODEL: id })).toContain(
+        `OPENGENI_CREDITS_DEFAULT_MODEL ${id} is no longer included`,
+      );
+    }
+    expect(() =>
+      load({ ...base, OPENGENI_CREDITS_DEFAULT_MODEL: "openrouter/example/unknown:free" }),
+    ).toThrow("OPENGENI_CREDITS_DEFAULT_MODEL");
+  }, 30_000);
 
   test("a workspace's own OpenRouter connection keeps the model and paid custom models", () => {
     const settings = load({

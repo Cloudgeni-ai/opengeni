@@ -137,6 +137,11 @@ const REMOVED_OPENROUTER_MODEL_IDS: ReadonlySet<string> = new Set(
   ]),
 );
 
+/** Settings that still name the removed model are ignored instead of stopping the start. */
+export function namesRemovedOpenRouterModel(modelId: string): boolean {
+  return REMOVED_OPENROUTER_MODEL_IDS.has(modelId);
+}
+
 /**
  * Whether an id names the model the deployment's OpenRouter key offered until
  * it was removed. Such an id must not reach OpenAI or Azure instead. A custom
