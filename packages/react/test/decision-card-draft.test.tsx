@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import {
   OpenGeniApiError,
   type AnswerDecisionCardRequest,
@@ -24,7 +24,7 @@ import {
   useUnsentToolReviews,
 } from "../src/tool-review-unsent-model";
 import { createDecisionCardsFixture } from "../src/testing/decision-cards-fixture";
-import { actRun, flush, registerDom, renderHook } from "./render-hook";
+import { actRun, registerDom, renderHook } from "./render-hook";
 
 /*
  * The person's own version of a card's draft goes with exactly the answer they
@@ -38,11 +38,34 @@ const MINE = "Hi Ida,\n\nThree months, please.";
 const ME = "user:reader";
 const yes = { kind: "answer", answer: "yes" } as const;
 
+/** The time goes by at once, and what it set off is done. */
+const pass = (ms: number) =>
+  actRun(async () => {
+    jest.advanceTimersByTime(ms);
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+  });
+
+/** A read, with the time the made-up server takes; one that is under way is waited for first. */
+async function read(begin: () => Promise<unknown>) {
+  const reading = { done: false };
+  void begin().then(() => (reading.done = true));
+  for (let turn = 0; turn < 10 && !reading.done; turn += 1) await pass(1_000);
+  expect(reading.done).toBe(true);
+}
+
 const closing: (() => void | Promise<void>)[] = [];
+// React loads with the first hook, and must find the real clock.
+beforeAll(async () => {
+  await (await renderHook(() => null, undefined)).unmount();
+});
+beforeEach(() => {
+  jest.useFakeTimers();
+});
 afterEach(async () => {
   for (const close of closing.splice(0)) await close();
   clearToolReviewDrafts();
   clearUnsentToolReviews();
+  jest.useRealTimers();
 });
 
 function memory(): DecisionCardStorage {
@@ -62,7 +85,7 @@ async function open(
   prepare?.(fixture.client);
   const store = new DecisionStackStore({ client: fixture.client, subjectId: ME, storage });
   closing.push(() => store.stop());
-  await store.start();
+  await read(() => store.start());
   const email = () => store.getSnapshot().everywhere.find((each) => each.id === "email")!;
   const { answers, ...rest } = fixture;
   return { ...rest, answers, store, email };
@@ -104,7 +127,7 @@ test("two devices: the first version counts, and the second is handed back whole
   asked = email();
   await change(asked);
   expect(await actRun(() => store.move(asked, yes))).toBe(true);
-  await flush(DECISION_CARD_UNDO_MS + 100);
+  await pass(DECISION_CARD_UNDO_MS + 100);
   const [lost, ...more] = store.getSnapshot().lost;
   expect(more).toEqual([]);
   const { did, instead, words } = decisionCardLostWords(lost!, t);
@@ -112,7 +135,7 @@ test("two devices: the first version counts, and the second is handed back whole
   expect(instead).toContain("With changes to the text");
   expect(words).toBe(`To: ${DRAFT.to}\nSubject: ${DRAFT.subject}\n\n${MINE}`);
   // Told once: not again as a version that was never sent.
-  await actRun(() => store.refresh());
+  await read(() => store.refresh());
   const unsent = await renderHook(() => useUnsentToolReviews({ scope: undefined }), undefined);
   closing.push(unsent.unmount);
   expect(unsent.result.current).toEqual([]);
@@ -124,7 +147,7 @@ test("answered on another device while they write: they hear it, and can copy th
   await change(email());
   expect(store.unsentCount()).toBe(1);
   answerForThem("email");
-  await actRun(() => store.refresh());
+  await read(() => store.refresh());
   const unsent = await renderHook(() => useUnsentToolReviews({ scope: sessionId }), undefined);
   closing.push(unsent.unmount);
   expect(unsent.result.current).toHaveLength(1);
@@ -143,13 +166,13 @@ test("pressed without a connection, their version goes out from the next start o
   await change(first.email());
   first.setOnline(false);
   await actRun(() => first.store.move(first.email(), yes));
-  await flush(DECISION_CARD_UNDO_MS + 600);
+  await pass(DECISION_CARD_UNDO_MS + 600);
   expect(first.answers).toEqual([]);
   first.store.stop();
-  clearToolReviewDrafts();
+  await actRun(() => clearToolReviewDrafts());
 
   const next = await open(undefined, storage);
-  await flush(1_000);
+  await pass(1_000);
   expect(next.answers).toMatchObject([{ answer: "yes", draft: { ...DRAFT, text: MINE } }]);
 });
 
@@ -157,7 +180,7 @@ test("a no takes no version along; words do", async () => {
   const { answers, email, store } = await open();
   await change(email());
   await actRun(() => store.move(email(), { kind: "answer", answer: "no" }));
-  await flush(DECISION_CARD_UNDO_MS + 600);
+  await pass(DECISION_CARD_UNDO_MS + 600);
   expect(answers).toHaveLength(1);
   expect(answers[0]).not.toHaveProperty("draft");
 
@@ -166,7 +189,7 @@ test("a no takes no version along; words do", async () => {
   await actRun(() =>
     other.store.move(other.email(), { kind: "answer", answer: "words", text: "Better?" }),
   );
-  await flush(DECISION_CARD_UNDO_MS + 600);
+  await pass(DECISION_CARD_UNDO_MS + 600);
   expect(other.answers).toMatchObject([
     { answer: "words", text: "Better?", draft: { ...DRAFT, text: MINE } },
   ] satisfies Partial<AnswerDecisionCardRequest>[]);
