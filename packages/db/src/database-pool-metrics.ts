@@ -105,8 +105,7 @@ export function countUnansweredQueries(
       labels: { pool, outcome },
       amount,
     });
-  // Shown from the start: the first one counted is an increase, and a pool
-  // without these is one that isn't checked.
+  // Shown from the start, so the first one counted is an increase.
   for (const outcome of UNANSWERED_QUERY_OUTCOMES) count(outcome, 0);
   return {
     unansweredQueries: {

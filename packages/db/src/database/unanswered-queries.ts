@@ -37,7 +37,16 @@ export type UnansweredQueryListener = {
   stopped?: (reason: UnansweredQueryStop) => void;
 };
 
-type Waiting = ReturnType<postgres.Sql["unanswered"]>[number];
+/** Written out: the published postgres.js types lack `unanswered`. */
+type Waiting = {
+  connection: number;
+  received: number;
+  pid: number;
+  ageMs: number;
+  host: string | undefined;
+  address: string | undefined;
+  port: number | undefined;
+};
 
 /** What the monitor needs of a pool. */
 export type WatchedPool = {
