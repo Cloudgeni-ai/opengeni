@@ -1061,7 +1061,8 @@ fn room_that_goes_while_the_host_is_above_its_low_watermark_asks_nobody() {
 
 #[test]
 fn one_still_brought_down_is_asked_just_before_the_last_call() {
-    // 300 MiB a second leaves 1.4 GiB, more than four seconds, then 620.
+    // 300 MiB a second leaves 1.4 GiB, more than four seconds, then 350 at
+    // 600 MiB a second.
     // Nothing is available long before, where the VMs are slowed well below
     // the wall.
     let mut rig = Rig::new();
@@ -1072,7 +1073,7 @@ fn one_still_brought_down_is_asked_just_before_the_last_call() {
     assert_eq!(shrinks(&rig.near(0, 1148 * MIB, 0)), []);
     rig.at(4);
     rig.read(1, 9 * GIB, 0, 0, 0, None, true);
-    let actions = rig.near(0, 620 * MIB, 0);
+    let actions = rig.near(0, 350 * MIB, 0);
     assert_eq!(shrinks(&actions).len(), 1, "{actions:?}");
     assert_eq!(ended(&actions), []);
 }
@@ -1096,29 +1097,32 @@ fn the_wall_read_between_two_samples_is_enough_to_ask_and_to_end() {
     let (asked, done) = (asked.unwrap(), done.unwrap());
     assert!(asked < done, "asked at {asked}, ended at {done}");
     assert!(
-        1448 - done * 150 >= 500,
-        "most of a second was left for its memory to come back: ended at {done}"
+        1448 - done * 150 >= 200,
+        "a third of a second was left for its memory to come back: ended at {done}"
     );
 }
 
 #[test]
 fn growth_that_stops_in_time_costs_a_borrower_still_brought_down_nothing() {
-    // The neighbour takes 1 GiB, 150 MiB a second, and stops with 420 MiB
+    // The neighbour takes 1 GiB, at whatever rate, and stops with 420 MiB
     // of room left; the kernel has not begun to take from the borrower.
-    let mut rig = Rig::new();
-    rig.running(1, GIB, 16 * GIB, 9 * GIB, true);
-    rig.running(2, 8 * GIB, 8 * GIB, 2 * GIB, true);
-    for look in 0..60_u64 {
-        rig.now = At::from_duration(Duration::from_millis(look * 250));
-        let room = (1444 - (look * 75 / 2).min(1024)) * MIB;
-        let actions = if look % 4 == 0 {
-            rig.read(1, 9 * GIB, 0, 0, 0, None, true);
-            rig.near(room - 128 * MIB, room, 0)
-        } else {
-            rig.look(room, 0)
-        };
-        assert_eq!(shrinks(&actions), [], "at look {look}");
-        assert_eq!(ended(&actions), [], "at look {look}");
+    for rate in [100, 150, 300, 500, 700, 1000, 4000_u64] {
+        let mut rig = Rig::new();
+        rig.running(1, GIB, 16 * GIB, 9 * GIB, true);
+        rig.running(2, 8 * GIB, 8 * GIB, 2 * GIB, true);
+        for look in 0..60_u64 {
+            rig.now = At::from_duration(Duration::from_millis(look * 250));
+            let grown = (look.saturating_sub(10) * rate / 4).min(1024);
+            let room = (1444 - grown) * MIB;
+            let actions = if look % 4 == 0 {
+                rig.read(1, 9 * GIB, 0, 0, 0, None, true);
+                rig.near(room - 128 * MIB, room, 0)
+            } else {
+                rig.look(room, 0)
+            };
+            assert_eq!(shrinks(&actions), [], "{rate} MiB/s, look {look}");
+            assert_eq!(ended(&actions), [], "{rate} MiB/s, look {look}");
+        }
     }
 }
 
@@ -1160,32 +1164,32 @@ fn a_guest_that_freed_enough_keeps_its_vm_until_that_is_due_if_the_room_lasts() 
         })
     };
     // Too little to wait for: the last call as for any other.
-    let little = ends(64 * MIB, 1200, 100).unwrap();
+    let little = ends(64 * MIB, 1100, 100).unwrap();
     // Gone before the memory is due: the VM ends in time.
     let short = ends(3 * GIB, 1000, 140).unwrap();
     // It lasts just long enough, and the memory never comes.
-    let enough = ends(3 * GIB, 1200, 100).unwrap();
-    assert!(little <= 8, "{little}");
+    let enough = ends(3 * GIB, 1100, 100).unwrap();
+    assert!(little <= 9, "{little}");
     assert!(short <= 6, "{short}");
-    assert!((9..=11).contains(&enough), "{enough}");
+    assert!((10..=11).contains(&enough), "{enough}");
     // Comes, or the growth stops: it keeps its VM.
     assert_eq!(ends(3 * GIB, 1200, 0), None);
 }
 
 #[test]
-fn kept_cache_dropped_at_the_last_call_has_half_a_second_to_show() {
+fn kept_cache_dropped_at_the_last_call_has_one_more_look_to_show() {
     let mut rig = Rig::new();
     assert_eq!(shrinks(&falling(&mut rig, 400, false)).len(), 1);
     let mut look = |millis: u64, room: u64, kept: u64| {
         rig.now = At::from_duration(Duration::from_millis(millis));
         rig.look(room * MIB, kept)
     };
-    let actions = look(3000, 500, 2 * GIB);
+    let actions = look(3000, 280, 2 * GIB);
     assert_eq!(asks_for_cache(&actions), [1]);
     assert_eq!(ended(&actions), []);
-    assert_eq!(ended(&look(3250, 400, 2 * GIB)), []);
+    assert_eq!(ended(&look(3100, 260, 2 * GIB)), []);
     // Read back, or never dropped: it does not wait again.
-    assert_eq!(ended(&look(3500, 300, 2 * GIB)), [1]);
+    assert_eq!(ended(&look(3250, 200, 2 * GIB)), [1]);
 }
 
 #[test]
@@ -1206,10 +1210,10 @@ fn a_vm_whose_guest_does_not_answer_is_ended_while_its_memory_can_still_come_bac
     rig.at(3);
     rig.uses(1, 9 * GIB, 0, 0, 0);
     assert_eq!(ended(&rig.near(600 * MIB, 1100 * MIB, 0)), []);
-    // One second left, whatever is still available.
+    // Half a second left, whatever is still available.
     rig.at(4);
     rig.uses(1, 9 * GIB, 0, 0, 0);
-    let actions = rig.near(300 * MIB, 448 * MIB, 0);
+    let actions = rig.near(150 * MIB, 250 * MIB, 0);
     assert_eq!(ended(&actions), [1], "the one that borrowed");
     // One at a time: its memory is on its way back.
     rig.running(3, GIB, 16 * GIB, 9 * GIB, true);

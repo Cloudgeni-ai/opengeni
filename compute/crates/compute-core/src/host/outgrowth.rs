@@ -78,8 +78,13 @@ use crate::policy::Outgrowth;
 use crate::sandbox::{Health, Sandbox};
 use crate::time::At;
 
-/// How long dropping cache is given to show as room.
+/// How long dropping cache is given to show as room before a guest is
+/// asked.
 const CACHE_DROPS: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long at the last call, where there is no time for more than the next
+/// look at the wall.
+const CACHE_DROPS_LAST: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// How a running VM uses memory beyond what its resident size says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -686,7 +691,7 @@ impl Host {
                     .cache_dropped
                     .is_none_or(|at| read > at || rush != Rush::None)
         });
-        if under_way || !read || self.cache_dropping() {
+        if under_way || !read || self.cache_dropping(CACHE_DROPS) {
             return;
         }
         let short = self
@@ -803,10 +808,10 @@ impl Host {
 
     /// Whether page cache was dropped so lately that the room it makes may
     /// not show yet.
-    fn cache_dropping(&self) -> bool {
+    fn cache_dropping(&self, given: std::time::Duration) -> bool {
         let read = self.outgrown.wall.read_at().or(self.outgrown.read_at);
         let dropped = self.outgrown.cache_dropped;
-        dropped.is_some_and(|at| read.is_none_or(|read| read.saturating_since(at) < CACHE_DROPS))
+        dropped.is_some_and(|at| read.is_none_or(|read| read.saturating_since(at) < given))
     }
 
     /// Ends the VM whose guest was asked last when a reading taken since
@@ -842,7 +847,7 @@ impl Host {
         };
         let cause = slot.over_bound(self.available_memory.unwrap_or(0));
         let kept = self.outgrown.kept_cache;
-        if self.cache_dropping()
+        if self.cache_dropping(CACHE_DROPS_LAST)
             || wall.lasts(rule.last_call, kept) && self.drop_kept_cache(now, id, rule, out)
         {
             return true;

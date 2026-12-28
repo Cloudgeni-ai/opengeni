@@ -33,7 +33,7 @@ const APART: Duration = Duration::from_millis(500);
 
 /// How long before ending a VM its guest is asked at the latest, so that
 /// the last call always finds one that was.
-const BEFORE_LAST: Duration = Duration::from_millis(500);
+const BEFORE_LAST: Duration = Duration::from_millis(200);
 
 /// How little time is left before the wall.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -152,14 +152,14 @@ mod tests {
 
     #[test]
     fn room_that_does_not_last_is_a_rush_by_how_long_it_lasts() {
-        // 100 MiB/s with 200 left, then with 150 and 100.
+        // 100 MiB/s with 200 left, then with 70 and 50.
         assert_eq!(rush(1000, &[400, 300, 200]), Rush::Soon);
-        assert_eq!(rush(1000, &[350, 250, 150]), Rush::Close);
-        assert_eq!(rush(1000, &[300, 200, 100]), Rush::Last);
+        assert_eq!(rush(1000, &[270, 170, 70]), Rush::Close);
+        assert_eq!(rush(1000, &[250, 150, 50]), Rush::Last);
         assert_eq!(rush(1000, &[300, 0]), Rush::Last);
         // The same, read four times a second.
         assert_eq!(rush(250, &[475, 450, 425, 400]), Rush::Soon);
-        assert_eq!(rush(250, &[195, 170, 145, 120]), Rush::Last);
+        assert_eq!(rush(250, &[125, 100, 75, 50]), Rush::Last);
     }
 
     #[test]

@@ -224,15 +224,18 @@ samples once a second.
   the low watermark is available:
   - When the room will not last 5 s, the guest of a VM the kernel cannot
     bring down to its bound is asked at once. One the host is still
-    bringing down is asked only when the room will not last 1.75 s: memory
+    bringing down is asked only when the room will not last 0.8 s: memory
     that compresses can take the kernel ten seconds to start on, and
     borrowing it should cost a sandbox speed, not programs. Its high is
     then lifted by 64 MiB instead of 256, which would be room taken from
     the others.
-  - When it will not last 1.25 s, the VM whose guest was asked is ended
+  - When it will not last 0.6 s, the VM whose guest was asked is ended
     on the next reading. A VM of 18 GiB gave nothing back for 0.16 s after
     it was killed, 1 GiB after 0.23 s and all of it after 1.15 s; the
-    rest is for a reading that comes late.
+    rest is for the time between two readings. It is no longer than that
+    because the host cannot know that growth is about to stop: with
+    1.25 s, a neighbour that took 1 GiB in about two seconds and no more
+    cost a borrower its VM, with room to spare.
   - If its guest has answered that it freed at least 256 MiB, that is due
     2.5 s after the answer: a guest's kernel hands back what it freed in
     steps two seconds apart. Its VM is ended before then only if the room
@@ -242,9 +245,9 @@ samples once a second.
   their `memory.min`, the borrower's first and then the others'
   ([44](0044-a-request-the-kernel-may-compress-is-kept-by-memory-min.md)),
   when there is at least 256 MiB of it, and looks again half a second
-  later. It does so at most once a minute: a sandbox that reads the same
-  files again at once would otherwise drop and read them in turn while
-  nothing else gave.
+  later, or at the last call on the next reading. It does so at most once
+  a minute: a sandbox that reads the same files again at once would
+  otherwise drop and read them in turn while nothing else gave.
 - **The kernel's wall, if the agent cannot act in time.** The VMs' parent
   group gets `memory.max` at the host's memory less the midpoint of the
   two watermarks, above its `memory.high` (14 measured a low watermark
