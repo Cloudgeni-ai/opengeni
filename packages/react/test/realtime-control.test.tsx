@@ -1225,9 +1225,18 @@ describe("ordinary session Codex realtime control", () => {
     const line = () =>
       container.querySelector<HTMLButtonElement>('[data-testid="realtime-voice-quiet"]');
     const announced = () => container.querySelector('[role="status"][aria-live]')?.textContent;
+    const muteVoice = () => container.querySelector('[aria-label="Mute voice audio"]');
+    const attachedMenu = () => container.querySelector("[data-attached-voice-menu]");
     await render({});
     expect(line()).toBeNull();
+    expect(muteVoice()).not.toBeNull();
+    expect(attachedMenu()).not.toBeNull();
     await render({ voiceQuiet: true });
+    // The line has the row's room: a cut "Turn on" would leave silence with no way out.
+    expect(muteVoice()).toBeNull();
+    expect(attachedMenu()).toBeNull();
+    expect(line()?.innerHTML).not.toContain("line-clamp");
+    expect(line()?.lastElementChild?.textContent).toBe("Turn on");
     expect(line()?.textContent).toBe("Voice muted, as you asked Turn on");
     expect(announced()).toContain("Voice muted, as you asked");
     expect(container.querySelector("[data-call-open]")?.getAttribute("data-live-notice")).toBe(

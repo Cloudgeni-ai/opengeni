@@ -274,9 +274,11 @@ export function RealtimeVoiceControl(props: {
   // `context`: no caret. Right-click (or Shift+F10) and a long press on the
   // button open the same voice menu, so the bar keeps one round button.
   const contextModelMenu = modelMenu === "context";
+  const [pickerOpen, setPickerOpen] = useState(false);
   // While the call waits for a busy service the menu has nothing to offer, and
-  // the reason needs its room.
-  const showAttachedModelMenu = modelMenu !== "none" && !contextModelMenu && !busy;
+  // the reason needs its room. So do the words about a muted voice.
+  const showAttachedModelMenu =
+    modelMenu !== "none" && !contextModelMenu && !busy && (!voiceQuiet || pickerOpen);
   const desktopOnlyModelMenu = modelMenu === "split-desktop";
   const menuLabel = t(
     settingsOnly
@@ -293,7 +295,6 @@ export function RealtimeVoiceControl(props: {
     if (longPressRef.current.timer !== null) window.clearTimeout(longPressRef.current.timer);
     longPressRef.current.timer = null;
   };
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerProvider, setPickerProvider] = useState<RealtimeModelProvider | null>(
     selectedModel.provider,
   );
@@ -463,13 +464,16 @@ export function RealtimeVoiceControl(props: {
                 enterDelay={reduceMotion ? 0 : 0.34}
                 onToggle={() => props.onSetInputMuted(!props.snapshot.inputMuted)}
               />
-              <RealtimeMuteButton
-                muted={props.snapshot.outputMuted}
-                kind="output"
-                reduceMotion={reduceMotion === true}
-                enterDelay={reduceMotion ? 0 : 0.4}
-                onToggle={() => props.onSetOutputMuted(!props.snapshot.outputMuted)}
-              />
+              {/* "Turn on" stands in for it while the call has muted the voice. */}
+              {voiceQuiet ? null : (
+                <RealtimeMuteButton
+                  muted={props.snapshot.outputMuted}
+                  kind="output"
+                  reduceMotion={reduceMotion === true}
+                  enterDelay={reduceMotion ? 0 : 0.4}
+                  onToggle={() => props.onSetOutputMuted(!props.snapshot.outputMuted)}
+                />
+              )}
               {showVideo && cameraShareSupported() ? (
                 <RealtimeVideoButton
                   kind="camera"
@@ -585,13 +589,14 @@ export function RealtimeVoiceControl(props: {
           data-realtime-attention=""
           data-testid="realtime-voice-quiet"
           onClick={() => props.onHearVoiceAgain?.()}
-          className="og-realtime-voice-quiet mr-1.5 inline-flex min-w-0 items-center rounded-og-sm px-1 pointer-coarse:min-h-11 text-left text-og-xs font-medium leading-tight text-og-fg-muted outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/45"
+          className="og-realtime-voice-quiet mr-1.5 inline-flex min-w-0 flex-wrap items-center gap-x-1.5 rounded-og-sm px-1 pointer-coarse:min-h-11 text-left text-og-xs font-medium leading-tight text-og-fg-muted outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/45"
         >
-          <span className="og-realtime-notice-text line-clamp-2 max-w-72">
-            <span className="mr-0.5">{t("realtime.realtimeControl.voiceQuiet")}</span>{" "}
-            <span className="whitespace-nowrap text-og-fg underline underline-offset-2">
-              {t("realtime.realtimeControl.voiceQuietTurnOn")}
-            </span>
+          <span className="min-w-0 break-words sm:max-w-36">
+            {t("realtime.realtimeControl.voiceQuiet")}
+          </span>{" "}
+          {/* Never cut: it takes a line of its own when the words fill the row. */}
+          <span className="shrink-0 whitespace-nowrap text-og-fg underline underline-offset-2">
+            {t("realtime.realtimeControl.voiceQuietTurnOn")}
           </span>
         </button>
       ) : null}
