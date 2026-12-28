@@ -3,10 +3,10 @@ import { OpenGeniMessagesProvider } from "@opengeni/react/messages";
 import { useRetainedReads } from "@opengeni/react/session";
 import { OpenGeniNativePendingSends, OpenGeniReactNativeProvider } from "@opengeni/react-native";
 import { forgetPictures } from "@opengeni/react-native/expo";
-import { Stack, router, usePathname } from "expo-router";
+import { DefaultTheme, Stack, ThemeProvider, router, usePathname } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ActivityIndicator, useColorScheme, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AccountProvider, useAccount } from "@/account";
@@ -25,6 +25,7 @@ import { pageOptions } from "@/over-sheet";
 import { phoneLocale } from "@/phone-locale";
 import { settleNotedRequest, subscribeRequested, whileSigningIn } from "@/sign-in-return";
 import { canOpenLabRoutes } from "@/store-review";
+import { pageBackground } from "@/theme";
 
 // A link opened from outside lands on its screen with Home underneath, so Back works.
 export const unstable_settings = { initialRouteName: "index" };
@@ -114,6 +115,20 @@ function SignInReturn() {
     return subscribeRequested(settle);
   }, [status, accountId, subjectId, accessCheckedAt, reload, signingIn]);
   return null;
+}
+
+/**
+ * The navigator paints every page's background, light grey unless told
+ * otherwise. It showed below Home in dark mode wherever the page itself
+ * didn't reach. Only the background: the pages set their own headers.
+ */
+function PageBackground({ children }: { children: ReactNode }) {
+  const background = pageBackground(useColorScheme());
+  const theme = useMemo(
+    () => ({ ...DefaultTheme, colors: { ...DefaultTheme.colors, background } }),
+    [background],
+  );
+  return <ThemeProvider value={theme}>{children}</ThemeProvider>;
 }
 
 /**
@@ -241,7 +256,9 @@ export default function RootLayout() {
                           <FeedbackHost />
                           <PendingSends />
                           <SessionsDrawerBackdrop>
-                            <AppStack />
+                            <PageBackground>
+                              <AppStack />
+                            </PageBackground>
                           </SessionsDrawerBackdrop>
                           {/* After the navigator, so the drawer covers its header. */}
                           <SessionsDrawerHost />

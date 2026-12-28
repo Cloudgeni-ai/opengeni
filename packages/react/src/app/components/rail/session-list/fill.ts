@@ -149,10 +149,13 @@ export function useGroupPagination({
   const [failedGroupRefreshes, setFailedGroupRefreshes] = useState<ReadonlyMap<string, number>>(
     () => new Map(),
   );
+  // "Only mine" keeps the list on screen, so each group must be read again. The
+  // hint of one group says nothing about the others, and the root page's
+  // revision stays 0 until it has been read under the new filter.
   const groupReadRevision = (group: SessionPaginationGroup) =>
-    listHintsAvailable
+    (listHintsAvailable
       ? `hint:${sessionListGroupRevision(dirtyScopes, group)}`
-      : `poll:${rootReadRevision}`;
+      : `poll:${rootReadRevision}`) + (mineOnly ? ":mine" : "");
   const currentGroupReadRevision = useRef(groupReadRevision);
   currentGroupReadRevision.current = groupReadRevision;
   loadedSessionsRef.current = allSessions;
@@ -201,7 +204,9 @@ export function useGroupPagination({
       groupLoadingRef.current = new Map(groupLoadingRef.current).set(group.key, requestGeneration);
       if (refreshWindow) groupRefreshing.current.add(group.key);
       else {
-        groupRefreshing.current.delete(group.key);
+        // Taking over a quiet reread drops its result, so leave its revision
+        // unread: the revision effect rereads once this load settles.
+        if (groupRefreshing.current.delete(group.key)) groupReadRevisions.current.delete(group.key);
         setGroupLoadingGenerations(
           new Map(
             [...groupLoadingRef.current].filter(([key]) => !groupRefreshing.current.has(key)),
@@ -312,7 +317,9 @@ export function useGroupPagination({
             rowsRead += readLimit;
           } while (replacement.nextCursor && rowsRead < window.rows);
           setGroupContinuations((states) => {
-            if (!requestIsCurrent()) return states;
+            // An explicit load may start before React applies this; it queues
+            // its rows later, so only a changed list may drop the reread.
+            if (paginationIdentity.current.generation !== requestGeneration) return states;
             return new Map(states).set(group.key, {
               ...replacement,
               sessions: replacement.sessions.filter(
@@ -415,12 +422,18 @@ export function useGroupPagination({
           ),
         });
         setGroupContinuations((states) => {
-          if (!requestIsCurrent()) return states;
-          const latest = activeSessionContinuation(
-            states.get(group.key) ?? emptySessionContinuation(requestGeneration),
-            requestGeneration,
-          );
-          let next = latest;
+          // This request was current when it queued these rows. A quiet reread
+          // may start before React applies them; it queues its own rows later,
+          // so only a changed list may drop the ones already received.
+          if (paginationIdentity.current.generation !== requestGeneration) return states;
+          // A first page replaces what was there, also when it was read twice.
+          let next =
+            current.nextCursor === undefined
+              ? emptySessionContinuation(requestGeneration)
+              : activeSessionContinuation(
+                  states.get(group.key) ?? emptySessionContinuation(requestGeneration),
+                  requestGeneration,
+                );
           for (const [index, read] of reads.entries()) {
             next =
               rebased && index === 0
@@ -609,6 +622,7 @@ export function useGroupPagination({
     pageGeneration,
     listHintsAvailable,
     dirtyScopes,
+    mineOnly,
     groupContinuations,
     groupLoadingGenerations,
     groupLoadingRef,
