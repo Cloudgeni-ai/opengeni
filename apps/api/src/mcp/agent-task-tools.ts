@@ -75,18 +75,8 @@ const TASK_SET = [
 const TASK_READ =
   "You are told when something needs you, so read only what you lack. Default: open tasks you own or asked for, one line each. `task` gives one in full with its notes.";
 
-export function registerAgentTaskTools(input: {
-  server: McpServer;
-  deps: ApiRouteDeps;
-  grant: AccessGrant;
-  authorize: () => Promise<void>;
-  /** The calling attempt; what it writes is fenced to it. */
-  attempt: () => ReturnType<typeof exactAgentCommandContext>;
-}): void {
-  const { server, deps, grant, authorize, attempt } = input;
-  const scope = { accountId: grant.accountId, workspaceId: grant.workspaceId };
-
-  /** Which of these chats the agent may do this to. */
+/** Which chats the agent may read, and which it may send a message. */
+export function agentTaskReach(deps: ApiRouteDeps, grant: AccessGrant): AgentTaskReach {
   const allowed = (operation: "session.read" | "session.append") => async (chats: string[]) => {
     const decisions = await requireSessionAuthorizations(deps, grant, {
       sessionIds: chats,
@@ -103,10 +93,21 @@ export function registerAgentTaskTools(input: {
       }),
     );
   };
-  const reach: AgentTaskReach = {
-    read: allowed("session.read"),
-    message: allowed("session.append"),
-  };
+  return { read: allowed("session.read"), message: allowed("session.append") };
+}
+
+export function registerAgentTaskTools(input: {
+  server: McpServer;
+  deps: ApiRouteDeps;
+  grant: AccessGrant;
+  authorize: () => Promise<void>;
+  /** The calling attempt; what it writes is fenced to it. */
+  attempt: () => ReturnType<typeof exactAgentCommandContext>;
+}): void {
+  const { server, deps, grant, authorize, attempt } = input;
+  const scope = { accountId: grant.accountId, workspaceId: grant.workspaceId };
+
+  const reach = agentTaskReach(deps, grant);
 
   const said = ({ ok, text }: { ok: boolean; text: string }) => {
     if (!ok) throw new ToolRefusal(text);

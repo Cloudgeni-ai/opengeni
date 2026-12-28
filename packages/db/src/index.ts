@@ -611,6 +611,12 @@ export {
 } from "./agent-tasks/call";
 export type { AgentTaskReach } from "./agent-tasks/reach";
 export { type AgentTaskQuery, readAgentTasks } from "./agent-tasks/read";
+export {
+  agentTaskToStart,
+  type AgentTaskToStart,
+  giveStartedChatItsTask,
+  startedChatsTask,
+} from "./agent-tasks/start";
 export { searchAndSendAgentTaskNews } from "./agent-tasks/deliver";
 export type { AgentTaskScope } from "./agent-tasks/facts";
 export { agentTaskSearchesAvailable, listAgentTaskSearches } from "./agent-tasks/search";

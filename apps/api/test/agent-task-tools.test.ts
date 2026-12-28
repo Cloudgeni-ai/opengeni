@@ -44,7 +44,7 @@ test("the tools of tasks are listed with the texts and schemas of the design", a
         turnId: id,
         attemptId: id,
         executionGeneration: 1,
-        firstPartyMcpTools: ["goal_set", ...names],
+        firstPartyMcpTools: ["goal_set", "session_create", ...names],
       },
     } as AccessGrant,
     { agentTasks: true },
@@ -63,4 +63,8 @@ test("the tools of tasks are listed with the texts and schemas of the design", a
     const { $schema: _, ...sent } = inputSchema as Record<string, unknown>;
     expect(sent).toEqual(schemas[name]);
   }
+  const field = under("### `task` on `session_create`").match(/```json\n([\s\S]*?)\n```/)![1]!;
+  const { inputSchema } = tools.find((tool) => tool.name === "session_create")!;
+  expect(inputSchema.properties).toMatchObject(JSON.parse(field));
+  expect(inputSchema.required ?? []).toEqual([]);
 });

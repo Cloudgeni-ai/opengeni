@@ -75,7 +75,7 @@ import {
 import { sessionMessageStatusSummary } from "./receipts";
 import type { SessionAdminReach } from "./session-admin-access-tools";
 import { registerSessionControlTools } from "./session-control-tools";
-import { registerSessionCreateTool } from "./session-create-tool";
+import { registerSessionCreateTool, type StartedChatTasks } from "./session-create-tool";
 import {
   boundedSessionDiscoveryLimit,
   capSessionDiscoveryCompactPage,
@@ -1243,6 +1243,8 @@ export function registerWorkspaceOrchestrationTools(
   organizationAuthority?: AccessGrantAuthorization,
   // Ends held command waits (see McpServerOptions).
   drain?: AbortSignal,
+  // Set where the workspace has tasks between chats on and this session has them.
+  startedChatTasks: StartedChatTasks | null = null,
 ): void {
   const helpers = createSessionToolHelpers(deps, grant, callerSessionId, sessionAdminReach);
   registerSessionTargetTools(server, deps, grant, can, callerSessionId, json);
@@ -1258,6 +1260,7 @@ export function registerWorkspaceOrchestrationTools(
     json,
     organizationAuthority,
     helpers,
+    startedChatTasks,
   );
   registerSessionControlTools(server, deps, grant, can, callerSessionId, json, helpers);
 }

@@ -16,6 +16,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/agent-tasks/read.ts",
   "packages/db/src/agent-tasks/rules.ts",
   "packages/db/src/agent-tasks/search.ts",
+  "packages/db/src/agent-tasks/start.ts",
   "packages/db/src/agent-tasks/write.ts",
   "packages/db/src/billing/credit-balances.ts",
   "packages/db/src/billing/credit-debits.ts",

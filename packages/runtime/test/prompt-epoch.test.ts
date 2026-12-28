@@ -268,6 +268,22 @@ describe("a tool whose parameters only widen keeps the epoch's text", () => {
     ).toBe(true);
   });
 
+  test("an argument that need not be given any more only widens a tool", () => {
+    const object = (required?: string[]) => ({
+      type: "object",
+      properties: { a: { type: "string" }, b: { type: "string" } },
+      ...(required ? { required } : {}),
+    });
+    expect(widenedPromptEpochSchema(object(["a"]), object(["a", "b"]))).toBe(true);
+    expect(widenedPromptEpochSchema(object(), object(["a"]))).toBe(true);
+    expect(widenedPromptEpochSchema(object(["a"]), object())).toBe(false);
+    expect(widenedPromptEpochSchema(object(["b"]), object(["a"]))).toBe(false);
+    // Under "not" fewer required arguments refuse more calls.
+    expect(widenedPromptEpochSchema({ not: object(["a"]) }, { not: object(["a", "b"]) })).toBe(
+      false,
+    );
+  });
+
   test("anything else changes the shape", () => {
     const changed = (properties: Record<string, unknown>) =>
       fn("debug", "Read diagnostics. (v2)", properties).parameters;

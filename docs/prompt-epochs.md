@@ -67,7 +67,7 @@ extends exactly what ordinary requests sent:
 - so does a function tool whose parameters only widen the epoch's: the same
   schema without annotations, except that an `enum` lists more values or a
   length, count or numeric bound (`maxItems`, `minimum` and the like) is
-  looser, or an object schema names more optional properties, at the top or
+  looser, or an object schema names more optional properties or requires fewer, at the top or
   inside a subschema where accepting more can only make the whole schema accept
   more. A new property counts only where the earlier schema gave that name no
   meaning: not when it is required, and not when unnamed properties were

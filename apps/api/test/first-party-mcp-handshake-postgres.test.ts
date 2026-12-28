@@ -410,7 +410,22 @@ describe("tasks between chats", () => {
     await shared.admin`update workspaces set settings = settings || '{"agentTasksEnabled": true}'
       where id = ${grant.workspaceId}`;
     const on = await tools(authorization);
-    expect(on.filter(({ name }) => !["task_set", "task_read"].includes(name))).toEqual(off);
+    const others = (list: typeof on) =>
+      list.filter(({ name }) => !["task_set", "task_read", "session_create"].includes(name));
+    expect(others(on)).toEqual(others(off));
+    const [startOn, startOff] = [on, off].map((list) =>
+      list.find(({ name }) => name === "session_create"),
+    );
+    // With them, a chat can be started on a task instead of a first message, and that is all.
+    const { task, ...sameFields } = startOn!.inputSchema.properties as Record<string, unknown>;
+    expect(task).toBeDefined();
+    const { properties, required, ...schemaOff } = startOff!.inputSchema;
+    expect(required).toEqual(["initialMessage"]);
+    expect(startOn).toEqual({
+      ...startOff!,
+      inputSchema: { ...schemaOff, properties: expect.anything() },
+    } as never);
+    expect(sameFields).toEqual(properties as never);
     expect(on.length).toBe(off.length + 2);
     expect(await tools(without)).toEqual(off);
     const meta = { opengeniOperationId: crypto.randomUUID() };

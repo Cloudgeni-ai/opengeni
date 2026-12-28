@@ -195,7 +195,7 @@ function widensEach(current: unknown, earlier: unknown): boolean {
 /**
  * Whether an object's named properties only widen: each earlier one is still
  * there and only widens, and the rest are new. A new one is optional, because
- * `required` must be equal, so a call without it stays valid. It must not have
+ * `required` can only shrink, so a call without it stays valid. It must not have
  * been an ordinary value before: an object that named no property, or that
  * described its other ones, took any name.
  */
@@ -220,11 +220,21 @@ function widensProperties(
   );
 }
 
+/** Whether every property that must be given had to be given before. */
+function requiresNoMore(now: unknown, before: unknown): boolean {
+  if (sameJson(now, before)) return true;
+  return (
+    Array.isArray(before) &&
+    (now === undefined || (Array.isArray(now) && now.every((name) => before.includes(name))))
+  );
+}
+
 /** `widenedSchema` on two annotation-free schemas. */
 function widens(current: unknown, earlier: unknown): boolean {
   if (!isRecord(current) || !isRecord(earlier)) return sameJson(current, earlier);
-  const keys = Object.keys(current);
-  if (keys.length !== Object.keys(earlier).length) return false;
+  if (!requiresNoMore(current.required, earlier.required)) return false;
+  const keys = Object.keys(current).filter((key) => key !== "required");
+  if (keys.length !== Object.keys(earlier).filter((key) => key !== "required").length) return false;
   const sameCondition = sameJson(current.if, earlier.if);
   return keys.every((key) => {
     if (!Object.hasOwn(earlier, key)) return false;
@@ -284,7 +294,8 @@ function widens(current: unknown, earlier: unknown): boolean {
 /**
  * Whether `current` only widens `earlier`: the same schema without its
  * annotations, except that an `enum` may list more values, a length, count or
- * numeric bound may be looser and an object may have new optional properties,
+ * numeric bound may be looser and an object may have new optional properties
+ * and fewer required ones,
  * at the top or inside `properties`, the subschemas of `WIDENING_SCHEMA_MAPS`,
  * `WIDENING_SCHEMA_LISTS`, `WIDENING_SCHEMAS`, `items` and draft-7
  * `dependencies` (`then` and `else` only beside an equal `if`). Every other

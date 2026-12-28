@@ -35,7 +35,7 @@ import { registerExcelTools } from "./excel-tools";
 import { registerFikenTools } from "./fiken-tools";
 import { registerGitHubConnectTool, registerGitHubRepositoryTools } from "./github-tools";
 import { registerGoalTools } from "./goal-tools";
-import { registerAgentTaskTools } from "./agent-task-tools";
+import { agentTaskReach, registerAgentTaskTools } from "./agent-task-tools";
 import { registerKnowledgeEntryTools } from "./knowledge-entries";
 import { registerDecisionCardTool } from "./decision-card-tool";
 import { registerConnectedMachineTools, registerFleetTools } from "./machine-tools";
@@ -579,6 +579,13 @@ export function buildOpenGeniMcpServer(
     appActions?.fullAccess === true ? sessionAdminReach : null,
     options.organizationAuthority,
     options.drain,
+    // A chat it starts gets a task (session-create-tool.ts).
+    sessionId !== null && attemptClaims !== null && taskTools.includes("task_set")
+      ? {
+          attempt: () => exactAgentCommandContext(grant, sessionId),
+          reach: agentTaskReach(deps, grant),
+        }
+      : null,
   );
 
   registerProjectTools(server, deps, grant, can, json);

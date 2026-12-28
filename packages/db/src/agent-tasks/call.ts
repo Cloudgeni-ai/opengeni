@@ -81,7 +81,7 @@ export type AgentTaskCall = AgentTaskScope & {
 /** `text` is what the agent reads. */
 export type AgentTaskCallAnswer = { ok: boolean; text: string };
 
-class Refused extends Error {
+export class Refused extends Error {
   constructor(
     readonly text: string,
     readonly item: number | null = null,
@@ -234,7 +234,8 @@ type NotAllowed = (task: string, asker: string | null) => string;
 const newName = ({ key, title }: { key?: string | undefined; title: string }) =>
   `"${key ?? title.trim()}"`;
 
-class Call {
+/** The items of one call, made in its transaction. */
+export class Call {
   /** By number, and by key for those of this chat. */
   private readonly byKey = new Map<string, { id: string; number: number; state: string }>();
   private readonly newKeys = new Map<string, number>();
@@ -371,6 +372,18 @@ class Call {
     for (const creation of loose) {
       if (!waits.has(creation.place)) creation.under = { id: mine.id, name: `#${mine.number}` };
     }
+  }
+
+  /** One task the chat names, if it may see it. */
+  async find(ref: string): Promise<{ number: number; title: string }> {
+    await this.readKeys([{ task: ref }]);
+    const { id, number } = await this.visible(0, ref);
+    const [row] = await rawRows<{ title: string }>(
+      this.tx,
+      sql`select title from agent_tasks
+        where workspace_id = ${this.scope.workspaceId} and id = ${id}`,
+    );
+    return { number, title: row!.title };
   }
 
   private async readKeys(items: readonly AgentTaskItem[]): Promise<void> {

@@ -380,8 +380,12 @@ makes the task itself, with no extra call for either chat:
 
 - The first message is its text (up to the 16,000 characters a task holds; the child has the
   whole message anyway), the parent asked, and the child owns it. The answer
-  to the call holds its number. A chat started without a parent gets no task, because nobody
+  to the call holds its number. Its title is the title the chat was given, or else the first line of
+  the message. A chat started without a parent gets no task, because nobody
   waits for its answer.
+- **It is made in the transaction that queues the child's first turn.** So there is never a chat
+  without its task, or a task without its chat, and a repeated call makes neither twice. The task is
+  part of the one the parent owns, if that is just one.
 - **The child's final answer settles it**, in the transaction that already freezes that
   answer for the parent. The parent gets the same message as today, once, and the result
   counts as told by it.
@@ -395,7 +399,10 @@ makes the task itself, with no extra call for either chat:
   ends without an answer, for example with `wait_for_input`, the task tells the parent as any
   dropped task does. The same goes when no answer has been sent a minute after the turn ended.
 - **Every answer that is delivered today is still delivered**, unchanged and at the same time.
-- **A child started on a task that already existed** (`task` on `session_create`) settles or drops
+- **On a task that already exists** (`task` on `session_create`) the child's first message is
+  "Do task #128: " and its title. The text and the notes come in the same turn, as for any new
+  owner. If the parent can't give that task away, no chat is started, and the refusal says why.
+- **A child started on a task that already existed** settles or drops
   it by the same rules. When the parent is the chat that gets the task's news, the result is
   told with the group, and an answer that settles the task, or comes in the turn that
   dropped it, isn't sent on its own. So a lead can
@@ -949,7 +956,8 @@ the nearest on the way up, and is told of the task below.
   from their first request. A running chat finds them through tool search until the
   first turn after its next compaction, when they join its request. If the compaction came in
   the middle of a turn, that is the one after. Where a deployment has no tool search, every tool
-  is in the request, so there they are added at once, after the others.
+  is in the request, so there they are added at once, after the others. `session_create` keeps the
+  text it had in a running chat until then too, since its new parameters only allow more.
 - **Turning it off** keeps the records readable for people and wakes nobody any
   more. Chats that owned tasks are told once, with the list, so nothing disappears
   quietly.
