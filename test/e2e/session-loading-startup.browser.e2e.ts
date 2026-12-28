@@ -1228,6 +1228,11 @@ for (const width of [1280, 390]) {
           state.events = [state.events[0]!, ...history.slice(1)];
           state.session.lastSequence = 5000;
           state.gates.stream.release();
+          // Setup, not the claim under test: 5,000 live rows arrive in one burst
+          // and lay out at once, which passes 30 s on a loaded machine.
+          await transcript
+            .getByText("History question 5000", { exact: true })
+            .waitFor({ timeout: 90_000 });
         } else await page.goto(`${base}/workspaces/${workspaceId}/sessions/${sessionId}`);
         await transcript.getByText("History question 5000", { exact: true }).waitFor();
         // The first paint lands at the tip without mounting older turns.
@@ -1323,7 +1328,7 @@ for (const width of [1280, 390]) {
         for (const deferred of Object.values(state.gates)) deferred.release();
         await context.close();
       }
-    }, 90_000);
+    }, 180_000);
   }
 
   test(`Jump to start keeps its place and works while older messages load at ${width}px`, async () => {

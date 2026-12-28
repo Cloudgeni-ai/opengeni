@@ -476,7 +476,7 @@ export function MessageTimelineView({
                                               },
                                             );
                                           }}
-                                          className="pointer-events-auto rounded-full border border-og-border bg-og-surface-3/90 px-3 py-1.5 text-og-control shadow-og-md backdrop-blur"
+                                          className="pointer-events-auto rounded-full border border-og-border bg-og-surface-3/90 og-raised px-3 py-1.5 text-og-control shadow-og-md backdrop-blur"
                                         >
                                           {underfillRetryReady ? (
                                             underfillSettledAttempt?.[2]?.tailPreserved ? (
