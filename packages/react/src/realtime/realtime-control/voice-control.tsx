@@ -246,6 +246,8 @@ export function RealtimeVoiceControl(props: {
         : startFailed
           ? t("realtime.realtimeControl.tryVoiceAgain")
           : t("realtime.realtimeControl.startVoice");
+  // The word on the button; its accessible name says which call it is.
+  const shownLabel = cancelsStart ? t("composerMessages.cancel") : mainLabel;
   const runMainAction = retryIsMain ? props.onRetry : modeOwned ? props.onStop : props.onStart;
   const onPrepare = props.onPrepare;
   const prepareStart = useCallback(() => {
@@ -357,12 +359,12 @@ export function RealtimeVoiceControl(props: {
       aria-label={t("realtime.realtimeControl.realtimeVoice")}
       data-picker-side={props.menuSide ?? "top"}
       data-model-menu={modelMenu}
-      data-attached-voice-menu={showAttachedModelMenu ? "" : undefined}
+      data-attached-voice-menu={showAttachedModelMenu && !desktopOnlyModelMenu ? "" : undefined}
       data-call-open={modeOwned ? "" : undefined}
       data-reconnecting={showReconnecting ? "" : undefined}
       data-live-notice={liveNotice}
       data-voice-menu-open={pickerOpen ? "" : undefined}
-      data-long-end-label={endsCall && mainLabel.length > LONG_END_LABEL ? "" : undefined}
+      data-long-end-label={endsCall && shownLabel.length > LONG_END_LABEL ? "" : undefined}
       className={cn(
         "og-realtime-control inline-flex shrink-0 items-center",
         // The call's own controls (mutes and End call) sit together in one
@@ -677,7 +679,7 @@ export function RealtimeVoiceControl(props: {
                 but drop the visible word, so the call never pushes Send out. */}
             {endsCall ? (
               <span aria-hidden className="og-realtime-end-label max-[359.98px]:hidden">
-                {cancelsStart ? t("composerMessages.cancel") : mainLabel}
+                {shownLabel}
               </span>
             ) : null}
           </motion.button>
