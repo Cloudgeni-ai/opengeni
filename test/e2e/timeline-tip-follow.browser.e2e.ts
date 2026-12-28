@@ -160,6 +160,21 @@ async function startActivity(page: Page, activity: Activity): Promise<{ done: Pr
   return { done };
 }
 
+/** Once a flick has stopped gliding and the browser's own easing is over. */
+async function waitForStillness(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const node = window.tipFollowHarness!.scroller();
+    let last = node.scrollTop;
+    let still = performance.now();
+    while (performance.now() - still < 400) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      if (node.scrollTop === last) continue;
+      last = node.scrollTop;
+      still = performance.now();
+    }
+  });
+}
+
 type PressScrollbar = { x: number; y: number };
 
 /** Ways a person moves up, each through the browser's own input. */
@@ -969,10 +984,11 @@ describe("timeline tip-follow browser regression", () => {
             const { done } = await startActivity(page, activity);
             await reader.move(page, pressed);
             await done;
-            await page.waitForTimeout(500);
+            await waitForStillness(page);
             const left = await page.evaluate(() => window.tipFollowHarness!.metrics());
             expect({ activity, pinned: left.pinned }).toEqual({ activity, pinned: false });
-            // In a much wider chat, all the text below them can come to fit.
+            // In a much wider chat, all the text below them can come to fit. Then
+            // they stand at the very end, where the browser itself keeps them.
             if (activity !== "wider") expect(left.distanceFromTip).toBeGreaterThan(100);
 
             await page.evaluate(() =>
@@ -980,8 +996,11 @@ describe("timeline tip-follow browser regression", () => {
             );
             await page.waitForTimeout(300);
             const later = await page.evaluate(() => window.tipFollowHarness!.metrics());
-            expect(later.pinned).toBe(false);
-            expect(Math.abs(later.scrollTop - left.scrollTop)).toBeLessThanOrEqual(1);
+            expect({ activity, pinned: later.pinned }).toEqual({ activity, pinned: false });
+            if (left.distanceFromTip > 1) {
+              expect({ activity, id: later.visible.id }).toEqual({ activity, id: left.visible.id });
+              expect(later.visible.top).toBeCloseTo(left.visible.top ?? 0, 0);
+            }
           } finally {
             await context.close();
           }
