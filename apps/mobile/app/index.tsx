@@ -297,7 +297,10 @@ function Home() {
     }));
   const pill = model ? compactModelPill(t, models, model, effort) : null;
   const sections = useMemo(
-    () => homeSessionSections(t, lists.sessions, lists.pinned, HOME_RECENT_LIMIT),
+    () =>
+      homeSessionSections(t, lists.sessions, lists.pinned, HOME_RECENT_LIMIT, undefined, {
+        groupRuns: true,
+      }),
     [t, lists],
   );
   // Pinning an automation's row takes its newest run out; the read puts the others back.

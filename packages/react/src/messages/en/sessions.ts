@@ -6,6 +6,9 @@ export const sessionsMessages = {
   "openGeniChat.newChatsAreNotEnabled": "New chats are not enabled for this product.",
   "openGeniChat.openChats": "Open chats",
   "openGeniChat.send": "Send",
+  "native.timeline.sessionList.runs_one": "{count} run",
+  "native.timeline.sessionList.runs_other": "{count} runs",
+  "native.timeline.sessionList.runsAtLeast_other": "{count}+ runs",
   "openGeniLinks.fileIsTooLargeTo": "File is too large to download here.",
   "providerRecoveryNotice.theTurnContinuesAutomaticallyAs":
     "The turn continues automatically as soon as the sandbox is ready.",

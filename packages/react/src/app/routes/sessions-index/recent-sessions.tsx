@@ -72,7 +72,7 @@ export function RecentSessions({
     });
   }, [directoryVersion, subjectId, workspaceId]);
   const recent = useMemo(
-    () => recentSessionsWithOpened(t, sessions, pinned, opened, 6),
+    () => recentSessionsWithOpened(t, sessions, pinned, opened, 6, undefined, { groupRuns: true }),
     [opened, pinned, sessions],
   );
   const shown = recent.length > 0;

@@ -534,23 +534,34 @@ export function recentSessionModelPresentation<TCatalog extends ClientModel>(
   };
 }
 
-/**
- * The home screen's rows below the pins: running first, then by recency, with
- * one row per automation so frequent runs don't take every slot.
- */
-function ordinaryHomeRows<T extends SessionListRow>(t: OpenGeniText, sessions: T[], now: Date) {
+export type RecentHomeOptions = Readonly<{
+  /** One row per automation, so frequent runs don't take every slot. Off by default. */
+  groupRuns?: boolean | undefined;
+}>;
+
+/** The home screen's rows below the pins: running first, then by recency. */
+function ordinaryHomeRows<T extends SessionListRow>(
+  t: OpenGeniText,
+  sessions: T[],
+  now: Date,
+  options: RecentHomeOptions,
+): T[] {
   // Sub-agent sessions are reached from their parent. In a workspace that runs
   // many sub-agents they would otherwise take every slot (they run often) and
   // push the person's own conversations out of the list. A pinned one stays:
   // pinning says the person works with it as an agent of its own.
   const ordinary = sessions.filter((session) => !session.pinned && !session.parentSessionId);
   const { running, grouped } = groupSessionsForRail(t, ordinary, now);
-  return foldScheduledRuns([...running, ...grouped.flatMap((bucket) => bucket.sessions)]);
+  const rows = [...running, ...grouped.flatMap((bucket) => bucket.sessions)];
+  return options.groupRuns ? foldScheduledRuns(rows) : rows;
 }
 
 /** A pinned run stands for itself, also right after its automation's row was pinned. */
-function pinnedHomeRow<T extends SessionListRow>(session: T): T {
-  return scheduledRunsOf(session) ? { ...session, scheduledRuns: undefined } : session;
+function pinnedHomeRows<T extends SessionListRow>(pinned: T[], options: RecentHomeOptions): T[] {
+  if (!options.groupRuns) return pinned;
+  return pinned.map((session) =>
+    scheduledRunsOf(session) ? { ...session, scheduledRuns: undefined } : session,
+  );
 }
 
 /**
@@ -564,8 +575,12 @@ export function recentSessionsForHome<T extends SessionListRow>(
   pinned: T[],
   limit = 6,
   now: Date = new Date(),
+  options: RecentHomeOptions = {},
 ): T[] {
-  return [...pinned.map(pinnedHomeRow), ...ordinaryHomeRows(t, sessions, now)].slice(0, limit);
+  return [...pinnedHomeRows(pinned, options), ...ordinaryHomeRows(t, sessions, now, options)].slice(
+    0,
+    limit,
+  );
 }
 
 /** A chat the person opened in this app, as the app remembers it across reloads. */
@@ -582,13 +597,12 @@ export type RecentHomeEntry<T> =
   | Readonly<{ kind: "session"; session: T }>
   | Readonly<{ kind: "opened"; chat: OpenedChat }>;
 
-/** The row an entry fills: a run's automation, or the chat itself. A pinned run is its own row. */
+/**
+ * An entry's stable key when runs are grouped: a listed run's automation, so
+ * the row keeps its key when a newer run takes it, or else the chat itself.
+ */
 export function recentHomeEntryKey<T extends SessionListRow>(entry: RecentHomeEntry<T>): string {
-  if (entry.kind === "opened") {
-    return entry.chat.scheduledTaskId
-      ? `scheduled-task:${entry.chat.scheduledTaskId}`
-      : entry.chat.id;
-  }
+  if (entry.kind === "opened") return entry.chat.id;
   const { session } = entry;
   return session.pinned || session.parentSessionId ? session.id : scheduledRunRowKey(session);
 }
@@ -598,8 +612,8 @@ export function recentHomeEntryKey<T extends SessionListRow>(entry: RecentHomeEn
  * most recently (newest first), then `recentSessionsForHome`'s pins, running
  * and recency rows. In a busy workspace, other running sessions would
  * otherwise fill every slot and hide the chat they just left. An opened chat
- * the list also holds shows as that row, with its live status; an opened run
- * shows as its automation's row.
+ * the list also holds shows as that row, with its live status. When runs are
+ * grouped, an opened run shows as its automation's row if the list holds it.
  */
 export function recentSessionsWithOpened<T extends SessionListRow>(
   t: OpenGeniText,
@@ -608,13 +622,19 @@ export function recentSessionsWithOpened<T extends SessionListRow>(
   opened: readonly OpenedChat[],
   limit = 6,
   now: Date = new Date(),
+  options: RecentHomeOptions = {},
 ): RecentHomeEntry<T>[] {
+  const keyOf = (entry: RecentHomeEntry<T>) =>
+    options.groupRuns || entry.kind === "opened" ? recentHomeEntryKey(entry) : entry.session.id;
   const listed = new Map<string, T>();
   for (const session of [...sessions, ...pinned]) listed.set(session.id, session);
   const rows = new Map<string, RecentHomeEntry<T>>();
-  for (const session of [...pinned.map(pinnedHomeRow), ...ordinaryHomeRows(t, sessions, now)]) {
+  for (const session of [
+    ...pinnedHomeRows(pinned, options),
+    ...ordinaryHomeRows(t, sessions, now, options),
+  ]) {
     const entry: RecentHomeEntry<T> = { kind: "session", session };
-    rows.set(recentHomeEntryKey(entry), entry);
+    rows.set(keyOf(entry), entry);
   }
   const entries = new Map<string, RecentHomeEntry<T>>();
   for (const chat of opened) {
@@ -622,7 +642,12 @@ export function recentSessionsWithOpened<T extends SessionListRow>(
     const entry: RecentHomeEntry<T> = session
       ? { kind: "session", session }
       : { kind: "opened", chat };
-    const key = recentHomeEntryKey(entry);
+    const automation =
+      options.groupRuns && !session && chat.scheduledTaskId
+        ? `scheduled-task:${chat.scheduledTaskId}`
+        : null;
+    // Without its automation's row, the run keeps its own: nothing else leads to it.
+    const key = automation && rows.has(automation) ? automation : keyOf(entry);
     if (!entries.has(key)) entries.set(key, rows.get(key) ?? entry);
   }
   for (const [key, entry] of rows) if (!entries.has(key)) entries.set(key, entry);
@@ -642,10 +667,11 @@ export function homeSessionSections<T extends SessionListRow>(
   pinned: T[],
   recentLimit = 15,
   now: Date = new Date(),
+  options: RecentHomeOptions = {},
 ): { pinned: T[]; recent: T[] } {
   return {
-    pinned: pinned.map(pinnedHomeRow),
-    recent: ordinaryHomeRows(t, sessions, now).slice(0, recentLimit),
+    pinned: pinnedHomeRows(pinned, options),
+    recent: ordinaryHomeRows(t, sessions, now, options).slice(0, recentLimit),
   };
 }
 

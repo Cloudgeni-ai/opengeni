@@ -69,7 +69,13 @@ const client = {
     let rows: Session[];
     if (query.scheduledTaskId) {
       if (failRuns) throw new Error("Connection lost");
-      rows = newest(runs);
+      const from = Number(query.cursor ?? 0);
+      const to = from + query.limit!;
+      return {
+        pinned: [],
+        sessions: newest(runs).slice(from, to),
+        nextCursor: to < runs.length ? String(to) : null,
+      };
     } else if (groups && query.scheduledRuns === "group" && runs.length > 0) {
       const head = newest(runs)[0]!;
       rows = newest([...chats, { ...head, scheduledRuns: { count: runs.length } } as Session]);
@@ -122,25 +128,24 @@ const flush = () =>
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
 let hint = 0;
+const nextContext = () =>
+  ({
+    client,
+    workspaceId,
+    workspaceSessionListEvent: {
+      workspaceId,
+      available: true,
+      sessionIds: null,
+      sequence: ++hint,
+    },
+  }) as never;
 /** Renders Home's list; again, it is told that chats changed, as by the live stream. */
 async function show() {
   const { OpenGeniContext, RecentSessions } = modules;
+  const context = nextContext();
   await act(async () =>
     root.render(
-      <OpenGeniContext.Provider
-        value={
-          {
-            client,
-            workspaceId,
-            workspaceSessionListEvent: {
-              workspaceId,
-              available: true,
-              sessionIds: null,
-              sequence: ++hint,
-            },
-          } as never
-        }
-      >
+      <OpenGeniContext.Provider value={context}>
         <RecentSessions workspaceId={workspaceId} />
       </OpenGeniContext.Provider>,
     ),
@@ -240,4 +245,48 @@ test("opening several runs leaves one row, not one per run", async () => {
   modules.recordChatVisit(subjectId, chats[0]!);
   await show();
   expect(rowLinks()).toEqual(["#chat-0", "#run-29", "#chat-4", "#chat-3", "#chat-2", "#chat-1"]);
+});
+
+test("runs that started since are read into the list, open or closed", async () => {
+  await show();
+  await click("Runs of Inbox triage");
+  runs = [...runs, run(30), run(31)];
+  await show();
+  await flush();
+  expect(olderRuns().slice(0, 2)).toEqual(["#run-30", "#run-29"]);
+  await click("Runs of Inbox triage");
+  runs = [...runs, run(32), run(33)];
+  await show();
+  await click("Runs of Inbox triage");
+  await flush();
+  expect(olderRuns().slice(0, 2)).toEqual(["#run-32", "#run-31"]);
+});
+
+test("a pinned run is left out of its automation's older runs", async () => {
+  runs = runs.map((session, index) => (index === 28 ? { ...session, pinned: true } : session));
+  await show();
+  await click("Runs of Inbox triage");
+  expect(olderRuns().slice(0, 2)).toEqual(["#run-27", "#run-26"]);
+});
+
+test("more runs than one page are all reached, each once", async () => {
+  runs = Array.from({ length: 120 }, (_, index) => run(index));
+  await show();
+  await click("Runs of Inbox triage");
+  for (let step = 0; step < 60 && olderRuns().length < 119; step += 1) {
+    const more = [...container.querySelectorAll("button")].find(
+      (node) => node.textContent!.startsWith("Show ") && !node.textContent!.includes("less"),
+    );
+    if (!more) break;
+    await act(async () => more.click());
+    await flush();
+  }
+  expect(olderRuns()).toEqual(Array.from({ length: 119 }, (_, index) => `#run-${118 - index}`));
+});
+
+test("opened runs of an automation the list doesn't hold keep their own rows", async () => {
+  for (const index of [3, 9]) modules.recordChatVisit(subjectId, runs[index]!);
+  runs = [];
+  await show();
+  expect(rowLinks().slice(0, 2)).toEqual(["#run-9", "#run-3"]);
 });

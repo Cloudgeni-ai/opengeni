@@ -214,12 +214,16 @@ describe("session-list-model", () => {
     const mine = ["a", "b", "c"].map((id, index) =>
       session(id, { updatedAt: minutesAgo(300 + index) }),
     );
-    const home = recentSessionsForHome(englishText, [...runs, ...mine], [], 6, now);
+    const home = recentSessionsForHome(englishText, [...runs, ...mine], [], 6, now, {
+      groupRuns: true,
+    });
     expect(home.map((row) => row.id)).toEqual(["run-0", "a", "b", "c"]);
     // The server sent no count: the loaded runs are a minimum.
     expect(home[0]!.scheduledRuns).toEqual({ count: 20, truncated: true });
     expect(
-      homeSessionSections(englishText, [...runs, ...mine], [], 15, now).recent.map((row) => row.id),
+      homeSessionSections(englishText, [...runs, ...mine], [], 15, now, {
+        groupRuns: true,
+      }).recent.map((row) => row.id),
     ).toEqual(["run-0", "a", "b", "c"]);
   });
 
@@ -230,13 +234,15 @@ describe("session-list-model", () => {
     } as Partial<Session>);
     const older = run("old", { updatedAt: minutesAgo(6) });
     const count = (rows: Session[]) =>
-      recentSessionsForHome(englishText, rows, [], 6, now)[0]!.scheduledRuns;
+      recentSessionsForHome(englishText, rows, [], 6, now, { groupRuns: true })[0]!.scheduledRuns;
     expect(count([folded])).toEqual({ count: 40 });
     expect(count([folded, older])).toEqual({ count: 40 });
     const undercounted = { ...folded, scheduledRuns: { count: 1 } } as Session;
     expect(count([undercounted, older])).toEqual({ count: 2, truncated: true });
     // One run is an ordinary row.
-    expect(recentSessionsForHome(englishText, [older], [], 6, now)).toEqual([older]);
+    expect(recentSessionsForHome(englishText, [older], [], 6, now, { groupRuns: true })).toEqual([
+      older,
+    ]);
   });
 
   test("a chat started by hand and a pinned run stay rows of their own", () => {
@@ -250,7 +256,7 @@ describe("session-list-model", () => {
       session("mine", { updatedAt: minutesAgo(3) }),
       pinnedRun,
     ];
-    const home = homeSessionSections(englishText, rows, [pinnedRun], 15, now);
+    const home = homeSessionSections(englishText, rows, [pinnedRun], 15, now, { groupRuns: true });
     // Its automation's count belongs to the automation's row.
     expect(home.pinned.map((row) => [row.id, row.scheduledRuns])).toEqual([["pinned", undefined]]);
     expect(home.recent.map((row) => [row.id, row.scheduledRuns?.count])).toEqual([
@@ -283,11 +289,50 @@ describe("session-list-model", () => {
       ],
       6,
       now,
+      { groupRuns: true },
     );
     expect(
       entries.map((entry) => (entry.kind === "session" ? entry.session.id : `~${entry.chat.id}`)),
     ).toEqual(["mine", "new", "~elsewhere"]);
     expect(new Set(entries.map(recentHomeEntryKey)).size).toBe(3);
+  });
+
+  test("opened runs keep their own rows while the list doesn't hold their automation", () => {
+    const opened = ["monday", "tuesday"].map((id) => ({
+      id,
+      title: id,
+      openedAt: now.getTime(),
+      scheduledTaskId: "task",
+    }));
+    const entries = recentSessionsWithOpened(
+      englishText,
+      [session("mine", { updatedAt: minutesAgo(3) })],
+      [],
+      opened,
+      6,
+      now,
+      { groupRuns: true },
+    );
+    expect(entries.map(recentHomeEntryKey)).toEqual(["monday", "tuesday", "mine"]);
+  });
+
+  test("runs stay rows of their own unless grouping is asked for", () => {
+    const runs = ["run-1", "run-2", "run-3"].map((id, index) =>
+      run(id, { updatedAt: minutesAgo(index), scheduledRuns: { count: 3 } } as Partial<Session>),
+    );
+    expect(recentSessionsForHome(englishText, runs, [], 6, now)).toEqual(runs);
+    expect(homeSessionSections(englishText, runs, [], 6, now).recent).toEqual(runs);
+    expect(homeSessionSections(englishText, [], runs, 6, now).pinned).toEqual(runs);
+    expect(
+      recentSessionsWithOpened(
+        englishText,
+        runs,
+        [],
+        [{ id: "run-2", title: "run-2", openedAt: now.getTime(), scheduledTaskId: "task" }],
+        6,
+        now,
+      ).map((entry) => (entry.kind === "session" ? entry.session.id : entry.chat.id)),
+    ).toEqual(["run-2", "run-1", "run-3"]);
   });
 
   test("status dot: background commands read as running", () => {
