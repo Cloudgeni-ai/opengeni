@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { addressParser } from "postal-mime";
+import { addressParser, decodeWords } from "postal-mime";
 import type { GmailHeader } from "./types";
 
 export function headerMap(headers: GmailHeader[] | undefined): Record<string, string> {
@@ -22,6 +22,19 @@ export function splitHeader(value: string | undefined): string[] {
         ]
       : [],
   );
+}
+
+/**
+ * Who a From header names. An encoded name is decoded only once its address
+ * is told apart, so a name can't write one; a header without an address is
+ * shown as it is.
+ */
+export function senderOf(value: string | undefined): { name: string; address: string } | null {
+  if (!value?.trim()) return null;
+  const sender = addressParser(value, { flatten: true }).find((entry) => entry.address);
+  return sender?.address
+    ? { name: decodeWords(sender.name ?? ""), address: sender.address }
+    : { name: decodeWords(value), address: "" };
 }
 
 export function normalizedMessageDate(value: string | undefined): string | null {

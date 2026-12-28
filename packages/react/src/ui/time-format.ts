@@ -333,6 +333,40 @@ export function formatExactTime(input: DateInput, options: TimeFormatOptions = {
   return text("time.exact", { ...dateParts(wall, text), zone: label });
 }
 
+/**
+ * An exact time, or the time from one to another, always with the year:
+ * "Mon 28 Dec 2026, 10:00–11:00", "Mon 28 Dec 2026, 23:00 – Tue 29 Dec 2026,
+ * 01:00". It names the viewer's zone only when a clock in `keptIn` (the zone
+ * the time belongs to) shows something else then.
+ */
+export function formatTimeRange(
+  start: DateInput,
+  end: DateInput | undefined,
+  { keptIn, ...options }: TimeFormatOptions & { keptIn?: string | undefined } = {},
+): string {
+  const text = textOf(options);
+  const zone = zoneOf(options);
+  const moments = [start, ...(end === undefined ? [] : [end])].map(toDate);
+  const [from, to] = moments.map((moment) => wallClock(moment, zone)) as [WallClock, WallClock?];
+  const day = (wall: WallClock) => text("time.dateTimeWithYear", dateParts(wall, text));
+  const label =
+    !to || moments[0]!.getTime() === moments[1]!.getTime()
+      ? day(from)
+      : calendarDays(from, to) === 0
+        ? text("time.range", { start: day(from), end: clockTime(to) })
+        : text("time.rangeAcrossDays", { start: day(from), end: day(to) });
+  const moved =
+    keptIn !== undefined &&
+    moments.some((moment) => {
+      const there = wallClock(moment, keptIn);
+      const here = wallClock(moment, zone);
+      return calendarDays(there, here) !== 0 || clockTime(there) !== clockTime(here);
+    });
+  return moved
+    ? text("time.labelInZone", { label, zone: timeZoneLabel(zone, text) })
+    : inZone(label, options, text);
+}
+
 /** "2027-01-05", "2027-01-05T10:00:00+01:00" and the "2027-01-05 10:00 (Europe/Oslo)" of a review. */
 const WRITTEN_TIME =
   /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::00(?:\.0+)?)?(?: ?(Z|UTC|[+-]\d{2}:?\d{2}))?(?: \(([^()]+)\))?)?$/i;

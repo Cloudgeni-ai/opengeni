@@ -994,21 +994,25 @@ describe("Gmail review snapshots", () => {
     expect(labelled).not.toContain("m-10");
     expect(requests).toBeLessThan(40);
   });
-  test("missing samples stay missing; wrong provider identities and access refusals fail closed", async () => {
+  test("an email that can't be read says so; wrong provider identities and access refusals fail closed", async () => {
     const missing = make(async () =>
       Response.json({ error: { message: "Missing" } }, { status: 404 }),
     );
-    expect(await missing.reviewContext("trash_message", { messageId: "gone" })).toEqual({
-      samples: [],
+    const unread = (id: string, title = "Couldn't read this email") => ({
+      samples: [{ id, title, subtitle: "Its ID is in Details.", provenance: "provider_metadata" }],
+      unreadSamples: [id],
     });
-    // A malformed id, rate limit or outage only drops the optional sample.
+    expect(await missing.reviewContext("trash_message", { messageId: "gone" })).toEqual(
+      unread("gone"),
+    );
+    // A malformed id, rate limit or outage never stops the question.
     for (const status of [400, 429, 503]) {
       const unreadable = make(async () =>
         Response.json({ error: { message: "Unavailable" } }, { status }),
       );
-      expect(await unreadable.reviewContext("modify_message", { messageId: "..." })).toEqual({
-        samples: [],
-      });
+      expect(await unreadable.reviewContext("modify_message", { messageId: "..." })).toEqual(
+        unread("..."),
+      );
     }
     const wrong = make(async () => Response.json({ id: "different" }));
     await expect(wrong.reviewContext("trash_message", { messageId: "one" })).rejects.toThrow(
@@ -1091,8 +1095,70 @@ describe("Gmail review snapshots", () => {
     // What can't be found never stops the question.
     expect(await server.reviewContext("delete_draft", { draftId: "gone" })).toEqual({});
     expect(await server.reviewContext("trash_thread", { threadId: "gone" })).toEqual({
-      samples: [],
+      samples: [
+        {
+          id: "gone",
+          title: "Couldn't read this conversation",
+          subtitle: "Its ID is in Details.",
+          provenance: "provider_metadata",
+        },
+      ],
+      unreadSamples: ["gone"],
     });
+  });
+  test("each email shows its sender's address and when it came; its own text can't fake either", async () => {
+    const read = async (from: string, subject = "Roof offer", internalDate?: string) =>
+      await make(async () =>
+        Response.json({
+          id: "m-1",
+          ...(internalDate ? { internalDate } : {}),
+          payload: {
+            headers: [
+              { name: "Subject", value: subject },
+              { name: "From", value: from },
+            ],
+          },
+        }),
+      ).reviewContext("trash_message", { messageId: "m-1" });
+    const arrived = String(Date.parse("2026-12-28T09:12:00Z"));
+    const when = "Mon 28 Dec 2026, 09:12 (UTC)";
+    expect(await read("Kari <kari@example.test>", undefined, arrived)).toEqual({
+      samples: [
+        {
+          id: "m-1",
+          title: "Roof offer",
+          subtitle: `Kari <kari@example.test> · ${when}`,
+          provenance: "provider_metadata",
+        },
+      ],
+      times: [{ text: when, start: "2026-12-28T09:12:00.000Z" }],
+      selectionLabels: [
+        {
+          id: "m-1",
+          title: "Roof offer",
+          subtitle: "Kari <kari@example.test>",
+          at: "2026-12-28T09:12:00.000Z",
+          provenance: "provider_metadata",
+        },
+      ],
+    });
+    const encoded = (text: string) => `=?UTF-8?B?${Buffer.from(text).toString("base64")}?=`;
+    const sender = async (from: string) => (await read(from)).samples?.[0]?.subtitle;
+    expect(await sender(`${encoded("Bjørn Æs")} <b@example.test>`)).toBe(
+      "Bjørn Æs <b@example.test>",
+    );
+    // A name decoded into an address is still only the name.
+    expect(
+      await sender(`${encoded("boss@example.test <boss@example.test>,")} <evil@other.test>`),
+    ).toBe('"boss@example.test <boss@example.test>," <evil@other.test>');
+    expect(await sender(`"${"x".repeat(900)}" <a@example.test>`)).toMatch(
+      /^x+… <a@example\.test>$/u,
+    );
+    const odd = (await read("a@example.test", encoded(`\u202EPay\nnow ${"é".repeat(900)}`)))
+      .samples![0]!;
+    expect(odd.title).toMatch(/^Pay now é+…$/u);
+    expect(odd.title.length).toBeLessThanOrEqual(200);
+    expect((await read("a@example.test", "")).samples?.[0]?.title).toBe("(No subject)");
   });
   test("send-draft facts include original recipients and body only after exact content hash matches", async () => {
     const bytes = Buffer.from(

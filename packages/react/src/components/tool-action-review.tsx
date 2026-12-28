@@ -46,6 +46,7 @@ import {
 } from "../approval-review-model";
 import { ReviewChanges } from "../ui/review-changes";
 import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
+import { localTimes } from "../tool-review-local-times";
 import {
   editedToolReview,
   toolReviewDraftEdits,
@@ -530,21 +531,31 @@ function ReviewFacts({
                 aria-label={t("toolActionReview.includes")}
               >
                 {samples.map((sample) => (
-                  <li key={sample.id} className="flex min-w-0 items-center gap-3 px-3 py-2.5">
+                  <li
+                    key={sample.id}
+                    className="flex min-w-0 items-center gap-3 px-3 py-2.5"
+                    data-og-sample-unread={sample.unread}
+                  >
                     <span
                       aria-hidden="true"
-                      className="grid size-9 shrink-0 place-items-center rounded-og-sm border border-og-border bg-og-surface-1 text-og-fg-muted"
+                      className={cn(
+                        "grid size-9 shrink-0 place-items-center rounded-og-sm border border-og-border bg-og-surface-1",
+                        sample.unread ? "text-og-status-waiting" : "text-og-fg-muted",
+                      )}
                     >
-                      <SampleIcon className="size-4" data-og-sample-icon={sampleIcon} />
+                      {sample.unread ? (
+                        <CircleAlertIcon className="size-4" data-og-sample-icon="unread" />
+                      ) : (
+                        <SampleIcon className="size-4" data-og-sample-icon={sampleIcon} />
+                      )}
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-og-sm font-medium text-og-fg">
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                      <span className="line-clamp-2 text-og-sm font-medium text-og-fg">
                         {sample.title}
                       </span>
+                      {/* Never cut: a sender's address stands with the name, which could be anyone's. */}
                       {sample.subtitle ? (
-                        <span className="block truncate text-og-xs text-og-fg-muted">
-                          {sample.subtitle}
-                        </span>
+                        <span className="block text-og-xs text-og-fg-muted">{sample.subtitle}</span>
                       ) : null}
                     </span>
                   </li>
@@ -1106,7 +1117,8 @@ export function ToolActionReviewDetails({
   const ownVersion = review.status === "pending" && (!version.ok || version.edits !== null);
   const frame = useDecisionFrame();
   // An update leads with what it changes; the values sent stay one tap away.
-  const changes = initialPath === "" ? (review.changes ?? []) : [];
+  const worded = useMemo(() => wordedToolActionReview(review, t), [review, t]);
+  const changes = initialPath === "" ? (worded.changes ?? []) : [];
   const otherFields = changes.length > 0 ? (review.otherFields ?? []) : [];
   // Open while some fields it sets show only as sent, until the person toggles it.
   const [sentToggled, setSentToggled] = useState<boolean | null>(null);
@@ -1151,6 +1163,7 @@ export function ToolActionReviewDetails({
       active = false;
     };
   }, [review, path, offset, load, retry]);
+  const local = useMemo(() => localTimes(page?.times, t), [page, t]);
   const open = (next: string, label: string) => {
     setTrail((value) => [...value, { path, label }]);
     setPath(next);
@@ -1298,7 +1311,7 @@ export function ToolActionReviewDetails({
                   )}
                   {item.detail ? (
                     <span className="mt-0.5 block text-og-xs text-og-fg-muted">
-                      <SecretRefText text={item.detail} linkable={false} />
+                      <SecretRefText text={local(item.detail)} linkable={false} />
                     </span>
                   ) : null}
                 </dd>

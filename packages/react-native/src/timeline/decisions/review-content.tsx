@@ -352,19 +352,18 @@ export function NativeReviewContent({
                 >
                   <Icon
                     scaleWithText
-                    name={SAMPLE_ICONS[facts.sampleIcon]}
+                    name={sample.unread ? "circle-alert" : SAMPLE_ICONS[facts.sampleIcon]}
                     size={16}
-                    color={c["fg-muted"]}
+                    color={sample.unread ? c["status-waiting"] : c["fg-muted"]}
                   />
                 </View>
                 <View style={{ flex: 1, minWidth: 0 }}>
-                  <LabelText style={{ ...fontStyle(theme, 500), ...body, color: c.fg }}>
+                  <LabelText lines={2} style={{ ...fontStyle(theme, 500), ...body, color: c.fg }}>
                     {sample.title}
                   </LabelText>
+                  {/* Never cut: a sender's address stands with the name, which could be anyone's. */}
                   {sample.subtitle ? (
-                    <LabelText style={{ ...small, color: c["fg-muted"] }}>
-                      {sample.subtitle}
-                    </LabelText>
+                    <Text style={{ ...small, color: c["fg-muted"] }}>{sample.subtitle}</Text>
                   ) : null}
                 </View>
               </View>
