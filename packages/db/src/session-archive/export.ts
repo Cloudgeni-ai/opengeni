@@ -481,11 +481,17 @@ export async function purgeArchivedSessionContent(
         })
         .where(compared);
       await scoped.delete(files).where(compared);
-      // Technical events that were only compared are in the bundle, and a
-      // restore never brings their rows back. Moved ones stay in their files.
-      await scoped.execute(sql`delete from session_event_files
-        where workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid
-          and compared_at is not null and moved_at is null`);
+      // What was only compared is in the bundle too: a restore never brings the
+      // technical events back, and it compares model history again. What had
+      // moved stays in its files.
+      for (const table of ["session_event_files", "session_history_files"]) {
+        await scoped.execute(sql`delete from ${sql.identifier(table)}
+          where workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid
+            and compared_at is not null and moved_at is null`);
+      }
+      // A restored chat's history is walked from the start again.
+      await scoped.execute(sql`delete from session_history_storage
+        where workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid`);
       await scoped
         .update(schema.sessions)
         .set({ contentArchivePurgedAt: new Date() })

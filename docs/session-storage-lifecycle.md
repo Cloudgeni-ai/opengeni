@@ -864,6 +864,53 @@ deleting its chat or workspace, queues the object for deletion in the same
 transaction. The secret scrub rewrites a matching file under a new key and queues
 the old object; it reports them as `technical_event_files`.
 
+## Old model history
+
+A compaction or `/clear` replaces model history: the old items stay as rows with
+`active = false` and are never sent to the model again. Large ones can leave
+PostgreSQL once they are old. It is off by default:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `OPENGENI_MODEL_HISTORY_STORAGE` | `off` | `compare` writes and checks the copies; `move` then also takes the content out of the rows |
+| `OPENGENI_MODEL_HISTORY_AFTER_DAYS` | 14 | Age of an item before it may be written |
+
+An item moves when its row holds more than 2,000 bytes as stored. The row stays,
+names the file in `item_file_id`, and keeps the item's type, role, name, status and
+IDs in `item_ordered`. These stay whole:
+
+- every item from the first one that the model is still sent
+- items of a turn that has not ended for good two weeks ago, and of a failed turn,
+  which may be retried
+- developer messages, which show what the chat was last told
+- rows without a turn, which a fork copied
+- everything in a chat with `codex_compaction_mode = 'remote_v2'`, or whose live
+  history has a provider's own compaction: switching provider there rebuilds the
+  history from the old items
+
+So a running chat never waits for object storage, and a check constraint keeps a
+moved item from becoming live again. The web chat shows events, not these rows.
+
+**A fork needs the items back.** Copying a chat, or forking it at an old message,
+copies old rows too. The database then refuses with the files it needs
+(`OGF04`), the API puts those items back in the source chat and forks again. If
+object storage is down, only that fork fails, with a 503. The files stay. After
+another 14 days a pass compares them with the rows and moves the items out again.
+
+**How it is proved, and turning it on.** The steps are those of
+[old technical events](#old-technical-events), with files under
+`session-history/<workspace>/<session>/` and progress in
+`session_history_storage`. Grant the runtime role
+`opengeni_private.list_session_history_file_work_v1(timestamptz, boolean, uuid[], integer)`,
+which migration 2303 withholds. After `move` has run, don't roll back to a release
+without migration 2303: its forks would copy what is left of the moved items.
+
+**Keeping, deletion and secrets.** As for technical events. The bundle of an
+archived chat holds what the row held, so moved items stay in their files. The secret
+scrub reports the files as `model_history_files`. It cleans them both before and after
+the rows, since a fork can put items back in rows in between. If a fork put items
+back at any time during the scrub, it reports `stored_file_changed`: run it again.
+
 ## Streamed text deltas
 
 A model answer or reasoning stream arrives as many small provider fragments.
