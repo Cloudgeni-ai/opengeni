@@ -4601,6 +4601,44 @@ describe("MessageTimeline pagination affordances", () => {
     await r.unmount();
   });
 
+  for (const drawn of [true, false]) {
+    test(`Jump to latest at the live end stops a jump to start (load ${drawn ? "drawn" : "not drawn yet"})`, async () => {
+      stubNativeScrollAnchoringUnsupported();
+      let latest = 0;
+      const timeline = (loadingOldest: boolean) => (
+        <MessageTimeline
+          events={manyEvents(12)}
+          hasOlder
+          hasNewer={false}
+          loadingOldest={loadingOldest}
+          onJumpToStart={() => new Promise<void>(() => undefined)}
+          onJumpToLatest={() => {
+            latest += 1;
+          }}
+        />
+      );
+      const r = await renderComponent(timeline(false));
+      await armOlderPrefetch(r.container);
+      const scroller = r.container.querySelector(".overflow-y-auto") as HTMLElement;
+      await readerScrollUp(scroller, 600);
+      const press = (name: string) =>
+        actRun(() => r.container.querySelector<HTMLButtonElement>(`[data-og-${name}]`)!.click());
+      await press("jump-to-start");
+      if (drawn) await r.rerender(timeline(true));
+      await press("jump-to-latest");
+      await flush();
+      expect(latest).toBe(1);
+      expect(scroller.scrollTop).toBeGreaterThan(600);
+
+      // With no jump to start running, the end is already here: no reload.
+      await r.rerender(timeline(false));
+      await readerScrollUp(scroller, 600);
+      await press("jump-to-latest");
+      expect(latest).toBe(1);
+      await r.unmount();
+    });
+  }
+
   test("Jump to start stays the same button while an older page loads", async () => {
     const timeline = (loadingOlder: boolean) => (
       <MessageTimeline
