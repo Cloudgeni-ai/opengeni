@@ -330,4 +330,47 @@ describe("scheduled occurrences without a model use the resolved default", () =>
     // The same task runs once the provider has its key.
     expect((await dispatch({ openaiApiKey: "test-key" })).action).toBe("start");
   }, 120_000);
+
+  test.each([DEFAULT_OPENROUTER_MODEL_ID, "gpt-6.3-astra"])(
+    "a removed deployment default skips a task without a model (allowed: %s)",
+    async (openaiAllowedModels) => {
+      if (!available) return;
+      const grant = await workspace();
+      const report = await dailyReport(grant);
+      const pinned = await dailyReport(grant, DEFAULT_OPENROUTER_MODEL_ID);
+      const dispatch = (taskId: string, openaiApiKey: string | undefined) =>
+        activities({
+          openaiModel: DEFAULT_OPENROUTER_MODEL_ID,
+          openaiAllowedModels,
+          resolvedOpenRouterModelsJson: undefined,
+          billingMode: "disabled",
+          openaiApiKey,
+        }).dispatchScheduledTaskRun({
+          workspaceId: grant.workspaceId,
+          taskId,
+          triggerType: "scheduled",
+          producerKey: `scheduled-default-${crypto.randomUUID()}`,
+        });
+      const refusal = async (taskId: string) => {
+        expect((await dispatch(taskId, undefined)).action).not.toBe("start");
+        const [run] = await listScheduledTaskRuns(client.db, grant.workspaceId, taskId, 1);
+        return run;
+      };
+
+      expect(await refusal(report)).toMatchObject({
+        status: "skipped",
+        error: "scheduled_model_unavailable",
+        sessionId: null,
+        admissionRefusal: { reason: "scheduled_model_unavailable", retryable: true },
+      });
+      // A task that names the removed model itself needs a change.
+      expect(await refusal(pinned)).toMatchObject({
+        status: "failed",
+        admissionRefusal: { reason: "scheduled_model_unavailable", retryable: false },
+      });
+      if (openaiAllowedModels === DEFAULT_OPENROUTER_MODEL_ID) return;
+      expect((await dispatch(report, "test-key")).action).toBe("start");
+    },
+    120_000,
+  );
 });

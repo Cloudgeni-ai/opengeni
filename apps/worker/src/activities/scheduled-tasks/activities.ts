@@ -676,9 +676,12 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         // (or its target session) names an available model: record that as a
         // visible terminal run instead of exhausting activity retries.
         if (!(error instanceof TurnExecutionPolicyModelUnavailableError)) throw error;
+        // The deployment default is used only when nothing else can run. When it
+        // is the removed model, the task named nothing wrong: later occurrences
+        // run once the deployment has a usable model.
         return await refuseAdmission(
           "scheduled_model_unavailable",
-          false,
+          resolvedDefault?.source === "deployment",
           `${error.message}: ${acceptedModel}`,
         );
       }
