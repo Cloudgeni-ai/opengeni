@@ -43,6 +43,22 @@ describe("the pictures a tool returned", () => {
     }
   });
 
+  test("leave no output when they were all the result held", () => {
+    for (const output of [
+      { content: [receipt] },
+      { content: [receipt, receipt], isError: false },
+      JSON.stringify({ content: [receipt] }),
+    ])
+      expect(toolResultPictures(call("docs__read_page", output)).item.output).toBeUndefined();
+    const gone = toolResultPictures(call("computer_screenshot", { content: [expired] }));
+    expect(gone.item.output).toBeUndefined();
+    // Anything the tool also said stays.
+    for (const more of [{ isError: true }, { structuredContent: { page: 2 } }]) {
+      const found = toolResultPictures(call("docs__read_page", { content: [receipt], ...more }));
+      expect(found.item.output).toEqual({ content: [], ...more });
+    }
+  });
+
   test("a screenshot that is no longer kept says so and leaves the rest", () => {
     for (const output of [expired, JSON.stringify(expired)]) {
       const found = toolResultPictures(call("browser_screenshot", output));

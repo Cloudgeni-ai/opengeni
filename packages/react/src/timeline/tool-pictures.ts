@@ -19,21 +19,33 @@ export type ToolResultPictures = {
 
 /**
  * The pictures a tool call returned, for a renderer that draws them itself.
- * A result that is a picture's receipt and nothing else leaves no output.
+ * A result that was only pictures leaves no output.
  */
 export function toolResultPictures(item: ToolCallItem): ToolResultPictures {
   if (item.status === "running") return { pictures: [], gone: false, item };
   const { images, output } = retainedToolResultImages(item.output);
-  if (images.length > 0) return { pictures: images, gone: false, item: { ...item, output } };
+  if (images.length > 0) {
+    return { pictures: images, gone: false, item: { ...item, output: unlessEmpty(output) } };
+  }
   const whole = retainedScreenshotMetadata(item.output);
   if (whole?.available) {
     return { pictures: [whole], gone: false, item: { ...item, output: undefined } };
   }
   if (PICTURE_TOOL.test(mcpToolLeaf(invokedToolCall(item).name))) {
     const rest = withoutGonePictures(item.output);
-    if (rest) return { pictures: [], gone: true, item: { ...item, output: rest.output } };
+    if (rest)
+      return { pictures: [], gone: true, item: { ...item, output: unlessEmpty(rest.output) } };
   }
   return { pictures: [], gone: false, item };
+}
+
+/** What is left without the pictures, or nothing when only the empty envelope is. */
+function unlessEmpty(output: unknown): unknown {
+  if (Array.isArray(output)) return output.length > 0 ? output : undefined;
+  if (output === null || typeof output !== "object") return output;
+  const { content, isError, ...more } = output as { content?: unknown; isError?: unknown };
+  const empty = Array.isArray(content) && content.length === 0;
+  return empty && !isError && Object.keys(more).length === 0 ? undefined : output;
 }
 
 const isGone = (entry: unknown): boolean =>
