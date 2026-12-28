@@ -654,7 +654,7 @@ function expectEventRestoreGuards(source: string): void {
     "s.content_archive_state is null\n      for share of s`;",
     "moved_at is not null\n      for update`;",
     "insert into session_events",
-    "where now.value::text is distinct from was.value::text)",
+    "where coalesce(now.value::text, 'null') <> was.value::text)",
     "if (events !== file.events || same !== events) {",
   ];
   const places = guards.map((guard) => source.indexOf(guard));

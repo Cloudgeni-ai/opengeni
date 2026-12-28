@@ -878,7 +878,9 @@ superuser. Each file is one transaction: it inserts the rows with every column t
 had and compares each with its text in the file. If one differs, is there already, or
 belongs to a turn that is gone, nothing of that file changes. No trigger sees the
 rows, since an ordinary insert would give them new sequence numbers and export them
-again. The chat must not be archived.
+again. The chat must not be archived, and its row stays locked while a file is put
+back, so a running turn may wait a few seconds. A file that fails is reported and the
+rest go on; the command then exits with 1.
 
 The file is then one that was only compared, so the next pass in `move` takes the rows
 out again. Set `OPENGENI_TECHNICAL_EVENT_STORAGE` to `compare` or `off` first to keep

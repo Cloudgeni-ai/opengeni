@@ -16,6 +16,7 @@ import {
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
+import postgres from "postgres";
 import { createSessionArchiveActivities } from "../src/activities/session-archive";
 import { createTechnicalEventActivities } from "../src/activities/technical-events";
 import type { ActivityServices } from "../src/activities/types";
@@ -512,11 +513,13 @@ describe("old technical events of live chats", () => {
   }
 
   const restore = (storage: object, chat: OldChat, apply: boolean, fileId?: string) =>
-    restoreTechnicalEvents(shared.admin, storage as never, {
-      sessionId: chat.sessionId,
-      apply,
-      ...(fileId ? { fileId } : {}),
-    });
+    Array.fromAsync(
+      restoreTechnicalEvents(shared.admin, storage as never, {
+        sessionId: chat.sessionId,
+        apply,
+        ...(fileId ? { fileId } : {}),
+      }),
+    );
 
   test("the restore puts every moved row back exactly as it was, and does nothing else", async () => {
     const chat = await chatWithEvents([
@@ -564,11 +567,15 @@ describe("old technical events of live chats", () => {
     );
     expect(await eventsOf(chat)).toEqual(without);
 
-    // One file, although a release has added a column since; then the rest, then nothing more.
-    await shared.admin`alter table session_events add column added_later text`;
+    // One file, although a release has added and dropped columns since; then the rest.
+    await shared.admin`alter table session_events add column added_later text not null default 'x'`;
     expect(await restore(storage, chat, true, files[1]!.id)).toMatchObject([
       { file: files[1]!.id, events: files[1]!.events, restored: true },
     ]);
+    expect(
+      await shared.admin`select count(*)::integer as n from session_events
+      where session_id = ${chat.sessionId} and added_later <> 'x'`,
+    ).toMatchObject([{ n: 0 }]);
     await shared.admin`alter table session_events drop column added_later`;
     expect((await restore(storage, chat, true)).map((file) => file.restored)).toEqual(
       files.slice(1).map(() => true),
@@ -598,14 +605,20 @@ describe("old technical events of live chats", () => {
       expect(await eventsOf(chat)).toEqual(without);
       expect(await filesOf(chat)).toEqual([file!]);
     };
+    const fails = async (why: string) => {
+      const [result, ...more] = await restore(storage, chat, true);
+      expect(more).toEqual([]);
+      expect(result).toMatchObject({ file: file!.id, restored: false });
+      expect(result!.error).toContain(why);
+    };
 
     // Storage has lost the file, or gives back something else.
     const [key, object] = [...objects.entries()][0]!;
     objects.delete(key);
-    await expect(restore(storage, chat, true)).rejects.toThrow();
+    await fails("");
     await unchanged();
     objects.set(key, Buffer.from("something else") as never);
-    await expect(restore(storage, chat, true)).rejects.toThrow();
+    await fails("");
     await unchanged();
     objects.set(key, object);
 
@@ -618,7 +631,7 @@ describe("old technical events of live chats", () => {
         values (${chat.accountId}, ${chat.workspaceId}, ${chat.sessionId}, ${chat.turnId},
           ${first[0]!.first}, 'agent.model.request', '{}')`;
     });
-    await expect(restore(storage, chat, true)).rejects.toThrow("duplicate key");
+    await fails("duplicate key");
     await direct(async (sql) => {
       await sql`delete from session_events where session_id = ${chat.sessionId}
         and sequence = ${first[0]!.first}`;
@@ -629,7 +642,7 @@ describe("old technical events of live chats", () => {
     await direct(async (sql) => {
       await sql`update session_turns set id = gen_random_uuid() where id = ${chat.turnId}`;
     });
-    await expect(restore(storage, chat, true)).rejects.toThrow("0 the same in the database");
+    await fails("0 the same in the database");
     await unchanged();
 
     // The chat is archived.
@@ -638,7 +651,54 @@ describe("old technical events of live chats", () => {
           content_archive_started_at = now(), content_archive = '{}'
         where id = ${chat.sessionId}`;
     });
-    await expect(restore(storage, chat, true)).rejects.toThrow("deleted or archived");
+    await expect(restore(storage, chat, true)).rejects.toThrow("is archived");
     await unchanged();
+  }, 120_000);
+
+  test("a restore goes on after a file that fails, and after columns came and went", async () => {
+    const chat = await chatWithEvents([...ANSWER, ...ANSWER, ...ANSWER]);
+    const rows = await eventsOf(chat);
+    await shared.admin`alter table session_events add column gone_later text`;
+    const { objects, storage } = memoryStorage();
+    await worker({ mode: "move", storage, scan: 9 }).events();
+    await shared.admin`alter table session_events drop column gone_later`;
+    const files = await filesOf(chat);
+    expect(files.length).toBeGreaterThan(2);
+
+    const lost = files[1]!;
+    const object = objects.get(lost.key)!;
+    objects.delete(lost.key);
+    const outcome = files.map((file) => ({ file: file.id, restored: file !== lost }));
+    const done = await restore(storage, chat, true);
+    expect(done).toMatchObject(outcome);
+    expect(done.map((file) => file.error !== undefined)).toEqual(files.map((f) => f === lost));
+    expect((await filesOf(chat)).map((file) => file.moved)).toEqual(files.map((f) => f === lost));
+    objects.set(lost.key, object);
+    expect(await restore(storage, chat, true)).toMatchObject([{ file: lost.id, restored: true }]);
+    expect(await eventsOf(chat)).toEqual(rows);
+  }, 120_000);
+
+  test("a restore that would find nothing says why", async () => {
+    const chat = await chatWithEvents();
+    const { storage } = memoryStorage();
+    await worker({ mode: "move", storage }).events();
+    const nobody = crypto.randomUUID();
+    await expect(restore(storage, { ...chat, sessionId: nobody }, false)).rejects.toThrow(
+      `no chat ${nobody}`,
+    );
+    await expect(restore(storage, chat, false, nobody)).rejects.toThrow(`file ${nobody} isn't`);
+    // Row security would hide every chat from this role.
+    const runtime = postgres(shared.appUrl, { max: 1 });
+    try {
+      for (const apply of [false, true]) {
+        const files = restoreTechnicalEvents(runtime, storage as never, {
+          sessionId: chat.sessionId,
+          apply,
+        });
+        await expect(Array.fromAsync(files)).rejects.toThrow("must be a superuser");
+      }
+    } finally {
+      await runtime.end();
+    }
   }, 120_000);
 });
