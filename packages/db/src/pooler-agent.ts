@@ -358,31 +358,18 @@ export async function anotherPoolerServes(
   }
 }
 
-/** Four looks span 1.5 s at the usual pause; a reconnecting application is back before that. */
-const LOOKS_WITHOUT_CLIENTS = 4;
-
 /**
- * Keeps this pooler serving until another one does, `giveUpAt` has passed or no
- * client is left. A look that fails says nothing about the clients, so it counts
- * as neither and the next look decides. One look without clients can fall
- * between a client's old connection and its next, so it takes several in a row.
+ * Keeps this pooler serving until another one does or `giveUpAt` has passed. It
+ * doesn't matter whether clients are connected: until another pooler serves, the
+ * next one to connect finds only this one. A look that fails counts as not yet.
  */
-export async function waitForAnotherPooler(
-  admin: PoolerConsole,
-  options: {
-    database: string;
-    giveUpAt: number;
-    serves: () => Promise<boolean>;
-    pauseMs?: number;
-  },
-): Promise<boolean> {
-  let without = 0;
+export async function waitForAnotherPooler(options: {
+  giveUpAt: number;
+  serves: () => Promise<boolean>;
+  pauseMs?: number;
+}): Promise<boolean> {
   while (Date.now() < options.giveUpAt) {
-    const clients = await admin.run("SHOW CLIENTS").catch(() => undefined);
-    if (clients?.some((client) => client.database === options.database)) {
-      without = 0;
-      if (await options.serves().catch(() => false)) return true;
-    } else if (clients && (without += 1) === LOOKS_WITHOUT_CLIENTS) return false;
+    if (await options.serves().catch(() => false)) return true;
     await Bun.sleep(options.pauseMs ?? 500);
   }
   return false;
@@ -523,8 +510,7 @@ export async function runPoolerAgent(environment: NodeJS.ProcessEnv = process.en
   // A rollout starts the next pod first. When this pod is evicted its
   // replacement starts only now, and until it serves, this one keeps serving.
   const waitMs = Number(environment.OPENGENI_POOLER_NEXT_POOLER_WAIT_MS ?? 60_000);
-  const next = await waitForAnotherPooler(admin, {
-    database: server.database,
+  const next = await waitForAnotherPooler({
     giveUpAt: stoppingSince + waitMs,
     serves: () => anotherPoolerServes(settings, current!, admin),
   });

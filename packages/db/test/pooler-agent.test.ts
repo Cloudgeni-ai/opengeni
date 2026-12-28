@@ -119,47 +119,22 @@ test("a drain closes idle clients, then lets a waiting one go before the pooler 
   expect(busy.commands.slice(-3)).toEqual(stop);
 });
 
-test("a stopping pooler looks again when a look fails, and stops waiting in time", async () => {
-  const wait = async (
-    looks: Array<"fails" | "clients" | "none">,
-    serves: () => Promise<boolean>,
-    waitMs = 5_000,
-  ) => {
-    let index = 0;
-    const console = {
-      run: async () => {
-        const look = looks[Math.min(index, looks.length - 1)]!;
-        index += 1;
-        if (look === "fails") throw new Error("the console did not answer");
-        return look === "none" ? [] : [{ database: "opengeni" }];
-      },
-      close: async () => undefined,
-    };
-    const giveUpAt = Date.now() + waitMs;
-    const next = await waitForAnotherPooler(console, {
-      database: "opengeni",
-      giveUpAt,
-      serves,
-      pauseMs: 1,
-    });
-    return { next, looks: index };
+test("a stopping pooler looks until another one serves, and stops waiting in time", async () => {
+  let looks = 0;
+  const wait = async (serves: () => Promise<boolean>, waitMs = 5_000) => {
+    looks = 0;
+    return waitForAnotherPooler({ giveUpAt: Date.now() + waitMs, serves, pauseMs: 1 });
   };
-  let asked = 0;
-  const thirdTime = async () => {
-    asked += 1;
-    if (asked === 1) throw new Error("nobody answers yet");
-    return asked === 3;
+  // Neither a failed look nor any number of looks without an answer ends the wait.
+  const tenthTime = async () => {
+    looks += 1;
+    if (looks === 1) throw new Error("nobody answers yet");
+    return looks === 10;
   };
-  expect(await wait(["fails", "clients"], thirdTime)).toEqual({ next: true, looks: 4 });
-  expect(await wait(["fails", "none"], async () => true)).toEqual({ next: false, looks: 5 });
-  // A client between two connections is missing from a look, not gone.
-  const reconnecting = ["none", "none", "none", "clients", "none", "none", "none"] as const;
-  expect(await wait([...reconnecting, "clients"], async () => asked++ > 3)).toEqual({
-    next: true,
-    looks: 8,
-  });
-  expect((await wait(["fails"], async () => true, 50)).next).toBe(false);
-  expect((await wait(["clients"], async () => false, 50)).next).toBe(false);
+  expect(await wait(tenthTime)).toBe(true);
+  expect(looks).toBe(10);
+  expect(await wait(async () => false, 50)).toBe(false);
+  expect(await wait(() => Promise.reject(new Error("nobody answers")), 50)).toBe(false);
 });
 
 test("the pooler's metrics add up its pools and leave its own console out", () => {

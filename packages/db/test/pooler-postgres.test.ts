@@ -242,6 +242,21 @@ async function storedIds(table: string): Promise<Set<string>> {
   return new Set(rows.map((row) => row.id as string));
 }
 
+/** What the agent logged when its pooler stopped. */
+function stopped(pooler: TestPooler) {
+  const [, nextPooler, seconds] = /"nextPooler":(true|false),"seconds":([\d.]+)/.exec(
+    pooler.agentLog(),
+  )!;
+  return { nextPooler: nextPooler === "true", seconds: Number(seconds) };
+}
+
+/** A pooler with this URL accepts connections, but nothing listens where its database should be. */
+function withoutPostgres() {
+  const url = new URL(shared.appUrl);
+  url.port = "1";
+  return url.href;
+}
+
 describe("the pooler restarts while clients work", () => {
   test("a planned restart loses no transaction", async () => {
     await probeTable("pooler_drain_probe");
@@ -275,15 +290,15 @@ describe("the pooler restarts while clients work", () => {
     }
   }, 120_000);
 
-  // The agent looks for its replacement twice a second, but only while it has
-  // clients. When they have all moved there by themselves first, it never sees it.
+  // Clients can all have moved to the replacement before the agent sees it. The
+  // pooler then has none left, and still serves until the agent does.
   for (const clientsMoveFirst of [false, true]) {
-    const order = clientsMoveFirst ? "clients have moved to it" : "it sees it";
-    test(`an evicted pooler serves until its replacement does and ${order}`, async () => {
+    const order = clientsMoveFirst ? "after its clients have moved there" : "with its clients";
+    test(`an evicted pooler serves until it sees its replacement, ${order}`, async () => {
       const table = `pooler_evict_probe_${clientsMoveFirst ? "moved" : "seen"}`;
       await probeTable(table);
       const service = await startTestService(0);
-      // Where the agent looks. For clients that move first, it stays on the first pooler.
+      // Where the agent looks. For clients that move first, it changes later.
       const agentService = clientsMoveFirst ? await startTestService(0) : service;
       const first = await startTestPooler(shared.appUrl, {
         OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${agentService.port}`,
@@ -313,10 +328,13 @@ describe("the pooler restarts while clients work", () => {
         expect(config.find((row) => row.key === "client_idle_timeout")?.value).toBe("0");
         second = await startTestPooler(shared.appUrl);
         service.pointTo(second.port);
+        if (clientsMoveFirst) {
+          await Bun.sleep(4_000);
+          expect(first.agentLog()).not.toContain("drained");
+          agentService.pointTo(second.port);
+        }
         await drained;
-        expect(first.agentLog()).toContain(
-          clientsMoveFirst ? '"remaining":0,"nextPooler":false' : '"nextPooler":true',
-        );
+        expect(first.agentLog()).toContain('"nextPooler":true');
         const before = work.acknowledged.size;
         await Bun.sleep(1_000);
         await work.stop();
@@ -332,49 +350,106 @@ describe("the pooler restarts while clients work", () => {
     }, 120_000);
   }
 
-  test("an evicted pooler without a replacement stops in time, and soon without clients", async () => {
+  // Nobody uses this pooler when it is told to stop, but the next transaction
+  // may come at any moment and still finds only this one.
+  for (const [pods, secondPod] of [
+    ["one pod", false],
+    ["two pods, the second without PostgreSQL", true],
+  ] as const) {
+    test(`an idle evicted pooler takes new clients until another one serves: ${pods}`, async () => {
+      const service = await startTestService(0);
+      const first = await startTestPooler(shared.appUrl, {
+        OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}`,
+      });
+      const broken = secondPod ? await startTestPooler(withoutPostgres()) : undefined;
+      let replacement: TestPooler | undefined;
+      const newClient = async () => {
+        const client = openClient(through(shared.appUrl, service.port), 1);
+        try {
+          return await client.db.transaction((tx) =>
+            rawRows<{ value: number }>(tx, sql`select ${7}::int as value`),
+          );
+        } finally {
+          await client.close();
+        }
+      };
+      try {
+        service.pointTo(broken?.port ?? first.port);
+        const drained = first.drain();
+        await Bun.sleep(5_000);
+        service.pointTo(first.port);
+        expect((await newClient())[0]!.value).toBe(7);
+        expect(first.agentLog()).not.toContain("drained");
+        replacement = await startTestPooler(shared.appUrl);
+        service.pointTo(replacement.port);
+        await drained;
+        expect(first.agentLog()).toContain('"nextPooler":true');
+        expect((await newClient())[0]!.value).toBe(7);
+      } finally {
+        await service.close();
+        await Promise.all([first.close(), broken?.close(), replacement?.close()]);
+      }
+    }, 60_000);
+  }
+
+  test("an idle evicted pooler stops at once when another one already serves", async () => {
     const service = await startTestService(0);
-    const environment = {
+    const second = await startTestPooler(shared.appUrl);
+    const pooler = await startTestPooler(shared.appUrl, {
       OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}`,
-      OPENGENI_POOLER_NEXT_POOLER_WAIT_MS: "4000",
-    };
-    const seconds = (pooler: TestPooler) =>
-      Number(/"nextPooler":false,"seconds":([\d.]+)/.exec(pooler.agentLog())![1]);
-    const idle = await startTestPooler(shared.appUrl, environment);
-    const used = await startTestPooler(shared.appUrl, environment);
-    service.pointTo(used.port);
-    const client = openClient(through(shared.appUrl, service.port), 1);
+    });
+    service.pointTo(second.port);
     try {
-      await idle.drain();
-      expect(seconds(idle)).toBeLessThan(3);
-      await rawRows(client.db, sql`select 1`);
-      await used.drain();
-      expect(seconds(used)).toBeGreaterThan(4);
+      await pooler.drain();
+      expect(stopped(pooler).nextPooler).toBe(true);
+      expect(stopped(pooler).seconds).toBeLessThan(5);
     } finally {
-      await client.close();
       await service.close();
-      await Promise.all([idle.close(), used.close()]);
+      await Promise.all([pooler.close(), second.close()]);
     }
   }, 60_000);
 
+  test("an evicted pooler without a replacement stops in time, with and without clients", async () => {
+    const stop = async (withClient: boolean) => {
+      const service = await startTestService(0);
+      const pooler = await startTestPooler(shared.appUrl, {
+        OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}`,
+        OPENGENI_POOLER_NEXT_POOLER_WAIT_MS: "4000",
+      });
+      service.pointTo(pooler.port);
+      const client = openClient(through(shared.appUrl, service.port), 1);
+      try {
+        if (withClient) await rawRows(client.db, sql`select 1`);
+        await pooler.drain();
+        return stopped(pooler);
+      } finally {
+        await client.close();
+        await service.close();
+        await pooler.close();
+      }
+    };
+    for (const { nextPooler, seconds } of [await stop(true), await stop(false)]) {
+      expect(nextPooler).toBe(false);
+      expect(seconds).toBeGreaterThan(4);
+      // The limit, one last look and the move itself.
+      expect(seconds).toBeLessThan(20);
+    }
+  }, 90_000);
+
   test("a next pooler without PostgreSQL behind it does not count", async () => {
     const service = await startTestService(0);
-    const environment = {
+    const first = await startTestPooler(shared.appUrl, {
       OPENGENI_POOLER_SERVICE_ADDRESS: `127.0.0.1:${service.port}`,
       OPENGENI_POOLER_NEXT_POOLER_WAIT_MS: "6000",
-    };
-    const first = await startTestPooler(shared.appUrl, environment);
-    // It accepts connections, but nothing listens where its database should be.
-    const nowhere = new URL(shared.appUrl);
-    nowhere.port = "1";
-    const second = await startTestPooler(nowhere.href);
+    });
+    const second = await startTestPooler(withoutPostgres());
     service.pointTo(first.port);
     const client = openClient(through(shared.appUrl, service.port), 1);
     try {
       await rawRows(client.db, sql`select 1`);
       service.pointTo(second.port);
       await first.drain();
-      expect(first.agentLog()).toContain('"nextPooler":false');
+      expect(stopped(first).nextPooler).toBe(false);
     } finally {
       await client.close();
       await service.close();

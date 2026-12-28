@@ -2168,9 +2168,10 @@ Nobody can tell whether such a statement ran, so it is not repeated.
 - **Eviction** (a node drain or upgrade): the replacement starts only when the
   old pod has been told to stop. Until it serves, the old pod keeps serving, new
   connections included, for up to `terminationGracePeriodSeconds` minus 30 s (60 s
-  by default). If scheduling, pulling the images and starting take longer, no
-  pooled transaction can start from then until the replacement serves. Raise the
-  setting, or run two pods.
+  by default). It does so without connected clients too, so a pod that is removed
+  for good also takes that long to stop. If scheduling, pulling the images and
+  starting take longer, no pooled transaction can start from then until the
+  replacement serves. Raise the setting, or run two pods.
 - **Lost pod or node:** the transactions it carried fail, as when PostgreSQL
   closes a connection. With one pod, no pooled transaction can start until its
   replacement runs.
