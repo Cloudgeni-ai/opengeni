@@ -637,6 +637,23 @@ test("an off-page project's first-read error exposes retry and recovers only fou
 for (const hints of [false, true])
   test(`Only mine hides other people's chats in every project, hints ${hints ? "on" : "off"}`, async () => {
     await openActive(hints ? "?hints=1" : "");
+    if (hints) {
+      // A hint naming one Bugfixes chat says nothing about the other projects.
+      await page.waitForFunction(() =>
+        window.sessionSidebarQa.listCalls.some((call) => call.options.counts === "all"),
+      );
+      const beforeHint = (await listCalls()).length;
+      await page.evaluate(() =>
+        window.sessionSidebarQa.hintRemotely(["00000000-0000-4000-9000-000000000201"], []),
+      );
+      await page.waitForFunction(
+        ({ count, channelId }) =>
+          window.sessionSidebarQa.listCalls
+            .slice(count)
+            .some((call) => call.options.channelId === channelId && call.outcome === "success"),
+        { count: beforeHint, channelId: bugfixesId },
+      );
+    }
     const toggleOnlyMine = async () => {
       await page.getByRole("button", { name: /^Session view/ }).click();
       await page.getByRole("menuitemcheckbox", { name: "Only mine", exact: true }).press("Enter");
@@ -749,6 +766,35 @@ test("a commit hint while Retry is shown rereads the loaded window once Retry su
     ),
   ).toEqual(["201", "202", "203", "204", "205", "207", "208", "209"]);
   expect(await retry.count()).toBe(0);
+}, 30_000);
+
+test("Show more during a quiet refresh does not leave an archived chat behind", async () => {
+  await openActive("?hints=1");
+  const bugfixes = group("Bugfixes");
+  await page.waitForFunction(() =>
+    window.sessionSidebarQa.listCalls.some((call) => call.options.counts === "all"),
+  );
+  const archivedId = "00000000-0000-4000-9000-000000000202";
+  const archived = bugfixes.locator(`a[data-session-row="${archivedId}"]`);
+  await archived.waitFor();
+  // Another device archives the chat; the reread for its hint is held open.
+  await page.evaluate(
+    ({ channelId, id }) => {
+      window.sessionSidebarQa.holdChannelId = channelId;
+      window.sessionSidebarQa.holdChannelCursor = null;
+      window.sessionSidebarQa.heldPageStarted = false;
+      window.sessionSidebarQa.archiveRemotely(id);
+    },
+    { channelId: bugfixesId, id: archivedId },
+  );
+  await page.waitForFunction(() => window.sessionSidebarQa.heldPageStarted);
+
+  await showMore("Bugfixes").click();
+  await archived.waitFor({ state: "detached" });
+  await waitForRows("Bugfixes", 8);
+  await page.evaluate(() => window.sessionSidebarQa.releaseHeldPage());
+  await waitForRows("Bugfixes", 8);
+  expect(await archived.count()).toBe(0);
 }, 30_000);
 
 test("a failed quiet refresh retried during an explicit read rereads the window once that read settles", async () => {

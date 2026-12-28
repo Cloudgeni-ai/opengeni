@@ -19,7 +19,7 @@ const rowIds = (from: number, to: number) =>
 
 /** The project's rows, newest first, paged by offset. */
 function projectClient() {
-  const requests: { cursor: string | undefined; limit: number }[] = [];
+  const requests: { cursor: string | undefined; limit: number; mineOnly?: boolean }[] = [];
   const client = {
     requests,
     ids: rowIds(0, PROJECT_ROWS),
@@ -27,9 +27,9 @@ function projectClient() {
     gate: undefined as Promise<void> | undefined,
     listSessionSummaryPage: async (
       _workspaceId: string,
-      { cursor, limit }: { cursor?: string; limit: number },
+      { cursor, limit, mineOnly }: { cursor?: string; limit: number; mineOnly?: boolean },
     ) => {
-      requests.push({ cursor, limit });
+      requests.push({ cursor, limit, ...(mineOnly ? { mineOnly } : {}) });
       const gate = client.gate;
       client.gate = undefined;
       await gate;
@@ -47,14 +47,24 @@ function projectClient() {
   return client;
 }
 
-type Props = { rootReadRevision: number; cursorCommitted: boolean };
+type Props = {
+  rootReadRevision: number;
+  cursorCommitted: boolean;
+  hints?: boolean;
+  mineOnly?: boolean;
+};
 
 function projectHook(client: ReturnType<typeof projectClient>) {
   const noop = () => undefined;
   const browseFilter = { creator: null, dateField: "activity", dateRange: "any" };
   const deletedRootIds = { current: new Set<string>() };
   const paginationIdentity = { current: { generation: 1 } };
-  const useProject = ({ rootReadRevision, cursorCommitted }: Props) => {
+  const useProject = ({
+    rootReadRevision,
+    cursorCommitted,
+    hints = false,
+    mineOnly = false,
+  }: Props) => {
     const { generation } = paginationIdentity.current;
     const [groupContinuations, setGroupContinuations] = useState<
       ReadonlyMap<string, SessionContinuationState>
@@ -83,7 +93,7 @@ function projectHook(client: ReturnType<typeof projectClient>) {
       fillCountForGroup: () => 0,
     };
     const { loadMoreInGroup } = useGroupPagination({
-      browsing: { search: "", browseGroupBy: "project", browseStatus: "active" },
+      browsing: { search: "", browseGroupBy: "project", browseStatus: "active", mineOnly },
       pages: {
         channelsQuery: { error: null },
         nextCursor: null,
@@ -104,7 +114,7 @@ function projectHook(client: ReturnType<typeof projectClient>) {
       },
       branches: { loadChildPage: noop },
       context: { sessionChannelProjectionAuthority: { beginRead: () => 1 } },
-      listHintsAvailable: false,
+      listHintsAvailable: hints,
       dirtyScopes: emptySessionListDirtyScopes(),
       documentForeground: true,
     } as unknown as Parameters<typeof useGroupPagination>[0]);
@@ -259,5 +269,67 @@ test("a first page read again before it is shown is replaced, not merged", async
     nextCursor: "4",
     failed: false,
   });
+  await hook.unmount();
+});
+
+test("older rows requested during a reread do not cancel it for good", async () => {
+  const client = projectClient();
+  const hook = await renderHook(projectHook(client).useProject, committed);
+  await actRun(() => hook.result.current.loadMoreInGroup(project));
+  client.ids = client.ids.filter((id) => id !== "session-1");
+  const reread = Promise.withResolvers<void>();
+  client.gate = reread.promise;
+  await hook.rerender({ ...committed, rootReadRevision: 2 });
+  client.requests.length = 0;
+  await actRun(() => hook.result.current.loadMoreInGroup(project));
+  // The older page settled, so the loaded window is read again, once.
+  expect(client.requests).toEqual([
+    { cursor: "4", limit: 4 },
+    { cursor: undefined, limit: 8 },
+  ]);
+  const shown = { ids: ["session-0", ...rowIds(2, 9)], nextCursor: "8", failed: false };
+  expect(hook.result.current.shown).toEqual(shown);
+  await actRun(async () => reread.resolve());
+  expect(client.requests).toHaveLength(2);
+  expect(hook.result.current.shown).toEqual(shown);
+  await hook.unmount();
+});
+
+test("a finished reread stays when older rows are requested before it is shown", async () => {
+  const client = projectClient();
+  const hook = await renderHook(projectHook(client).useProject, committed);
+  await actRun(() => hook.result.current.loadMoreInGroup(project));
+  client.ids = client.ids.filter((id) => id !== "session-1");
+  const older = Promise.withResolvers<void>();
+  await actRun(async () => {
+    await hook.result.current.loadMoreInGroup(project, true);
+    client.gate = older.promise;
+    void hook.result.current.loadMoreInGroup(project);
+  });
+  expect(hook.result.current.shown).toEqual({
+    ids: ["session-0", ...rowIds(2, 5)],
+    nextCursor: "4",
+    failed: false,
+  });
+  await actRun(async () => older.resolve());
+  expect(hook.result.current.shown).toEqual({
+    ids: ["session-0", ...rowIds(2, 9)],
+    nextCursor: "8",
+    failed: false,
+  });
+  await hook.unmount();
+});
+
+test("Only mine rereads a loaded project once, without waiting for a hint", async () => {
+  const client = projectClient();
+  const hook = await renderHook(projectHook(client).useProject, { ...committed, hints: true });
+  await actRun(() => hook.result.current.loadMoreInGroup(project));
+  expect(client.requests).toEqual([{ cursor: undefined, limit: 4 }]);
+  await hook.rerender({ ...committed, hints: true, mineOnly: true });
+  await hook.rerender({ ...committed, hints: true, mineOnly: true, rootReadRevision: 2 });
+  expect(client.requests).toEqual([
+    { cursor: undefined, limit: 4 },
+    { cursor: undefined, limit: 4, mineOnly: true },
+  ]);
   await hook.unmount();
 });

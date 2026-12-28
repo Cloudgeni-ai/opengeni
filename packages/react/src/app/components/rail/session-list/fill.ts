@@ -149,9 +149,12 @@ export function useGroupPagination({
   const [failedGroupRefreshes, setFailedGroupRefreshes] = useState<ReadonlyMap<string, number>>(
     () => new Map(),
   );
+  // "Only mine" keeps the list on screen, so each group must be read again. The
+  // hint of one group says nothing about the others; while polling, the root
+  // page read under the new filter raises the revision of every group.
   const groupReadRevision = (group: SessionPaginationGroup) =>
     listHintsAvailable
-      ? `hint:${sessionListGroupRevision(dirtyScopes, group)}`
+      ? `hint:${sessionListGroupRevision(dirtyScopes, group)}${mineOnly ? ":mine" : ""}`
       : `poll:${rootReadRevision}`;
   const currentGroupReadRevision = useRef(groupReadRevision);
   currentGroupReadRevision.current = groupReadRevision;
@@ -201,7 +204,9 @@ export function useGroupPagination({
       groupLoadingRef.current = new Map(groupLoadingRef.current).set(group.key, requestGeneration);
       if (refreshWindow) groupRefreshing.current.add(group.key);
       else {
-        groupRefreshing.current.delete(group.key);
+        // Taking over a quiet reread drops its result, so leave its revision
+        // unread: the revision effect rereads once this load settles.
+        if (groupRefreshing.current.delete(group.key)) groupReadRevisions.current.delete(group.key);
         setGroupLoadingGenerations(
           new Map(
             [...groupLoadingRef.current].filter(([key]) => !groupRefreshing.current.has(key)),
@@ -312,7 +317,9 @@ export function useGroupPagination({
             rowsRead += readLimit;
           } while (replacement.nextCursor && rowsRead < window.rows);
           setGroupContinuations((states) => {
-            if (!requestIsCurrent()) return states;
+            // An explicit load may start before React applies this; it queues
+            // its rows later, so only a changed list may drop the reread.
+            if (paginationIdentity.current.generation !== requestGeneration) return states;
             return new Map(states).set(group.key, {
               ...replacement,
               sessions: replacement.sessions.filter(
@@ -615,6 +622,7 @@ export function useGroupPagination({
     pageGeneration,
     listHintsAvailable,
     dirtyScopes,
+    mineOnly,
     groupContinuations,
     groupLoadingGenerations,
     groupLoadingRef,
