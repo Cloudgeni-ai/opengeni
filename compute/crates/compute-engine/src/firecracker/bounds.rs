@@ -39,8 +39,9 @@
 //! what it refuses of another VM meanwhile may count here too, never the
 //! other way. Where it cannot be read every page not kept counts, as pages
 //! zswap refused do. A step most of whose swap went to pages held back
-//! shows nothing of them: the writer goes on, and gives up only after
-//! [`HELD_BACK`] such steps in a row that brought the VM no lower.
+//! shows nothing of them: the writer goes on, adding up what zswap refused
+//! in such steps, and gives up only after [`HELD_BACK`] of them in a row
+//! that brought the VM no lower.
 //!
 //! Once a step showed that the VM's memory compresses, one step that
 //! refused is not enough: the kernel walks a VM's pages coldest first, a
@@ -390,6 +391,9 @@ impl Bounds {
         let mut closed = false;
         // Steps in a row that brought it no lower, their pages held back.
         let mut held_back = 0;
+        // What zswap refused in the steps in a row whose pages were mostly
+        // held back.
+        let mut carried = 0;
         loop {
             let Ok(before) = group.current() else {
                 return;
@@ -441,7 +445,11 @@ impl Bounds {
             let compressing = freed != Freed::Little;
             let progressed = before.saturating_sub(after) >= PROGRESS;
             let most = |bytes| meters && !closed && bytes >= RECLAIM_STEP / 2;
+            // Held back, too few of a step's pages reach zswap for what it
+            // refuses to be most of that step: it adds up over such steps.
+            let refused = refused.saturating_add(carried);
             let refusing = most(refused);
+            carried = if most(left) && !refusing { refused } else { 0 };
             held_back = if most(left) && !refusing && !progressed {
                 held_back + 1
             } else {
@@ -721,8 +729,11 @@ mod tests {
         /// Whether zswap tells how much it refused.
         tells: bool,
         /// The reclaims, counted from 0, in which the kernel holds back this
-        /// many of the 64 MiB it takes slots for, all of which compress.
+        /// many of the 64 MiB it takes slots for. The rest compresses, unless
+        /// `rest_refused`.
         holds_back: BTreeMap<usize, u64>,
+        /// Whether what it does not hold back then is refused.
+        rest_refused: bool,
         /// The reclaims, counted from 0, in which zswap refuses five
         /// eighths of what it is handed of memory that otherwise
         /// compresses: a run of pages that do not, among many that do.
@@ -811,7 +822,12 @@ mod tests {
             let nth = kernel.budgets.len() - 1;
             let held_back = kernel.holds_back.get(&nth).copied().unwrap_or(0) * MIB;
             let (took, refused) = if held_back > 0 {
-                (bytes.min(kernel.takeable).min(room) - held_back, 0)
+                let handed = bytes.min(room) - held_back;
+                if kernel.rest_refused {
+                    (0, handed)
+                } else {
+                    (handed.min(kernel.takeable), 0)
+                }
             } else if hiccup {
                 let handed = bytes.min(kernel.takeable).min(room);
                 (handed - handed * 5 / 8, handed * 5 / 8)
@@ -1045,6 +1061,25 @@ mod tests {
         assert_eq!(kernel.swap.unwrap().max, None);
         drop(kernel);
         assert!(bounds.incompressible(3 * GIB), "only its guest can help");
+        never_below_what_it_held(&vm);
+    }
+
+    #[test]
+    fn what_zswap_refused_adds_up_over_steps_whose_pages_were_held_back() {
+        // Random data, and of every step 36 MiB are held back: 28 MiB
+        // refused is never most of a step.
+        let vm = Vm::new(3 * GIB, 0);
+        {
+            let mut kernel = vm.kernel();
+            kernel.tells = true;
+            kernel.rest_refused = true;
+            kernel.holds_back = (0..100).map(|nth| (nth, 36)).collect();
+        }
+        let bounds = Bounds::default();
+        apply(&bounds, &vm, GIB, Some(2 * GIB));
+        assert_eq!(vm.kernel().budgets.len(), 2);
+        assert_eq!(vm.swap_max(), Some(0), "closed");
+        assert!(bounds.incompressible(3 * GIB));
         never_below_what_it_held(&vm);
     }
 

@@ -182,8 +182,8 @@ samples once a second.
   64 MiB without a kept page, and zswap had refused 1.2 MiB of it at most.
   Two such steps in a row closed the swap, and the borrower's program was
   ended in 5 of 96 runs. A step whose pages were held back shows nothing,
-  and the descent goes on; it gives up after four in a row that brought
-  the VM no lower. zswap's counts are the whole host's and a page each
+  and the descent goes on, adding up what zswap refused in such steps; it
+  gives up after four in a row that brought the VM no lower. zswap's counts are the whole host's and a page each
   without transparent huge pages. Where they cannot be read, or its pool
   is so full that it refuses uncounted, every slot without a kept page
   counts, as before. A new bound starts from where the one before settled, never

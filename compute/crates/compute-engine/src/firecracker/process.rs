@@ -372,6 +372,12 @@ mod tests {
             .arg("30")
             .spawn()
             .unwrap();
+        // Until it runs its own program it may still share our memory, which
+        // the kernel takes from neither.
+        let comm = format!("/proc/{}/comm", child.id());
+        while fs::read_to_string(&comm).unwrap() != "sleep\n" {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
         let process = Process::open(pid).unwrap();
         let running = process_mrelease(process.pidfd.get_ref());
