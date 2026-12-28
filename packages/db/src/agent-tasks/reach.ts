@@ -57,6 +57,19 @@ export function seenAgentTasks<
 
 const NUMBER = /^#?0*([1-9]\d{0,8})$/;
 
+/** Whether the caller may read this chat. */
+export function mayReadChat(mayRead: MayRead, chat: string): boolean {
+  const may = mayRead.get(chat);
+  if (may === undefined) throw new MustAsk([chat]);
+  return may;
+}
+
+/** What an agent gave, without NUL, which PostgreSQL can't store. Only spaces are nothing. */
+export function given(text: string | undefined): string | undefined {
+  const kept = text?.replaceAll("\0", "");
+  return kept?.trim() ? kept : undefined;
+}
+
 /** A task's number, given as `120` or `#120`. Anything else names it by its key. */
 export function agentTaskNumber(ref: string): number | null {
   const [, digits] = NUMBER.exec(ref.trim()) ?? [];

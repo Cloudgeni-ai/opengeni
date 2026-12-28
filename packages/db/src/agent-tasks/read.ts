@@ -11,6 +11,7 @@ import {
   type AgentTaskReach,
   agentTaskNumber,
   askingWhoMayRead,
+  given,
   type MayRead,
   seenAgentTasks,
 } from "./reach";
@@ -57,8 +58,15 @@ export async function readAgentTasks(
     reach: Pick<AgentTaskReach, "read">;
   },
 ): Promise<{ ok: boolean; text: string }> {
-  const { accountId, workspaceId, chat, query } = input;
+  const { accountId, workspaceId, chat } = input;
   const scope = { accountId, workspaceId };
+  const query: AgentTaskQuery = {
+    task: given(input.query.task),
+    under: given(input.query.under),
+    find: given(input.query.find),
+    settled: input.query.settled,
+    cursor: given(input.query.cursor),
+  };
   return await askingWhoMayRead(input.reach, (mayRead) =>
     // Without a person, as every other read of tasks. What the reader may see is worked out here.
     withWorkspaceRls(db, workspaceId, (scoped) =>
@@ -100,7 +108,8 @@ class Read {
     const task = await this.find(ref);
     if (!task) return refuse(notFound(ref));
     // Written down before it is read, so that a change meanwhile isn't taken for read.
-    await noteAgentTasksRead(tx, scope, reader, [task.id]);
+    // With a cursor the answer leaves the text out.
+    if (cursor === undefined) await noteAgentTasksRead(tx, scope, reader, [task.id]);
     const [rest] = await rawRows<{ body: string; key: string | null; above: string | null }>(
       tx,
       sql`select t.body, case when t.key_session_id = ${reader.sessionId} then t.key end as key,
@@ -216,7 +225,6 @@ class Read {
     }
     if (find !== undefined) {
       const words = find.split(/\s+/).filter(Boolean);
-      if (words.length === 0) return refuse("Give at least one word in find.");
       for (const word of words) {
         const like = `%${word.replaceAll(/[\\%_]/g, "\\$&")}%`;
         where.push(sql`(t.title ilike ${like} or t.body ilike ${like})`);

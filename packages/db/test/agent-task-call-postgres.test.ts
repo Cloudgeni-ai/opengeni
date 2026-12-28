@@ -139,7 +139,7 @@ test("a key gives the task it named before, only in the same chat", async () => 
   const turn = await begin(lead);
   await done(turn, [{ key: "https://x.no/1", title: "First" }]);
   expect(await done(turn, [{ key: "https://x.no/1", title: "Again" }])).toBe(
-    '#1 already has the key "https://x.no/1" and is open, so no new task was made and nothing in it was changed.',
+    'You already have "https://x.no/1" as #1 (open), and nothing in it was changed. To change it, give its number in task.',
   );
   await done(turn, [{ task: "https://x.no/1", text: "More" }]);
   const other = await begin(worker);
@@ -214,15 +214,28 @@ test("a task is hidden like one that doesn't exist, and rights are asked outside
   );
   expect(asked.flat().sort()).toEqual([lead, worker].sort());
   await done(third, [{ task: "1", say: "Hi" }]);
-  expect(await refused(third, [{ task: "1", title: "Mine" }])).toStartWith(
-    "Only a chat that asked for #1",
+  // Whom to tell is said only if the chat may see that one.
+  const seesOwner = { reach: { read: async () => new Set([worker]) } };
+  const seesAsker = { reach: { read: async () => new Set([lead]) } };
+  const change =
+    "Only a chat that asked for #1 may change its title, text, needs or place, or open it again.";
+  expect(await refused(third, [{ task: "1", title: "Mine" }], seesAsker)).toBe(
+    `${change} If something should change, tell chat ${lead} with session_queue_message.`,
   );
-  expect(await refused(third, [{ task: "1", to: "me" }])).toStartWith("Only the owner of #1");
-  expect(await refused(third, [{ task: "1", state: "dropped", say: "No" }])).toStartWith(
-    "Only the owner of #1",
+  expect(await refused(third, [{ task: "1", title: "Mine" }], seesOwner)).toBe(change);
+  expect(await refused(third, [{ task: "1", to: "me" }], seesAsker)).toBe(
+    `Only the owner of #1 or a chat that asked for it may give it on. If another chat should have it, tell chat ${lead} with session_queue_message.`,
   );
-  expect(await refused(third, [{ task: "1", state: "done", say: "Yes" }])).toStartWith(
-    "#1 isn't yours",
+  const drop: AgentTaskItem = { task: "1", state: "dropped", say: "No" };
+  expect(await refused(third, [drop], seesAsker)).toBe(
+    `Only the owner of #1 or a chat that asked for it may drop it. If you think it should be dropped, tell chat ${lead} with session_queue_message.`,
+  );
+  const close: AgentTaskItem = { task: "1", state: "done", say: "Yes" };
+  expect(await refused(third, [close], seesOwner)).toBe(
+    `#1 isn't yours, so you can't close it as done. Chat ${worker} owns it. If you have a result, send it to that chat with session_queue_message.`,
+  );
+  expect(await refused(third, [close], seesAsker)).toBe(
+    "#1 isn't yours, so you can't close it as done.",
   );
   expect(await refused(third, [{ title: "Part", under: "1" }])).toStartWith("Only the owner of #1");
 });
@@ -251,6 +264,9 @@ test("the owner settles, whoever asked opens it again, and it goes back or on", 
     "#1 is already open.",
   );
   const again = await read(told);
+  // From its owner that is a note.
+  await done(again, [{ task: "1", state: "open", say: "On it" }]);
+  expect(await refused(again, [{ task: "1", state: "open" }])).toStartWith("Nothing to change");
   expect(again.news[0]).toContain('Opened again: "A test"');
   await done(again, [{ task: "1", to: "back", say: "No access" }]);
   expect(await rows()).toMatchObject([{ owner: lead }]);
@@ -262,6 +278,7 @@ test("the owner settles, whoever asked opens it again, and it goes back or on", 
     "note: Half done",
     "done: Fixed",
     "reopened: A test",
+    "note: On it",
     "given: No access",
   ]);
 });
@@ -362,7 +379,8 @@ test("what a new task may not say, and whom it can go to", async () => {
   const cases: [AgentTaskItem, string, Partial<AgentTaskReach>?][] = [
     [{ text: "x" }, "A new task needs a title."],
     [{ title: " " }, "A new task needs a title."],
-    [{ title: "x", state: "done", say: "y" }, "A new task is always open"],
+    [{ title: "x", state: "done", say: "y" }, "A new task can't start as done or dropped"],
+    [{ title: "x", say: "y" }, "A new task can't start as done or dropped"],
     [{ title: "x", key: "#12" }, "A key can't be only a number"],
     [{ title: "x", to: "back" }, 'A new task can\'t go "back".'],
     [{ title: "x", to: "Kari" }, "There is no chat Kari"],
@@ -429,4 +447,184 @@ test("a circle through many tasks is found", async () => {
   );
   const text = await refused(turn, [{ task: "k1", needs: ["k4"] }]);
   for (const at of [1, 2, 3, 4]) expect(text).toContain(`#${at}`);
+});
+
+test("a task that comes after the chat's only one isn't put under it", async () => {
+  const turn = await begin(lead);
+  await done(turn, [{ title: "Now" }]);
+  expect(await done(turn, [{ title: "After", needs: ["1"], to: worker }])).toBe("Created #2.");
+  // Through another task, a new one, and a new one under it.
+  await done(turn, [
+    { title: "Then", needs: ["2"], to: worker },
+    { title: "Last", needs: ["all"], to: worker },
+    { title: "All", key: "all", to: worker },
+    { title: "Part", under: "all", needs: ["1"], to: worker },
+    { title: "On the way", key: "way", to: worker },
+    { title: "Also", needs: ["way"], to: worker },
+  ]);
+  const above = Object.fromEntries((await rows()).map((row) => [row.title, row.above]));
+  const all = (await rows()).find((row) => row.title === "All")!.number;
+  expect(above).toEqual({
+    Now: null,
+    After: null,
+    Then: null,
+    Last: null,
+    All: null,
+    Part: all,
+    "On the way": 1,
+    Also: 1,
+  });
+});
+
+test("every item with a fault is told of at once, and what builds on it is left out", async () => {
+  const turn = await begin(lead);
+  await done(turn, [{ title: "One", to: worker }]);
+  expect(
+    await refused(turn, [
+      { key: "a", title: "A", to: "Kari" },
+      { title: "B", under: "a" },
+      { task: "a", text: "More" },
+      { task: "1", state: "done" },
+      { task: "1", state: "dropped", say: "No" },
+      { task: "9", say: "x" },
+    ]),
+  ).toBe(
+    [
+      "3 things need fixing:",
+      'Item 1: There is no chat Kari that you can give a task to. Use a session ID from sessions_list, "me" or "back".',
+      "Item 4: To close #1 as done, give the result in say.",
+      "Item 6: There is no task #9 that you can see. Find the number with task_read.",
+    ].join("\n"),
+  );
+  const many = await refused(
+    turn,
+    Array.from({ length: 25 }, () => ({ text: "x" })),
+  );
+  expect(many.split("\n")).toHaveLength(22);
+  expect(many).toStartWith("25 things need fixing:\nItem 1: ");
+  expect(many).toEndWith("\n5 more aren't shown.");
+  await done(turn, [{ task: "1", state: "dropped", say: "No" }]);
+  expect(
+    (
+      await refused(turn, [
+        { title: "A", under: "1", key: "a" },
+        { title: "B", under: "1" },
+        { title: "C", under: "a" },
+        { title: "D", to: worker },
+      ])
+    ).split("\n"),
+  ).toEqual([
+    "2 things need fixing:",
+    expect.stringMatching(/^Item 1: #1 is settled/),
+    expect.stringMatching(/^Item 2: #1 is settled/),
+  ]);
+  expect(await rows()).toHaveLength(1);
+});
+
+test("the results of several tasks that weren't read come with one refusal", async () => {
+  const turn = await begin(lead);
+  await done(turn, [
+    { key: "a", title: "A" },
+    { key: "b", title: "B" },
+    { title: "Under A", under: "a", to: worker },
+    { title: "Under B", under: "b", to: worker },
+  ]);
+  await search();
+  const other = (await claim(worker))!;
+  await done(other, [
+    { task: "3", state: "done", say: "A is fine" },
+    { task: "4", state: "done", say: "B is fine" },
+  ]);
+  const items: AgentTaskItem[] = [
+    { task: "a", state: "done", say: "All" },
+    { task: "b", state: "done", say: "All" },
+  ];
+  const text = await refused(turn, items);
+  expect(text).toStartWith("2 things need fixing:\nItem 1: #1 isn't closed");
+  expect(text).toContain('"A is fine"');
+  expect(text).toContain('"B is fine"');
+  await done(turn, items);
+});
+
+test("a refusal names new tasks by key or title, and no task the chat can't open", async () => {
+  const turn = await begin(lead);
+  await done(turn, [{ title: "Top" }]);
+  expect(
+    await refused(turn, [
+      { title: "Long way", under: "1", key: "k", to: worker },
+      { title: "Plain", under: "k", to: worker },
+      { task: "k", state: "dropped" },
+    ]),
+  ).toBe('Item 3: To drop "k", give the reason in say.');
+  expect(
+    await refused(turn, [
+      { title: "Plain", under: "1" },
+      { task: "1", needs: ["1"] },
+    ]),
+  ).toBe("Item 2: #1 can't need itself or be part of itself. Leave that out.");
+  expect(
+    await refused(turn, [
+      { title: "Plain", under: "1", to: worker },
+      { task: "1", state: "done", say: "x" },
+    ]),
+  ).toStartWith('Item 2: #1 still waits for "Plain".');
+
+  // #1 of the lead's needs #2 of the other chat's, which can't open #1.
+  const other = await begin(await chat(), world.bea);
+  await done(other, [{ title: "Hers" }]);
+  await done(turn, [{ task: "1", needs: ["2"] }]);
+  await done(turn, [{ title: "Later", key: "later", to: other.sessionId, needs: ["1"] }]);
+  const nobody = { reach: { read: nothing } };
+  expect(await refused(other, [{ task: "2", needs: ["1"] }], nobody)).toStartWith(
+    "There is no task #1",
+  );
+  const circle = await refused(other, [{ task: "2", needs: ["3"] }], nobody);
+  expect(circle).toContain("a task you can't open");
+  expect(circle).toContain("#2");
+  expect(circle).not.toContain("#1");
+});
+
+test("a task doesn't go back to a chat that is closed", async () => {
+  const turn = await begin(lead);
+  await done(turn, [{ title: "Fix it", to: worker }]);
+  const its = await read(turn);
+  await cancel(lead);
+  expect(await refused(its, [{ task: "1", to: "back", say: "No access" }])).toBe(
+    `Chat ${lead} is archived or cancelled, so it can't take a task. Give it to another chat.`,
+  );
+});
+
+test("empty strings and NUL characters count as not given", async () => {
+  const turn = await begin(lead);
+  expect(
+    await done(turn, [
+      { task: "", key: "", title: "One\0", text: "\0", to: "", under: "", needs: [""], say: "" },
+    ]),
+  ).toBe("Created #1.");
+  await done(turn, [{ title: "Two", under: "\0#1", key: "k\0" }]);
+  await done(turn, [{ task: "k", needs: [""], title: "", say: "\0Hi" }]);
+  expect(await rows()).toMatchObject([
+    { title: "One", above: null },
+    { title: "Two", above: 1 },
+  ]);
+  expect(await refused(turn, [{ title: "\0" }])).toStartWith("A new task needs a title.");
+  expect(await refused(turn, [{ task: "1", say: "\0" }])).toStartWith("Nothing to change");
+});
+
+test("1,000 new tasks that need the same 50 don't hold others up", async () => {
+  const turn = await begin(lead);
+  await done(turn, [{ title: "Top" }]);
+  await done(
+    turn,
+    Array.from({ length: 50 }, (_, at) => ({ title: `Base ${at}`, to: worker })),
+  );
+  const needs = Array.from({ length: 50 }, (_, at) => `${at + 2}`);
+  const from = Date.now();
+  await done(
+    turn,
+    Array.from({ length: 1_000 }, (_, at) => ({ title: `Part ${at}`, to: worker, needs })),
+  );
+  const took = Date.now() - from;
+  console.log(`1,000 tasks that need the same 50: ${took} ms`);
+  expect((await counts()).at(-1)).toEqual([50, 0]);
 });

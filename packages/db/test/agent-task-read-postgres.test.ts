@@ -101,7 +101,9 @@ test("under gives everything below, and find looks in titles and texts", async (
   );
   expect(await text(turn, { find: "ROOF 100%" })).toStartWith("#3 Low.");
   expect(await text(turn, { find: "the%roof" })).toStartWith("No open tasks that you can see");
-  expect(await look(turn, { find: " " })).toMatchObject({ ok: false });
+  // Nothing to look for is as if it wasn't given.
+  const mine = await text(turn, {});
+  expect(await text(turn, { task: "", under: "\0", find: " ", cursor: "" })).toBe(mine);
 });
 
 test("long lists and long histories come in parts", async () => {
@@ -167,6 +169,9 @@ test("a task that was read may be handed on, until it changes", async () => {
   await look(owner, { task: "1" });
   await set(turn, [{ task: "1", text: "Something else" }]);
   expect(await give()).toContain("#1 has changed since you read it. Read it with task_read");
+  // With a cursor only the history is shown, and not the text.
+  await look(owner, { task: "1", cursor: "999999999" });
+  expect(await give()).toContain("#1 has changed since you read it.");
   await look(owner, { task: "1" });
   expect(await give()).toBe("Changed #1.");
 });

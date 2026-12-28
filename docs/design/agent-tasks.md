@@ -182,7 +182,14 @@ every step.
   is asked, and it starts again.
 - **New tasks come first, then the changes in the order given.** A circle is looked for once, when all
   items are written. A call creates up to 1,000 tasks and changes up to 100 that exist, because
-  everybody else's task writes wait for it.
+  every other task write in the workspace waits for it. That includes the end of a turn whose final
+  answer settles a task. In the extreme case that was measured, 1,000 new tasks with 48,725 needs in
+  all, the wait was 4.8 s.
+- **A refusal tells of every fault in the call at once**, up to 20 of them and how many more there are,
+  so that one more call is enough. An item that builds on one with a fault isn't judged. A new task
+  is named by its key or title, because its number is gone with the call.
+- What is left empty counts as not given, since some models fill every field. NUL characters are
+  taken out, because PostgreSQL can't store them.
 - **A task is settled only by an owner that knows what it settles.** What an owner has been
   told has a name, made of the owner epoch, the text revision, the settled revision and the
   needs revision. If the task has another name now, the call is refused. That covers an
@@ -217,8 +224,11 @@ every step.
   reason.
 - **Only the owner or the asker of a task can create tasks under it.** Under a settled task
   it is refused, and the answer says to open that one first.
-- A task created without `under` by a chat that owns several gets no parent, and the
-  answer says so and names the ones it could belong to.
+- A task created without `under` by a chat that owns one open task becomes part of that one, unless
+  it can only come after it. By a chat that owns several it gets no parent, and the answer says so
+  and names the ones it could belong to.
+- **A task doesn't go back to a chat that is archived or cancelled.** The answer says to give it to
+  another one.
 - A link that would make a circle is refused, counting both "part of" and "needs".
 
 ## The rule
@@ -642,10 +652,14 @@ Every field that takes a task's number takes both `120` and `#120`, as the news 
 - `needs` is the whole list: what is left out is no longer needed.
 - `say` is the result, the reason, what is missing, or the words of a handover. Otherwise it is a note.
 - A key names a task only in the chat that gave it, and can't be only a number.
-- An item whose key the chat has used before changes nothing. The answer gives that task's number.
+- An item whose key the chat has used before changes nothing. The answer says so and gives that
+  task's number.
+- State open with `say` on a task that is open is a note when its owner sends it. Whoever asked is
+  told to change the text instead, because the owner doesn't hear of a note.
 
-A refusal says what to do next, and nothing in the call is changed. All of them are in one list, in
-`packages/db/src/agent-tasks/call-text.ts`.
+A refusal says what to do next, and nothing in the call is changed. A chat that may not make a change
+is told which chat to send a message, if it may see that one: a note would reach nobody. All of
+them are in one list, in `packages/db/src/agent-tasks/call-text.ts`.
 
 The schema, exactly as sent, together with `task_read`:
 

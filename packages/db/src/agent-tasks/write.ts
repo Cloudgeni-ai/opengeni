@@ -172,7 +172,7 @@ export async function read(
  * One of these chats is private to somebody else than the person whose words the
  * caller writes. It would refuse them as a message, so they may not own a task.
  */
-async function privateToOthers(
+export async function privateToOthers(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   by: AgentTaskActor,
@@ -852,24 +852,24 @@ export async function linkAgentTasks(
   await shift.write(tx, scope);
 }
 
-/** The numbers of tasks that wait for each other in a circle through one of `ids`, or null. */
+/** The tasks that wait for each other in a circle through one of `ids`, or null. */
 export async function agentTaskCircle(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
   ids: readonly string[],
-): Promise<number[] | null> {
+): Promise<string[] | null> {
   if (ids.length === 0) return null;
   // All that can only end after these, and what waits for what among it.
-  const rows = await rawRows<{ id: string; number: number; later: string[] }>(
+  const rows = await rawRows<{ id: string; later: string[] }>(
     tx,
     sql`with recursive waits (id) as (
         select unnest(${uuids(ids)})
         union
         select later.id from waits cross join lateral ${laterSql(scope, sql`waits.id`)} later
       )
-      select t.id, t.number, to_json(array(
-          select later.id from ${laterSql(scope, sql`t.id`)} later)) as later
-      from waits join agent_tasks t on t.workspace_id = ${scope.workspaceId} and t.id = waits.id`,
+      select waits.id, to_json(array(
+          select later.id from ${laterSql(scope, sql`waits.id`)} later)) as later
+      from waits`,
   );
   const left = new Map(rows.map((row) => [row.id, row]));
   const before = new Map<string, number>();
@@ -892,7 +892,25 @@ export async function agentTaskCircle(
     way.push(at);
     at = waitsFor.get(at)!;
   }
-  return way.slice(way.indexOf(at)).map((id) => left.get(id)!.number);
+  return way.slice(way.indexOf(at));
+}
+
+/** These tasks and all that can only end after one of them. */
+export async function agentTasksAfter(
+  tx: AgentTaskTx,
+  scope: AgentTaskScope,
+  ids: readonly string[],
+): Promise<string[]> {
+  const rows = await rawRows<{ id: string }>(
+    tx,
+    sql`with recursive waits (id) as (
+        select unnest(${uuids(ids)})
+        union
+        select later.id from waits cross join lateral ${laterSql(scope, sql`waits.id`)} later
+      )
+      select id from waits`,
+  );
+  return rows.map((row) => row.id);
 }
 
 /** The tasks that can only end after task `id`: the one it is part of, and those that need it. */

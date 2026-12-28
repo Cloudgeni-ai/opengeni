@@ -3,10 +3,14 @@
 
 /** A task as the refusal names it: by its number, or by the key of one the call would create. */
 type Name = string;
-const list = (names: readonly Name[]) =>
-  names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+const list = (names: readonly Name[], more = 0) => {
+  const all = more > 0 ? [...names, `${more} more`] : names;
+  return all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`;
+};
 
 export const AGENT_TASK_CALL_LIMIT = 100;
+/** How many faulty items one refusal tells of. */
+export const AGENT_TASK_FAULTS_SHOWN = 20;
 
 export const agentTaskRefusals = {
   // The call.
@@ -16,7 +20,7 @@ export const agentTaskRefusals = {
   no_title: () =>
     "A new task needs a title. To change a task that exists, give its number in task.",
   new_is_open: () =>
-    "A new task is always open, and what is wanted goes in text. Leave out state and say, or give the number of an existing task in task.",
+    "A new task can't start as done or dropped, and what is wanted goes in text. If you meant a task that exists, give its number in task.",
   number_key: () =>
     "A key can't be only a number, because it would be taken for a task's number. Add a word to it.",
   same_key: (key: string) =>
@@ -41,17 +45,17 @@ export const agentTaskRefusals = {
   nobody_to_give_back: (task: Name) =>
     `You asked for ${task} yourself, so it can't go back to anyone. Settle it, or give it to another chat.`,
 
-  // Who may do what.
+  // Who may do what. `chat` is null when there is none, or the reader may not see it.
   not_yours: (task: Name, owner: string | null) =>
-    `${task} isn't yours, so you can't close it as done. ${owner ? `Chat ${owner} owns it.` : "Nobody owns it."} If you have a result, add it as a note with say and no state.`,
+    `${task} isn't yours, so you can't close it as done.${owner === null ? "" : ` Chat ${owner} owns it. If you have a result, send it to that chat with session_queue_message.`}`,
   not_yours_any_more: (task: Name) =>
     `${task} was given to you again after you last read it. End your turn, and it comes with your next one.`,
-  may_not_change: (task: Name) =>
-    `Only a chat that asked for ${task} may change its title, text, needs or place, or open it again. Add a note with say, or send that chat a message.`,
-  may_not_give: (task: Name) =>
-    `Only the owner of ${task} or a chat that asked for it may give it on. Add a note with say if you have something to tell.`,
-  may_not_drop: (task: Name) =>
-    `Only the owner of ${task} or a chat that asked for it may drop it. Add a note with say if you think it should be.`,
+  may_not_change: (task: Name, asker: string | null) =>
+    `Only a chat that asked for ${task} may change its title, text, needs or place, or open it again.${tell("something should change", asker)}`,
+  may_not_give: (task: Name, asker: string | null) =>
+    `Only the owner of ${task} or a chat that asked for it may give it on.${tell("another chat should have it", asker)}`,
+  may_not_drop: (task: Name, asker: string | null) =>
+    `Only the owner of ${task} or a chat that asked for it may drop it.${tell("you think it should be dropped", asker)}`,
   may_not_add: (task: Name) =>
     `Only the owner of ${task} or whoever asked for it can add tasks under it. Choose a task of your own in under.`,
 
@@ -67,7 +71,7 @@ export const agentTaskRefusals = {
   changed_own: (task: Name) =>
     `${task} has changed since you were told of it, so you can't close it yet. End your turn, and the change comes with your next one.`,
   still_waits: (task: Name, others: readonly Name[], more: number) =>
-    `${task} still waits for ${more > 0 ? `${others.join(", ")} and ${more} more` : list(others)}. End your turn and you are told when they are settled, or drop those that aren't needed.`,
+    `${task} still waits for ${list(others, more)}. End your turn and you are told when they are settled, or drop those that aren't needed.`,
   /** The results follow. */
   unread_results: (task: Name) =>
     `${task} isn't closed, because you hadn't read these results under it. If they are good enough, close it again. If one isn't, open that one again and say what is missing.`,
@@ -75,12 +79,29 @@ export const agentTaskRefusals = {
     `Your final answer settles ${task}, so give the result there and end your turn. Only if it can't be done, drop it with the reason in say.`,
   private: (task: Name) =>
     `The chat that would get ${task} is private to somebody else than the person you work for now. Give it to another chat.`,
-  circle: (tasks: readonly Name[]) =>
-    `${list(tasks)} would wait for each other and never end. Leave out one of the needs, or choose another task in under.`,
+  circle: (tasks: readonly Name[], more = 0) =>
+    `${list(tasks, more)} would wait for each other and never end. Leave out one of the needs, or choose another task in under.`,
   waits_for_itself: (task: Name) =>
     `${task} can't need itself or be part of itself. Leave that out.`,
 } as const;
 
-/** The refusal as the agent reads it. `place` is the item it is about, when there are several. */
-export const agentTaskRefusalText = (text: string, place: number | null) =>
-  `Nothing was changed. ${place === null ? "" : `Item ${place}: `}${text}`;
+function tell(when: string, chat: string | null): string {
+  return chat === null ? "" : ` If ${when}, tell chat ${chat} with session_queue_message.`;
+}
+
+/**
+ * The refusal as the agent reads it, with every fault, so that one more call is
+ * enough. `place` is the item it is about, when there are several. `more` weren't listed.
+ */
+export function agentTaskRefusalText(
+  faults: readonly { text: string; place: number | null }[],
+  more = 0,
+): string {
+  const lines = faults.map(({ text, place }) => (place === null ? text : `Item ${place}: ${text}`));
+  if (lines.length + more === 1) return `Nothing was changed. ${lines[0]}`;
+  return [
+    `Nothing was changed. ${lines.length + more} things need fixing:`,
+    ...lines,
+    ...(more > 0 ? [`${more} more ${more === 1 ? "isn't" : "aren't"} shown.`] : []),
+  ].join("\n");
+}
