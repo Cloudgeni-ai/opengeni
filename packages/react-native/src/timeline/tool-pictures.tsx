@@ -9,7 +9,7 @@ import {
   createSessionRetainedScreenshotLoader,
   type RetainedScreenshotLoaderClient,
 } from "@opengeni/react/timeline-model";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Image, Pressable, View } from "react-native";
 import type { NativeToolPicturesRenderer } from "./activity";
 import { GoneToolPicture } from "./gone-tool-picture";
@@ -39,6 +39,9 @@ export function createToolPicturesRenderer(
   );
 }
 
+/** The server no longer has the picture, so asking again can't help. */
+class PictureNotKept extends Error {}
+
 function viewerImage(
   source: NativeToolPictureSource,
   picture: RetainedArtifactReference,
@@ -62,7 +65,7 @@ function viewerImage(
     link: () =>
       keepPictureBytes(id, picture.contentType, async () => {
         const bytes = await load(picture, new AbortController().signal);
-        if (!bytes) throw new Error("The picture is no longer kept.");
+        if (!bytes) throw new PictureNotKept("The picture is no longer kept.");
         return bytes;
       }),
   };
@@ -99,7 +102,9 @@ function ToolPictures({
     <View style={{ gap: 8 }}>
       {images.map((image, position) => (
         <ToolPicture
-          key={image.id}
+          // One result can hold the same picture twice, and its order never changes.
+          // oxlint-disable-next-line react/no-array-index-key
+          key={`${position}/${image.id}`}
           image={image}
           picture={pictures[position]!}
           onOpen={() => {
@@ -130,32 +135,41 @@ function ToolPicture({
   const theme = useNativeTimelineTheme();
   const id = image.id!;
   const [uri, setUri] = useState(() => keptPicture(id));
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<"unread" | "gone" | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const link = image.link!;
+  // Every update of the chat makes a new `link` for the same picture. Only
+  // another picture or Retry reads it again.
+  const link = useRef(image.link!);
+  useEffect(() => {
+    link.current = image.link!;
+  });
   useEffect(() => holdPicture(id), [id]);
   useEffect(() => {
     let active = true;
-    link({ refresh: attempt > 0 }).then(
+    link.current({ refresh: attempt > 0 }).then(
       (next) => active && setUri(next),
-      () => active && setFailed(true),
+      (error: unknown) => active && setFailed(error instanceof PictureNotKept ? "gone" : "unread"),
     );
     return () => {
       active = false;
     };
-  }, [attempt, link]);
+  }, [attempt, id]);
   const failedToDraw = useCallback(() => {
     dropPicture(id);
     setUri(null);
-    setFailed(true);
+    setFailed("unread");
   }, [id]);
   if (failed) {
     return (
       <GoneToolPicture
-        onRetry={() => {
-          setFailed(false);
-          setAttempt((value) => value + 1);
-        }}
+        onRetry={
+          failed === "gone"
+            ? undefined
+            : () => {
+                setFailed(null);
+                setAttempt((value) => value + 1);
+              }
+        }
       />
     );
   }

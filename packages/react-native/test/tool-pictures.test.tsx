@@ -129,10 +129,12 @@ const receipt = (id: string) => ({
 
 let reads: string[] = [];
 let online = true;
+let expired = false;
 const client = {
   downloadRetainedScreenshot: async (_workspace: string, session: string, id: string) => {
     reads.push(`${session}/${id}`);
     if (!online) throw new Error("offline");
+    if (expired) return { metadata: { available: false, reason: "expired" }, bytes: null };
     return { metadata: receipt(id), bytes: new Uint8Array([1, 2, 3]) };
   },
 };
@@ -144,7 +146,7 @@ const renderToolPictures = createToolPicturesRenderer({
 });
 
 let view: RenderedComponent | null = null;
-async function openRow(output: unknown, options: object = {}) {
+const row = (output: unknown, options: object = {}) => {
   const item = {
     kind: "tool-call",
     id: "tool-1",
@@ -154,11 +156,14 @@ async function openRow(output: unknown, options: object = {}) {
     arguments: {},
     output,
   } as unknown as ToolCallItem;
-  view = await renderComponent(
+  return (
     <NativeActivityOptionsProvider value={{ renderToolPictures, ...options }}>
       <ActivityRow item={item} />
-    </NativeActivityOptionsProvider>,
+    </NativeActivityOptionsProvider>
   );
+};
+async function openRow(output: unknown, options: object = {}) {
+  view = await renderComponent(row(output, options));
   expect(reads).toEqual([]);
   await press(view.container.querySelector("button")!);
 }
@@ -172,6 +177,7 @@ const text = () => view!.container.textContent!;
 beforeEach(() => {
   reads = [];
   online = true;
+  expired = false;
   forgetPictures();
 });
 afterEach(async () => {
@@ -210,6 +216,31 @@ test("a picture that can't be read says so and is read again on request", async 
   online = true;
   await press(view!.container.querySelector('[aria-label="Image unavailable. Retry"]')!);
   expect(images()).toHaveLength(1);
+});
+
+test("updates of the chat don't read a picture again that couldn't be read", async () => {
+  online = false;
+  await openRow(receipt("one"));
+  expect(reads).toHaveLength(1);
+  // The timeline makes new items on every event.
+  for (let update = 0; update < 5; update += 1) {
+    await view!.rerender(row(receipt("one")));
+    await flush();
+  }
+  expect(reads).toHaveLength(1);
+});
+
+test("a picture the server has deleted offers no retry", async () => {
+  expired = true;
+  await openRow(receipt("one"));
+  expect(reads).toHaveLength(1);
+  expect(text()).toContain("Image unavailable");
+  expect(view!.container.querySelector('[aria-label="Image unavailable. Retry"]')).toBeNull();
+});
+
+test("the same picture twice in one result is drawn twice", async () => {
+  await openRow({ content: [receipt("one"), receipt("one")] });
+  expect(images()).toHaveLength(2);
 });
 
 test("a picture that is no longer kept says so without offering to try again", async () => {
