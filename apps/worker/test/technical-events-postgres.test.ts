@@ -69,7 +69,7 @@ const ANSWER: [string, Payload][] = [
 const TECHNICAL_IN_ANSWER = 6;
 
 const chatWithEvents = (events = ANSWER, agedDays?: number) =>
-  old.chat((chat) => addEvents(chat, events), agedDays);
+  old.agedChat((chat) => addEvents(chat, events), agedDays);
 const direct: typeof old.direct = (body) => old.direct(body);
 const queuedObjects = () => old.queuedObjects();
 const scrubIn = (storage: object) => (chat: OldChat, dryRun: boolean) =>

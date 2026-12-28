@@ -103,7 +103,7 @@ async function addItems(chat: OldChat, items: Item[], active: boolean): Promise<
 
 /** A chat whose old turn was compacted: `replaced`, then a short live summary. */
 const compactedChat = (replaced = REPLACED, agedDays?: number) =>
-  old.chat(async (chat) => {
+  old.agedChat(async (chat) => {
     await shared.admin`update session_history_items set active = false
       where session_id = ${chat.sessionId}`;
     await addItems(chat, replaced, false);
@@ -241,7 +241,7 @@ describe("old model history of live chats", () => {
   test("what may still be needed stays", async () => {
     const { objects, storage } = memoryStorage();
     await compactedChat(REPLACED, 13);
-    const live = await old.chat((chat) => addItems(chat, REPLACED, true));
+    const live = await old.agedChat((chat) => addItems(chat, REPLACED, true));
     const remote = await compactedChat();
     const opaque = await compactedChat();
     const failed = await compactedChat();
@@ -312,7 +312,7 @@ describe("old model history of live chats", () => {
   }, 120_000);
 
   test("a fork at an old message finds it although its text had moved", async () => {
-    const chat = await old.chat(async (created) => {
+    const chat = await old.agedChat(async (created) => {
       await shared.admin`delete from session_history_items where session_id = ${created.sessionId}`;
       await addItems(created, REPLACED, false);
       await addItems(created, [says("user", "summary")], true);

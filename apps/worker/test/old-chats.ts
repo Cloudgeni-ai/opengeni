@@ -25,7 +25,7 @@ type Sql = Parameters<Parameters<SharedTestDatabase["admin"]["begin"]>[1]>[0];
 
 export function oldChats(shared: SharedTestDatabase, client: ReturnType<typeof createDb>) {
   /** A chat whose one turn left what `fill` adds, all `agedDays` ago. */
-  async function chat(fill: (chat: OldChat) => Promise<void>, agedDays = 20): Promise<OldChat> {
+  async function agedChat(fill: (chat: OldChat) => Promise<void>, agedDays = 20): Promise<OldChat> {
     const suffix = crypto.randomUUID();
     const grant = (
       await bootstrapWorkspace(client.db, {
@@ -131,7 +131,7 @@ export function oldChats(shared: SharedTestDatabase, client: ReturnType<typeof c
       },
     );
 
-  return { chat, direct, queuedObjects, scrub };
+  return { agedChat, direct, queuedObjects, scrub };
 }
 
 export function memoryStorage() {
