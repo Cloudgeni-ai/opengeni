@@ -484,6 +484,8 @@ describe("atomic tool receipt and timeline checkpoints", () => {
       await tx`alter table session_history_items disable trigger session_history_items_tool_call_id`;
       await tx`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item_ordered)
         values (${input.accountId},${input.workspaceId},${input.sessionId},${input.turnId},100,${tx.json(input.callItem as never)})`;
+      // The deferred check of item_file_id; a table can't be altered while one waits.
+      await tx`set constraints all immediate`;
       await tx`alter table session_history_items enable trigger session_history_items_tool_call_id`;
     });
     await insert(101, resultOf(input.callId));
