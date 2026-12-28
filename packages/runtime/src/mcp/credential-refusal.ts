@@ -12,7 +12,7 @@ const NAMES_CREDENTIAL =
  * exceeded", "API key is not allowed from this IP address").
  */
 const CAN_PASS_OR_IS_ELSEWHERE =
-  /\b(?:quotas?|limit(?:s|ed)?|throttl\w*|exceeded|too many|credits?|billing|payment|temporar\w*|try again|retry|later|maintenance|csrf|xsrf|captcha|ip|ips|origin|referr?er|country|region|scopes?|permissions?)\b/iu;
+  /\b(?:quotas?|limit(?:s|ed)?|throttl\w*|exceeded|too many|credits?|billing|payment|temporar\w*|try again|retry|later|maintenance|unavailable|unable|missing|verif(?:y|ied)|paused|upgrad\w*|csrf|xsrf|captcha|ip|ips|origin|referr?er|country|region|scopes?|permissions?)\b/iu;
 
 /** Read at most `MAX_REFUSAL_BYTES` of a copy; null when there is more, or it can't be read. */
 async function shortBodyText(response: Response): Promise<string | null> {

@@ -97,8 +97,8 @@ export const connections = pgTable(
     refreshLeaseExpiresAt: timestamp("refresh_lease_expires_at", { withTimezone: true }),
     refreshLeaseFailures: integer("refresh_lease_failures").notNull().default(0),
     // When the connector's server first refused the saved credential, while
-    // that waits to be confirmed (connections/credential-refusal.ts, migration
-    // 2291). Counts only together with the refusal's diagnostic in `lastError`.
+    // that waits to be confirmed (connections/credential-refusal.ts).
+    // Counts only together with the refusal's diagnostic in `lastError`.
     credentialRefusedAt: timestamp("credential_refused_at", { withTimezone: true }),
     createdBySubjectId: text("created_by_subject_id"),
     updatedBySubjectId: text("updated_by_subject_id"),

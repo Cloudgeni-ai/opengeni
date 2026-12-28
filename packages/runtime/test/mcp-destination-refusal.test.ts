@@ -187,6 +187,11 @@ test("any other refusal or outage keeps the connection in use", async () => {
     () => Response.json({ error: "API key rate limit exceeded" }, { status: 403 }),
     () => Response.json({ error: "API key not allowed from this IP address" }, { status: 403 }),
     () => Response.json({ error: "Credentials can't be checked, try again" }, { status: 403 }),
+    () => new Response("Service unavailable: could not verify access token", { status: 403 }),
+    () => new Response("Unable to reach the service that checks credentials", { status: 403 }),
+    () => new Response("The access token could not be verified: JWKS failed", { status: 403 }),
+    // What an API gateway says about a path that doesn't exist.
+    () => Response.json({ message: "Missing Authentication Token" }, { status: 403 }),
     // A firewall's page, whatever it says, and an answer too long to be one.
     () =>
       new Response("<p>Invalid token</p>", {
