@@ -14,10 +14,10 @@ import {
   type ErrorCode,
   PrepareSessionRealtimeConnectionRequest,
   RenewSessionRealtimeRequest,
-  ReportSessionRealtimeSpokenStopRequest,
-  type SessionRealtimeModel,
   SessionRealtimeWebsocketRequest,
   SyncSessionRealtimeLedgerRequest,
+  ReportSessionRealtimeSpokenStopRequest,
+  type SessionRealtimeModel,
 } from "@opengeni/contracts";
 import { errorMessage } from "@opengeni/contracts/values";
 import {
