@@ -195,7 +195,12 @@ export function codemodeAnswerObjectKey(scope: SessionArchiveScope, objectId: st
   return `code-call-answers/${scope.workspaceId}/${scope.sessionId}/${objectId}.jsonl.zst`;
 }
 
-/** Apply `set` to every row whose answer is exactly the file's. Returns how many. */
+/**
+ * Apply `set` to every row whose answer is exactly the file's. Returns how many.
+ * Only the ID is a condition of its own, so that is how the rows are found. With
+ * the text beside it, the plan PostgreSQL keeps for a repeated statement joined on
+ * both, and read every answer in the chat for each page.
+ */
 async function updateMatchingRows(
   tx: Database,
   scope: SessionArchiveScope,
@@ -207,10 +212,10 @@ async function updateMatchingRows(
     tx,
     sql`update session_attempt_codemode_calls c set ${set}
       from json_to_recordset(${JSON.stringify(page)}::json) as stored(id uuid, codec integer, answer text)
-      where c.operation_id = stored.id and c.workspace_id = ${scope.workspaceId}::uuid
+      where c.operation_id = stored.id and (c.workspace_id = ${scope.workspaceId}::uuid
         and c.session_id = ${scope.sessionId}::uuid and c.state = 'completed'
         and ${where} and c.outcome_codec_version is not distinct from stored.codec
-        and c.result::text = stored.answer and ${turnEnded(sql`c.turn_id`)}
+        and c.result::text = stored.answer) is true and ${turnEnded(sql`c.turn_id`)}
       returning c.operation_id as id`,
   );
   return rows.length;

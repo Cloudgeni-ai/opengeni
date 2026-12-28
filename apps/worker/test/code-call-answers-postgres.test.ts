@@ -4,6 +4,7 @@ import { createAttemptToolEnvironment } from "@opengeni/codemode";
 import { runSessionSecretRedaction, secretRedactionMatcherForValue } from "@opengeni/core";
 import {
   applySessionTurnSettlement,
+  beginCodemodeAnswerFile,
   bootstrapWorkspace,
   claimCodemodeOperation,
   claimSessionWorkForAttempt,
@@ -11,11 +12,16 @@ import {
   createSession,
   deleteSessionTreeIfQuiescent,
   initializeSessionStartAtomically,
+  linkCodemodeAnswerFile,
+  listCodemodeAnswersToStore,
   markCodemodeOperationExecutionStarted,
+  moveCodemodeAnswerFile,
   persistAttemptToolCatalog,
+  readCodemodeAnswersToStore,
   settleCodemodeOperationWithOutput,
   submitCodemodeOperation,
   unarchiveSession,
+  type CodemodeAnswer,
 } from "@opengeni/db";
 import type { ObjectStorage } from "@opengeni/storage";
 import {
@@ -24,6 +30,7 @@ import {
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
+import { sql } from "drizzle-orm";
 import { createCodeCallAnswerActivities } from "../src/activities/code-call-answers";
 import { createSessionArchiveActivities } from "../src/activities/session-archive";
 import type { ActivityServices } from "../src/activities/types";
@@ -330,6 +337,66 @@ describe("answers of finished code calls", () => {
     expect(rows.map((row) => row.result)).toEqual([null, null]);
     expect(rows.every((row) => row.file !== null && row.expired === null)).toBe(true);
     expect(await filesOf(chat)).toMatchObject([{ compared: true, moved: true, answers: 2 }]);
+  }, 120_000);
+
+  test("comparing and moving a file reads its own rows, not the whole chat", async () => {
+    const chat = await chatWithAnswers(["one"]);
+    await direct(async (sql) => {
+      await sql`insert into session_attempt_codemode_calls
+        select (jsonb_populate_record(c, jsonb_build_object('operation_id', gen_random_uuid(),
+          'result', jsonb_build_object('text', repeat(md5(n::text), 20))))).*
+        from session_attempt_codemode_calls c, generate_series(1, 4000) n
+        where c.session_id = ${chat.sessionId}`;
+      // Many small chats, so an average chat looks cheap to read whole.
+      await sql`insert into session_attempt_codemode_calls
+        select (jsonb_populate_record(c, jsonb_build_object('operation_id', gen_random_uuid(),
+          'session_id', gen_random_uuid()))).*
+        from session_attempt_codemode_calls c where c.session_id = ${chat.sessionId}`;
+    });
+    await shared.admin`analyze session_attempt_codemode_calls`;
+    const due = await listCodemodeAnswersToStore(client.db, chat, {
+      endedBefore: new Date(),
+      limit: 20,
+      storedBytes: 1_000_000,
+    });
+    const answers: CodemodeAnswer[] = [];
+    for await (const answer of readCodemodeAnswersToStore(client.db, chat, due, {
+      textChars: 1_000_000,
+    })) {
+      answers.push(answer);
+    }
+    expect(answers).toHaveLength(20);
+    const pages = async function* () {
+      yield answers;
+    };
+    /** Rows of the table that PostgreSQL read for `work`. */
+    const rowsRead = async (work: (db: typeof client.db) => Promise<unknown>) =>
+      await client.db.transaction(async (tx) => {
+        // What a statement gets once its connection has run it a few times.
+        await tx.execute(sql`set local plan_cache_mode = force_generic_plan`);
+        await work(tx as unknown as typeof client.db);
+        const [stats] = (await tx.execute(sql`
+          select (seq_tup_read + idx_tup_fetch)::integer as rows from pg_stat_xact_user_tables
+          where relname = 'session_attempt_codemode_calls'`)) as unknown as { rows: number }[];
+        return stats!.rows;
+      });
+    const id = crypto.randomUUID();
+    const { objectKey } = await beginCodemodeAnswerFile(client.db, chat, {
+      id,
+      expiresAt: new Date(Date.now() + 86_400_000),
+    });
+    const compared = await rowsRead(async (db) => {
+      expect(
+        await linkCodemodeAnswerFile(db, chat, { id, bytes: 1, sha256: "0".repeat(64) }, pages()),
+      ).toMatchObject({ answers: 20 });
+    });
+    const moved = await rowsRead(async (db) => {
+      expect(await moveCodemodeAnswerFile(db, chat, { id, objectKey, answers: 20 }, pages())).toBe(
+        20,
+      );
+    });
+    expect(compared).toBeLessThan(200);
+    expect(moved).toBeLessThan(200);
   }, 120_000);
 
   test("off, a recent turn and one that still waits leave everything alone", async () => {
