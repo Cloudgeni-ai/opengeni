@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireBlankTestDatabase, type BlankTestDatabase } from "@opengeni/testing/shared-pg";
@@ -13,11 +13,16 @@ import { migrate } from "../src/migrate";
 // the next file. Each layout gets its own blank database: an extension lives in
 // one schema per database.
 const shipped = join(import.meta.dir, "../drizzle");
-const PROJECTION = "2303_knowledge_ann_projection.sql";
+// Found by its name, not its number: a queued PR's migration is renumbered
+// when main takes its number first.
+const isProjection = (file: string) => file.endsWith("_knowledge_ann_projection.sql");
+const PROJECTION = readdirSync(shipped).find(isProjection)!;
 const INDEX = "2304_knowledge_entry_vectors_ann.sql";
-const NEXT = "2305_next.sql";
-const MEMORY_INDEX = "2306_memory_probe.sql";
-const MEMORY_NEXT = "2307_memory_next.sql";
+// The runner sorts by file name; these must run after the index, whatever
+// number it gets.
+const NEXT = "9990_next.sql";
+const MEMORY_INDEX = "9991_memory_probe.sql";
+const MEMORY_NEXT = "9992_memory_next.sql";
 const extraSources: Record<string, string> = {
   [NEXT]: `-- deployment-mode: rolling
 CREATE TABLE path_seen AS SELECT current_setting('search_path') AS path;
@@ -77,9 +82,9 @@ type Layout = {
   name: string;
   /** Migration schema (embedded mode), or undefined for standalone. */
   schema: string | undefined;
-  /** Where pgvector is when 2303 runs. */
+  /** Where pgvector is when the projection migration runs. */
   initialVector: string;
-  /** Where pgvector moves after 2303 and before 2304. */
+  /** Where pgvector moves after the projection and before the index. */
   movedVector?: string;
   /** The path the runner keeps for ordinary files. */
   runnerPath: string;
@@ -99,7 +104,7 @@ const layouts: Layout[] = [
     runnerPath: '"$user", public',
   },
   {
-    name: 'embedded, pgvector moved to "Vector-Ext" after 2303',
+    name: 'embedded, pgvector moved to "Vector-Ext" after the projection',
     schema: "og",
     initialVector: "og",
     movedVector: '"Vector-Ext"',
@@ -108,7 +113,7 @@ const layouts: Layout[] = [
 ];
 
 for (const layout of layouts) {
-  test(`${layout.name}: 2304 builds through migrate() and the next file keeps the runner's path`, async () => {
+  test(`${layout.name}: the index builds through migrate() and the next file keeps the runner's path`, async () => {
     const database = await acquireBlankTestDatabase("knowledge-ann-index");
     if (!database) throw new Error("PostgreSQL test database unavailable");
     databases.push(database);
@@ -135,7 +140,7 @@ for (const layout of layouts) {
 
       copyFileSync(join(shipped, PROJECTION), join(directory, PROJECTION));
       await run();
-      // An extension moved (ALTER EXTENSION ... SET SCHEMA) after 2303 ran:
+      // An extension moved (ALTER EXTENSION ... SET SCHEMA) after the projection ran:
       // the function's parsed body follows it, and the index statement's
       // unqualified halfvec needs the runner's appended path.
       const vectorSchema = layout.movedVector ?? layout.initialVector;
