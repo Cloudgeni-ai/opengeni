@@ -38,6 +38,11 @@ const OVERRIDES: NativeTimelineThemeOverrides = {
   },
 };
 
+/** What shows wherever a page doesn't paint itself, such as below a column the keyboard has lifted. */
+export function pageBackground(scheme: string | null | undefined): string {
+  return (scheme === "dark" ? webColorsDark : webColorsLight).canvas;
+}
+
 const COLORS_ONLY: NativeTimelineThemeOverrides = { light: OVERRIDES.light, dark: OVERRIDES.dark };
 
 export function AppThemeProvider({

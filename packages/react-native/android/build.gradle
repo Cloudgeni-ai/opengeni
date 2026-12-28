@@ -63,6 +63,10 @@ dependencies {
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
   // JVM tests of the foreground service start rules (src/test).
   testImplementation 'junit:junit:4.13.2'
+  // React Native's headless tasks (BackgroundTimers). No version: React
+  // Native's Gradle plugin pins react-android to the app's own version, as it
+  // does for expo-modules-core.
+  compileOnly 'com.facebook.react:react-android'
   // The app already has both; this links the same ones.
   if (expoNotifications != null) {
     implementation expoNotifications
@@ -70,9 +74,6 @@ dependencies {
   }
   if (rootProject.findProject(':react-native-webrtc') != null) {
     // The app links both; this compiles against the same ones (and org.webrtc).
-    // No version: React Native's Gradle plugin pins react-android to the
-    // app's own React Native version, as it does for expo-modules-core.
     compileOnly project(':react-native-webrtc')
-    compileOnly 'com.facebook.react:react-android'
   }
 }
