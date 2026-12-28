@@ -74,5 +74,10 @@
   },
   "patchedDependencies": {
     "query-string@7.1.3": "patches/query-string@7.1.3.patch"
+  },
+  "reanimated": {
+    "staticFeatureFlags": {
+      "FORCE_REACT_RENDER_FOR_SETTLED_ANIMATIONS": false
+    }
   }
 }

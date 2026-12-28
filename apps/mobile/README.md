@@ -104,6 +104,12 @@ including while a swipe down the conversation drags it away. A waiting approval
 above the composer folds into a one-line bar when you scroll the conversation
 or tap its chevron, and unfolds with a tap.
 
+The `reanimated.staticFeatureFlags` entry in `package.json` works around a fault
+in Reanimated before 4.7.2 that could leave the composer lifted after the
+keyboard was gone (`src/settled-animations.test.ts` explains it). The flag is
+compiled in, so a change to it needs a new native build. Remove the entry once
+Reanimated is 4.7.2 or newer.
+
 The chats menu also shows the workspace's sidebar links, as the web rail does
 above the chats: groups as headings, app links (opened in the app viewer at
 their page), outside links (opened in the browser) and live lists such as
