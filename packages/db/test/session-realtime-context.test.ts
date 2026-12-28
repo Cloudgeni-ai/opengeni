@@ -964,34 +964,43 @@ describe("session realtime transcript tail and continuity", () => {
     expect(await continuityAt(value, base + 8 * 24 * 60 * MINUTE)).toEqual(nothing);
   });
 
-  test("a turn added to the chat after the call leaves its lines out", async () => {
-    const value = await fixture();
-    const base = Date.now();
-    await runMode(value, [transcript("user", "Check the roof.")], { baseMs: base });
-    // The call's own hand-off is a turn too, and doesn't count.
-    expect((await continuityAt(value, base + MINUTE)).earlierCall).toHaveLength(1);
-    await transaction(value.workspaceId, (tx) =>
-      tx.insert(schema.sessionTurns).values({
-        accountId: value.accountId,
-        workspaceId: value.workspaceId,
-        sessionId: value.session.id,
-        triggerEventId: crypto.randomUUID(),
-        temporalWorkflowId: `session-${value.session.id}`,
-        status: "completed",
-        source: "user",
-        prompt: "Something else",
-        position: 99,
-        resources: [],
-        tools: [],
-        model: "scripted-model",
-        reasoningEffort: "medium",
-        latencyMode: "standard",
-        sandboxBackend: "none",
-        createdAt: new Date(base + MINUTE / 2),
-      }),
-    );
-    expect((await continuityAt(value, base + MINUTE)).earlierCall).toEqual([]);
-  });
+  test.each(["completed", "queued"] as const)(
+    "a %s turn added to the chat after the call leaves its lines out",
+    async (status) => {
+      const value = await fixture();
+      const base = Date.now();
+      await runMode(value, [transcript("user", "Check the roof.")], { baseMs: base });
+      // The call's own hand-off is a turn too, and doesn't count.
+      expect((await continuityAt(value, base + MINUTE)).earlierCall).toHaveLength(1);
+      await transaction(value.workspaceId, async (tx) => {
+        const [handOff] = await tx
+          .select({ subscriptionAuthority: schema.sessionTurns.subscriptionAuthority })
+          .from(schema.sessionTurns)
+          .where(eq(schema.sessionTurns.sessionId, value.session.id));
+        await tx.insert(schema.sessionTurns).values({
+          accountId: value.accountId,
+          workspaceId: value.workspaceId,
+          sessionId: value.session.id,
+          triggerEventId: crypto.randomUUID(),
+          temporalWorkflowId: `session-${value.session.id}`,
+          status,
+          subscriptionAuthority: handOff!.subscriptionAuthority,
+          source: "user",
+          prompt: "Something else",
+          position: 99,
+          resources: [],
+          tools: [],
+          model: "scripted-model",
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          sandboxBackend: "none",
+          createdAt: new Date(base + MINUTE / 2),
+          finishedAt: status === "completed" ? new Date(base + 40_000) : null,
+        });
+      });
+      expect((await continuityAt(value, base + MINUTE)).earlierCall).toEqual([]);
+    },
+  );
 
   test("a lost call ended when it was last heard from, not when it was cleaned up", async () => {
     const value = await fixture();

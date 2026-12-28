@@ -16,6 +16,7 @@ import {
   isNull,
   lte,
   notInArray,
+  or,
   sql,
 } from "drizzle-orm";
 
@@ -582,6 +583,18 @@ export async function readSessionRealtimeContinuityInTransaction(
         and(
           eq(turns.workspaceId, input.workspaceId),
           eq(turns.sessionId, input.sessionId),
+          // Such a turn is unfinished or finished later still. Both are indexed;
+          // created_at alone reads every turn of the chat.
+          or(
+            gt(turns.finishedAt, heardUntil),
+            inArray(turns.status, [
+              "queued",
+              "running",
+              "requires_action",
+              "recovering",
+              "waiting_capacity",
+            ]),
+          ),
           gt(turns.createdAt, heardUntil),
           lte(turns.createdAt, startedAt),
           projectionIds.length > 0
