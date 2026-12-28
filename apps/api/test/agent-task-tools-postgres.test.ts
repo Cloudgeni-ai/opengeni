@@ -8,7 +8,6 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   actorOf,
   begin,
-  cancel,
   chat,
   claim,
   client,
@@ -92,7 +91,7 @@ test("a refusal and a turn that was replaced change nothing and say so", async (
   ).toStartWith("Nothing was changed.");
   expect(await read({})).not.toContain("Fine");
   await refusal(read({ task: "7" }));
-  await cancel(turn);
+  await end(turn);
   expect(await refusal(set({ tasks: [{ title: "Too late" }] }))).toBe(
     "The calling turn was replaced before the tasks were saved.",
   );
@@ -100,7 +99,7 @@ test("a refusal and a turn that was replaced change nothing and say so", async (
 
 test("an embedding product decides which chats a task may reach and be read from", async () => {
   const other = await chat();
-  await toolsOf(await begin(other)).set({ tasks: [{ title: "Theirs" }] });
+  await toolsOf(await begin(other, world.bea)).set({ tasks: [{ title: "Theirs" }] });
   const asked: string[] = [];
   const host: SessionAuthorizationPort = {
     authorizeSession: async ({ operation, sessionId }) => {
