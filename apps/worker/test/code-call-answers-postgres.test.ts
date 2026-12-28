@@ -373,13 +373,6 @@ describe("answers of finished code calls", () => {
       return { chat, answers };
     }
 
-    /** With the plan a statement gets once its connection has run it a few times. */
-    const withKeptPlan = async <T>(work: (db: typeof client.db) => Promise<T>) =>
-      await client.db.transaction(async (tx) => {
-        await tx.execute(statement`set local plan_cache_mode = force_generic_plan`);
-        return await work(tx as unknown as typeof client.db);
-      });
-
     const link = async (db: typeof client.db, chat: Chat, answers: CodemodeAnswer[]) => {
       const id = crypto.randomUUID();
       const { objectKey } = await beginCodemodeAnswerFile(client.db, chat, {
@@ -411,32 +404,56 @@ describe("answers of finished code calls", () => {
         where result_file_id is not null`
       ).length;
 
-    test("comparing and moving a file reads its own rows, not the whole chat", async () => {
-      const { chat, answers } = await longChat(20);
-      /** Rows of the table that PostgreSQL read for `work`. */
-      const rowsRead = async (work: (db: typeof client.db) => Promise<unknown>) =>
-        await withKeptPlan(async (db) => {
-          await work(db);
-          const [stats] = (await db.execute(statement`
-            select (seq_tup_read + idx_tup_fetch)::integer as rows from pg_stat_xact_user_tables
-            where relname = 'session_attempt_codemode_calls'`)) as unknown as { rows: number }[];
-          return stats!.rows;
-        });
-      let file!: { id: string; objectKey: string };
-      expect(
-        await rowsRead(async (db) => void (file = await link(db, chat, answers))),
-      ).toBeLessThan(200);
-      expect(
-        await rowsRead(async (db) => {
-          const moved = await moveCodemodeAnswerFile(
-            db,
-            chat,
-            { ...file, answers: 20 },
-            page(answers),
+    test("comparing and moving a file reads its own rows, whatever its connection did before", async () => {
+      const { chat, answers: waiting } = await longChat(40);
+      const small = await chatWithAnswers(["one"]);
+      const [only] = await shared.admin<CodemodeAnswer[]>`
+        select operation_id::text as id, outcome_codec_version as codec, result::text as answer
+        from session_attempt_codemode_calls where session_id = ${small.sessionId}`;
+      for (const [before, first] of [
+        [chat, waiting[0]!],
+        [small, only!],
+      ] as const) {
+        const answers = waiting.splice(0, 20);
+        const connection = createDb(shared.appUrl, { max: 1 });
+        /** Rows of the table that PostgreSQL read for `work`. */
+        const rowsRead = async (work: (db: typeof client.db) => Promise<unknown>) =>
+          await connection.db.transaction(async (tx) => {
+            await work(tx as unknown as typeof client.db);
+            const [stats] = (await tx.execute(statement`
+              select (seq_tup_read + idx_tup_fetch)::integer as rows from pg_stat_xact_user_tables
+              where relname = 'session_attempt_codemode_calls'`)) as unknown as { rows: number }[];
+            return stats!.rows;
+          });
+        try {
+          // Enough runs that PostgreSQL may keep a plan. None of them links anything.
+          for (let run = 0; run < 7; run += 1) {
+            const other = { ...first, answer: `${first.answer} ` };
+            await expect(link(connection.db, before, [other])).rejects.toThrow("differ");
+          }
+          let file!: { id: string; objectKey: string };
+          const compared = await rowsRead(
+            async (db) => void (file = await link(db, chat, answers)),
           );
-          expect(moved).toBe(20);
-        }),
-      ).toBeLessThan(200);
+          const moved = await rowsRead(
+            async (db) =>
+              void (await moveCodemodeAnswerFile(
+                db,
+                chat,
+                { ...file, answers: 20 },
+                page(answers),
+              )),
+          );
+          expect({ compared: compared < 200, moved: moved < 200 }, `${compared}, ${moved}`).toEqual(
+            {
+              compared: true,
+              moved: true,
+            },
+          );
+        } finally {
+          await connection.close();
+        }
+      }
     }, 120_000);
 
     test("exactly the rows that equal the file are linked", async () => {
@@ -453,14 +470,14 @@ describe("answers of finished code calls", () => {
         "another chat": elsewhere!,
       };
       for (const [kind, answer] of Object.entries(different)) {
-        const outcome = await withKeptPlan(
-          async (db) => await link(db, chat, [answer, ...answers.slice(1)]),
-        ).catch((error: unknown) => error);
+        const outcome = await link(client.db, chat, [answer, ...answers.slice(1)]).catch(
+          (error: unknown) => error,
+        );
         expect(outcome, kind).toBeInstanceOf(CodemodeAnswerMismatchError);
         expect((outcome as CodemodeAnswerMismatchError).answers, kind).toBe(1);
         expect(await linkedRows(), kind).toBe(0);
       }
-      const { id } = await withKeptPlan(async (db) => await link(db, chat, answers));
+      const { id } = await link(client.db, chat, answers);
       expect((await linkedTo(id)).sort()).toEqual(answers.map((answer) => answer.id).sort());
       expect(await linkedRows()).toBe(20);
     }, 120_000);
@@ -468,7 +485,7 @@ describe("answers of finished code calls", () => {
     test("two workers on the same chat never link an answer twice", async () => {
       const { chat, answers } = await longChat(1_000);
       const same = await Promise.allSettled(
-        [0, 1].map(async () => await withKeptPlan(async (db) => await link(db, chat, answers))),
+        [0, 1].map(async () => await link(client.db, chat, answers)),
       );
       const linked = same.filter((result) => result.status === "fulfilled");
       const refused = same.filter((result) => result.status === "rejected");
@@ -495,7 +512,7 @@ describe("answers of finished code calls", () => {
       }
       const halves = [next.slice(0, 500), next.slice(500)];
       const files = await Promise.all(
-        halves.map(async (half) => await withKeptPlan(async (db) => await link(db, chat, half))),
+        halves.map(async (half) => await link(client.db, chat, half)),
       );
       for (const [index, file] of files.entries()) {
         expect((await linkedTo(file.id)).sort()).toEqual(

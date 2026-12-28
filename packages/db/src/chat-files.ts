@@ -57,6 +57,16 @@ export async function inChat<T>(
   );
 }
 
+/**
+ * For a transaction that compares pages of a file with their rows. Only the rows'
+ * keys are quick to find, but whether reading a whole chat or workspace looks
+ * cheaper depends on which one it is. A plan PostgreSQL made for a small workspace
+ * and kept read a large one whole for every page, so each page gets its own.
+ */
+export async function planEachPage(tx: Database): Promise<void> {
+  await tx.execute(sql`set local plan_cache_mode = force_custom_plan`);
+}
+
 const own = (scope: SessionArchiveScope) =>
   sql`workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid`;
 
@@ -234,6 +244,7 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
       pages: AsyncIterable<readonly Row[]>,
     ): Promise<{ rows: number; chars: number }> {
       return await inChat(db, scope, async (tx) => {
+        await planEachPage(tx);
         await lockProgress(tx, scope, sql`update`);
         const found = { rows: 0, chars: 0 };
         let same = 0;
@@ -304,6 +315,7 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
             and ${chatIsLive(scope)} for update`,
         );
         if (current.length === 0) return 0;
+        await planEachPage(tx);
         let rows = 0;
         let moved = 0;
         for await (const page of pages) {

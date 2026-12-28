@@ -1,4 +1,5 @@
 import { and, asc, eq, isNotNull, sql } from "drizzle-orm";
+import { planEachPage } from "./chat-files";
 import { type Database, rawRows, withRlsContext } from "./database";
 import * as schema from "./schema";
 import type { SessionArchiveScope } from "./session-archive";
@@ -198,8 +199,8 @@ export function codemodeAnswerObjectKey(scope: SessionArchiveScope, objectId: st
 /**
  * Apply `set` to every row whose answer is exactly the file's. Returns how many.
  * Only the ID is a condition of its own, so that is how the rows are found. With
- * the text beside it, the plan PostgreSQL keeps for a repeated statement joined on
- * both, and read every answer in the chat for each page.
+ * the text beside it, PostgreSQL could join on both, and then read every answer in
+ * the chat for each page.
  */
 async function updateMatchingRows(
   tx: Database,
@@ -232,6 +233,7 @@ export async function linkCodemodeAnswerFile(
   pages: AsyncIterable<readonly CodemodeAnswer[]>,
 ): Promise<{ answers: number; answerChars: number }> {
   return await withRlsContext(db, context(scope), async (tx) => {
+    await planEachPage(tx);
     let answers = 0;
     let same = 0;
     let answerChars = 0;
@@ -325,6 +327,7 @@ export async function moveCodemodeAnswerFile(
       )
       .for("update");
     if (!current) return 0;
+    await planEachPage(tx);
     let answers = 0;
     let moved = 0;
     for await (const page of pages) {
