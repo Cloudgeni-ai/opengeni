@@ -338,7 +338,8 @@ CI=1 bun run prebuild:android
 The generated project signs Release with its debug key, which Play refuses. Sign
 the bundle with your upload key, for example with a Gradle init script that sets
 the release signing config, and keep the key and its password out of the
-checkout. Every upload needs a higher version code. Before promoting a release,
+checkout. `blockedPermissions` in `app.json` drops permissions that libraries
+add and the app never uses, so Play does not ask you to justify them. Every upload needs a higher version code. Before promoting a release,
 install it from an internal testing track and verify sign-in, notifications and
 an incoming call on a device.
 
