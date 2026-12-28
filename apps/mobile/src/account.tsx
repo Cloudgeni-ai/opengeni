@@ -659,6 +659,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       const current = snapshotRef.current;
       const target = current?.accounts.find((each) => each.id === id);
       if (!current || !target) return true;
+      const signIn = signIns.current.get(id);
       // Revoke on the server first; the device forgets the account either way.
       await revokeSignIn({
         read: () => readAccountToken(id),
@@ -672,6 +673,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
           if (__DEV__) console.warn("Native sign-out was not confirmed by the server", caught);
         },
       });
+      // Signed in again while the server was asked: that sign-in stays.
+      if (signIns.current.get(id) !== signIn) return true;
       await forgetAccountToken(id);
       // Its voice commands leave Siri and the launcher with it.
       await forgetVoiceCommands(id);

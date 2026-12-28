@@ -225,3 +225,150 @@ describe("signing out", () => {
     expect(keptCredentials()).toEqual([{ baseUrl: SERVER, token: "ogapp_a" }]);
   });
 });
+
+describe("the app", () => {
+  const originals = {
+    app: { ...electronStub.app },
+    net: { ...electronStub.net },
+    safeStorage: { ...electronStub.safeStorage },
+    Menu: { ...electronStub.Menu },
+  };
+  afterEach(() => {
+    for (const [name, original] of Object.entries(originals)) {
+      const stub = electronStub[name as keyof typeof originals] as Record<string, unknown>;
+      for (const key of Object.keys(stub)) delete stub[key];
+      Object.assign(stub, original);
+    }
+    electronStub.powerMonitor.removeAllListeners();
+  });
+
+  /** The app as it is built at launch, with Electron answering for the system. */
+  function launched(options: { dir?: string; backend?: string } = {}) {
+    const dir = options.dir ?? mkdtempSync(join(tmpdir(), "desktop-sign-outs-"));
+    dirs.push(dir);
+    const requests: string[] = [];
+    const server = { answer: async (_url: string) => Response.json({ signedOut: true }) };
+    Object.assign(electronStub.app, {
+      getPath: () => dir,
+      getPreferredSystemLanguages: () => ["en"],
+      getLoginItemSettings: () => ({}),
+      on: () => undefined,
+    });
+    Object.assign(electronStub.net, {
+      isOnline: () => true,
+      fetch: async (url: string, init?: RequestInit) => {
+        requests.push(`${url} ${new Headers(init?.headers).get("authorization")}`);
+        return await server.answer(url);
+      },
+    });
+    Object.assign(electronStub.safeStorage, {
+      isEncryptionAvailable: () => true,
+      getSelectedStorageBackend: () => options.backend ?? "gnome_libsecret",
+      encryptString: cipher.encrypt,
+      decryptString: cipher.decrypt,
+    });
+    Object.assign(electronStub.Menu, { setApplicationMenu: () => undefined });
+    const shell = new DesktopShell({
+      appId: "ai.example.test",
+      scheme: "opengeni",
+      productName: "Test",
+      defaultServerUrl: SERVER,
+      welcomePagePath: join(dir, "welcome.html"),
+    } as never) as any;
+    const files = () => {
+      try {
+        return readdirSync(join(dir, "sign-outs"));
+      } catch {
+        return [];
+      }
+    };
+    return { dir, shell, server, requests, files };
+  }
+
+  /** The real start, with the parts that aren't about signing out left out. */
+  async function start(shell: any) {
+    const quiet = {
+      start() {},
+      onChange() {},
+      onActivity() {},
+      onRecording() {},
+      refreshCalendar() {},
+    };
+    Object.assign(shell, {
+      registerIpc() {},
+      openWindow() {},
+      menu: () => null,
+      refreshTray: async () => undefined,
+      retryUnreachable() {},
+      appShots: quiet,
+      meetings: quiet,
+      dictation: quiet,
+      inbox: quiet,
+    });
+    const signals = (["SIGTERM", "SIGINT"] as const).map(
+      (name) => [name, process.listeners(name)] as const,
+    );
+    shell.start();
+    for (const [name, before] of signals) {
+      for (const listener of process.listeners(name)) {
+        if (!before.includes(listener)) process.off(name, listener);
+      }
+    }
+  }
+  const until = async (done: () => boolean) => {
+    for (let index = 0; index < 400 && !done(); index += 1) await Bun.sleep(5);
+    expect(done()).toBe(true);
+  };
+  const REQUEST = `${SERVER}/v1/native-app/sign-out Bearer ogapp_a`;
+
+  test("ends the kept sessions on the server at launch, and when the computer wakes", async () => {
+    const first = launched();
+    first.shell.signOuts.keep(SERVER, "ogapp_a");
+    expect(first.files()).toHaveLength(1);
+
+    const { shell, server, requests, files } = launched({ dir: first.dir });
+    server.answer = async () => Response.json({}, { status: 500 });
+    await start(shell);
+    await until(() => requests.length === 1);
+    await shell.signOuts.running;
+    // The server failed: kept for another try.
+    expect(files()).toHaveLength(1);
+    server.answer = async () => Response.json({ signedOut: true });
+    electronStub.powerMonitor.emit("resume");
+    await until(() => files().length === 0);
+    expect(requests).toEqual([REQUEST, REQUEST]);
+  });
+
+  test.skipIf(process.platform !== "linux")("keeps nothing without a real keyring", () => {
+    const { shell, files } = launched({ backend: "basic_text" });
+    shell.signOuts.keep(SERVER, "ogapp_a");
+    expect(files()).toEqual([]);
+  });
+
+  test("ends a sign-in made with the wrong account, now or later", async () => {
+    for (const status of [200, 500]) {
+      const { shell, server, requests, files } = launched();
+      server.answer = async (url) => {
+        if (url.endsWith("/sign-out")) return Response.json({}, { status });
+        if (url.endsWith("/token")) {
+          return Response.json({ accessToken: "ogapp_a", tokenType: "Bearer" });
+        }
+        return Response.json(url.includes("/workspaces") ? [] : { subjectId: "someone-else" });
+      };
+      Object.assign(shell, {
+        reveal() {},
+        pushWelcome() {},
+        pending: {
+          state: "state",
+          verifier: "verifier",
+          baseUrl: SERVER,
+          computerLink: { subjectId: "person" },
+        },
+      });
+      await shell.finishSignIn({ kind: "code", code: "code", state: "state" });
+      expect(shell.welcomeError).toContain("different account");
+      expect(requests).toContain(REQUEST);
+      expect(files()).toHaveLength(status === 200 ? 0 : 1);
+    }
+  });
+});

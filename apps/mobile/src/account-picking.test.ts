@@ -972,6 +972,43 @@ test.each(["start", "foreground"] as const)(
   },
 );
 
+test("signing in again while a sign-out waits for the server keeps the new sign-in", async () => {
+  keychain.clear();
+  const { probe, view } = await mount(
+    { accounts: [work], activeId: "work" },
+    { work: "ogapp_work" },
+  );
+  try {
+    let fail: () => void = () => undefined;
+    answerSignOut = () => new Promise((_, reject) => (fail = () => reject(new Error("offline"))));
+    let signingOut: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      signingOut = probe.state.signOut("work");
+      await flush();
+    });
+    expect(signOutsAsked).toEqual([`${work.baseUrl} ogapp_work`]);
+    webSignIn = { kind: "signedIn", accessToken: "ogapp_work_again" };
+    await act(async () => {
+      await probe.state.addAccount(work.baseUrl);
+      await flush();
+    });
+    answerSignOut = async () => undefined;
+    await act(async () => {
+      fail();
+      await signingOut;
+      await flush();
+    });
+    expect(clientKey(probe)).toBe("ogapp_work_again");
+    expect(probe.state.accounts.map((each) => each.id)).toEqual(["work"]);
+    expect(tokenWrites).not.toContain("forget:work");
+    // Only the earlier session was ended.
+    expect(new Set(signOutsAsked)).toEqual(new Set([`${work.baseUrl} ogapp_work`]));
+    expect(keychain.size).toBe(0);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a sign-out the server confirmed, or whose session it no longer knows, keeps nothing", async () => {
   for (const answer of [async () => undefined, () => Promise.reject(new ApiError(401))]) {
     keychain.clear();

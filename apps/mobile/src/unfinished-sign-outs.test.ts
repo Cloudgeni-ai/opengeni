@@ -77,8 +77,9 @@ test("a sign-out saved while others are being told is kept and told too", async 
 test("a sign-out is dropped unsent once its session has expired", async () => {
   for (const days of [7, -7]) {
     const { signOuts, asked, saved, state, waiting } = fixture(offline);
-    await signOuts.keep("https://a", "one");
     const signedOutAt = Date.now();
+    setSystemTime(signedOutAt);
+    await signOuts.keep("https://a", "one");
     setSystemTime(signedOutAt + 6 * DAY);
     await signOuts.finish();
     expect(asked).toHaveLength(1);
