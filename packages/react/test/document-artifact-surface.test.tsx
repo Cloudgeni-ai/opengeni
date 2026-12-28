@@ -492,6 +492,147 @@ describe("artifact document surface", () => {
     await rendered.unmount();
   });
 
+  describe("in a dark theme", () => {
+    const projection: DocumentEditorProjection = {
+      revision: 1,
+      page: {
+        widthPt: 612,
+        heightPt: 792,
+        marginTopPt: 72,
+        marginRightPt: 72,
+        marginBottomPt: 72,
+        marginLeftPt: 72,
+      },
+      blocks: [
+        {
+          kind: "paragraph",
+          id: "authored",
+          runs: [{ text: "Dark by the author", style: { color: "#333333" } }],
+        },
+        {
+          kind: "table",
+          id: "translucent",
+          style: { headerRows: 1, headerFill: "#00000026" },
+          rows: [[[{ text: "Header" }]]],
+        },
+      ],
+    };
+    const paper = (container: HTMLElement) => {
+      const viewport = container.querySelector<HTMLElement>('[role="document"]')!;
+      const page = container.querySelector<HTMLElement>("[data-og-document-page]")!;
+      return {
+        viewportLight: viewport.classList.contains("og-light"),
+        viewportFill: viewport.style.backgroundColor,
+        pageLight: page.classList.contains("og-light"),
+        pageFill: page.style.backgroundColor,
+        text: page.style.color,
+      };
+    };
+    const whiteContinuous = {
+      viewportLight: true,
+      viewportFill: "#fff",
+      pageLight: false,
+      pageFill: "#fff",
+      text: "#171717",
+    };
+    const themeContinuous = {
+      viewportLight: false,
+      viewportFill: "",
+      pageLight: false,
+      pageFill: "",
+      text: "",
+    };
+    const continuous = <DocumentProjectionEditor projection={projection} layout="continuous" />;
+
+    test("keeps the continuous page white and only the page light", async () => {
+      for (const host of [
+        continuous,
+        <div key="dark" data-og-theme="dark">
+          {continuous}
+        </div>,
+        <div key="nested" data-og-theme="light">
+          <div data-og-theme="dark">{continuous}</div>
+        </div>,
+      ]) {
+        const rendered = await renderComponent(host);
+        await flush();
+        expect(paper(rendered.container)).toEqual(whiteContinuous);
+        // Diffs and terminals read `data-og-theme` as the theme of the whole app.
+        expect(
+          rendered.container.querySelector("[data-og-document-editor] [data-og-theme]"),
+        ).toBeNull();
+        // The toolbar still takes the theme around the document.
+        const toolbar = rendered.container.querySelector('[role="toolbar"]')!;
+        expect(
+          toolbar.closest(".og-light, [data-og-theme]")?.getAttribute("data-og-theme") ?? "dark",
+        ).toBe("dark");
+        expect(
+          [...rendered.container.querySelectorAll<HTMLElement>("span")].find(
+            (span) => span.textContent === "Dark by the author" && span.style.color,
+          )?.style.color,
+        ).toBe("#333333");
+        expect(rendered.container.querySelector("th")!.style.color).toBe("");
+        await rendered.unmount();
+      }
+    });
+
+    test("leaves a light theme as it was", async () => {
+      for (const host of [
+        <div key="light" data-og-theme="light">
+          {continuous}
+        </div>,
+        <div key="class" className="og-light">
+          {continuous}
+        </div>,
+        <div key="nested" data-og-theme="dark">
+          <div data-og-theme="light">{continuous}</div>
+        </div>,
+      ]) {
+        const rendered = await renderComponent(host);
+        await flush();
+        expect(paper(rendered.container)).toEqual(themeContinuous);
+        await rendered.unmount();
+      }
+    });
+
+    test("follows a theme change and the layout buttons", async () => {
+      const rendered = await renderComponent(
+        <div data-og-theme="light">
+          <DocumentProjectionEditor projection={projection} defaultLayout="continuous" />
+        </div>,
+      );
+      await flush();
+      const host = rendered.container.firstElementChild!;
+      expect(paper(rendered.container)).toEqual(themeContinuous);
+
+      await actRun(() => host.setAttribute("data-og-theme", "dark"));
+      await flush();
+      expect(paper(rendered.container)).toEqual(whiteContinuous);
+
+      const press = (label: string) =>
+        actRun(() =>
+          rendered.container
+            .querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+            .click(),
+        );
+      await press("Paginated layout");
+      await flush();
+      // The area around a paginated page stays dark.
+      expect(paper(rendered.container)).toEqual({
+        viewportLight: false,
+        viewportFill: "",
+        pageLight: true,
+        pageFill: "#fff",
+        text: "#171717",
+      });
+      await press("Continuous layout");
+      await actRun(() => host.setAttribute("data-og-theme", "light"));
+      await flush();
+      expect(paper(rendered.container)).toEqual(themeContinuous);
+      await rendered.unmount();
+    });
+  });
+
   test("remeasures pages in both directions without moving the visible page", async () => {
     const originalResizeObserver = globalThis.ResizeObserver;
     const resizeCallbacks: ResizeObserverCallback[] = [];

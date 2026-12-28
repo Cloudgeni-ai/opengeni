@@ -495,8 +495,9 @@ function tableHeaderTextColor(fill: string | undefined): string | undefined {
     });
     return linear[0]! * 0.2126 + linear[1]! * 0.7152 + linear[2]! * 0.0722;
   };
-  // A paginated page is white; a continuous page follows its theme. For alpha
-  // fills, choose a fixed foreground only if it contrasts on both extremes.
+  // The page is white, except that a light theme can tint the continuous one.
+  // For alpha fills, choose a fixed foreground only if it contrasts on both
+  // extremes; otherwise the header inherits the page's own text color.
   const backdrops = alpha < 1 ? [luminanceOn(0), luminanceOn(255)] : [luminanceOn(255)];
   const darkTextLuminance = ((23 / 255 + 0.055) / 1.055) ** 2.4;
   const whiteContrast = Math.min(...backdrops.map((value) => 1.05 / (value + 0.05)));
