@@ -1009,8 +1009,9 @@ describe("live messages a subscription cannot deliver", () => {
       },
     });
     const delivered: number[] = [];
-    await bus.subscribe(SENTINEL_WS, SESSION, (events) => {
-      if (events[0]!.sequence === 1) throw new Error("private consumer detail");
+    await bus.subscribe(SENTINEL_WS, SESSION, async (events) => {
+      await Promise.resolve();
+      if (events[0]!.sequence === 1) throw new RangeError("private consumer detail");
       delivered.push(events[0]!.sequence);
     });
     await bus.subscribeWorkspaceControl(SENTINEL_WS, () => undefined);
@@ -1034,7 +1035,20 @@ describe("live messages a subscription cannot deliver", () => {
       const drop = drops[index] as { kind: string; reason: string };
       expect(attributes).toMatchObject({ subscriptionKind: drop.kind, reason: drop.reason });
     });
+    // The cause's own name, not the wrapper's.
+    expect(warnings.slice(0, 2).map((attributes) => attributes?.errorName)).toEqual([
+      "NatsError",
+      "RangeError",
+    ]);
     expect(JSON.stringify(warnings)).not.toContain("private");
+
+    // Valid JSON of the wrong shape is a decode failure, not a size problem.
+    drops.length = 0;
+    const sessionShapes = [null, 7, "x", [], { events: "abc" }, { events: {} }, { events: null }];
+    for (const value of [...sessionShapes, { events: [null] }]) scripted[0]!.push(encode(value));
+    for (const value of [null, 7, "x", []]) scripted[1]!.push(encode(value));
+    await waitFor(() => drops.length === 12);
+    expect(drops.filter((drop) => (drop as { reason: string }).reason !== "decode")).toEqual([]);
     await bus.close();
   });
 

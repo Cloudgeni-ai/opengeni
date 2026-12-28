@@ -425,6 +425,40 @@ describe("size accounting settles for every payload", () => {
     expect(bounded).toBeGreaterThan(60);
   });
 
+  test("keeps the size it always stated where two sizes are exact", () => {
+    // 39,996 and 39,997 are both exact here; the original decides which one
+    // re-measuring reaches, and model input built from stored events relies on it.
+    const stated = (originalBytes: number) => {
+      const payload = (text: number) => ({
+        text: "x".repeat(text),
+        pads: Array.from({ length: 5 }, () => "p".repeat(5_000)),
+        tuned: "q".repeat(6_381),
+      });
+      const text = originalBytes - sessionEventJsonBytes(payload(0));
+      return expectTruthfulSizes(boundSessionEventPayload(payload(text), { surface }));
+    };
+    expect(stated(139_989)).toMatchObject({ originalBytes: 139_989, deliveredBytes: 39_996 });
+    expect(stated(139_993)).toMatchObject({ originalBytes: 139_993, deliveredBytes: 39_997 });
+  });
+
+  test("shortens long content again before leaving it out", () => {
+    const items = Array.from({ length: 30 }, () => "x".repeat(8_000));
+    const retried = boundSessionEventPayload({ items }, { surface }) as { items: string[] };
+    expect(retried.items[0]).toStartWith("xxx");
+    expectTruthfulSizes(retried);
+
+    const wide = Object.fromEntries(items.map((item, index) => [`field${index}`, item]));
+    const identity = boundSessionEventPayload(
+      { id: "call-1", ...wide },
+      { surface, maxBytes: 8_192 },
+    );
+    expect(identity).toMatchObject({
+      id: "call-1",
+      preview: "[event payload omitted: bounded audit preview exceeded the storage envelope]",
+    });
+    expectTruthfulSizes(identity, 8_192);
+  });
+
   test("a receiver keeps an already bounded payload and still bounds everything else", () => {
     const keep = { surface, keepAlreadyBounded: true } as const;
     for (const entries of [41, 60, 500, 5_000]) {
@@ -435,10 +469,19 @@ describe("size accounting settles for every payload", () => {
       const received = JSON.parse(JSON.stringify(sent));
       expect(boundSessionEventPayload(received, keep)).toBe(received);
       expect(JSON.stringify(received)).toBe(JSON.stringify(sent));
+      // Only a receiver that asks for it trusts the stated size.
+      expect(boundSessionEventPayload(received, { surface })).not.toBe(received);
     }
 
     const marked = boundSessionEventPayload({ text: "x".repeat(9_000) }, { surface });
-    const oversized = { ...marked, extra: "y".repeat(SESSION_EVENT_PAYLOAD_MAX_BYTES) };
+    const oversized = {
+      ...marked,
+      extra: "y".repeat(SESSION_EVENT_PAYLOAD_MAX_BYTES),
+      truncation: { ...sessionEventPayloadTruncation(marked)!, deliveredBytes: 70_000 },
+    };
+    // Over the limit even though it states its exact size.
+    oversized.truncation.deliveredBytes = sessionEventJsonBytes(oversized);
+    expect(sessionEventJsonBytes(oversized)).toBe(oversized.truncation.deliveredBytes);
     const unmarked = { text: "x".repeat(9_000) };
     const unstated = { ...unmarked, truncation: { truncated: true } };
     const misstated = { ...marked, text: "x".repeat(9_000) };

@@ -61,9 +61,9 @@ export type EventBusOptions = {
    */
   onSubscriptionTerminated?: (termination: NatsSubscriptionTermination) => void;
   /**
-   * Metrics seam: called once for every live message a subscription could not
-   * deliver (see {@link natsSubscriptionMessageDropCounter}). A throwing sink
-   * is ignored.
+   * Metrics seam: called once for every live message a session-event or
+   * workspace-control subscription could not deliver (see
+   * {@link natsSubscriptionMessageDropCounter}). A throwing sink is ignored.
    */
   onSubscriptionMessageDropped?: (drop: NatsSubscriptionMessageDrop) => void;
   /**
@@ -342,7 +342,11 @@ export type NatsSubscriptionMessageDrop = {
   reason: NatsSubscriptionMessageDropReason;
 };
 
-/** Prometheus counter name for {@link natsSubscriptionMessageDropCounter}. */
+/**
+ * Prometheus counter name for {@link natsSubscriptionMessageDropCounter}. The
+ * responders and agent-event ingestion handle their own handler failures, so
+ * those are not counted here.
+ */
 export const NATS_SUBSCRIPTION_MESSAGES_DROPPED_METRIC =
   "opengeni_nats_subscription_messages_dropped_total";
 
@@ -356,7 +360,7 @@ export function natsSubscriptionMessageDropCounter(sink: {
   return ({ kind, reason }) => {
     sink.incrementCounter({
       name: NATS_SUBSCRIPTION_MESSAGES_DROPPED_METRIC,
-      help: "Live NATS messages a subscription could not deliver, by subscription kind and failed step.",
+      help: "Live session-event and workspace-control NATS messages a subscription could not deliver, by subscription kind and failed step.",
       labels: { kind, reason },
     });
   };
@@ -370,6 +374,13 @@ class SubscriptionMessageError extends Error {
   ) {
     super("NATS subscription message could not be handled");
   }
+}
+
+function decodedObject<T extends object>(value: T): T {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("NATS message is not an event");
+  }
+  return value;
 }
 
 function subscriptionMessageStep<T>(reason: NatsSubscriptionMessageDropReason, run: () => T): T {
@@ -1147,9 +1158,8 @@ export async function createNatsEventBus(
           onSubscriptionMessageDropped: options.onSubscriptionMessageDropped,
         },
         async (msg: Msg) => {
-          const decoded = subscriptionMessageStep(
-            "decode",
-            () => codec.decode(msg.data) as WorkspaceControlEvent,
+          const decoded = subscriptionMessageStep("decode", () =>
+            decodedObject(codec.decode(msg.data) as WorkspaceControlEvent),
           );
           const event = subscriptionMessageStep("size_limit", () =>
             boundWorkspaceControlEvent(decoded, { surface: "nats_legacy_guard" }),
@@ -1582,7 +1592,10 @@ function subscribeSession(
     async (msg: Msg) => {
       const decoded = subscriptionMessageStep("decode", () => {
         const message = codec.decode(msg.data) as SessionBusMessage | SessionEvent;
-        return "events" in message ? message.events : [message];
+        const events = "events" in message ? message.events : [message];
+        // Also rejects anything that is not a list.
+        events.forEach(decodedObject);
+        return events;
       });
       // The publisher bounded these already; only what it did not is cut here.
       const events = subscriptionMessageStep("size_limit", () =>
