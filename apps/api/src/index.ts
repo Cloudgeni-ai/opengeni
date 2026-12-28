@@ -35,6 +35,7 @@ import {
   type ReadinessPool,
   databasePasswordFileOptions,
   dedicatedDatabasePoolFor,
+  countUnansweredQueries,
   observeDatabasePool,
   databasePoolOptions,
   observeDatabaseCredentialEvents,
@@ -413,6 +414,7 @@ export async function startApi(options: StartApiOptions = {}) {
         readinessPool?.sharedAnswered();
       }
     },
+    ...countUnansweredQueries(settings, observability, "api"),
   });
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   let workflowClient: Awaited<ReturnType<typeof createTemporalWorkflowClient>> | undefined;
@@ -557,6 +559,7 @@ export async function startApi(options: StartApiOptions = {}) {
     settings.githubWebhookSecret?.trim() && githubWebhooksReachSources(settings)
       ? dedicatedDatabasePoolFor(dbClient.db, GITHUB_WEBHOOK_PROCESS_CONCURRENCY + 1, {
           onCredentialEvent: observeDatabaseCredentialEvents("api-github-webhooks", observability),
+          ...countUnansweredQueries(settings, observability, "api-github-webhooks"),
         })
       : null;
   const githubWebhookIntake = githubWebhookQueue

@@ -1346,6 +1346,8 @@ or the pool has room to open a new one. Requests that reach a silent connection
 hang. If the working connections can't carry the load, requests queue while the
 pod stays ready: `opengeni_database_pool_transactions_waiting{pool="api"}`
 keeps climbing. Restart a pod that stays ready like that.
+[Counting queries that get no answer](#counting-queries-that-get-no-answer)
+shows whether connections died or queries are only slow.
 
 After the machine reboots, every service starts at once, and the API and
 workers listen only once Postgres, NATS and Temporal answer. The chart gives
@@ -4998,6 +5000,8 @@ Include each deployment's independent surge, old terminating pods that are
 still draining, Temporal's per-service default and visibility pools, one-shot
 migration/provisioning jobs, catalog import (default pool 10), and operator
 connections. Subtract PostgreSQL's reserved slots from `max_connections`.
+With [the unanswered query check](#counting-queries-that-get-no-answer) on, add
+one more connection per API and worker process.
 Pools are lazy; observed idle/active counts are not the rollout upper bound.
 Set server capacity against that budget and measured backend memory rather
 than shrinking application pools to fit an accidental server default.
@@ -5150,6 +5154,42 @@ so each connection is refused at most once per schema change. Outside a
 transaction postgres.js re-prepares and repeats the statement itself; our
 patch sends that repeat in one round so statements in flight behind it on the
 same connection no longer hang.
+
+### Counting queries that get no answer
+
+When a connection dies without either side noticing, its query waits and its
+pool slot stays taken, and the process can't tell that from a slow query. Set
+`OPENGENI_DATABASE_UNANSWERED_QUERY_CHECK_ENABLED=true` on the API and workers
+(for example through the chart's `extraEnv`) to count such queries. It is off by
+default, and off it does nothing. To turn it off again, remove the variable and
+restart.
+
+Once a query has had no answer for about 30 seconds, the process asks PostgreSQL
+over a separate connection what that backend is doing.
+`opengeni_database_unanswered_queries_total{pool,outcome}` counts the reply:
+
+| `outcome`       | Meaning                                                                      |
+| --------------- | ---------------------------------------------------------------------------- |
+| `still_running` | PostgreSQL is still working on the query, or it waits for a lock.            |
+| `gone`          | PostgreSQL runs nothing for it, so no answer will come.                      |
+| `unknown`       | PostgreSQL couldn't be asked, or was sending an answer that doesn't arrive.  |
+
+It only counts: it never cancels a query, closes a connection or changes what
+the caller gets. A query that keeps waiting is asked about again, and counts at
+most once per outcome. A statement that takes over 30 seconds to upload also
+counts as `gone`.
+
+- **Connections:** each process opens at most one extra connection, for up to
+  about 6 seconds at a time and at most every 30 seconds, and none while no
+  query is overdue. Count it in the connection budget.
+- **Poolers:** behind PgBouncer or another pooler PostgreSQL's process ids can't
+  be trusted, so the check stops and logs `Unanswered database queries are not
+  checked` once. It also stops when `OPENGENI_DATABASE_PREPARED_STATEMENTS` is
+  `false`. The counters then stay where they are.
+- **Load balancers:** a TCP load balancer in front of several PostgreSQL servers
+  can send the check to another server than the query's. Leave it off there.
+- **Not covered:** readiness and `LISTEN` connections, the API's managed-auth
+  pool and the editable-artifact services.
 
 After the upstream Temporal chart is running, the stack wrapper applies
 `deploy/stacks/official-temporal-namespace-job.yaml` to register the Temporal

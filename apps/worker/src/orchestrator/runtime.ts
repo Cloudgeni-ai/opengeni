@@ -52,7 +52,12 @@ import {
   type OrchestratorProcess,
   type TurnAdmissionPort,
 } from "@opengeni/orchestrator";
-import { databaseListenConnectionFor, dedicatedDatabasePoolFor, type Database } from "@opengeni/db";
+import {
+  countUnansweredQueries,
+  databaseListenConnectionFor,
+  dedicatedDatabasePoolFor,
+  type Database,
+} from "@opengeni/db";
 import type {
   InspectSessionAttemptActivity,
   SignalCodexCapacityWorkflow,
@@ -363,7 +368,11 @@ async function createActiveOrchestratorWorkerRuntime(
   const baseQueue = settings.temporalTaskQueue;
   const turnQueue = turnTaskQueue(baseQueue);
   // Opens its connections only when the coordinator or turn runner runs.
-  const controlPool = dedicatedDatabasePoolFor(db, orchestratorEnginePoolMax(settings, role));
+  const controlPool = dedicatedDatabasePoolFor(
+    db,
+    orchestratorEnginePoolMax(settings, role),
+    countUnansweredQueries(settings, observability, "worker-orchestrator"),
+  );
   const controlDb = controlPool?.db ?? db;
 
   // One LISTEN connection per process. Through a transaction pooler LISTEN

@@ -52,6 +52,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     databaseUrl: "postgres://opengeni:opengeni@127.0.0.1:5432/opengeni",
     apiDatabasePoolMax: 32,
     workerDatabasePoolMax: 10,
+    databaseUnansweredQueryCheckEnabled: false,
     dbSchema: "",
     rlsStrategy: "force",
     runtimeDatabaseRole: "opengeni_app",

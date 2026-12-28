@@ -182,9 +182,11 @@ test("the pooler's metrics add up its pools and leave its own console out", () =
 /**
  * Behind a transaction pooler the next transaction runs on any connection, so
  * runtime code cannot keep anything on "its" session. These run on a direct
- * connection of their own.
+ * connection of their own. The unanswered-query check opens one per check and
+ * sets nothing on it before it has ruled out a pooler.
  */
 const DIRECT_CONNECTION_ONLY = new Set([
+  "packages/db/src/database/unanswered-queries.ts",
   "packages/db/src/migrate.ts",
   "packages/db/src/migration-upgrade-lock.ts",
   "packages/db/src/lifecycle-fact-backfill.ts",

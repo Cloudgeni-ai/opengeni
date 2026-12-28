@@ -1,8 +1,18 @@
-import type { DatabasePoolObserver } from "./database";
+import type { Settings } from "@opengeni/config";
+import type { CreateDbOptions, DatabasePoolObserver } from "./database";
+import {
+  type UnansweredQueryOutcome,
+  unansweredQueryStopMessage,
+} from "./database/unanswered-queries";
 
 /** The metrics sink a pool observer reports to (an `Observability`). */
 export type DatabasePoolMetrics = {
-  incrementCounter(input: { name: string; help?: string; labels?: Record<string, string> }): void;
+  incrementCounter(input: {
+    name: string;
+    help?: string;
+    labels?: Record<string, string>;
+    amount?: number;
+  }): void;
   /** Absent → no waiting gauge. */
   incrementGauge?(input: {
     name: string;
@@ -70,5 +80,38 @@ export function observeDatabasePool(
       value: observation.durationMs / 1_000,
       buckets: POOL_SECONDS_BUCKETS,
     });
+  };
+}
+
+const UNANSWERED_QUERY_OUTCOMES: UnansweredQueryOutcome[] = ["still_running", "gone", "unknown"];
+
+/**
+ * The pool option that counts queries PostgreSQL never answered (see
+ * `CreateDbOptions.unansweredQueries`), or nothing while the setting is off or
+ * there is nowhere to count.
+ */
+export function countUnansweredQueries(
+  settings: Pick<Settings, "databaseUnansweredQueryCheckEnabled">,
+  metrics:
+    | (Partial<Pick<DatabasePoolMetrics, "incrementCounter">> & { warn?(message: string): void })
+    | undefined,
+  pool: string,
+): Pick<CreateDbOptions, "unansweredQueries"> {
+  if (!settings.databaseUnansweredQueryCheckEnabled || !metrics?.incrementCounter) return {};
+  const count = (outcome: UnansweredQueryOutcome, amount: number) =>
+    metrics.incrementCounter?.({
+      name: "opengeni_database_unanswered_queries_total",
+      help: "Database queries without an answer for about 30 seconds, by what PostgreSQL says about them; each query counts once per outcome.",
+      labels: { pool, outcome },
+      amount,
+    });
+  // Shown from the start: the first one counted is an increase, and a pool
+  // without these is one that isn't checked.
+  for (const outcome of UNANSWERED_QUERY_OUTCOMES) count(outcome, 0);
+  return {
+    unansweredQueries: {
+      counted: (outcome) => count(outcome, 1),
+      stopped: (reason) => metrics.warn?.(unansweredQueryStopMessage(reason)),
+    },
   };
 }
