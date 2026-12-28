@@ -1,11 +1,5 @@
 import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
-import {
-  AudioLinesIcon,
-  CircleAlertIcon,
-  LoaderCircleIcon,
-  PhoneOffIcon,
-  Volume2Icon,
-} from "lucide-react";
+import { AudioLinesIcon, CircleAlertIcon, LoaderCircleIcon, PhoneOffIcon } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { isRegionRestricted } from "../../inference-region";
 import { cn } from "../../lib/cn";
@@ -246,22 +240,23 @@ export function RealtimeComposerGlow(props: { phase: RealtimeVisualPhase; reduce
 
 export function RealtimeActionGlyph(props: {
   phase: RealtimeVisualPhase;
-  audioBlocked: boolean;
   endsCall: boolean;
   reduceMotion: boolean;
 }) {
-  if (["connecting", "reconnecting", "stopping"].includes(props.phase)) {
+  // While reconnecting the button hangs up, and looks like it.
+  if (
+    ["connecting", "stopping"].includes(props.phase) ||
+    (props.phase === "reconnecting" && !props.endsCall)
+  ) {
     return <LoaderCircleIcon className="size-3.5 animate-og-spin" aria-hidden />;
   }
   if (props.endsCall) return <PhoneOffIcon className="size-3.5" aria-hidden />;
-  if (props.phase === "blocked") {
-    return props.audioBlocked ? (
-      <Volume2Icon className="size-3.5" aria-hidden />
-    ) : (
-      <CircleAlertIcon className="size-3.5" aria-hidden />
-    );
-  }
-  if (props.phase === "error" || props.phase === "elsewhere" || props.phase === "unavailable") {
+  if (
+    props.phase === "blocked" ||
+    props.phase === "error" ||
+    props.phase === "elsewhere" ||
+    props.phase === "unavailable"
+  ) {
     return <CircleAlertIcon className="size-3.5" aria-hidden />;
   }
   return <AudioLinesIcon className="size-4" aria-hidden />;

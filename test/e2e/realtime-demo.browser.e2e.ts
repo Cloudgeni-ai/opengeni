@@ -138,10 +138,12 @@ describe("public realtime React demo browser acceptance", () => {
     await page.keyboard.press("Escape");
 
     await page.getByRole("button", { name: "Simulate reconnect" }).click();
-    await expectLabel(primary, "Retry voice connection");
     await expectPhase(primary, "reconnecting");
+    await expectLabel(primary, "End call");
     await capture(page, "07-reconnecting-desktop.png");
-    await primary.click();
+    await openPicker(existing);
+    await page.getByRole("menuitem", { name: "Retry connection" }).click();
+    await expectPhase(primary, "listening");
     await expectLabel(primary, "End call");
 
     await primary.click();
@@ -205,7 +207,13 @@ describe("public realtime React demo browser acceptance", () => {
     expect(contract.every((entry) => entry.optionsLabel === "Choose voice model and options")).toBe(
       true,
     );
-    expect(contract.every((entry) => entry.primaryClass?.includes("rounded-l-og-md"))).toBe(true);
+    // In a call the button follows the call's round frame.
+    for (const entry of contract) {
+      expect(entry.primaryClass?.split(" ")).toContain(
+        entry.primaryLabel === "End call" ? "rounded-full" : "rounded-l-og-md",
+      );
+      expect(entry.primaryClass?.split(" ")).toContain("rounded-r-none");
+    }
     expect(failures).toEqual([]);
     await context.close();
   }, 90_000);
