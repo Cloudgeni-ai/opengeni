@@ -203,6 +203,11 @@ export const WRITTEN_LIST_CASES: readonly {
     source: "- 2. 1.\n\n     npm",
     shown: ["• 2. 1.", "  npm"],
   },
+  {
+    name: "dates under an item with a blank line between them stay on their own lines",
+    source: "- Timer:\n  1. mai: 2 timer\n\n  3. juni: 3 timer",
+    shown: ["• Timer:", "  1. mai: 2 timer", "  3. juni: 3 timer"],
+  },
   { name: "a parenthesis after the number", source: "- 3) november", shown: ["• 3) november"] },
   { name: "a tab after the number", source: "- 3.\tnovember", shown: ["• 3. november"] },
   {

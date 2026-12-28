@@ -48,9 +48,10 @@ function walk(node: MdNode, source: string): void {
     const numbers = writtenListNumbers(markers, { afterMarker });
     if (numbers === null) {
       textAgain = true;
-      // The blank line between the item's blocks now lies in the item that
-      // holds it; without it they would run together on one line.
-      if (items.some((item) => item.spread)) node.spread = true;
+      // A blank line in the list, between its items or their blocks, now lies
+      // in the item that holds it; without it they would run together on one
+      // line.
+      if (child.spread || items.some((item) => item.spread)) node.spread = true;
       node.children.splice(
         index,
         1,
