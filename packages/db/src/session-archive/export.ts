@@ -481,6 +481,11 @@ export async function purgeArchivedSessionContent(
         })
         .where(compared);
       await scoped.delete(files).where(compared);
+      // Technical events that were only compared are in the bundle, and a
+      // restore never brings their rows back. Moved ones stay in their files.
+      await scoped.execute(sql`delete from session_event_files
+        where workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid
+          and compared_at is not null and moved_at is null`);
       await scoped
         .update(schema.sessions)
         .set({ contentArchivePurgedAt: new Date() })

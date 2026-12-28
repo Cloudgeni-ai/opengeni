@@ -458,20 +458,37 @@ describe("old technical events of live chats", () => {
     }
   }, 120_000);
 
-  test("archiving and restoring a chat leave its files and the gap alone", async () => {
+  test("archiving and restoring a chat leave its moved events in their file", async () => {
     const chat = await chatWithEvents(ANSWER, 40);
     const { objects, storage } = memoryStorage();
     const { events, archive } = worker({ mode: "move", storage });
     await events();
-    const before = await eventsOf(chat);
     const files = await filesOf(chat);
     expect(await archive.archiveIdleSessions()).toMatchObject({ archived: 1, failed: 0 });
     expect(await filesOf(chat)).toEqual(files);
+    const archived = await eventsOf(chat);
     expect((await unarchiveSession(client.db, chat))?.outcome).toBe("restoring");
     expect(await archive.restoreArchivedSessions(chat)).toEqual({ restored: 1 });
-    expect((await eventsOf(chat)).slice(0, before.length)).toEqual(before);
+    expect((await eventsOf(chat)).slice(0, archived.length)).toEqual(archived);
     expect(objects.has(files[0]!.key)).toBe(true);
     expect(await events()).toMatchObject({ movedEvents: 0, failedChats: 0 });
+  }, 180_000);
+
+  test("the archive takes over a file that was only compared", async () => {
+    const chat = await chatWithEvents(ANSWER, 40);
+    const { storage } = memoryStorage();
+    const { events, archive } = worker({ mode: "compare", storage });
+    await events();
+    const [file] = await filesOf(chat);
+    expect(await archive.archiveIdleSessions()).toMatchObject({ archived: 1, failed: 0 });
+    expect(await filesOf(chat)).toEqual([]);
+    expect((await queuedObjects()).get(file!.key)).toBe(true);
+    expect((await unarchiveSession(client.db, chat))?.outcome).toBe("restoring");
+    expect(await archive.restoreArchivedSessions(chat)).toEqual({ restored: 1 });
+    expect(await worker({ mode: "move", storage }).events()).toMatchObject({
+      differentEvents: 0,
+      failedChats: 0,
+    });
   }, 180_000);
 
   test("deleting a chat or its workspace deletes the stored events", async () => {

@@ -864,7 +864,9 @@ secret scrub wouldn't reach the files.
 
 **Keeping, deletion and secrets.** The files belong to the chat and are kept as
 long as it is. Archiving and restoring leave them alone, so the bundle of a chat
-whose events had moved doesn't contain those. Deleting a file's row, also by
+whose events had moved doesn't contain those. A file that was only compared is
+deleted when the archive's purge ends: the bundle has its events, and a restore
+doesn't put such rows back. Deleting a file's row, also by
 deleting its chat or workspace, queues the object for deletion in the same
 transaction. The secret scrub rewrites a matching file under a new key and queues
 the old object; it reports them as `technical_event_files`.
