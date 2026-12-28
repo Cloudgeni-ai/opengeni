@@ -174,6 +174,35 @@ test("whoever hears that a task stands still gets its latest note, and may hand 
   await done(told, { task: "1", to: next });
 });
 
+test("news of a standstill says how many more notes there are, also when it shows none", async () => {
+  const next = await chat();
+  const { asking, working } = await given();
+  await done(working, { task: "1", say: "First note." });
+  await done(working, { task: "1", say: "Second note." });
+  await end(working);
+  // A note written in another person's turn isn't sent along.
+  await done(asking, { title: "Another", to: worker });
+  await end(asking);
+  await search();
+  await end((await claim(worker))!);
+  const hers = await begin(worker, world.bea);
+  await done(hers, { task: "2", say: "Hers." });
+  await end(hers);
+  await cancel(worker);
+  await search();
+  const told = (await claim(lead))!;
+  expect(told.news[0]).toContain(
+    'Latest note: "Second note." 1 more note. Read it with task_read {"task":"1"}.',
+  );
+  expect(told.news[0]).toContain(
+    `#2 stands still: Another. Its owner (chat ${worker}) was cancelled. 1 more note. Read it with task_read {"task":"2"}.`,
+  );
+  expect(told.news[0]).not.toContain("Hers.");
+  expect(await refused(told, { task: "1", to: next })).toContain("Read it with task_read");
+  await read(told, "1");
+  await done(told, { task: "1", to: next });
+});
+
 test("the owner's own note holds up nothing that goes back to it, only a new owner", async () => {
   const next = await chat();
   const { asking, working } = await given();

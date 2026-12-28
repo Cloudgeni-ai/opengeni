@@ -116,6 +116,9 @@ const cut = (say: string, number: number) =>
 
 const noteOf = (note: number | undefined) => (note === undefined ? {} : { note });
 
+const moreNotes = (more: number, number: number) =>
+  `${count(more)} more ${more === 1 ? "note" : "notes"}. Read ${more === 1 ? "it" : "them"} with task_read {"task":"${number}"}.`;
+
 /** Their words, oldest first, and the last one if the chat has then read them all. */
 function notesText(task: Task, notes: AgentTaskNotes | undefined) {
   const lines: string[] = [];
@@ -128,11 +131,7 @@ function notesText(task: Task, notes: AgentTaskNotes | undefined) {
     left -= line.length;
   }
   const more = (notes?.total ?? 0) - lines.length;
-  if (more > 0) {
-    lines.push(
-      `${count(more)} more ${more === 1 ? "note" : "notes"}. Read ${more === 1 ? "it" : "them"} with task_read {"task":"${task.number}"}.`,
-    );
-  }
+  if (more > 0) lines.push(moreNotes(more, task.number));
   const whole = more === 0 && !notes?.newest.some(({ say }) => say.length > RESULT_ROOM);
   return { lines, read: whole ? notes?.newest[0]?.id : undefined };
 }
@@ -218,9 +217,11 @@ function groupText(
     const shown = task.group === group.id ? task : tasks.get(nearest.get(task.id) ?? "");
     if (!shown) continue;
     const last = notes.get(task.id)?.newest.find(({ fits }) => fits);
+    // The chat can't hand the task on before it has read them all.
+    const more = (notes.get(task.id)?.total ?? 0) - (last ? 1 : 0);
     const line =
       shown === task
-        ? `#${task.number} stands still: ${task.title}. ${whyItStands(item.name, task.owner)}${last ? ` Latest note: ${cut(last.say, task.number)}` : ""}`
+        ? `#${task.number} stands still: ${task.title}. ${whyItStands(item.name, task.owner)}${last ? ` Latest note: ${cut(last.say, task.number)}` : ""}${more > 0 ? ` ${moreNotes(more, task.number)}` : ""}`
         : `#${shown.number} is held up by a task below it that you can't open: ${shown.title}.`;
     if (!say(line)) cutOff += 1;
     else {
