@@ -502,10 +502,10 @@ fn page_cache_the_host_can_drop_is_not_held() {
 }
 
 #[test]
-fn cache_added_between_the_two_reads_leaves_nothing_held_out() {
+fn cache_dropped_between_the_two_reads_leaves_nothing_held_out() {
     const MIB: u64 = 1 << 20;
-    // 512 MiB held when `memory.current` is read; 1 GiB of clean cache
-    // arrives before `memory.stat` is.
+    // 512 MiB held, and 1 GiB of clean cache that is dropped after
+    // `memory.stat` is read and before `memory.current` is.
     let stat = format!(
         "anon {}\nfile {}\nkernel {}\nsock 0\nshmem 0\nfile_mapped 0\n\
          file_dirty 0\nfile_writeback 0\n",
@@ -516,8 +516,8 @@ fn cache_added_between_the_two_reads_leaves_nothing_held_out() {
     assert_eq!(held_memory(512 * MIB, &stat), 512 * MIB);
     // Read at the same moment, the two agree.
     assert_eq!(held_memory(1536 * MIB, &stat), 512 * MIB);
-    // Cache dropped between the reads is in the total but not in the
-    // file, and only counts more as held.
+    // Cache added between the reads is in the total but not in the file,
+    // and only counts more as held.
     assert_eq!(held_memory(1600 * MIB, &stat), 576 * MIB);
     // Mapped, shared and unwritten cache is named as held too, at most
     // the cache there is.

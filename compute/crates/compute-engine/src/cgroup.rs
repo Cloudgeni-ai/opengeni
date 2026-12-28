@@ -145,16 +145,18 @@ impl Cgroup {
     /// as well would count it twice. Without the fields (an older kernel),
     /// nothing is left out.
     ///
-    /// The two files are separate reads, so cache the VMM adds between
-    /// them would be subtracted from a total that never had it, leaving
-    /// out memory the VM still holds. What `memory.stat` names as held
+    /// The two files are separate reads, and `memory.current` is read last:
+    /// a read of `memory.stat` can wait for seconds while a VM beside it
+    /// ends, and a total read before that would show none of what came back
+    /// meanwhile. Cache dropped between them would be subtracted from a
+    /// total that no longer has it, leaving out memory the VM still holds.
+    /// What `memory.stat` names as held
     /// (`anon`, `kernel`, `sock`, `hugetlb` and the cache that stays) comes
     /// from one read and has no such gap; `memory.current` adds whatever
     /// the file does not name. The larger of the two is never too small.
     pub fn memory_held(&self) -> io::Result<u64> {
-        let current = self.memory_current()?;
         let stat = fs::read_to_string(self.path.join("memory.stat"))?;
-        Ok(held_memory(current, &stat))
+        Ok(held_memory(self.memory_current()?, &stat))
     }
 
     /// Bytes of huge pages the group's processes map. The kernel charges
@@ -371,8 +373,8 @@ impl Cgroup {
                 if min == 0 {
                     return Ok(0);
                 }
-                let current = child.memory_current()?;
                 let stat = fs::read_to_string(child.path.join("memory.stat"))?;
+                let current = child.memory_current()?;
                 Ok(current.min(min).saturating_sub(held_memory(current, &stat)))
             })();
             match read {
@@ -865,7 +867,7 @@ fn parse_memory_stats(stat: &str, pressure: Option<&str>) -> MemoryStats {
 }
 
 /// Bytes of a group's memory the kernel cannot drop at once, from its
-/// `memory.current` read before its `memory.stat`; see
+/// `memory.current` read after its `memory.stat`; see
 /// [`Cgroup::memory_held`].
 fn held_memory(current: u64, stat: &str) -> u64 {
     let cache = Cache::of(stat);

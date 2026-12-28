@@ -268,7 +268,14 @@ samples once a second.
     is ended 0.6 s after the last if no room has come back by then: a VM of
     18 GiB gave nothing back for 0.16 s after it was killed, 1 GiB after
     0.23 s and all of it after 1.15 s. What one still gives back is waited
-    for, even when another guest answers in the meantime. With the 10 s, a
+    for, even when another guest answers in the meantime. The kernel is
+    asked to take an ended VM's memory back at once (`process_mrelease`,
+    Linux 5.15): by itself it does so only when the last thread has ended,
+    and one that was taking memory past its `memory.high` first went on
+    reclaiming, for up to 5 s with nothing back. And what the VMs hold in
+    all is read last of what a look reads: beside a VM that ends, a read of
+    `memory.stat` waited for up to 2 s, and a total read before it had a
+    second VM ended when 2 GiB had come back. With the 10 s, a
     model of the host with one to six borrowers reached the wall in 156 of
     360 cases, from 300 MiB a second and four borrowers; now in none, at up
     to 600.
