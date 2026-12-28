@@ -1,3 +1,4 @@
+import { moduleSource } from "../../../packages/testing/src/module-source";
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -186,17 +187,15 @@ describe("repository picker Connect workspace App", () => {
 });
 
 describe("repository picker routes host the Connect dialog", () => {
-  const read = (path: string) => Bun.file(`${import.meta.dir}/${path}`).text();
-
   test("the new-session picker opens the launcher it renders outside the menu", async () => {
-    const source = await read("../../../packages/react/src/app/routes/sessions-index.tsx");
+    const source = moduleSource("packages/react/src/app/routes/sessions-index.tsx");
     expect(source).toContain("const githubAppConnect = useGitHubAppConnectLauncher(workspaceId);");
     expect(source).toContain("{githubAppConnect.element}");
     expect(source).toContain("onConnectWorkspaceApp={githubAppConnect.open}");
   });
 
   test("the follow-up picker opens the session's route-level Connect dialog", async () => {
-    const source = await read("../../../packages/react/src/app/routes/session.tsx");
+    const source = moduleSource("packages/react/src/app/routes/session.tsx");
     // The route already hosts a Connect dialog outside every menu for reconnects.
     expect(source).toContain(
       "setReconnectRequest(githubAppConnectRequest(workspaceId, reconnectTransport, page.href()))",

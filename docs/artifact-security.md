@@ -84,6 +84,11 @@ untrusted bytes / agent commands / browser edits
   ceilings are independently probed alongside the hard deadline and output quota.
   Today that production isolation launcher is Linux-only (`bwrap` + `prlimit`)
   and fails closed on macOS and Windows.
+- The API reads an uploaded Office file in a separate process with time, output and,
+  on Linux, memory limits. The process gets none of the API's environment variables
+  except `PATH` (and `SystemRoot` on Windows). It keeps a large file from slowing or
+  stopping the API. It is not the sandbox above: it has the API's own file and
+  network access, so the package checks still apply first.
 - Office libraries never receive paths or URLs from model content. They receive
   bounded owned bytes and write to owned buffers or pre-opened scratch handles.
 - Object-store identifiers and signed URLs are platform metadata, never artifact
@@ -130,6 +135,17 @@ entry, 16/32 MiB XML per-part/aggregate, 16 million retained XML characters,
 100,000 XML nodes, and 100:1 compression. It inflates and parses exactly one
 part at a time; ignored metadata/configuration trees and expanded buffers are
 not cached. Semantic DTO/model allocations remain independently bounded.
+
+Word and python-docx write settings, styles and parts that do not affect what
+the page shows. The DOCX importer accepts an explicit allowlist of such
+settings, and keeps `word/stylesWithEffects.xml` and a `docProps/thumbnail`
+with a raster image name and content type as opaque inert parts; their bytes are
+never decoded. A style or list the model cannot hold is refused only when text
+uses it; syntax, entity, inheritance and size limits still cover unused ones.
+An edited document exports without the accepted settings and unused styles.
+From a theme only the font names and base colors are read. A theme font must
+resolve to a named font, and a stored color is used only when the theme
+resolves to it.
 
 ## Office and relationship policy
 

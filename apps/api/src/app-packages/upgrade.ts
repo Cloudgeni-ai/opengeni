@@ -51,14 +51,8 @@ import { decodeSiteAssetFiles, storeSiteAssetFiles, type DecodedSiteAssets } fro
 import { prepareWorkspaceArtifactPublication } from "../site-uploads";
 import { readWorkspaceArtifactContent } from "../workspace-artifact-content";
 import { redactWorkspaceArtifactProvenance } from "../workspace-artifact-provenance";
-import {
-  AppPackageError,
-  appPackageFilesAt,
-  exportAppPackage,
-  jsonBytes,
-  ownPackageId,
-  reason,
-} from "./service";
+import { appPackageFilesAt, exportAppPackage, jsonBytes, ownPackageId } from "./service";
+import { AppPackageError, reason } from "./errors";
 import { appSyncHooks, syncName } from "./syncs";
 import { packageServerReachesSharedAccounts, withInferredAudiences } from "./audience";
 import {

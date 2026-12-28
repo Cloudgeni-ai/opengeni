@@ -65,7 +65,7 @@ test("the Sites package versions follow the environment", () => {
   }
 });
 
-test("interaction tool schemas are converted once and every attempt gets its own copy", () => {
+test("interaction tool schemas are converted once and every attempt holds the same frozen ones", () => {
   const transport = new Proxy({}, { get: () => async () => ({}) }) as never;
   const definitions = () =>
     createInteractionAttemptToolDefinitions({
@@ -81,13 +81,13 @@ test("interaction tool schemas are converted once and every attempt gets its own
     tools.map((tool) => [tool.modelName, tool.inputSchema, tool.outputSchema]);
   expect(schemas(second)).toEqual(schemas(first));
   for (const [index, tool] of first.entries()) {
-    // Desktop (CUA) tools build their schemas separately.
-    if (tool.modelName.startsWith("interaction__cua_")) continue;
-    expect(second[index]!.inputSchema).not.toBe(tool.inputSchema);
-    expect(second[index]!.outputSchema).not.toBe(tool.outputSchema);
+    expect(second[index]!.inputSchema).toBe(tool.inputSchema);
+    expect(second[index]!.outputSchema).toBe(tool.outputSchema);
   }
-  const before = structuredClone(second[0]!.inputSchema);
-  (first[0]!.inputSchema as Record<string, unknown>).description = "changed by one attempt";
+  const before = structuredClone(first[0]!.inputSchema);
+  expect(() => {
+    (first[0]!.inputSchema as Record<string, unknown>).description = "changed by one attempt";
+  }).toThrow(TypeError);
   expect(definitions()[0]!.inputSchema).toEqual(before);
 });
 
@@ -103,9 +103,10 @@ test("a cached conversion runs once per schema and equals a fresh conversion", (
   const second = cached(schema);
   expect(converted).toBe(1);
   expect(second).toEqual(z.toJSONSchema(schema, { target: "draft-2020-12" }) as never);
-  expect(second).not.toBe(first);
-  (first as Record<string, unknown>).description = "changed by one caller";
-  expect(cached(schema)).toEqual(second);
+  expect(second).toBe(first);
+  expect(() => {
+    (first as Record<string, unknown>).description = "changed by one caller";
+  }).toThrow(TypeError);
   cached(z.object({ id: z.string() }));
   expect(converted).toBe(2);
 });

@@ -70,9 +70,8 @@ const DEPLOYMENT: PrivacyFactsDeployment = {
   subprocessorsUrl: null,
   dataHostingLocation: null,
   sandboxes: { backend: "modal", regions: null },
-  sessionArchiveIdleDays: 30,
 };
-const LIVE_OFF: PrivacyFactsLive = { euOnly: false };
+const LIVE_OFF: PrivacyFactsLive = { euOnly: false, sessionArchiveIdleDays: 30 };
 
 describe("provider data policy table", () => {
   test("every row is complete and every known row cites provider documentation", () => {
@@ -460,7 +459,7 @@ describe("renderPrivacyFacts", () => {
   test("EU-only on with an EU data zone route states the declared regions", () => {
     const text = renderPrivacyFacts({
       route: route({ wireProfile: "azure-openai", baseUrl: AZURE_NEU, residency: EU_AZURE }),
-      live: { euOnly: true },
+      live: { euOnly: true, sessionArchiveIdleDays: 30 },
       deployment: DEPLOYMENT,
     });
     expect(text).toContain(
@@ -491,7 +490,7 @@ describe("renderPrivacyFacts", () => {
   test("unknown routes, unreadable settings and missing links are stated as such", () => {
     const text = renderPrivacyFacts({
       route: { ...route({ baseUrl: "http://vllm.internal:8000/v1" }), credentialSource: null },
-      live: { euOnly: null },
+      live: { euOnly: null, sessionArchiveIdleDays: null },
       deployment: {
         privacyPolicyUrl: null,
         termsOfServiceUrl: null,
@@ -499,7 +498,6 @@ describe("renderPrivacyFacts", () => {
         subprocessorsUrl: null,
         dataHostingLocation: null,
         sandboxes: { backend: "daytona", regions: null },
-        sessionArchiveIdleDays: null,
       },
     });
     expect(text).toContain("Trains on the data: Unknown.");
@@ -604,7 +602,13 @@ describe("renderPrivacyFacts", () => {
 });
 
 describe("loadPrivacyFactsLive", () => {
-  const base = { db: {} as never, accountId: "a", workspaceId: "w" };
+  const base = {
+    db: {} as never,
+    accountId: "a",
+    workspaceId: "w",
+    sessionArchive: null,
+    workspaceSettings: {},
+  };
 
   test("deployment EU-only wins without a read", async () => {
     let euReads = 0;
@@ -617,13 +621,13 @@ describe("loadPrivacyFactsLive", () => {
       },
     });
     expect(euReads).toBe(0);
-    expect(live).toEqual({ euOnly: true });
+    expect(live).toEqual({ euOnly: true, sessionArchiveIdleDays: null });
   });
 
   test("reads the workspace setting, and a failed read is unknown", async () => {
     expect(
       await loadPrivacyFactsLive({ ...base, deploymentEuOnly: false, isEuOnly: async () => true }),
-    ).toEqual({ euOnly: true });
+    ).toEqual({ euOnly: true, sessionArchiveIdleDays: null });
     expect(
       await loadPrivacyFactsLive({
         ...base,
@@ -632,7 +636,54 @@ describe("loadPrivacyFactsLive", () => {
           throw new Error("db down");
         },
       }),
-    ).toEqual({ euOnly: null });
+    ).toEqual({ euOnly: null, sessionArchiveIdleDays: null });
+  });
+});
+
+describe("the idle archive in privacy_facts", () => {
+  const days = async (
+    settings: unknown,
+    turnSettings: unknown = {},
+    sessionArchive: { idleDays: number; maxIdleDays: number } | null = {
+      idleDays: 30,
+      maxIdleDays: 90,
+    },
+  ) =>
+    (
+      await loadPrivacyFactsLive({
+        db: {} as never,
+        accountId: "a",
+        workspaceId: "w",
+        deploymentEuOnly: true,
+        sessionArchive,
+        workspaceSettings: turnSettings,
+        readWorkspace: async () => {
+          if (settings === "unreadable") throw new Error("db down");
+          return { settings } as never;
+        },
+      })
+    ).sessionArchiveIdleDays;
+
+  test("is the workspace's own time now, within the deployment's maximum", async () => {
+    expect(await days({})).toBe(30);
+    expect(await days({ sessionArchiveIdleDays: 7 }, { sessionArchiveIdleDays: 60 })).toBe(7);
+    expect(await days({ sessionArchiveIdleDays: 365 })).toBe(90);
+    // A failed read falls back to what the turn started with.
+    expect(await days("unreadable", { sessionArchiveIdleDays: 60 })).toBe(60);
+    expect(await days({ sessionArchiveIdleDays: 7 }, {}, null)).toBeNull();
+  });
+
+  test("states that number", () => {
+    const line = (sessionArchiveIdleDays: number) =>
+      renderPrivacyFacts({
+        route: route({}),
+        live: { euOnly: false, sessionArchiveIdleDays },
+        deployment: DEPLOYMENT,
+      });
+    expect(line(60)).toContain(
+      "- Chats idle for 60 days, unless marked to stay live, become read-only and move to long-term storage; they are not deleted.",
+    );
+    expect(line(1)).toContain("- Chats idle for 1 day, unless");
   });
 });
 

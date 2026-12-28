@@ -155,6 +155,9 @@ export function requiredRuntimeEnvVars(
       if (env.OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED !== undefined) {
         vars.push("OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED");
       }
+      if (env.OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED !== undefined) {
+        vars.push("OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED");
+      }
       if (env.OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES !== undefined) {
         vars.push("OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES");
       }

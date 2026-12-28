@@ -58,31 +58,31 @@ export type {
   SessionEventsConnectionState,
   UseSessionEventsOptions,
   UseSessionEventsResult,
-} from "./hooks/use-session-events";
+} from "./hooks/use-session-events/types";
 export { createOlderHistoryLoadReceipt } from "./older-history";
 export type { OlderHistoryLoader, OlderHistoryLoadReceipt } from "./older-history";
+export { useComposer } from "./hooks/use-composer";
 export {
-  useComposer,
   composeSendInput,
   shouldSteerOnKey,
   shouldSubmitOnKey,
   FILE_ONLY_MESSAGE_TEXT,
-  listPendingComposerSendTargets,
-  subscribeComposerSends,
-} from "./hooks/use-composer";
+} from "./hooks/use-composer/send-input";
+export { listPendingComposerSendTargets } from "./hooks/use-composer/stored-operations";
+export { subscribeComposerSends } from "./hooks/use-composer/send-notifications";
 export { STOP_SETTLE_TIMEOUT_MS, useSettlingStop } from "./hooks/use-settling-stop";
+export type { PendingComposerSendTarget } from "./hooks/use-composer/stored-operations";
 export type {
-  PendingComposerSendTarget,
   ComposerBusySend,
   ComposerControllerState,
   ComposerPolicy,
-  InitialComposerDraft,
   ComposerSendExtras,
   ComposerSendOptions,
   ComposerState,
   ComposerStopConfirmation,
   UseComposerOptions,
-} from "./hooks/use-composer";
+} from "./hooks/use-composer/types";
+export type { InitialComposerDraft } from "./hooks/use-composer/draft-shadow";
 export { ConversationSendProvider, useConversationSend } from "./lib/conversation-send";
 export type { ConversationSend } from "./lib/conversation-send";
 export { uploadScopeForSession, useFileAttachments } from "./hooks/use-file-attachments";
@@ -148,33 +148,29 @@ export {
   approvalsFromRequiresAction,
   projectPendingApprovals,
 } from "./approvals";
-export type { PendingApproval } from "./approvals";
+export type { PendingApproval, StandingApproval } from "./approvals";
 
 export { humanInputRequestFromEvent, projectPendingHumanInputRequests } from "./human-input";
 export type { PendingHumanInputRequest } from "./human-input";
 export { isHumanInputEvent, useHumanInputRequests } from "./hooks/use-human-input";
+export { ANSWER_NOT_USED_MESSAGE, AnswerNotUsedError } from "./answer-not-used";
 export type {
   UseHumanInputRequestsOptions,
   UseHumanInputRequestsResult,
 } from "./hooks/use-human-input";
 
+export { automationRunOutcomesOnly } from "./timeline/projection/quiet-runs";
+export { buildTimeline, toolDisplayName } from "./timeline/projection";
 export {
-  automationRunOutcomesOnly,
-  buildTimeline,
   creditExhaustedFromEvents,
   creditRefusalFromEvents,
-  extractSessionRef,
-  groupTimeline,
-  sessionStatusFromEvents,
-  timelineLivePause,
-  timelinePauseSpans,
-  toolDisplayName,
-} from "./timeline/projection";
-export type {
-  GroupTimelineOptions,
-  TimelineLivePause,
-  TimelinePauseSpan,
-} from "./timeline/projection";
+} from "./timeline/projection/usage-limits";
+export { extractSessionRef } from "./timeline/projection/workers";
+export { groupTimeline } from "./timeline/projection/grouping";
+export { sessionStatusFromEvents } from "./timeline/projection/session-status";
+export { timelineLivePause, timelinePauseSpans } from "./timeline/projection/pauses";
+export type { GroupTimelineOptions } from "./timeline/projection/grouping";
+export type { TimelineLivePause, TimelinePauseSpan } from "./timeline/projection/pauses";
 export { useTimelinePauses } from "./timeline/use-timeline-pauses";
 export type {
   ActivityItem,
@@ -238,3 +234,16 @@ export type {
   SessionAdmissionCopy,
   SessionAdmissionReason,
 } from "./session-admission-model";
+// A chat's subscription account (every provider), as the web header reads it.
+export { useCodexAccounts, isCodexAccountEvent } from "./hooks/use-codex-accounts";
+export type {
+  CodexAccountsClientLike,
+  UseCodexAccountsOptions,
+  UseCodexAccountsResult,
+} from "./hooks/use-codex-accounts";
+export { useSessionModelAccount, isModelAccountEvent } from "./hooks/use-session-model-account";
+export type {
+  ModelAccountClientLike,
+  UseSessionModelAccountOptions,
+  UseSessionModelAccountResult,
+} from "./hooks/use-session-model-account";

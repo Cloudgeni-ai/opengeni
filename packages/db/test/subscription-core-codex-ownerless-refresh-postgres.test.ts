@@ -3,7 +3,6 @@ import { sql } from "drizzle-orm";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   createDb,
-  persistSubscriptionCodexRefresh,
   refreshSubscriptionCoreCodexCredential,
   withRlsContext,
   withSessionRlsActorContext,
@@ -11,12 +10,17 @@ import {
 } from "../src";
 import { rawRows } from "../src/database";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "../src/environment-crypto";
-import { withSubscriptionCoreCodexRefreshLock } from "../src/subscription-core-codex-bindings";
+import { SUBSCRIPTION_CORE_CODEX } from "../src/subscription-core-codex-adapter";
+import { claimSubscriptionCoreTurnRefresh } from "../src/subscription-core-placement-world";
 import {
   ownerlessRefreshFixture,
   ownerlessRefreshKey,
   ownerlessRefreshSettings,
 } from "./fixtures/ownerless-codex-refresh";
+import {
+  persistPreviousReleaseCodexRefresh,
+  previousReleaseCodexRefresh,
+} from "./fixtures/previous-release-subscription-refresh";
 
 const real = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let shared: SharedTestDatabase;
@@ -39,6 +43,19 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 const fixture = (human = true) => ownerlessRefreshFixture({ admin: shared.admin, client }, human);
+const claim = (identity: Parameters<typeof claimSubscriptionCoreTurnRefresh>[2]) =>
+  claimSubscriptionCoreTurnRefresh(client.db, SUBSCRIPTION_CORE_CODEX, identity, {
+    owner: crypto.randomUUID(),
+    observedRefreshGeneration: 1,
+    failuresBefore: undefined,
+    wait: true,
+  });
+
+async function leaseOwner(connectionId: string) {
+  const [row] = await shared.admin`select refresh_lease_owner from subscription_connections
+    where id = ${connectionId}::uuid`;
+  return row!.refresh_lease_owner as string | null;
+}
 
 describe.skipIf(!real)("ownerless shared Codex refresh after 0700", () => {
   for (const human of [false, true]) {
@@ -46,7 +63,7 @@ describe.skipIf(!real)("ownerless shared Codex refresh after 0700", () => {
       const state = await fixture(human);
       let callbacks = 0;
       expect(
-        await withSubscriptionCoreCodexRefreshLock(
+        await previousReleaseCodexRefresh(
           client.db,
           { ...state.identity, ...state.lease },
           async () => {
@@ -128,15 +145,10 @@ describe.skipIf(!real)("ownerless shared Codex refresh after 0700", () => {
       { ...state.lease, generation: state.lease.generation + 1 },
       { ...state.lease, connectionId: other.connectionId },
     ]) {
-      expect(
-        await withSubscriptionCoreCodexRefreshLock(
-          client.db,
-          { ...state.identity, ...lease },
-          async () => {
-            callbacks++;
-          },
-        ),
-      ).toEqual({ status: "lease_lost" });
+      expect(await claim({ ...state.identity, ...lease })).toEqual({
+        status: "refused",
+        reason: "lease_lost",
+      });
     }
     await shared.admin`update subscription_leases set leased_until = clock_timestamp() - interval '1 second'
       where account_id = ${state.accountId}::uuid and connection_id = ${state.connectionId}::uuid`;
@@ -160,27 +172,22 @@ describe.skipIf(!real)("ownerless shared Codex refresh after 0700", () => {
 
   test("forged accepted owner/human identities never reach the provider", async () => {
     const state = await fixture();
-    let callbacks = 0;
     for (const identity of [
       { ...state.identity, sessionOwnerSubjectId: state.subjectId },
       { ...state.identity, initiatingHumanSubjectId: `user:${crypto.randomUUID()}` },
     ]) {
       try {
-        const result = await withSubscriptionCoreCodexRefreshLock(
-          client.db,
-          { ...identity, ...state.lease },
-          async () => {
-            callbacks++;
-          },
-        );
-        expect(result.status).toBe("not_visible");
+        expect(await claim({ ...identity, ...state.lease })).toEqual({
+          status: "refused",
+          reason: "not_visible",
+        });
       } catch (error) {
         expect(String(error)).toContain(
           "Accepted subscription turn authority does not match its session",
         );
       }
     }
-    expect(callbacks).toBe(0);
+    expect(await leaseOwner(state.connectionId)).toBeNull();
   }, 180_000);
 
   test("person presence cannot authorize a people-scoped connection or a non-core caller", async () => {
@@ -199,17 +206,11 @@ describe.skipIf(!real)("ownerless shared Codex refresh after 0700", () => {
         },
       ),
     );
-    let callbacks = 0;
-    expect(
-      await withSubscriptionCoreCodexRefreshLock(
-        client.db,
-        { ...state.identity, ...state.lease },
-        async () => {
-          callbacks++;
-        },
-      ),
-    ).toEqual({ status: "refused" });
-    expect(callbacks).toBe(0);
+    expect(await claim({ ...state.identity, ...state.lease })).toEqual({
+      status: "refused",
+      reason: "refused",
+    });
+    expect(await leaseOwner(state.connectionId)).toBeNull();
 
     const direct = await fixture();
     for (const actor of [
@@ -237,7 +238,7 @@ describe.skipIf(!real)("ownerless shared Codex refresh after 0700", () => {
     }
   }, 180_000);
 
-  test("persistence still requires a one-shot capability and exact refresh generation", async () => {
+  test("the previous release's persistence still requires a one-shot capability and exact refresh generation", async () => {
     const state = await fixture();
     const write = {
       ...state.identity,
@@ -248,14 +249,14 @@ describe.skipIf(!real)("ownerless shared Codex refresh after 0700", () => {
       lastRefreshAt: new Date(),
     };
     expect(
-      await withSubscriptionCoreCodexRefreshLock(
+      await previousReleaseCodexRefresh(
         client.db,
         { ...state.identity, ...state.lease },
         async (tx) => {
-          expect(await persistSubscriptionCodexRefresh(tx, write)).toBe(false);
+          expect(await persistPreviousReleaseCodexRefresh(tx, write)).toBe(false);
           // A refused CAS consumes the authorization; it cannot be reused with a
           // newly guessed generation inside this transaction.
-          return await persistSubscriptionCodexRefresh(tx, {
+          return await persistPreviousReleaseCodexRefresh(tx, {
             ...write,
             expectedRefreshGeneration: 1,
           });
@@ -269,7 +270,8 @@ describe.skipIf(!real)("ownerless shared Codex refresh after 0700", () => {
           withRlsContext(
             client.db,
             { accountId: state.accountId, workspaceId: state.workspaceId },
-            (tx) => persistSubscriptionCodexRefresh(tx, { ...write, expectedRefreshGeneration: 1 }),
+            (tx) =>
+              persistPreviousReleaseCodexRefresh(tx, { ...write, expectedRefreshGeneration: 1 }),
           ),
       ),
     ).toBe(false);

@@ -15,7 +15,10 @@ import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "./data
 import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import * as schema from "./schema";
-import { setSubscriptionAdministrationSubject } from "./subscription-core/account-administrator";
+import {
+  resolveSubscriptionAdministration,
+  setSubscriptionAdministrationSubject,
+} from "./subscription-core/account-administrator";
 import { WorkspaceInstructionPolicySnapshotAuthorityError } from "./workspace-instruction-policies";
 
 /**
@@ -115,6 +118,10 @@ async function withOrganizationInstructionAdministrator<T>(
   input: OrganizationInstructionPolicyActor,
   use: (scopedDb: Database) => Promise<T>,
 ): Promise<T> {
+  const administration = await resolveSubscriptionAdministration({
+    accountId: input.organizationId,
+    subjectId: input.actorSubjectId,
+  });
   return await withRlsContext(
     db,
     { accountId: input.organizationId, workspaceId: null },
@@ -125,10 +132,10 @@ async function withOrganizationInstructionAdministrator<T>(
       // An account administrator the request proved (an account:admin
       // credential) has no organization membership; its recorded authority
       // is the check instead. Everyone else must be an active owner or admin.
-      const accountAdministrator = await setSubscriptionAdministrationSubject(scopedDb, {
-        accountId: input.organizationId,
-        subjectId: input.actorSubjectId,
-      });
+      const accountAdministrator = await setSubscriptionAdministrationSubject(
+        scopedDb,
+        administration,
+      );
       if (!accountAdministrator) {
         await assertOrganizationAdministrationAuthority(
           scopedDb,

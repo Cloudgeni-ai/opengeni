@@ -18,7 +18,6 @@ import {
   createSession,
   readLease,
   readSandboxReducedSave,
-  reArmDrainingLease,
   type Database,
   type DbClient,
 } from "@opengeni/db";
@@ -504,44 +503,32 @@ describe("drain snapshot fallback", () => {
     ]);
   }, 60_000);
 
-  for (const rearm of ["arrival", "reArmDrainingLease"] as const) {
-    test(`a re-arm (${rearm}) clears the drain's failures, so a later drain starts with a full snapshot`, async () => {
-      if (!available) return;
-      const epoch = rearm === "arrival" ? 10 : 11;
-      const instanceId = `sb-rearm-${rearm}`;
-      const ids = await drainingNativeModalBox(epoch, instanceId, {
-        count: 5,
-        failingForMinutes: 90,
-      });
-      const group = {
-        accountId: ids.accountId,
-        workspaceId: ids.workspaceId,
-        sandboxGroupId: ids.groupId,
-      };
-      if (rearm === "arrival") {
-        const acquired = await acquireLease(db, {
-          computePolicy: "unbounded_test_fixture",
-          ...group,
-          kind: "turn",
-          holderId: `turn-${crypto.randomUUID()}`,
-          backend: "modal",
-          leaseTtlMs: 60_000,
-        });
-        expect(acquired.role).toBe("rearmed");
-      } else {
-        expect(await reArmDrainingLease(db, { ...group, leaseTtlMs: 60_000 })).toEqual({
-          rearmed: true,
-        });
-      }
-      const lease = await readLease(db, ids.workspaceId, ids.groupId);
-      expect(lease?.liveness).toBe("warm");
-      expect(lease?.drainCaptureFailures).toEqual({
-        count: 0,
-        firstFailedAt: null,
-        lastFailedAt: null,
-      });
-    }, 60_000);
-  }
+  test("a re-arm clears the drain's failures, so a later drain starts with a full snapshot", async () => {
+    if (!available) return;
+    const ids = await drainingNativeModalBox(10, "sb-rearm-arrival", {
+      count: 5,
+      failingForMinutes: 90,
+    });
+    const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sandboxGroupId: ids.groupId,
+      kind: "turn",
+      holderId: `turn-${crypto.randomUUID()}`,
+      backend: "modal",
+      leaseTtlMs: 60_000,
+    });
+    expect(acquired.role).toBe("rearmed");
+    const lease = await readLease(db, ids.workspaceId, ids.groupId);
+    expect(lease?.liveness).toBe("warm");
+    expect(lease?.drainCaptureFailures).toEqual({
+      count: 0,
+      firstFailedAt: null,
+      lastFailedAt: null,
+    });
+  }, 60_000);
+
   test("a reduced save slower than the wait outside the save window is left to finish, not stopped", async () => {
     if (!available) return;
     const epoch = 12;

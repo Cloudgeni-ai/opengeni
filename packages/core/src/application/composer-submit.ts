@@ -8,7 +8,7 @@ import type {
 import { getSession } from "@opengeni/db";
 import type { AccessGrantAuthorization } from "../access";
 import type { AcceptSessionUserMessageDependencies } from "../dependencies";
-import { acceptSessionUserMessageWithOutcome } from "../domain/sessions";
+import { acceptSessionUserMessageWithOutcome } from "../domain/sessions/accept-message";
 
 export type SubmitComposerDraftForRequestOptions = {
   authorization?: AccessGrantAuthorization | undefined;

@@ -258,8 +258,12 @@ describe("the words a command whose workspace machine stopped answering gets", (
   test("host busy moving or saving it", () => {
     const text = renderSelfhostedFault(unresponsive("host_busy", true));
     expect(text).toContain("is being moved or saved by its host");
-    expect(text).toContain("so it was not restarted");
-    expect(text).toContain("wait a couple of minutes, then re-run the command");
+    expect(text).toContain(
+      "because its host is busy moving or saving it, which usually takes a couple of minutes and can take up to ten; it is not broken, so it was not restarted",
+    );
+    expect(text).toContain(
+      "wait a couple of minutes, then re-run the command; if it is still being moved, wait again, up to about ten minutes in all. If the command changes state, first check whether it already took effect.",
+    );
   });
 
   test("restart failed", () => {

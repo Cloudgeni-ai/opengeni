@@ -177,6 +177,11 @@ export type AttachViewerRequest = {
   /** How long ago the person last interacted with the page; omit when
    * unknown. */
   lastInteractionAgeMs?: number | undefined;
+  /** The client renews its relay streams (`relay-pty`, `relay-frames`): before a
+   * stream token expires it asks for a new one (`renewViewerStreams`) and presents
+   * it on the open connection. The relay then ends a connection whose token was not
+   * renewed. Leave it out when the client does not do this. */
+  renewsStreamTokens?: boolean | undefined;
 };
 
 // Mirror of `@opengeni/contracts` ViewerHolder + the P4.2 desktop-stream fields
@@ -216,6 +221,22 @@ export type AttachViewerResponse = ViewerHolder & {
   terminalToken: string | null;
   terminalExpiresAt: string | null;
   terminalTransport: "pty-ws" | "relay-pty" | null;
+};
+
+// Mirror of `@opengeni/contracts` RenewViewerStreamsRequest/Response.
+/** The tokens the viewer holds for its open relay streams; at least one. */
+export type RenewViewerStreamsRequest = {
+  /** The desktop stream's token. */
+  streamToken?: string | undefined;
+  terminalToken?: string | undefined;
+};
+
+/** New tokens for the same streams; null for a stream the request did not name. */
+export type RenewViewerStreamsResponse = {
+  streamToken: string | null;
+  streamExpiresAt: string | null;
+  terminalToken: string | null;
+  terminalExpiresAt: string | null;
 };
 
 // Mirror of `@opengeni/contracts` AcknowledgeStreamRequest/Response — the

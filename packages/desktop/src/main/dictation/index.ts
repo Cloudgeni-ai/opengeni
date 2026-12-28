@@ -413,7 +413,7 @@ export class Dictation {
         });
         return;
       case "done":
-        void this.deliver(active, report.text, report.audio ?? null);
+        void this.deliver(active, report.text, report.audio ?? null, report.notice ?? null);
         return;
       case "failed":
         this.fail(report.message, report.retryable, report.fix === "settings");
@@ -680,17 +680,28 @@ export class Dictation {
     at: number,
     audio: DesktopDictationAudio,
   ): void {
-    this.deps.store.remember(
-      {
-        id,
-        text: "",
-        at: new Date(at).toISOString(),
-        profileName: profile.name,
-        language: profile.language,
-        cancelled: true,
-      },
-      audio,
+    this.keep(() =>
+      this.deps.store.remember(
+        {
+          id,
+          text: "",
+          at: new Date(at).toISOString(),
+          profileName: profile.name,
+          language: profile.language,
+          cancelled: true,
+        },
+        audio,
+      ),
     );
+  }
+
+  /** Save to the recent dictations. A full disk must not lose the text being typed. */
+  private keep(save: () => void): void {
+    try {
+      save();
+    } catch (caught) {
+      this.deps.log?.("dictation not saved", caught);
+    }
     this.changed();
   }
 
@@ -741,6 +752,7 @@ export class Dictation {
     active: Active,
     raw: string,
     audio: DesktopDictationAudio | null,
+    notice: string | null,
   ): Promise<void> {
     const text = raw.trim();
     const paste = active.paste;
@@ -752,8 +764,8 @@ export class Dictation {
       return;
     }
     if (active.again) {
-      this.deps.store.replaceText(active.again.entryId, text);
-      this.changed();
+      const { entryId } = active.again;
+      this.keep(() => this.deps.store.replaceText(entryId, text));
       if (!active.again.type) {
         paste?.cancel();
         this.show({ kind: "hidden" });
@@ -761,17 +773,18 @@ export class Dictation {
         return;
       }
     } else {
-      this.deps.store.remember(
-        {
-          id: active.id,
-          text,
-          at: new Date(this.now()).toISOString(),
-          profileName: active.profile.name,
-          language: active.profile.language,
-        },
-        audio,
+      this.keep(() =>
+        this.deps.store.remember(
+          {
+            id: active.id,
+            text,
+            at: new Date(this.now()).toISOString(),
+            profileName: active.profile.name,
+            language: active.profile.language,
+          },
+          audio,
+        ),
       );
-      this.changed();
     }
     const output = this.settings.output;
     const clipboard = this.deps.clipboard;
@@ -781,7 +794,12 @@ export class Dictation {
         .writeText(text)
         .catch((caught: unknown) => this.deps.log?.("dictation copy failed", caught));
       if (output === "copy") {
-        this.notice("success", this.words().copiedOnly);
+        // Never over a newer dictation.
+        if (!this.active) {
+          const copied = this.words().copiedOnly;
+          if (notice) this.notice("info", `${copied} ${notice}`);
+          else this.notice("success", copied);
+        }
         this.tellActivity({ phase: "done" });
         return;
       }
@@ -809,7 +827,11 @@ export class Dictation {
       );
       return;
     }
-    this.show({ kind: "hidden" });
+    // Never over a newer dictation. A notice is such as that the recording stopped early.
+    if (!this.active) {
+      if (notice) this.notice("info", notice);
+      else this.show({ kind: "hidden" });
+    }
     this.tellActivity({ phase: "done" });
     if (previous !== null) {
       // Put the person's clipboard back once the app has read the text, unless

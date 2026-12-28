@@ -51,10 +51,12 @@ import {
 import { errorMessage } from "@opengeni/contracts/values";
 import {
   recordSandboxComputeBoundsDrain,
-  recordUnpaidSandboxFleet,
   type SandboxComputeBoundsDrainReason,
+} from "../observability-metrics/sandbox-drains";
+import {
+  recordUnpaidSandboxFleet,
   type UnpaidSandboxFleetState,
-} from "../observability-metrics";
+} from "../observability-metrics/sandbox-fleet";
 import type { ControlActivityServices as ActivityServices } from "./types";
 
 /** One organization's compute-bounds state this pass. */

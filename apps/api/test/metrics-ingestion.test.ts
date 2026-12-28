@@ -57,7 +57,7 @@ describe("handleAgentEventPayload — GoingOffline machine-plane recording", () 
     // The machine-plane counter fires FIRST + unconditionally; the enrollment-marker
     // write that follows is best-effort + fail-soft. A bare stub `db` makes that
     // write throw, which the branch swallows — so the counter still lands. (The real
-    // DB round-trip through setEnrollmentWentOffline is covered in machines-routes.)
+    // DB round-trip is covered in machines-routes.)
     await handleAgentEventPayload(
       {} as never,
       observability as never,

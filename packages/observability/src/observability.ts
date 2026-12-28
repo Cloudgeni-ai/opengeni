@@ -92,6 +92,13 @@ export type Span = {
 // alert's threshold (OpenGeniCoreReadLatencyHigh).
 const httpHistogramBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 2.5, 5, 10];
 
+/** The `route` value that refused requests (4xx) share in the latency histogram.
+ * One sweep by a signed-out client touches every route, and each route would
+ * otherwise keep a full set of buckets until the next release. */
+const REJECTED_HTTP_ROUTE = "rejected";
+/** A refusal at least this slow keeps its own route: it is rare and worth finding. */
+const SLOW_HTTP_REJECTION_SECONDS = 1;
+
 const durationHistogramBuckets = [
   0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 900, 1800, 3600,
 ];
@@ -160,7 +167,14 @@ export class Observability {
       deployment_revision: settings.deploymentRevision ?? "dev",
     });
     if (settings.observabilityMetricsEnabled) {
-      collectDefaultMetrics({ register: this.registry, prefix: "opengeni_" });
+      collectDefaultMetrics({
+        register: this.registry,
+        prefix: "opengeni_",
+        // The event loop delay timer wakes the process this often (ms). At 50 it
+        // costs an idle process about a third of what the default 10 does. Long
+        // blocks stay visible; a free loop reads as about 50 ms.
+        eventLoopMonitoringPrecision: 50,
+      });
       dropBunUnsuitableDefaultMetrics(this.registry, "opengeni_");
       this.setGauge({
         name: "opengeni_build_info",
@@ -445,6 +459,12 @@ export class Observability {
     status: number;
     durationSeconds: number;
   }): void {
+    // Keep successful latency separate from fast denials without adding one
+    // histogram family per exact status code.
+    const statusClass =
+      Number.isInteger(input.status) && input.status >= 100 && input.status < 600
+        ? `${Math.floor(input.status / 100)}xx`
+        : "unknown";
     this.incrementCounter({
       name: "opengeni_http_requests_total",
       help: "Total HTTP requests handled by Opengeni.",
@@ -462,13 +482,12 @@ export class Observability {
       value: input.durationSeconds,
       labels: {
         method: input.method,
-        route: input.route,
-        // Keep successful latency separate from fast denials without adding
-        // one histogram family per exact status code.
-        status_class:
-          Number.isInteger(input.status) && input.status >= 100 && input.status < 600
-            ? `${Math.floor(input.status / 100)}xx`
-            : "unknown",
+        // The counter above still has every refusal by route and exact status.
+        route:
+          statusClass === "4xx" && input.durationSeconds < SLOW_HTTP_REJECTION_SECONDS
+            ? REJECTED_HTTP_ROUTE
+            : input.route,
+        status_class: statusClass,
         component: this.options.component,
       },
     });

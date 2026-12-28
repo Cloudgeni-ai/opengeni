@@ -7,7 +7,7 @@ import {
   type SessionEvent,
 } from "@opengeni/contracts";
 import { withRlsContext, withSessionActivityRlsContext, type Database } from "./database";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { appendSessionCommandOutput } from "./session-command-output";
 import * as schema from "./schema";
 

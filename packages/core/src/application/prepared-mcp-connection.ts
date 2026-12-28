@@ -16,13 +16,12 @@ import {
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { hasIntegrationAdminPermission } from "../access";
+import { createCatalogItem } from "../domain/capabilities/custom-items";
+import { prepareCapabilityEnable, workspaceMcpServerLogo } from "../domain/capabilities/enable";
 import {
-  createCatalogItem,
-  prepareCapabilityEnable,
   validateMcpCapabilityConnection,
-  workspaceMcpServerLogo,
   type McpCapabilityProbe,
-} from "../domain/capabilities";
+} from "../domain/capabilities/mcp-probe";
 import type { McpServerLogoStorage } from "../domain/mcp-server-logo";
 
 /** Initialize/list tools before committing anything. Secret headers stay in this

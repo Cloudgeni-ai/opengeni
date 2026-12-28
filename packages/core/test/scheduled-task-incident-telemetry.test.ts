@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ScheduledTaskAgentConfig } from "@opengeni/contracts";
-import { validateIncidentTelemetryPreflightSelection } from "../src/domain/scheduled-tasks";
+import { validateIncidentTelemetryPreflightSelection } from "../src/domain/scheduled-tasks/agent";
 
 const repository = {
   kind: "repository" as const,

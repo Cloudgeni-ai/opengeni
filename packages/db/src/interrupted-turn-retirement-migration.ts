@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { withRestoredSessionActivityRlsContext, type Database } from "./database";
-import { recordRetiredChildNotice, retireInterruptedSessionTurn } from "./index";
+import {
+  recordRetiredChildNotice,
+  retireInterruptedSessionTurn,
+} from "./sessions/preclaim-failures";
 import { repairEmptyQueuedSessionProjection } from "./empty-session-queue";
 import { retireUnstartedSessionQueue } from "./unstarted-queue-retirement";
 

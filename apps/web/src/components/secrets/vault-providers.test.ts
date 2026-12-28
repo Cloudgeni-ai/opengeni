@@ -9,7 +9,6 @@ import {
   everListed,
   healthLabel,
   HOSTED_OPERATIONS,
-  isPending,
   LEGACY_PROVIDER_OPERATIONS,
   lockedText,
   needsAttention,
@@ -112,6 +111,15 @@ describe("what a vault can do", () => {
     expect(acceptsItem(vault(), item({ type: "file", fields: [file] }))).toBe(true);
     expect(acceptsItem(vault({ ownerKind: "task" }), item())).toBe(false);
     expect(acceptsItem(vault({ canWrite: false }), item())).toBe(false);
+    const passkey = item({ type: "passkey" });
+    const bitwarden = vault({ source: "bitwarden", providerOperations: PROTON });
+    expect(acceptsItem(bitwarden, passkey)).toBe(PROTON.updateItem);
+    expect(
+      acceptsItem({ ...bitwarden, providerOperations: { ...PROTON, updateItem: true } }, passkey),
+    ).toBe(true);
+    expect(acceptsItem({ ...bitwarden, mode: "read_only" }, passkey)).toBe(false);
+    expect(acceptsItem(proton, passkey)).toBe(false);
+    expect(acceptsItem(vault(), passkey)).toBe(false);
   });
 
   test("removing says where it happens", () => {
@@ -251,8 +259,6 @@ describe("a linked vault's health", () => {
       "unavailable_here",
     );
     expect(connectionAttention([ok], { available: true, verificationStatus: "ready" })).toBeNull();
-    expect(isPending({ verificationStatus: "pending" })).toBe(true);
-    expect(isPending({})).toBe(false);
   });
 
   test("a verify that is still pending fails with the provider's reason", () => {

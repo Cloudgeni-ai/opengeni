@@ -49,6 +49,7 @@ test("finalization flushes scraped usage with its exact cleanup authority before
       setGauge() {},
       observeHistogram() {},
       error() {},
+      info() {},
       recordWorkerActivity() {},
     },
     leases: {

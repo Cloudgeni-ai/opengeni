@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { resolveTurnExecutionPolicyV1 } from "@opengeni/config";
 import {
@@ -239,6 +240,7 @@ describe("human Retry of a turn resumed by an approval", () => {
 
     const { runtime, prepared } = recordingRuntime();
     const options = {
+      toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
       turnId: f.turnId,
       providerApi: "responses" as const,
       fileAuthority: { accountId: f.grant.accountId, subjectId: f.grant.subjectId },

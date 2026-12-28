@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { randomInt } from "node:crypto";
 import sharp from "sharp";
-import { createModelImageSizer } from "../src/model-image-sizing";
+import { createModelImageSizer, createRequestImageSizer } from "../src/model-image-sizing";
 import { AnthropicMessagesModel } from "../src/anthropic-messages";
 import {
   ANTHROPIC_IMAGE_MAX_ENCODED_BYTES,
@@ -139,6 +139,117 @@ test("invalid and active formats fail before entering other image decoders", asy
   await expect(size("aGVsbG8=", "image/png")).rejects.toThrow("Model image could not be decoded");
   expect(() => createModelImageSizer(0)).toThrow(RangeError);
 });
+
+/**
+ * The renditions of a picture over the size limit, each encoded on its own from
+ * the source, in the order they are considered. Chats keep sending the pictures
+ * they have sent, so these exact bytes may never change.
+ */
+async function renditionsOneByOne(bytes: Buffer): Promise<{ step: string; data: string }[]> {
+  const pipeline = sharp(bytes, { limitInputPixels: 64_000_000, failOn: "error" })
+    .autoOrient()
+    .resize({ width: 400, height: 400, fit: "inside", withoutEnlargement: true });
+  const renditions = [
+    { step: "png", data: (await pipeline.clone().png().toBuffer()).toString("base64") },
+  ];
+  for (const quality of [90, 65, 45]) {
+    const data = (await pipeline.clone().webp({ quality }).toBuffer()).toString("base64");
+    renditions.push({ step: `webp ${quality}`, data });
+  }
+  const smaller = await sharp(bytes, { limitInputPixels: 64_000_000, failOn: "error" })
+    .autoOrient()
+    .resize({ width: 300, height: 300, fit: "inside", withoutEnlargement: true })
+    .webp({ quality: 75 })
+    .toBuffer();
+  renditions.push({ step: "smaller", data: smaller.toString("base64") });
+  return renditions;
+}
+
+test("every outcome of a resize has the bytes of encoding one rendition after another", async () => {
+  const [width, height] = [900, 600];
+  const pixels = Buffer.alloc(width * height * 3);
+  let state = 23;
+  for (let i = 0; i < pixels.length; i++) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    pixels[i] = ((Math.floor(i / 3) % width) >> 2) + (state & 31);
+  }
+  const picture = () => sharp(pixels, { raw: { width, height, channels: 3 } });
+  const large = { compressionLevel: 0 } as const;
+  const sources: Record<string, Buffer> = {
+    png: await picture().png(large).toBuffer(),
+    "transparent png": await picture().ensureAlpha(0.4).png(large).toBuffer(),
+    "16-bit png": await picture().toColourspace("rgb16").png(large).toBuffer(),
+    "gray png": await picture().grayscale().png(large).toBuffer(),
+    jpeg: await picture().jpeg({ quality: 100 }).toBuffer(),
+    "gray jpeg": await picture().grayscale().jpeg({ quality: 100 }).toBuffer(),
+    "turned jpeg": await picture()
+      .jpeg({ quality: 100 })
+      .withMetadata({ orientation: 6, density: 300 })
+      .toBuffer(),
+    "wide-gamut jpeg": await picture().jpeg({ quality: 100 }).withIccProfile("p3").toBuffer(),
+    "cmyk jpeg": await picture().toColourspace("cmyk").jpeg({ quality: 100 }).toBuffer(),
+  };
+  // Smooth pictures take far less room as WebP than as PNG, so there the first
+  // quality fits although the PNG was many times over the limit.
+  sources["smooth jpeg"] = await picture().blur(8).jpeg({ quality: 100 }).toBuffer();
+  sources["smooth transparent png"] = await picture()
+    .blur(8)
+    .ensureAlpha(0.4)
+    .png(large)
+    .toBuffer();
+  // Hard edges at full size, like sharp text, take little less room as WebP.
+  const next = () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return state & 0xffff;
+  };
+  const cells = Array.from({ length: 134 * 84 }, () => (next() % 2 ? 20 : 240));
+  const edges = Buffer.alloc(400 * 250);
+  for (let i = 0; i < edges.length; i++) {
+    const cell = Math.floor(i / 400 / 3) * 134 + Math.floor((i % 400) / 3);
+    edges[i] = cells[cell]! + (next() & 7);
+  }
+  const edgesRaw = { raw: { width: 400, height: 250, channels: 1 } } as const;
+  sources["hard-edged png"] = await sharp(edges, edgesRaw)
+    .toColourspace("srgb")
+    .png(large)
+    .toBuffer();
+  const seen = new Set<string>();
+  for (const [name, bytes] of Object.entries(sources)) {
+    const encoded = bytes.toString("base64");
+    const renditions = await renditionsOneByOne(bytes);
+    for (const { data } of renditions) {
+      // With exactly this much room, the first rendition that fits is the answer.
+      const limit = Math.min(data.length, encoded.length);
+      const expected = renditions.find((rendition) => rendition.data.length <= limit);
+      if (!expected) continue;
+      const sized = await createModelImageSizer(400, limit)(encoded, "image/png");
+      expect({ name, step: expected.step, same: sized.data === expected.data }).toEqual({
+        name,
+        step: expected.step,
+        same: true,
+      });
+      expect(sized.mediaType).toBe(expected.step === "png" ? "image/png" : "image/webp");
+      // The qualities are encoded together when the PNG is four times too large.
+      const together = renditions[0]!.data.length >= 4 * limit;
+      seen.add(`${expected.step}, ${together ? "together" : "in turn"}`);
+    }
+  }
+  expect([...seen].sort()).toEqual([
+    "png, in turn",
+    "smaller, in turn",
+    "smaller, together",
+    "webp 45, in turn",
+    "webp 45, together",
+    "webp 65, in turn",
+    "webp 65, together",
+    "webp 90, in turn",
+    "webp 90, together",
+  ]);
+}, 60_000);
 
 test("a raster image under the wrong type label is labelled by its bytes", async () => {
   const size = createModelImageSizer(2000);
@@ -342,6 +453,36 @@ test("every sizer shares one projection of an image, computed once", async () =>
   expect(smaller).toMatchObject({ width: 1000, height: 750 });
 });
 
+test("images that fit are remembered without a copy of their data", async () => {
+  const size = createModelImageSizer(2000);
+  const megabyte = 1024 * 1024;
+  // Bytes after the end marker keep the picture valid and make each one 1 MB.
+  const small = await raster(32, 16).jpeg().toBuffer();
+  const image = (index: number) =>
+    Buffer.concat([small, Buffer.alloc(megabyte - small.length, index)]).toString("base64");
+  await size(image(0), "image/jpeg");
+  Bun.gc(true);
+  const before = process.memoryUsage().heapUsed;
+  for (let index = 1; index <= 40; index++) {
+    const data = image(index);
+    expect((await size(data, "image/jpeg")).data === data).toBe(true);
+  }
+  Bun.gc(true);
+  expect((process.memoryUsage().heapUsed - before) / megabyte).toBeLessThan(10);
+  // A hit gives the same answer as the first time, with the caller's own text.
+  const again = image(1);
+  const sized = await size(again, "image/jpeg");
+  expect(sized.data === again).toBe(true);
+  expect({ ...sized, data: "" }).toEqual({
+    data: "",
+    mediaType: "image/jpeg",
+    originalWidth: 32,
+    originalHeight: 16,
+    width: 32,
+    height: 16,
+  });
+});
+
 test("a new model object sends a long photo chat's request byte-identically without re-encoding the photos", async () => {
   const photos = await Promise.all([photo(), photo(), photo()]);
   const text = "lorem ipsum dolor sit amet consectetur adipiscing elit ".repeat(100);
@@ -399,3 +540,89 @@ test("a new model object sends a long photo chat's request byte-identically with
     expect(attempt.buildMs * 4).toBeLessThan(cold!.buildMs);
   }
 }, 60_000);
+
+/** Other chats' images: enough of them to push everything else out of the shared cache. */
+async function fillSharedImageCache() {
+  const small = await raster(8, 8).jpeg().toBuffer();
+  const size = createModelImageSizer(2000);
+  for (let index = 0; index < 600; index++) {
+    const salt = Buffer.from(`${index}:${randomInt(2 ** 40)}`);
+    await size(Buffer.concat([small, salt]).toString("base64"), "image/jpeg");
+  }
+}
+
+test("a run keeps the images of its latest request when other chats fill the shared cache", async () => {
+  const [kept, dropped] = await Promise.all([photo(), photo()]);
+  const jpeg = (data: string) => ({ data, mediaType: "image/jpeg" });
+  const size = createRequestImageSizer(2000, ANTHROPIC_IMAGE_MAX_ENCODED_BYTES);
+  const [first, other] = await size([jpeg(kept!), jpeg(dropped!)]);
+  await fillSharedImageCache();
+  // The very same result object: encoding again would make a new one.
+  const [again] = await size([jpeg(kept!)]);
+  expect(again).toBe(first);
+  // An image the latest request no longer sent is let go. Encoding it again
+  // gives the same bytes.
+  await fillSharedImageCache();
+  const [keptAgain, back] = await size([jpeg(kept!), jpeg(dropped!)]);
+  expect(keptAgain).toBe(first);
+  expect(back).not.toBe(other);
+  expect(back).toEqual(other);
+}, 60_000);
+
+test("images sized at the same time go out in order, with the bytes each has on its own", async () => {
+  const large = await Promise.all([photo(), photo(), photo(), photo(), photo()]);
+  const fits = (await raster(32, 16).jpeg().toBuffer()).toString("base64");
+  const image = (data: string, type = "image/jpeg") => ({
+    type: "input_image",
+    image: `data:${type};base64,${data}`,
+  });
+  const opened = (callId: string, output: unknown[]) => [
+    { type: "function_call", name: "open", callId, arguments: "{}" },
+    { type: "function_call_result", name: "open", callId, output },
+  ];
+  const input: any[] = [
+    {
+      role: "user",
+      content: [{ type: "input_text", text: "Read these pages." }, image(large[0]!)],
+    },
+    // A picture that fits, one under a wrong type label, and one sent twice.
+    ...opened("a", [image(fits), image(large[1]!), image(fits, "image/png")]),
+    ...opened("b", [image(large[2]!), image(large[0]!)]),
+    ...opened("c", [image(large[3]!)]),
+    ...opened("d", [image(large[4]!)]),
+  ];
+  const bodies: string[] = [];
+  const model = new AnthropicMessagesModel(provider, "claude-opus-5-5", (async (_url, init) => {
+    bodies.push(String(init?.body));
+    return response();
+  }) as typeof fetch);
+  await model.getResponse(request(input));
+  await fillSharedImageCache();
+  await model.getResponse(request(input));
+  expect(bodies[1]).toBe(bodies[0]!);
+
+  await fillSharedImageCache();
+  const alone = createModelImageSizer(2000, ANTHROPIC_IMAGE_MAX_ENCODED_BYTES);
+  const expected: unknown[] = [];
+  for (const data of [large[0]!, fits, large[1]!, fits, large[2]!, large[0]!, large[3]!, large[4]!])
+    expected.push((await alone(data, "image/jpeg")).data);
+  const sent: unknown[] = [];
+  const visit = (blocks: any[]) => {
+    for (const block of blocks) {
+      if (block.type === "image") sent.push(block.source.data);
+      else if (Array.isArray(block.content)) visit(block.content);
+    }
+  };
+  for (const message of JSON.parse(bodies[0]!).messages) visit(message.content);
+  expect(sent).toEqual(expected);
+}, 60_000);
+
+test("a request with an image that can't be sized fails, and the run goes on", async () => {
+  const size = createRequestImageSizer(2000);
+  const small = (await raster(32, 16).jpeg().toBuffer()).toString("base64");
+  const good = { data: small, mediaType: "image/jpeg" };
+  const bad = { data: Buffer.from("not a picture").toString("base64"), mediaType: "image/jpeg" };
+  await expect(size([good, bad, good])).rejects.toThrow("could not be decoded");
+  expect((await size([good]))[0]!.data).toBe(small);
+  await expect(size([good], AbortSignal.abort(new Error("stopped")))).rejects.toThrow("stopped");
+});

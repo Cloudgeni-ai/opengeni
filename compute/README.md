@@ -566,6 +566,7 @@ alert on is in [docs/operations.md](docs/operations.md#observing).
 ## Testing
 
 The crates target Linux hosts with KVM.
+`rust-toolchain.toml` pins the Rust version for local builds, CI and releases.
 
 ```sh
 cargo test --workspace   # unit, simulation and crash-boundary tests

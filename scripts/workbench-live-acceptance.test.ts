@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { moduleSource } from "../packages/testing/src/module-source";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -191,10 +192,7 @@ describe("workbench live acceptance preflight", () => {
       expect(LIVE_STOPPING_STATE_PATTERN.pause.test(text)).toBe(true);
       expect(LIVE_STOPPING_STATE_PATTERN.steer.test(text)).toBe(false);
     }
-    const chrome = await readFile(
-      resolve(import.meta.dir, "../packages/react/src/components/session-chrome.tsx"),
-      "utf8",
-    );
+    const chrome = moduleSource("packages/react/src/components/session-chrome");
     expect(chrome).toContain('data-testid="session-chrome-stopping"');
     expect(chrome).toContain('t("sessionChrome.currentWorkStopping")');
     expect(chrome).toContain('t("sessionChrome.previousWorkStopping")');
@@ -216,10 +214,7 @@ describe("workbench live acceptance preflight", () => {
     );
     expect(conversation).toContain('runControl="stop"');
     expect(conversation).not.toContain('runControl="pause"');
-    const composer = await readFile(
-      resolve(import.meta.dir, "../packages/react/src/components/composer.tsx"),
-      "utf8",
-    );
+    const composer = moduleSource("packages/react/src/components/composer");
     expect(composer).toContain('data-og-composer-stop=""');
     expect(englishMessages["composerMessages.stop"]).toBe("Stop");
     // The Pause proof's Resume, its paused strip and the composer it types in.

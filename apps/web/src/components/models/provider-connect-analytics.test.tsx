@@ -334,7 +334,7 @@ test("named Claude model additions persist a friendly picker label", async () =>
 });
 
 test("Claude subscription row has its logo and plan, never API-key billing", async () => {
-  const { ProviderConnectionRow } = await import("../ai-gateway-connection");
+  const { ProviderConnectionRow } = await import("../ai-gateway-connection/provider-status");
   const { ORGANIZATION_PROVIDER_META } = await import("../organization-model-provider-connection");
   const state = {
     config: ORGANIZATION_PROVIDER_META.claude_subscription,
@@ -352,7 +352,7 @@ test("Claude subscription row has its logo and plan, never API-key billing", asy
 });
 
 test("workspace connect offers workspace Claude setup only when permitted", async () => {
-  const { ConnectPickerPage } = await import("./workspace-models-page");
+  const { ConnectPickerPage } = await import("./workspace-models-page/connect-picker");
   const pick = mock(() => {});
   await act(async () =>
     root.render(

@@ -2,7 +2,7 @@ import {
   SUBSCRIPTION_EXHAUSTED_WITHOUT_RESET_WINDOW_ID,
   type SubscriptionQuota,
 } from "@opengeni/subscriptions";
-import { decodeSubscriptionQuota } from "../subscription-core-repository";
+import { decodeSubscriptionQuota } from "./quota-codec";
 import type { SubscriptionCoreConnectionRow } from "./administration";
 
 /** A cached observation, not a fresh usage check or an account eligibility decision. */

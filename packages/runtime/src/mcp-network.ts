@@ -3,7 +3,6 @@ import { CODEMODE_ARGUMENTS_MAX_BYTES, MCP_MAX_CATALOG_TOOL_ENTRIES } from "@ope
 import {
   DestinationPolicyError,
   INTERNAL_DESTINATION_DNS_RETRY_DELAYS_MS,
-  isNonPublicAddress,
   pinnedFetch,
   resolvePinnedDestination,
   type DnsLookup,
@@ -11,6 +10,7 @@ import {
   type FetchLike,
   type OutboundNetworkSettings,
 } from "@opengeni/network";
+import { jsonTextBytes } from "@opengeni/tool-gateway";
 
 export { undiciFetch } from "@opengeni/network";
 
@@ -498,13 +498,11 @@ export function isMcpPayloadTooLargeError(error: unknown): boolean {
 }
 
 export function mcpSerializedSizeBytes(value: unknown): number {
-  let serialized: string;
   try {
-    serialized = JSON.stringify(value) ?? "null";
+    return jsonTextBytes(value);
   } catch {
     throw new Error("MCP payload is not JSON serializable");
   }
-  return Buffer.byteLength(serialized);
 }
 
 export function assertMcpPayloadWithinBytes(value: unknown, maxBytes: number, label: string): void {
@@ -1201,17 +1199,3 @@ export async function boundedMcpRequest(
   }
   return new Request(request, { body, headers: request.headers });
 }
-
-export async function assertMcpDestinationAllowed(
-  rawUrl: string,
-  settings: OutboundNetworkSettings,
-  options: { dnsLookup?: DnsLookup } = {},
-): Promise<void> {
-  await resolvePinnedDestination(rawUrl, settings, {
-    ...(options.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
-    label: "MCP endpoint",
-    requireHttpsOutsideLocalTest: true,
-  });
-}
-
-export const isNonPublicMcpAddress = isNonPublicAddress;

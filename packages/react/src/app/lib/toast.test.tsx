@@ -41,14 +41,14 @@ describe("error toasts", () => {
   test("an expected refusal shows only the human message", () => {
     // The toast Bendik saw: the raw API message as the description.
     toast.error("Couldn't archive the chat.", {
-      description: `API 409: This chat can't be archived. "Keep this chat active" is on. Turn it off in the chat's Settings tab first. Reference: ${REFERENCE}.`,
+      description: `API 409: This chat can't be archived. "Never archive automatically" is on. Turn it off in the chat's Settings tab first. Reference: ${REFERENCE}.`,
     });
     expect(shown).toEqual([
       {
         kind: "error",
         title: "Couldn't archive the chat.",
         options: {
-          description: `This chat can't be archived. "Keep this chat active" is on. Turn it off in the chat's Settings tab first.`,
+          description: `This chat can't be archived. "Never archive automatically" is on. Turn it off in the chat's Settings tab first.`,
         },
       },
     ]);
@@ -156,7 +156,7 @@ describe("error toasts", () => {
 // This source guard only catches direct use inside a toast call; raw text
 // passed through a variable or helper gets past it.
 const RAW_ERROR_TEXT =
-  /\berrorMessage\(|\b(?:error|err|e|cause|caught|reason|failure|\w+Error)\.message\b|String\((?:error|err|e|cause|caught|reason|\w+Error)\)|\$\{(?:error|err|e|cause|caught|\w+Error)\}|\bAPI \d{3}:/u;
+  /\berrorMessage\w*\(|\b(?:error|err|e|cause|caught|reason|failure|\w+Error)\.message\b|String\((?:error|err|e|cause|caught|reason|\w+Error)\)|\$\{(?:error|err|e|cause|caught|\w+Error)\}|\bAPI \d{3}:/u;
 
 /** The text of a call's parenthesised arguments, from its opening parenthesis. */
 function callArguments(source: string, open: number): string {

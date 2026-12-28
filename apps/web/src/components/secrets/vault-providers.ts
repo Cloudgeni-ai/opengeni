@@ -313,6 +313,14 @@ export function acceptsItem(
 ): boolean {
   if (!target.canWrite || target.ownerKind === "task") return false;
   const operations = vaultOperations(target);
+  // A passkey goes on a login there; only Bitwarden's logins take one from here.
+  if (item.type === "passkey") {
+    return (
+      target.source === "bitwarden" &&
+      operations.updateItem &&
+      operations.createItemTypes.includes("login")
+    );
+  }
   if (!creatableTypes(operations).includes(item.type)) return false;
   if (item.fields.some((field) => field.kind === "file") && !operations.writeFiles) return false;
   if (item.fields.some((field) => field.kind === "totp") && !operations.createTotp) return false;
@@ -444,11 +452,6 @@ export function connectionAttention(
   if (kinds.has("incomplete")) return "incomplete";
   if (kinds.has("rate_limited")) return "rate_limited";
   return null;
-}
-
-/** Setup saved the access but couldn't finish checking it; linking waits for Finish connecting. */
-export function isPending(connection: Pick<VaultConnection, "verificationStatus">): boolean {
-  return connection.verificationStatus === "pending";
 }
 
 /**

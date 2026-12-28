@@ -19,7 +19,7 @@ import {
 } from "../src/canonical-human-identities";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
+import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture/maintenance-probes";
 import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 
 const MIGRATION = "2024_approval_push_once.sql";

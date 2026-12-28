@@ -12,6 +12,7 @@ import {
   listInboxItems,
   listSessionEvents,
   setMemberNotificationsAllowed,
+  updateInboxItemAttention,
   type DbClient,
   type InboxItemRow,
 } from "@opengeni/db";
@@ -257,6 +258,87 @@ describe("notifying another member of the workspace", () => {
     expect((await inboxOf(ada)).map((item) => item.title)).toEqual(["Review sent to Bea"]);
   });
 
+  test("a repost after a dismissal says whether it reached them", async () => {
+    if (!shared) return;
+    const { scope, ada, notify, inboxOf } = await setup();
+    const post = { title: "Deploy", message: "Started", key: "deploy" };
+    const dismiss = async () => {
+      const [item] = await inboxOf(ada);
+      await updateInboxItemAttention(client.db, {
+        itemId: item!.id,
+        accountId: scope.accountId,
+        subjectId: ada,
+        dismissed: true,
+      });
+    };
+    expect(await notify(post)).toEqual({
+      ok: true,
+      key: "deploy",
+      delivered: true,
+      updatedInPlace: false,
+    });
+    expect(await notify({ ...post, message: "Halfway" })).toMatchObject({
+      delivered: true,
+      updatedInPlace: true,
+    });
+    await dismiss();
+    expect(await notify({ ...post, message: "Halfway" })).toMatchObject({
+      ok: true,
+      delivered: false,
+      undeliveredReason: "dismissed_unchanged",
+      updatedInPlace: false,
+    });
+    expect(await inboxOf(ada)).toEqual([]);
+    expect(await notify({ ...post, message: "Failed" })).toMatchObject({
+      delivered: true,
+      updatedInPlace: false,
+    });
+    expect((await inboxOf(ada)).map((item) => [item.body, item.unread])).toEqual([
+      ["Failed", true],
+    ]);
+  });
+
+  test("a schedule's note that arrives after a newer run's is reported as not delivered", async () => {
+    if (!shared) return;
+    const { scope, ada, session, notify, inboxOf } = await setup();
+    const taskId = crypto.randomUUID();
+    const runId = crypto.randomUUID();
+    await shared.admin.begin(async (tx) => {
+      // Fixture rows: this turn is a schedule's run, and a newer one has posted.
+      await tx`set local session_replication_role = replica`;
+      await tx`
+        insert into scheduled_tasks (id, account_id, workspace_id, name, status, schedule,
+          temporal_schedule_id, run_mode, overlap_policy, agent_config, execution_digest)
+        values (${taskId}, ${scope.accountId}, ${scope.workspaceId}, 'daily', 'active',
+          '{"type":"manual"}'::jsonb, ${`late-${taskId}`}, 'new_session_per_run',
+          'allow_concurrent', '{}'::jsonb, ${"0".repeat(64)})`;
+      await tx`
+        insert into scheduled_task_runs (id, task_id, trigger_type, status, account_id,
+          workspace_id, session_id)
+        values (${runId}, ${taskId}, 'scheduled', 'succeeded', ${scope.accountId},
+          ${scope.workspaceId}, ${session.id})`;
+      await tx`
+        update session_turns set scheduled_task_run_id = ${runId}
+        where session_id = ${session.id}`;
+      await tx`
+        insert into opengeni_private.inbox_items (account_id, workspace_id, session_id,
+          recipient_subject_id, kind, source_key, title, body, thread_key, thread_run_at,
+          thread_run_id)
+        values (${scope.accountId}, ${scope.workspaceId}, ${crypto.randomUUID()}, ${ada},
+          'notification', 'report', 'Newer', '', ${`schedule:${taskId}`},
+          now() + interval '1 hour', ${crypto.randomUUID()})`;
+    });
+    expect(await notify({ title: "Older", key: "report" })).toEqual({
+      ok: true,
+      key: "report",
+      delivered: false,
+      undeliveredReason: "newer_run_posted",
+      note: expect.stringContaining("newer run of this schedule"),
+      updatedInPlace: false,
+    });
+    expect(await inboxOf(ada)).toEqual([]);
+  });
+
   test("the inbox itself refuses an event for a member who has not allowed it", async () => {
     if (!shared) return;
     const { scope, bea, session, inboxOf } = await setup();
@@ -323,11 +405,14 @@ describe("the inbox links another member's session only when the person can open
     const visible = row("shared", { subjectId: "user:a", label: "Ada" });
     const hidden = row("private", { subjectId: "user:a", label: "Ada" });
     const checked: string[] = [];
-    const unavailable = await itemsWithUnavailableSession([own, visible, hidden], async (item) => {
-      checked.push(item.id);
-      return item.id === "shared";
-    });
-    expect(checked).toEqual(["shared", "private"]);
+    const unavailable = await itemsWithUnavailableSession(
+      [own, visible, hidden],
+      async (_workspaceId, sessionIds) => {
+        checked.push(...sessionIds);
+        return sessionIds.filter((id) => id === visible.sessionId);
+      },
+    );
+    expect(checked).toEqual([visible.sessionId, hidden.sessionId]);
     expect([...unavailable]).toEqual(["private"]);
     expect(presentInboxItem(hidden, "Secret plans", false)).toMatchObject({
       sessionTitle: null,
@@ -340,5 +425,38 @@ describe("the inbox links another member's session only when the person can open
       eventSequence: 7,
       sessionAvailable: true,
     });
+  });
+
+  test("each workspace's sender sessions are checked together, once each and in bounded reads", async () => {
+    const sender = { subjectId: "user:a", label: "Ada" };
+    const [first, second] = [crypto.randomUUID(), crypto.randomUUID()];
+    const repeated = crypto.randomUUID();
+    const rows = [
+      ...Array.from({ length: 25 }, (_, index) => ({
+        ...row(`first-${index}`, sender),
+        workspaceId: first,
+      })),
+      ...["a", "b"].map((id) => ({
+        ...row(id, sender),
+        workspaceId: second,
+        sessionId: repeated,
+      })),
+    ];
+    const reads: [string, number][] = [];
+    let running = 0;
+    const unavailable = await itemsWithUnavailableSession(rows, async (workspaceId, sessionIds) => {
+      running += 1;
+      expect(running).toBe(1);
+      reads.push([workspaceId, sessionIds.length]);
+      await Bun.sleep(1);
+      running -= 1;
+      return workspaceId === first ? sessionIds : [];
+    });
+    expect(reads).toEqual([
+      [first, 20],
+      [first, 5],
+      [second, 1],
+    ]);
+    expect([...unavailable]).toEqual(["a", "b"]);
   });
 });

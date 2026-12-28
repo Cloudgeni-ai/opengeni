@@ -12,13 +12,6 @@
 
 export type MicrosoftDynamicsProduct = "dataverse" | "finance_operations" | "business_central";
 
-export const MICROSOFT_DYNAMICS_PRODUCT_LABELS: Readonly<Record<MicrosoftDynamicsProduct, string>> =
-  {
-    dataverse: "Dynamics 365 Sales and Dataverse",
-    finance_operations: "Dynamics 365 Finance and Operations",
-    business_central: "Dynamics 365 Business Central",
-  };
-
 // Dataverse (Dynamics 365 Sales, Customer Service, Power Apps): <org>.crm[N].dynamics.com
 const DATAVERSE_HOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.crm\d*\.dynamics\.com$/u;
 // Finance and Operations: <env>[.sandbox].operations[.<region>].dynamics.com (environments

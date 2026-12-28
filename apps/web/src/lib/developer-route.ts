@@ -61,16 +61,6 @@ export function parseServiceAccountParam(value: unknown): string | undefined {
   return typeof value === "string" && UUID.test(value) ? value.toLowerCase() : undefined;
 }
 
-/** A service account's page or New service account: owned by the Service accounts section. */
-export function isServiceAccountsLocation(location: DeveloperLocation): boolean {
-  return location.view === "new-service-account" || Boolean(location.serviceAccount);
-}
-
-/** A connected agent's page or Connect an agent: owned by the Connected agents section. */
-export function isConnectedAgentsLocation(location: DeveloperLocation): boolean {
-  return location.view === "connect-agent" || Boolean(location.agent);
-}
-
 /** The search params of one location, dropping what doesn't apply. */
 export function developerSearch(location: DeveloperLocation): DeveloperLocation {
   const webhook = location.webhook;
@@ -80,9 +70,4 @@ export function developerSearch(location: DeveloperLocation): DeveloperLocation 
   if (location.agent) return { agent: location.agent };
   if (location.serviceAccount) return { serviceAccount: location.serviceAccount };
   return webhook ? { webhook } : {};
-}
-
-/** A sub-page brings its own back link and title. */
-export function isDeveloperSubPage(location: DeveloperLocation): boolean {
-  return Boolean(location.view || location.webhook || location.agent || location.serviceAccount);
 }

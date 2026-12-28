@@ -24,9 +24,10 @@ SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$compute" log -1 --format=%ct 2
 export SOURCE_DATE_EPOCH
 log() { printf '[host-bundle %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
+# In compute/, where rustup picks the toolchain rust-toolchain.toml pins.
 if command -v rustup >/dev/null &&
-  ! rustup target list --installed | grep -x x86_64-unknown-linux-musl >/dev/null; then
-  rustup target add x86_64-unknown-linux-musl
+  ! (cd "$compute" && rustup target list --installed) | grep -x x86_64-unknown-linux-musl >/dev/null; then
+  (cd "$compute" && rustup target add x86_64-unknown-linux-musl)
 fi
 # musl-gcc compiles the crates' C; Rust links against its own bundled musl.
 # The checkout, the cargo home and the target directory are wherever this

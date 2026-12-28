@@ -1,4 +1,8 @@
-import type { Session, SessionAuthorizationListScope } from "@opengeni/contracts";
+import type {
+  Session,
+  SessionAuthorizationListScope,
+  SessionListCountsRequest,
+} from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withWorkspaceSubjectRls } from "../database";
@@ -31,6 +35,17 @@ export type ListSessionsForSubjectOptions = ListSessionsOptions &
     subjectId: string;
     /** Complete metadata totals, independent of pagination. Root or global pin pages. */
     includeTotals?: boolean;
+    /**
+     * For a reader that sums the totals itself: what the listed chats add to
+     * them, all of them or the ones that changed. Answered instead of the
+     * totals where {@link sessionListCountsApply} holds, else ignored.
+     */
+    counts?: SessionListCountsRequest | undefined;
+    /**
+     * `children`: only sub-chat rows carry `treeStats`. A reader with `counts`
+     * already knows those of every top-level chat.
+     */
+    treeStats?: "children" | undefined;
     /**
      * `group`: runs of one automation that match the page's filters are one
      * row, the automation's first run in the page's order (its newest in

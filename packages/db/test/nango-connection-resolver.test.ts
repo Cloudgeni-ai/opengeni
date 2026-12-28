@@ -42,7 +42,10 @@ function nangoCredential(
 function deps(credential: ConnectionCredentialForBroker) {
   const counts = { refresh: 0, recordUsed: 0 };
   const value: ConnectionBrokerDeps = {
-    withRefreshLock: async (database, _credential, work) => work(database),
+    withRefreshLease: async (_database, _credential, work) => ({
+      status: "completed",
+      recorded: await work.record(undefined, await work.exchange(new AbortController().signal)),
+    }),
     loadCredential: async () => credential,
     recordRefresh: async () => true,
     setStatus: async () => true,

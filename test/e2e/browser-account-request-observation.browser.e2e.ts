@@ -58,8 +58,10 @@ test("the document ledger attributes requests to the document that issued them",
   const failed = {};
   ledger.request(failed, "http://127.0.0.1/d");
   expect(ledger.replacing(secondRead)).toBe(true);
+  expect(ledger.replacingDocument()).toBe(true);
   ledger.failed(failed);
   expect(ledger.replacing(secondRead)).toBe(false);
+  expect(ledger.replacingDocument()).toBe(false);
   expect(ledger.replaced(secondRead)).toBe(false);
   // Unknown requests are never claimed.
   expect(ledger.replaced({})).toBe(false);

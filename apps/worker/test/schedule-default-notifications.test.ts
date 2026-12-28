@@ -30,7 +30,7 @@ import {
   getCanonicalHumanIdentityProjection,
   synchronizeCanonicalHumanLoginBindings,
 } from "../../../packages/db/src/canonical-human-identities";
-import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import { registerNotificationTools } from "../../api/src/mcp/notification-tools";
 import type { ActivityServices } from "../src/activities/types";
 

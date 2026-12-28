@@ -82,14 +82,16 @@ export function ErrorMessage({
       >
         <p className="flex min-w-0 items-start gap-2 text-sm leading-5 text-og-fg">
           <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-og-danger" />
-          <span className="min-w-0">
-            {title}
-            {children ? <span className="text-og-fg-muted"> {children}</span> : null}
-            {/* A plain space, not a margin, so a wrapped action lines up with the text. */}
+          {/* A wrapping row, so the action keeps its distance beside or under the text. */}
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1.5">
+            <span className="min-w-0">
+              {title}
+              {children ? <span className="text-og-fg-muted"> {children}</span> : null}
+            </span>
             {action ? (
               <>
                 {" "}
-                <span className="inline-flex align-baseline whitespace-nowrap">{action}</span>
+                <span className="inline-flex whitespace-nowrap">{action}</span>
               </>
             ) : null}
           </span>

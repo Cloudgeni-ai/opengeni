@@ -216,3 +216,10 @@ claim and echoed ID array are removed. `summarizeIdBatches(plan, receipts)`
 counts acknowledged, failed-before-effect, unknown, waiting and unstarted IDs
 separately. Only mark a receipt acknowledged after that provider response;
 transport uncertainty is unknown and must not be retried automatically.
+
+### Ignored arguments
+
+A call that names arguments a first-party tool does not have still runs, and its
+result is unchanged. The client writes one line to standard error,
+`[codemode] <tool>: Ignored, not arguments of this tool: <names>.`, so a script
+that reads the result keeps working and the mistake is still visible.

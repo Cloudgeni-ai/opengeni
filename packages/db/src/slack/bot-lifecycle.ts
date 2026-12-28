@@ -2,8 +2,6 @@ import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import type { ConnectionMetadataWithVerification } from "../connection-metadata";
 import {
-  type CreateConnectionInput,
-  type UpdateConnectionInput,
   createConnectionInScope,
   revokeConnectionAuditedInScope,
   updateConnectionInScope,
@@ -193,53 +191,6 @@ async function withSlackBotLifecycleRls<T>(
       return await fn(scopedDb);
     },
   );
-}
-
-export async function createConnectionWithSlackBotSuccessAudit(
-  db: Database,
-  input: SlackBotLifecycleSuccessAuditInput & {
-    connection: CreateConnectionInput;
-  },
-): Promise<ConnectionMetadataWithVerification> {
-  if (
-    input.connection.accountId !== input.accountId ||
-    input.connection.workspaceId !== input.workspaceId
-  ) {
-    throw new Error("Slack bot connection and lifecycle audit tenant must match");
-  }
-  return await withSlackBotLifecycleRls(db, input, async (scopedDb) => {
-    const connection = await createConnectionInScope(scopedDb, input.connection);
-    await insertSlackBotLifecycleSuccessAuditInScope(scopedDb, {
-      ...input,
-      action: "slack_bot.connected",
-      connectionId: connection.id,
-    });
-    return connection;
-  });
-}
-
-export async function updateConnectionWithSlackBotSuccessAudit(
-  db: Database,
-  input: SlackBotLifecycleSuccessAuditInput & {
-    connection: UpdateConnectionInput;
-  },
-): Promise<ConnectionMetadataWithVerification | null> {
-  if (input.connection.workspaceId !== input.workspaceId) {
-    throw new Error("Slack bot connection and lifecycle audit workspace must match");
-  }
-  return await withSlackBotLifecycleRls(db, input, async (scopedDb) => {
-    const connection = await updateConnectionInScope(scopedDb, input.connection);
-    if (!connection) return null;
-    if (connection.accountId !== input.accountId) {
-      throw new Error("Slack bot connection and lifecycle audit account must match");
-    }
-    await insertSlackBotLifecycleSuccessAuditInScope(scopedDb, {
-      ...input,
-      action: "slack_bot.reinstalled",
-      connectionId: connection.id,
-    });
-    return connection;
-  });
 }
 
 export async function revokeConnectionWithSlackBotSuccessAudit(

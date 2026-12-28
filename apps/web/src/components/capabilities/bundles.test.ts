@@ -117,6 +117,26 @@ describe("bundle rows", () => {
     ).toEqual({ label: "Needs attention", tone: "warn" });
   });
 
+  test("an imported Skill of the organization is updated by its owners and admins", () => {
+    for (const canUpdateOrganizationSkills of [false, true]) {
+      const { detail } = importedSkillBundleRow(
+        { ...importedSkill(), belongsToOrganization: true },
+        {
+          canManage: true,
+          canUpdateOrganizationSkills,
+          busy: false,
+          onUpdate: () => {},
+          onRemove: () => {},
+        },
+      );
+      if (detail.kind !== "sheet") throw new Error("Expected a sheet");
+      expect("primary" in detail.model.footer).toBe(canUpdateOrganizationSkills);
+      expect(detail.model.connection.some((row) => row.label === "Updates")).toBe(
+        !canUpdateOrganizationSkills,
+      );
+    }
+  });
+
   test("a viewer without administrator authority gets the locked footer, not dead buttons", () => {
     const row = importedSkillBundleRow(importedSkill(), {
       canManage: false,

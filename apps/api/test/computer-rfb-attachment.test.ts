@@ -100,19 +100,29 @@ function record(): ComputerSessionControlRecord {
   };
 }
 
+function fixtureGrant(permission: Parameters<typeof realCore.requireAccessGrant>[3]): AccessGrant {
+  if (permission && !realCore.hasPermission(permissions, permission)) throw new HTTPException(403);
+  return {
+    accountId,
+    workspaceId,
+    subjectId: "user:fixture",
+    permissions,
+    principalKind,
+  } as AccessGrant;
+}
+
 mock.module("@opengeni/core", () => ({
   ...realCore,
-  requireAccessGrant: async (...args: Parameters<typeof realCore.requireAccessGrant>) => {
-    if (args[1].db !== fakeDb) return await coreFunctions.requireAccessGrant(...args);
-    if (args[3] && !realCore.hasPermission(permissions, args[3])) throw new HTTPException(403);
-    return {
-      accountId,
-      workspaceId,
-      subjectId: "user:fixture",
-      permissions,
-      principalKind,
-    } as AccessGrant;
-  },
+  requireAccessGrant: async (...args: Parameters<typeof realCore.requireAccessGrant>) =>
+    args[1].db === fakeDb ? fixtureGrant(args[3]) : await coreFunctions.requireAccessGrant(...args),
+  requireAccessGrantAuthorization: async (
+    ...args: Parameters<typeof realCore.requireAccessGrantAuthorization>
+  ) =>
+    args[1].db === fakeDb
+      ? ({ grant: fixtureGrant(args[3]) } as Awaited<
+          ReturnType<typeof realCore.requireAccessGrantAuthorization>
+        >)
+      : await coreFunctions.requireAccessGrantAuthorization(...args),
   requireSessionAuthorization: async (
     ...args: Parameters<typeof realCore.requireSessionAuthorization>
   ) => {

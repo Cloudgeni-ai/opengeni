@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -359,6 +359,59 @@ describe("computeControl", () => {
       const rendered = await helmTemplate(withRevision(bad));
       expect(rendered.exitCode).not.toBe(0);
       expect(rendered.stderr).toContain("passwordRevision must be a whole number");
+    }
+  });
+
+  test("names a database URL its Job cannot use, and prints none of it", async () => {
+    const script = databaseJob(await render(enabled)).spec.template.spec.containers[0].command[2];
+    const root = await mkdtemp(join(tmpdir(), "opengeni-compute-database-job-"));
+    // Stand-ins that, like the real programs, repeat the URL in their errors.
+    const stubs = {
+      pg_isready: 'echo "error in $3" >&2; exit "$READY"',
+      psql: 'if [ "$1" != -X ]; then echo provisioned; exit 0; fi\necho "error in $4" >&2; exit "$LOGIN"',
+    };
+    try {
+      for (const [name, body] of Object.entries(stubs)) {
+        await Bun.write(join(root, name), `#!/bin/sh\n${body}\n`);
+        await chmod(join(root, name), 0o755);
+      }
+      const run = async (url: string, ready = "0", login = "0") => {
+        const child = Bun.spawn(["/bin/sh", "-ec", script], {
+          env: { PATH: `${root}:/usr/bin:/bin`, OWNER_URL: url, READY: ready, LOGIN: login },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        expect(stdout + stderr).not.toMatch(/s3cret|db\.invalid/);
+        return { stdout, stderr, exitCode };
+      };
+      const invalid = "OPENGENI_MIGRATIONS_DATABASE_URL is not a valid postgres:// URL";
+      for (const [url, ready] of [
+        ["postgres://user:p@s3cret@db.invalid/app", "2"],
+        ["postgres://user:s3cret#pw/x@db.invalid/app", "2"],
+        ["postgres://user:s3cret/x@db.invalid/app", "2"],
+        ["postgres://user:p@s3cret/x@db.invalid", "2"],
+        ["postgres://user:s3cret%zz@db.invalid/app", "3"],
+      ] as const) {
+        const refused = await run(url, ready);
+        expect(refused.exitCode).toBe(1);
+        expect(refused.stderr).toContain(invalid);
+        expect(refused.stderr).toContain("A database name containing @ can also cause this");
+      }
+      const good = "postgres://user:s3cret@db.invalid/app?options=a@b";
+      const login = await run(good, "0", "2");
+      expect(login.exitCode).toBe(1);
+      expect(login.stderr).toContain("Cannot log in with OPENGENI_MIGRATIONS_DATABASE_URL");
+      const provisioned = await run(good);
+      expect(provisioned.exitCode).toBe(0);
+      expect(provisioned.stdout).toContain("provisioned");
+      expect((await run("postgres://user:s3cret@db.invalid/my@app")).exitCode).toBe(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 

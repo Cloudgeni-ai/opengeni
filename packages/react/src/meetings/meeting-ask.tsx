@@ -72,8 +72,9 @@ export function MeetingAsk({
     inputRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [request]);
   return (
-    // Stays in reach at the bottom of the window while the tab scrolls. It ends
-    // its column, so the page under it is covered all the way to the window's edge.
+    // Stays in reach at the bottom of the window while the tab scrolls. It is the
+    // last thing in its StickyBarColumn, but not on the page: on a narrow one the
+    // side column follows it, which the cover must leave visible.
     <form
       aria-label={msg("meetings.ask.placeholder")}
       className="sticky bottom-0 z-10 -mx-1 bg-og-bg px-1 pt-3 pb-4"

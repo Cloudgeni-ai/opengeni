@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { realtimeModelCapabilities } from "@opengeni/config";
-import { AZURE_LIVE_MODEL_ID } from "../src/azure-live";
 import {
   azureLiveEndpointProfile,
   createGptLiveWebrtcSession,
@@ -66,9 +65,9 @@ describe("Instant Connect routes", () => {
     expect(profile("eu").capabilities.preNegotiatedDataChannel).toBe(false);
     const azure = azureLiveEndpointProfile({
       endpoint: "https://voice.example.test",
-      apiKey: "k",
+      auth: { apiKey: "k" },
       deployment: "d",
-      capabilities: realtimeModelCapabilities(AZURE_LIVE_MODEL_ID),
+      capabilities: realtimeModelCapabilities("opengeni-azure/gpt-live-1"),
     });
     expect(gptLiveConnectionsUrl(azure)).toBeNull();
   });
@@ -90,9 +89,9 @@ describe("Instant Connect routes", () => {
       profile("eu"),
       azureLiveEndpointProfile({
         endpoint: "https://voice.example.test",
-        apiKey: "k",
+        auth: { apiKey: "k" },
         deployment: "d",
-        capabilities: realtimeModelCapabilities(AZURE_LIVE_MODEL_ID),
+        capabilities: realtimeModelCapabilities("opengeni-azure/gpt-live-1"),
       }),
     ]) {
       const error = await createGptLiveWebrtcSession({
@@ -197,7 +196,14 @@ describe("connection tickets", () => {
     expect(
       instantConnectTicketCodec(["secret-b", "secret-a"], binding).open(ticket),
     ).not.toBeNull();
-    expect(codec.open(`${ticket.slice(0, -2)}AA`)).toBeNull();
+    // One changed bit, wherever it is. (Writing fixed characters over the end
+    // now and then writes what was already there.)
+    const sealed = Buffer.from(ticket, "base64url");
+    for (const index of [0, sealed.length >> 1, sealed.length - 1]) {
+      const altered = Buffer.from(sealed);
+      altered[index]! ^= 1;
+      expect(codec.open(altered.toString("base64url"))).toBeNull();
+    }
     expect(codec.open("not a ticket!")).toBeNull();
   });
 

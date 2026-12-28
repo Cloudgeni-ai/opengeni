@@ -29,17 +29,6 @@ export function sandboxCommandOutput(result: unknown): string {
     .join("\n");
 }
 
-/** Return stdout exactly once for machine parsing. */
-export function sandboxCommandStdout(result: unknown): string {
-  if (typeof result === "string") return sandboxCommandOutput(result);
-  if (!result || typeof result !== "object") return "";
-  const candidate = result as { output?: unknown; stdout?: unknown };
-  if (typeof candidate.stdout === "string" && candidate.stdout.length > 0) {
-    return candidate.stdout;
-  }
-  return typeof candidate.output === "string" ? candidate.output : "";
-}
-
 export function sandboxCommandStillRunning(result: unknown): boolean {
   if (typeof result === "string") return /Process running with session ID \d+/u.test(result);
   if (!result || typeof result !== "object") return false;

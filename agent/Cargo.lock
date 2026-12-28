@@ -1971,7 +1971,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "opengeni-agent"
-version = "0.1.179"
+version = "0.1.184"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -1988,6 +1988,7 @@ dependencies = [
  "opengeni-agent-platform",
  "opengeni-agent-proto",
  "opengeni-agent-stream",
+ "opengeni-agent-tls",
  "opengeni-agent-update",
  "opengeni-agent-windows-ffi",
  "prost",
@@ -2003,6 +2004,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -2020,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-files-ffi"
-version = "0.1.179"
+version = "0.1.184"
 
 [[package]]
 name = "opengeni-agent-harness"
@@ -2045,7 +2047,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-linux-ffi"
-version = "0.1.179"
+version = "0.1.184"
 dependencies = [
  "libc",
  "signal-hook-registry",
@@ -2054,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-macos-ffi"
-version = "0.1.179"
+version = "0.1.184"
 dependencies = [
  "accessibility-sys",
  "block2",
@@ -2073,7 +2075,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-pipewire-ffi"
-version = "0.1.179"
+version = "0.1.184"
 dependencies = [
  "libc",
  "thiserror 2.0.20",
@@ -2081,7 +2083,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-platform"
-version = "0.1.179"
+version = "0.1.184"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2095,6 +2097,7 @@ dependencies = [
  "opengeni-agent-linux-ffi",
  "opengeni-agent-macos-ffi",
  "opengeni-agent-proto",
+ "opengeni-agent-tls",
  "opengeni-agent-windows-ffi",
  "portable-pty",
  "prost",
@@ -2114,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-proto"
-version = "0.1.179"
+version = "0.1.184"
 dependencies = [
  "prost",
  "prost-build",
@@ -2123,13 +2126,14 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-stream"
-version = "0.1.179"
+version = "0.1.184"
 dependencies = [
  "async-trait",
  "bytes",
  "futures-util",
  "opengeni-agent-platform",
  "opengeni-agent-proto",
+ "opengeni-agent-tls",
  "prost",
  "rand 0.8.7",
  "thiserror 2.0.20",
@@ -2139,13 +2143,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "opengeni-agent-tls"
+version = "0.1.184"
+dependencies = [
+ "rustls",
+ "rustls-native-certs",
+ "tokio",
+ "tracing",
+ "webpki-roots 1.0.10",
+]
+
+[[package]]
 name = "opengeni-agent-update"
-version = "0.1.179"
+version = "0.1.184"
 dependencies = [
  "blake3",
  "hex",
  "minisign-verify",
  "opengeni-agent-proto",
+ "opengeni-agent-tls",
  "reqwest",
  "rustix 1.1.4",
  "self-replace",
@@ -2160,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-windows-ffi"
-version = "0.1.179"
+version = "0.1.184"
 dependencies = [
  "thiserror 2.0.20",
  "uds_windows",
@@ -2169,7 +2185,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-computer-native"
-version = "0.1.179"
+version = "0.1.184"
 dependencies = [
  "arboard",
  "async-lock",
@@ -2202,7 +2218,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-relay"
-version = "0.1.179"
+version = "0.1.184"
 dependencies = [
  "async-trait",
  "axum",

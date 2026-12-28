@@ -31,6 +31,7 @@ import type {
   ResolvedSidebarItem,
   SidebarLayoutChange,
   SidebarLiveListKind,
+  SidebarLayoutResponse,
 } from "@opengeni/sdk";
 import { agentInitialsAvatar } from "@opengeni/contracts";
 import {
@@ -45,6 +46,7 @@ import {
 import { AppsPlacementSubmenu } from "@opengeni/react/app/components/rail/session-browse-order-controls";
 import { appsPlacementChange } from "@/components/sidebar-layout/apps-placement-change";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { AppAvatar } from "@opengeni/react/app/components/artifacts/app-avatar";
 import { SessionAvatar } from "@opengeni/react/app/components/session/session-avatar";
 import { Button } from "@opengeni/react/ui/button";
 import { ConfirmDialog } from "@opengeni/react/ui/confirm-dialog";
@@ -65,10 +67,11 @@ import { userErrorText } from "@opengeni/react/ui/api-error";
 import { Field, TextInput } from "@opengeni/react/ui/field";
 import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
 import { PageHeader } from "@opengeni/react/ui/page-header";
+import { RetryLink } from "@opengeni/react/ui/retry-button";
 import { Section } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
-import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
+import { listedApp, useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { inAppLinkPath } from "@/components/sidebar-layout/in-app-link";
 import { IconMenu, SidebarIcon } from "@/components/sidebar-layout/sidebar-icons";
@@ -98,6 +101,7 @@ function itemIcon(
   item: ResolvedSidebarItem,
   hasPage: (pathname: string) => boolean,
   workspaceId: string,
+  layout: SidebarLayoutResponse,
 ) {
   const className = "size-4 shrink-0 text-fg-muted";
   if ((item.type === "app" || item.type === "link" || item.type === "group") && item.icon)
@@ -120,7 +124,14 @@ function itemIcon(
       <ArrowUpRightIcon aria-hidden="true" className={className} />
     );
   if (item.type === "live_list") return <ListIcon aria-hidden="true" className={className} />;
-  return <AppWindowIcon aria-hidden="true" className={className} />;
+  return (
+    <AppAvatar
+      app={{ id: item.appId, title: item.label, avatar: listedApp(layout, item.appId)?.avatar }}
+      workspaceId={workspaceId}
+      size="xs"
+      fallback={<AppWindowIcon aria-hidden="true" className={className} />}
+    />
+  );
 }
 
 function itemDetail(item: ResolvedSidebarItem): string | null {
@@ -193,6 +204,7 @@ function ItemRow({
   indent,
   scope,
   workspaceId,
+  layout,
   onChange,
 }: {
   item: ResolvedSidebarItem;
@@ -205,6 +217,8 @@ function ItemRow({
   indent?: boolean;
   scope: Scope;
   workspaceId: string;
+  /** Names the apps' own icons. */
+  layout: SidebarLayoutResponse;
   onChange: (changes: SidebarLayoutChange[]) => void;
 }) {
   const router = useRouter();
@@ -224,7 +238,7 @@ function ItemRow({
           : "flex min-h-12 items-center gap-3 py-2"
       }
     >
-      {itemIcon(item, (path) => pathHasAppPage(router, path), workspaceId)}
+      {itemIcon(item, (path) => pathHasAppPage(router, path), workspaceId, layout)}
       {renaming ? (
         <div className="min-w-0 flex-1">
           <RenameField
@@ -321,11 +335,14 @@ function ItemRows({
   items,
   scope,
   workspaceId,
+  layout,
   onChange,
 }: {
   items: ResolvedSidebarItem[];
   scope: Scope;
   workspaceId: string;
+  /** Names the apps' own icons. */
+  layout: SidebarLayoutResponse;
   onChange: (changes: SidebarLayoutChange[]) => void;
 }) {
   const rows: ReactNode[] = [];
@@ -343,6 +360,7 @@ function ItemRows({
         groups={groups}
         scope={scope}
         workspaceId={workspaceId}
+        layout={layout}
         onChange={onChange}
       />,
     );
@@ -359,6 +377,7 @@ function ItemRows({
             indent
             scope={scope}
             workspaceId={workspaceId}
+            layout={layout}
             onChange={onChange}
           />,
         ),
@@ -905,6 +924,7 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
                 items={items}
                 scope={effectiveScope}
                 workspaceId={workspaceId}
+                layout={layout}
                 onChange={onChange}
               />
             </Section>
@@ -916,16 +936,14 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
         ) : failed ? (
           <p className="text-sm text-fg-muted">
             {"Couldn't load the sidebar. "}
-            <button type="button" className="og-link" onClick={reload}>
-              Try again
-            </button>
+            <RetryLink onRetry={reload} />
           </p>
         ) : null}
         {effectiveScope === "personal" && layout && layout.hidden.length > 0 ? (
           <Section title="Hidden" variant="group">
             {layout.hidden.map(({ item }) => (
               <div key={item.id} className="flex min-h-12 items-center gap-3 py-2">
-                {itemIcon(item, (path) => pathHasAppPage(router, path), workspaceId)}
+                {itemIcon(item, (path) => pathHasAppPage(router, path), workspaceId, layout)}
                 <div className="min-w-0 flex-1 truncate text-sm font-medium text-fg">
                   {item.label}
                 </div>

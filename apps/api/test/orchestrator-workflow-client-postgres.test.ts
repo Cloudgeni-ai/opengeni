@@ -152,6 +152,44 @@ describe("API workflow client composition", () => {
     expect(created).toEqual([]);
   });
 
+  test("a verification whose run failed can be started again; a running one is left alone", async () => {
+    if (!shared) return;
+    const composed = await createOrchestratorApiWorkflowClient({
+      settings: testSettings({ dbSchema: shared.schema, orchestrator: "postgres" }),
+      db: client!.db,
+      temporal: async () => fakeTemporal([]),
+      engines: engines.postgresOnly,
+      handoverSweepIntervalMs: 0,
+    });
+    const jobs = `${orchestratorJobsSchema(shared.schema)}.job`;
+    const count = async () => {
+      const [row] = await shared!.admin.unsafe<{ count: number }[]>(
+        `select count(*)::int as count from ${jobs}`,
+      );
+      return row!.count;
+    };
+    try {
+      await shared.admin.unsafe(`delete from ${jobs}`);
+      const changeId = crypto.randomUUID();
+      const start = async () =>
+        await composed.client.startRigVerification({
+          workspaceId: "11111111-1111-4111-8111-111111111111",
+          changeId,
+          workflowId: `rig-verification-change-${changeId}-attempt-1`,
+        });
+      await start();
+      await start();
+      expect(await count()).toBe(1);
+      await shared.admin.unsafe(
+        `update ${jobs} set state = 'failed', started_on = now(), completed_on = now()`,
+      );
+      await start();
+      expect(await count()).toBe(2);
+    } finally {
+      await composed.close();
+    }
+  });
+
   // Review (PR #8574 round 12, r4914518928): the dormant API's Temporal
   // starter did not look at the Postgres engine's retained runs, so a
   // manual trigger retried after its workspace moved back to Temporal (and

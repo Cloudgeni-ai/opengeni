@@ -111,6 +111,32 @@ function approvalResolver(approvalRaw: string) {
 }
 
 describe("createCredentialEnvironment", () => {
+  test("a skipped entry tells this turn's own limit from an unavailable password manager", async () => {
+    const raw = ref("Company/Key");
+    const skippedFor = async (attemptLimit?: number) => {
+      const { credentials } = environmentFor(profile([["API_KEY", raw]]), {
+        ...createStaticSecretResolver(VALUES),
+        async resolve() {
+          throw new SecretReferenceError([
+            {
+              raw,
+              code: "provider_rate_limited",
+              message: "limited",
+              ...(attemptLimit === undefined ? {} : { attemptLimit }),
+            },
+          ]);
+        },
+      });
+      return (await credentials.forCommand(SHELL)).notes;
+    };
+    expect(await skippedFor(50)).toEqual([
+      "credential profile skipped API_KEY (this turn has used its 50 password manager requests)",
+    ]);
+    expect(await skippedFor()).toEqual([
+      "credential profile skipped API_KEY (password manager unavailable)",
+    ]);
+  });
+
   test("resolves every entry into the command environment", async () => {
     const { credentials } = environmentFor(
       profile([

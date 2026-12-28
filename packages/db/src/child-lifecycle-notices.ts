@@ -16,6 +16,7 @@ import {
   type HumanInputQuestion,
   secretUseApprovalIdFromQuestionId,
 } from "@opengeni/contracts";
+import type { StoredSessionAdmissionBlock } from "./session-admission-block";
 import {
   capacityWaitProviderName,
   capacityWaitResetText,
@@ -78,6 +79,27 @@ export function childRequiresActionDedupeKey(input: {
   turnGeneration: number;
 }): string {
   return `${CHILD_LIFECYCLE_DEDUPE_PREFIX.requiresAction}:${input.childSessionId}:${input.turnId}:${input.turnGeneration}`;
+}
+
+/**
+ * One notice for each time a message can't go on, and cause: a block that an
+ * access change releases and the next start puts back is not news to the
+ * parent. Once the message has run, a later block is.
+ */
+export function childAdmissionBlockedDedupeKey(input: {
+  childSessionId: string;
+  turnId: string;
+  turnGeneration: number;
+  reason: StoredSessionAdmissionBlock["reason"];
+}): string {
+  return `${CHILD_LIFECYCLE_DEDUPE_PREFIX.requiresAction}:${input.childSessionId}:${input.turnId}:admission:${input.reason}:${input.turnGeneration}`;
+}
+
+/** A `child_requires_action` of a child that can't start: there is nothing to answer. */
+export function isChildAdmissionBlockedNotice(
+  payload: Pick<ChildRequiresActionPayload, "requests" | "truncated">,
+): boolean {
+  return payload.requests.length === 0 && !payload.truncated;
 }
 
 export function childRequiresActionResolvedDedupeKey(input: {
@@ -296,6 +318,22 @@ export function childRequiresActionSummary(
     );
   }
   return lines.join(" ");
+}
+
+const CHILD_ADMISSION_BLOCKED: Record<StoredSessionAdmissionBlock["reason"], string> = {
+  initiator_membership_required:
+    "the person its message was sent for no longer has access to this workspace. A workspace admin can restore their access, and the worker then starts by itself.",
+  personal_resource_grant_required:
+    "it needs a person's approval to use a personal machine or another personal resource. They can give it in the worker's chat, and the worker then starts by itself.",
+  database_claim_rejected:
+    "the server refused its message. The worker's chat says more, and a person can try again there.",
+};
+
+export function childAdmissionBlockedSummary(
+  childSessionId: string,
+  reason: StoredSessionAdmissionBlock["reason"],
+): string {
+  return `Worker ${childSessionId} can't start: ${CHILD_ADMISSION_BLOCKED[reason]} No result comes until then.`;
 }
 
 export function childRequiresActionResolvedSummary(

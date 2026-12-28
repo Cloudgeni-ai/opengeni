@@ -1,4 +1,4 @@
-import { forgetAllComposerOperations } from "./hooks/use-composer";
+import { forgetAllComposerOperations } from "./hooks/use-composer/operation-memory";
 import { forgetAllHumanInputDrafts } from "./human-input-draft-store";
 
 /**

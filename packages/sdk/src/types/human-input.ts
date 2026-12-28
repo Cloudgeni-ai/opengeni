@@ -123,6 +123,17 @@ export type SubmitHumanInputResponseRequest =
    */
   | { outcome: "skipped"; agentDecides?: true | undefined };
 
+/**
+ * The connected vault the reader chose for new secrets. Only me answers to
+ * `questionIds` go there; an item their Private vault already has stays there.
+ * `problem` says why it can't take them now; nothing is saved elsewhere instead.
+ */
+export type HumanInputNewSecretsVault = {
+  name: string;
+  questionIds: string[];
+  problem: "not_available_here" | "not_in_chat_list" | "read_only" | "needs_sign_in" | null;
+};
+
 export type SessionHumanInputRequest = {
   id: string;
   workspaceId: string;
@@ -141,6 +152,8 @@ export type SessionHumanInputRequest = {
   questions: HumanInputQuestion[];
   /** Allowed destinations for a pending secret answer under this reader's authority. */
   secretSaveTargets?: HumanInputSecretSaveTo[] | undefined;
+  /** Where this reader's Only me answers go, when they chose a connected vault for new secrets. */
+  newSecretsVault?: HumanInputNewSecretsVault | undefined;
   allowSkip: boolean;
   response: HumanInputResponse | null;
   respondedBy: string | null;

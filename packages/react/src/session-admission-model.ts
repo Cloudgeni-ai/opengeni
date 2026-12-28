@@ -305,11 +305,12 @@ export function sessionAdmissionShowsMachineAccess(
  * Words for a saved message waiting for approval to use the chat's personal
  * machine. The owner gets "Allow for this chat", which starts it right away
  * (or when a paused chat is resumed); everyone else learns who can allow it
- * and that it then starts by itself.
+ * and that it then starts by itself. When the machine is turned off in this
+ * workspace, the notice says that instead.
  */
 export function sessionAdmissionMachineAccessCopy(
   t: OpenGeniText,
-  access: Pick<SessionMachineAccess, "machineName" | "ownerName" | "isOwner">,
+  access: Pick<SessionMachineAccess, "machineName" | "ownerName" | "isOwner" | "turnedOffHere">,
   options: {
     canAllowHere?: boolean;
     /** Paused: allowing it starts nothing until the chat is resumed. */
@@ -322,6 +323,9 @@ export function sessionAdmissionMachineAccessCopy(
   } = {},
 ): SessionAdmissionCopy {
   const machine = access.machineName;
+  const title = access.turnedOffHere
+    ? t("sessionAdmission.machineOffTitle")
+    : t("sessionAdmission.machineAccessTitle");
   if (access.isOwner) {
     // Without the button here, the owner allows it from the machine's settings.
     const canAllowHere = options.canAllowHere ?? true;
@@ -333,16 +337,20 @@ export function sessionAdmissionMachineAccessCopy(
         ? t("sessionAdmission.machineAccessOwnerSettingsPausedNext")
         : t("sessionAdmission.machineAccessOwnerSettingsNext");
     return {
-      title: t("sessionAdmission.machineAccessTitle"),
-      body: t("sessionAdmission.machineAccessBody", { machine }),
+      title,
+      body: access.turnedOffHere
+        ? t("sessionAdmission.machineOffBody", { machine })
+        : t("sessionAdmission.machineAccessBody", { machine }),
       next: options.shared ? `${next} ${t("sessionAdmission.machineAccessSharedNote")}` : next,
       action: canAllowHere ? t("sessionAdmission.allowForThisChat") : null,
     };
   }
   const owner = access.ownerName?.trim() || t("sessionAdmission.theMachineOwner");
   return {
-    title: t("sessionAdmission.machineAccessTitle"),
-    body: t("sessionAdmission.machineAccessOthersBody", { owner, machine }),
+    title,
+    body: access.turnedOffHere
+      ? t("sessionAdmission.machineOffBody", { machine })
+      : t("sessionAdmission.machineAccessOthersBody", { owner, machine }),
     next: t("sessionAdmission.machineAccessOthersNext", { owner }),
     action: null,
   };

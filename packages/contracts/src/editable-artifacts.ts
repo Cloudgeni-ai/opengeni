@@ -16,6 +16,9 @@ export const EDITABLE_ARTIFACT_COMMAND_MAX_BYTES = 4 * 1024 * 1024;
 export const EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES = 512;
 /** Largest durable snapshot every supported browser/WASM client can open. */
 export const EDITABLE_ARTIFACT_PRODUCT_MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
+/** Entries in each list of cells an import note names, and characters in each entry. */
+export const EDITABLE_ARTIFACT_IMPORT_FORMULA_MAX_CELLS = 30;
+export const EDITABLE_ARTIFACT_IMPORT_FORMULA_CELL_MAX_CHARACTERS = 128;
 export const EDITABLE_ARTIFACT_INTENT_MAX_CAUSAL_ACTORS = 1_024;
 export const EDITABLE_ARTIFACT_INTENT_MAX_UNDO_TARGETS = 10_000;
 
@@ -472,4 +475,57 @@ class BinaryReader {
       throw new TypeError("truncated editable artifact intent");
     }
   }
+}
+
+/** Cells and ranges such as `Budget!D2:D50`, and how many further cells are not listed. */
+export type EditableArtifactImportFormulaCells = Readonly<{
+  cells: readonly string[];
+  more: number;
+}>;
+
+/**
+ * Cells of an imported workbook that the editable copy holds differently. It does not hold the
+ * formula of `saved` ones, which hold the value saved in the file, or of `empty` ones, which had
+ * none there. `dates` ones hold, as text, a date the file does not write clearly.
+ */
+export type EditableArtifactImportFormulaValues = Readonly<{
+  saved: EditableArtifactImportFormulaCells;
+  empty: EditableArtifactImportFormulaCells;
+  /** Absent when there are none, and from older servers. */
+  dates?: EditableArtifactImportFormulaCells;
+}>;
+
+/** Reads the cells an import note names; undefined when there are none or they are malformed. */
+export function parseEditableArtifactImportFormulaValues(
+  value: unknown,
+): EditableArtifactImportFormulaValues | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  const saved = parseImportFormulaCells(record.saved);
+  const empty = parseImportFormulaCells(record.empty);
+  const dates = parseImportFormulaCells(record.dates);
+  if (!saved || !empty) return undefined;
+  if (dates?.cells.length) return Object.freeze({ saved, empty, dates });
+  return saved.cells.length + empty.cells.length > 0 ? Object.freeze({ saved, empty }) : undefined;
+}
+
+function parseImportFormulaCells(value: unknown): EditableArtifactImportFormulaCells | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { cells, more } = value as Record<string, unknown>;
+  if (
+    !Array.isArray(cells) ||
+    cells.length > EDITABLE_ARTIFACT_IMPORT_FORMULA_MAX_CELLS ||
+    !cells.every(
+      (cell): cell is string =>
+        typeof cell === "string" &&
+        cell.length > 0 &&
+        cell.length <= EDITABLE_ARTIFACT_IMPORT_FORMULA_CELL_MAX_CHARACTERS,
+    ) ||
+    typeof more !== "number" ||
+    !Number.isSafeInteger(more) ||
+    more < 0
+  ) {
+    return undefined;
+  }
+  return Object.freeze({ cells: Object.freeze([...cells]), more });
 }

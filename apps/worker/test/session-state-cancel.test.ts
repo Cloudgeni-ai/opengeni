@@ -221,6 +221,49 @@ describe("session-state interrupt settlement", () => {
     });
   });
 
+  test.each([
+    ["never confirms", () => new Promise<void>(() => undefined)],
+    ["refuses", () => Promise.reject(new Error("broker unavailable"))],
+  ])(
+    "a broker that %s the live event does not hold back the cancellation",
+    async (_case, publish) => {
+      const published = mock(publish);
+      const warned = mock(() => undefined);
+      const activities = createSessionStateActivities(
+        async () =>
+          ({
+            db: fakeDb,
+            bus: { publish: async () => undefined },
+            settings: {},
+            observability: { warn: warned },
+            wakeSessionWorkflow: null,
+          }) as any,
+        {
+          settleSessionAttemptInterruptions: mock(async () => ({
+            action: "paused",
+            events: [{ type: "turn.recovery.requested" }],
+          })) as any,
+          publishDurableSessionEvents: published,
+          countQueuedTurns: mock(async () => 0),
+          recordTurnsQueuedGauge: mock(() => undefined),
+        },
+      );
+
+      const settled = activities.settleSessionInterruptions({
+        accountId: "account-1",
+        workspaceId: "workspace-1",
+        sessionId: "session-1",
+        attemptId: "attempt-1",
+        workflowId: "workflow-1",
+        turnId: "turn-1",
+      });
+
+      expect(await Promise.race([settled, Bun.sleep(1_000)])).toEqual({ action: "paused" });
+      expect(published).toHaveBeenCalledTimes(1);
+      expect(warned).toHaveBeenCalledTimes(_case === "refuses" ? 1 : 0);
+    },
+  );
+
   test("persists and publishes an exact activity-owned quiescence proof", async () => {
     quiescenceReceipts.length = 0;
     publishedEvents.length = 0;

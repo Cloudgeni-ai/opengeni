@@ -5,6 +5,7 @@ import {
 import { LatencyMode, ReasoningEffort } from "@opengeni/contracts";
 import {
   getComposerDraftInTransaction,
+  recordTurnAppActionGrant,
   requireSession,
   SessionRealtimeDelegationRefusedError,
   withWorkspaceSubjectSessionActivityRls,
@@ -14,11 +15,13 @@ import {
 import { HTTPException } from "hono/http-exception";
 
 import type { AccessGrantAuthorization } from "../access";
+import { resolveTurnAppActionGrant } from "../app-action-turn-grant";
 import { resolveTurnBillingOrigin } from "../billing-origin";
 import type { ApiRouteDeps } from "../dependencies";
 import { isWorkspaceCustomModelId } from "../model-catalog";
 import { admitPromptModel, requireActiveCustomModelAtCommit } from "./prompt-model-admission";
-import { initiatingHumanForAllowance, modelUnavailableHttpException } from "./sessions";
+import { initiatingHumanForAllowance } from "./sessions/initiator";
+import { modelUnavailableHttpException } from "./sessions/model-policy";
 
 /** The reason to tell the person when an error refuses the request; null for a fault to retry. */
 function refusalReason(error: unknown): string | null {
@@ -97,14 +100,39 @@ export async function resolveRealtimeDelegationAdmission(
       initiator: { kind: "subject", subjectId },
     });
     await promptModel.requireFunding(initiatingHumanSubjectId);
+    // The call's owner is speaking, signed in: the turn is theirs, with the
+    // same access as a message they type.
+    const appActionGrant = await resolveTurnAppActionGrant(deps, {
+      grant,
+      authorization,
+      workspaceId,
+    });
+    // That check counted one run, before the transaction. One sync can accept
+    // several delegations, so each later one is checked again inside it, where
+    // the runs accepted before it are visible, as a typed message's check sees
+    // the messages sent before it.
+    let accepted = 0;
     return {
       selection,
       turnExecutionPolicy,
       billingOrigin,
       captureTurnAuthority: async (tx, turnId) => {
         await input.captureTurnAuthority?.(tx, turnId);
+        if (appActionGrant)
+          await recordTurnAppActionGrant(tx, {
+            accountId,
+            workspaceId,
+            turnId,
+            grant: appActionGrant,
+          });
+        const afterOtherAcceptedWork = accepted++ > 0;
         await refusing(() =>
-          promptModel.requireAcceptedFunding(tx, { sessionId, turnId }, initiatingHumanSubjectId),
+          promptModel.requireAcceptedFunding(
+            tx,
+            { sessionId, turnId },
+            initiatingHumanSubjectId,
+            afterOtherAcceptedWork,
+          ),
         );
       },
       ...(model !== session.model && isWorkspaceCustomModelId(settings, model)

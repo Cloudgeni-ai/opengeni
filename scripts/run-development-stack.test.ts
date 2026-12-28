@@ -4,6 +4,51 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+test("the prerequisite check says when a first start may still need rustup", async () => {
+  const root = await mkdtemp(join(tmpdir(), "opengeni-launcher-check-"));
+  try {
+    await mkdir(join(root, "scripts"));
+    for (const script of ["dev-stack-project.sh", "dev-stack-backend.sh"]) {
+      await writeFile(
+        join(root, "scripts", script),
+        await readFile(new URL(`./${script}`, import.meta.url)),
+      );
+    }
+    const runner = join(root, "runner.ts");
+    await writeFile(
+      runner,
+      `
+      import { runDevelopmentStack } from ${JSON.stringify(new URL("./run-development-stack.ts", import.meta.url).href)};
+      process.exitCode = await runDevelopmentStack(${JSON.stringify(root)}, { checkOnly: true, checkPrerequisites: async () => {}, findTool: () => process.env.TEST_RUSTUP ?? null });
+    `,
+    );
+    const check = async (rustup?: string) => {
+      const child = Bun.spawn([process.execPath, "--no-env-file", runner], {
+        cwd: root,
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: root,
+          TMPDIR: root,
+          ...(rustup ? { TEST_RUSTUP: rustup } : {}),
+          OPENGENI_DEV_BACKEND: "native",
+          OPENGENI_COMPOSE_PROJECT: `launch-check-${randomUUID()}`,
+          OPENGENI_OBJECT_STORAGE_FIXTURE: "garage",
+        },
+        stdout: "pipe",
+        stderr: "inherit",
+      });
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(output).toContain("prerequisites are satisfied");
+      return output;
+    };
+    expect(await check()).toContain("rustup is not installed");
+    expect(await check("/usr/bin/rustup")).not.toContain("rustup");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
 test("a second launcher cannot mutate runtime state; termination permits restart", async () => {
   const root = await mkdtemp(join(tmpdir(), "opengeni-launcher-test-"));
   const children: ReturnType<typeof Bun.spawn>[] = [];

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import type { SandboxSessionLike } from "@openai/agents/sandbox";
 import { sandboxCommandExitCode, sandboxCommandOutput } from "./command-result";
-import { TurnSandboxCommandCancelledError } from "./turn-tool-cancellation";
+import { TurnSandboxCommandCancelledError } from "./turn-tool-cancellation/types";
 import {
   MANAGED_SHELL_TOOLS_TARGETS,
   SHELL_TOOLS_NOTICES_FILE,

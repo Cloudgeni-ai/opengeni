@@ -1,5 +1,5 @@
 import type { Session, SessionListLatestTurn } from "@opengeni/contracts";
-import { Param, type SQL, inArray, sql } from "drizzle-orm";
+import { Param, type SQL, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, rawRows } from "../database";
 import { anyOf } from "../sql-arrays";
@@ -339,11 +339,14 @@ export async function sessionTreeStatsForSessions(
     sql`
       select listed.id
       from unnest(${new Param(uniqueRootIds)}::uuid[]) as listed(id)
-      where exists (
-        select 1 from ${schema.sessions} child
+      -- LIMIT keeps this one probe per root: as a semi-join it read every
+      -- sub-chat of a workspace much larger than the average one.
+      cross join lateral (
+        select from ${schema.sessions} child
         where child.workspace_id = ${workspaceId}
           and child.parent_session_id = listed.id
-      )
+        limit 1
+      ) child
     `,
   );
   if (parentRows.length === 0) return new Map();
@@ -546,11 +549,18 @@ export async function sessionTreeStatsForSessions(
               sql`numbered.id`,
             )} else false end as awaits_person
           from numbered
-          left join ${schema.sessionPins} personal
-            on ${subjectId ?? null}::text is not null
-           and personal.workspace_id = ${workspaceId}
-           and personal.subject_id = ${subjectId ?? null}
-           and personal.session_id = numbered.id
+          -- By the full key: a plan for the average person would match by
+          -- person alone and reread all of a busy person's rows each time.
+          left join lateral (
+            select state.session_id, state.actively_working, state.manually_unread_through,
+              state.acknowledged_sequence
+            from ${schema.sessionPins} state
+            where ${subjectId ?? null}::text is not null
+              and state.workspace_id = ${workspaceId}
+              and state.subject_id = ${subjectId ?? null}
+              and state.session_id = numbered.id
+            offset 0
+          ) personal on true
           where numbered.ordinal <= ${SESSION_TREE_STATS_MAX_DESCENDANTS + 1}
             and numbered.depth > 0
         )
@@ -705,7 +715,7 @@ export async function sessionRequiresActionSinceForSessions(
         min(${schema.sessionTurns.updatedAt}) as "since"
       from ${schema.sessionTurns}
       where ${schema.sessionTurns.workspaceId} = ${workspaceId}
-        and ${inArray(schema.sessionTurns.sessionId, uniqueIds)}
+        and ${anyOf(schema.sessionTurns.sessionId, uniqueIds)}
         and ${schema.sessionTurns.status} = 'requires_action'
       group by ${schema.sessionTurns.sessionId}
     `,

@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
+import { dirname, resolve } from "node:path";
 import * as t from "oxc-parser";
 
 export type RuntimeLoader = "js" | "jsx" | "ts" | "tsx";
@@ -66,4 +69,34 @@ function isNode(value: unknown): value is t.Node {
   return (
     typeof value === "object" && value !== null && "type" in value && typeof value.type === "string"
   );
+}
+
+/** The npm package a specifier needs installed, or null for a file or a built-in. */
+export function packageOfSpecifier(specifier: string): string | null {
+  if (/^[./#]/u.test(specifier) || isBuiltin(specifier)) return null;
+  if (/^(?:node:|bun(?::|$)|data:|https?:)/u.test(specifier)) return null;
+  const parts = specifier.split("/");
+  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
+}
+
+/**
+ * Every declaration file a consumer's type checker opens from these entries.
+ * Packages also ship declarations for internal modules that no export reaches.
+ */
+export function reachableDeclarationFiles(entries: Iterable<string>): Set<string> {
+  const files = new Set(entries);
+  // A Set visits files added while it is iterated, so this follows every import.
+  for (const file of files) {
+    for (const specifier of declarationModuleSpecifiers(readFileSync(file, "utf8"), file)) {
+      if (!specifier.startsWith(".")) continue;
+      const target = resolve(dirname(file), specifier);
+      const declaration = [
+        target.replace(/\.js$/u, ".d.ts"),
+        `${target}.d.ts`,
+        `${target}/index.d.ts`,
+      ].find((path) => path.endsWith(".d.ts") && existsSync(path));
+      if (declaration) files.add(declaration);
+    }
+  }
+  return files;
 }

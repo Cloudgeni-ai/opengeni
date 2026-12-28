@@ -98,7 +98,6 @@ describe("compact session view on the live local workspace route (API fixture)",
         mutationStarted: boolean;
         /** The server refuses the archive (something keeps the chat live). */
         blockArchive?: boolean;
-        retentionRequests?: Array<Record<string, unknown>>;
         readOnly?: boolean;
         adminOnly?: boolean;
         permissionMode?: "legacy" | "explicit";
@@ -252,8 +251,6 @@ describe("compact session view on the live local workspace route (API fixture)",
       if (archiveFixture && path.endsWith(`/sessions/${archiveFixture.root.id}/retention`)) {
         const fixture = archiveFixture;
         const request = route.request().postDataJSON();
-        fixture.retentionRequests ??= [];
-        fixture.retentionRequests.push(request);
         fixture.blockArchive = request.keepLive === true;
         return json({ ...fixture.root, retention: { keepLive: request.keepLive === true } });
       }
@@ -262,12 +259,16 @@ describe("compact session view on the live local workspace route (API fixture)",
         const request = route.request().postDataJSON();
         fixture.archiveRequests ??= [];
         fixture.archiveRequests.push(request);
-        if (request.archived && fixture.blockArchive) {
+        if (
+          request.archived &&
+          fixture.blockArchive &&
+          !request.confirmKeepLive?.includes(fixture.root.id)
+        ) {
           return json(
             {
               code: "session_archive_blocked",
               message:
-                "This chat can't be archived. \"Keep this chat active\" is on. Turn it off in the chat's Settings tab first.",
+                'This chat can\'t be archived. "Never archive automatically" is on for this chat.',
               blockers: [{ kind: "keep_live", sessionId: fixture.root.id }],
             },
             409,
@@ -730,7 +731,7 @@ describe("compact session view on the live local workspace route (API fixture)",
     expect(archiveFixture.archiveRequests).toEqual([{ archived: true }]);
   }, 45_000);
 
-  test("a chat kept active brings the chat back and offers to turn it off and archive", async () => {
+  test("a chat that is never archived automatically is archived in one step", async () => {
     const root = { ...rows[0]!, title: "Keep me", archived: false, archivedAt: null };
     archiveFixture = {
       root,
@@ -752,20 +753,13 @@ describe("compact session view on the live local workspace route (API fixture)",
       .getByRole("button", { name: "Archive session", exact: true })
       .and(page.locator(`[data-session-actions="${root.id}"]`))
       .click();
-    const refusal = page.locator("[data-sonner-toast]").filter({
-      hasText: "Couldn't archive the chat.",
-    });
-    await refusal.getByText("“Keep this chat active” is on.", { exact: true }).waitFor();
-    // An expected refusal: no status code or request reference, one action.
-    expect(await refusal.innerText()).not.toMatch(/API 409|Reference/u);
-    await rootRow.waitFor();
-    expect(archiveFixture.mutationStarted).toBe(false);
-
-    await refusal.getByRole("button", { name: "Turn off and archive", exact: true }).click();
     await page.getByText("Archived “Keep me”", { exact: true }).waitFor();
-    expect(archiveFixture.retentionRequests).toEqual([{ keepLive: false }]);
-    expect(archiveFixture.archiveRequests).toEqual([{ archived: true }, { archived: true }]);
+    expect(archiveFixture.archiveRequests).toEqual([
+      { archived: true },
+      { archived: true, confirmKeepLive: [root.id] },
+    ]);
     expect(archiveFixture.mutationStarted).toBe(true);
+    expect(await page.getByText("Couldn't archive the chat.").count()).toBe(0);
   }, 45_000);
 
   for (const permissionMode of ["legacy", "explicit"] as const)

@@ -67,8 +67,11 @@ the EU host, where neither is documented or verified yet.
   a `us` or `eu` region, set under Models › Voice. Paid by the workspace,
   never billed in credits. Keys are stored like other connection secrets and
   never logged; broker errors carry no request, header or provider body.
-- **Azure** (`opengeni-azure/gpt-live-1`): unchanged; its request body is
-  byte-identical to before.
+- **Azure** (`opengeni-azure/gpt-live-1` and `opengeni-azure/gpt-live-1.2`): the
+  deployment's own resource, with its key or its Microsoft Entra identity, one
+  Azure deployment per version. Both send the same voice-only request body
+  (`model`, `instructions`, `audio.output.voice`, `delegation`). Settings:
+  [`transcription.md`](../transcription.md#hosted-realtime-voice).
 - **Codex subscription**: stays its own transport (WebRTC V3), unchanged.
 
 `gpt-live-1` is not offered on the OpenAI API because OpenAI deprecated it.

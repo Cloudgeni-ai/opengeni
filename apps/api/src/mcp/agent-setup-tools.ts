@@ -40,6 +40,27 @@ export function isAgentSetupChat(
   return !!facts?.startedByPerson && readyMadeAgentSetup(facts.agentSetup);
 }
 
+const agentSetupPlanSaveInput = {
+  plan: z
+    .string()
+    // Windows and old Mac line breaks as `\n`, as the setup's own saves do.
+    .overwrite((text) => text.replace(/\r\n?/g, "\n"))
+    .trim()
+    .max(AGENT_SETUP_PLAN_MAX_LENGTH)
+    .superRefine((text, ctx) => {
+      const issue = agentSetupPlanTextIssue(text);
+      if (issue) ctx.addIssue({ code: "custom", message: issue });
+    })
+    .nullable()
+    .describe("The plan, in plain text; null removes it."),
+  revision: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe("Only when a refusal names one: the setup revision the plan was written for."),
+};
+
 export function registerAgentSetupTools(input: {
   server: McpServer;
   deps: ApiRouteDeps;
@@ -56,26 +77,7 @@ export function registerAgentSetupTools(input: {
     "agent_setup_plan_save",
     {
       description: `Save the plan you propose for the agent this chat sets up. The person sees it above the setup's review and approves it with Turn on, which adds it to the agent's Instructions; saving never turns the agent on. Saving again replaces it; null removes it. Plain text, at most ${AGENT_SETUP_PLAN_MAX_LENGTH} characters.`,
-      inputSchema: {
-        plan: z
-          .string()
-          // Windows and old Mac line breaks as `\n`, as the setup's own saves do.
-          .overwrite((text) => text.replace(/\r\n?/g, "\n"))
-          .trim()
-          .max(AGENT_SETUP_PLAN_MAX_LENGTH)
-          .superRefine((text, ctx) => {
-            const issue = agentSetupPlanTextIssue(text);
-            if (issue) ctx.addIssue({ code: "custom", message: issue });
-          })
-          .nullable()
-          .describe("The plan, in plain text; null removes it."),
-        revision: z
-          .number()
-          .int()
-          .min(0)
-          .optional()
-          .describe("Only when a refusal names one: the setup revision the plan was written for."),
-      },
+      inputSchema: agentSetupPlanSaveInput,
     },
     async ({ plan, revision: basis }) => {
       await authorize();

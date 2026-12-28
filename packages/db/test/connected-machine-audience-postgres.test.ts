@@ -7,6 +7,8 @@ import postgres from "postgres";
 import { sql } from "drizzle-orm";
 import {
   acceptOrganizationInvitation,
+  appendSessionEvents,
+  appendSessionEventsForTurnAttempt,
   changeMachineAudience,
   claimSessionWorkForAttempt,
   createDb,
@@ -28,6 +30,7 @@ import {
   type MachineAudienceItem,
   type MachineAudiencePreviewRecord,
 } from "../src/index";
+import { deadlockCount, raceBehindRowLock } from "./helpers/lock-race";
 
 // Who can use a Connected Machine (Workspace or Only me) changes in place: the
 // same enrollment, sandbox, credentials and live connection stay, so chats,
@@ -745,6 +748,33 @@ describe("changing who can use a Connected Machine in place", () => {
     expect(notices?.count).toBe(0);
   }, 120_000);
 
+  test("a person's notice goes under the chat they were last active in", async () => {
+    const org = await organization();
+    const machine = await workspaceMachine(org);
+    const earlier = await chatOnMachine(org, machine, org.member, "workspace_shared", "Earlier");
+    const later = await chatOnMachine(org, machine, org.member, "workspace_shared", "Later");
+    // New activity in the earlier chat. An event advances the chat's event
+    // cursor, not its sessions row (2113).
+    await Bun.sleep(20);
+    await appendSessionEvents(client.db, org.workspaceId, earlier.id, [
+      { type: "session.title_set", payload: { title: "Earlier, now active", source: "agent" } },
+    ]);
+    const listed = previewOf(await preview(org, machine, { target: "only_me" }));
+    expect(listed.summary).toMatchObject({ movedOffChats: 2, notifiedPeople: 1 });
+    const changed = await change(org, machine, {
+      target: "only_me",
+      expectedGeneration: listed.generation,
+    });
+    expect(changed.outcome).toBe("changed");
+    const notices = await shared.admin<Array<{ sessionId: string }>>`
+      select session_id::text as "sessionId" from opengeni_private.inbox_items
+      where account_id = ${org.accountId} and kind = 'notification'
+        and recipient_subject_id = ${org.member}
+        and source_key like 'connected-machine-audience:%'`;
+    expect(notices.map((notice) => notice.sessionId)).toEqual([earlier.id]);
+    expect(later.id).not.toBe(earlier.id);
+  }, 120_000);
+
   test("an admin narrows the machine for another member", async () => {
     const org = await organization();
     const machine = await workspaceMachine(org);
@@ -852,6 +882,50 @@ describe("changing who can use a Connected Machine in place", () => {
       where attempt_id = ${turn.attemptId}`;
     expect(interruptions?.count).toBe(0);
   }, 120_000);
+
+  // The change stops the turn through an interruption that references the
+  // attempt, and its chat update writes the event cursor. A stream-delta append
+  // takes the cursor, then the turn and the attempt, and its session lock does
+  // not keep the change out.
+  for (const appendFirst of [false, true]) {
+    test(`stopping a streaming turn does not deadlock with its append (${appendFirst ? "append" : "change"} first)`, async () => {
+      const org = await organization();
+      const machine = await workspaceMachine(org);
+      const chat = await chatOnMachine(org, machine, org.member, "workspace_shared", "Team build");
+      const turn = await runTurn(org, chat.id);
+      const { generation } = await machineRow(machine.enrollmentId);
+      const narrow = async () =>
+        await change(org, machine, { target: "only_me", expectedGeneration: generation });
+      const append = async () =>
+        await appendSessionEventsForTurnAttempt(
+          client.db,
+          org.workspaceId,
+          chat.id,
+          turn.turnId,
+          turn.executionGeneration,
+          turn.attemptId,
+          [{ type: "agent.message.delta", payload: { text: "streamed delta" } }],
+        );
+      const before = await deadlockCount(shared.admin);
+      const [first, second] = await raceBehindRowLock(shared.admin, {
+        // The change writes the wake between the interruption and the chat.
+        hold: async (holder) =>
+          appendFirst
+            ? await holder`select 1 from session_turns where id = ${turn.turnId} for update`
+            : await holder`
+                select 1 from session_workflow_wake_outbox where session_id = ${chat.id}
+                for update`,
+        first: appendFirst ? append : narrow,
+        second: appendFirst ? narrow : append,
+      });
+      expect(await deadlockCount(shared.admin)).toBe(before);
+      expect([first.ok, second.ok]).toEqual([true, true]);
+      expect((appendFirst ? second : first) as unknown).toMatchObject({
+        value: { outcome: "changed", stoppedAttemptIds: [turn.attemptId] },
+      });
+      expect(await attachedSandbox(chat.id)).toBeNull();
+    }, 120_000);
+  }
 
   test("the same computer connected a second time blocks; a removed record is retired", async () => {
     const org = await organization();

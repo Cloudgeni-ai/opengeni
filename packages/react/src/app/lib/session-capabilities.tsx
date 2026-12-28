@@ -115,6 +115,9 @@ const OPENGENI_GROUPS: CapabilityGroupDefinition[] = [
       tool === "bot_template_save" ||
       tool === "notify_user" ||
       tool === "call_user" ||
+      tool === "decision_card" ||
+      tool === "task_set" ||
+      tool === "task_read" ||
       tool === "notification_withdraw" ||
       tool === "inbox_tidy" ||
       tool === "wait_for_input" ||

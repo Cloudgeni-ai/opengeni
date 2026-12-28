@@ -1,9 +1,9 @@
 import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import {
-  normalizeOrganizationAccessPolicy,
+  organizationAccessPolicyToStore,
+  readStoredOrganizationAccessPolicy,
   type OrganizationAccessPolicy,
   type OrganizationWorkspaceScope,
-  type Permission,
 } from "@opengeni/contracts";
 import { withRlsContext, type Database } from "./database";
 import {
@@ -56,9 +56,8 @@ export function personalApiKeyAccess(
 ): OrganizationAccessPolicy {
   const workspaceScope: OrganizationWorkspaceScope =
     row.workspaceScope === "selected" ? { kind: "selected", workspaceIds } : { kind: "all" };
-  return normalizeOrganizationAccessPolicy({
-    preset: "custom",
-    permissions: (row.ownerPermissions ?? []) as Permission[],
+  return readStoredOrganizationAccessPolicy({
+    permissions: row.ownerPermissions ?? [],
     workspaceScope,
   });
 }
@@ -117,7 +116,7 @@ export async function createPersonalApiKey(
   },
 ): Promise<PersonalApiKeyRecord> {
   return await withRlsContext(db, { accountId: input.accountId, workspaceId: null }, async (tx) => {
-    const access = normalizeOrganizationAccessPolicy(input.access);
+    const access = organizationAccessPolicyToStore(input.access);
     await validatePersonalApiKeyWorkspaceScope(tx, input.accountId, access.workspaceScope);
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`personal-api-key:${input.accountId}:${input.ownerSubjectId}`}, 0))`,

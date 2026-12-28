@@ -330,7 +330,7 @@ function conversationCandidateRows(input: {
  * them: at most `limit` rows per type are read. The type list is one array
  * parameter, so the statement text does not grow with it.
  */
-function typedCandidateRows(input: {
+export function typedCandidateRows(input: {
   scope: readonly SQL[];
   includeTypes: readonly SessionEventType[];
   descending: boolean;
@@ -398,6 +398,38 @@ export async function readSessionEventStorageGapEnd(
     const next = row?.next === null || row?.next === undefined ? null : Number(row.next);
     const last = row?.last === null || row?.last === undefined ? after : Number(row.last);
     return Math.max(after, next === null ? last : next - 1);
+  });
+}
+
+/**
+ * As readSessionEventStorageGapEnd, for many gaps in one read: how far past
+ * each `after` storage holds nothing, at most up to the event at `before`. A
+ * gap that no stored event follows stays as it is, so nobody resumes past the
+ * newest event.
+ */
+export async function readSessionEventStorageGapEnds(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  gaps: readonly { after: number; before: number }[],
+): Promise<Map<number, number>> {
+  if (gaps.length === 0) return new Map();
+  const list = (side: "after" | "before") =>
+    `{${gaps.map((gap) => Math.min(POSTGRES_INT_MAX, Math.floor(gap[side]))).join(",")}}`;
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const rows = await rawRows<{ after: number; through: number }>(
+      scopedDb,
+      sql`select gap.after, least(next.sequence, gap.before) - 1 as through
+        from unnest(${list("after")}::int[], ${list("before")}::int[]) as gap(after, before)
+        cross join lateral (
+          select min(e.sequence) as sequence from session_events e
+          where e.workspace_id = ${workspaceId}::uuid
+            and e.session_id = ${sessionId}::uuid
+            and e.sequence > gap.after
+        ) next
+        where least(next.sequence, gap.before) - 1 > gap.after and next.sequence is not null`,
+    );
+    return new Map(rows.map((row) => [Number(row.after), Number(row.through)]));
   });
 }
 

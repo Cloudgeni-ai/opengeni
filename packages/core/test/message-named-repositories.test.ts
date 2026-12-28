@@ -15,7 +15,8 @@ import { testSettings } from "@opengeni/testing/settings";
 import { submitComposerDraftForRequest } from "../src/application/composer-submit";
 import { getHumanComposerDraft, saveHumanComposerDraft } from "../src/application/session-commands";
 import type { MessageNamedRepositoryResolver } from "../src/domain/message-named-repositories";
-import { acceptSessionUserMessage, createSessionForRequest } from "../src/domain/sessions";
+import { acceptSessionUserMessage } from "../src/domain/sessions/accept-message";
+import { createSessionForRequest } from "../src/domain/sessions/create";
 
 /*
  * Regression (production, December 2026): a person pasted

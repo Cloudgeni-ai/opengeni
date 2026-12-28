@@ -25,6 +25,7 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 
 import { rawRows, withRlsContext, withWorkspaceRls, type Database } from "./database";
+import { type PrivateSubjectId, privateSubjectFromRow, privateSubjectSql } from "./private-subject";
 import { nestedErrorRecords, nestedPostgresSqlState } from "./persistence-errors";
 
 export type AgentHome = { accountId: string; workspaceId: string };
@@ -299,7 +300,7 @@ export function agentSlackAvatar(agent: {
   return agentInitialsAvatar(agent.name, agent.id);
 }
 
-function viewerFilter(viewerSubjectId: string | null): SQL {
+function viewerFilter(viewerSubjectId: PrivateSubjectId | null): SQL {
   return viewerSubjectId === null
     ? sql`a.visibility = 'workspace'`
     : sql`(a.visibility = 'workspace' or a.owner_subject_id = ${viewerSubjectId})`;
@@ -316,7 +317,7 @@ export async function listAgents(
   db: Database,
   home: AgentHome,
   input: {
-    viewerSubjectId: string | null;
+    viewerSubjectId: PrivateSubjectId | null;
     filter?: "all" | "yours";
     /** Also read each current revision's content. */
     withContent?: boolean;
@@ -943,31 +944,6 @@ export async function putAgentSlackInstall(
   }
 }
 
-/**
- * Stop an agent answering in one Slack installation. Its channel routes, user
- * states, intro records and suggestions there go with it, and that
- * installation's threads and proposals lose their link to it. The agent, its
- * chats and its other installations stay.
- */
-export async function deleteAgentSlackInstall(
-  db: Database,
-  home: AgentHome,
-  input: { agentId: string; connectionId: string },
-): Promise<boolean> {
-  return await withRlsContext(db, home, async (tx) => {
-    const agent = await lockAgent(tx, home, input.agentId);
-    if (!agent) return false;
-    const install = (await installsOf(tx, home, agent.id)).find(
-      (candidate) => candidate.connectionId === input.connectionId,
-    );
-    if (!install) return false;
-    await tx.execute(sql`delete from agent_slack_installs where id = ${install.id}::uuid`);
-    await tx.execute(sql`update agents set version = version + 1, updated_at = now()
-      where id = ${agent.id}::uuid and workspace_id = ${home.workspaceId}::uuid`);
-    return true;
-  });
-}
-
 // --- Chats ---------------------------------------------------------------
 
 export type AgentChatRecord = {
@@ -1000,7 +976,7 @@ export async function listAgentChats(
   home: AgentHome,
   input: {
     agentId: string;
-    viewerSubjectId: string | null;
+    viewerSubjectId: PrivateSubjectId | null;
     filter: "yours" | "everyone";
     sharedOnly?: boolean;
     /**
@@ -1125,18 +1101,6 @@ export async function listAgentChats(
       updatedAt: date(row.updated_at),
     }));
   });
-}
-
-/**
- * The agent a chat was started with: `sessions.agent_id`, or for a chat an
- * older release started in Slack, the agent its Slack interaction names.
- * Null for an ordinary chat.
- */
-export async function getSessionAgentId(
-  db: Database,
-  input: { workspaceId: string; sessionId: string },
-): Promise<string | null> {
-  return (await readSessionAgentRef(db, input))?.agentId ?? null;
 }
 
 /** A chat bound to an Only me agent stays Only me. */
@@ -1497,7 +1461,7 @@ export async function resolveWorkspaceAgentRef(
   home: AgentHome,
   input: {
     ref: string;
-    viewerSubjectId: string | null;
+    viewerSubjectId: PrivateSubjectId | null;
     /** Only agents anyone in the organization can use (an open Slack chat). */
     organizationAccessOnly?: boolean;
   },
@@ -1721,6 +1685,8 @@ export async function getSessionAgentMemoryState(
     /** The session row itself is Only me (a Slack DM's row is shared). */
     onlyMe: boolean;
     ownerSubjectId: string | null;
+    /** An Only me chat's owner while their Only me things may be read, else null. */
+    privateSubject: PrivateSubjectId | null;
     memoryOff: boolean;
     slackDm: boolean;
   };
@@ -1731,6 +1697,7 @@ export async function getSessionAgentMemoryState(
       agent_id: string | null;
       visibility: string;
       owner_subject_id: string | null;
+      private_subject: string | null;
       memory_scope: string;
       dm_owner: string | null;
     }>(
@@ -1740,6 +1707,11 @@ export async function getSessionAgentMemoryState(
       sql`select s.account_id::text as account_id,
           ${nearestSessionAgentIdSql(input.workspaceId, input.sessionId)}::text as agent_id,
           s.visibility, s.owner_subject_id, s.memory_scope,
+          case when s.visibility = 'user_private' then ${privateSubjectSql({
+            accountId: sql`s.account_id`,
+            workspaceId: input.workspaceId,
+            subjectId: sql`s.owner_subject_id`,
+          })} end as private_subject,
           (select p.owning_subject_id from slack_interactions p
             where p.workspace_id = s.workspace_id
               and p.session_reservation_id = s.root_session_id
@@ -1756,6 +1728,7 @@ export async function getSessionAgentMemoryState(
     private: onlyMe || row.dm_owner !== null,
     onlyMe,
     ownerSubjectId: onlyMe ? row.owner_subject_id : (row.dm_owner ?? row.owner_subject_id),
+    privateSubject: privateSubjectFromRow(row.private_subject),
     memoryOff: row.memory_scope === "off",
     // Its saves land in workspace scope: neither Only me nor Memory scope user.
     slackDm: row.dm_owner !== null && !onlyMe && row.memory_scope !== "user",

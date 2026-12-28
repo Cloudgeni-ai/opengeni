@@ -3,7 +3,7 @@ import type { Permission } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
 import { requireAccessContext, type ApiRouteDeps } from "@opengeni/core";
 import { summarizeNangoUsage, withAccountRls } from "@opengeni/db";
-import { requireSelectedAccount } from "./billing";
+import { requireSelectedAccount } from "./billing-stripe";
 import { oauthCallbackBrowser } from "../integrations/oauth-browser-binding";
 import {
   completeNangoConnect,

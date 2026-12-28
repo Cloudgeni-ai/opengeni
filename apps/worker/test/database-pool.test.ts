@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { parseSync } from "oxc-parser";
 import {
   observeDatabasePool,
   TURN_WORKER_DATABASE_WARM_CONNECTIONS,
@@ -11,6 +13,31 @@ test("the turn worker keeps warm connections by default; the control worker none
   expect(workerDatabaseWarmConnections("control", {})).toBe(0);
   expect(workerDatabaseWarmConnections("turn", { workerDatabaseWarmConnections: 0 })).toBe(0);
   expect(workerDatabaseWarmConnections("control", { workerDatabaseWarmConnections: 2 })).toBe(2);
+});
+
+/** Each `createDb` call's `max` option in a worker source file, as written. */
+function poolMaxima(path: string): (string | undefined)[] {
+  const text = readFileSync(new URL(path, import.meta.url), "utf8");
+  const maxima: (string | undefined)[] = [];
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== "object") return;
+    if (Array.isArray(value)) return value.forEach(visit);
+    const node = value as any;
+    if (node.type === "CallExpression" && node.callee.name === "createDb") {
+      const max = node.arguments[1].properties.find((option: any) => option.key?.name === "max");
+      maxima.push(max && text.slice(max.value.start, max.value.end));
+    }
+    Object.values(node).forEach(visit);
+  };
+  const parsed = parseSync(path, text);
+  expect(parsed.errors).toEqual([]);
+  visit(parsed.program);
+  return maxima;
+}
+
+test("the configured maximum sizes the worker's pool, and readiness keeps its own connection", () => {
+  expect(poolMaxima("../src/index.ts")).toEqual(["settings.workerDatabasePoolMax", "1"]);
+  expect(poolMaxima("../src/activity-services.ts")).toEqual(["settings.workerDatabasePoolMax"]);
 });
 
 test("pool observations become counters and histograms in seconds", () => {

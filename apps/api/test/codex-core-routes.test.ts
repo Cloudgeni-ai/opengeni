@@ -953,6 +953,12 @@ describe("organization Codex routes", () => {
       connectionId: CONNECTION,
       enabled: false,
       expectedVersion: 3,
+      // A verified person proof that names nothing more specific.
+      audit: {
+        subjectId: orgAdmin.subjectId,
+        source: "agent",
+        principalKind: "delegated_person",
+      },
     });
     expect(wakes).toEqual([{ accountId: ACCOUNT, reason: "core_codex_allocator_changed" }]);
     mock("setSubscriptionCoreCodexAllocator", async () => ({

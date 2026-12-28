@@ -13,6 +13,7 @@ import {
   isXaiSubscriptionRateLimitDiagnostic,
   XaiSubscriptionStreamIdleTimeoutError,
   XaiSubscriptionStreamingTerminalError,
+  XaiSubscriptionStreamInterruptedError,
 } from "./errors";
 import { normalizeXaiResponseEventJson, normalizeXaiSubscriptionRequestBody } from "./normalize";
 import { hasMeaningfulXaiOutput } from "./meaningful-output";
@@ -539,7 +540,7 @@ async function normalizeResponse(
               status: response.status,
               ...providerRequestIdFields(response.headers),
             });
-            closeStream();
+            errorStream(new XaiSubscriptionStreamInterruptedError(audit.requestId));
             return;
           }
           if (enqueued) return;
@@ -614,7 +615,8 @@ function sseProgress(block: string): SseProgress {
         return { valid: false, eventType: null, terminal: null, payload: null };
       }
       const type = rawType;
-      if (type === "response.completed") {
+      // The Agents SDK accepts either event as a finished response.
+      if (type === "response.completed" || type === "response.done") {
         return { valid: true, eventType: type, terminal: "completed", payload };
       }
       if (
@@ -650,6 +652,12 @@ function boundedTerminalErrorField(
     value: `${new TextDecoder().decode(encoded.subarray(0, prefixEnd))}${TERMINAL_ERROR_TRUNCATION_MARKER}`,
     truncated: true,
   };
+}
+
+function recordOrNull(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 function terminalErrorSource(
@@ -701,9 +709,16 @@ function xaiSseTerminalError(
       : eventType === "response.incomplete"
         ? "response_incomplete"
         : "response_error";
+  const terminalResponse = recordOrNull(
+    recordOrNull(normalizeXaiResponseEventJson(progress.payload).value)?.response,
+  );
+  const incompleteReason = boundedTerminalErrorField(
+    recordOrNull(terminalResponse?.incomplete_details)?.reason,
+    MAX_TERMINAL_ERROR_FIELD_BYTES,
+  ).value;
   const fallbackMessage =
     eventType === "response.incomplete"
-      ? "The SuperGrok response was incomplete"
+      ? `The SuperGrok response was incomplete${incompleteReason ? ` (${incompleteReason})` : ""}`
       : eventType === "response.failed"
         ? "The SuperGrok response failed"
         : "The SuperGrok response stream reported an error";
@@ -722,7 +737,7 @@ function xaiSseTerminalError(
   headers.set("x-should-retry", "false");
   headers.delete("content-length");
   headers.delete("content-encoding");
-  return new XaiSubscriptionStreamingTerminalError({
+  const error = new XaiSubscriptionStreamingTerminalError({
     message,
     code,
     eventType,
@@ -731,6 +746,23 @@ function xaiSseTerminalError(
     diagnosticTruncated: eventTypeField.truncated || codeField.truncated || messageField.truncated,
     headers,
   });
+  const usage = recordOrNull(terminalResponse?.usage);
+  if (usage) {
+    // The provider bills these tokens, and this event never reaches the
+    // model. Not enumerable, so no log or stored failure copies it.
+    Object.defineProperty(error, "terminalResponse", {
+      value: {
+        id: terminalResponse?.id,
+        status:
+          eventType === "response.incomplete" || terminalResponse?.status === "incomplete"
+            ? "incomplete"
+            : "failed",
+        usage,
+      },
+      enumerable: false,
+    });
+  }
+  return error;
 }
 
 /**

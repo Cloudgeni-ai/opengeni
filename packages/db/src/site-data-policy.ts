@@ -205,21 +205,6 @@ export function writeSiteDataPath(
   return root;
 }
 
-/** Deterministic JSON (sorted object keys) for unique-value hashing. */
-export function canonicalSiteDataJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalSiteDataJson).join(",")}]`;
-  if (typeof value === "object" && value !== null) {
-    return `{${Object.keys(value)
-      .sort()
-      .map(
-        (key) =>
-          `${JSON.stringify(key)}:${canonicalSiteDataJson((value as Record<string, unknown>)[key])}`,
-      )
-      .join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
 export function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

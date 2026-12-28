@@ -5,7 +5,7 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createDb, type DbClient } from "../src/database";
-import { inspectRuntimeDatabasePosture } from "../src/runtime-posture";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 // The readiness table inventory reports, per table, which of SELECT, INSERT,
 // UPDATE and REFERENCES the runtime role holds on the table or on any column.

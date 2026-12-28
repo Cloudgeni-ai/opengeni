@@ -23,15 +23,13 @@ import {
   type SubscriptionCoreConnectionToken,
   type SubscriptionCoreOperationCandidate,
 } from "./subscription-core/operation-connections";
-import { subscriptionCorePersonalConnections } from "./subscription-core/personal-connections";
-import type { SubscriptionCoreTurnIdentity } from "./subscription-core/turns";
 import {
   subscriptionCoreOperations,
   type SubscriptionCoreConnectionCredential,
   type SubscriptionCoreConnectionCredentialLoad,
   type SubscriptionCoreConnectionRefreshDeps,
+  type SubscriptionCoreConnectionRefreshOutcome,
   type SubscriptionCoreOperationLeaseRef,
-  type SubscriptionCoreOperationLeaseResult,
   type SubscriptionCoreOperationScope,
 } from "./subscription-core/operations";
 import {
@@ -53,8 +51,6 @@ export {
 
 export type SubscriptionCoreCodexOperationScope = SubscriptionCoreOperationScope;
 export type SubscriptionCoreCodexOperationLeaseRef = SubscriptionCoreOperationLeaseRef;
-export type SubscriptionCoreCodexOperationLeaseResult = SubscriptionCoreOperationLeaseResult;
-
 const core = subscriptionCoreOperations(SUBSCRIPTION_CORE_CODEX);
 
 export const withOperationScope = core.withOperationScope;
@@ -85,8 +81,6 @@ export const renewSubscriptionCoreCodexOperationLease = core.renewSubscriptionCo
 export const releaseSubscriptionCoreCodexOperationLease =
   core.releaseSubscriptionCoreOperationLease;
 export const recordSubscriptionCoreCodexModelCatalog = core.recordSubscriptionCoreModelCatalog;
-export const recordSubscriptionCoreCodexUsageObservation =
-  core.recordSubscriptionCoreUsageObservation;
 export const resolveSubscriptionCoreCodexConnectionId = core.resolveSubscriptionCoreConnectionId;
 
 export type SubscriptionCoreCodexConnectionCredential = {
@@ -145,20 +139,16 @@ export async function loadSubscriptionCoreCodexConnectionCredential(
 
 export type SubscriptionCoreCodexConnectionRefreshOutcome =
   | { kind: "refreshed"; accessToken: string; refreshGeneration: number }
-  | { kind: "superseded" }
-  | { kind: "relogin"; message: string; marked: boolean }
-  | { kind: "refused" }
-  | { kind: "error"; error: unknown };
+  | Exclude<SubscriptionCoreConnectionRefreshOutcome, { kind: "refreshed" }>;
 
 export type SubscriptionCoreCodexConnectionRefreshDeps = SubscriptionCoreConnectionRefreshDeps & {
   refresh?: typeof refreshCodexToken;
 };
 
 /**
- * Rotate the connection's refresh token under the per-connection advisory
- * key. Authorization (live operation lease, scope, enabled cutover) happens
- * in begin, before the provider call; the rotated token is persisted
- * immediately after it returns.
+ * Rotate the connection's refresh token under its refresh lease.
+ * Authorization (live operation lease, scope) happens when the lease is
+ * claimed, before the provider call; the rotated token is stored on that lease.
  */
 export async function refreshSubscriptionCoreCodexConnectionCredential(
   db: Database,
@@ -395,42 +385,4 @@ export async function fetchSubscriptionCoreCodexUsage(
     default:
       return { usage: errorUsagePayload(), recovered: false };
   }
-}
-
-/**
- * Re-read `/wham/usage` for each exhausted shared Codex connection of the
- * workspace's pool not observed within `minIntervalMs`, through the same core
- * probe as `fetchSubscriptionCoreCodexUsage` (design 5.3, EP-N22). Returns
- * the connections whose exhaustion ended (the caller wakes waiters).
- */
-export async function refreshExhaustedSubscriptionCoreCodexQuota(
-  db: Database,
-  settings: Settings,
-  scope: Extract<SubscriptionCoreCodexOperationScope, { kind: "workspace" }>,
-  deps: Parameters<
-    ReturnType<typeof subscriptionCoreOperationConnections>["refreshExhaustedSubscriptionCoreQuota"]
-  >[3] = {},
-): Promise<string[]> {
-  return await subscriptionCoreOperationConnections(
-    SUBSCRIPTION_CORE_CODEX,
-  ).refreshExhaustedSubscriptionCoreQuota(db, settings, scope, deps);
-}
-
-/**
- * The same re-read for the personal Codex connections placement's personal
- * authorization admits for one exact accepted turn, each read as its owner.
- */
-export async function refreshExhaustedSubscriptionCoreCodexTurnPersonalQuota(
-  db: Database,
-  settings: Settings,
-  identity: SubscriptionCoreTurnIdentity,
-  deps: Parameters<
-    ReturnType<
-      typeof subscriptionCorePersonalConnections
-    >["refreshExhaustedSubscriptionCoreTurnPersonalQuota"]
-  >[3] = {},
-): Promise<string[]> {
-  return await subscriptionCorePersonalConnections(
-    SUBSCRIPTION_CORE_CODEX,
-  ).refreshExhaustedSubscriptionCoreTurnPersonalQuota(db, settings, identity, deps);
 }

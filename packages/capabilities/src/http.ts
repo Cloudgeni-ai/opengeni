@@ -1,4 +1,9 @@
-import { pinnedFetch, readResponseBodyBounded, type FetchLike } from "@opengeni/network";
+import {
+  pinnedFetch,
+  readResponseBodyBounded,
+  ResponseBodyLimitError,
+  type FetchLike,
+} from "@opengeni/network";
 
 import type { IntegrationTransport, PinnedIntegrationTransportOptions } from "./types";
 import { IntegrationInvocationError } from "./types";
@@ -44,7 +49,7 @@ export async function fetchIntegrationSourceDocument(
       response.status,
     );
   }
-  return await readResponseBodyBounded(response, maxBytes, "Integration source");
+  return await readCallBody(response, maxBytes, "Integration source", { mutates: false });
 }
 
 export function createPinnedIntegrationTransport(
@@ -106,11 +111,22 @@ function requestCouldHaveStarted(method: string | undefined): boolean {
   return normalized !== "GET" && normalized !== "HEAD" && normalized !== "OPTIONS";
 }
 
+export interface IntegrationCallRead {
+  /** Whether the call may have changed something at the provider. */
+  readonly mutates: boolean;
+  /** Whether the reply has no body by definition: its headers describe the one it left out. */
+  readonly headersOnly?: boolean;
+  /** Longest wait for the next part of the body. A steady download has no deadline. */
+  readonly idleTimeoutMs?: number;
+  readonly signal?: AbortSignal | undefined;
+}
+
 export async function readIntegrationResponse(
   response: Response,
   maxBytes = DEFAULT_INTEGRATION_RESPONSE_BYTES,
+  call: IntegrationCallRead = { mutates: false },
 ): Promise<{ data: unknown; contentType: string; bytes: number }> {
-  const body = await readResponseBodyBounded(response, maxBytes, "Integration response");
+  const body = await readCallBody(response, maxBytes, "Integration response", call);
   const contentType =
     response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (body.byteLength === 0) return { data: null, contentType, bytes: 0 };
@@ -122,7 +138,7 @@ export async function readIntegrationResponse(
       throw new IntegrationInvocationError(
         "response_json_invalid",
         "Integration returned invalid JSON",
-        "failed",
+        unreadableOutcome(response, call),
         false,
         response.status,
       );
@@ -154,6 +170,71 @@ export async function readIntegrationResponse(
       contentType,
       bytes,
     };
+  }
+}
+
+/**
+ * What an answer whose body can't be read says about the call. A change the
+ * provider did not refuse may have been made, so it must not look repeatable.
+ * A 408 is no refusal: a gateway also sends it after passing the change on.
+ */
+function unreadableOutcome(response: Response, call: IntegrationCallRead): "failed" | "unknown" {
+  const refused = response.status >= 400 && response.status < 500 && response.status !== 408;
+  return call.mutates && !refused ? "unknown" : "failed";
+}
+
+/** Read a call's body, giving up when no part of it arrives for the idle time. */
+async function readCallBody(
+  response: Response,
+  maxBytes: number,
+  label: string,
+  call: IntegrationCallRead,
+): Promise<Uint8Array> {
+  if (!response.body) return new Uint8Array();
+  if (call.headersOnly) {
+    await response.body.cancel().catch(() => undefined);
+    return new Uint8Array();
+  }
+  const idleTimeoutMs = call.idleTimeoutMs ?? DEFAULT_INTEGRATION_TIMEOUT_MS;
+  const stalled = new AbortController();
+  const stall = () => stalled.abort();
+  let timer = setTimeout(stall, idleTimeoutMs);
+  const body = response.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        clearTimeout(timer);
+        timer = setTimeout(stall, idleTimeoutMs);
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+  try {
+    return await readResponseBodyBounded(
+      new Response(body, { headers: response.headers }),
+      maxBytes,
+      label,
+      { signal: call.signal ? AbortSignal.any([call.signal, stalled.signal]) : stalled.signal },
+    );
+  } catch (error) {
+    if (error instanceof ResponseBodyLimitError) {
+      throw new IntegrationInvocationError(
+        "response_too_large",
+        `The provider's response is larger than the ${error.maxBytes}-byte limit; ask for less, for example a smaller page or fewer fields`,
+        unreadableOutcome(response, call),
+        false,
+        response.status,
+      );
+    }
+    const timedOut = stalled.signal.aborted && !call.signal?.aborted;
+    throw new IntegrationInvocationError(
+      timedOut ? "request_timeout" : "request_failed",
+      `Integration request ${timedOut ? "timed out" : "failed"} while reading its response`,
+      unreadableOutcome(response, call),
+      !call.mutates,
+      response.status,
+    );
+  } finally {
+    clearTimeout(timer);
   }
 }
 

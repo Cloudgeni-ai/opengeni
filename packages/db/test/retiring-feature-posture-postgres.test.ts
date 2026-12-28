@@ -7,13 +7,12 @@ import {
 import { createDb, type DbClient } from "../src/database";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import {
-  assertRuntimeDatabasePosture,
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-  RETIRING_FEATURE_TABLES,
-  RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES,
-} from "../src/runtime-posture";
+import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { RETIRING_SCOPED_KNOWLEDGE_ROUTINES } from "../src/runtime-posture/authority-routines";
+import { RETIRING_FEATURE_TABLES } from "../src/runtime-posture/retiring-features";
+import { RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES } from "../src/runtime-posture/target-schema-routines";
 
 let database: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -46,6 +45,9 @@ realTest("the restricted inspector observes the contracted retired schema", asyn
   expect(posture.tables.some((table) => table.name === "github_webhook_delivery_states")).toBe(
     true,
   );
+  // So are the tables of the first Knowledge store.
+  const names = new Set(posture.tables.map((table) => table.name));
+  expect(RETIRING_FEATURE_TABLES.scopedKnowledge.filter((name) => !names.has(name))).toEqual([]);
 });
 
 realTest(
@@ -68,6 +70,7 @@ realTest(
     for (const signature of RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES.filter(
       (name) =>
         name.includes("variable_set") ||
+        RETIRING_SCOPED_KNOWLEDGE_ROUTINES.has(name) ||
         name === "resolve_workspace_codex_subscription_source(uuid, uuid)" ||
         name === "capture_legacy_codex_turn_sources(uuid, uuid)",
     )) {
@@ -151,6 +154,15 @@ realTest(
         name.includes("variable_set"),
       )) {
         await owned.admin.unsafe(`DROP FUNCTION IF EXISTS ${signature} CASCADE`);
+      }
+      await owned.admin.unsafe(
+        `DROP TABLE ${RETIRING_FEATURE_TABLES.scopedKnowledge.join(", ")} CASCADE`,
+      );
+      await expect(
+        assertRuntimeDatabasePosture(runtime.db, { rlsStrategy: "force" }),
+      ).rejects.toThrow("knowledge_source_sync_lock_authority");
+      for (const signature of RETIRING_SCOPED_KNOWLEDGE_ROUTINES) {
+        await owned.admin.unsafe(`DROP FUNCTION ${signature}`);
       }
       await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
       await assertRuntimeDatabasePosture(runtime.db, { rlsStrategy: "force" });

@@ -109,6 +109,11 @@ export function BottomSheet(props: {
   accessibilityLabel: string;
   /** Cap as a fraction of the window height (default 0.85). */
   maxHeightRatio?: number | undefined;
+  /**
+   * The content runs down to the screen's edge and leaves room there itself, so
+   * a long list scrolls behind the home indicator and isn't cut off above it.
+   */
+  toEdge?: boolean | undefined;
   children: ReactNode;
 }) {
   const t = useOpenGeniText();
@@ -238,7 +243,7 @@ export function BottomSheet(props: {
             backgroundColor: c.bg,
             borderTopLeftRadius: 16,
             borderTopRightRadius: 16,
-            paddingBottom: Math.max(insets.bottom, 12),
+            paddingBottom: props.toEdge ? 0 : Math.max(insets.bottom, 12),
             transform: [{ translateY }],
             shadowColor: "#000",
             shadowOpacity: 0.12,

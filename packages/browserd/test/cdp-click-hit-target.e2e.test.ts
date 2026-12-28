@@ -6,7 +6,7 @@ import type { BrowserActionCommand, BrowserObservation } from "@opengeni/contrac
 import { BrowserInteractionController } from "@opengeni/interaction";
 import { AgentBrowserDriver, ManagedBrowserRunner } from "../src";
 import { CdpConnection } from "../src/cdp";
-import type { BrowserCdpConnection } from "../src/cdp-driver";
+import type { BrowserCdpConnection } from "../src/cdp-driver/types";
 
 const e2e = process.env.OPENGENI_BROWSERD_E2E === "1" ? test : test.skip;
 

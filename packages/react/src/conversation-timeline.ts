@@ -1,4 +1,4 @@
-import type { ComposerState } from "./hooks/use-composer";
+import type { ComposerState } from "./hooks/use-composer/types";
 import type { UseTurnQueueResult } from "./hooks/use-turn-queue";
 import type { TimelineItem, UserMessageItem } from "./timeline/types";
 import { OPTIMISTIC_MESSAGE_ID_PREFIX } from "./timeline/own-send";

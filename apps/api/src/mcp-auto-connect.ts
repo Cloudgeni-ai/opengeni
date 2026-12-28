@@ -79,11 +79,13 @@ import {
   type JWTPayload,
 } from "jose";
 import { z } from "zod";
+import { requireAgentEveryWorkspace } from "./http/acting-person";
 import { parseRequestBody } from "./http/request-body";
 import {
   authorizeOrganizationAdministrator,
   authorizeOrganizationIntegrationAdministration,
 } from "./routes/organization-integration-policy";
+import { ORGANIZATION_ID } from "./http/oauth-paths";
 
 /* ----------------------------------------------------------------------------
    MCP auto-connect (docs/mcp-surfaces.md, "Auto-connect").
@@ -659,20 +661,6 @@ export async function redeemIdJagGrant(
 
 /* ------------------------- Outbound: Opengeni's issuer ------------------------- */
 
-const ORGANIZATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-
-/** The organization's issuer paths, all public: they describe a public key. */
-export function isOrganizationIdentityIssuerPublicPath(pathname: string): boolean {
-  const match =
-    pathname.match(
-      /^\/v1\/organizations\/([^/]+)\/identity\/(?:\.well-known\/(?:openid-configuration|oauth-authorization-server)|jwks\.json)$/u,
-    ) ??
-    pathname.match(
-      /^\/\.well-known\/oauth-authorization-server\/v1\/organizations\/([^/]+)\/identity$/u,
-    );
-  return !!match && ORGANIZATION_ID.test(match[1]!.toLowerCase());
-}
-
 function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
   const issuerKey = async (c: Context) => {
     const accountId = (c.req.param("organizationId") ?? "").toLowerCase();
@@ -738,7 +726,7 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
     });
   app.post(`${base}/rotate`, async (c) => {
     c.header("cache-control", "private, no-store");
-    const actor = await authorizeAdministration(c, deps, true, true);
+    const actor = await authorizeTrustChange(c, deps, true);
     const authorize = async () => actor;
     const servedLive = identityIssuerServedLive(deps.settings);
     if (!servedLive) {
@@ -855,6 +843,20 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
 }
 
 /* --------------------------- Administration routes --------------------------- */
+
+/**
+ * A trusted issuer signs in any member of the organization, so changing one
+ * takes a credential that isn't limited to selected workspaces.
+ */
+async function authorizeTrustChange(
+  c: Context,
+  deps: ApiRouteDeps,
+  liveRole = false,
+): Promise<{ accountId: string; subjectId: string }> {
+  const actor = await authorizeAdministration(c, deps, true, liveRole);
+  requireAgentEveryWorkspace(c, "Organization sign-in trust");
+  return actor;
+}
 
 async function authorizeAdministration(
   c: Context,
@@ -1020,7 +1022,7 @@ function registerTrustedIssuerRoutes(
   app.post(path, async (c) => {
     enabled();
     c.header("cache-control", "private, no-store");
-    const actor = await authorizeAdministration(c, deps, true);
+    const actor = await authorizeTrustChange(c, deps);
     const payload = parseRequestBody(
       CreateMcpTrustedIssuerRequest,
       await c.req.json().catch(() => null),
@@ -1048,7 +1050,7 @@ function registerTrustedIssuerRoutes(
   app.patch(`${path}/:trustedIssuerId`, async (c) => {
     enabled();
     c.header("cache-control", "private, no-store");
-    const actor = await authorizeAdministration(c, deps, true);
+    const actor = await authorizeTrustChange(c, deps);
     const id = trustedIssuerId(c);
     const payload = parseRequestBody(
       UpdateMcpTrustedIssuerRequest,
@@ -1082,7 +1084,7 @@ function registerTrustedIssuerRoutes(
 
   app.delete(`${path}/:trustedIssuerId`, async (c) => {
     enabled();
-    const actor = await authorizeAdministration(c, deps, true);
+    const actor = await authorizeTrustChange(c, deps);
     const id = trustedIssuerId(c);
     const deleted = await administrationResponse(() =>
       deleteMcpTrustedIssuer(

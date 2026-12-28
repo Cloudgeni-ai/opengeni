@@ -327,6 +327,7 @@ async function readGitHubPersonalFeed(
         headers: {},
         events: [boundEvent(event, now)],
         match: eventMatchesTrigger,
+        createdGraceMs: SINCE_GRACE_MS,
       },
     });
     if (!recorded) throw new Error("The source was removed while its events were read");

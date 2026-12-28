@@ -29,7 +29,7 @@ import {
 import { DrizzleQueryError } from "drizzle-orm";
 import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
 import { createActivityTestHarness } from "../src/activities";
-import { settleRecordedModelUsage } from "../src/activities/agent-turn/model-usage";
+import { settleRecordedModelUsage } from "../src/activities/agent-turn/model-usage/settlement";
 import { POST_CLAIM_DATABASE_RECOVERY_FAILURE_TYPE } from "../src/activities/types";
 import type { ControlActivityServices } from "../src/activities/types";
 import { createGoalActivities } from "../src/activities/goals";

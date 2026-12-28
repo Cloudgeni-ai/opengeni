@@ -22,8 +22,6 @@ export const ORG_AGENT_RESOLVE_OUTCOMES = [
   "error",
   "other",
 ] as const;
-export type OrgAgentResolveOutcome = (typeof ORG_AGENT_RESOLVE_OUTCOMES)[number];
-
 export const ORG_AGENT_CREDENTIAL_SOURCES = [
   "credential_provider",
   "end_user_store",

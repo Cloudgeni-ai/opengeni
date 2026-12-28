@@ -1,3 +1,4 @@
+import { ORGANIZATION_WEBHOOK_LIMIT_PER_ORGANIZATION } from "@opengeni/contracts";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { rawRows, type Database, withAccountRls, withRlsContext } from "./database";
 import {
@@ -383,7 +384,7 @@ export async function rotateOrganizationWebhookSecret(
   });
 }
 
-export const ORGANIZATION_WEBHOOK_LIMIT = 10;
+export const ORGANIZATION_WEBHOOK_LIMIT = ORGANIZATION_WEBHOOK_LIMIT_PER_ORGANIZATION;
 export class OrganizationWebhookLimitError extends Error {
   constructor() {
     super(`an organization may have at most ${ORGANIZATION_WEBHOOK_LIMIT} webhooks`);
@@ -407,9 +408,13 @@ export async function listOrganizationWebhooks(
 export async function getOrganizationWebhook(
   db: Database,
   input: OrganizationIntegrationScope & { webhookId: string },
+  options: {
+    /** Hold the row still for the rest of the caller's transaction. */
+    forUpdate?: boolean;
+  } = {},
 ): Promise<OrganizationWebhookRow | null> {
   return withAccountRls(db, input.accountId, async (scopedDb) => {
-    const [row] = await scopedDb
+    const query = scopedDb
       .select()
       .from(organizationWebhooks)
       .where(
@@ -419,6 +424,7 @@ export async function getOrganizationWebhook(
         ),
       )
       .limit(1);
+    const [row] = await (options.forUpdate ? query.for("update") : query);
     return row ?? null;
   });
 }

@@ -167,6 +167,55 @@ test("interaction failure alert ignores websites that fail but keeps Opengeni's 
     ],
     0.375,
   );
+  // An offline machine is refused in both counters, as the API records it.
+  // Every group exists from the start, like the API's own.
+  const offline = (perMinute: Record<string, number>): Input[] => [
+    operations(
+      "failed",
+      "control_agent_offline",
+      Object.values(perMinute).reduce((sum, each) => sum + each, 0),
+    ),
+    ...["00", "01", "02", "03", "other"].map((group) => ({
+      series: `opengeni_interaction_offline_operations_total{namespace="fixture",release="fixture",environment="production",component="api",resource="browser",operation="act",machine_group="${group}"}`,
+      values: `0+${perMinute[group] ?? 0}x60`,
+    })),
+  ];
+  scenario(
+    "one offline machine asked again and again does not page",
+    [...offline({ "01": 40 }), operations("completed", "none", 5)],
+    false,
+  );
+  scenario("one offline machine does not page when nothing else ran", offline({ "01": 40 }), false);
+  // Three machines, the loudest left out: 2 of the 4 counted operations.
+  scenario(
+    "several machines offline at once page",
+    [...offline({ "00": 1, "01": 1, "02": 1 }), operations("completed", "none", 2)],
+    0.5,
+  );
+  scenario(
+    "a busy offline machine cannot hide the other machines",
+    [...offline({ "00": 1, "01": 40, "02": 1 }), operations("completed", "none", 2)],
+    0.5,
+  );
+  scenario(
+    "one browser failing for another reason still pages",
+    [operations("failed", "internal", 1), ...offline({}), operations("completed", "none", 1)],
+    0.5,
+  );
+  scenario(
+    "an offline machine cannot dilute other failures",
+    [
+      ...offline({ "01": 40 }),
+      operations("outcome_unknown", "timeout", 3),
+      operations("completed", "none", 5),
+    ],
+    0.375,
+  );
+  scenario(
+    "a cloud sandbox that is offline still pages",
+    [...offline({ other: 2 }), operations("completed", "none", 2)],
+    0.5,
+  );
   scenario(
     "fewer than five own failures in the window stay quiet",
     [

@@ -1,13 +1,14 @@
 //! The relay credential a stream presents when it registers.
 //!
-//! A Connected Machine's credential comes from its enrollment and is fixed
-//! for the life of its connection file ([`RelayCredential::fixed`]). An agent
+//! A Connected Machine's credential comes from its enrollment
+//! ([`RelayCredential::fixed`]) and is replaced when that renews. An agent
 //! in a compute sandbox has none at start: its host hands it a relay address
 //! and a short-lived producer token, and a fresh one before that expires
 //! ([`RelayCredential::pending`] then [`RelayCredential::set`]). Every
 //! registration, the first and each reconnect, takes one snapshot of the
-//! current credential, so a stream that reconnects after its token was
-//! replaced presents the new one.
+//! current credential. The relay ends a connection when the token it was given
+//! expires, so an open stream presents each replacement too
+//! ([`RelayCredential::replacement`]).
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -75,7 +76,7 @@ impl std::fmt::Debug for RelayCredential {
 }
 
 impl RelayCredential {
-    /// A credential that never changes: a Connected Machine's enrollment.
+    /// A credential known at the start: a Connected Machine's enrollment.
     #[must_use]
     pub fn fixed(url: impl Into<String>, token: impl Into<String>) -> Self {
         let credential = Self::pending();
@@ -96,10 +97,30 @@ impl RelayCredential {
         }
     }
 
-    /// Replaces the credential. Registrations waiting for one proceed with it;
-    /// streams already registered keep theirs until they reconnect.
+    /// Replaces the credential. Registrations waiting for one proceed with it,
+    /// and streams already registered present it on their open connection.
     pub fn set(&self, endpoint: RelayEndpoint) {
         self.latest.send_replace(Some(endpoint));
+    }
+
+    /// The latest credential, if any, usable or not (test-only).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn latest(&self) -> Option<RelayEndpoint> {
+        self.latest.borrow().clone()
+    }
+
+    /// Waits for a usable token for the relay at `url` other than `presented`.
+    pub async fn replacement(&self, url: &str, presented: &str) -> String {
+        let mut latest = self.latest.subscribe();
+        loop {
+            if let Some(endpoint) = latest.borrow_and_update().as_ref().filter(|endpoint| {
+                endpoint.url == url && endpoint.token != presented && endpoint.usable_at(now_ms())
+            }) {
+                return endpoint.token.clone();
+            }
+            // The sender lives in `self`, so this only waits.
+            let _ = latest.changed().await;
+        }
     }
 
     /// The credential to present now, waiting up to [`CREDENTIAL_WAIT`] for

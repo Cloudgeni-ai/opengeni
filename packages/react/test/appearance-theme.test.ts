@@ -23,6 +23,16 @@ import {
 } from "../src/appearance-theme";
 import { STOCK_COLOR_TOKENS } from "../src/lib/host-theme";
 
+/** The ground under `--og-color-hover` (tokens.css): fg at 6% (light) or 8% (dark). */
+function hoverWash(fg: string, ground: string, mode: "light" | "dark"): string {
+  const share = mode === "dark" ? 0.08 : 0.06;
+  const channel = (hex: string, at: number) => Number.parseInt(hex.slice(at, at + 2), 16);
+  return `#${[1, 3, 5]
+    .map((at) => Math.round(channel(fg, at) * share + channel(ground, at) * (1 - share)))
+    .map((value) => value.toString(16).padStart(2, "0"))
+    .join("")}`;
+}
+
 const MODES: ThemeMode[] = ["light", "dark"];
 // The curated accents plus custom colors at every extreme a picker allows.
 const ACCENTS = [
@@ -75,7 +85,11 @@ function readabilityFailures(
   };
   for (const text of ["fg", "fg-label", "fg-muted", "fg-subtle"]) {
     for (const ground of grounds) check(text, t(text), ground, 4.5);
-    if (text !== "fg-subtle") check(text, t(text), t("selection"), 4.5);
+    // Raised fills; subtle text is muted there.
+    if (text === "fg-subtle") continue;
+    const hovered = grounds.map((ground) => hoverWash(t("fg"), ground, mode));
+    for (const ground of [t("surface-3"), t("selection"), ...hovered])
+      check(text, t(text), ground, 4.5);
   }
   for (const ground of [...grounds, t("selection")]) check("accent", t("accent"), ground, 3);
   for (const ground of [...grounds, t("surface-3")]) {

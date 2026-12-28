@@ -482,7 +482,9 @@ export function parseSiteDataCsv(
       throw new SiteDataError("validation", `Import at most ${maxRows - 1} records at a time`);
     rows.push(row);
   };
-  for (let index = 0; index < text.length; index += 1) {
+  // Spreadsheet programs start a UTF-8 file with a byte-order mark; it is not
+  // part of the first column's name.
+  for (let index = text.startsWith("\uFEFF") ? 1 : 0; index < text.length; index += 1) {
     const char = text[index]!;
     if (quoted) {
       if (char === '"') {

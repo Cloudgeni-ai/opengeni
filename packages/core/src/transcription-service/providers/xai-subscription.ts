@@ -16,8 +16,8 @@ import {
 } from "@opengeni/db";
 import {
   XAI_CLIENT_MODE,
-  currentXaiClientVersion,
   XAI_PUBLIC_API_BASE_URL,
+  sendWithXaiClientVersion,
 } from "@opengeni/xai-subscription";
 import { workspaceXaiOperationAvailable } from "../../xai-operation-availability";
 import { transcribeOnSubscriptionCore } from "./subscription-core";
@@ -108,28 +108,30 @@ async function sendXaiTranscription(
     signal?: AbortSignal | undefined;
   },
 ): Promise<Response> {
-  const form = new FormData();
-  form.append(
-    "file",
-    new Blob([new Uint8Array(input.audio).buffer], { type: input.mimeType }),
-    input.filename,
-  );
-  return await fetchImpl(
-    TRANSCRIBE_URL,
-    longProviderRequest({
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "User-Agent": `opengeni/${currentXaiClientVersion()}`,
-        "x-grok-client-version": currentXaiClientVersion(),
-        "x-grok-client-identifier": "opengeni",
-        "x-grok-client-mode": XAI_CLIENT_MODE,
-        "x-grok-session-id": input.requestId,
-      },
-      body: form,
-      ...(input.signal ? { signal: input.signal } : {}),
-    }),
-  );
+  return await sendWithXaiClientVersion(async (clientVersion) => {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([new Uint8Array(input.audio).buffer], { type: input.mimeType }),
+      input.filename,
+    );
+    return await fetchImpl(
+      TRANSCRIBE_URL,
+      longProviderRequest({
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "User-Agent": `opengeni/${clientVersion}`,
+          "x-grok-client-version": clientVersion,
+          "x-grok-client-identifier": "opengeni",
+          "x-grok-client-mode": XAI_CLIENT_MODE,
+          "x-grok-session-id": input.requestId,
+        },
+        body: form,
+        ...(input.signal ? { signal: input.signal } : {}),
+      }),
+    );
+  });
 }
 
 export async function isXaiInvalidCredentialResponse(response: Response): Promise<boolean> {

@@ -15,9 +15,11 @@ import {
 } from "@opengeni/core";
 import {
   getSession,
+  ownPrivateSubject,
   requireWorkspace,
   resolveWorkspaceAgentRef,
   type AgentRecord,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 import * as z4 from "zod/v4";
 
@@ -53,21 +55,24 @@ export type DelegationCallerChat = {
   /** A Slack DM: its saves land in workspace Knowledge, not Memory. */
   slackDm?: boolean;
   ownerSubjectId: string | null;
+  /** An Only me chat's owner while their Only me agents may run, else null. */
+  privateSubject: PrivateSubjectId | null;
 };
 
 /**
  * Whose agents a delegated chat may run: the owner of an Only me calling chat
  * (its child is the same owner's Only me chat, whoever runs the turn, such as
- * an Only me automation's run), otherwise the person the grant acts for.
+ * an Only me automation's run) and nobody's once that owner left, otherwise
+ * the grant's own subject.
  */
 export function delegationAgentSubject(
   grant: Pick<AccessGrant, "subjectId">,
   caller?: DelegationCallerChat | null,
-): string | null {
+): PrivateSubjectId | null {
   if (caller && (caller.onlyMe ?? caller.private) && caller.ownerSubjectId) {
-    return caller.ownerSubjectId;
+    return caller.privateSubject;
   }
-  return grant.subjectId ?? null;
+  return grant.subjectId ? ownPrivateSubject(grant.subjectId) : null;
 }
 
 /**

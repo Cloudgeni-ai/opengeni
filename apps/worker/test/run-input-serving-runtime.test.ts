@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { expect, spyOn, test } from "bun:test";
 import * as db from "@opengeni/db";
 import { prepareRunInput, type OpenGeniRuntime } from "@opengeni/runtime";
@@ -59,6 +60,7 @@ test("SUB-FAIL-08 portable request projection keeps completed tools exactly once
   };
   try {
     const options = {
+      toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
       turnId,
       providerApi: "responses" as const,
       fileAuthority: { accountId: crypto.randomUUID(), subjectId: null },
@@ -66,7 +68,10 @@ test("SUB-FAIL-08 portable request projection keeps completed tools exactly once
       servingProviderId: "target",
     };
     await turnInput({} as db.Database, runtime, {}, trigger, options);
-    await turnInput({} as db.Database, runtime, {}, trigger, { ...options, recovering: true });
+    await turnInput({} as db.Database, runtime, {}, trigger, {
+      ...options,
+      recovering: true,
+    });
     for (const input of inputs) {
       expect(JSON.stringify(input)).not.toContain("foreign-opaque");
       expect(input.filter((item: any) => item.type === "function_call")).toHaveLength(1);
@@ -119,6 +124,7 @@ test("a turn not served by Codex never sends Codex's remote compaction checkpoin
   };
   try {
     const options = {
+      toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
       turnId,
       providerApi: "responses" as const,
       fileAuthority: { accountId: crypto.randomUUID(), subjectId: null },

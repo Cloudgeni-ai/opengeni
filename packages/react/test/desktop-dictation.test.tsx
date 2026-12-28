@@ -200,6 +200,31 @@ describe("DesktopDictationHost", () => {
     expect(server.recordings.size).toBe(0);
   });
 
+  test("a dictation cut short says so with its text, and the next one doesn't", async () => {
+    const app = fakeApp();
+    const server = new FakeServer();
+    const { recorders } = await mountHost(app, server);
+    await app.send({ kind: "start", dictationId: "d1", profileId: "default", language: null });
+    await waitFor(() => app.phases("d1").includes("recording"));
+    await act(async () => {
+      recorders[0]!.cutShort();
+      await settle();
+    });
+    await waitFor(() => app.phases("d1").includes("done"));
+    expect(app.last("d1")).toEqual({
+      dictationId: "d1",
+      phase: "done",
+      text: "hello voice",
+      notice: "Recording stopped early, so some of it may be missing.",
+    });
+
+    await app.send({ kind: "start", dictationId: "d2", profileId: "default", language: null });
+    await waitFor(() => app.phases("d2").includes("recording"));
+    await app.send({ kind: "stop", dictationId: "d2" });
+    await waitFor(() => app.phases("d2").includes("done"));
+    expect(app.last("d2")).toEqual({ dictationId: "d2", phase: "done", text: "hello voice" });
+  });
+
   test("a failed transcription keeps the speech; Retry hears it again", async () => {
     const app = fakeApp();
     const server = new FakeServer();

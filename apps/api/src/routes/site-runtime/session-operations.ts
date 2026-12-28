@@ -651,7 +651,8 @@ export function createSiteSessionOperations(deps: ApiRouteDeps, access: SiteView
     const streamQuery = () => {
       const extra: Record<string, string> = {};
       const lastEventId = request.context.req.header("last-event-id")?.trim();
-      if (!url.searchParams.has("after") && lastEventId && /^\d{1,15}$/u.test(lastEventId))
+      const after = Number(url.searchParams.get("after") ?? 0);
+      if (lastEventId && /^\d{1,15}$/u.test(lastEventId) && !(after > Number(lastEventId)))
         extra.after = lastEventId;
       return allowedQuery(url, ["after", "transport"], extra);
     };

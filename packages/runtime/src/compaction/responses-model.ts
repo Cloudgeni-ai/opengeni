@@ -1,5 +1,6 @@
-import { type ModelRequest, type ModelResponse, Usage } from "@openai/agents";
+import type { ModelRequest, ModelResponse } from "@openai/agents";
 import { OpenGeniResponsesModel } from "../model-provider";
+import { collectStreamedResponse } from "./streamed-response";
 
 /**
  * The public SDK getResponse() method is runner-facing and always opens a
@@ -16,20 +17,7 @@ export class CompactionResponsesModel extends OpenGeniResponsesModel {
     // streaming adapter so its
     // terminal reducer, output reconstruction, and failure checks remain the
     // single protocol implementation; only collect the final ModelResponse.
-    let response: ModelResponse | undefined;
-    for await (const event of this.getStreamedResponse(request)) {
-      if (event.type === "response_done") {
-        response = {
-          usage: Usage.fromJSON(
-            event.response.usage as NonNullable<Parameters<typeof Usage.fromJSON>[0]>,
-          ),
-          output: event.response.output,
-          responseId: event.response.id,
-          ...(event.response.requestId ? { requestId: event.response.requestId } : {}),
-          ...(event.response.providerData ? { providerData: event.response.providerData } : {}),
-        };
-      }
-    }
+    const response = await collectStreamedResponse(this, request);
     if (!response) throw new Error("Compaction response ended without a terminal response");
     return response;
   }

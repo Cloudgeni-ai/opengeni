@@ -12,7 +12,12 @@ import {
   type CodexWebSocketLike,
   type ResponsesWebSocketEndpoint,
 } from "../src/responses-websocket";
-import { parseCodexUsageHeaders } from "../src/fetch";
+import { codexSubscriptionFetch, parseCodexUsageHeaders } from "../src/fetch";
+import {
+  codexRequestStorage,
+  createCodexTurnState,
+  type CodexRequestContext,
+} from "../src/request-context";
 import { normalizeCodexRequestBody } from "../src/normalize";
 import {
   markResponsesPrefixReady,
@@ -505,6 +510,42 @@ test("the turn's routing token comes back as a header but never splits or reache
   expect(socket.headers["x-codex-turn-state"]).toBeUndefined();
   expect(socket.sent.every((message) => !("x-codex-turn-state" in message))).toBe(true);
   expect(httpCalls).toEqual([]);
+  socket.close();
+});
+
+test("a routing token that arrives after the first event is kept for the turn's later requests", async () => {
+  const { transport, sockets } = harness();
+  const turnState = createCodexTurnState();
+  const context: CodexRequestContext = {
+    clientVersion: "test",
+    getToken: async () => ({ accessToken: "A", chatgptAccountId: "acct_1", isFedramp: false }),
+    refresh: async () => ({ accessToken: "A", chatgptAccountId: "acct_1", isFedramp: false }),
+    resolveModel: (slug) => slug,
+    turnState,
+  };
+  const pending = codexRequestStorage.run(context, () =>
+    codexSubscriptionFetch(transport)("https://chatgpt.example/backend-api/responses", request()),
+  );
+  const socket = await nextSend(() => sockets[0]);
+  socket.emit({ type: "response.created", response: { id: "r1" } });
+  const response = await pending;
+  expect(turnState.current).toBeNull();
+  socket.emit({ type: "codex.response.metadata", headers: { "x-codex-turn-state": "turn-a" } });
+  socket.emit({
+    type: "response.completed",
+    response: { id: "r1", status: "completed", output: [] },
+  });
+  await response.text();
+  expect(turnState.current).toEqual({ token: "turn-a", accountId: "acct_1" });
+  // Compaction leaves the turn's socket and is routed by the token.
+  let sent: string | null = null;
+  await codexRequestStorage.run(context, () =>
+    codexSubscriptionFetch(async (_url, init) => {
+      sent = new Headers(init?.headers).get("x-codex-turn-state");
+      return new Response("{}", { status: 400 });
+    })("https://chatgpt.example/backend-api/responses", request()),
+  );
+  expect(sent as string | null).toBe("turn-a");
   socket.close();
 });
 
@@ -1579,6 +1620,90 @@ describe("OpenAI API and Azure OpenAI endpoints", () => {
     await continued.text();
     expect(sockets).toHaveLength(2);
     expect(httpCalls).toEqual([]);
+  });
+
+  // A provider that binds a connection to the model of its first request.
+  const boundToFirstModel = (sockets: FakeSocket[]) => {
+    const answered: string[] = [];
+    return {
+      answered,
+      answer: async (response: Promise<Response>, id: string) => {
+        const isWaiting = (socket: FakeSocket) => socket.sent.length > (served.get(socket) ?? 0);
+        for (let i = 0; i < 200 && !sockets.some(isWaiting); i++) await Bun.sleep(1);
+        const socket = sockets.find(isWaiting)!;
+        served.set(socket, socket.sent.length);
+        const model = socket.sent[0]!.model as string;
+        answered.push(model);
+        socket.emit({ type: "response.completed", response: { id, model } });
+        return await (await response).text();
+      },
+    };
+  };
+  const served = new WeakMap<FakeSocket, number>();
+  const ask = (
+    transport: ReturnType<typeof harness>["transport"],
+    model: string,
+    input: unknown[] = [{ type: "message", role: "user", content: "hi" }],
+  ) =>
+    withResponsesConversation("chat-a", () =>
+      transport(AZURE_URL, openAIRequest({ model, input, stream: true })),
+    );
+
+  for (const [from, to] of [
+    ["small", "large"],
+    ["large", "small"],
+  ] as const) {
+    test(`a chat that changes model from ${from} to ${to} is answered by ${to}`, async () => {
+      const { transport, sockets, httpCalls } = harness({
+        endpoint: OPENAI_RESPONSES_WEBSOCKET_ENDPOINT,
+      });
+      const provider = boundToFirstModel(sockets);
+      await provider.answer(ask(transport, from), "r1");
+      await provider.answer(ask(transport, from), "r2");
+      expect(sockets).toHaveLength(1);
+
+      await provider.answer(ask(transport, to), "r3");
+      await provider.answer(ask(transport, to), "r4");
+      expect(provider.answered).toEqual([from, from, to, to]);
+      // One new connection for the change, the old one closed, nothing on HTTP.
+      expect(sockets).toHaveLength(2);
+      expect(sockets[0]!.closed).toBe(true);
+      expect(sockets[1]!.sent[0]!.previous_response_id).toBeUndefined();
+
+      await provider.answer(ask(transport, from), "r5");
+      expect(provider.answered.at(-1)).toBe(from);
+      expect(httpCalls).toEqual([]);
+    });
+  }
+
+  test("a model change while a call is running leaves that call's connection alone", async () => {
+    const { transport, sockets, httpCalls } = harness({
+      endpoint: OPENAI_RESPONSES_WEBSOCKET_ENDPOINT,
+    });
+    const provider = boundToFirstModel(sockets);
+    const running = ask(transport, "small");
+    const socket = await nextSend(() => sockets[0]);
+    const changed = await ask(transport, "large");
+    expect(changed.headers.get(CODEX_TRANSPORT_HEADER)).toBe("http; reason=connection_busy");
+    expect(httpCalls).toEqual([AZURE_URL]);
+    expect(socket.sent).toHaveLength(1);
+
+    await provider.answer(running, "r1");
+    await provider.answer(ask(transport, "large"), "r2");
+    expect(provider.answered).toEqual(["small", "large"]);
+    expect(sockets).toHaveLength(2);
+  });
+
+  test("two first calls after a model change share one new connection's handshake", async () => {
+    const { transport, sockets } = harness({ endpoint: OPENAI_RESPONSES_WEBSOCKET_ENDPOINT });
+    const provider = boundToFirstModel(sockets);
+    await provider.answer(ask(transport, "small"), "r1");
+    const calls = [ask(transport, "large"), ask(transport, "large")];
+    const socket = await nextSend(() => sockets[1]);
+    socket.emit({ type: "response.completed", response: { id: "r2" } });
+    await Promise.all(calls.map(async (call) => await (await call).text()));
+    expect(sockets).toHaveLength(2);
+    expect(socket.sent[0]!.model).toBe("large");
   });
 
   test("a dropped OpenAI socket names the provider in the stream error", async () => {

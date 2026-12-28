@@ -194,6 +194,7 @@ export function registerManagedOnboardingRoutes(
             deps.settings.verifiedSignupTrialCreditsEnabled,
           signupNetwork,
           signupMailSignal: await pendingSignupMailSignal,
+          ownerEmail: session.user.email,
         });
       const completed = CompleteSelfServiceOrganizationSetupResponse.parse(setup);
       // Committed. Evaluate this organization and recent same-network ones,

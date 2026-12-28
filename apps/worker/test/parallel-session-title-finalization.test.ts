@@ -9,6 +9,7 @@ import * as admission from "../src/activities/agent-turn/admission";
 import * as modelUsage from "../src/activities/agent-turn/model-usage";
 import { createCoreCodexRequests } from "../src/activities/agent-turn/codex-core-requests";
 import { runTurnStreamAttempt } from "../src/activities/agent-turn/stream-attempt";
+import { noStoredWork } from "./fixtures/early-answers";
 
 for (const persistence of ["committed", "failed", "independent"] as const) {
   test(`main 503 joins completed title cleanup: persistence ${persistence}`, async () => {
@@ -55,9 +56,6 @@ for (const persistence of ["committed", "failed", "independent"] as const) {
       spyOn(db, "nextSessionHistoryPosition").mockResolvedValue(2),
       // No explicit workspace recovery adds a discontinuity notice here.
       spyOn(db, "getSandboxRecoveryDiscontinuity").mockResolvedValue(null),
-      spyOn(db, "listTurnCodemodeApprovals").mockResolvedValue([]),
-      spyOn(db, "listTurnGitHubGatewayApprovals").mockResolvedValue([]),
-      spyOn(db, "sessionTurnHasFinalReplyNudge").mockResolvedValue(false),
       spyOn(db, "isSubscriptionCoreCodexSourceDisconnected").mockResolvedValue(false),
       spyOn(modelUsage, "processSessionTitleModelUsageEvent").mockImplementation(async (input) => {
         expect(input.usage).toBe(usage);
@@ -96,6 +94,7 @@ for (const persistence of ["committed", "failed", "independent"] as const) {
     try {
       await expect(
         runTurnStreamAttempt({
+          storedWorkReads: noStoredWork(),
           input: {
             accountId: crypto.randomUUID(),
             workspaceId: crypto.randomUUID(),

@@ -5,7 +5,6 @@ import type {
 } from "@opengeni/contracts";
 import {
   buildCompanyBrainContributionReceipt,
-  modelVisibleCompanyBrainSkillActivations,
   summarizeCompanyBrainContributions,
 } from "../src/model-context-contributions";
 
@@ -80,24 +79,6 @@ function preferences(): PreferenceRegistrySnapshot {
 }
 
 describe("Company Brain model contribution receipts", () => {
-  test("legacy sandbox-backed catalogs omit descriptors on none without a server reader", () => {
-    const activations = [
-      {
-        source: "session" as const,
-        id: "session:review",
-        reason: "attached to session",
-        artifact: {
-          name: "review",
-          description: "Use for repository reviews.",
-          files: reviewFiles,
-        },
-      },
-    ];
-
-    expect(modelVisibleCompanyBrainSkillActivations("none", activations)).toEqual([]);
-    expect(modelVisibleCompanyBrainSkillActivations("modal", activations)).toBe(activations);
-  });
-
   test("server-backed index receipts use the actual bounded text without reading folders or duplicating preference descriptors", () => {
     const text = "## Skills\nA bounded, sandbox-independent index";
     const receipt = buildCompanyBrainContributionReceipt({

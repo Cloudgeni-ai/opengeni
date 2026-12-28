@@ -88,7 +88,7 @@
     "electron": "44.10.1",
     "electron-updater": "6.8.9",
     "tsup": "^8.5.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "peerDependencies": {
     "electron": ">=44",

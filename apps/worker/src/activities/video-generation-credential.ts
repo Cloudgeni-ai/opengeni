@@ -84,11 +84,3 @@ export function decryptVideoGenerationCredential(
   // cutover did not re-encode, is refused: no token material is decoded.
   throw new Error("Video provider credential lease is malformed");
 }
-
-export function decryptVideoGenerationApiKey(key: Uint8Array, stored: string): string {
-  const credential = decryptVideoGenerationCredential(key, stored);
-  if (credential.kind !== "api-key") {
-    throw new Error("Video provider credential is not an API key");
-  }
-  return credential.apiKey;
-}

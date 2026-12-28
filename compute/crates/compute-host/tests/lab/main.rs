@@ -39,6 +39,7 @@ mod admission;
 mod cpu;
 mod disk;
 mod memory;
+mod names;
 mod ready;
 #[path = "../support/required.rs"]
 mod required;

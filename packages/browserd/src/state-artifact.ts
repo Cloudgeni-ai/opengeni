@@ -102,10 +102,6 @@ export type BrowserProfileArtifactLimits = {
   maxProfileBytes?: number;
 };
 
-export function parseBrowserProfileManifest(input: unknown): BrowserProfileManifest {
-  return validateManifest(input);
-}
-
 export function parseBrowserProfileArtifactReceipt(input: unknown): BrowserProfileArtifactReceipt {
   if (!isRecord(input)) throw new Error("browser profile artifact receipt must be an object");
   const allowed = new Set([

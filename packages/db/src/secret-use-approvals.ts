@@ -46,6 +46,27 @@ export async function listSecretApprovalRules(
   );
 }
 
+/** The items of one vault that need approval as a whole. */
+export async function listItemsNeedingApproval(
+  db: Database,
+  scope: Scope,
+  vaultId: string,
+): Promise<string[]> {
+  const rows = await withRlsContext(db, scope, async (scoped) =>
+    scoped
+      .select({ itemId: schema.secretApprovalRules.itemId })
+      .from(schema.secretApprovalRules)
+      .where(
+        and(
+          eq(schema.secretApprovalRules.accountId, scope.accountId),
+          eq(schema.secretApprovalRules.vaultId, vaultId),
+          eq(schema.secretApprovalRules.fieldKey, ""),
+        ),
+      ),
+  );
+  return rows.map(({ itemId }) => itemId);
+}
+
 /**
  * Replace one item's rules: `item` marks every field, `fieldKeys` single
  * fields. Unchanged rules keep their author and time.

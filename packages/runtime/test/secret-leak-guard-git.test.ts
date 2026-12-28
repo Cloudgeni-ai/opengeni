@@ -39,7 +39,14 @@ const root = mkdtempSync(join(tmpdir(), "opengeni-leak-guard-test-"));
 // The local backend's sandbox is this host: remove the ledger files these
 // tests add to its private directory.
 const LEDGER = "/tmp/opengeni-private/secret-ledger";
-const ledgerFiles = () => (existsSync(LEDGER) ? readdirSync(LEDGER) : []);
+// Other tests on this host write there at the same time, through staging
+// directories that come and go; the ledger itself is files only.
+const ledgerFiles = () =>
+  existsSync(LEDGER)
+    ? readdirSync(LEDGER, { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => entry.name)
+    : [];
 const ledgerBefore = new Set(ledgerFiles());
 const addedLedgerFiles = () => ledgerFiles().filter((name) => !ledgerBefore.has(name));
 afterAll(() => {

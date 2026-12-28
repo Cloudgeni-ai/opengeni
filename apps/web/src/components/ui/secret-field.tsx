@@ -385,11 +385,6 @@ export function parseEnvText(text: string, existingNames: Iterable<string> = [])
   );
 }
 
-/** The rows that will be saved: new and replaced values. */
-export function importableEnvRows(rows: EnvRow[]): EnvRow[] {
-  return rows.filter((row) => row.status === "new" || row.status === "replace");
-}
-
 /** "2 new · 1 replaces a value · 1 skipped". */
 export function summarizeEnvRows(rows: EnvRow[]): string {
   const count = (status: EnvRowStatus[]) =>

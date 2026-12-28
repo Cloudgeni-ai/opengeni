@@ -23,7 +23,7 @@ import {
   settingsWithEnabledCapabilityMcpServers,
   settingsWithEnabledCapabilityMcpServersForTargets,
   settingsWithMcpCapabilityServers,
-} from "../capabilities";
+} from "../capabilities/runtime-servers";
 import { mcpAccountBindingsFromVisibleConnections } from "../mcp-account-bindings";
 import { serviceConnectionCredentialReferences } from "../vaults/service-connection-credentials";
 import {

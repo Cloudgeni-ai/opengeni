@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { LEARNING_REFUSAL_MESSAGES } from "../src/learning-refusals";
-import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
+import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture/maintenance-probes";
 
 // Every SQLSTATE 42501 refusal a Knowledge, workspace instruction or Skill
 // write can raise must be classified on purpose in learning-refusals.ts: a

@@ -332,6 +332,7 @@ export async function coreWorkspaceAllocator(
     ...target.admin,
     connectionId: target.connectionId,
     ...body,
+    audit: disconnectAuditActor(c, { subjectId: target.admin.subjectId, grant: target.grant }),
   });
   const result = mutation.result;
   if (result.kind === "not_found")
@@ -497,6 +498,7 @@ export async function coreOrganizationAccount(
       connectionId,
       enabled: change.allocatorEnabled,
       expectedVersion: change.expectedAllocatorVersion,
+      audit: disconnectAuditActor(c, { subjectId: actor.actorSubjectId }),
     });
     if (mutation.result.kind === "not_found") throw notFound();
     if (mutation.result.kind === "conflict")

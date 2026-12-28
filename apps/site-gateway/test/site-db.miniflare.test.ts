@@ -457,6 +457,23 @@ describe("internal Site database route", () => {
     ]);
   });
 
+  test("export names the generated columns of a table, and only then", async () => {
+    const site = crypto.randomUUID();
+    await ok(
+      await call(site, "script", {
+        sql: "CREATE TABLE plain (a TEXT); INSERT INTO plain VALUES ('x'); CREATE TABLE made (a INTEGER, v INTEGER GENERATED ALWAYS AS (a + 1), s INTEGER GENERATED ALWAYS AS (a * 2) STORED); INSERT INTO made (a) VALUES (3);",
+        maxDatabaseBytes: MAX_DB,
+      }),
+    );
+    const page = await ok<SiteDbExportResponse>(
+      await call(site, "export", { maxRows: 100, maxBytes: 1024 * 1024 }),
+    );
+    expect(page.tables).toEqual([
+      { name: "plain", columns: ["a"], rows: [["x"]] },
+      { name: "made", columns: ["a", "v", "s"], rows: [[3, 4, 6]], generatedColumns: ["v", "s"] },
+    ]);
+  });
+
   test("inspect describes tables, columns, row counts and applied migrations", async () => {
     const inspect = await ok<SiteDbInspectResponse>(await call(SITE, "inspect", {}));
     expect(inspect.tables.map((table) => [table.name, table.rowCount])).toEqual([

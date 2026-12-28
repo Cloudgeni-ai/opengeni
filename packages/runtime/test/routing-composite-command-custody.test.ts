@@ -1,9 +1,7 @@
 import { expect, test } from "bun:test";
 import { SandboxChannelAService } from "../src/sandbox/channel-a";
-import {
-  RoutingMutationOutcomeUnknownError,
-  RoutingSandboxSession,
-} from "../src/sandbox/routing/routing-session";
+import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session/errors";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
 import { synchronousNativeOutputFixture } from "./synchronous-output-fixture";
 import { WorkspaceTransferJobs, workspaceTransferStep } from "./support/workspace-transfer-fake";
 

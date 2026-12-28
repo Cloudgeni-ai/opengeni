@@ -41,7 +41,7 @@ import {
   type Database,
 } from "../database";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import {
   readSubscriptionEffectiveSettings,
   resolveSubscriptionConnectionId,

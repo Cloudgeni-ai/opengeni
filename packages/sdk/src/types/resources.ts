@@ -58,6 +58,15 @@ export type PersonalResourceAttachmentIntent = {
   expectedAuthorityEpoch?: number | undefined;
   workspaceSharedAcknowledged?: boolean | undefined;
   sharedOutputWarningVersion: 1;
+  /**
+   * An explicit "Allow": the person chose just now to let this chat use its
+   * Connected Machine, also where that machine is turned off in this
+   * workspace. Without it a `session` consent only renews what the chat already
+   * had, like an ordinary message: a machine that is turned off is then left
+   * out, and the message waits. Older servers refuse the field, so send it
+   * only to one that answers `sessionMachineAccess.turnedOffHere`.
+   */
+  explicitAllow?: true | undefined;
 };
 
 export type PersonalResourceAttachmentSummary = {

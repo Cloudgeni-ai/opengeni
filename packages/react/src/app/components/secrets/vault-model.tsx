@@ -505,17 +505,6 @@ export function savedTransfer(
   };
 }
 
-export function isNotFoundError(error: unknown): boolean {
-  const code = vaultErrorCode(error);
-  if (code === "vault_not_found" || code === "vault_item_not_found") return true;
-  return (error as { status?: unknown } | null)?.status === 404;
-}
-
-export function isPermissionError(error: unknown): boolean {
-  if (vaultErrorCode(error) === "vault_permission_denied") return true;
-  return (error as { status?: unknown } | null)?.status === 403;
-}
-
 /**
  * Whether these capabilities turn Secrets off: true or false when they decide
  * it, null when they follow the workspace default (or there are none).

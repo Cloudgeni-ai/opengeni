@@ -13,6 +13,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import type { SubscriptionCoreClaudeCredential } from "../../../packages/db/src/subscription-core-claude-adapter";
 import { encryptEnvironmentValue } from "../../../packages/db/src/environment-crypto";
 import { installNetworkDenialGuard } from "../../../packages/db/test/fixtures/subscription-core-fake-api-key";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 setDefaultTimeout(180_000);
 
@@ -449,6 +450,7 @@ describe("the owner's personal connection on the core route", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Claude Owner", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const signedIn = await api.request("/v1/auth/sign-in/email", {
       method: "POST",

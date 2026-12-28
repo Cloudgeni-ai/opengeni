@@ -8,7 +8,7 @@ import { SessionConversation } from "../src/components/session-conversation";
 import { Markdown } from "../src/components/markdown";
 import { OpenGeniLinkProvider } from "../src/components/open-geni-links";
 import { conversationTimeline } from "../src/conversation-timeline";
-import type { ComposerOptimisticMessage } from "../src/hooks/use-composer";
+import type { ComposerOptimisticMessage } from "../src/hooks/use-composer/operation-memory";
 import type { TimelineItem } from "../src/timeline/types";
 import { fakeClient, fakeTurn, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import { LEVEL_MODELS, LEVELS } from "./fixtures/level-models";

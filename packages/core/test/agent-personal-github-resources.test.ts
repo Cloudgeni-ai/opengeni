@@ -511,7 +511,7 @@ describe("agent-named personal GitHub repositories", () => {
         parentDelegations: [listedTurn],
         personalGitHubResources: [{ ...foreign, uri: "https://github.com/Acme/Listed" }],
       }),
-    ).toThrow("exceeds parent authority");
+    ).toThrow("no Your GitHub access to pass on");
     // A person or API caller sending the simple shape gets the strict check,
     // whose message names both shapes.
     expect(() =>

@@ -10,7 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import * as Composer from "../src/composer";
 import { ChatComposer } from "../src/components/chat-composer";
 import { ModelPicker } from "../src/components/model-picker";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import { registerDom } from "./render-hook";
 
 registerDom();

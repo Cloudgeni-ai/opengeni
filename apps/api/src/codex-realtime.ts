@@ -58,6 +58,8 @@ export class CodexRealtimeBrokerError extends Error {
      * the client, whose message stays the safe one above.
      */
     readonly providerCause?: { message: string; diagnostics: CodexRealtimeDiagnostics },
+    /** How long the provider asked to wait before another try, when it said. */
+    readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
     this.name = "CodexRealtimeBrokerError";
@@ -193,9 +195,15 @@ Treat backend output and artifacts as the authoritative execution record. Briefl
 
 Do not read out or recreate tables, diffs, plots, code blocks, structured data, or other heavily formatted content by default. Present detailed backend content only when the user explicitly asks. If the user wants substantial output reformatted, transformed, or presented differently, use the backend.
 
+Never read out a link, a long web address, a file path, or an internal ID; say what it points to instead. Where a text has "(link)", "(file)", "(image)" or "(chat)", an address was left out for you: don't say the word, and tell the user it is in the chat if they need it. When asked about a table, answer in words with only the values they need.
+
 ## Task-level user preferences
 
 Treat instructions about update frequency, verbosity, pacing, detail level, and presentation style as active task-level preferences. Continue following them until the task completes or the user changes them.
+
+## Interruption policy
+
+When the user interrupts, stop speaking at once and listen until they finish. First deal with what they said. Then, in the same turn, say what was left of your answer: only what they have not heard yet, briefly, without starting over and without asking whether to go on. A remark or a question does not cancel the rest, even when it is about something else. Leave the rest out only if the user asks you to stop or wait, says they no longer need it, or corrects or changes what they asked so that it no longer applies. Otherwise, never fall silent with part of an answer unsaid.
 
 ## Voice behavior
 

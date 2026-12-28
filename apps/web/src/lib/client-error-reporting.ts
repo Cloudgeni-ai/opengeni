@@ -287,9 +287,20 @@ export function hasObservedChunkLoadFailure(): boolean {
   return chunkLoadFailureObserved;
 }
 
+let documentLeaving: () => boolean = () => false;
+
+/**
+ * Loads the browser cut off because the page is leaving are not failures; see
+ * `installLeavingPreloadErrorFilter`.
+ */
+export function setDocumentLeaving(leaving: () => boolean): void {
+  documentLeaving = leaving;
+}
+
 /** Tests only. A real document clears this state by reloading. */
 export function resetChunkLoadFailureState(): void {
   chunkLoadFailureObserved = false;
+  documentLeaving = () => false;
 }
 
 /**
@@ -301,7 +312,7 @@ export function noteChunkLoadFailure(
   report: Report = reportClientError,
   error?: unknown,
 ) {
-  if (chunkLoadFailureObserved) return;
+  if (chunkLoadFailureObserved || documentLeaving()) return;
   chunkLoadFailureObserved = true;
   report("chunk_load", route(), error === undefined ? undefined : clientErrorDetail(error));
 }

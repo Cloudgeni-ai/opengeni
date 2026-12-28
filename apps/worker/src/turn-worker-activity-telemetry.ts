@@ -1,6 +1,9 @@
 import type { Observability } from "@opengeni/observability";
 import type { Worker, WorkerStatus } from "@temporalio/worker";
-import { turnTaskQueueMetricLabels, type TurnTaskQueueIdentity } from "./observability-metrics";
+import {
+  turnTaskQueueMetricLabels,
+  type TurnTaskQueueIdentity,
+} from "./observability-metrics/turn-queue";
 import {
   createTelemetryClock,
   telemetryInterval,

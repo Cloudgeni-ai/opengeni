@@ -28,7 +28,7 @@ import {
 } from "../../../packages/runtime/src/model-preparation-diagnostics";
 import { createActivityTestHarness } from "../src/activities";
 import * as historySinkModule from "../src/activities/agent-turn/history-sink";
-import { settleRecordedModelUsage } from "../src/activities/agent-turn/model-usage";
+import { settleRecordedModelUsage } from "../src/activities/agent-turn/model-usage/settlement";
 import {
   HistoryScriptedModel,
   adminSql,
@@ -84,6 +84,14 @@ type Ctx = Awaited<ReturnType<typeof fixture>>;
 /** A scripted provider that passes the same transport admission and dispatch
  * boundaries a real HTTP provider does, so dispatch timing is observed. */
 class WireScriptedModel extends ScriptedModel {
+  constructor(
+    steps: ConstructorParameters<typeof ScriptedModel>[0],
+    /** The Responses adapter also passes on the provider's own terminal event. */
+    private readonly wireFormat: "chat" | "responses" = "chat",
+  ) {
+    super(steps);
+  }
+
   override async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
     await recordModelTransportStarted();
     recordModelTransportDispatched(performance.now());
@@ -91,6 +99,8 @@ class WireScriptedModel extends ScriptedModel {
     const modelMs = Number(process.env.OPENGENI_OVERLAP_BENCH_MODEL_MS ?? "0");
     if (modelMs > 0) await Bun.sleep(modelMs);
     yield* super.getStreamedResponse(request);
+    if (this.wireFormat === "responses")
+      yield { type: "model", event: { type: "response.completed", response: {} } } as StreamEvent;
   }
 }
 
@@ -144,18 +154,21 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
 }
 
-test("bench: response end to next dispatch over a multi-step local turn", async () => {
+async function benchLocalTurn(wireFormat: "chat" | "responses") {
   const steps = Number(process.env.OPENGENI_OVERLAP_BENCH_STEPS ?? "12");
   const toolMs = Number(process.env.OPENGENI_OVERLAP_BENCH_TOOL_MS ?? "0");
   const ctx = await fixture();
   const session = await startSession(ctx);
-  const scripted = new WireScriptedModel([
-    ...Array.from({ length: steps }, (_, index) => ({
-      id: `step-${index}-${session.id}`,
-      output: [functionCall("local_fixture", { index }, `call-${index}`)],
-    })),
-    { id: `answer-${session.id}`, output: [assistantMessage("All steps done.")] },
-  ]);
+  const scripted = new WireScriptedModel(
+    [
+      ...Array.from({ length: steps }, (_, index) => ({
+        id: `step-${index}-${session.id}`,
+        output: [functionCall("local_fixture", { index }, `call-${index}`)],
+      })),
+      { id: `answer-${session.id}`, output: [assistantMessage("All steps done.")] },
+    ],
+    wireFormat,
+  );
   const atToolStart: Array<Awaited<ReturnType<typeof durableCallState>>> = [];
   const runtime = scriptedRuntime(scripted, async (callId) => {
     atToolStart.push(await durableCallState(sql, session.id, callId));
@@ -210,6 +223,7 @@ test("bench: response end to next dispatch over a multi-step local turn", async 
   console.log(
     "OVERLAP_BENCH",
     JSON.stringify({
+      wireFormat,
       steps,
       toolMs,
       modelMs: Number(process.env.OPENGENI_OVERLAP_BENCH_MODEL_MS ?? "0"),
@@ -225,6 +239,14 @@ test("bench: response end to next dispatch over a multi-step local turn", async 
   // as its response's usage.
   for (const state of atToolStart)
     expect(state).toEqual({ pendingRows: 1, createdEvents: 1, usageInSameCommit: 1 });
+}
+
+test("bench: response end to next dispatch over a multi-step local turn", async () => {
+  await benchLocalTurn("chat");
+});
+
+test("bench: the same turn with the provider's own terminal event in the stream", async () => {
+  await benchLocalTurn("responses");
 });
 
 test("a failed function batch keeps the completed peer when a command cannot start", async () => {
@@ -737,6 +759,22 @@ test("a ledger write that fails after the usage commit is finished once by failu
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
     );
   expect(outcome).not.toBe("idle");
+  // The sweep at the end of the session's work remembers how far everything is
+  // settled, and only once it is: a failed one changes nothing.
+  const sweep = () =>
+    settleRecordedModelUsage(settings, app.db, {
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      since: new Date(Date.now() - 60 * 60 * 1000),
+    });
+  const mark = async () =>
+    (
+      await sql<{ settled: number; last: number }[]>`
+        select usage_settled_sequence as settled, last_sequence as last
+        from session_event_cursors where session_id = ${session.id}`
+    )[0]!;
+  await expect(sweep()).rejects.toThrow();
+  expect((await mark()).settled).toBe(0);
   await sql.unsafe(`drop trigger ${guard} on credit_ledger_entries; drop function ${guard}()`);
   const failed = await durableTurnState(ctx, session.id);
   // The response's usage is durable; its debit is owed, not lost.
@@ -764,6 +802,34 @@ test("a ledger write that fails after the usage commit is finished once by failu
       sessionId: session.id,
     }),
   ).toBe(0);
+  expect(await sweep()).toBe(0);
+  const { settled: settledThrough, last } = await mark();
+  expect(settledThrough).toBe(last);
+  // A response this version can't read is never taken as settled.
+  await sql.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`
+      insert into session_events (
+        account_id, workspace_id, session_id, turn_id, turn_attempt_id, turn_generation,
+        turn_association, sequence, type, payload, occurred_at, created_at
+      )
+      select account_id, workspace_id, session_id, turn_id, turn_attempt_id, turn_generation,
+        turn_association, ${last + 1}, type,
+        payload || ${tx.json({
+          sourceKey: "unreadable",
+          settlement: { version: 99, charges: { completionKey: `${session.id}:unreadable` } },
+        })},
+        now(), now()
+      from session_events
+      where session_id = ${session.id} and type = 'agent.model.usage'
+        and turn_association = 'current'
+      limit 1`;
+    await tx`
+      update session_event_cursors set last_sequence = ${last + 1}
+      where session_id = ${session.id}`;
+  });
+  expect(await sweep()).toBe(0);
+  expect(await mark()).toEqual({ settled: settledThrough, last: last + 1 });
   expect((await durableTurnState(ctx, session.id)).ledger.length).toBe(before);
   // No tool of the failed response ran twice.
   expect(new Set(executions).size).toBe(executions.length);

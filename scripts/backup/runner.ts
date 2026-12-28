@@ -1,6 +1,6 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Writable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import {
   BACKUP_TAG,
   COMPLETE_TAG,
@@ -19,8 +19,17 @@ import {
   type ResticSnapshot,
   type Run,
 } from "./config";
-import { CommandError, concatenate, fanout, hold, run, type Command } from "./process";
-import { tablesCheck, tablesScript } from "./tables";
+import { CommandError, concatenate, fanout, hold, ordered, run, type Command } from "./process";
+import { redactor } from "./redact";
+import {
+  PLAN_OUTPUT_LIMIT,
+  parsePlan,
+  planScript,
+  rangeScripts,
+  singleReason,
+  tableLines,
+  tablesCheck,
+} from "./tables";
 import { RELATION_SIZES_SQL, parseRelationSizes, type DatabaseSize } from "./metrics";
 
 type Summary = { snapshot_id?: string; data_added?: number; data_added_packed?: number };
@@ -35,9 +44,22 @@ function pg(binary: string, service: string, args: string[]): Command {
   return { binary, args, env: { ...process.env, PGSERVICE: service, PGCONNECT_TIMEOUT: "15" } };
 }
 const PSQL = ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1"];
+/**
+ * Output a waiting range read may hold in memory before it is paused. Ranges
+ * are sized (RANGE_TABLE_BYTES) so most finish within it; a range that is
+ * paused waits, holding up only the parallelism, not the result.
+ */
+const RANGE_BUFFER = 64 * 1024 * 1024;
+/**
+ * How long the archive's pg_dump waits for each table lock. A migration queued
+ * behind the held transaction would otherwise make it wait forever, since that
+ * transaction is released only when the run ends.
+ */
+const DUMP_LOCK_WAIT = "60s";
 
 export class BackupRunner {
   private storageEnvironment: Record<string, string> | null = null;
+  private redact: ((message: string) => string) | null = null;
   constructor(readonly config: BackupConfig) {}
 
   private async resticEnv(): Promise<NodeJS.ProcessEnv> {
@@ -55,7 +77,13 @@ export class BackupRunner {
     };
   }
   private async restic(args: string[]): Promise<Command> {
-    return { binary: "restic", args, env: await this.resticEnv() };
+    const env = await this.resticEnv();
+    // restic's message says why it failed (damaged data, lost storage).
+    this.redact ??= redactor(env, [
+      ...Object.values(this.storageEnvironment!),
+      await readFile(this.config.passwordFile, "utf8").catch(() => ""),
+    ]);
+    return { binary: "restic", args, env, redact: this.redact };
   }
   private async resticOutput(args: string[]): Promise<string> {
     return run([await this.restic(args)], { collect: true });
@@ -110,7 +138,7 @@ export class BackupRunner {
   private async store(
     id: string,
     name: string,
-    source: Command,
+    source: Command | Readable,
     consumers: Command[],
     checks: Writable[] = [],
   ): Promise<RunResult["files"][number]> {
@@ -158,7 +186,10 @@ export class BackupRunner {
   /**
    * A database with ordered tables: its archive without those tables' rows,
    * then the rows in key order, both read from one exported snapshot that a
-   * held transaction keeps valid (and the tables locked against DDL).
+   * held transaction keeps valid (and the tables locked against DDL). DDL
+   * queued on an ordered table fails the run instead of waiting on it, so the
+   * held transaction ends and the DDL proceeds. Scripts reach psql on its
+   * input, so sampled key values never touch disk.
    */
   private async storeOrdered(id: string, db: DatabaseConfig): Promise<RunResult["files"]> {
     const tables = db.orderedTables.map((t) => t.table);
@@ -173,30 +204,57 @@ export class BackupRunner {
       ].join("\n"),
       "COMMIT;\n",
     );
-    const script = join(this.config.stateDirectory, `ordered-${id}-${db.name}.sql`);
     try {
       const archive = await this.store(
         id,
         `${db.name}.dump`,
         this.dump(db, [
           `--snapshot=${holder.line}`,
+          `--lock-wait-timeout=${DUMP_LOCK_WAIT}`,
           // A quoted pattern names exactly this table.
           ...tables.map((table) => `--exclude-table-data=${quoted(table)}`),
         ]),
         [{ binary: "pg_restore", args: ["--file=/dev/null"] }],
       );
-      await writeFile(script, tablesScript(holder.line, db.orderedTables), { mode: 0o600 });
+      const script = (input: Buffer): Command => ({
+        ...pg("psql", db.service, [...PSQL, "-f", "-"]),
+        input,
+      });
+      const { header, plans } = parsePlan(
+        await run([script(Buffer.from(planScript(holder.line, db.orderedTables, db.streams)))], {
+          collect: true,
+          limit: PLAN_OUTPUT_LIMIT,
+        }),
+        db.orderedTables,
+      );
+      // The stream: its header, then per table a COPY line, its rows (range
+      // reads joined in key order) and an end-of-data line.
+      const parts: (Command | Buffer)[] = [Buffer.from(`${header}\n`)];
+      for (const plan of plans) {
+        if (db.streams > 1)
+          console.log(
+            plan.single
+              ? `Reading ${plan.table} in one stream: ${singleReason(plan.single)}`
+              : `Reading ${plan.table} in ${plan.bounds.length + 1} key ranges`,
+          );
+        if (!plan.unique)
+          console.log(
+            `The key of ${plan.table} does not identify each row: rows with equal keys can come out in a different order each run and be stored again; end the key with a unique column`,
+          );
+        const lines = tableLines(plan);
+        parts.push(lines.start, ...rangeScripts(holder.line, plan).map(script), lines.end);
+      }
       const rows = await this.store(
         id,
         tablesFile(db.name),
-        pg("psql", db.service, [...PSQL, "-f", script]),
+        // At most the database's `streams` range reads run at once.
+        ordered(parts, db.streams, RANGE_BUFFER),
         [],
         [tablesCheck(tables)],
       );
       await holder.release();
       return [archive, rows];
     } finally {
-      await rm(script, { force: true });
       await holder.release().catch(() => undefined);
     }
   }
@@ -364,33 +422,46 @@ export class BackupRunner {
     );
     if (empty.trim() !== "0") throw Error("Restore requires an empty isolated target database");
     // restic verifies every blob it reads; one transaction rolls back on any error.
+    // The last bytes arrive only once restic has succeeded, and pg_restore cannot
+    // finish the archive, and so commit, without them.
     if (!rows)
       await run([
         await this.restic(["dump", file.snapshot, `/${file.name}`]),
         pg("pg_restore", targetService, [
           "--exit-on-error",
           "--single-transaction",
+          // The recovery server need not have the source's tablespaces.
+          "--no-tablespaces",
           `--dbname=service=${targetService}`,
         ]),
       ]);
     else {
       // The archive's tables and data, then the ordered tables' rows, then its
-      // indexes, constraints, triggers and policies: one psql transaction.
+      // indexes, constraints, triggers and policies: one psql transaction. Its
+      // COMMIT is sent only after every part succeeded; psql's own -1 would also
+      // commit when this process dies and its input just ends.
       const archive = async (sections: string[]) => [
-        // pg_restore stops reading once it has written its sections.
-        { ...(await this.restic(["dump", file.snapshot, `/${file.name}`])), outputMayClose: true },
+        // pg_restore stops reading once it has written its sections; restic
+        // still sends, and verifies, the whole archive.
+        await this.restic(["dump", file.snapshot, `/${file.name}`]),
         {
           binary: "pg_restore",
-          args: ["--file=-", ...sections.map((section) => `--section=${section}`)],
+          args: [
+            "--file=-",
+            "--no-tablespaces",
+            ...sections.map((section) => `--section=${section}`),
+          ],
         },
       ];
       await concatenate(
         [
+          Buffer.from("BEGIN;\n"),
           await archive(["pre-data", "data"]),
           [await this.restic(["dump", rows.snapshot, `/${rows.name}`])],
           await archive(["post-data"]),
+          Buffer.from("COMMIT;\n"),
         ],
-        pg("psql", targetService, ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-1", "-f", "-"]),
+        pg("psql", targetService, ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"]),
       );
     }
     console.log(

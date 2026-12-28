@@ -435,21 +435,8 @@ type RecordedStretch = {
   until: number | null;
 };
 
-/** How many recent meetings `useMeetingRecordingAt` remembers. */
+/** How many recent meetings `useRecordingAtOf` remembers. */
 const RECORDED_STRETCHES_KEPT = 4;
-
-/**
- * Reads, when called, the meeting this tab was recording at a moment (epoch
- * milliseconds), even if it has stopped since; null when none was. For work
- * that started at one moment and finishes later, such as a screenshot whose
- * window text takes a while to read: it belongs to the meeting of the moment
- * the shortcut was pressed, never to one started afterwards.
- */
-export function useMeetingRecordingAt(): (
-  at: number,
-) => { recordingId: string; workspaceId: string } | null {
-  return useRecordingAtOf(useContext(MeetingRecorderContext));
-}
 
 function useRecordingAtOf(
   store: MeetingRecorderStore | null,

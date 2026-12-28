@@ -27,7 +27,7 @@ import {
   type SessionAuthorizationDependencies,
 } from "../session-authorization";
 import { requireEnvironmentEncryption } from "../domain/encryption-key";
-import { normalizedSessionMcpCredentialHeaders } from "../domain/sessions";
+import { normalizedSessionMcpCredentialHeaders } from "../domain/sessions/mcp-servers";
 import { externalContinuationCommitAuthorizer } from "./external-continuation";
 import {
   listOwnConnectionAccountsForGrant,

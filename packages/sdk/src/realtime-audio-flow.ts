@@ -2,7 +2,8 @@
 // connection's own audio statistics. A call can be connected and healthy
 // while the microphone hands WebRTC nothing but silence, or while replies
 // arrive and are never played; without this the person hears nothing and
-// sees nothing wrong.
+// sees nothing wrong. The same statistics show that a session has died while
+// its connection still looks healthy: its sound stops arriving altogether.
 
 /** What is wrong with the audio of a live call, if anything. */
 export type RealtimeAudioFlowIssue =
@@ -17,6 +18,13 @@ export type RealtimeAudioFlowWatchOptions = {
   outputMuted(): boolean;
   /** Called when the issue changes; null once audio flows again. */
   onIssue(issue: RealtimeAudioFlowIssue | null): void;
+  /**
+   * Whether the provider sends sound all the time just now, silence included.
+   * Without it the end of that sound says nothing, and `onStopped` never comes.
+   */
+  sendsContinuously?: (() => boolean) | undefined;
+  /** Called once when such sound no longer arrives at all: nobody is there. */
+  onStopped?: (() => void) | undefined;
   now?: (() => number) | undefined;
   setInterval?: ((callback: () => void, delayMs: number) => unknown) | undefined;
   clearInterval?: ((handle: unknown) => void) | undefined;
@@ -25,6 +33,8 @@ export type RealtimeAudioFlowWatchOptions = {
   inputSilenceMs?: number | undefined;
   /** How long after a finished reply its audio must have played. */
   replyGraceMs?: number | undefined;
+  /** How long nothing at all may arrive of a sound that is sent all the time. */
+  stoppedAfterMs?: number | undefined;
 };
 
 export type RealtimeAudioFlowWatch = {
@@ -41,6 +51,17 @@ export type RealtimeAudioFlowWatch = {
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 const DEFAULT_INPUT_SILENCE_MS = 8_000;
 const DEFAULT_REPLY_GRACE_MS = 3_000;
+// GPT-Live and Codex Live send about 50 packets a second, also when nobody speaks
+// and while the microphone is muted or gone. In measured calls the longest
+// pause was under half a second. A browser takes 6 to 8 seconds to notice a
+// lost network, and doesn't notice a dead session while the provider's network
+// end still answers for it (seen for about 36 seconds).
+const DEFAULT_STOPPED_AFTER_MS = 5_000;
+// Polls that must each bring packets before their absence means anything.
+const STEADY_POLLS = 3;
+// After a longer gap between two polls the page or app was asleep: the wait
+// starts again, since that time is not evidence.
+const MAX_POLL_GAP_MS = 3_000;
 // Energy is the sum of squared levels (0..1) times seconds. One step of
 // 16-bit noise for a second is about 1e-9, so anything a live microphone
 // picks up exceeds this; only digital silence or no frames stays below it.
@@ -49,6 +70,19 @@ const INPUT_ENERGY_EPSILON = 1e-10;
 const OUTPUT_ENERGY_EPSILON = 1e-6;
 
 type AudioSample = { input: number | null; output: number | null };
+
+/** How many audio packets have arrived, where the platform reports it. */
+export function realtimeAudioPacketsReceived(report: unknown): number | null {
+  let received: number | null = null;
+  for (const value of statsValues(report)) {
+    if (!value || typeof value !== "object") continue;
+    const stat = value as Record<string, unknown>;
+    if (stat.type !== "inbound-rtp" || (stat.kind ?? stat.mediaType) !== "audio") continue;
+    const packets = finite(stat.packetsReceived);
+    if (packets !== null) received = (received ?? 0) + packets;
+  }
+  return received;
+}
 
 function finite(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -84,8 +118,9 @@ export function realtimeAudioEnergy(report: unknown): AudioSample {
 
 /**
  * Poll the call's audio statistics and report when the microphone stays
- * completely silent while unmuted, or when a finished reply played no audio.
- * Platforms whose statistics lack audio energy report nothing.
+ * completely silent while unmuted, when a finished reply played no audio, or
+ * when sound that is sent all the time stops arriving. Platforms whose
+ * statistics lack audio energy or packet counts report nothing.
  */
 export function watchRealtimeAudioFlow(
   options: RealtimeAudioFlowWatchOptions,
@@ -98,6 +133,7 @@ export function watchRealtimeAudioFlow(
     ((handle) => globalThis.clearInterval(handle as ReturnType<typeof setInterval>));
   const inputSilenceMs = options.inputSilenceMs ?? DEFAULT_INPUT_SILENCE_MS;
   const replyGraceMs = options.replyGraceMs ?? DEFAULT_REPLY_GRACE_MS;
+  const stoppedAfterMs = options.stoppedAfterMs ?? DEFAULT_STOPPED_AFTER_MS;
 
   let stopped = false;
   let polling = false;
@@ -113,6 +149,11 @@ export function watchRealtimeAudioFlow(
   let replyDueAt: number | null = null;
   let outputSilent = false;
   let lastOutputAudioAt: number | null = null;
+  let packets: number | null = null;
+  let polledAt: number | null = null;
+  let steadyPolls = 0;
+  let lastPacketAt = 0;
+  let arrivalStopped = false;
 
   const report = (): void => {
     const next: RealtimeAudioFlowIssue | null = outputSilent
@@ -162,16 +203,43 @@ export function watchRealtimeAudioFlow(
     outputSilent = !played;
   };
 
+  const observeArrival = (received: number | null, at: number): void => {
+    if (received === null || arrivalStopped || !options.onStopped) return;
+    const previous = packets;
+    const slept = polledAt !== null && at - polledAt > MAX_POLL_GAP_MS;
+    packets = received;
+    polledAt = at;
+    if (previous === null || !options.sendsContinuously?.()) {
+      steadyPolls = 0;
+      return;
+    }
+    if (received !== previous) {
+      steadyPolls += 1;
+      lastPacketAt = at;
+      return;
+    }
+    if (steadyPolls < STEADY_POLLS) {
+      steadyPolls = 0;
+      return;
+    }
+    if (slept) lastPacketAt = at;
+    if (at - lastPacketAt < stoppedAfterMs) return;
+    arrivalStopped = true;
+    options.onStopped();
+  };
+
   const poll = async (): Promise<void> => {
     if (stopped || polling) return;
     polling = true;
     try {
-      const sample = realtimeAudioEnergy(await options.peerConnection.getStats());
+      const stats = await options.peerConnection.getStats();
+      const sample = realtimeAudioEnergy(stats);
       if (stopped) return;
       const at = now();
       observeInput(sample.input, at);
       observeOutput(sample.output, at);
       report();
+      observeArrival(realtimeAudioPacketsReceived(stats), at);
     } catch {
       // Statistics are best effort; a closing connection may refuse them.
     } finally {

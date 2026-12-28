@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { DEFAULT_FIRST_PARTY_MCP_TOOLS } from "@opengeni/contracts";
 import {
   resolveChildGoalFromAcceptedSnapshot,
-  resolveFirstPartyMcpToolsForCreate,
   resolveSessionCreateVisibility,
-} from "../src/domain/sessions";
+} from "../src/domain/sessions/create-scope";
+import { resolveFirstPartyMcpToolsForCreate } from "../src/domain/sessions/first-party-tools";
 
 describe("first-party MCP tool selection at session creation", () => {
   test("explicit deployment refusals name every disabled tool and the allowed set", () => {

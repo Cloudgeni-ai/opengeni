@@ -20,6 +20,8 @@ const READ_DELAY_MS = 40;
 
 function adapters(): OpenGeniReactNativeAdapters {
   const storage = new Map<string, string>();
+  // Mounting the provider replaces the global with this adapter.
+  const systemCrypto = globalThis.crypto;
   return {
     lifecycle: { currentState: () => "active", subscribe: () => () => undefined },
     persistence: {
@@ -32,7 +34,7 @@ function adapters(): OpenGeniReactNativeAdapters {
       invalidate: async () => undefined,
     },
     crypto: {
-      randomUUID: () => crypto.randomUUID(),
+      randomUUID: () => systemCrypto.randomUUID(),
       sha256Hex: async () => "00".repeat(32),
     },
     files: {
@@ -443,4 +445,173 @@ describe("uploads from the native session screen", () => {
       }
     }
   });
+});
+
+describe("returning to a conversation from the background", () => {
+  /** A backend whose log grows, streaming whatever is after each cursor. */
+  function growing() {
+    const log = [...HISTORY];
+    const backend = server(null);
+    const cursors: number[] = [];
+    const wakes = new Set<() => void>();
+    Object.assign(backend.client, {
+      getSession: async () => ({ ...SESSION, lastSequence: log.at(-1)!.sequence }),
+      listEventPage: undefined,
+      listEvents: async (
+        _workspaceId: string,
+        _sessionId: string,
+        options: { after?: number; before?: number; limit?: number } = {},
+      ) => {
+        const limit = options.limit ?? 100;
+        const rows = log.filter(
+          (row) =>
+            row.sequence > (options.after ?? 0) && row.sequence < (options.before ?? Infinity),
+        );
+        return options.after !== undefined && options.before === undefined
+          ? rows.slice(0, limit)
+          : rows.slice(-limit);
+      },
+      streamEvents: async function* (
+        _workspaceId: string,
+        _sessionId: string,
+        options: { after?: number; signal?: AbortSignal; onOpen?: () => void },
+      ) {
+        let cursor = options.after ?? 0;
+        cursors.push(cursor);
+        options.onOpen?.();
+        while (!options.signal?.aborted) {
+          const next = log.find((row) => row.sequence > cursor);
+          if (next) {
+            cursor = next.sequence;
+            yield next;
+            continue;
+          }
+          await new Promise<void>((resolve) => {
+            wakes.add(resolve);
+            options.signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+        }
+      },
+    });
+    return {
+      client: backend.client,
+      cursors,
+      append: (...rows: SessionEvent[]) => {
+        log.push(...rows);
+        for (const wake of wakes) wake();
+        wakes.clear();
+      },
+      head: () => log.at(-1)!.sequence,
+    };
+  }
+
+  test("opens at the newest messages, without streaming what it missed", async () => {
+    const backend = growing();
+    let state: "active" | "background" = "active";
+    const listeners = new Set<(next: "active" | "background") => void>();
+    const move = (next: "active" | "background") => {
+      state = next;
+      for (const listener of listeners) listener(next);
+    };
+    const lifecycleAdapters: OpenGeniReactNativeAdapters = {
+      ...adapters(),
+      lifecycle: {
+        currentState: () => state,
+        subscribe: (listener) => {
+          listeners.add(listener as never);
+          return () => listeners.delete(listener as never);
+        },
+      },
+    };
+    let shown: SessionEvent[] = [];
+    function Probe() {
+      const controller = useOpenGeniNativeSession({
+        client: backend.client,
+        workspaceId: WORKSPACE_ID,
+        sessionId: SESSION_ID,
+      });
+      shown = controller.events;
+      return null;
+    }
+    const mounted = mountWithRealScheduling(
+      <OpenGeniReactNativeProvider adapters={lifecycleAdapters}>
+        <Probe />
+      </OpenGeniReactNativeProvider>,
+    );
+    try {
+      await settle();
+      expect(backend.cursors).toEqual([8]);
+      move("background");
+      await settle(50);
+      // A long run of steps and its answer happen while the app is away.
+      const steps = Array.from({ length: 3_000 }, (_, index) =>
+        event(9 + index, "agent.toolCall.output", { id: `call-${index}`, output: "ok" }),
+      );
+      backend.append(
+        ...steps,
+        event(3_009, "agent.message.completed", { text: "All done", messageId: "m-2" }),
+      );
+      move("active");
+      await settle();
+      expect(backend.cursors.slice(1)).toEqual([backend.head()]);
+      expect(shown.at(-1)?.payload).toMatchObject({ text: "All done" });
+      // What happens next streams in once, after everything else.
+      backend.append(event(3_010, "user.message", { text: "Thanks" }));
+      await settle(200);
+      const sequences = shown.map((row) => row.sequence);
+      expect(sequences.at(-1)).toBe(3_010);
+      expect(sequences).toEqual([...new Set(sequences)].sort((a, b) => a - b));
+    } finally {
+      await mounted.unmount();
+      await settle(10);
+    }
+  });
+});
+
+test("an answer that came too late is not a session error, as refreshing can't clear it", async () => {
+  const backend = server(SESSION.lastSequence);
+  let failure: Error | null = null;
+  Object.assign(backend.client, {
+    submitHumanInputResponse: async () => {
+      if (failure) throw failure;
+      return {
+        ...event(9, "user.humanInputResponse", {
+          requestId: "request-1",
+          response: { outcome: "answered", answers: [{ questionId: "color", values: ["red"] }] },
+        }),
+        clientEventId: "ann",
+      };
+    },
+  });
+  let controller!: ReturnType<typeof useOpenGeniNativeSession>;
+  function Probe() {
+    controller = useOpenGeniNativeSession({
+      client: backend.client,
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+    });
+    return null;
+  }
+  const mounted = mountWithRealScheduling(
+    <OpenGeniReactNativeProvider adapters={nativeAdapters}>
+      <Probe />
+    </OpenGeniReactNativeProvider>,
+  );
+  await settle();
+  const blue = {
+    outcome: "answered" as const,
+    answers: [{ questionId: "color", values: ["blue"] }],
+  };
+  expect(await controller.humanInput.respond("request-1", blue)).toBeNull();
+  await settle(100);
+  expect(controller.humanInput.mutationError?.name).toBe("AnswerNotUsedError");
+  expect(controller.error).toBeNull();
+
+  // Any other failed answer still is one.
+  failure = new Error("offline");
+  await controller.humanInput.respond("request-1", blue);
+  await settle(100);
+  expect(controller.error?.message).toBe("offline");
+  await mounted.unmount();
+  await settle(10);
 });

@@ -8,7 +8,7 @@ import type {
   SetSessionModelAccountChoiceResponse,
   UpdateModelAccountPreferencesRequest,
 } from "@opengeni/sdk";
-import { useOpenGeni, type ClientOverride } from "../provider";
+import { useOpenGeni, type ClientOverride } from "../session-context";
 import {
   useMutationRunner,
   usePolledValue,

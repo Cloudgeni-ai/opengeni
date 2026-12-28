@@ -7,6 +7,12 @@ export const BillingSubscriptionCatalog = z.object({
   revision: primitives.positiveInteger,
   plans: z.array(SubscriptionPlan.extend({ selfService: primitives.boolean })),
   plan: BillingPlanBalance.nullable(),
+  /**
+   * What the organization actually pays each month when its subscription stays
+   * on an older price of its plan (a legacy price kept after a price change).
+   * Omitted when it pays the plan's current price, or the price is unknown.
+   */
+  subscribedMonthlyPriceMicros: primitives.nonnegativeInteger.optional(),
 });
 export type BillingSubscriptionCatalog = z.infer<typeof BillingSubscriptionCatalog>;
 

@@ -1,3 +1,4 @@
+import { markEventLoopStep } from "@opengeni/observability";
 import type { Runner } from "@openai/agents";
 import {
   type ToolCallSandboxTiming,
@@ -24,6 +25,9 @@ export function notifyToolCallTiming(
   }
 }
 
+/** Tools a recorded step may name: any other name can be a connector's own. */
+const STEP_TOOLS = new Set(["exec_command", "write_stdin", "apply_patch", "view_image"]);
+
 /** Report each tool call's start and end on `runner`, the end with the call's
  * routed sandbox time. Listener failures never reach the run. */
 export function observeAgentToolCallTiming(
@@ -44,6 +48,8 @@ export function observeAgentToolCallTiming(
       // A hosted apply_patch call's sandbox scope is its run's current one.
       if (isHostedApplyPatch(tool)) resetApplyPatchSandboxTiming(context);
       const call = callOf(tool, details);
+      const name = call?.toolName ?? "";
+      markEventLoopStep(STEP_TOOLS.has(name) ? `tool ${name}` : "tool call");
       if (call) observe({ kind: "start", ...call });
     } catch {
       // Timing diagnostics never affect a tool call.
@@ -51,6 +57,7 @@ export function observeAgentToolCallTiming(
   });
   runner.on("agent_tool_end", (context, _agent, tool, _output, details) => {
     try {
+      markEventLoopStep("tool result");
       const call = callOf(tool, details);
       if (!call) return;
       // Scopes are kept per run: call ids are only unique within a response.

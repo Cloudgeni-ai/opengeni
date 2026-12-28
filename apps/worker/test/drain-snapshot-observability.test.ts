@@ -13,10 +13,8 @@ import { createObservability } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
-import {
-  recordSandboxDrainCaptureFailure,
-  recordSandboxWorkspaceSnapshotSize,
-} from "../src/observability-metrics";
+import { recordSandboxDrainCaptureFailure } from "../src/observability-metrics/sandbox-drains";
+import { recordSandboxWorkspaceSnapshotSize } from "../src/observability-metrics/sandbox-checkpoints";
 import type { ActivityServices } from "../src/activities/types";
 
 const TEST_WORKSPACE_FINGERPRINT =

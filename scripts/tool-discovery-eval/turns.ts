@@ -38,8 +38,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { testSettings } from "../../packages/testing/src/settings";
 import { AppendOnlyOpenAIResponsesModel } from "../../packages/runtime/src/append-only-responses-model";
+import { LazyToolModelProvider } from "../../packages/runtime/src/lazy-tool-transport/model";
 import {
-  LazyToolModelProvider,
   createResolveMissingFunctionTool,
   installLazyToolRuntime,
   type LazyToolTransport,

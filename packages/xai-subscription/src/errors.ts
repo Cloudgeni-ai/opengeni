@@ -299,6 +299,27 @@ export function classifyXaiSubscriptionStreamIdleTimeoutError(
   return null;
 }
 
+export const XAI_STREAM_INTERRUPTED_CODE = "xai_stream_interrupted";
+
+/** The connection closed before the response's terminal event. */
+export class XaiSubscriptionStreamInterruptedError extends XaiSubscriptionError {
+  readonly code = XAI_STREAM_INTERRUPTED_CODE;
+
+  constructor(readonly requestId: string) {
+    super("transient", "The SuperGrok response stream ended without a terminal response");
+    this.name = "XaiSubscriptionStreamInterruptedError";
+  }
+}
+
+export function isXaiSubscriptionStreamInterruptedError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth += 1) {
+    if ((current as { code?: unknown }).code === XAI_STREAM_INTERRUPTED_CODE) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export function isXaiSubscriptionHostedToolContinuationError(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current && typeof current === "object"; depth += 1) {

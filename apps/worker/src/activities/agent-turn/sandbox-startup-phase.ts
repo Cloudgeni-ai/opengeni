@@ -1,6 +1,9 @@
 import type { Observability } from "@opengeni/observability";
-import { measureTurnStartupPhase, recordTurnStartupPhase } from "../../observability-metrics";
-import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage";
+import {
+  measureTurnStartupPhase,
+  recordTurnStartupPhase,
+} from "../../observability-metrics/turn-startup";
+import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage/events";
 
 export type SandboxStartupPhase =
   | "credential_resolution"
@@ -71,7 +74,7 @@ export function sandboxStartupPhaseObserver(input: {
       if (input.publishInBackground) {
         // Delivery failures never failed the operation; now they also never
         // hold up the next startup step.
-        input.publishInBackground(events, { measureDelivery });
+        input.publishInBackground(events, { measureDelivery, startupReceipt: true });
         return;
       }
       try {

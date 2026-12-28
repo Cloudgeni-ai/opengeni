@@ -4,7 +4,6 @@ import type { SessionEvent } from "@opengeni/sdk";
 import {
   codexUsageContinueAtResetAction,
   codexUsageContinuesAtReset,
-  codexUsageNoticeApplies,
   codexUsageResetText,
   codexUsageResetsAt,
   codexWaitIsUsageLimit,
@@ -166,20 +165,22 @@ describe("Continue at reset", () => {
     );
   });
 
-  test("a wait with no reset in sight, or one needing action, keeps the server's message", () => {
-    const resetsAt = "2026-10-31T14:05:00.000Z";
-    const waiting = { status: "waiting_capacity" as const, usageWait: true };
-    expect(codexUsageNoticeApplies({ ...waiting, resetsAt })).toBe(true);
-    // No ChatGPT plan can serve the chat (for example it was disconnected).
-    expect(codexUsageNoticeApplies({ ...waiting, resetsAt: null })).toBe(false);
-    // A turned-off or ineligible account needs a person, not a reset.
-    expect(codexUsageNoticeApplies({ ...waiting, resetsAt, usageWait: false })).toBe(false);
-    // A usage-limit failure names the limit even when its reset is unknown.
-    expect(codexUsageNoticeApplies({ status: "failed", resetsAt: null, usageWait: false })).toBe(
-      true,
-    );
-    expect(codexUsageNoticeApplies({ status: "idle", resetsAt: null, usageWait: false })).toBe(
-      true,
-    );
+  test("another provider's wait says nothing about Codex", () => {
+    const wait = (type: string, sequence: number, payload: Record<string, unknown>) =>
+      ({ type, sequence, payload }) as unknown as SessionEvent;
+    const claude = wait("turn.capacity_waiting", 5, {
+      provider: "claude-subscription",
+      waitReason: "no_eligible_capacity",
+      resetsAt: "2026-12-16T18:00:00.000Z",
+    });
+    expect(codexUsageResetsAt([claude])).toBeNull();
+    expect(codexWaitIsUsageLimit([claude])).toBe(false);
+    // Nor does it replace what an earlier Codex wait recorded.
+    const codex = wait("codex.capacity.waiting", 4, {
+      waitReason: "no_eligible_capacity",
+      resetsAt: "2026-12-16T14:00:00.000Z",
+    });
+    expect(codexUsageResetsAt([codex, claude])).toBe("2026-12-16T14:00:00.000Z");
+    expect(codexWaitIsUsageLimit([codex, claude])).toBe(true);
   });
 });

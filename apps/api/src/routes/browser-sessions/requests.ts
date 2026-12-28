@@ -58,11 +58,7 @@ import type { z } from "zod";
 import { deriveBrowserControllerAdminToken } from "../../browser-controller-authority";
 import { ephemeralBrowserPartition } from "../../browser-ephemeral";
 import { browserStateArtifactAad, unwrapBrowserStateDataKey } from "../../browser-state-authority";
-import {
-  agentCallerSessionId,
-  connectedInteractionRouteSession,
-} from "../../connected-interaction-route";
-import { ApiHttpError } from "../../http/api-error";
+import { connectedInteractionRouteSession } from "../../connected-interaction-route";
 import { validateInteractionRequestOrigin } from "../../http/cors";
 import {
   legacyInteractionCapacityError,
@@ -113,23 +109,6 @@ export type BrowserHoldCaller = {
   accountId: string;
   subjectId: string | null;
 };
-
-export function sourcePlacementElsewhereApiError(
-  interactionResource: "browser_session",
-  connectedSandboxId: string,
-): ApiHttpError {
-  return new ApiHttpError(409, {
-    code: "conflict",
-    message: `This browser runs on Connected Machine ${connectedSandboxId}, and this task now runs on another machine. It is kept running there: move this task back to that machine to use it, or open a browser here.`,
-    retryable: false,
-    outcomeUnknown: false,
-    details: {
-      interactionResource,
-      interactionFailureCode: "source_placement_elsewhere",
-      connectedSandboxId,
-    },
-  });
-}
 
 export function browserRuntimeTransport(
   session: BrowserSessionValue,
@@ -354,7 +333,9 @@ export async function ensureInteractionHolder(
     throw sandboxComputeRefusal(error) ?? error;
   });
   if (acquired.role === "blocked" || acquired.role === "fenced") {
-    throw new BrowserSessionStateError("BrowserSession placement is transitioning; retry");
+    throw new BrowserSessionStateError("BrowserSession placement is transitioning; retry", {
+      rejectionReason: "controller_stale",
+    });
   }
   if (
     acquired.role === "spawner" ||
@@ -368,7 +349,9 @@ export async function ensureInteractionHolder(
       browserSessionId,
       placement.controllerHostSandboxGroupId,
     ).catch(() => undefined);
-    throw new BrowserSessionStateError("BrowserSession placement fence changed; retry");
+    throw new BrowserSessionStateError("BrowserSession placement fence changed; retry", {
+      rejectionReason: "controller_stale",
+    });
   }
   await renewSandboxProviderExpiration({
     backend: acquired.lease.backend as ApiRouteDeps["settings"]["sandboxBackend"],
@@ -507,7 +490,7 @@ export function placementClientOptions(placement: BrowserPlacement): {
 export function connectController(
   deps: ApiRouteDeps,
   grant: Pick<AccessGrant, "accountId">,
-  record: BrowserSessionControlRecord,
+  record: { session: Pick<BrowserSessionValue, "workspaceId" | "placement"> },
   placement: BrowserPlacement,
 ): BrowserControlClient {
   return new BrowserControlClient(placement.session, {
@@ -621,11 +604,10 @@ export async function requireSourceSession(
   return session;
 }
 
-/** The chat whose route reaches a browser. A browser on a Connected Machine
- * is reached by an agent chat working on that machine (a child given its
- * parent's browser, say) through its own route, as for a Desktop, even while
- * the chat that opened it works there too. Otherwise the opener, whose route
- * keeps refusing it once it has moved away. */
+/** The chat a request to a browser is made as. A browser on a Connected
+ * Machine is reached on its own machine with the caller's access, so an agent
+ * uses its own chat, which holds its permission for a personal machine.
+ * Everything else is reached as the chat that opened it. */
 export async function browserRouteSession(
   deps: ApiRouteDeps,
   grant: AccessGrant,
@@ -633,16 +615,12 @@ export async function browserRouteSession(
   source: Session,
   operation: SessionAuthorizationOperation,
 ): Promise<Session> {
-  const placement = record.session.placement;
-  if (placement?.kind !== "connected_machine") return source;
-  const callerId = agentCallerSessionId(grant);
-  if (callerId === null || callerId === record.sourceSessionId) return source;
-  const caller = await getSession(deps.db, record.session.workspaceId, callerId);
-  if (!caller || connectedInteractionRouteSession(placement.sandboxId, source, caller) !== caller) {
-    return source;
-  }
-  await authorizeSourceSession(deps, grant, caller.id, operation);
-  return caller;
+  if (record.session.placement?.kind !== "connected_machine") return source;
+  return await connectedInteractionRouteSession(grant, source, async (callerId) => {
+    const caller = await requireSourceSession(deps, record.session.workspaceId, callerId);
+    await authorizeSourceSession(deps, grant, caller.id, operation);
+    return caller;
+  });
 }
 
 export async function authorizeSourceSession(

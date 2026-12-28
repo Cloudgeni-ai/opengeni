@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { rawRows, withSessionActivityRlsContext, type Database } from "./database";
 import { withLosslessContentWriteVersion } from "./lossless-json";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import {
   sessionAttemptPendingWritersSql,
   sessionPendingWriterAttemptIdsSql,

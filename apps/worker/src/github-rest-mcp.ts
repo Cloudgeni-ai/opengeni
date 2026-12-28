@@ -315,19 +315,20 @@ function personalRepositoryAuthority(
   // A turn can run without the person's GitHub authority, for example a
   // background compaction checkpoint. Its personal GitHub tools are left out
   // instead of failing the whole turn; they could not act without that
-  // authority anyway. A delegation that only partly matches is malformed and
-  // still fails below.
+  // authority anyway.
   if (!delegations.some(mayBePersonalGitHubDelegation)) return [];
   const delegation = exactPersonalDelegation(delegations);
   const snapshot = delegation.personalGitHubRepositorySelection!;
   const acceptedById = new Map(
     snapshot.repositories.map((repository) => [repository.repositoryId, repository]),
   );
-  return personalResources.map((resource) => {
+  return personalResources.flatMap((resource) => {
     const accepted = acceptedById.get(resource.repositoryId);
+    // The person's access doesn't cover this repository: only its tools are
+    // left out. One that is covered but differs is malformed and still fails.
+    if (!accepted) return [];
     const fullName = canonicalGitHubFullName(resource.uri);
     if (
-      !accepted ||
       !fullName ||
       accepted.fullName !== fullName ||
       accepted.canonicalUrl !== resource.uri ||
@@ -338,15 +339,17 @@ function personalRepositoryAuthority(
         "Personal GitHub repository does not match the accepted selection",
       );
     }
-    return {
-      repositoryId: resource.repositoryId,
-      fullName,
-      canonicalUrl: resource.uri,
-      defaultRef: resource.ref,
-      access: resource.access,
-      authorityKind: "personal_oauth" as const,
-      connectionId: delegation.connectionId,
-    };
+    return [
+      {
+        repositoryId: resource.repositoryId,
+        fullName,
+        canonicalUrl: resource.uri,
+        defaultRef: resource.ref,
+        access: resource.access,
+        authorityKind: "personal_oauth" as const,
+        connectionId: delegation.connectionId,
+      },
+    ];
   });
 }
 

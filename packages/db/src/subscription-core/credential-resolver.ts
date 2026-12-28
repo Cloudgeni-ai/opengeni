@@ -2,8 +2,10 @@
  * The bearer resolver every provider's chat turn uses on the shared core:
  * load the leased connection's credential under the exact accepted turn,
  * refresh it proactively when stale, and share one in-flight refresh per
- * connection and refresh generation within the process (the database's
- * per-connection advisory lock serializes other replicas).
+ * connection and refresh generation within the process (the connection's
+ * refresh lease serializes other replicas). A credential that still works is
+ * never held up by a refresh: the request that finds it stale starts one in
+ * the background and goes on.
  *
  * The caller supplies the provider's view of a loaded credential, how a
  * snapshot is built from it, and the errors it raises; this module decides
@@ -13,6 +15,9 @@ import {
   subscriptionCoreCredentialRefresher,
   type SubscriptionCoreAdapter,
 } from "@opengeni/subscriptions";
+
+import { ConnectionRefreshNotAttemptedError } from "../refresh-lease";
+import { refreshInBackground } from "./background-refresh";
 
 /**
  * When a credential is refreshed: this long before expiry, or `fallbackMs`
@@ -92,7 +97,8 @@ export type SubscriptionCoreResolverInput<
   load(): Promise<SubscriptionCoreCredentialLoadOf<Loaded>>;
   /** The expiry embedded in the credential, used when the store records none. */
   embeddedExpiry(loaded: Loaded): Date | null;
-  refresh(loaded: Loaded): Promise<SubscriptionCoreRefreshOutcomeOf<Refreshed>>;
+  /** `wait` false: fail at once instead of waiting for another process's refresh. */
+  refresh(loaded: Loaded, wait: boolean): Promise<SubscriptionCoreRefreshOutcomeOf<Refreshed>>;
   snapshot(loaded: Loaded): Snapshot;
   refreshedSnapshot(outcome: Refreshed, loaded: Loaded): Snapshot;
   /** A persisted refresh reported a plan different from the recorded one. */
@@ -173,11 +179,15 @@ export function buildSubscriptionCoreCredentialResolver<
         throw errors.accessLost();
     }
   };
-  const runOwnRefresh = (loaded: Loaded) => input.refresh(loaded);
   const sharedRefresh = async (
     loaded: Loaded,
+    wait: boolean,
   ): Promise<SubscriptionCoreRefreshOutcomeOf<Refreshed>> => {
-    const key = `${input.flightNamespace}:${input.connectionId}:${loaded.refreshGeneration}`;
+    const waiting = `${input.flightNamespace}:${input.connectionId}:${loaded.refreshGeneration}`;
+    // A refresh that must happen never joins one that gives up instead of waiting.
+    const key = wait ? waiting : `${waiting}:ahead`;
+    if (!wait && (inflight.has(waiting) || inflight.has(key)))
+      return { kind: "error", error: new ConnectionRefreshNotAttemptedError() };
     const existing = inflight.get(key);
     if (existing) {
       const outcome = (await existing.promise) as SubscriptionCoreRefreshOutcomeOf<Refreshed>;
@@ -185,34 +195,47 @@ export function buildSubscriptionCoreCredentialResolver<
       // refresh under this turn's own lease instead.
       return existing.holderKey === holderKey || connectionLevelRefreshOutcome(outcome)
         ? outcome
-        : await runOwnRefresh(loaded);
+        : await input.refresh(loaded, wait);
     }
     const flight: RefreshFlight = {
       holderKey,
       promise: Promise.resolve() as unknown as RefreshFlight["promise"],
     };
-    flight.promise = runOwnRefresh(loaded).finally(() => {
+    flight.promise = input.refresh(loaded, wait).finally(() => {
       if (inflight.get(key) === flight) inflight.delete(key);
     });
     inflight.set(key, flight);
     return (await flight.promise) as SubscriptionCoreRefreshOutcomeOf<Refreshed>;
   };
-  const doRefresh = async (loaded: Loaded): Promise<Snapshot> => {
-    const outcome = await sharedRefresh(loaded);
+  const notePlan = (outcome: Refreshed, loaded: Loaded) => {
+    if (
+      outcome.planType !== undefined &&
+      outcome.planType !== null &&
+      loaded.planType !== null &&
+      outcome.planType !== loaded.planType
+    ) {
+      try {
+        input.onPlanChanged?.();
+      } catch {
+        // A wake hint must never fail the request it rode on.
+      }
+    }
+  };
+  const doRefresh = async (loaded: Loaded, force: boolean): Promise<Snapshot> => {
+    if (!force && (expiryOf(loaded)?.getTime() ?? 0) > Date.now()) {
+      refreshInBackground(input.connectionId, async () => {
+        const outcome = await sharedRefresh(loaded, false);
+        if (outcome.kind === "error") throw outcome.error;
+        // Any other outcome is on the connection, which the next use reads.
+        if (outcome.kind === "refreshed") notePlan(outcome as Refreshed, loaded);
+      });
+      issued(loaded.refreshGeneration);
+      return input.snapshot(loaded);
+    }
+    const outcome = await sharedRefresh(loaded, true);
     switch (outcome.kind) {
       case "refreshed":
-        if (
-          outcome.planType !== undefined &&
-          outcome.planType !== null &&
-          loaded.planType !== null &&
-          outcome.planType !== loaded.planType
-        ) {
-          try {
-            input.onPlanChanged?.();
-          } catch {
-            // A wake hint must never fail the request it rode on.
-          }
-        }
+        notePlan(outcome as Refreshed, loaded);
         issued(outcome.refreshGeneration);
         return input.refreshedSnapshot(outcome as Refreshed, loaded);
       case "superseded": {
@@ -230,8 +253,9 @@ export function buildSubscriptionCoreCredentialResolver<
         throw errors.accessLost();
     }
   };
+  const expiryOf = (loaded: Loaded) => loaded.expiresAt ?? input.embeddedExpiry(loaded);
   const stale = (loaded: Loaded): boolean => {
-    const expiry = loaded.expiresAt ?? input.embeddedExpiry(loaded);
+    const expiry = expiryOf(loaded);
     const policy = input.policy(loaded);
     return policy === null
       ? // A credential that never renews is used until its known expiry.
@@ -247,7 +271,8 @@ export function buildSubscriptionCoreCredentialResolver<
     const held = issuedGeneration;
     const loaded = await load();
     const rotatedSinceHeld = held !== null && loaded.refreshGeneration > held;
-    if ((force && !rotatedSinceHeld) || stale(loaded)) return await doRefresh(loaded);
+    const refused = force && !rotatedSinceHeld;
+    if (refused || stale(loaded)) return await doRefresh(loaded, refused);
     issued(loaded.refreshGeneration);
     return input.snapshot(loaded);
   };

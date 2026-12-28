@@ -28,17 +28,60 @@ No locator, URL, page data, raw ID or credential is needed. See the
 `opengeni_interaction_operations_total` entry in [deployment.md](deployment.md)
 for matching a known session. These keys are never metric labels.
 
+A person's laptop that is closed is offline, not broken, and a script can ask it
+hundreds of times. So `OpenGeniInteractionOperationFailureRatio` doesn't count
+every operation refused with `control_agent_offline`. The API also counts those in
+`opengeni_interaction_offline_operations_total{resource,operation,machine_group}`,
+where `machine_group` is `00` to `15`, a hash of the Connected Machine's ID, or
+`other` for a cloud sandbox or a machine the error doesn't name. For each
+operation, the alert leaves out the group with the most refusals, from both the
+failures and the total, and counts all the others, with `other` always counted in
+full. One machine can therefore never raise it, however many browsers and chats
+use it, while several machines going offline together, or our own sandboxes, can.
+Machines that share a group count as one (for two machines, 1 in 16). Every other
+reason counts as before, also when only one browser fails.
+
 ### Managed email delivery failures
 
 Every managed email that fails or has an unknown outcome logs one
 `ManagedEmailDeliveryError` (`apps/api/src/auth/managed-email.ts`). It keeps
 only `deliveryOutcome`, the bounded `deliveryErrorClass`, `emailKind`,
 `emailProvider`, the provider's HTTP `status` and identifier-shaped
-`providerErrorName`, the deployment's own `senderDomain` and whether the
-sender is the built-in default (`builtInSender`). Recipients, bodies, links,
-tokens, provider message text and the API key never cross the boundary.
+`providerErrorName`, for Resend the refused request field
+(`providerErrorField`, only `to`, `from`, `subject`, `html`, `text`,
+`reply_to`, `tags` or `scheduled_at`), the deployment's own `senderDomain` and
+whether the sender is the built-in default (`builtInSender`). Recipients,
+bodies, links, tokens, provider message text and the API key never cross the
+boundary. A Resend 400 or 422 refusal of `to` has `deliveryErrorClass`
+`recipient_refused`, and a provider 429 has `provider_throttled`, except
+Resend's used-up daily or monthly quota, which keeps its own class
+(`daily_quota_exceeded`, `monthly_quota_exceeded`). Resend and
+SES (on AWS's own endpoints, including VPC interface endpoints, but not an
+emulator) refuse reserved documentation and test domains (RFC 2606, RFC 6761)
+without contacting the provider and log one warning, with
+`reservedRecipientDomain: true` and without the address.
 Operator-disabled delivery (`delivery_disabled`) is configured behaviour and is
 not logged.
+
+A signed-out password reset or verification email request, and an email
+sign-up when verification is required, is answered before the account is
+looked up and completed in the background
+(`apps/api/src/auth/managed-auth-deferred-email.ts`), so its delivery failures
+are logged after the HTTP request has completed. Each such request counts
+once in
+`opengeni_managed_auth_deferred_email_requests_total{endpoint,outcome}`
+(`endpoint`: `request_password_reset`, `send_verification_email` or
+`sign_up_email`;
+`outcome`: `completed`, `failed` or `refused`). A `failed` send also logs
+`Deferred managed auth email request failed`. A `refused` request (1,000 of
+its endpoint already in flight in one API process) was answered 503
+`EMAIL_REQUESTS_BUSY`
+with `Retry-After: 5` before any lookup, and logs
+`Deferred managed auth email request refused: too many in flight`. Both
+warnings keep only `endpoint` and a bounded `errorClass`, never the address or
+a link.
+`failed` means the replayed request itself failed; an email the provider did
+not deliver is logged by the transport as above and counts as `completed`.
 
 ### Temporal SDK logs
 
@@ -273,6 +316,18 @@ symlinked search path whose sibling search path is indexed is not shown to the
 model and logs `Repository skill folder skipped`). The `not_found` rule is
 shared with the routed metric and applies to every setup `purpose`; for
 purposes other than `repository_skills` a miss may still matter to its caller.
+
+The routed metric, `opengeni_sandbox_operations_total{backend,op,outcome}`, also
+has `outcome="rejected"`: the caller asked for something that cannot be done, and
+the sandbox did not fail. That is a file path the SDK or the box refused, or an
+edit (`editor.createFile`, `editor.updateFile`, `editor.deleteFile`) whose patch
+does not fit the file, whose target file is missing, or that creates a file that
+already exists. Like `not_found`, it counts in neither side of the failure-ratio
+alert. Only typed or coded answers count, never message text, so a timeout, a
+lost connection, a permission error or a vanished sandbox stays `failed`. So does
+a missing edit target where the provider's answer could also mean a vanished
+sandbox (Blaxel, Cloudflare, Runloop, Vercel) or is only command output (an edit
+run as another user on a remote provider).
 
 `opengeni_sandbox_checkpoint_staleness{kind}` (`dirty`, `stale_4h`,
 `stale_12h`) and `opengeni_sandbox_checkpoint_age_max_seconds` are a fresh,
@@ -664,6 +719,9 @@ classified. It is `customer_provider` on a provider the customer connects and
 pays for and `platform` on a deployment-paid one. An error the provider itself
 labels a rejected request (`invalid_request`, `bad_request`, a context length)
 keeps its uncoded platform record, since our request's shape can cause it.
+A Chat Completions stream error whose closed code or type names a server fault
+is retried first. When the retries run out it is `provider_unavailable` with
+`providerErrorCode` / `providerErrorType`, attributed the same way.
 Each such failure on the generic model route logs one content-free warning,
 `model stream failed after first byte`, with the attempt's `correlationId`,
 `provider`, `providerKind`, `model`, `durationMs`, `msAfterFirstByte`,
@@ -687,6 +745,27 @@ Look for `tool_catalog_degraded` in worker logs; strict discovery can reject
 the entire list in the API instead. Recheck missing tools with the original
 permissions. A name collision or invalid definition is not a capacity hit.
 
+### Lost tool lists
+
+`opengeni_mcp_tool_list_failures_total{reason,origin}` counts MCP servers that
+connected but whose whole tool list was unavailable, at most once per server and
+turn attempt, required servers included. `reason` is one of `auth_needed`,
+`destination_blocked`, `too_large`, `timeout`, `unreachable`, `invalid_result`,
+`server_error` or `other`; a list that fails after its first page can count as
+`other`, because the Agents SDK drops the cause. `origin` is `platform` or
+`customer`. A failure to connect is `mcp_connect_failed`, not a lost list.
+
+Each count has one `mcp tool list unavailable` log line with `reason`,
+`mcpServerOrigin`, `mcpServerKey` and `turnKey`. Both keys are one-way hashes and
+never metric labels. `turnKey` is the same for every attempt of one turn;
+`mcpServerKey` is the same on every turn for one server in one workspace. The turns
+a server affected are the distinct `turnKey` values within its `mcpServerKey`.
+Neither signal names the server, connection or person.
+
+Two related warnings do not mean a lost list: `mcp_tools_list_malformed_tools`
+(some entries were left out; counts only) and error code `mcp_tool_name_overlap`
+(Google Drive now lists a name Opengeni also defines, and Opengeni's was kept).
+
 ### Our tool servers versus customers'
 
 `opengeni_mcp_lifecycle_operations_total`,
@@ -708,9 +787,10 @@ the credential; its tool calls (including ones that need a sign-in) are
 `customer`.
 It is attribution only and never changes retries, copy, approvals or access.
 
-`OpenGeniMcpStrictConnectFailed` (critical), `OpenGeniMcpBestEffortConnectFailureRatio`
-and `OpenGeniMcpToolFailureRatio` select `origin!="customer"`, so series from
-older workers without the label still count as ours during a rolling update.
+`OpenGeniMcpStrictConnectFailed` (critical) and `OpenGeniMcpBestEffortConnectFailureRatio`
+select `origin!="customer"`, so series from older workers without the label
+still count as ours during a rolling update. `OpenGeniMcpToolFailureRatio` and
+`OpenGeniMcpToolServerFailing` read a metric that counts only `platform` calls.
 `OpenGeniCustomerMcpStrictConnectFailed` is a warning for a customer's required
 server failing at least three connects within 15 minutes for five minutes.
 `OpenGeniCustomerMcpConnectFailureRatioHigh` and
@@ -725,6 +805,55 @@ vendor can confirm what happened there. Deployment operators can tag a server
 in `OPENGENI_MCP_SERVERS` with `origin: "customer"` when it is a customer's.
 `OpenGeniMcpCloseFailed` stays on every
 origin: a leaked connection holds our resources whoever runs the server.
+
+### One looping chat or a tool-server outage
+
+A share of all tool calls can't tell the two apart: one chat calling a tool in
+a loop can fail more often than every other chat together, while the outage of
+a server few chats use disappears among all other calls. So the worker also
+counts each `platform` call in
+`opengeni_mcp_tool_calls_by_group_total{server_group,chat_group,result}`:
+
+- `chat_group` is `00` to `15`, a hash of the chat's ID. A chat has the same
+  group on every worker, so all its calls stay in one group.
+- `server_group` is `opengeni` for Opengeni's own server and `external-00` to
+  `external-15`, a hash of the host, for the others.
+- `result` is what the call says about the server:
+  - `ok`: it worked.
+  - `server_fault`: the server didn't answer (a timeout, a lost connection, an
+    uncertain outcome) or answered with HTTP 5xx.
+  - `tool_error`: any other failure, such as a 404 or a plain `isError`. Either
+    the server or the request can be wrong.
+  - `auth_needed`: the account has to be connected again.
+
+  Refused (`rejected`) and cancelled calls say nothing about the server and
+  aren't counted. The cause is read only from typed fields (the thrown error, or
+  `status` and `code` in `structuredContent.error`), never from the text.
+
+The labels name nobody, and there are always 1,088 series per worker, all of
+them zero from the start.
+
+- `OpenGeniMcpToolFailureRatio` takes each chat group's failure share, leaves
+  the two worst groups out and warns when the average of the rest is above 20%,
+  with at least five failures outside the two groups with the most. Two, because
+  the group with a loop in it need not have the highest share.
+- `OpenGeniMcpToolServerFailing` warns when most calls to one server group are
+  `server_fault` in at least two chat groups, with at least two such calls
+  outside the group with the most. With `tool_error` it takes three chat groups
+  and five calls, because two chats can each ask a healthy server for something
+  wrong. `auth_needed` is left out. To find the server, search the worker logs for
+  `[mcp] first failed tool call to a server in this turn` with that
+  `serverGroup`. There is one line per server and turn, with `serverId` and the
+  outcome.
+
+The first needs failures in three groups and the second in two, so one chat can
+never set them off. The other side of that: an outage only one chat meets
+doesn't warn, and neither does one met only by chats that happen to share a
+group (for two chats, 1 in 16). Two chats with one failed call each, or one with
+two and one with a single call, don't warn either, nor does an outage only two
+chats meet if the server answers every call with a plain tool error. A healthy
+server in the same server group hides an outage only from chat groups that use
+the healthy one more.
 
 Turn attribution uses the accepted execution policy's upstream payer identity
 and the typed failure committed by the winning settlement. It never infers

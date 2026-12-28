@@ -10,7 +10,6 @@ import {
   setTeamsChatChoice,
   clearTeamsChatChoice,
   putTeamsRoutePrompt,
-  readTeamsRoutePrompt,
   takeTeamsRoutePromptOption,
   pruneTeamsRoutePrompts,
   getTeamsReach,
@@ -177,12 +176,6 @@ test("a switch card's numbers count once, only on the latest fresh card of this 
       { workspaceId: o.design, agentId: helper },
     ],
   });
-  const card = await readTeamsRoutePrompt(client!.db, o.i, who);
-  expect(card?.payload).toEqual({ text: "waiting message" });
-  expect(card?.options).toEqual([
-    { position: 1, workspaceId: o.design, agentId: null },
-    { position: 2, workspaceId: o.design, agentId: helper },
-  ]);
   expect(
     await takeTeamsRoutePromptOption(client!.db, o.i, {
       ...who,
@@ -204,16 +197,19 @@ test("a switch card's numbers count once, only on the latest fresh card of this 
     options: [{ workspaceId: o.sales, agentId: null }],
   });
   const later = new Date(Date.now() + TEAMS_ROUTE_PROMPT_TTL_MS + 1000);
-  expect(await readTeamsRoutePrompt(client!.db, o.i, { ...who, now: later })).toBeNull();
   expect(
     await takeTeamsRoutePromptOption(client!.db, o.i, { ...who, position: 1, now: later }),
   ).toBeNull();
   // A card from an earlier installation generation doesn't count.
   expect(
-    await readTeamsRoutePrompt(client!.db, { ...o.i, generation: crypto.randomUUID() }, who),
+    await takeTeamsRoutePromptOption(
+      client!.db,
+      { ...o.i, generation: crypto.randomUUID() },
+      { ...who, position: 1 },
+    ),
   ).toBeNull();
   expect(await pruneTeamsRoutePrompts(client!.db, o.i, later)).toBe(1);
-  expect(await readTeamsRoutePrompt(client!.db, o.i, who)).toBeNull();
+  expect(await takeTeamsRoutePromptOption(client!.db, o.i, { ...who, position: 1 })).toBeNull();
   await expect(
     putTeamsRoutePrompt(client!.db, o.i, { ...who, payload: null, options: [] }),
   ).rejects.toThrow("teams_route_prompt_options_invalid");
@@ -449,7 +445,7 @@ test("stored choices and switch cards only name an agent in its own workspace, f
     ).rejects.toThrow("teams_route_target_invalid");
   }
   expect(await getTeamsChatChoice(client!.db, o.i, who)).toBeNull();
-  expect(await readTeamsRoutePrompt(client!.db, o.i, who)).toBeNull();
+  expect(await takeTeamsRoutePromptOption(client!.db, o.i, { ...who, position: 1 })).toBeNull();
   // A card is only ever for the linked person, and holds at most 100 rows.
   await expect(
     putTeamsRoutePrompt(client!.db, o.i, {
@@ -477,9 +473,12 @@ test("stored choices and switch cards only name an agent in its own workspace, f
       agentId: helper,
     })),
   });
-  expect((await readTeamsRoutePrompt(client!.db, o.i, who))?.options).toHaveLength(
-    TEAMS_ROUTE_PROMPT_MAX_OPTIONS,
-  );
+  expect(
+    await takeTeamsRoutePromptOption(client!.db, o.i, {
+      ...who,
+      position: TEAMS_ROUTE_PROMPT_MAX_OPTIONS,
+    }),
+  ).toMatchObject({ target: { workspaceId: o.design, agentId: helper } });
   // Clearing forgets only the named person's choice.
   await setTeamsChatChoice(client!.db, o.i, { ...who, workspaceId: o.design, agentId: helper });
   await clearTeamsChatChoice(client!.db, o.i, { actorId: o.actorId, subjectId: "user:other" });

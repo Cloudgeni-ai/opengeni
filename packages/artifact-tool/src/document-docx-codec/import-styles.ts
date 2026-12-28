@@ -1,31 +1,108 @@
 import type { DocumentPageGeometry, DocumentParagraphStyle, DocumentTextStyle } from "../document";
-import type {
-  ImportedDocument,
-  ImportedParagraphStyle,
-  ImportedRunStyle,
-  ImportedSection,
-  ImportedStyle,
+import {
+  DocxImportError,
+  type ImportedDocument,
+  type ImportedParagraphStyle,
+  type ImportedRunStyle,
+  type ImportedSection,
+  type ImportedStyle,
+  type ImportedStyleDefaults,
+  hasDefaultFormatting,
 } from "../document-docx-import";
 import { UnsupportedArtifactFeatureError } from "../errors";
+import type { OfficeLeftOutContent } from "../office-left-out";
+import { importedFontFamily, mergeRunStyles, usesComplexScript } from "./import-fonts";
 import { type ParagraphProjection, normalizeHex } from "./values";
 
 export type ParagraphProjectionMap = Map<string, ParagraphProjection[]>;
 
-type ResolvedImportedStyle = { paragraph: ImportedParagraphStyle; run: ImportedRunStyle };
+/** What the model can hold of each list, by list id. */
+export type ImportedListKinds = ReadonlyMap<
+  string,
+  {
+    readonly levels: ReadonlyMap<number, "bullet" | "number">;
+    /** Why the list cannot be imported, when the parser knows. */
+    readonly unsupported?: string;
+  }
+>;
+
+/** The styles of a document by id, with the formatting they all build on. */
+export type ImportedStyleMap = ReadonlyMap<string, ImportedStyle> & {
+  readonly docDefaults?: ImportedStyleDefaults;
+  /** The document defaults change how text looks. */
+  readonly hasDefaultFormatting: boolean;
+  /** Collects what the imported content had that the model cannot hold. */
+  readonly leftOut: Set<OfficeLeftOutContent>;
+};
+
+export function importedStyleMap(imported: ImportedDocument): ImportedStyleMap {
+  const { docDefaults } = imported;
+  return Object.assign(new Map(imported.styles.map((style) => [style.styleId, style])), {
+    ...(docDefaults ? { docDefaults } : {}),
+    hasDefaultFormatting: hasDefaultFormatting(docDefaults),
+    leftOut: new Set<OfficeLeftOutContent>(),
+  });
+}
+
+type ResolvedImportedStyle = ImportedStyleDefaults;
 
 const importedStyleCache = new WeakMap<object, Map<string, ResolvedImportedStyle>>();
 
-export function resolveImportedStyle(
+const CANONICAL_STYLE_ID = /^(?:Normal|ListParagraph|DefaultParagraphFont|Heading\s*[1-6])$/iu;
+const CANONICAL_STYLE_NAMES = new Map([
+  ["normal", "Normal"],
+  ["list paragraph", "ListParagraph"],
+  ["default paragraph font", "DefaultParagraphFont"],
+  ...[1, 2, 3, 4, 5, 6].map((level): [string, string] => [`heading ${level}`, `Heading${level}`]),
+]);
+
+/**
+ * Word translates the ids of its built-in styles but not their names, so a
+ * Norwegian Heading 1 is `Overskrift1` named `heading 1`.
+ */
+export function canonicalStyleId(
   styleId: string | undefined,
   styles: ReadonlyMap<string, ImportedStyle>,
+): string | undefined {
+  if (styleId === undefined || CANONICAL_STYLE_ID.test(styleId)) return styleId;
+  return CANONICAL_STYLE_NAMES.get(styles.get(styleId)?.name?.toLowerCase() ?? "") ?? styleId;
+}
+
+export function resolveImportedStyle(
+  styleId: string | undefined,
+  styles: ImportedStyleMap,
+  expectedKind: "paragraph" | "character",
+): ResolvedImportedStyle {
+  const defaults = expectedKind === "paragraph" ? styles.docDefaults : undefined;
+  if (!defaults) return resolveStyleChain(styleId, styles, expectedKind);
+  const cache = styleCache(styles);
+  const cacheKey = `${expectedKind}:document:${styleId ?? ""}`;
+  const cached = cache.get(cacheKey);
+  if (cached) return cached;
+  const own = resolveStyleChain(styleId, styles, expectedKind);
+  const resolved = {
+    paragraph: { ...defaults.paragraph, ...own.paragraph },
+    run: mergeRunStyles(defaults.run, own.run),
+  };
+  cache.set(cacheKey, resolved);
+  return resolved;
+}
+
+function styleCache(styles: ImportedStyleMap): Map<string, ResolvedImportedStyle> {
+  const cache = importedStyleCache.get(styles) ?? new Map<string, ResolvedImportedStyle>();
+  importedStyleCache.set(styles, cache);
+  return cache;
+}
+
+function resolveStyleChain(
+  styleId: string | undefined,
+  styles: ImportedStyleMap,
   expectedKind: "paragraph" | "character",
   seen = new Set<string>(),
   applyDefault = true,
 ): ResolvedImportedStyle {
   const cacheKey = `${expectedKind}:${applyDefault ? "default" : "direct"}:${styleId ?? ""}`;
-  const cache =
-    importedStyleCache.get(styles as object) ?? new Map<string, ResolvedImportedStyle>();
-  if (!importedStyleCache.has(styles as object)) importedStyleCache.set(styles as object, cache);
+  const cache = styleCache(styles);
   if (seen.size === 0) {
     const cached = cache.get(cacheKey);
     if (cached) return cached;
@@ -44,7 +121,7 @@ export function resolveImportedStyle(
     }
     const defaultStyle = defaults[0];
     const resolved = defaultStyle
-      ? resolveImportedStyle(defaultStyle.styleId, styles, expectedKind, seen, false)
+      ? resolveStyleChain(defaultStyle.styleId, styles, expectedKind, seen, false)
       : { paragraph: {}, run: {} };
     if (seen.size === 0) cache.set(cacheKey, resolved);
     return resolved;
@@ -64,12 +141,13 @@ export function resolveImportedStyle(
       "DOCX import",
     );
   }
+  const canonicalId = canonicalStyleId(styleId, styles) ?? styleId;
   const canonical =
     expectedKind === "paragraph"
-      ? styleId === "Normal" ||
-        styleId === "ListParagraph" ||
-        /^(?:Heading\s*)[1-6]$/iu.test(styleId)
-      : styleId === "DefaultParagraphFont";
+      ? canonicalId === "Normal" ||
+        canonicalId === "ListParagraph" ||
+        /^(?:Heading\s*)[1-6]$/iu.test(canonicalId)
+      : canonicalId === "DefaultParagraphFont";
   if (!canonical) {
     throw new UnsupportedArtifactFeatureError(
       "document",
@@ -77,12 +155,14 @@ export function resolveImportedStyle(
       "DOCX import",
     );
   }
+  if (style.unsupported !== undefined)
+    throw new DocxImportError("unsupported_feature", style.unsupported, "word/styles.xml");
   seen.add(styleId);
-  const parent = resolveImportedStyle(style.basedOn, styles, expectedKind, seen, false);
+  const parent = resolveStyleChain(style.basedOn, styles, expectedKind, seen, false);
   seen.delete(styleId);
   const resolved = {
     paragraph: { ...parent.paragraph, ...style.paragraph },
-    run: { ...parent.run, ...style.run },
+    run: mergeRunStyles(parent.run, style.run),
   };
   if (seen.size === 0) cache.set(cacheKey, resolved);
   return resolved;
@@ -91,7 +171,7 @@ export function resolveImportedStyle(
 export function mapImportedParagraphStyle(
   style: ImportedParagraphStyle,
   styleId: string | undefined,
-  listKinds: ReadonlyMap<string, ReadonlyMap<number, "bullet" | "number">>,
+  listKinds: ImportedListKinds,
 ): DocumentParagraphStyle {
   if (style.bidirectional)
     throw new UnsupportedArtifactFeatureError(
@@ -111,7 +191,13 @@ export function mapImportedParagraphStyle(
       "DOCX import",
     );
   }
-  if (style.keepLines)
+  const headingMatch = /(?:^|\s)heading\s*([1-6])$/iu.exec(styleId ?? "");
+  const importedHeadingLevel = headingMatch
+    ? (Number(headingMatch[1]) as 1 | 2 | 3 | 4 | 5 | 6)
+    : undefined;
+  // Every built-in heading keeps its lines together. A heading of up to three
+  // lines cannot be split across pages anyway, because of widow control.
+  if (style.keepLines && importedHeadingLevel === undefined)
     throw new UnsupportedArtifactFeatureError(
       "document",
       "keep-lines paragraph pagination",
@@ -123,10 +209,6 @@ export function mapImportedParagraphStyle(
       `paragraph line rule ${style.lineRule}`,
       "DOCX import",
     );
-  const headingMatch = /(?:^|\s)heading\s*([1-6])$/iu.exec(styleId ?? "");
-  const importedHeadingLevel = headingMatch
-    ? (Number(headingMatch[1]) as 1 | 2 | 3 | 4 | 5 | 6)
-    : undefined;
   if (
     style.outlineLevel !== undefined &&
     (style.outlineLevel < 0 ||
@@ -156,10 +238,21 @@ export function mapImportedParagraphStyle(
       `paragraph alignment ${style.alignment}`,
       "DOCX import",
     );
-  const list = style.list;
-  const listKind = list ? listKinds.get(list.numId)?.get(list.level) : undefined;
-  if (list && !listKind)
+  // Word writes list 0 for a paragraph that leaves the list of its style.
+  const list = style.list?.numId === "0" && !listKinds.has("0") ? undefined : style.list;
+  const listed = list ? listKinds.get(list.numId) : undefined;
+  if (listed?.unsupported !== undefined)
+    throw new DocxImportError("unsupported_feature", listed.unsupported);
+  const listKind = list ? listed?.levels.get(list.level) : undefined;
+  if (list && !listKind) {
+    if (listed)
+      throw new UnsupportedArtifactFeatureError(
+        "document",
+        `list format ${list.numId}/${list.level}`,
+        "DOCX import",
+      );
     throw new Error(`Imported paragraph references missing numbering ${list.numId}/${list.level}`);
+  }
   return {
     ...(importedHeadingLevel ? { headingLevel: importedHeadingLevel } : {}),
     ...(alignmentValue ? { alignment: alignmentValue } : {}),
@@ -174,7 +267,24 @@ export function mapImportedParagraphStyle(
   };
 }
 
-export function mapImportedRunStyle(style: ImportedRunStyle): DocumentTextStyle {
+/** Notes the settings that the model cannot hold and that this text really uses. */
+export function noteLeftOutRunSettings(
+  style: ImportedRunStyle,
+  text: string,
+  leftOut: Set<OfficeLeftOutContent>,
+): void {
+  if (text === "") return;
+  const { kerning = 0, ligatures = "none", language } = style.dropped ?? {};
+  const kerned = kerning > 0 && (style.fontSizePt === undefined || style.fontSizePt * 2 >= kerning);
+  if (kerned || ligatures !== "none") leftOut.add("typography");
+  if (style.language ?? language) leftOut.add("language");
+}
+
+export function mapImportedRunStyle(
+  style: ImportedRunStyle,
+  text: string,
+  leftOut: Set<OfficeLeftOutContent>,
+): DocumentTextStyle {
   if (style.highlight && style.highlight !== "none")
     throw new UnsupportedArtifactFeatureError("document", "text highlighting", "DOCX import");
   if (style.verticalAlign && style.verticalAlign !== "baseline")
@@ -183,7 +293,10 @@ export function mapImportedRunStyle(style: ImportedRunStyle): DocumentTextStyle 
       `text vertical alignment ${style.verticalAlign}`,
       "DOCX import",
     );
+  // Word applies the complex-script size, bold and italic to those scripts only.
+  const complex = usesComplexScript(text);
   if (
+    complex &&
     style.fontSizeComplexScriptPt !== undefined &&
     style.fontSizeComplexScriptPt !== style.fontSizePt
   ) {
@@ -193,25 +306,24 @@ export function mapImportedRunStyle(style: ImportedRunStyle): DocumentTextStyle 
       "DOCX import",
     );
   }
-  if ((style.boldComplexScript ?? false) !== (style.bold ?? false)) {
+  if (complex && (style.boldComplexScript ?? false) !== (style.bold ?? false)) {
     throw new UnsupportedArtifactFeatureError(
       "document",
       "script-specific bold formatting",
       "DOCX import",
     );
   }
-  if ((style.italicComplexScript ?? false) !== (style.italic ?? false)) {
+  if (complex && (style.italicComplexScript ?? false) !== (style.italic ?? false)) {
     throw new UnsupportedArtifactFeatureError(
       "document",
       "script-specific italic formatting",
       "DOCX import",
     );
   }
-  if (style.language) {
-    throw new UnsupportedArtifactFeatureError("document", "run language metadata", "DOCX import");
-  }
+  noteLeftOutRunSettings(style, text, leftOut);
+  const fontFamily = importedFontFamily(style, text, leftOut);
   return {
-    ...(style.fontFamily ? { fontFamily: style.fontFamily } : {}),
+    ...(fontFamily ? { fontFamily } : {}),
     ...(style.fontSizePt !== undefined ? { fontSizePt: style.fontSizePt } : {}),
     ...(style.color && style.color !== "auto" ? { color: normalizeHex(style.color) } : {}),
     ...(style.bold !== undefined ? { bold: style.bold } : {}),

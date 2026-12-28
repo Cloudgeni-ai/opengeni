@@ -1,11 +1,8 @@
 import { expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
 import { createSandboxClient } from "../src/sandbox";
-import {
-  SandboxChannelAService,
-  type ChannelAExecArgs,
-  type ChannelASession,
-} from "../src/sandbox/channel-a";
+import { SandboxChannelAService } from "../src/sandbox/channel-a";
+import { type ChannelAExecArgs, type ChannelASession } from "../src/sandbox/channel-a/types";
 import { parseExecBannerSessionId } from "../src/sandbox/exec-banner";
 import { executeSynchronousCommand } from "../src/sandbox/synchronous-command";
 

@@ -8,11 +8,8 @@ export type {
   SessionMessagePreview,
   SessionMessagePreviewReference,
 } from "./session-message-search";
-export {
-  OpenGeniToolCallError,
-  OpenGeniToolReapprovalRequiredError,
-  OpenGeniToolsClient,
-} from "./tools";
+export { OpenGeniToolsClient } from "./tools";
+export { OpenGeniToolCallError, OpenGeniToolReapprovalRequiredError } from "./tool-readiness";
 export type {
   OpenGeniGeneratedTools,
   OpenGeniDynamicToolNode,

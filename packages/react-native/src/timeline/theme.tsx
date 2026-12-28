@@ -99,6 +99,25 @@ export function NativeTimelineThemeProvider({
   return <ThemeContext.Provider value={theme}>{children}</ThemeContext.Provider>;
 }
 
+/** Other text sizes and corners for what is inside; the colors and fonts stay. */
+export function NativeTimelineSizes(props: {
+  size: Partial<NativeTimelineTheme["size"]>;
+  radius: Partial<NativeTimelineTheme["radius"]>;
+  children: ReactNode;
+}) {
+  const { children, radius, size } = props;
+  const around = useContext(ThemeContext);
+  const theme = useMemo(
+    () => ({
+      ...around,
+      size: { ...around.size, ...size },
+      radius: { ...around.radius, ...radius },
+    }),
+    [around, radius, size],
+  );
+  return <ThemeContext.Provider value={theme}>{children}</ThemeContext.Provider>;
+}
+
 export function useNativeTimelineTheme(): NativeTimelineTheme {
   return useContext(ThemeContext);
 }
@@ -126,6 +145,12 @@ export const BAR_MAX_FONT_SCALE = 1.2;
  * times), so a heading never pushes the content under it off the screen.
  */
 export const HEADING_MAX_FONT_SCALE = 2;
+
+/**
+ * The largest text-size multiplier for a decision card's own buttons and chips.
+ * They always show, so past this they would take the room of what is asked.
+ */
+export const CARD_CONTROL_MAX_FONT_SCALE = 1.5;
 
 /**
  * The text-size multiplier where accessibility sizes begin: iOS's largest

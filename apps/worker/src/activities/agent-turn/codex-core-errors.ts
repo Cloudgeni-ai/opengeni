@@ -6,7 +6,6 @@ import {
 import type {
   CapacityWaitReason,
   SubscriptionAccountRefusal,
-  SubscriptionPlacementWaitReason,
   SubscriptionWaitAccount,
 } from "@opengeni/contracts/subscription-capacity-wait";
 import type { WaitReason } from "@opengeni/subscriptions";
@@ -18,10 +17,6 @@ import { productLabelForModelId } from "@opengeni/config";
  * reach the timeline without its client wording.
  */
 type SubscriptionCapacityWaitReason = CapacityWaitReason;
-type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
-export const placementWaitReasonsArePublished: Same<WaitReason, SubscriptionPlacementWaitReason> =
-  true;
-
 /*
  * Failures of a chat turn on the shared subscription core, for any provider.
  * The codes are provider-neutral; the copy names the provider, and every

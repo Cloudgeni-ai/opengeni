@@ -27,7 +27,7 @@ import type {
   ConnectorAttachmentMaterializer,
   ConnectorFileMaterializationRequest,
 } from "../connector-attachments";
-import type { GmailRestMcpBridgeContext } from "../gmail-rest-mcp";
+import type { GmailRestMcpBridgeContext } from "../gmail-rest-mcp/types";
 import type { InputWaitGuardResult, InputWaitRequest, InputWaitYield } from "../input-wait-yield";
 import type { McpOperationPersistence } from "../mcp-operation-dispatch";
 import type { RunMcpCredentials } from "../mcp-run-credentials";
@@ -37,6 +37,7 @@ import type {
   ResolveConnectionCredentialInput,
   ResolveConnectionCredentialResult,
 } from "../mcp/connection-credentials";
+import type { McpToolListFailure } from "../mcp/tool-list-failure";
 import type { ModelToolResultStore } from "../model-tool-result-store";
 import type { NangoUsageRecorder } from "../nango-transport";
 import type { SlackApiRateLimiter } from "../slack-rest-mcp";
@@ -226,6 +227,8 @@ export type PrepareToolsOptions = {
   mcpToolListCache?: McpToolListCache;
   /** Each cross-turn tool list lookup a remote server made this turn. */
   onMcpToolListCacheLookup?: (outcome: "hit" | "miss") => void;
+  /** Each server whose whole tool list was unavailable, once per preparation. */
+  onMcpToolListFailure?: (failure: McpToolListFailure) => void;
   /** Trusted selected session-attached remote identities, never workspace defaults. */
   sessionAttachedRemoteMcpTargets?: readonly { id: string; url: string }[];
   /** Renewable, attempt-local headers; never copied into the MCP registry. */

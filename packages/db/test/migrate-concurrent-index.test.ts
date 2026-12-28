@@ -19,6 +19,7 @@ describe("concurrent-index migration parsing", () => {
     const statement =
       'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "new_index" ON "records" ("id");';
     expect(parseConcurrentIndexMigration("0105_new_index.sql", header + statement)).toEqual({
+      action: "create",
       indexName: "new_index",
       tableSchema: null,
       lockTimeout: "5s",
@@ -55,6 +56,7 @@ describe("concurrent-index migration parsing", () => {
     const file = "2114_knowledge_entry_vectors_ann.sql";
     const source = readFileSync(join(import.meta.dir, "../drizzle", file), "utf8");
     expect(parseConcurrentIndexMigration(file, source)).toEqual({
+      action: "create",
       indexName: "knowledge_entry_vectors_ann",
       tableSchema: null,
       lockTimeout: "5s",
@@ -62,6 +64,36 @@ describe("concurrent-index migration parsing", () => {
       statement: source.split("\n").slice(3).join("\n").trim(),
     });
     expect(isPostReleaseEligible(file, source)).toBe(true);
+  });
+
+  test("accepts an idempotent drop of one unqualified index", () => {
+    const parse = (statement: string) =>
+      parseConcurrentIndexMigration("0106_old_index.sql", header + statement);
+    const statement = 'DROP INDEX CONCURRENTLY IF EXISTS "Old ""x"" index";';
+    expect(parse(statement)).toEqual({
+      action: "drop",
+      indexName: 'Old "x" index',
+      tableSchema: null,
+      lockTimeout: "5s",
+      maintenanceWorkMem: null,
+      statement,
+    });
+    expect(() =>
+      parseConcurrentIndexMigration(
+        "0106_old_index.sql",
+        `-- deployment-mode: rolling\n-- opengeni:concurrent-index lock-timeout=5s maintenance-work-mem=2GB\n${statement}`,
+      ),
+    ).toThrow("applies to an index build, not a drop");
+    expect(parse("drop index concurrently if exists Old_Index")?.indexName).toBe("old_index");
+    expect(() => parse("DROP INDEX CONCURRENTLY old_index;")).toThrow("requires IF EXISTS");
+    for (const refused of [
+      "DROP INDEX IF EXISTS old_index;",
+      "DROP INDEX CONCURRENTLY IF EXISTS one, two;",
+      "DROP INDEX CONCURRENTLY IF EXISTS app.old_index;",
+      "DROP INDEX CONCURRENTLY IF EXISTS old_index CASCADE;",
+      "DROP INDEX CONCURRENTLY IF EXISTS one; DROP INDEX CONCURRENTLY IF EXISTS two;",
+    ])
+      expect(() => parse(refused)).toThrow("requires exactly one");
   });
 
   test("records the table's schema, where the index lives", () => {

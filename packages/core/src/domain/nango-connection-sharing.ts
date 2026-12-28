@@ -29,7 +29,7 @@ import {
 } from "@opengeni/db";
 import { readOrganizationIntegrationPolicyForServing } from "@opengeni/db/organization-integration-policy";
 import { requireEnvironmentEncryption } from "./encryption-key";
-import { listOwnConnectionMetadata } from "./personal-connection-delegations";
+import { listOwnConnectionMetadata } from "./own-connection-metadata";
 
 /**
  * At most one billed Nango connection per person, account and integration

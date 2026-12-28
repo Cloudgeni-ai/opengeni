@@ -11,6 +11,7 @@ export {
   type BitwardenVaultProvider,
   type BitwardenVaultProviderOptions,
 } from "./provider";
+export { BITWARDEN_ITEM_REUSE_MS, BITWARDEN_SNAPSHOT_REUSE_MS } from "./cache";
 export {
   BITWARDEN_MAX_RESPONSE_BYTES,
   BITWARDEN_REQUEST_TIMEOUT_MS,

@@ -1004,7 +1004,3 @@ export const CASES: readonly EvalCase[] = [
     forbidIntegrations: ["sentry"],
   },
 ];
-
-export function caseById(id: string): EvalCase | undefined {
-  return CASES.find((testCase) => testCase.id === id);
-}

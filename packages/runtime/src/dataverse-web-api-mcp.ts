@@ -17,7 +17,7 @@ import {
 } from "@opengeni/capabilities";
 import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
-import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session";
+import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session/errors";
 
 /**
  * Dataverse (Dynamics 365 Sales, Customer Service and other model-driven apps)

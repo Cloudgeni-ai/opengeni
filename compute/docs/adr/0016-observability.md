@@ -93,8 +93,14 @@ for activity ([3](0003-activity-idle-and-sleep-levels.md)).
   resume and notice; saves time prepare, snapshot and merge; boots time
   prepare and launch. Steps that move objects count `uploaded` bytes (only
   chunks the store did not already hold, as stored, so compressed) and
-  `fetched` bytes (decoded). Pages fetched in the background after a wake
-  are not counted on any step.
+  `fetched` bytes (decoded). A fetch also counts the bytes of its disk
+  `written` here and those left `shared` with the image it was fetched
+  over, and its event says what the disk started as
+  (`compute.disk.start`): `image`, `image_copy` where the file system
+  shares no extents, or why there was no image to start from. A
+  save's or checkpoint's copy counts what it `read` of the local files to
+  find what changed, apart from what it `reread` to pack anew. Pages
+  fetched in the background after a wake are not counted on any step.
 - **Pressure per sandbox.** Exported as the stall time and major faults
   since the sandbox's previous step or summary event, from cumulative
   totals the sampler reads. A reading is taken at the start of each step
@@ -128,6 +134,15 @@ for activity ([3](0003-activity-idle-and-sleep-levels.md)).
   not an OTLP response fails its batch. When the buffer is
   full the oldest event goes. `compute.export.dropped` counts what was
   dropped, by signal and reason (`buffer_full`, `rejected`, `failed`).
+  Where the control service passes hosts' metrics on, a host may run a
+  newer release than the service, and what the service does not know then
+  is not `rejected`. It keeps an unknown label value as `other`, takes an
+  unknown label off, and leaves an unknown metric out. Data points that
+  become alike are joined into one, since Prometheus takes one per series:
+  counts, histograms and amounts are added up, and ages, times and limits
+  keep the largest. Counts that only grow still only grow when added up.
+  Passing the host's own text on instead would let a host add any number
+  of series.
   An agent told to stop (SIGINT or SIGTERM) sends what is left, each
   request with a single attempt, and waits at most 5 s for it.
   Compatibility was checked against OpenTelemetry Collector 0.163.1.

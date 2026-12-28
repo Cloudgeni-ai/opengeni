@@ -9,8 +9,10 @@
  * - the metadata level strips content; sub-agent sessions are not listed.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { makePrivateSlackChat } from "@opengeni/testing/private-slack-chat";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
+  appendSessionEvents,
   bootstrapWorkspace,
   consoleSessionCounts,
   consoleSpendBreakdown,
@@ -22,7 +24,6 @@ import {
   decodeConsoleSessionCursor,
   getConsoleReviewSettings,
   getConsoleSession,
-  isManagedWorkspace,
   listConsoleAuditEvents,
   listConsoleSessions,
   listManagedWorkspaceMarkers,
@@ -35,6 +36,7 @@ import {
   setConsoleReviewLevel,
   setConsoleWorkspaceKind,
 } from "../src/index";
+import { isManagedWorkspace } from "./managed-workspace";
 import { sql } from "drizzle-orm";
 import { consoleSessionSpendSql } from "../src/console";
 import {
@@ -241,6 +243,75 @@ test("owners and admins review shared and end-user sessions, never Only me chats
   expect(counts.sessions.get(managedId)).toBe(2);
   expect(counts.sessions.get(teamId)).toBe(0);
   expect(counts.endUsers).toBe(1);
+
+  // Last activity is the event cursor's: an event advances it without
+  // touching the sessions row (2113).
+  await Bun.sleep(20);
+  await appendSessionEvents(client.db, managedId, sharedId, [
+    { type: "session.title_set", payload: { title: "Shared, now active", source: "agent" } },
+  ]);
+  const [activity] = await shared.admin<Array<{ activity: string; sessionAt: string }>>`
+    select to_char(c.activity_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as activity,
+      to_char(s.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "sessionAt"
+    from session_event_cursors c join sessions s on s.id = c.session_id
+    where c.session_id = ${sharedId}::uuid`;
+  expect(activity?.activity).not.toBe(activity?.sessionAt);
+  const recounted = await consoleSessionCounts(client.db, accountId, [managedId], {
+    since: new Date(Date.now() - 86_400_000).toISOString(),
+    until: new Date().toISOString(),
+  });
+  expect(recounted.lastActivity.get(managedId)).toBe(activity?.activity);
+});
+
+test("somebody's private Slack chat is theirs alone, unless they are an end user of the product", async () => {
+  const { accountId, managedId, adminSubjectId } = await organization();
+  await markWorkspaceManagedByApiKey(client.db, {
+    accountId,
+    workspaceId: managedId,
+    apiKeyId: crypto.randomUUID(),
+  });
+  const slackChat = async (title: string, ownerSubjectId: string) => {
+    const sessionId = await session(accountId, managedId, { title });
+    await makePrivateSlackChat(shared.admin, {
+      accountId,
+      workspaceId: managedId,
+      sessionId,
+      ownerSubjectId,
+    });
+    return sessionId;
+  };
+  const colleagues = await slackChat("A colleague's", `user:${crypto.randomUUID()}`);
+  const readers = await slackChat("The reader's own", adminSubjectId);
+  const endUsers = await slackChat("An end user's", `external_user:${crypto.randomUUID()}`);
+  const open = (sessionId: string) =>
+    getConsoleSession(client.db, {
+      accountId,
+      workspace: { id: managedId, name: "Product tenant" },
+      sessionId,
+      includeContent: true,
+    });
+  await withSessionRlsActorContext({ subjectId: adminSubjectId }, async () => {
+    const list = await listConsoleSessions(client.db, {
+      accountId,
+      workspaces: [{ id: managedId, name: "Product tenant" }],
+      limit: 50,
+      cursor: null,
+      q: null,
+      includeContent: true,
+    });
+    expect(list.sessions.map((entry) => entry.id)).toEqual([endUsers]);
+    expect(await open(colleagues)).toBeNull();
+    expect(await open(readers)).toBeNull();
+    expect((await open(endUsers))?.summary.title).toBe("An end user's");
+  });
+  const counts = await consoleSessionCounts(
+    client.db,
+    accountId,
+    [managedId],
+    { since: new Date(Date.now() - 86_400_000).toISOString(), until: new Date().toISOString() },
+    { endUsersFor: new Set([managedId]) },
+  );
+  expect(counts.sessions.get(managedId)).toBe(1);
 });
 
 test("end-user display details: the latest wins, omitted fields keep, and Console searches them", async () => {

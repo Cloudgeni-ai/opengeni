@@ -15,10 +15,8 @@ import {
   upsertOrganizationPlan,
   type DbClient,
 } from "../src";
-import {
-  evaluateRuntimeDatabasePosture,
-  inspectRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 // Migration 1923: people whose verified sign-in email is at an operator-set
 // domain use no plan seat. The fixture catalog's Free plan has five seats.

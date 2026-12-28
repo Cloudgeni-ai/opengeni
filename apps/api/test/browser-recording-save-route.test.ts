@@ -74,7 +74,6 @@ async function recordingSaveRouteFixture() {
     }),
     getSession: async () => ({ id: sourceSessionId, workspaceId, activeSandboxId: machineId }),
     touchBrowserSessionController: async () => true,
-    terminalizeStaleConnectedInteractionPlacement: async () => ({ sourcePlacementChanged: false }),
     getSessionAuthorityProjection: async () => null,
     findBrowserRecording: async () => ({
       recording: { state: "ready", ownerSubjectId: subjectId, visibility: "workspace" },

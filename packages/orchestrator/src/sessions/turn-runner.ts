@@ -10,7 +10,11 @@ import {
   renewOrchestratorTurnDispatchLeases,
   type OrchestratorTurnDispatchRow,
 } from "../sql/sessions";
-import type { Database } from "@opengeni/db";
+import {
+  isDatabaseConnectionLoss,
+  isRetryableDatabaseTransportFailure,
+  type Database,
+} from "@opengeni/db";
 import type {
   OrchestratorNotification,
   OrchestratorNotificationSource,
@@ -23,6 +27,7 @@ import {
 } from "../activity-context";
 import { defaultOrchestratorOwner } from "./coordinator";
 import { encodeActivityFailure } from "../failure-codec";
+import { answerWithin, NoDatabaseAnswerError, settleWithin } from "./deadline";
 import {
   countOrchestratorEvent,
   observeOrchestratorStage,
@@ -167,6 +172,8 @@ export class PostgresTurnRunner {
   private cancelling = false;
   private stopped = false;
   private lastError: { atMs: number; message: string } | null = null;
+  /** The last pickup got no answer: unready until one answers, or no slot is left to ask for. */
+  private pickupUnanswered: string | null = null;
 
   constructor(private readonly config: PostgresTurnRunnerOptions) {
     this.owner = config.owner ?? defaultOrchestratorOwner("turn");
@@ -203,7 +210,7 @@ export class PostgresTurnRunner {
     const recentError =
       this.lastError && Date.now() - this.lastError.atMs < this.options.leaseMs
         ? this.lastError.message
-        : undefined;
+        : (this.pickupUnanswered ?? undefined);
     return {
       ok: this.started && !this.stopping && recentError === undefined,
       runningTurns: this.running.size,
@@ -381,16 +388,26 @@ export class PostgresTurnRunner {
               permits.push(permit);
             }
             this.admissionFull = permits.length === 0;
-            if (permits.length === 0) break;
+            if (permits.length === 0) {
+              this.pickupUnanswered = null;
+              break;
+            }
             let rows: OrchestratorTurnDispatchRow[] = [];
             const requestedAtMs = performance.now();
             try {
-              rows = await pickupOrchestratorTurnDispatches(this.config.db, {
-                taskQueue: this.config.taskQueue,
-                owner: this.owner,
-                leaseMs: this.options.leaseMs,
-                limit: permits.length,
-              });
+              // Without a deadline, one lost reply would end all pickups and
+              // keep the reserved slots. After a lease the answer is useless.
+              rows = await answerWithin(
+                pickupOrchestratorTurnDispatches(this.config.db, {
+                  taskQueue: this.config.taskQueue,
+                  owner: this.owner,
+                  leaseMs: this.options.leaseMs,
+                  limit: permits.length,
+                }),
+                this.options.leaseMs,
+                (late) => this.returnLatePickup(late),
+              );
+              this.pickupUnanswered = null;
               if (this.cancelling) {
                 // The broadcast already ran. Never start, even if returning
                 // these claims fails: the ordinary lease sweep is the fallback.
@@ -417,10 +434,23 @@ export class PostgresTurnRunner {
         } while (this.pickAgain && !this.stopping);
       } catch (error) {
         this.recordError("Postgres turn pickup failed", error);
+        if (error instanceof NoDatabaseAnswerError)
+          this.pickupUnanswered = this.lastError?.message ?? error.message;
       } finally {
         this.picking = null;
       }
     })();
+  }
+
+  /** A pickup answered after its deadline: its permits are gone, so its turns are not started here. */
+  private returnLatePickup(rows: OrchestratorTurnDispatchRow[]): void {
+    releaseUnstartedDispatches(
+      this.config.db,
+      this.owner,
+      rows.map((row) => row.id),
+    ).catch((error: unknown) => {
+      this.recordError("Postgres turn pickup could not be returned", error);
+    });
   }
 
   private startTurn(
@@ -489,11 +519,7 @@ export class PostgresTurnRunner {
         failure = encoded;
       }
       try {
-        if (turn.lost) return;
-        const settled = await completeOrchestratorTurnDispatch(this.config.db, {
-          id: row.id,
-          sessionId: row.sessionId,
-          owner: this.owner,
+        const settled = await this.completeTurn(turn, {
           state,
           ...(state === "completed" ? { result: result ?? null } : { failure }),
         });
@@ -515,6 +541,47 @@ export class PostgresTurnRunner {
         this.kick();
       }
     })();
+  }
+
+  /**
+   * Record how a turn ended. A lost connection must not turn a finished turn
+   * into a lost one, so the write is repeated while the lease lasts; it is
+   * fenced on the running row and its owner, so a repeat after a commit whose
+   * reply was lost changes nothing. Null when the turn is no longer ours.
+   */
+  private async completeTurn(
+    turn: RunningTurn,
+    outcome: { state: "completed" | "failed" | "cancelled"; result?: unknown; failure?: unknown },
+  ): Promise<Awaited<ReturnType<typeof completeOrchestratorTurnDispatch>>> {
+    while (!turn.lost) {
+      // The activity is over, so nothing else heartbeats while its outcome waits.
+      turn.lastHeartbeatAtMs = performance.now();
+      turn.heartbeatSinceRenewal = true;
+      const answer = await settleWithin(
+        completeOrchestratorTurnDispatch(this.config.db, {
+          id: turn.row.id,
+          sessionId: turn.row.sessionId,
+          owner: this.owner,
+          ...outcome,
+        }).then(
+          (settled) => ({ settled }),
+          (error: unknown) => ({ error }),
+        ),
+        this.renewTimeoutMs(),
+        () => ({ error: null }),
+      );
+      if ("settled" in answer) return answer.settled;
+      const error = answer.error ?? new Error(`no answer within ${this.renewTimeoutMs()} ms`);
+      const connectionLost =
+        answer.error === null ||
+        isDatabaseConnectionLoss(error) ||
+        isRetryableDatabaseTransportFailure(error);
+      // Once stopped, no timer ends the lease any more: leave it to the sweeper.
+      if (!connectionLost || this.stopped) throw error;
+      this.recordError("Postgres turn completion failed; retrying", error);
+      await new Promise((resolve) => setTimeout(resolve, this.options.renewRetryMs));
+    }
+    return null;
   }
 
   /** Single-flight lease renewal; a failure retries every `renewRetryMs` until one succeeds. */
@@ -605,9 +672,7 @@ export class PostgresTurnRunner {
           };
         }),
       });
-      const held = await settleWithin(renewal, this.renewTimeoutMs(), () => {
-        throw new Error(`no answer within ${this.renewTimeoutMs()} ms`);
-      });
+      const held = await answerWithin(renewal, this.renewTimeoutMs());
       const byId = new Map(held.map((row) => [row.id, row]));
       for (const turn of live) {
         const row = byId.get(turn.row.id);
@@ -631,28 +696,5 @@ export class PostgresTurnRunner {
       this.recordError("Postgres turn lease renewal failed", error);
       this.scheduleRenewRetry();
     }
-  }
-}
-
-/**
- * `promise`'s value, or after `ms` the value of `late()` (undefined by
- * default); a rejection of `promise` propagates. The promise keeps running.
- */
-async function settleWithin<T, L = undefined>(
-  promise: Promise<T> | null | undefined,
-  ms: number,
-  late?: () => L,
-): Promise<T | L> {
-  if (!promise) return undefined as L;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<"late">((resolve) => {
-    timer = setTimeout(() => resolve("late"), ms);
-    timer.unref?.();
-  });
-  try {
-    const first = await Promise.race([promise.then((value) => ({ value })), timeout]);
-    return first === "late" ? (late ? late() : (undefined as L)) : first.value;
-  } finally {
-    clearTimeout(timer);
   }
 }

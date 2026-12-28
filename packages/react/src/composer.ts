@@ -18,62 +18,64 @@ export type {
   ModelPolicyPickerGroupPresentation,
   ModelPolicyPickerInheritOption,
 } from "./components/model-policy-picker";
+export { Actions, Controls, Footer, Hint } from "./components/composer/slots";
 export {
-  Actions,
   AlternateSendButton,
   AttachButton,
-  Attachments,
-  CommandPalette,
-  Confirmation,
-  Controls,
-  Footer,
-  Frame,
-  Help,
-  Hint,
-  Input,
   ModelPicker,
   PauseButton,
   PauseButtonSlot,
-  PausedState,
-  RestoredResources,
-  Root,
-  SendButton,
-  Status,
   StopButton,
+} from "./components/composer/run-controls";
+export { Attachments, RestoredResources } from "./components/composer/restored-resources";
+export {
+  CommandPalette,
+  Frame,
+  Root,
   Surface,
   defaultChatComposerMessages,
-  useChatComposer,
-  useChatComposerController,
 } from "./components/composer";
+export { Confirmation, Input } from "./components/composer/input";
+export { Help } from "./components/composer/help";
+export { PausedState, Status } from "./components/composer/status";
+export { SendButton } from "./components/composer/send-button";
+export { useChatComposer } from "./components/composer/context";
+export { useChatComposerController } from "./components/composer/controller";
+export type { ChatComposerController } from "./components/composer/controller";
+export type { ChatComposerContextValue } from "./components/composer/context";
 export type {
-  ChatComposerController,
-  ChatComposerContextValue,
   ChatComposerMessages,
-  ComposerActionsProps,
-  ComposerAlternateSendButtonProps,
-  ComposerAttachButtonProps,
   ComposerCommandPaletteProps,
-  ComposerControlLinks,
-  ComposerControlState,
-  ComposerControlsProps,
-  ComposerDelivery,
-  ComposerDraftState,
-  ComposerFooterProps,
   ComposerFrameProps,
-  ComposerHintProps,
-  ComposerInputProps,
-  ComposerModelPickerProps,
-  ComposerPauseButtonProps,
   ComposerRootProps,
-  ComposerRunControl,
-  ComposerSendButtonProps,
-  ComposerStopButtonProps,
-  ComposerSubmitBlocker,
-  ComposerSubmitMode,
   ComposerSurfaceProps,
   ResponsiveBasis,
-  UseChatComposerControllerOptions,
 } from "./components/composer";
+export type {
+  ComposerActionsProps,
+  ComposerControlsProps,
+  ComposerFooterProps,
+  ComposerHintProps,
+} from "./components/composer/slots";
+export type {
+  ComposerAlternateSendButtonProps,
+  ComposerAttachButtonProps,
+  ComposerModelPickerProps,
+  ComposerPauseButtonProps,
+  ComposerSendButtonProps,
+  ComposerStopButtonProps,
+} from "./components/composer/run-controls";
+export type {
+  ComposerControlLinks,
+  ComposerControlState,
+  ComposerDelivery,
+  ComposerDraftState,
+  ComposerRunControl,
+  ComposerSubmitBlocker,
+  ComposerSubmitMode,
+  UseChatComposerControllerOptions,
+} from "./components/composer/types";
+export type { ComposerInputProps } from "./components/composer/input";
 export { ComposerTranscriptionControl } from "./components/composer-transcription-control";
 export type {
   ComposerTranscriptionControlProps,

@@ -271,6 +271,92 @@ describe("conversation-first event reads", () => {
     expect(await read("after=4&direction=after&limit=100")).toEqual([]);
     expect(await read("after=2&before=4&limit=100")).toEqual([3]);
   });
+
+  test("the event before a gap that storage no longer fills covers it", async () => {
+    if (!available) return;
+    const { workspaceId, sessionId, authorization } = await fixture();
+    const [session] = await admin<Array<{ accountId: string }>>`
+      select account_id as "accountId" from sessions where id = ${sessionId}`;
+    const [plain, tools] = [crypto.randomUUID(), crypto.randomUUID()];
+    const rows: Array<[number, string, Record<string, unknown>, string | null]> = [
+      [1, "user.message", { text: "question" }, null],
+      [2, "turn.started", {}, plain],
+      [3, "turn.startup.phase.started", { phase: "model" }, plain],
+      [4, "agent.model.request", { phase: "started" }, plain],
+      [5, "agent.model.request", { phase: "first_byte" }, plain],
+      [6, "agent.model.usage", { inputTokens: 10 }, plain],
+      [7, "agent.model.request", { phase: "completed" }, plain],
+      [8, "agent.message.completed", { text: "answer" }, plain],
+      [9, "turn.completed", {}, plain],
+      [10, "user.message", { text: "again" }, null],
+      [11, "turn.started", {}, tools],
+      [12, "agent.model.request", { phase: "started" }, tools],
+      [13, "agent.model.request", { phase: "first_byte" }, tools],
+      [14, "agent.toolCall.created", { id: "c1", name: "exec_command", arguments: {} }, tools],
+      [15, "agent.toolCall.output", { id: "c1", output: "ok" }, tools],
+      [16, "agent.message.completed", { text: "done" }, tools],
+      [17, "turn.completed", {}, tools],
+    ];
+    for (const [sequence, type, payload, turnId] of rows) {
+      await admin`
+        insert into session_events (account_id, workspace_id, session_id, turn_id, sequence, type, payload)
+        values (${session!.accountId}, ${workspaceId}, ${sessionId}, ${turnId}, ${sequence}, ${type},
+          ${admin.json(payload as never)})`;
+    }
+    // As when old technical events have moved to object storage.
+    await admin`delete from session_events where session_id = ${sessionId}
+      and type in ('agent.model.request', 'turn.startup.phase.started')`;
+    const conversation = `excludeTypes=${SESSION_EVENT_STEP_TYPES.join(",")}&presentedToolCalls=include&payloadMode=full`;
+    const read = async (query: string) => {
+      const response = await app.request(
+        `http://x/v1/workspaces/${workspaceId}/sessions/${sessionId}/events?${conversation}&${query}`,
+        { headers: { authorization } },
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as Array<{ sequence: number; coveredThrough?: number }>;
+      return {
+        events: body.map((event) => [event.sequence, event.coveredThrough ?? null]),
+        next: response.headers.get("X-OpenGeni-Next-After"),
+        last: response.headers.get("X-OpenGeni-Covered-Last"),
+        exact: response.headers.get("X-OpenGeni-Forensic-Exact"),
+      };
+    };
+    // Real steps (14, 15) stay a gap, and nothing covers past the newest event.
+    expect(await read("compact=1&before=1000&limit=100")).toMatchObject({
+      events: [
+        [1, null],
+        [2, 5],
+        [6, 7],
+        [8, null],
+        [9, null],
+        [10, null],
+        [11, 13],
+        [16, null],
+        [17, null],
+      ],
+      last: "17",
+    });
+    // An earlier page covers up to the page the reader holds, and no further.
+    expect((await read("compact=1&before=6&limit=100")).events).toEqual([
+      [1, null],
+      [2, 5],
+    ]);
+    expect((await read("compact=1&before=5&limit=100")).events.at(-1)).toEqual([2, 4]);
+    expect((await read("compact=1&before=16&limit=2")).events.at(-1)).toEqual([11, 13]);
+    // A forward page ends at its last event.
+    expect(await read("compact=1&after=0&direction=after&limit=2")).toMatchObject({
+      events: [
+        [1, null],
+        [2, null],
+      ],
+      next: "2",
+      last: "2",
+    });
+    // An exact read returns the stored rows as they are.
+    const exact = await read("before=1000&limit=100");
+    expect(exact.exact).toBe("true");
+    expect(exact.events.every(([, covered]) => covered === null)).toBe(true);
+  });
 });
 
 describe("session event byte-bounded HTTP pages", () => {
@@ -654,5 +740,82 @@ describe("session event byte-bounded HTTP pages", () => {
     expect(Number(response.headers.get("X-OpenGeni-Page-Bytes"))).toBe(
       Buffer.byteLength(JSON.stringify(body), "utf8"),
     );
+  });
+
+  test("a cursor past the largest sequence reads as an empty page, not a failure", async () => {
+    if (!available) return;
+    const { workspaceId, sessionId, authorization } = await fixture();
+    const [session] = await admin<
+      Array<{ accountId: string }>
+    >`select account_id as "accountId" from sessions where id = ${sessionId}`;
+    await admin`
+      insert into session_events (account_id, workspace_id, session_id, sequence, type, payload)
+      values (${session!.accountId}, ${workspaceId}, ${sessionId}, 1, 'user.message',
+        ${admin.json({ text: "only" })})`;
+    const read = async (query: string) => {
+      const response = await app.request(
+        `http://x/v1/workspaces/${workspaceId}/sessions/${sessionId}/events?${query}`,
+        { headers: { authorization } },
+      );
+      expect(response.status).toBe(200);
+      return ((await response.json()) as Array<{ sequence: number }>).map((e) => e.sequence);
+    };
+    expect(await read("after=9999999999999")).toEqual([]);
+    expect(await read("after=-9999999999999")).toEqual([1]);
+    expect(await read("before=9999999999999")).toEqual([1]);
+
+    // The live stream takes the same cursor and stays open for new events.
+    for (const init of [
+      { query: "?after=9999999999999", headers: { authorization } },
+      { query: "", headers: { authorization, "Last-Event-ID": "9999999999999" } },
+    ]) {
+      const abort = new AbortController();
+      const response = await app.request(
+        `http://x/v1/workspaces/${workspaceId}/sessions/${sessionId}/events/stream${init.query}`,
+        { headers: init.headers, signal: abort.signal },
+      );
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toStartWith(": connected");
+      const next = await Promise.race([reader.read(), Bun.sleep(300).then(() => "open")]);
+      expect(next).toBe("open");
+      abort.abort();
+      await reader.cancel().catch(() => undefined);
+    }
+  });
+
+  test("a reconnect resumes from the last event seen, not the fixed ?after=", async () => {
+    if (!available) return;
+    const { workspaceId, sessionId, authorization } = await fixture();
+    const [session] = await admin<
+      Array<{ accountId: string }>
+    >`select account_id as "accountId" from sessions where id = ${sessionId}`;
+    for (const sequence of [1, 2, 3]) {
+      await admin`
+        insert into session_events (account_id, workspace_id, session_id, sequence, type, payload)
+        values (${session!.accountId}, ${workspaceId}, ${sessionId}, ${sequence}, 'user.message',
+          ${admin.json({ text: `message ${sequence}` })})`;
+    }
+    const firstId = async (after: string, lastEventId: string) => {
+      const abort = new AbortController();
+      const response = await app.request(
+        `http://x/v1/workspaces/${workspaceId}/sessions/${sessionId}/events/stream?after=${after}`,
+        { headers: { authorization, "Last-Event-ID": lastEventId }, signal: abort.signal },
+      );
+      const reader = response.body!.getReader();
+      let text = "";
+      while (!/^id: \d+$/mu.test(text)) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += new TextDecoder().decode(value);
+      }
+      abort.abort();
+      await reader.cancel().catch(() => undefined);
+      return Number(/^id: (\d+)$/mu.exec(text)?.[1]);
+    };
+    expect(await firstId("0", "2")).toBe(3);
+    expect(await firstId("2", "1")).toBe(3);
+    expect(await firstId("0", "junk")).toBe(1);
   });
 });

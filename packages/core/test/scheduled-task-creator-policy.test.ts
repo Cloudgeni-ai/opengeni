@@ -13,11 +13,11 @@ import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { requireAccessGrantAuthorization, type AccessGrantAuthorization } from "../src/access";
+import { frozenScheduledTaskCreatorPolicy } from "../src/domain/scheduled-tasks/create";
 import {
-  frozenScheduledTaskCreatorPolicy,
   SCHEDULED_TASK_PAUSED_TRIGGER_MESSAGE,
   triggerScheduledTaskForGrant,
-} from "../src/domain/scheduled-tasks";
+} from "../src/domain/scheduled-tasks/trigger";
 import type { SessionWorkflowClient } from "../src/dependencies";
 import { planScheduledTaskOpenGeniTools } from "../src/domain/scheduled-task-access";
 

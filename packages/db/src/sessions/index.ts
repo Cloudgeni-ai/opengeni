@@ -4,10 +4,16 @@ export {
   type ReleaseSessionAdmissionBlocksResult,
   releaseSessionAdmissionBlocksAfterAccessChange,
 } from "./admission-blocks";
-export { type TurnApprovalDecision, listTurnApprovalDecisions } from "./approval-decisions";
+export {
+  type TurnApprovalDecision,
+  declinedCallWords,
+  listTurnApprovalDecisions,
+  personsDeclineWords,
+} from "./approval-decisions";
 export {
   type AcceptSessionApprovalDecisionResult,
   type SessionApprovalConflictReason,
+  SessionApprovalAccessError,
   SessionApprovalAnswerError,
   acceptSessionApprovalDecision,
 } from "./approvals";
@@ -34,13 +40,12 @@ export {
   type SessionAuthorityProjection,
   getSessionAuthorityProjection,
   getSessionAuthorityProjections,
+  getTurnAuthorityProjection,
   getSessionAccessProjection,
   type SessionAuthorizationCallerFacts,
   type SessionAuthorizationFacts,
   getSessionAuthorizationFacts,
   getSessionAuthorizationFactsBatch,
-  resolveSessionMemoryAgentScope,
-  memoryAgentScopeForSessionAccess,
 } from "./authorization";
 export {
   SessionBackgroundCommandAdoptionFencedError,
@@ -61,7 +66,6 @@ export {
 export {
   countQueuedTurns,
   type SessionRecoveryBacklogState,
-  countSessionRecoveryBacklog,
   type SessionRecoveryBacklogStateSummary,
   summarizeSessionRecoveryBacklog,
   QUEUED_TURN_HOLDS,
@@ -80,6 +84,7 @@ export {
   type EnqueueCapabilitySetupContinuationInput,
   type EnqueueCapabilitySetupContinuationResult,
   capabilitySetupContinuationDedupeKey,
+  CAPABILITY_CARD_CONTINUES_FOR_MS,
   enqueueCapabilitySetupContinuation,
   latestConnectionAuthNotice,
   latestCapabilityAuthNotice,
@@ -134,7 +139,6 @@ export {
   isSessionCompactionRequested,
 } from "./compaction-requests";
 export {
-  orphanedResultRowIndicesForRepair,
   type ApplyContextCompactionResult,
   applyContextCompaction,
   recordStartedContextCompaction,
@@ -228,6 +232,7 @@ export {
   type ListSessionEventPageOptions,
   type SessionEventPage,
   readSessionEventStorageGapEnd,
+  readSessionEventStorageGapEnds,
   listSessionEventPage,
   type SessionEventConversationTurn,
   listSessionEventConversationBookkeeping,
@@ -268,7 +273,6 @@ export {
   setSessionGoalStatus,
   type SetSessionGoalStatusEvent,
   setSessionGoalStatusWithEvent,
-  setSessionGoalLastContinuationTurn,
 } from "./goal-status";
 export {
   type CreateSessionGoalInput,
@@ -280,7 +284,6 @@ export {
   upsertSessionGoal,
   upsertScheduledSessionGoalForRun,
   upsertSessionGoalWithEvent,
-  updateSessionGoal,
   updateSessionGoalWithEvent,
   recordSessionGoalProgressWithEvent,
 } from "./goals";
@@ -302,7 +305,9 @@ export {
 } from "./history";
 export {
   HumanInputResponseValidationError,
+  endHumanInputAnswerSave,
   getSessionHumanInputRequest,
+  startHumanInputAnswerSave,
   listSessionHumanInputRequests,
   humanInputAgentMayDecide,
   validateHumanInputResponse,
@@ -355,10 +360,10 @@ export {
   listSessions,
   getLatestSessionModelForSubject,
 } from "./list";
+export { getTurnProviderRefusal } from "./provider-refusal";
 export {
   SessionListCursorError,
   SessionListCursorExpiredError,
-  SESSION_LIST_SNAPSHOT_REDACTED_SESSION_ID,
   encodeSessionListCursor,
   decodeSessionListCursor,
   reapExpiredSessionListSnapshots,
@@ -376,7 +381,15 @@ export {
   type SessionListFilterOptions,
   SESSION_LIST_MAX_SESSION_IDS,
   SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT,
+  SESSION_PROJECT_PREVIEW_MAX_CHATS,
+  SESSION_PROJECT_PREVIEW_MAX_PROJECTS,
 } from "./list-options";
+export {
+  type SessionProjectPreview,
+  type SessionProjectPreviewOptions,
+  type SessionProjectPreviews,
+  listSessionProjectPreviewsForSubject,
+} from "./project-previews";
 export {
   SessionToolPolicyVersionConflictError,
   type CreateSessionMcpServerInput,
@@ -392,7 +405,11 @@ export {
   listSessionMcpServersForRun,
   getSessionMcpMonitoringSummary,
 } from "./mcp-servers";
-export { listOwedModelUsageSettlements } from "./model-usage-settlements";
+export {
+  listModelUsageOwedSinceSettled,
+  listOwedModelUsageSettlements,
+  markModelUsageSettled,
+} from "./model-usage-settlements";
 export {
   type PendingSessionToolCallInput,
   registerPendingSessionToolCallInTransaction,
@@ -406,6 +423,7 @@ export {
   turnHasPendingToolCalls,
   listRecordedInteractionToolCallIds,
   replacePendingToolCallMcpInputRequest,
+  startPausedToolCall,
   clearDurablePendingSessionToolCallsInTransaction,
   clearDurablePendingSessionToolCalls,
 } from "./pending-tool-calls";
@@ -426,13 +444,15 @@ export {
   type FailSessionWorkBeforeAttemptClaimInput,
   type FailSessionWorkBeforeAttemptClaimResult,
   type InterruptedTurnRetirementProof,
-  type RecoverSessionWorkFailedBeforeAttemptClaimInput,
-  type RecoverSessionWorkFailedBeforeAttemptClaimResult,
   failSessionWorkBeforeAttemptClaim,
   retireInterruptedSessionTurn,
   recordRetiredChildNotice,
-  recoverSessionWorkFailedBeforeAttemptClaim,
 } from "./preclaim-failures";
+export {
+  namingRefusedUpdate,
+  type RefusedSystemUpdate,
+  refusedSystemUpdate,
+} from "./update-refusal";
 export {
   updateSessionTitle,
   updateSessionTitleWithEvent,
@@ -448,18 +468,7 @@ export {
   getSessionQueueMonitoringSummary,
   getSessionQueueSnapshot,
 } from "./queue";
-export {
-  type SessionRecordingState,
-  type SessionRecordingMode,
-  type SessionRecordingCodec,
-  type SessionRecordingRow,
-  insertRecording,
-  updateSessionRecording,
-  deleteRecording,
-  abandonRecordingForTurnAttempt,
-  getSessionRecording,
-  listSessionRecordings,
-} from "./recordings";
+export { deleteRecording } from "./recordings";
 export { retryFailedSessionInTransaction } from "./retry-failed";
 export type { SessionWithoutSkills, SessionSkillsRead } from "./row-types";
 export {
@@ -471,7 +480,6 @@ export {
   type ApprovalRunStateMaterializationLimits,
   type ApprovalRunStateLimitKind,
   ApprovalRunStateLimitExceededError,
-  getLatestRunState,
   saveRunState,
 } from "./run-state";
 export {
@@ -496,10 +504,8 @@ export {
   getSession,
   getSessionToolConfigs,
   getSessionModelGate,
-  countActiveSessionsForWorkspace,
   getSessionCreationExecutionPolicy,
   requireSession,
-  setTemporalWorkflowId,
 } from "./session-reads";
 export {
   parseStoredSessionAgentConfig,
@@ -513,9 +519,6 @@ export {
   type SessionSpawnDenial,
   type NestedAgentDepthDeploymentPolicy,
   getNestedAgentDepthDeploymentPolicy,
-  getSessionSpawnDenial,
-  getSessionSpawnDenialByIdempotencyKey,
-  listSessionSpawnDenials,
 } from "./spawn-depth";
 export {
   type SessionWorkTrigger,
@@ -561,14 +564,10 @@ export {
 } from "./tree-stats";
 export {
   getSessionTurnClaudeProviderAccountAuthoritySnapshot,
-  getSessionParentClaudeProviderAccountAuthority,
   getSessionTurnMcpAccountBindings,
   getSessionTurnConnectionAccountIntent,
-  getSessionParentMcpAccountBindings,
   getSessionTurnXaiProviderAccountAuthoritySnapshot,
   getSessionTurnPersonalConnectionDelegations,
-  getSessionParentPersonalConnectionDelegations,
-  getSessionParentXaiProviderAccountAuthority,
 } from "./turn-accounts";
 export {
   hasPendingSteerForTurn,
@@ -576,6 +575,7 @@ export {
   absorbPendingTurnAdditions,
   hasPendingSteerAfterContextCompaction,
 } from "./turn-additions";
+export { readRunningTurnSignals, type RunningTurnSignals } from "./running-turn-signals";
 export {
   CONSUMED_CHILD_ANSWERS_METADATA_KEY,
   CODEMODE_CHILD_ANSWER_READS_METADATA_KEY,

@@ -11,10 +11,11 @@ import {
   synchronizeCanonicalHumanLoginBindings,
   type DbClient,
 } from "@opengeni/db";
+import { SUBSCRIPTION_CORE_CODEX } from "../../packages/db/src/subscription-core-codex-adapter";
 import {
   completeSubscriptionCoreCodexResetRedemption,
   connectSubscriptionCoreCodexConnection,
-  recordSubscriptionCoreCodexUsageObservation,
+  subscriptionCoreOperations,
   setSubscriptionCoreCodexPrimary,
   subscriptionCoreCodexResetAuthority,
   subscriptionCoreCodexResetCreditFence,
@@ -594,7 +595,9 @@ beforeAll(async () => {
     if (externalId === "detailed") detailedCredentialId = connected.id;
     if (externalId === "cached") {
       const old = new Date(Date.now() - 20 * 60_000);
-      await recordSubscriptionCoreCodexUsageObservation(
+      await subscriptionCoreOperations(
+        SUBSCRIPTION_CORE_CODEX,
+      ).recordSubscriptionCoreUsageObservation(
         client.db,
         { kind: "workspace", accountId, workspaceId, subjectId: `user:${OWNER_USER_ID}` },
         connected.id,

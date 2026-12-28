@@ -7,6 +7,8 @@ export type ToolAuthNeededPayload = {
   canonicalServerId?: string | undefined;
   /** Scope of the exact failed account, not the canonical catalog default. */
   connectionSubjectScope?: "workspace" | "subject" | undefined;
+  /** The failed account as people know it (its email address). */
+  accountLabel?: string | undefined;
   toolName?: string | null | undefined;
   providerDomain: string;
   provider?: string | undefined;

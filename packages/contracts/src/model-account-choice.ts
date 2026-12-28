@@ -1,7 +1,8 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
-import { LatencyMode, ReasoningEffort } from "./index";
+import { LatencyMode } from "./models/latency";
+import { ReasoningEffort } from "./reasoning-effort";
 
 /**
  * A person's explicit model-account choice for a session and their own

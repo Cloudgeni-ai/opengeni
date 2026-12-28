@@ -11,6 +11,7 @@ import {
 } from "@opengeni/contracts";
 import { and, desc, eq, or, sql } from "drizzle-orm";
 import * as schema from "../schema";
+import { agentTaskDuties, isAgentTasksGoal } from "../agent-tasks/goal";
 import {
   type Database,
   withSessionActivitySavepoint,
@@ -18,12 +19,11 @@ import {
   withWorkspaceSessionActivityRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
-import {
-  type SessionCommandActor,
-  assertAgentCommandAuthorityInTransaction,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
-} from "../session-control";
+import { SessionControlConflictError } from "../session-control/errors";
+import { type SessionCommandActor } from "../session-control/types";
+import { assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { withEffectiveSessionPolicy } from "../session-execution-policy";
 import {
   SESSION_GOAL_CONTINUATION_EPOCH_RESET,
@@ -175,6 +175,16 @@ export async function setSessionGoalStatus(
           codexCompactionMode: session.codexCompactionMode as Session["codexCompactionMode"],
         },
         causalTurn ?? null,
+      );
+    }
+    if (
+      input.status === "completed" &&
+      input.commandActor &&
+      isAgentTasksGoal(existing) &&
+      (await agentTaskDuties(scopedDb, session)).ready
+    ) {
+      throw new SessionControlConflictError(
+        "You own tasks that aren't settled, and this goal ends with them. Settle them with task_set, or say with goal_pause why you can't go on",
       );
     }
     if (input.status === "completed") {
@@ -396,26 +406,4 @@ export async function setSessionGoalStatusWithEvent(
       return { ...result, events: appended.map(mapEvent) };
     }),
   );
-}
-
-export async function setSessionGoalLastContinuationTurn(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  turnId: string,
-): Promise<void> {
-  await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    await scopedDb
-      .update(schema.sessionGoals)
-      .set({
-        lastContinuationTurnId: turnId,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(schema.sessionGoals.workspaceId, workspaceId),
-          eq(schema.sessionGoals.sessionId, sessionId),
-        ),
-      );
-  });
 }

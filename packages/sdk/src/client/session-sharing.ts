@@ -1,8 +1,12 @@
 import type {
+  ApproveWithWorkspaceAccessRequest,
+  ApproveWithWorkspaceAccessResponse,
   AddSessionLinkRequest,
   ForkSessionRequest,
   ForkSessionResponse,
   GrantSessionAdminAccessRequest,
+  GrantSessionWorkspaceAccessRequest,
+  SessionAccessDefault,
   SessionAdminAccess,
   SessionLink,
   SessionLinksResponse,
@@ -14,6 +18,7 @@ import type {
   SessionVisibility,
   SessionVisibilityChangePreview,
   SharedSession,
+  UpdateSessionAccessDefaultRequest,
   UpdateSessionVisibilityRequest,
   UpdateSessionVisibilityResponse,
 } from "../types";
@@ -211,14 +216,79 @@ export class SessionSharingApi extends SessionEventsApi {
     );
   }
 
-  /** End this session's admin access. */
+  /**
+   * Give your own session full access in its workspace: its agent then makes
+   * changes there as you without asking, and still asks before anything that
+   * reaches further. It replaces admin access the session had, and has no time
+   * limit unless `durationHours` sets one (1 to 720).
+   */
+  async grantSessionWorkspaceAccess(
+    workspaceId: string,
+    sessionId: string,
+    input: GrantSessionWorkspaceAccessRequest = {},
+  ): Promise<SessionAdminAccess> {
+    return await this.requestJson<SessionAdminAccess>(
+      "PUT",
+      `${sessionPath(workspaceId, sessionId)}/workspace-access`,
+      input,
+    );
+  }
+
+  /**
+   * Approve one waiting action and give your own session full access in its
+   * workspace, with no time limit: both happen, or neither. Only for you, signed
+   * in, where `getSessionAdminAccess` returns `workspaceAccess.withApproval`, and
+   * for an action that access covers. After a lost answer, send the same
+   * `clientEventId` again.
+   */
+  async approveWithWorkspaceAccess(
+    workspaceId: string,
+    sessionId: string,
+    input: ApproveWithWorkspaceAccessRequest,
+  ): Promise<ApproveWithWorkspaceAccessResponse> {
+    return await this.requestJson<ApproveWithWorkspaceAccessResponse>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/workspace-access/approvals`,
+      input,
+    );
+  }
+
+  /**
+   * End this session's admin access, and its full access in its workspace. With
+   * `endedOnly`, only clear access that already reached its time limit, so
+   * `ended` is null again.
+   */
   async revokeSessionAdminAccess(
     workspaceId: string,
     sessionId: string,
+    options: { endedOnly?: boolean } = {},
   ): Promise<SessionAdminAccess> {
     return await this.requestJson<SessionAdminAccess>(
       "DELETE",
-      `${sessionPath(workspaceId, sessionId)}/admin-access`,
+      `${sessionPath(workspaceId, sessionId)}/admin-access${options.endedOnly ? "?endedOnly=true" : ""}`,
+    );
+  }
+
+  /** Whether sessions you start in this workspace get full access in it from the start. */
+  async getSessionAccessDefault(workspaceId: string): Promise<SessionAccessDefault> {
+    return await this.requestJson<SessionAccessDefault>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/session-access-default`,
+    );
+  }
+
+  /**
+   * Choose it, for yourself in this workspace. It covers top-level sessions your
+   * own agents create for you too, and changes no session that exists.
+   */
+  async updateSessionAccessDefault(
+    workspaceId: string,
+    input: UpdateSessionAccessDefaultRequest,
+  ): Promise<SessionAccessDefault> {
+    return await this.requestJson<SessionAccessDefault>(
+      "PUT",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/session-access-default`,
+      input,
     );
   }
 }

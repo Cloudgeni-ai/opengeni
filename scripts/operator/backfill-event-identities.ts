@@ -2,6 +2,7 @@
 import { open, readFile, rename } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import postgres, { type Sql } from "postgres";
+import { assertDatabaseUrl } from "@opengeni/config";
 
 export type IdentityCheckpoint = {
   version: 1;
@@ -183,6 +184,7 @@ export async function runIdentityBackfill(args: string[], env: NodeJS.ProcessEnv
     (maxBatches !== Infinity && (!Number.isSafeInteger(maxBatches) || maxBatches < 1))
   )
     throw Error("Invalid pacing or max-batches option");
+  assertDatabaseUrl(env.OPENGENI_MAINTENANCE_DATABASE_URL, "OPENGENI_MAINTENANCE_DATABASE_URL");
   const sql = postgres(env.OPENGENI_MAINTENANCE_DATABASE_URL, {
     max: 1,
     prepare: false,

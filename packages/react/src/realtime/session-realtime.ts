@@ -24,6 +24,7 @@ import type { EmbeddedRealtimeSessionClientLike } from "../client";
 import { useEmbeddedRealtimeSession } from "../session-context";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { useShowPurchasePrompts } from "../lib/purchase-presentation";
+import { listenToPage } from "../lib/page-listener";
 
 /** An abort reason that works where DOMException is missing (React Native). */
 function abortError(message: string): Error {
@@ -581,7 +582,10 @@ export function useSessionRealtime(options: {
   const eventsReadyRef = useRef(options.eventsReady);
   lifecycleRef.current = lifecycle;
   eventsReadyRef.current = options.eventsReady;
-  const lifecycleActive = sessionRealtimeLifecycleIsActive(lifecycle);
+  // A call hung up here is over, also before the server's end of it arrives.
+  const [hungUpRealtimeId, setHungUpRealtimeId] = useState<string | null>(null);
+  const lifecycleActive =
+    sessionRealtimeLifecycleIsActive(lifecycle) && lifecycle?.realtimeId !== hungUpRealtimeId;
   const [prestarted, setPrestarted] = useState(false);
   // Bumped when a controller is attached, so effects that drive it re-run.
   const [controllerVersion, setControllerVersion] = useState(0);
@@ -723,7 +727,11 @@ export function useSessionRealtime(options: {
     await controllerRef.current?.prepareIncoming?.(input);
   }, []);
   const stop = useCallback(async () => {
-    await controllerRef.current?.stop();
+    const controller = controllerRef.current;
+    if (!controller) return;
+    const { status, realtimeId } = controller.snapshot();
+    if (realtimeId && status !== "lost_owner") setHungUpRealtimeId(realtimeId);
+    await controller.stop();
   }, []);
   const retry = useCallback(async () => {
     await controllerRef.current?.retry();
@@ -864,8 +872,7 @@ function latestConversationSequence(events: readonly SessionEvent[]): number {
 
 function subscribeDocumentVisibility(onChange: () => void): () => void {
   if (typeof document === "undefined") return () => undefined;
-  document.addEventListener("visibilitychange", onChange);
-  return () => document.removeEventListener("visibilitychange", onChange);
+  return listenToPage(document, "visibilitychange", onChange);
 }
 
 /** Whether the document is visible; always true where there is no document. */

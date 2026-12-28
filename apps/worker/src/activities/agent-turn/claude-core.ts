@@ -24,7 +24,7 @@ import {
 import type { PreparedUsageRequest } from "@opengeni/runtime";
 import type { CapacityPhaseDeps, CapacityPhaseOutcome } from "./codex-capacity";
 import type { ClaudeTurnLease } from "./credential-leases";
-import { classifyClaudeProviderError } from "./errors";
+import { classifyClaudeProviderError } from "./errors/codex-credentials";
 import {
   admitCoreRequest,
   coreLeaseRef,
@@ -149,7 +149,7 @@ export type ClaudeCoreRequestAuthorization = {
   getToken: () => Promise<SubscriptionCoreClaudeTokenSnapshot>;
   /**
    * After a 401 on a bearer of `generation`: the turn's one forced refresh
-   * under the connection's refresh lock, shared by every request of the
+   * under the connection's refresh lease, shared by every request of the
    * attempt, and its bearer only when the generation advanced past the
    * refused one (null: surface the refusal).
    */

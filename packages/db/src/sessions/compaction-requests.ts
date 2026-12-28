@@ -1,6 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withWorkspaceRls, withWorkspaceSessionActivityRls } from "../database";
+import { type Database, withWorkspaceSessionActivityRls, readInWorkspace } from "../database";
 import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 import { sessionInputWaitStateTx } from "./input-wait-state";
 import { enqueueSessionWorkflowWakeInTransaction } from "./workflow-wakes";
@@ -200,7 +200,7 @@ export async function sessionCompactionRequestTrigger(
   workspaceId: string,
   sessionId: string,
 ): Promise<schema.CompactRequestTrigger | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [session] = await scopedDb
       .select({
         compactRequested: schema.sessions.compactRequested,
@@ -245,12 +245,13 @@ export async function convertSessionToPortableCompactionForModelSwitch(
     }
     const checkpoint = sql`exists (
       select 1 from session_history_items history
+      cross join lateral (select history.item_ordered::jsonb as item offset 0) decoded
       where history.workspace_id = ${workspaceId}
         and history.session_id = ${sessionId}
         and history.active = true
-        and history.item ->> 'type' = 'compaction'
-        and jsonb_typeof(history.item -> 'encrypted_content') = 'string'
-        and history.item ->> 'encrypted_content' <> ''
+        and decoded.item ->> 'type' = 'compaction'
+        and jsonb_typeof(decoded.item -> 'encrypted_content') = 'string'
+        and decoded.item ->> 'encrypted_content' <> ''
     )`;
     const [converted] = await scopedDb
       .update(schema.sessions)
@@ -292,7 +293,7 @@ export async function isSessionCompactionRequested(
   workspaceId: string,
   sessionId: string,
 ): Promise<boolean> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [session] = await scopedDb
       .select({ compactRequested: schema.sessions.compactRequested })
       .from(schema.sessions)

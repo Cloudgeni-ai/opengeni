@@ -11,7 +11,7 @@ import {
   type ActivePointer,
   type RoutableBackendSession,
 } from "../src/sandbox";
-import { ROUTE_MOVED_CALL_NOT_STARTED } from "../src/sandbox/turn-tool-cancellation";
+import { ROUTE_MOVED_CALL_NOT_STARTED } from "../src/sandbox/turn-tool-cancellation/tool-faults";
 
 function routedPair() {
   let pointer: ActivePointer = { activeSandboxId: null, activeEpoch: 0 };

@@ -25,7 +25,7 @@ import { buildGitHubRestMcpForTurn } from "../src/github-rest-mcp";
 import {
   prepareTurnToolPolicy,
   type PrepareTurnToolPolicyDeps,
-} from "../src/activities/agent-turn/tool-environment";
+} from "../src/activities/agent-turn/tool-environment/policy";
 import { sandboxRepositoryRemovalHooks } from "@opengeni/runtime";
 import {
   createStandaloneConnectionCredentialsPort,

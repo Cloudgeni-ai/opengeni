@@ -20,6 +20,7 @@ import {
   decryptEnvironmentValue,
   encryptEnvironmentValue,
   loadIntegrationOAuthPendingState,
+  resolveSubscriptionAdministration,
   storeIntegrationOAuthPendingState,
   withRlsContext,
 } from "@opengeni/db";
@@ -305,6 +306,11 @@ export async function completeClaudeSubscriptionOAuth(
     accountUuid || "oauth:" + createHmac("sha256", key).update(tokens.access_token).digest("hex");
 
   const personal = attempt.poolScope === "user";
+  // Before the transaction: it must not wait for a second connection.
+  const administration = await resolveSubscriptionAdministration({
+    accountId: where.accountId,
+    subjectId: where.actorSubjectId,
+  });
   const saved = await withRlsContext(deps.db, scope, async (tx) => {
     const connected = await connectClaudeCore(
       tx,
@@ -323,6 +329,7 @@ export async function completeClaudeSubscriptionOAuth(
         ),
         label: current?.account.label ?? null,
         connectedBySubjectId: core.connectedBySubjectId,
+        administration,
         ...(current
           ? {
               reconnectTarget: {

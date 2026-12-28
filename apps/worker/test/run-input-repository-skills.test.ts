@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { expect, spyOn, test } from "bun:test";
 import { repositorySkillsContextItem } from "@opengeni/contracts";
 import * as db from "@opengeni/db";
@@ -66,10 +67,12 @@ for (const providerApi of ["responses", "anthropic-messages", "chat"] as const) 
     try {
       // This turn, before the run writes the index.
       const now = await turnInput({} as db.Database, runtime, {}, trigger, {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         ...options(rows([...earlier, current])),
       });
       // A later request that loads the stored index before this turn's rows.
       const later = await turnInput({} as db.Database, runtime, {}, trigger, {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         ...options(rows([...earlier, stored, current])),
       });
       // What the run shows once it stored the index: its history as later
@@ -84,9 +87,11 @@ for (const providerApi of ["responses", "anthropic-messages", "chat"] as const) 
 
       // A turn whose rows are not stored yet has the index after the history.
       const fresh = await turnInput({} as db.Database, runtime, {}, trigger, {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         ...options(rows(earlier)),
       });
       const freshLater = await turnInput({} as db.Database, runtime, {}, trigger, {
+        toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
         ...options(rows([...earlier, stored])),
       });
       expect(JSON.stringify(await shown(fresh))).toBe(JSON.stringify(freshLater.input.input));
@@ -131,10 +136,12 @@ test("without a new index, the run input is the stored history exactly", async (
   };
   try {
     const withTurn = await turnInput({} as db.Database, runtime, {}, trigger, {
+      toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
       ...options,
       turnId,
     });
     const withoutTurn = await turnInput({} as db.Database, runtime, {}, trigger, {
+      toolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
       ...options,
       turnId: undefined as unknown as string,
     });

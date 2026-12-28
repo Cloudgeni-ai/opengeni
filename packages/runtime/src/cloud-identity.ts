@@ -214,10 +214,6 @@ export async function azureSubscriptionReadable(
   });
 }
 
-/** `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`. */
-export const GCP_WORKLOAD_IDENTITY_PROVIDER =
-  /^projects\/\d{1,20}\/locations\/global\/workloadIdentityPools\/[a-z0-9-]{4,32}\/providers\/[a-z0-9-]{4,32}$/u;
-
 /** The audience Opengeni's token names for a GCP workload identity provider. */
 export function gcpWorkloadIdentityAudience(provider: string): string {
   return `//iam.googleapis.com/${provider}`;

@@ -133,6 +133,13 @@ export const sessionCommandReceipts = pgTable(
       table.workspaceId,
       table.id,
     ),
+    // Followed when a chat is deleted (2191-2201).
+    actorAttemptLink: index("session_command_receipts_actor_attempt_fk_idx")
+      .on(table.workspaceId, table.actorAttemptId)
+      .where(sql`${table.actorAttemptId} is not null`),
+    targetTurnLink: index("session_command_receipts_target_turn_fk_idx")
+      .on(table.workspaceId, table.targetTurnId)
+      .where(sql`${table.targetTurnId} is not null`),
     targetCreated: index("session_command_receipts_target_created_idx").on(
       table.workspaceId,
       table.targetSessionId,

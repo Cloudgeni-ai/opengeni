@@ -8,7 +8,7 @@ import {
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, rlsContextForWorkspace, withRlsContext } from "../database";
-import { initiatorColumns } from "../turn-initiator";
+import { usageInitiatorColumns } from "../turn-initiator";
 import { VOICE_TRANSCRIPTION_SOURCE_TYPE } from "../voice-transcription-settlement";
 
 /** The residency claim a side-feature usage event records (never evidence). */
@@ -36,6 +36,13 @@ export async function recordUsageEvent(
     initiatorContext?: TurnInitiatorContext;
     origin?: SessionTurnSource | null;
     idempotencyKey: string;
+    /**
+     * For events keyed by a model response: when a later attempt of the same
+     * turn records the key again (a provider can repeat a response id), keep
+     * the first event, with the attempt that recorded it. The session, turn,
+     * initiator and origin must still match.
+     */
+    keepFirstAttempt?: boolean;
     occurredAt?: Date;
     /**
      * Where a model-backed side feature processed the call: its route's
@@ -54,7 +61,7 @@ export async function recordUsageEvent(
     throw new Error("recordUsageEvent: initiatorContext requires initiator");
   }
   const attribution = input.initiator
-    ? initiatorColumns({
+    ? usageInitiatorColumns({
         initiator: input.initiator,
         context: input.initiatorContext ?? {},
       })
@@ -115,7 +122,7 @@ export async function recordUsageEvent(
         const expectedContext = [
           ["sessionId", input.sessionId, row.sessionId],
           ["turnId", input.turnId, row.turnId],
-          ["turnAttemptId", input.turnAttemptId, row.turnAttemptId],
+          ["turnAttemptId", input.keepFirstAttempt ? null : input.turnAttemptId, row.turnAttemptId],
         ] as const;
         for (const [field, expected, actual] of expectedContext) {
           if (expected && actual !== expected) {

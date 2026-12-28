@@ -392,7 +392,13 @@ function SkillReview({
   }
 
   // The bar says, without opening anything, that the Skill does nothing yet.
-  const kind = removal ? "Delete Skill" : update ? "Skill update" : "New Skill";
+  const kind = removal
+    ? "Delete Skill"
+    : update
+      ? record?.scope === "organization"
+        ? "Skill update for the whole organization"
+        : "Skill update"
+      : "New Skill";
   const effect = removal
     ? "Can't be undone once approved"
     : update
@@ -502,7 +508,9 @@ function SkillReview({
               ) : null}
               {canManage ? null : (
                 <p className="m-0 text-og-fg-muted">
-                  Someone who can manage Skills can approve it.
+                  {record.scope === "organization"
+                    ? "An organization owner or admin can approve it."
+                    : "Someone who can manage Skills can approve it."}
                 </p>
               )}
               {removal ? null : update ? (

@@ -12,7 +12,7 @@ import { OpenGeniApiError } from "@opengeni/sdk";
 
 import { ChatComposer } from "../src/components/chat-composer";
 import { SessionChrome } from "../src/components/session-chrome";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import type { UseTurnQueueResult } from "../src/hooks/use-turn-queue";
 import {
   connectionActionNotice,

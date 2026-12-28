@@ -77,7 +77,10 @@ export type DesktopViewerProps = {
    * already been recorded — only the box drained). The host wires this to
    * "engage the viewer attach + re-negotiate". Called automatically when a
    * watched desktop is found cold-but-warmable, and behind the manual retry on
-   * the warming notice. Distinct from the automatic acknowledgment request.
+   * the warming notice. Reconnect on a machine's desktop calls it too: a stream
+   * nobody watched for a while has ended, and only a new attach opens another.
+   * With `useSessionCapabilities`, pass `renegotiate`. Distinct from the
+   * automatic acknowledgment request.
    */
   onWarm?: (() => void) | undefined;
   /** Shown when transport is null (headless backend / degraded / disabled). */
@@ -401,6 +404,8 @@ export function DesktopViewer({
     setConnectTimedOut(false);
     setReconnectNonce((n) => n + 1);
     stream.reconnect();
+    // The url in hand may name a stream that has ended; the attach brings a live one.
+    if (capability?.transport === "relay-frames") onWarm?.();
   };
 
   const paste = (event: ClipboardEvent<HTMLDivElement>) => {

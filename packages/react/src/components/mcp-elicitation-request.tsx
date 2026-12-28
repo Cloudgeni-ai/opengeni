@@ -12,6 +12,7 @@ import {
 import { cn } from "../lib/cn";
 import { useOpenGeniText } from "../messages/runtime";
 import { DecisionActions, DecisionButton } from "./decision-card";
+import { useDecisionPress, useDecisionRequest } from "./decision-press";
 import { DeclineButton, ToolReviewFrame } from "./tool-action-review";
 
 /** More choices than this become a drop-down instead of a list. */
@@ -60,6 +61,7 @@ export function McpElicitationRequest({
     ),
   );
   const kind = mcpElicitationKind(elicitation);
+  const answerPress = useDecisionPress(["answer", useDecisionRequest(elicitation)]);
   const busy = disabled || submitting !== null;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -99,6 +101,7 @@ export function McpElicitationRequest({
             submitting={submitting === "reject"}
             label={t("approvalSurface.decline")}
             onClick={onDecline}
+            request={elicitation}
           />
           <DecisionButton
             kind="primary"
@@ -106,6 +109,7 @@ export function McpElicitationRequest({
             form={formId}
             disabled={busy}
             busy={submitting === "approve"}
+            {...answerPress}
           >
             {kind === "form" ? t("approvalSurface.sendAnswer") : t("approvalSurface.allow")}
           </DecisionButton>

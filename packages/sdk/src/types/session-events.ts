@@ -1,4 +1,8 @@
-import type { McpElicitationApprovalRequest, McpElicitationContent } from "@opengeni/contracts";
+import type {
+  McpElicitationApprovalRequest,
+  McpElicitationContent,
+  ToolReviewEdits,
+} from "@opengeni/contracts";
 import type { McpConnectionAccountSelection } from "./connections";
 import type { SubmitHumanInputResponseRequest } from "./human-input";
 import type { LatencyMode, ReasoningEffort } from "./models";
@@ -24,6 +28,8 @@ export const SESSION_EVENT_TYPES = [
   "session.notification.withdrawn",
   "session.agentCall.ringing",
   "session.agentCall.settled",
+  "session.card.posted",
+  "session.card.withdrawn",
   "session.context.compaction.requested",
   "session.context.compaction.started",
   "session.context.compacted",
@@ -193,7 +199,10 @@ export type SessionEvent = {
   sessionId: string;
   /** Per-session sequence number: positive, contiguous, strictly increasing. */
   sequence: number;
-  /** Server-owned durable high-water mark for a synthetic compact event. */
+  /**
+   * Server-owned durable high-water mark of a compact read: the last sequence a
+   * merged event stands for, or the end of a gap where storage holds nothing.
+   */
   coveredThrough?: number | undefined;
   type: SessionEventType;
   payload: unknown;
@@ -434,6 +443,11 @@ export type UserApprovalDecisionEventInput = {
     content?: McpElicitationContent | undefined;
     /** The `elicitation.round` an approval answers; required to approve one. */
     elicitationRound?: number | undefined;
+    /**
+     * The person's own version of an action whose review has `editable`, with
+     * that review's `actionDigest`; only with `approve`. Exactly it runs.
+     */
+    edits?: ToolReviewEdits | undefined;
     /** Server-owned header rotation applied atomically when the response is accepted. */
     mcpCredentialUpdates?: SessionMcpCredentialUpdateInput[] | undefined;
   };

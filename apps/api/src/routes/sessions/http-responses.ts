@@ -119,6 +119,11 @@ export function sessionAuthorizationOperationForHttp(
     if (verb === "PUT" || verb === "DELETE") return "session.tool_policy.write";
     return null;
   }
+  if (suffix === "/workspace-access" && verb === "PUT") return "session.tool_policy.write";
+  // Approves an action too, which the route checks as well.
+  if (suffix === "/workspace-access/approvals" && verb === "POST") {
+    return "session.tool_policy.write";
+  }
   if (suffix === "/mcp-credentials/rotate" && verb === "POST")
     return "session.mcp.credentials.rotate";
   if (/^\/mcp-servers\/[^/]+\/approval-policy$/.test(suffix) && verb === "PATCH") {
@@ -169,7 +174,10 @@ export function sessionAuthorizationOperationForHttp(
   if (/^\/realtime\/[^/]+\/sync$/.test(suffix) && verb === "POST") {
     return "session.realtime.control";
   }
-  if (/^\/realtime\/[^/]+\/connections\/[^/]+\/activate$/.test(suffix) && verb === "POST") {
+  if (
+    /^\/realtime\/[^/]+\/connections\/[^/]+\/(?:activate|release)$/.test(suffix) &&
+    verb === "POST"
+  ) {
     return "session.realtime.control";
   }
   // The call's recording for the chat's agent; only the call's owner creates it.

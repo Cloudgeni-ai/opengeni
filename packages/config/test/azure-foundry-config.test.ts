@@ -8,6 +8,7 @@ import {
   getSettings,
   organizationCompatibleModelId,
   resolveModelProvider,
+  usesHostManagedAzureIdentity,
   withDirectModelProviders,
   withOrganizationCompatibleProviders,
 } from "../src";
@@ -220,5 +221,59 @@ describe("the deployment identity for organization Azure OpenAI connections", ()
     expect(() =>
       base({ OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES: "contoso-ai" }),
     ).toThrow(/OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true/u);
+  });
+
+  test("startup requires the resource list, or *, where several organizations can connect", () => {
+    const enabled = { ...app, OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED: "true" };
+    const list = "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES";
+    for (const auth of ["deployment_identity", "managed_identity"]) {
+      const shared = {
+        ...enabled,
+        OPENGENI_PRODUCT_ACCESS_MODE: "configured",
+        OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH: auth,
+      };
+      expect(() => base(shared)).toThrow(new RegExp(`needs ${list} .*or to \\* to let`, "u"));
+      expect(() => base({ ...shared, [list]: " " })).toThrow(list);
+      expect(() => base({ ...shared, [list]: "contoso-ai" })).not.toThrow();
+      const every = base({ ...shared, [list]: "*" });
+      expect(
+        deploymentAzureOpenAIIdentityAllowsEndpoint(
+          every,
+          "https://any.openai.azure.com/openai/v1",
+        ),
+      ).toBe(true);
+    }
+    // One organization, or the identity off: nothing to set.
+    expect(() => base({ ...enabled, OPENGENI_PRODUCT_ACCESS_MODE: "local" })).not.toThrow();
+    expect(() => base({ ...app, OPENGENI_PRODUCT_ACCESS_MODE: "configured" })).not.toThrow();
+    // A star next to names is a mistake, not a wildcard.
+    expect(() => base({ ...enabled, [list]: "contoso-ai,*" })).toThrow();
+  });
+
+  test("the host's managed identity is in use through either sign-in", () => {
+    const url = { OPENGENI_AZURE_OPENAI_BASE_URL: "https://contoso.openai.azure.com/openai/v1" };
+    expect(usesHostManagedAzureIdentity(base())).toBe(false);
+    expect(
+      usesHostManagedAzureIdentity(
+        base({ ...app, OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED: "true" }),
+      ),
+    ).toBe(false);
+    expect(
+      usesHostManagedAzureIdentity(
+        base({
+          OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED: "true",
+          OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH: "managed_identity",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      usesHostManagedAzureIdentity(
+        base({
+          ...url,
+          OPENGENI_OPENAI_PROVIDER: "azure",
+          OPENGENI_AZURE_OPENAI_AUTH_MODE: "managed_identity",
+        }),
+      ),
+    ).toBe(true);
   });
 });

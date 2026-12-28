@@ -25,6 +25,8 @@ function tools(authority: SessionAppActionAuthority, options: { canPay?: boolean
     grant,
     sessionId: "chat-1",
     turnId: "turn-1",
+    attemptId: "attempt-1",
+    inWorkspaceOnly: false,
     access: {
       origin: "http://opengeni.test",
       dispatch: async (request) => {

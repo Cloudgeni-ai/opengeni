@@ -1,3 +1,4 @@
+import { readProviderRefusal, type ProviderRefusal } from "@opengeni/contracts/provider-refusal";
 import { t } from "./console-text";
 import { buildTimeline, type TimelineItem } from "../../timeline";
 import { ACCEPTED_CREATE_MESSAGE_ID } from "../../timeline/own-send";
@@ -91,6 +92,8 @@ export type SessionFailureSummary = {
   quotaScope?: string | null | undefined;
   /** Spent automatic same-turn recovery: the affected model/provider and condition. */
   providerRecovery?: ProviderRecoveryFacts | undefined;
+  /** Why the provider refused the request, when it said. */
+  providerRefusal?: ProviderRefusal | undefined;
 };
 
 /** The stored failure text and code exactly as recorded (presentation input, never rewritten). */
@@ -100,6 +103,7 @@ function recordedFailureFacts(payload: Record<string, unknown>): {
   failureOrigin?: string | undefined;
   quotaScope?: string | undefined;
   providerRecovery?: ProviderRecoveryFacts | undefined;
+  providerRefusal?: ProviderRefusal | undefined;
 } {
   const text = (key: string): string | null => {
     const value = payload[key];
@@ -114,8 +118,10 @@ function recordedFailureFacts(payload: Record<string, unknown>): {
   const quotaScope = text("quotaScope")?.trim();
   const providerRecovery =
     payload.recoveryExhausted === true ? parseProviderRecovery(payload) : null;
+  const providerRefusal = readProviderRefusal(payload.providerRefusal);
   return {
     ...(providerRecovery ? { providerRecovery } : {}),
+    ...(providerRefusal ? { providerRefusal } : {}),
     ...(recorded.length > 0 ? { recordedDetail: recorded.join("\n") } : {}),
     ...(code ? { failureCode: code } : {}),
     ...(failureOrigin ? { failureOrigin } : {}),
@@ -265,42 +271,6 @@ function sandboxFailureFacts(
 function failureRecoveryStreak(payload: Record<string, unknown>): number | null {
   const value = payload.providerRecoveryCount;
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
-
-export function reasoningSummaryText(payload: unknown): string {
-  if (!payload || typeof payload !== "object") {
-    return "";
-  }
-  const directText = (payload as { text?: unknown }).text;
-  if (typeof directText === "string") {
-    return directText;
-  }
-  const item = (payload as { item?: unknown }).item;
-  const rawItem =
-    item && typeof item === "object" ? (item as { rawItem?: unknown }).rawItem : undefined;
-  const content =
-    rawItem && typeof rawItem === "object" ? (rawItem as { content?: unknown }).content : undefined;
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  return content
-    .map((part) =>
-      part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
-        ? (part as { text: string }).text
-        : "",
-    )
-    .filter(Boolean)
-    .join("");
-}
-
-export function failurePayloadMessage(payload: Record<string, unknown>): string | undefined {
-  if (typeof payload.error === "string" && payload.error.trim().length > 0) {
-    return payload.error;
-  }
-  if (typeof payload.message === "string" && payload.message.trim().length > 0) {
-    return payload.message;
-  }
-  return undefined;
 }
 
 // Human labels for NAMED sandbox operations (the op `name` on a

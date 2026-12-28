@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, mock, test } from "bun:test";
 import * as realDb from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { SUPERGROK_REALTIME_MODEL_ID } from "@opengeni/config";
+import { resetXaiClientVersionFloorForTests, XAI_CLIENT_VERSION } from "@opengeni/xai-subscription";
 
 const settings = testSettings({ supergrokSubscriptionEnabled: true });
 const ACCOUNT = "11111111-1111-4111-8111-111111111111";
@@ -154,7 +155,27 @@ const { createRealtimeWebsocketConnection, RealtimeWebsocketBrokerError } =
 const { readXaiCoreStatus, workspaceXaiOperationAvailable } =
   await import("../src/xai-subscription-core");
 
+/** An xAI that refuses clients older than 99.0.1 and records what it was sent. */
+const requiring = (answer: unknown) => {
+  const sent: { version: string; body: unknown }[] = [];
+  upstream = async (_url, init) => {
+    const version = new Headers(init?.headers).get("x-grok-client-version")!;
+    const body = init?.body;
+    sent.push({
+      version,
+      body: body instanceof FormData ? await (body.get("file") as File).bytes() : body,
+    });
+    return version === "99.0.1"
+      ? Response.json(answer)
+      : new Response(`Grok CLI version (${version}) is outdated, update to 99.0.1`, {
+          status: 403,
+        });
+  };
+  return sent;
+};
+
 beforeEach(() => {
+  resetXaiClientVersionFloorForTests();
   workspaceSettings = {};
   calls = [];
   candidates = [SHARED];
@@ -241,6 +262,16 @@ describe("SuperGrok transcription on the shared core", () => {
       "refresh:core",
       "fetch:Bearer core-access-2",
     ]);
+  });
+
+  test("a refused Grok client version is learned and the same audio sent once more", async () => {
+    const sent = requiring({ text: "heard" });
+    expect(await transcribe()).toEqual({ text: "heard", languages: [] });
+    expect(sent.map((s) => s.version)).toEqual([XAI_CLIENT_VERSION, "99.0.1"]);
+    expect(sent[1]!.body).toEqual(new Uint8Array([1, 2, 3]));
+    expect(calls.filter((call) => call.startsWith("refresh"))).toEqual([]);
+    await transcribe();
+    expect(sent.map((s) => s.version).slice(2)).toEqual(["99.0.1"]);
   });
 
   test("core without a shared candidate is final, never a fallback", async () => {
@@ -337,6 +368,27 @@ describe("SuperGrok realtime on the shared core", () => {
     );
     expect(calls).toContain("candidates:session:user:owner");
     expect(calls).toContain(`lease:realtime:session:${SHARED}`);
+  });
+
+  test("a refused Grok client version is learned and the call still starts", async () => {
+    const sent = requiring({ value: "secret", expires_at: 1 });
+    expect(await create()).toMatchObject({ token: "secret" });
+    expect(sent.map((s) => s.version)).toEqual([XAI_CLIENT_VERSION, "99.0.1"]);
+    expect(sent[1]!.body).toBe(sent[0]!.body);
+    await create();
+    expect(sent.map((s) => s.version).slice(2)).toEqual(["99.0.1"]);
+  });
+
+  test("a client version refused again is not reported as a rejected account", async () => {
+    upstream = async () =>
+      new Response("Grok CLI version (99.0.1) is outdated, update to 99.0.1", { status: 403 });
+    await expect(create()).rejects.toMatchObject({
+      code: "provider_error",
+      message: expect.stringContaining("until Opengeni is updated"),
+    });
+    expect(calls.filter((call) => call.startsWith("refresh"))).toEqual([]);
+    upstream = async () => Response.json({ error: "no" }, { status: 403 });
+    await expect(create()).rejects.toMatchObject({ code: "credential_unavailable" });
   });
 
   test("core: the workspace's voice for SuperGrok replaces the default", async () => {

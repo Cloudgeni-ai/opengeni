@@ -1,7 +1,7 @@
 import { WorkspaceSessionToolDefaultsPatch, type Workspace } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { type Database, withWorkspaceRls } from "./database";
-import { lockWorkspaceInferenceControl } from "./session-control";
+import { lockWorkspaceInferenceControl } from "./session-control/workspace-lock";
 
 type SettingsStore = {
   requireWorkspace(db: Database, workspaceId: string): Promise<Workspace>;

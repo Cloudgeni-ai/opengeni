@@ -244,8 +244,9 @@ is not proof that the user has no matching secret. For a saved-but-pending
 setup (`discoveryPending: true`), use `verifyVaultProviderConnection` with the
 connection ID rather than resubmitting a consumed bootstrap token.
 
-The native secret ask card still saves to hosted vaults only. If the host must
-own collection, collect in the host UI and expose the saved item via its
+The native secret ask card saves to hosted vaults, or for Only me to the
+connected vault the person chose for new secrets. If the host must own
+collection, collect in the host UI and expose the saved item via its
 provider. Keep short-lived per-attempt credentials on the existing renewable
 credential callback: a stored item does not replace expiry/renewal, Git/MCP
 transport bindings or cleanup. See the product's external-vault and credential

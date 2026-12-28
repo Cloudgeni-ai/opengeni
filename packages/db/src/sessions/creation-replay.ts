@@ -19,7 +19,7 @@ import {
   withWorkspaceSubjectSessionActivityRls,
 } from "../database";
 import { assertActiveManagedHumanOrganizationMembership } from "../organization-membership-lifecycle";
-import { registerSessionWorkflowWakeInTransaction } from "../session-control";
+import { registerSessionWorkflowWakeInTransaction } from "../session-control/wakes";
 import { sessionEndUserFromRow } from "./authorization";
 import { sessionMcpServerMetadataForSessions } from "./mcp-servers";
 import type { StoredSessionRowWithSkills } from "./row-types";

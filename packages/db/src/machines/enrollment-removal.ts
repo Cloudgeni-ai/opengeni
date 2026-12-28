@@ -1,12 +1,9 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, or, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 import * as schema from "../schema";
-import {
-  type Database,
-  rawRows,
-  withSessionActivityRlsContext,
-  withWorkspaceRls,
-} from "../database";
+import { type Database, rawRows, withRlsContext, withSessionActivityRlsContext } from "../database";
+import { othersPrivateSlackChatSql } from "../sessions/private-slack";
+import { anyOf } from "../sql-arrays";
 
 export type MachineRemovalOutcome = (typeof schema.machineRemovalOperationOutcomeValues)[number];
 
@@ -95,6 +92,29 @@ function machineRemovalResultFromStored(value: unknown): MachineRemovalResult {
   return { ...(result as MachineRemovalResult), dependentSessions };
 }
 
+/** Every conversation using the machine, locked, in whichever workspace it is. */
+async function lockMachineDependentSessions(
+  db: Database,
+  scope: { accountId: string; workspaceId: string },
+  machineId: string,
+) {
+  return await rawRows<{
+    sessionId: string;
+    title: string | null;
+    activeTurnId: string | null;
+    sandboxBackend: string;
+  }>(
+    db,
+    sql`
+      select session_id as "sessionId", title,
+        active_turn_id as "activeTurnId", sandbox_backend as "sandboxBackend"
+      from list_scoped_machine_dependent_sessions(
+        ${scope.accountId}::uuid, ${scope.workspaceId}::uuid, ${machineId}::uuid
+      )
+    `,
+  );
+}
+
 /**
  * Remove one connected-machine enrollment without deleting durable identity,
  * conversation, or audit evidence. Idle sessions using the machine are detached
@@ -110,16 +130,80 @@ function machineRemovalResultFromStored(value: unknown): MachineRemovalResult {
  */
 export async function removeEnrollment(
   db: Database,
+  input: MachineRemovalInput & {
+    /** Where the caller asks from: an organization machine's workspace can be another one. */
+    callerWorkspaceId?: string;
+  },
+): Promise<MachineRemovalResult | null> {
+  const result = await removeEnrollmentWithReceipt(db, input);
+  if (!result || result.dependentSessions.every((session) => session.title === null)) return result;
+  const readable = await readableSessionIds(db, {
+    accountId: input.accountId,
+    workspaceId: input.callerWorkspaceId ?? input.workspaceId,
+    subjectId: input.subjectId ?? null,
+    sessionIds: result.dependentSessions.map((session) => session.id),
+  });
+  return {
+    ...result,
+    dependentSessions: result.dependentSessions.map((session) =>
+      readable.has(session.id) ? session : { ...session, title: null },
+    ),
+  };
+}
+
+type MachineRemovalInput = {
+  accountId: string;
+  workspaceId: string;
+  enrollmentId: string;
+  operationKey: string;
+  expectedUpdatedAt?: string;
+  subjectId?: string | null;
+  /** Who asked, when it isn't a person: "machine" for an uninstalling agent. */
+  actor?: "machine";
+};
+
+/**
+ * Removal detaches every chat that uses the machine, including other people's
+ * private ones; the caller sees the titles of only the chats they can open.
+ */
+async function readableSessionIds(
+  db: Database,
   input: {
     accountId: string;
     workspaceId: string;
-    enrollmentId: string;
-    operationKey: string;
-    expectedUpdatedAt?: string;
-    subjectId?: string | null;
-    /** Who asked, when it isn't a person: "machine" for an uninstalling agent. */
-    actor?: "machine";
+    subjectId: string | null;
+    sessionIds: string[];
   },
+): Promise<Set<string>> {
+  const { accountId, workspaceId, subjectId } = input;
+  return await withRlsContext(db, { accountId, workspaceId }, async (scopedDb) => {
+    const rows = await scopedDb
+      .select({ id: schema.sessions.id })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, workspaceId),
+          anyOf(schema.sessions.id, input.sessionIds),
+          or(
+            eq(schema.sessions.visibility, "workspace_shared"),
+            subjectId === null ? undefined : eq(schema.sessions.ownerSubjectId, subjectId),
+          ),
+          sql`not ${othersPrivateSlackChatSql(
+            {
+              workspaceId: sql`${schema.sessions.workspaceId}`,
+              rootSessionId: sql`${schema.sessions.rootSessionId}`,
+            },
+            { subjectId },
+          )}`,
+        ),
+      );
+    return new Set(rows.map((row) => row.id));
+  });
+}
+
+async function removeEnrollmentWithReceipt(
+  db: Database,
+  input: MachineRemovalInput,
 ): Promise<MachineRemovalResult | null> {
   const operationKey = input.operationKey.trim();
   if (operationKey.length === 0 || operationKey.length > 200) {
@@ -158,6 +242,25 @@ export async function removeEnrollment(
           );
         }
         return machineRemovalResultFromStored(existingOperation.result);
+      }
+
+      // The conversations using the machine before the machine itself, in the
+      // order setActiveSandbox and attempt claim take them. Nothing here is
+      // decided on this read: they are read again under the enrollment lock.
+      const [machineBeforeLock] = await scopedDb
+        .select({ id: schema.sandboxes.id })
+        .from(schema.sandboxes)
+        .where(
+          and(
+            eq(schema.sandboxes.workspaceId, input.workspaceId),
+            eq(schema.sandboxes.enrollmentId, input.enrollmentId),
+            eq(schema.sandboxes.kind, "selfhosted"),
+          ),
+        )
+        .orderBy(asc(schema.sandboxes.createdAt))
+        .limit(1);
+      if (machineBeforeLock) {
+        await lockMachineDependentSessions(scopedDb, input, machineBeforeLock.id);
       }
 
       const [enrollment] = await scopedDb
@@ -278,21 +381,7 @@ export async function removeEnrollment(
       }
 
       if (machine) {
-        const activePointers = await rawRows<{
-          sessionId: string;
-          title: string | null;
-          activeTurnId: string | null;
-          sandboxBackend: string;
-        }>(
-          scopedDb,
-          sql`
-          select session_id as "sessionId", title,
-            active_turn_id as "activeTurnId", sandbox_backend as "sandboxBackend"
-          from list_scoped_machine_dependent_sessions(
-            ${input.accountId}::uuid, ${input.workspaceId}::uuid, ${machine.id}::uuid
-          )
-        `,
-        );
+        const activePointers = await lockMachineDependentSessions(scopedDb, input, machine.id);
         dependentSessions.push(
           ...activePointers.map((pointer) => ({
             id: pointer.sessionId,
@@ -496,65 +585,4 @@ export async function revokeEnrollment(
     operationKey: `legacy-revoke:${randomUUID()}`,
   });
   return { revoked: result?.removed === true };
-}
-
-// Self-revoke is credential-family scoped, unlike the administrator revoke above.
-// The row is locked before checking generation/status so a concurrent re-enroll
-// cannot slip between validation and mutation. A revoked row is an idempotent
-// success only for the SAME generation (lost-response retry); an old bearer after
-// re-enrollment returns matched:false and cannot revoke the new credential family.
-export async function revokeEnrollmentByGeneration(
-  db: Database,
-  input: {
-    workspaceId: string;
-    enrollmentId: string;
-    credentialGeneration: number;
-  },
-): Promise<{ matched: boolean; revoked: boolean }> {
-  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        status: schema.enrollments.status,
-        credentialGeneration: schema.enrollments.credentialGeneration,
-      })
-      .from(schema.enrollments)
-      .where(
-        and(
-          eq(schema.enrollments.workspaceId, input.workspaceId),
-          eq(schema.enrollments.id, input.enrollmentId),
-        ),
-      )
-      .for("update")
-      .limit(1);
-    if (!row || Number(row.credentialGeneration) !== input.credentialGeneration) {
-      return { matched: false, revoked: false };
-    }
-    if (row.status === "revoked") {
-      return { matched: true, revoked: false };
-    }
-    if (row.status !== "active") {
-      return { matched: false, revoked: false };
-    }
-    const updated = await scopedDb
-      .update(schema.enrollments)
-      .set({
-        status: "revoked",
-        revokedAt: new Date(),
-        generation: sql`${schema.enrollments.generation} + 1`,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(schema.enrollments.workspaceId, input.workspaceId),
-          eq(schema.enrollments.id, input.enrollmentId),
-          eq(schema.enrollments.status, "active"),
-          eq(schema.enrollments.credentialGeneration, input.credentialGeneration),
-        ),
-      )
-      .returning({ id: schema.enrollments.id });
-    if (updated.length !== 1) {
-      throw new Error("Enrollment generation changed while row lock was held");
-    }
-    return { matched: true, revoked: true };
-  });
 }

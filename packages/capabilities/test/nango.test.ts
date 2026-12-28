@@ -354,6 +354,48 @@ describe("NangoClient", () => {
     expect(calls[3]!.body).toBe(JSON.stringify({ input: { text: "hi" } }));
     expect(calls[4]!.method).toBe("DELETE");
   });
+
+  describe("listing tools over several pages", () => {
+    const toolClient = (respond: (page: number) => unknown) => {
+      const pages: number[] = [];
+      const client = new NangoClient({
+        secretKey: "sk-test",
+        baseUrl: "https://nango.test",
+        fetchImpl: async (input: string | URL | Request) => {
+          const page = Number(new URL(String(input)).searchParams.get("page"));
+          pages.push(page);
+          return Response.json(respond(page));
+        },
+      });
+      return { client, pages };
+    };
+    const names = Array.from({ length: 230 }, (_, index) => `tool-${index}`);
+    const slice = (page: number) =>
+      names.slice(page * 100, (page + 1) * 100).map((name) => ({ type: "tool", name }));
+
+    test("reads every page when the server gives a total", async () => {
+      const { client, pages } = toolClient((page) => ({
+        data: slice(page),
+        pagination: { total: names.length },
+      }));
+      expect((await client.listTools("linkedin")).map((tool) => tool.name)).toEqual(names);
+      expect(pages).toEqual([0, 1, 2]);
+    });
+
+    test("reads every page when the server gives no total", async () => {
+      const { client, pages } = toolClient((page) => ({ data: slice(page) }));
+      expect((await client.listTools("linkedin")).map((tool) => tool.name)).toEqual(names);
+      expect(pages).toEqual([0, 1, 2]);
+    });
+
+    test("stops, without repeating tools, when every page is the same", async () => {
+      const { client, pages } = toolClient(() => ({ data: slice(0) }));
+      expect((await client.listTools("linkedin")).map((tool) => tool.name)).toEqual(
+        names.slice(0, 100),
+      );
+      expect(pages).toEqual([0, 1]);
+    });
+  });
 });
 
 describe("orphan reconciliation", () => {

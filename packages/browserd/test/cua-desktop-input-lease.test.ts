@@ -73,7 +73,8 @@ describe("desktop input lease", () => {
         const lock = await posixDesktopInputLock(${JSON.stringify(path)});
         if (!lock.tryAcquire()) process.exit(3);
         console.log("held");
-        await new Promise(() => {});`,
+        // A pending promise alone does not keep a process running.
+        setInterval(() => {}, 60_000);`,
       );
       const own = await posixDesktopInputLock(path);
       const holder = Bun.spawn([process.execPath, "--no-env-file", holderScript], {

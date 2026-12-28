@@ -20,7 +20,7 @@ import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createActivityTestHarness } from "../src/activities";
-import { MAX_AUTOMATIC_PROVIDER_RECOVERIES } from "../src/activities/agent-turn/errors";
+import { MAX_AUTOMATIC_PROVIDER_RECOVERIES } from "../src/activities/agent-turn/errors/provider-recovery";
 
 // End to end through the production worker and real PostgreSQL: a turn whose
 // history needs a stored file (here a pasted text) while Opengeni's own object

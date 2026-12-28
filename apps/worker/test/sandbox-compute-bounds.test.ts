@@ -8,9 +8,9 @@ import {
   SandboxLeaseTransitionError,
 } from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { isLazySandboxProvisionRetryable } from "../src/activities/agent-turn/sandbox-provision";
-import { initializeWorkerOutcomeMetrics } from "../src/observability-metrics";
+import { initializeWorkerOutcomeMetrics } from "../src/observability-metrics/worker-outcomes";
 import {
   observeUnpaidSandboxFleet,
   organizationHasComputeBounds,

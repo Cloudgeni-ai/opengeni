@@ -1,5 +1,4 @@
 import type { SessionEventType } from "@opengeni/contracts";
-import { TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS } from "@opengeni/core";
 import type { AppendEventInput } from "@opengeni/db";
 import {
   SESSION_EVENT_COALESCED_TEXT_TARGET_BYTES,
@@ -331,23 +330,6 @@ export function currentActivityContext(): Context | null {
   } catch {
     return null;
   }
-}
-
-export function startActivityHeartbeat(
-  context: Context | null,
-  details: Record<string, unknown>,
-  schedule: typeof setInterval = setInterval,
-): ReturnType<typeof setInterval> | null {
-  if (!context) {
-    return null;
-  }
-  const timer = schedule(() => {
-    context.heartbeat({ ...details, at: new Date().toISOString() });
-  }, TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS);
-  if ("unref" in timer && typeof timer.unref === "function") {
-    timer.unref();
-  }
-  return timer;
 }
 
 export async function nextStreamEvent<T>(

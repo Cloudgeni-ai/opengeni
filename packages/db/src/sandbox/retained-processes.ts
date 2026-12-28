@@ -16,11 +16,9 @@ import {
   withWorkspaceRls,
 } from "../database";
 import { retainedProviderCommandPersistence as retainedProviderCommandState } from "../retained-provider-commands";
-import {
-  insertManagedSessionBackgroundCommandInTransaction,
-  settleSessionBackgroundCommandForRetainedProcessInTransaction,
-} from "../session-background-commands";
-import { evaluateSessionControl } from "../session-control";
+import { insertManagedSessionBackgroundCommandInTransaction } from "../session-background-commands/admission";
+import { settleSessionBackgroundCommandForRetainedProcessInTransaction } from "../session-background-commands/settlement";
+import { evaluateSessionControl } from "../session-control/effective-control";
 import { backgroundCommandTerminalMutation } from "../sessions/background-command-settlement";
 import { hasWaitingSandboxSetupForWriterTx } from "../sessions/turn-metadata";
 import {

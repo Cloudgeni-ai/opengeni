@@ -23,7 +23,6 @@ import {
   resolveAgentMediaToolSurface,
   resolveAgentConfigUpdate,
   resolveWorkspaceAgentDefaults,
-  resolveWorkspaceDefaultAgentIdentity,
   type ResolveAgentConfigInput,
   type ToolRef,
 } from "../src/index";
@@ -656,7 +655,7 @@ describe("title instructions", () => {
 });
 
 describe("workspace defaults helpers", () => {
-  test("lenient read, legacy identity mapping", () => {
+  test("a value from a newer release is ignored", () => {
     expect(
       resolveWorkspaceAgentDefaults({ sessionAgentDefaults: { capabilities: "none" } }),
     ).toEqual({
@@ -664,20 +663,6 @@ describe("workspace defaults helpers", () => {
     });
     // A value from a newer release is ignored rather than failing the bag.
     expect(resolveWorkspaceAgentDefaults({ sessionAgentDefaults: { future: 1 } })).toBeNull();
-    expect(resolveWorkspaceDefaultAgentIdentity({}, "You are Acme. {{core}}")).toEqual({
-      identity: "You are Acme.",
-      source: "legacy_agent_instructions",
-    });
-    expect(
-      resolveWorkspaceDefaultAgentIdentity(
-        { sessionAgentDefaults: { identity: "Explicit" } },
-        "Legacy",
-      ),
-    ).toEqual({ identity: "Explicit", source: "explicit" });
-    expect(resolveWorkspaceDefaultAgentIdentity({}, null)).toEqual({
-      identity: null,
-      source: null,
-    });
   });
 });
 

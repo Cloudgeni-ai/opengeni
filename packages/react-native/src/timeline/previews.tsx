@@ -21,7 +21,7 @@ import {
   type RetainedArtifactReference,
 } from "@opengeni/sdk";
 import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   Animated,
@@ -34,12 +34,15 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { useOpenNativeLink } from "../links";
+import { opensOutside, useOpenNativeLink } from "../links";
 import { Icon } from "./icon";
 import { NativeImageViewer } from "./image-viewer";
+import { pictureId, useKeptPicture } from "./picture-store";
 import type { NativeInteractiveBlock } from "./markdown";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { LabelText } from "./label-text";
+import { isDeletedArtifactError } from "./deleted-artifact";
+export { isDeletedArtifactError } from "./deleted-artifact";
 import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
 
 export type NativePreviewClient = Pick<
@@ -66,6 +69,7 @@ export interface NativePreviewLabels {
   siteUnpublished: string;
   siteInvalid: string;
   imageUnavailable: string;
+  imageDeleted: string;
   retry: string;
   open: string;
   expand: string;
@@ -82,6 +86,7 @@ const DEFAULT_LABELS = (t: OpenGeniText): NativePreviewLabels => ({
   siteUnpublished: t("native.timeline.previews.thisSiteHasNoPublished"),
   siteInvalid: t("native.timeline.previews.thisSiteReferenceIsInvalid"),
   imageUnavailable: t("native.timeline.previews.imageUnavailable"),
+  imageDeleted: t("native.timeline.previews.imageDeleted"),
   retry: t("native.timeline.previews.retry"),
   open: t("native.timeline.previews.open"),
   expand: t("native.timeline.previews.fullScreen"),
@@ -247,11 +252,8 @@ function openExternally(
   request: { url: string; navigationType?: string },
   openLink: (url: string) => void,
 ): boolean {
-  if (request.url === "about:blank" || request.url.startsWith("about:")) return true;
-  if (request.navigationType === "click" || /^(https?|mailto|tel):/i.test(request.url)) {
-    openLink(request.url);
-  }
-  return false;
+  if (opensOutside(request.url, request.navigationType)) openLink(request.url);
+  return request.url.startsWith("about:");
 }
 
 function PreviewWebView({
@@ -746,8 +748,9 @@ function SitePreview({
 
 type ImageState =
   | { status: "loading"; ratio: number | null }
-  | { status: "image"; url: string; ratio: number | null }
+  | { status: "image"; url: string; artifact: RetainedArtifactReference; ratio: number | null }
   | { status: "file"; artifact: RetainedArtifactReference }
+  | { status: "deleted" }
   | { status: "failed" };
 
 function RetainedImage({
@@ -793,15 +796,51 @@ function RetainedImage({
         const download = await client.createRetainedArtifactDownloadUrl(workspaceId, metadata, {
           signal: abort.signal,
         });
-        if (!abort.signal.aborted) setState({ status: "image", url: download.url, ratio });
-      } catch {
-        if (!abort.signal.aborted) setState({ status: "failed" });
+        if (!abort.signal.aborted)
+          setState({ status: "image", url: download.url, artifact: metadata, ratio });
+      } catch (error) {
+        if (abort.signal.aborted) return;
+        setState({ status: isDeletedArtifactError(error) ? "deleted" : "failed" });
       }
     })();
     return () => abort.abort();
   }, [artifactId, attempt, client, reveal, workspaceId]);
 
+  const failedToDraw = useCallback(() => setState({ status: "failed" }), []);
+  const id = pictureId(client, workspaceId, artifactId);
+  const drawn = useKeptPicture(id, state.status === "image" ? state.url : undefined, failedToDraw);
+
   const label = alt || t("native.timeline.previews.image");
+  // Nothing to try again: the file is gone.
+  if (state.status === "deleted") {
+    return (
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          marginVertical: 8,
+          paddingHorizontal: 12,
+          minHeight: 44,
+          borderRadius: 10,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+        }}
+      >
+        <Icon scaleWithText name="image" size={15} color={theme.colors["fg-subtle"]} />
+        <Text
+          style={{
+            ...fontStyle(theme),
+            flexShrink: 1,
+            color: theme.colors["fg-muted"],
+            fontSize: theme.size.sm,
+          }}
+        >
+          {labels.imageDeleted}
+        </Text>
+      </View>
+    );
+  }
   if (state.status === "failed") {
     return (
       <Pressable
@@ -825,7 +864,7 @@ function RetainedImage({
           numberOfLines={1}
           style={{
             ...fontStyle(theme),
-            flex: 1,
+            flexShrink: 1,
             color: theme.colors["fg-muted"],
             fontSize: theme.size.sm,
           }}
@@ -862,7 +901,7 @@ function RetainedImage({
           numberOfLines={1}
           style={{
             ...fontStyle(theme, 500),
-            flex: 1,
+            flexShrink: 1,
             color: theme.colors.fg,
             fontSize: theme.size.sm,
           }}
@@ -894,10 +933,10 @@ function RetainedImage({
         }}
       >
         {!loaded ? <Skeleton /> : null}
-        {state.status === "image" ? (
+        {state.status === "image" && drawn.url ? (
           <Animated.View style={{ flex: 1, opacity: reveal }}>
             <Image
-              source={{ uri: state.url }}
+              source={{ uri: drawn.url }}
               resizeMode="contain"
               accessibilityIgnoresInvertColors
               onLoad={(event) => {
@@ -911,7 +950,7 @@ function RetainedImage({
                   useNativeDriver: true,
                 }).start();
               }}
-              onError={() => setState({ status: "failed" })}
+              onError={drawn.onError}
               style={{ width: "100%", height: "100%" }}
             />
           </Animated.View>
@@ -919,7 +958,15 @@ function RetainedImage({
       </Pressable>
       {state.status === "image" ? (
         <NativeImageViewer
-          images={[{ url: state.url, alt: label }]}
+          images={[
+            {
+              url: state.url,
+              alt: label,
+              id,
+              link: async () =>
+                (await client.createRetainedArtifactDownloadUrl(workspaceId, state.artifact)).url,
+            },
+          ]}
           index={0}
           visible={viewer}
           onClose={() => setViewer(false)}

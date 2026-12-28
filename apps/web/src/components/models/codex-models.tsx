@@ -67,6 +67,7 @@ import { CODEX_EXTRA_CREDITS_DESCRIPTION, CodexCreditBalance } from "./codex-acc
 import { codexNoReadingLabel } from "./codex-overview-usage";
 import { OwnWhereItWorksSection } from "@opengeni/react/app/components/own-where-it-works";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 
 /* ----------------------------------------------------------------------------
    Codex on Settings > Models: the provider group (header with the pool-wide
@@ -170,7 +171,7 @@ export function CodexAccountRows({
         <ErrorMessage
           variant="inline"
           title="Couldn't load Codex accounts."
-          action={<RowButton onClick={() => void codex.refreshAccounts()}>Try again</RowButton>}
+          action={<RetryButton onRetry={() => codex.refreshAccounts()} />}
         >
           {codex.loadError}
         </ErrorMessage>
@@ -826,12 +827,10 @@ function CodexAccountDetail({
                 }
                 control={
                   codex.usageError ? (
-                    <RowButton
+                    <RetryButton
                       variant="ghost"
-                      onClick={() => void codex.refreshAccountUsage(account.id)}
-                    >
-                      Try again
-                    </RowButton>
+                      onRetry={() => codex.refreshAccountUsage(account.id)}
+                    />
                   ) : null
                 }
               />
@@ -1101,16 +1100,7 @@ export function CodexSubscriptionsCard({
       ) : codex.loadError ? (
         <ErrorMessage
           title="Couldn't load Codex accounts."
-          action={
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => void codex.refreshAccounts()}
-            >
-              Try again
-            </Button>
-          }
+          action={<RetryButton onRetry={() => codex.refreshAccounts()} />}
         >
           {codex.loadError}
         </ErrorMessage>

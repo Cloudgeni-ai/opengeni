@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withRlsContext, type Database } from "./database";
 import { lockTurnAttemptWriteFenceTx } from "./session-attempt-fence";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import { withSubscriptionCoreAcceptedTurn } from "./subscription-core-placement-world";
 import type { SubscriptionCoreTurnIdentity } from "./subscription-core/turns";
 

@@ -1,4 +1,4 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { getConnectAttempt } from "@opengeni/db";
 import { readSignedState } from "@opengeni/github";
@@ -22,6 +22,17 @@ const locator = z.object({
   connectAttemptId: z.string().uuid(),
   iat: z.number().int().nonnegative(),
 });
+
+const keptResponses = new WeakSet<Request>();
+
+/**
+ * Keep this callback's own page instead of returning to the attempt's
+ * destination: the browser that arrived is not the one that started the
+ * attempt, so it has no business at the starter's return address.
+ */
+export function keepConnectCallbackResponse(c: Context): void {
+  keptResponses.add(c.req.raw);
+}
 
 /** Navigation-only recovery. Recently expired signed state can identify the host's saved
  * destination, but cannot authorize exchange, persistence, or credential use.
@@ -64,6 +75,7 @@ export function registerConnectCallbackReturns(app: Hono, deps: ApiRouteDeps) {
       }
     }
     await next();
+    if (keptResponses.has(c.req.raw)) return;
     c.res = destination
       ? new Response(null, {
           status: 302,

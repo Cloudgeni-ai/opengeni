@@ -43,6 +43,7 @@ import {
   type SiteDataAccess,
   type SiteDataAuthority,
   type SiteDataSurface,
+  isPublishedViewer,
   resolveSiteDataAccess,
 } from "../site-data/service";
 import { SiteSqlError } from "../site-sql/access";
@@ -520,6 +521,24 @@ export async function updateAppSync(
     subjectId: grant.subjectId,
     value: { action: nextAction, events: patch.events },
   });
+  // People opted in to run one tool with one set of arguments into one
+  // collection; anything else needs their consent again.
+  const consentChanged =
+    !sameTool(connectorToolOf(action), connectorToolOf(nextAction)) ||
+    stableJson(action.arguments) !== stableJson(nextAction.arguments) ||
+    // Paging fills in arguments of its own on every call.
+    stableJson(action.paging ?? null) !== stableJson(nextAction.paging ?? null) ||
+    action.collection !== nextAction.collection ||
+    action.mode !== nextAction.mode;
+  // Keys this sync wrote name records in one place; written elsewhere they
+  // mean nothing, so removeMissing starts over.
+  const keysMoved =
+    syncTargetName(action) !== syncTargetName(nextAction) ||
+    stableJson(action.target ?? null) !== stableJson(nextAction.target ?? null) ||
+    action.key !== nextAction.key ||
+    action.mode !== nextAction.mode;
+  // One transaction: a change that needs new consent never saves without
+  // ending the old one, and saving it again would find nothing changed.
   const updated = await deps.db.transaction(async (tx) => {
     const next = await updateScheduledTask(tx, grant.workspaceId, task.id, {
       ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
@@ -528,26 +547,10 @@ export async function updateAppSync(
       action: nextAction,
     });
     if (events) await writeScheduledTaskEvents(tx, next, events);
+    if (consentChanged) await clearAppSyncSubscriptions(tx, grant.workspaceId, task.id);
+    if (keysMoved) await clearAppSyncKeys(tx, grant.workspaceId, task.id);
     return next;
   });
-  // People opted in to run one tool with one set of arguments into one
-  // collection; anything else needs their consent again.
-  if (
-    !sameTool(connectorToolOf(action), connectorToolOf(nextAction)) ||
-    stableJson(action.arguments) !== stableJson(nextAction.arguments) ||
-    action.collection !== nextAction.collection ||
-    action.mode !== nextAction.mode
-  )
-    await clearAppSyncSubscriptions(deps.db, grant.workspaceId, task.id);
-  // Keys this sync wrote name records in one place; written elsewhere they
-  // mean nothing, so removeMissing starts over.
-  if (
-    syncTargetName(action) !== syncTargetName(nextAction) ||
-    stableJson(action.target ?? null) !== stableJson(nextAction.target ?? null) ||
-    action.key !== nextAction.key ||
-    action.mode !== nextAction.mode
-  )
-    await clearAppSyncKeys(deps.db, grant.workspaceId, task.id);
   await syncUpdatedScheduledTask({
     db: deps.db,
     workflowClient: deps.workflowClient,
@@ -628,6 +631,14 @@ export async function appSyncStatusForSite(
   const tasks = await siteSyncTasks(deps, scope, siteId);
   if (tasks.length === 0) return { syncs: [] };
   const ids = tasks.map((task) => task.id);
+  // A shared run's error can quote the connector: it is for the App's members,
+  // not for visitors from outside the workspace.
+  const outsider =
+    isPublishedViewer(authority) && authority.access !== undefined && authority.access !== "member";
+  const sharedRun = (run: AppSyncLastRun | undefined): AppSyncLastRun | null =>
+    run
+      ? { ...run, error: outsider && run.error !== null ? "The last run failed" : run.error }
+      : null;
   const [runs, own] = await Promise.all([
     latestAppSyncRuns(deps.db, scope.workspaceId, ids),
     access.subjectId
@@ -648,7 +659,7 @@ export async function appSyncStatusForSite(
           ...(action.target ? { table: action.target.table } : {}),
           mode: action.mode,
           active: task.status === "active",
-          lastRun: personal ? (subscription?.lastRun ?? null) : (runs.get(task.id) ?? null),
+          lastRun: personal ? (subscription?.lastRun ?? null) : sharedRun(runs.get(task.id)),
           optedIn: personal ? subscription !== undefined : null,
         },
       ];

@@ -78,14 +78,6 @@ describe("getWorkspaceInsights", () => {
       emptyUsageBundle(),
     );
     restores.push(() => usageBundle.mockRestore());
-    const usage = spyOn(opengeniDb, "sumUsageQuantityInRange").mockResolvedValue(0);
-    restores.push(() => usage.mockRestore());
-    const usageDay = spyOn(opengeniDb, "sumUsageQuantityByDay").mockResolvedValue(new Map());
-    restores.push(() => usageDay.mockRestore());
-    const usageHour = spyOn(opengeniDb, "sumUsageQuantityByHour").mockResolvedValue(new Map());
-    restores.push(() => usageHour.mockRestore());
-    const warmGroups = spyOn(opengeniDb, "aggregateWarmSecondsByGroup").mockResolvedValue([]);
-    restores.push(() => warmGroups.mockRestore());
     const liveWarm = spyOn(opengeniDb, "listLiveWarmLeases").mockResolvedValue([]);
     restores.push(() => liveWarm.mockRestore());
     const tasks = spyOn(opengeniDb, "listScheduledTasks").mockResolvedValue([]);
@@ -117,8 +109,6 @@ describe("getWorkspaceInsights", () => {
       machines,
       modelBundle,
       usageBundle,
-      usageDay,
-      usageHour,
       depth,
       floor,
     };
@@ -330,7 +320,7 @@ describe("getWorkspaceInsights", () => {
   });
 
   test("uses elapsed UTC-hour buckets for today and daily buckets for longer ranges", async () => {
-    const { modelBundle, usageBundle, usageDay, usageHour } = stubEmptyWorkspace();
+    const { modelBundle, usageBundle } = stubEmptyWorkspace();
 
     const { snapshot: today } = await getWorkspaceInsights(
       db,
@@ -357,8 +347,6 @@ describe("getWorkspaceInsights", () => {
     expect(today.seriesLabel).toBe("Credit $ / UTC hour");
     expect(modelBundle.mock.calls[0]?.[1].granularity).toBe("hour");
     expect(usageBundle.mock.calls[0]?.[1].granularity).toBe("hour");
-    expect(usageHour).not.toHaveBeenCalled();
-    expect(usageDay).not.toHaveBeenCalled();
 
     const { snapshot: week } = await getWorkspaceInsights(
       db,
@@ -371,11 +359,10 @@ describe("getWorkspaceInsights", () => {
     expect(week.series.at(-1)?.label).toBe("07-15");
     expect(modelBundle.mock.calls[1]?.[1].granularity).toBe("day");
     expect(usageBundle.mock.calls[1]?.[1].granularity).toBe("day");
-    expect(usageDay).not.toHaveBeenCalled();
   });
 
   test("returns an empty public snapshot at exact UTC today, month, and year boundaries", async () => {
-    const { modelBundle, usageBundle, usageDay, usageHour } = stubEmptyWorkspace();
+    const { modelBundle, usageBundle } = stubEmptyWorkspace();
 
     const cases = [
       { range: "today" as const, now: new Date("2026-07-15T00:00:00.000Z") },
@@ -404,8 +391,6 @@ describe("getWorkspaceInsights", () => {
     }
 
     expect(usageBundle).toHaveBeenCalledTimes(3);
-    expect(usageHour).not.toHaveBeenCalled();
-    expect(usageDay).not.toHaveBeenCalled();
   });
 
   test("keeps token/cache coverage and hypothetical provider cost separate from credits", async () => {

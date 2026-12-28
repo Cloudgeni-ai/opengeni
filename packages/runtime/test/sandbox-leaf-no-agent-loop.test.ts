@@ -60,14 +60,6 @@ describe("@opengeni/runtime/sandbox — agent-loop-free leaf (P0.2 guard)", () =
 
     const offenders = specifiers.filter((spec) => FORBIDDEN_AGENT_LOOP_SPECIFIERS.has(spec));
     expect(offenders).toEqual([]);
-
-    // Every @openai/* import the leaf takes must be a /sandbox subpath (the SDK
-    // build import), never a bare loop root.
-    const openaiImports = specifiers.filter((spec) => spec.startsWith("@openai/"));
-    expect(openaiImports.length).toBeGreaterThan(0);
-    for (const spec of openaiImports) {
-      expect(spec).toMatch(/\/sandbox(\/|$)/);
-    }
   });
 
   test("leaf's transitive Opengeni-authored import graph reaches no agent-loop entrypoint", () => {
@@ -106,6 +98,7 @@ describe("@opengeni/runtime/sandbox — agent-loop-free leaf (P0.2 guard)", () =
 
     const visited = new Set<string>();
     const offenders: Array<{ file: string; specifier: string }> = [];
+    const openaiImports: string[] = [];
     const queue = [leafEntry];
 
     while (queue.length > 0) {
@@ -118,6 +111,7 @@ describe("@opengeni/runtime/sandbox — agent-loop-free leaf (P0.2 guard)", () =
         if (FORBIDDEN_AGENT_LOOP_SPECIFIERS.has(spec)) {
           offenders.push({ file, specifier: spec });
         }
+        if (spec.startsWith("@openai/")) openaiImports.push(spec);
         const resolved = resolveLocal(spec, file);
         if (resolved && !visited.has(resolved)) {
           queue.push(resolved);
@@ -126,6 +120,13 @@ describe("@opengeni/runtime/sandbox — agent-loop-free leaf (P0.2 guard)", () =
     }
 
     expect(offenders).toEqual([]);
+
+    // Every @openai/* import the leaf's modules take must be a /sandbox subpath
+    // (the SDK build import), never a bare loop root.
+    expect(openaiImports.length).toBeGreaterThan(0);
+    for (const spec of openaiImports) {
+      expect(spec).toMatch(/\/sandbox(\/|$)/);
+    }
 
     // The leaf must NOT transitively reach the package entry point
     // (packages/runtime/src/index.ts) or the folders behind it — that is where

@@ -187,8 +187,11 @@ See [Connected Machines](connected-machines.md#control-transport-recovery).
 API replicas share the `opengeni-agent-state-ingestion` Core NATS queue group
 for machine heartbeat/event and Hello persistence. One member handles each
 delivery; other machine-event subscribers remain broadcast. Queue delivery is
-not durable or globally ordered: exact-runner database fences remain authoritative,
-and heartbeat renewal commits before optional inventory or telemetry work.
+not durable or globally ordered: exact-runner database fences remain authoritative.
+The regular heartbeat renews the connection, marks an unchanged inventory without
+profiles as seen and stores the metrics in one transaction. Anything else, or a
+failure there, renews by itself first, so optional inventory or telemetry work
+never costs a machine its connection.
 Attached-browser inventory liveness is stored once per enrollment; unchanged
 profiles are neither rewritten nor row-locked. Connected-profile reads derive
 their last-seen time from that inventory observation, and disconnects freeze it.
@@ -210,15 +213,18 @@ The [activity protocol](session-activity-xid.md) covers rollout compatibility,
 decimal token namespaces, relevance ceilings and the later gate-object contract.
 
 `session_event_cursors` transactionally verifies appends/monotonic sequencing/public
-`lastSequence`; `sessions.last_sequence` is compatibility-only. Semantic writers
-lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
+`lastSequence`, and carries the session's activity (`activity_at`,
+`activity_xid`); `sessions` has no sequence column (migration 2113). Semantic
+writers lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
 hold session `FOR KEY SHARE`, serialize cursors, never update sessions. Legacy
 SQL rebases at the DB boundary; late raw events roll back/retry semantic admission
 before rejected audit persistence.
-The cursor trigger projects semantic sequence and activity together in one
-session-row update. Plain appends do not repeat that write; real lifecycle
-mutations still update their own fields. Activity uses PostgreSQL statement time
-without moving an existing session timestamp backwards.
+The cursor trigger advances the sequence and, for semantic events, the activity
+in the cursor row it already locks; an event append never writes the wide
+`sessions` row. Real lifecycle mutations still update their own fields, and a
+session write that moves `updated_at` is copied to the cursor. Session-list
+hints for activity come from the cursor's `activity_at`. Activity uses
+PostgreSQL statement time without moving an existing timestamp backwards.
 Receipt and operation checkpoints explicitly request the same narrow fence
 projection as plain event appends; they do not fetch frozen prompts or catalogs
 they never read. Plain mutation callbacks retain their full-row contract. Both
@@ -403,6 +409,11 @@ connection loss: uncertain writes use the existing exact-attempt recovery lane.
 Settled-owner recovery re-inspects original dispatch and atomically closes
 only the exact current owner under control and physical/inference writer fences,
 committing quiescence receipt, same-turn recovery and durable wake.
+
+A transaction uses one connection for all its work. Code inside it reads
+through its handle, or gets what it needs before the transaction opens; it
+never waits for a read on the pool. Enough transactions that each hold one
+connection and wait for a second would block each other.
 
 Idle [omits grace](run-lifecycle.md), retaining durable fences.
 
@@ -881,7 +892,7 @@ and Models → Context & compaction page expose the same default/override/effect
 values without changing immutable model definitions or frozen compaction modes.
 Per-model PATCH/reset is atomic in the workspace settings store; request-byte
 guards remain independent of the token preference.
-The shared `claudeNativeModelProfile` in `packages/config/src/index.ts` owns
+The shared `claudeNativeModelProfile` in `packages/config/src/models/claude-models.ts` owns
 native model effort vocabularies, defaults, context windows and output ceilings;
 both catalog projection and request shaping consume it.
 Accepted turns freeze provider identity, not cost; drain/fence before changing
@@ -922,7 +933,7 @@ subscription readiness; see [HTTP catalog resources](http-model-catalog-resource
 Enums remain additive within major releases;
 parity tests pin mirrors.
 
-Canonical: `packages/contracts/src/index.ts`, `packages/config/src/index.ts`,
+Canonical: `packages/contracts/src/models/`, `packages/config/src/models/`,
 `packages/core/src/model-catalog.ts`, `packages/core/src/default-session-model.ts`,
 [`model-providers.md`](model-providers.md),
 [`model-connection-access.md`](model-connection-access.md),
@@ -940,7 +951,7 @@ by `@opengeni/sdk/model-display`) and `@opengeni/react`'s `ModelName`/`ModelMark
 the one source; the console's `packages/react/src/app/components/model-identity.tsx` adds the
 logo tile and payer hint. The picker merges org- and workspace-connected copies.
 
-Agent configuration: `packages/contracts/src/agent-config.ts`; null configs stay legacy
+Agent configuration: `packages/contracts/src/agent-config/`; null configs stay legacy
 ([design](design/agent-configuration.md)).
 
 ### 3.8 A Connected Machine is first-class primary compute
@@ -1034,10 +1045,10 @@ claims or expose another workspace's saved connections.
 
 Canonical: `packages/runtime/src/sandbox/selfhosted/`,
 `apps/worker/src/activities/agent-turn/sandbox-establish.ts`,
-`packages/core/src/domain/scheduled-tasks.ts`,
-`apps/worker/src/activities/scheduled-tasks.ts`,
+`packages/core/src/domain/scheduled-tasks/`,
+`apps/worker/src/activities/scheduled-tasks/`,
 `agent/proto/opengeni_agent.proto`, [`connected-machines.md`](connected-machines.md),
-and [`../AGENTS.md`](../AGENTS.md) Sandbox Notes.
+and [`rules/connected-machines.md`](rules/connected-machines.md).
 
 ### 3.9 Compute routing and sandbox ownership stay explicit
 
@@ -1146,9 +1157,9 @@ provider. Issued helpers retain independent physical joins after original retain
 registration. See [run lifecycle](run-lifecycle.md).
 Global Modal inventory uses an owner-only SELECT capability under FORCE RLS (0497).
 
-`packages/db/src/modal-native-live-origin.ts` is an inert, trusted-server-only
-LIVE-origin projection (0632), not a host authenticator or custody grant. Its
-transaction joins the exact accepted attempt, immutable initiating human,
+`lock_live_native_original_origin_v2` (0632) is an inert,
+trusted-server-only LIVE-origin projection, not a host authenticator or custody
+grant. Only its tests call it. Its transaction joins the exact accepted attempt, immutable initiating human,
 current membership/Personal pointer, control, route and execution-authority
 floor before any lease acquisition. Function-lifetime owner-only read
 capabilities preserve private-session isolation without changing the caller's
@@ -1264,7 +1275,7 @@ configuration. Fleet, swaps, viewers, API operations and worker turns share that
 
 The contracts enum and provider registry own backend membership and ordering.
 
-Canonical: `packages/contracts/src/index.ts`,
+Canonical: `packages/contracts/src/sandbox/backends.ts`,
 `packages/runtime/src/sandbox/providers/index.ts`,
 `packages/runtime/src/sandbox/routing/`,
 `apps/worker/src/activities/sandbox-lease.ts`, and
@@ -1306,7 +1317,7 @@ stay safe for old open browser bundles. Admitted fields execute regardless of
 the local switch; activation switches gate producers, not consumers.
 
 Canonical: `packages/sdk/src/`, `packages/react/src/`,
-`packages/contracts/src/index.ts`, `packages/sdk/test/contract-parity.test.ts`,
+`packages/contracts/src/`, `packages/sdk/test/contract-parity.test.ts`,
 and `scripts/public-api/`. A client method lives in the class of its API area
 (`packages/sdk/src/client/<area>.ts`, over the shared `client/transport.ts`), its
 wire types in `packages/sdk/src/types/<area>.ts`.
@@ -1430,12 +1441,20 @@ their command paths and reviewed data in the API image. Temporal's prebuilt
 workflow path does not eagerly load its source compiler; explicit compilation
 keeps the existing compiler behavior. Documents upload parsing already runs on
 the control worker via Temporal: only the worker image carries LiteParse's native
-closure, LibreOffice and English OCR data. API-local voice normalization/segmentation
+closure, LibreOffice and English OCR data. The worker starts one short-lived process
+per file, which takes its memory from the budget shared with the speaker models and
+PDF export, so parallel files wait instead of exceeding the container's limit.
+A file that waits too long goes back in line and holds no worker meanwhile.
+API-local voice normalization/segmentation
 retains FFmpeg,
 with no additional hop or cold start; native artifact rendering retains fonts.
 Worker-side video validation needs FFprobe from the FFmpeg package. Desktop
 recording executes inside the desktop sandbox, not the worker host. Native
-artifact import/export uses the artifact runtime, not LibreOffice. Embedded API
+artifact import/export uses the artifact runtime, not LibreOffice. The API runs
+each Office import in a short-lived process of its own
+(`apps/api/src/editable-artifact-office-import-runner.ts`), one at a time and
+within a time and memory limit, so a large file does not block other requests; add
+API replicas to import more files at once. Embedded API
 compositions can still use inline indexing and must supply its host dependencies.
 
 Contract schema initializers use pure `defineSchema` factory boundaries so
@@ -1496,7 +1515,8 @@ Large or high-frequency bytes take separate paths:
 - realtime voice uses Codex or Azure Live WebRTC, or the AI Gateway WebSocket while durable
   ownership, ledger, delegation, context, and recovery remain in Opengeni;
   the voice lease freezes connector accounts at authenticated admission and
-  supplies that exact authority to delegations and transcript handoff;
+  supplies them to delegations and transcript handoff until its owner types a
+  message during the call, whose accounts then apply;
 - model token and tool events use the session event stream, not Temporal; and
 - editable artifacts use their typed artifact authority and kernels rather
   than treating Office files or rendered output as mutable truth.
@@ -1624,6 +1644,39 @@ remain pending and do not advance the provider recheck timer. See
 [Run lifecycle](run-lifecycle.md) for the exact-turn resume and notification rules.
 
 Steer inserts ahead of every queued Send and replaces the current direction.
+The newest direction wins: a Steer takes over from the current turn only when it
+was given after that turn's own message, on the session's event sequence: its
+latest `session.control.steer_requested` event, otherwise its `turn.queued`
+event. Steers waiting together are claimed in the order they were given, whatever
+their queue position (`selectQueuedSessionClaimBatch`, `steer-order.ts`): a run of plain
+ones in one claim on the last one's policy, and any other (a voice delegation, a
+message with files or from another person) as its own turn, which hands over to
+the next before its first model request. So the newest Steer decides with every
+earlier one in its history, and none runs after it. An Agent Steer follows the
+same rule; one given before a turn that takes no session updates in stays pending
+and runs after it.
+Two kinds of Steer cannot start, and neither holds that order up: the claim of a
+newer one that can run reads them first, in the order given
+(`earlier-messages.ts`). One waits for the personal machine's owner. The other was
+refused at claim (a grant is missing, its sender lost access) and carries
+`metadata.claimRefusal: "refused"`; reading a message needs none of what refused
+it. Their turns end `superseded` in the claim transaction, like any earlier
+Steer's. When a claim is refused while a newer Steer that can run already waits,
+the chat is not blocked: the workflow claims that one next. Only the turns the
+failed claim names are refused, so recording it again changes nothing
+(`blockSessionWorkBeforeAttemptClaim`). A message of either kind whose sender has
+provably left the workspace by then is not read. Proof is the organization's own
+record of them, giving no access here (`namedSubjectLeftWorkspace`); someone it
+has no record of, known only from a host's signed token, has not provably left.
+Its turn ends `cancelled` with reason `authority_changed` and a
+`session.queue.changed` delete, as a Stop ends a waiting message it cannot give
+back. A model, credit or usage limit never refuses a claim; that turn starts and
+enters its capacity wait. When the newer Steer fails for good before its claim,
+nothing newer took effect: the older one stays queued and refused, is next again,
+and runs if access has returned when it is tried. That failure also fails the
+chat, so access returning later does not start it by itself; the next Steer reads
+it first, or someone sends it now. Refused Steers with nothing newer run in order
+when access returns.
 An ownerless current turn (approval, human input, recovery or capacity wait) is
 superseded at once. A live running attempt is not interrupted: Steer writes no
 `session_attempt_interruptions` row, records `deferredUntilModelStep` on the
@@ -1656,8 +1709,15 @@ Queued, withdrawn and admission-rejected prompts remain hidden until consumed.
 The turn does not wait for that boundary on its own schedule. A Steer watch
 per attempt (`steer-watch.ts`) subscribes to the session's live events
 (`session.control.steer_requested`, `session.queue.changed`,
-`system.update.pending`), re-reads the same predicate on each one, and rechecks
-every 10 seconds in case a live event is lost. Admission's own Steer read runs
+`system.update.pending`) and re-reads the same predicate on each one. In case a
+live event is lost, each turn worker reads every 3 seconds, once per workspace
+for all its running turns there (`running-turn-checks.ts`), whether an attempt was
+interrupted and whether something waits that may be a Steer; the watch then
+reads its own predicate, at most every 10 seconds. While that shared read is
+not up to date, the watch rechecks alone every 10 seconds. The turn heartbeat
+(`turn-heartbeat.ts`) uses the same read: with live events and the read both up
+to date it beats every 15 seconds, only to show that the worker is alive, and
+otherwise every 3 seconds or faster. Admission's own Steer read runs
 alongside its slower checks, so when the watch has already fired, a negative
 admission read is read again before the watch is re-armed as withdrawn, and a
 re-armed watch reads at once (events that arrived while it was tripped were
@@ -1713,10 +1773,53 @@ predicate behind `hasPendingSteerForTurn` matches it, so the steer watch, the
 model-step admission and the `requirePendingSteer` re-check all treat it like a
 person's Steer, and the run is then claimed on the unchanged history. A turn
 anyone else started (a person, a goal continuation, another automation) never
-matches, so the run waits for it as a queued run does. The waiting-Steer path
-that replaces an approval, question or capacity wait reads only queued Steer
-messages and Agent Steer instructions, so an automation run never closes a wait
-for a person; it hands over at the first model step after the wait resumes.
+matches, so the run waits for it as a queued run does, and it never closes an
+approval, question or capacity wait: it hands over at the first model step
+after the wait resumes.
+
+An automation may also interrupt the chat whoever started its turn:
+`steersAnyTurn: true` beside `overlapPolicy: "steer"`, off by default. Its runs
+then behave like an agent's `session_steer`, through the same path. The
+dispatch decides once per run, in the transaction that delivers it, and records
+the answer as the run's `steerOutcome`. `interrupts` counts as a waiting Steer
+for any running turn: the shared predicate matches it, the step's tool calls
+finish, a response being generated is cut short with its finished items kept,
+and an approval, question or capacity wait is replaced at once
+(`resolveWaitingSteer`; a pending approval's call is not run). A wait whose
+answer or approval was already accepted is never replaced, by this or any other
+Steer: the turn resumes, applies it, and hands over at its next model step. If
+that resume is refused for good, for example because access to the machine was
+withdrawn, the chat's admission block says so and the Steer replaces the wait
+after all, whether it came before or after the refusal; the typed answer stays
+in the chat as the question's result. A refusal that passes by itself, such as
+a lock timeout, sets no block and leaves the wait as it is.
+
+Runs and ordinary queued messages take turns: a run is claimed before them, but
+a message that has waited for one interrupting run goes before the next
+(`queuedMessageGoesBeforeRun`). It runs as a turn of its own, with its own
+files, model, approvals and sender, and the next run leaves it alone until its
+first model step is done. While such a message waits, a run at work also
+finishes its turn: another run could not start before the message anyway. After
+that a waiting run may interrupt it like any person's turn. The interrupted
+turn ends there, with everything it did kept in the chat, and the run's own
+instructions ask the agent to finish that work and answer any message still
+without an answer (`SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE`). The newest
+direction wins, as between a person's and an agent's Steer: a message a person
+steers after the run arrived is read first, and the run follows it. A run its
+claim would refuse, for example because the chat's tools changed since the
+dispatch, never ends a turn. The run waits like plain `steer`, and says why,
+when the identity it runs as may no longer control the chat (`waits_no_access`;
+also checked when the option is saved), when the chat works on somebody else's
+personal machine (`waits_personal_machine`), or when every event of the run
+happened in this chat itself (`waits_own_event`), so a chat can't keep
+interrupting itself that way. A paused chat stays paused: unlike
+`session_steer`, which resumes it, a run is refused there whatever its overlap
+choice. A run is one update in the chat however often its dispatch is retried,
+so it interrupts at most once, and event batching, the hourly limit and loop
+protection apply before a run exists. An older release reads the task as plain
+`steer` and ignores the flag. If it changes `overlapPolicy` and leaves the flag
+on, the flag reads as off.
+
 `steerQueueItem` with `interrupt: true` (an API option on the Steer's turn as
 `steerMessage` returned it; the web and React Native surfaces no longer offer
 it)
@@ -1832,6 +1935,20 @@ chats retain that intent; an accepted occurrence retains its exact catalog.
 Ordinary `notify_user` notifications reach the calling turn's initiating human,
 not the destination chat's creator. A turn with no human has no default recipient.
 
+An inbox item posted again under the same key follows one rule for every kind
+(`opengeni_private.inbox_item_reopens_v1`, migration 2144): a settled or
+withdrawn item opens again; one the person dismissed opens again, unread and
+with its alert, exactly when there is something new to read or it became
+time-sensitive; an unchanged repeat stays dismissed; an open item changes in
+place without an alert. The database decides under the item's row lock and
+leaves the outcome of a posted notification in the transaction-local setting
+`opengeni_inbox.notice_outcome`, which `notify_user` reads before the post
+commits, so an agent is never told that a hidden post was delivered; a schedule's late
+note, filed at once under a newer run's, counts as not delivered. Each reply is
+a new message, even in the same words. The notice of a chat waiting for
+capacity compares the facts it was built from: a dismissed one comes back for a
+new reason, never for another expected time.
+
 A schedule's notes to that person form one thread (`schedule:<task id>`,
 migrations 1954-1957): the thread is the posting turn's timed, manual or first
 run, or else the run the scheduler started the chat for, while no later run of
@@ -1868,6 +1985,10 @@ active organization's billing notices that need them). Unread updates (notes,
 replies, notices, and on the rail other unread billing notices) show as a dot
 on the Inbox, with no number, on the web rail and the phone's tab bar; the
 Dock and the phone's app icon show the number only.
+
+A workspace that turns on decision cards also gives each person one ordered
+stack that agents post to and that answers into the chat as a message. Canonical:
+[`decision-cards.md`](decision-cards.md).
 
 Conversational schedules default to the signed calling session. Existing-session
 messages inherit the destination's execution settings at admission and run on its
@@ -2262,20 +2383,24 @@ tokens per second is derived, not stored:
 `1000 * output_tokens / (duration_ms - time_to_first_token_ms)` when the denominator is
 positive.
 
-A Responses request the provider ends as `failed` or `incomplete` still bills the
-usage it reports, but the Agents SDK throws before `response_done`. The transport
-reports such a terminal's usage through the model-call lifecycle
-(`onUnsuccessfulModelResponse`) before the request fails, streamed or not and on
-subscription transports too. The worker records it as a `model_call_facts` row
+A request that fails after the provider processed it still bills the usage it
+reports, but the run never sees a `response_done`: a Responses request that ends
+as `failed` or `incomplete`, a refused or unusable Claude response, or a Chat
+completion without a usable finish. The transport reports that usage through the
+model-call lifecycle (`onUnsuccessfulModelResponse`) before the request fails,
+streamed or not. A subscription transport that throws the terminal event attaches
+its id, status and usage to the error. The worker records it as a `model_call_facts` row
 alone, keyed by the provider's response id and marked in `response_status`, priced
 for the provider-cost estimate but with `priced_cost_micros` zero: no usage event,
 credit debit or token-cap use. A retry is a new response with its own row; the
 same response is never recorded twice.
 
 A response that is interrupted after the provider created it also bills, but
-reports no usage. A stream that ends without a terminal (the turn cancelled,
-the connection lost, an `error` event) is reported as `interrupted` with its
-response id and streamed text; a request that ends before the provider created
+its usage is not fully reported. A stream that ends without a terminal (the turn
+cancelled, the connection lost, an `error` event) is reported as `interrupted`
+with its response id, streamed text and any usage the provider did report (Claude
+reports the input when it starts), which replaces that part of the estimate
+below; a request that ends before the provider created
 its response (a refusal or rate limit) is not billed and is not reported. A
 Steer that supersedes the turn ends the request with its own preempted
 `response_done`, marked when the provider had already started streaming it.
@@ -2648,7 +2773,7 @@ Mid-turn home repair fences client-only preparation to the exact replacement
 lease/provider before publishing handles/cache; failures publish neither.
 Preparation is singleflight per epoch; unchanged identities and Connected Machines
 skip it. No hooks replay, provider creation, or manifest changes.
-Wiring: `apps/worker/src/sandbox-routing.ts` and
+Wiring: `apps/worker/src/sandbox-routing/` and
 `apps/worker/src/activities/agent-turn/sandbox-runtime.ts`.
 
 Bundled shell tools: every placement's shell has `rg` and `jq` pinned by
@@ -3279,7 +3404,8 @@ seeing it online, a sign-in the server turned down, or a move into the app),
 read from the agent's service state and the authentication line under each
 connection in `opengeni-agent connections`. `useThisComputer` marks such a
 wait `stalled` after a minute, and the switch then shows that reason with
-**Try again**, which restarts an agent that is already running. A connection
+**Try again**, which restarts an agent that is already running (when only
+asking the server failed, `serverUnread`, it asks again instead). A connection
 the agent has stopped retrying (`Reconnect required`) is
 `errorCode: "reconnect_required"` at once, and turning on enrolls it again.
 When the refused connection was made in another workspace and this one uses
@@ -3527,11 +3653,13 @@ Turn-end review capture and the turn-end recovery snapshot give way when the ses
 
 Before tools close the peek ignores only the settling attempt's open processes (`TurnEndSettlingAttempt`, `settling`); a write of its own that nothing settles still holds the next turn, unless its quiesced release settles it (`ownTurnWritesSettleIn`). A capture that gave way is run again after the close when a process outlived it (`strict`), so the revision is not lost to a turn that still waits.
 
-A goal continuation armed at settlement is materialized by the workflow's own goal step from that gate (`createTurnEndGoalContinuation`), so it does not wait for the capture; a paced one is not retried before its deadline. A child with nothing left to do and no wait still set settles idle and reports its result before its capture (`reportChildResultAtTurnEnd`), and finalization moves that report to the final episode key so the workflow's idle settlement reports it once.
+A goal continuation armed at settlement is materialized by the workflow's own goal step from that gate (`createTurnEndGoalContinuation`), so it does not wait for the capture; a paced one is not retried before its deadline. A child with nothing left to do and no wait still set settles idle and reports its result before its credential cleanup and capture (`reportChildResultAtTurnEnd`), and finalization moves that report to the final episode key so the workflow's idle settlement reports it once.
 
 The snapshot is skipped only when the next turn starts at once and takes the box (a compaction-only turn does not): there is no idle window to protect, and that turn holds the same box under the periodic snapshot's interval bound.
 
 Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
+
+Showing one commit to a person (`gitShow`) has one time limit and one size limit for all its Git reads, and returns what fits: a file over a limit is `truncated`, and `filesTruncated` says the file list itself was cut. Git runs in its own process group in the sandbox, which the capture kills at a limit, or when a caller that left asks for it through a second command. The turn-end capture sets no such limits, because a stored review must be complete.
 
 ## 9. Data and storage
 
@@ -3565,7 +3693,7 @@ SQL names and bytes remain immutable, including historical duplicate ordinals.
 The source guard permits a duplicate group already present together on one
 protected base (`origin/main` or `origin/production`, not a custom comparison
 base); independent cross-branch allocations and new collisions still
-fail. See [migration delivery rules](../AGENTS.md#deployment-work-notes).
+fail. See [migration rules](rules/migrations.md).
 Managed PostgreSQL may preinstall pgvector for restricted migrators. The
 explicit initial-migration opt-in verifies its public extension-owned type;
 see [deployment](deployment.md#database-identities-and-runtime-posture).
@@ -3720,7 +3848,7 @@ Host ports/in-process composition: [`embedding.md`](embedding.md).
 
 ## 13. If you are changing X, read Y first
 
-Topics: [`README.md`](README.md).
+Topics: [`README.md`](README.md). Rules for each area, short and required reading: [`rules/`](rules), indexed in [`../AGENTS.md`](../AGENTS.md).
 
 ### Runtime and orchestration
 
@@ -3731,16 +3859,17 @@ Topics: [`README.md`](README.md).
 | Turn claim, execution, settlement, or recovery | `apps/worker/src/activities/agent-turn/`, `packages/runtime/src/provider-quota.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Session Debug model-visible context | `packages/runtime/src/model-request-capture.ts`, `packages/runtime/src/model-provider-client.ts`, `packages/runtime/src/model-context-inspector.ts`, `packages/react/src/app/components/session/model-context-inspector.tsx`, `packages/react/src/app/components/session/context-text-reader.tsx` | [`run-lifecycle.md`](run-lifecycle.md#debug-context-capture) |
 | Goals and continuations | `apps/worker/src/activities/goals.ts`, `packages/db/src/` | [`goals.md`](goals.md) |
-| Approval or structured human input | `apps/worker/src/activities/agent-turn/stream-attempt.ts`, `apps/api/src/routes/sessions/` | [`human-input.md`](human-input.md) |
-| Schedules | `packages/core/src/domain/scheduled-tasks.ts`, `apps/api/src/temporal-schedule-sync.ts`, `apps/worker/src/activities/scheduled-tasks.ts` | [`reliability-fixes.md`](reliability-fixes.md), [`scheduled-task-access.md`](scheduled-task-access.md), [`slack-bot.md`](slack-bot.md) |
+| Decision cards | `packages/db/src/decision-cards/`, `packages/core/src/domain/decision-cards.ts`, `apps/api/src/mcp/decision-card-tool.ts`, `apps/api/src/routes/decision-cards.ts` | [`decision-cards.md`](decision-cards.md) |
+| Approval or structured human input | `apps/worker/src/activities/agent-turn/stream-attempt/open-waits.ts`, `apps/api/src/routes/sessions/` | [`human-input.md`](human-input.md) |
+| Schedules | `packages/core/src/domain/scheduled-tasks/`, `apps/api/src/temporal-schedule-sync.ts`, `apps/worker/src/activities/scheduled-tasks/` | [`reliability-fixes.md`](reliability-fixes.md), [`scheduled-task-access.md`](scheduled-task-access.md), [`slack-bot.md`](slack-bot.md) |
 | Event-triggered automations | `packages/core/src/domain/event-triggers/` | [`automations-and-events.md`](design/automations-and-events.md) |
-| Child sessions or depth policy | `packages/core/src/domain/sessions.ts`, `packages/core/src/session-authorization.ts` | [`nested-agent-depth.md`](nested-agent-depth.md) |
+| Child sessions or depth policy | `packages/core/src/domain/sessions/`, `packages/core/src/session-authorization.ts` | [`nested-agent-depth.md`](nested-agent-depth.md) |
 | Bots: chat description, avatar and bot templates | `packages/contracts/src/bots.ts`, `apps/api/src/mcp/session-profile-tools.ts`, `apps/api/src/routes/bot-templates.ts`, `packages/core/src/domain/bot-templates.ts`, `packages/db/src/agents.ts` (bot templates are agents) | [`bots.md`](bots.md) |
 | Agents (Slack agents and bot templates merged; expand/contract, legacy drop) | `packages/db/src/agents-schema.ts`, `packages/db/src/agents.ts`, `packages/db/drizzle/1243_agents.sql`, `packages/db/drizzle/1244_session_agents.sql`, `packages/db/drizzle/1380_agent_slack_install_workspace.sql` (contract), `packages/db/drizzle/1445_slack_agents_drop.sql` (legacy drop) | [`agents.md`](agents.md) |
 | Agents in the app: Agents page, agent page and form, composer agent chip, chat header chip, Slack availability | `packages/react/src/app/components/agents/`, `packages/react/src/app/lib/agents.tsx`, `packages/react/src/app/lib/composer-agent.tsx`, `packages/react/src/app/lib/session-agent.ts`, `apps/web/src/routes/agents.tsx`, `apps/web/src/components/agents/` | [`agents.md`](agents.md) |
 | Console agents (organization agents): data layer, management API, tool servers and end users' tool logins | `packages/contracts/src/organization-agents.ts`, `packages/db/src/organization-agents.ts`, `packages/db/drizzle/1505_organization_agents.sql`, `packages/core/src/domain/org-tool-servers.ts`, `apps/api/src/routes/organization-agents.ts` | [`agents.md`](agents.md#console-agents) |
 | Console agents at runtime: create, worker chats, claim gate, tool logins, publish moves | `packages/core/src/domain/org-agents.ts`, `packages/core/src/domain/org-agent-moves.ts`, `packages/db/src/organization-agent-runtime.ts`, `apps/worker/src/activities/agent-turn/org-agent-tool-logins.ts`, `apps/worker/src/activities/org-agent-publish-move.ts` | [`run-lifecycle.md`](run-lifecycle.md#organization-agents) |
-| Automatic or human session titles | `packages/contracts/src/session-titles.ts`, `apps/api/src/mcp/server.ts`, `packages/core/src/domain/sessions.ts`, `apps/worker/src/activities/agent-turn/session-title.ts`, `packages/db/src/` | [`run-lifecycle.md`](run-lifecycle.md) |
+| Automatic or human session titles | `packages/contracts/src/session-titles.ts`, `apps/api/src/mcp/server.ts`, `packages/core/src/domain/sessions/`, `apps/worker/src/activities/agent-turn/session-title.ts`, `packages/db/src/` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Realtime browser conversation | `packages/sdk/src/realtime.ts`, `packages/react/src/realtime/`, `apps/api/src/session-realtime-context.ts` | [`run-lifecycle.md`](run-lifecycle.md), package READMEs |
 | Conversation target context / cross-session receipt reads | `packages/contracts/src/session-target.ts`, `packages/db/src/session-target.ts`, `apps/api/src/mcp/server.ts` | [`session-monitoring-mcp.md`](session-monitoring-mcp.md); non-authoritative context, existing Send/Steer delivery |
 
@@ -3753,7 +3882,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Change area | Canonical source | Read first |
 | --- | --- | --- |
 | Wire type, enum, permission, or event | `packages/contracts/src/` | §3.7 and contract-parity tests |
-| Setting, default, or boot validation | `packages/config/src/index.ts` | [`deployment.md`](deployment.md) when operator-visible |
+| Setting, default, or boot validation | `packages/config/src/settings/` | [`deployment.md`](deployment.md) when operator-visible |
 | Authentication or workspace grants | `packages/core/src/access/index.ts`, `apps/api/src/http/auth.ts` | [`../SECURITY.md`](../SECURITY.md) |
 | Managed browser login actors or session sets | `packages/contracts/src/managed-auth-session-sets.ts`, `packages/core/src/managed-auth-session-sets.ts`, `apps/api/src/routes/managed-auth-session-sets.ts` | [`browser-login-session-sets.md`](browser-login-session-sets.md) |
 | Agent access to peer sessions or memory scope | `packages/core/src/session-authorization.ts`, `test/session-agent-access-contract-surface.test.ts` | [`agent-session-authority.md`](agent-session-authority.md) |
@@ -3773,7 +3902,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 
 | Change area | Canonical source | Read first |
 | --- | --- | --- |
-| Model registry, routing, pricing, provider identity, OpenAI-compatible or Claude inference | `packages/config/src/index.ts`, `packages/runtime/src/model-provider*.ts`, `packages/runtime/src/chat-reasoning.ts`, `packages/runtime/src/anthropic-messages.ts` | [`model-providers.md`](model-providers.md) (start at Configuring inference) |
+| Model registry, routing, pricing, provider identity, OpenAI-compatible or Claude inference | `packages/config/src/models/`, `packages/config/src/billing/`, `packages/runtime/src/model-provider*.ts`, `packages/runtime/src/chat-reasoning.ts`, `packages/runtime/src/anthropic-messages.ts` | [`model-providers.md`](model-providers.md) (start at Configuring inference) |
 | Claude sign-in, renewal or quota | apps/api/src/routes/claude-subscription-accounts.ts, packages/db/src/claude-subscription-account-tokens.ts | [model-providers.md](model-providers.md#claude-subscription-usage) |
 | Codex subscription authority or capacity | `packages/codex/`, `apps/worker/src/activities/agent-turn/codex-core-capacity.ts`, `packages/db/src/subscription-core-codex.ts`, `packages/db/src/subscription-core-codex-adapter.ts` | [`codex-subscription-rotation.md`](codex-subscription-rotation.md) |
 | Shared subscription core (policy, reference model, runtime, adapters) | `packages/subscriptions/` (`src/reference-model.ts`, `src/adapter.ts`), `packages/db/src/subscription-core/`, `packages/db/src/subscription-core-providers.ts`, `apps/worker/src/activities/agent-turn/subscription-serving-capacity.ts` | [`subscription-accounts.md`](subscription-accounts.md), [`design/subscription-core-2026-10-07.md`](design/subscription-core-2026-10-07.md) |
@@ -3781,11 +3910,11 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Google Antigravity personal subscription | `apps/api/src/routes/antigravity.ts`, `packages/db/src/subscription-core-antigravity*.ts`, `apps/worker/src/activities/agent-turn/antigravity-core.ts`, `packages/antigravity-subscription/` | [Model providers](model-providers.md#google-antigravity-subscription-experimental-disabled-by-default) |
 | First-party MCP, Codemode, or tool selection | `apps/api/src/mcp/`, `packages/codemode/`, `packages/runtime/src/` | [`mcp-surfaces.md`](mcp-surfaces.md) |
 | Compact MCP session discovery and child management | `packages/contracts/src/session-mcp-projections.ts`, `apps/api/src/mcp/session-view.ts`, `apps/api/src/mcp/session-tools.ts`, `packages/db/src/sessions/discovery.ts` | [`session-monitoring-mcp.md`](session-monitoring-mcp.md) |
-| Per-session MCP or action approval | `packages/core/src/domain/sessions.ts`, `apps/worker/src/activities/agent-turn/tool-environment.ts` | [`session-mcp-servers.md`](session-mcp-servers.md) |
+| Per-session MCP or action approval | `packages/core/src/domain/sessions/`, `apps/worker/src/activities/agent-turn/tool-environment/` | [`session-mcp-servers.md`](session-mcp-servers.md) |
 | Standalone inline MCP credential rotation | `packages/core/src/application/session-mcp-credential-rotation.ts`, `packages/db/src/session-mcp-credential-rotation.ts` | [`session-mcp-servers.md`](session-mcp-servers.md#standalone-inline-credential-rotation) |
 | Web search (hosted vs provider), search adapters, or their billing | `packages/config/src/web-search.ts`, `packages/runtime/src/web-search/`, `apps/worker/src/activities/agent-turn/web-search.ts`, `packages/core/src/domain/web-search-billing.ts` | [`web-search.md`](web-search.md) |
-| Capabilities or integration definitions | `packages/capabilities/`, `packages/core/src/domain/capabilities.ts` | [`capabilities.md`](capabilities.md) |
-| Sandbox backend or provider registry | `packages/runtime/src/sandbox/providers/`, `packages/contracts/src/index.ts` | §3.9 and [`../AGENTS.md`](../AGENTS.md) Sandbox Notes |
+| Capabilities or integration definitions | `packages/capabilities/`, `packages/core/src/domain/capabilities/` | [`capabilities.md`](capabilities.md) |
+| Sandbox backend or provider registry | `packages/runtime/src/sandbox/providers/`, `packages/contracts/src/sandbox/backends.ts` | §3.9 and [`rules/sandboxes.md`](rules/sandboxes.md) |
 | Lease, snapshot, reaper, or active target | `apps/worker/src/activities/sandbox-lease.ts`, `packages/runtime/src/sandbox/routing/` | §8 and [`connected-machines.md`](connected-machines.md) |
 | Connected Machine agent or protocol | `agent/`, `agent/proto/opengeni_agent.proto`, `packages/runtime/src/sandbox/selfhosted/` | [`connected-machines.md`](connected-machines.md) |
 | Browser or computer interaction | `packages/interaction/`, `packages/browserd/`, `apps/browser-extension/` | [`connected-machines.md`](connected-machines.md), [experimental context pooling](design/ephemeral-chromium-context-pool.md) |
@@ -3799,7 +3928,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Editable artifacts | `packages/artifact-tool/`, `packages/core/src/domain/editable-artifacts/` | [`artifact-engine.md`](artifact-engine.md), [`artifact-collaboration.md`](artifact-collaboration.md) |
 | App webhooks and app notifications (`site.notify`) | `packages/contracts/src/app-webhook.ts`, `packages/db/src/app-webhooks.ts`, `apps/api/src/app-webhooks/service.ts`, `apps/api/src/app-notify/service.ts`, `apps/api/src/routes/app-webhooks.ts`, `apps/api/src/mcp/app-webhook-tools.ts` | [`app-webhooks.md`](app-webhooks.md) |
 | App server code (`site.server.fetch`, Dynamic Workers) | `packages/contracts/src/app-server.ts`, `packages/db/src/app-server.ts`, `apps/api/src/app-server/`, `apps/api/src/routes/app-server.ts`, `apps/api/src/mcp/app-server-tools.ts`, `apps/site-gateway/src/app-server.ts`, `packages/sdk/src/site-server.ts` | [`app-server-code.md`](app-server-code.md) |
-| App data sync (no-model refresh of Site Data from a connected tool) | `packages/contracts/src/app-sync.ts`, `packages/db/src/app-sync.ts`, `apps/api/src/app-sync/`, `apps/api/src/routes/app-sync.ts`, `apps/api/src/mcp/app-sync-tools.ts`, `apps/worker/src/activities/scheduled-tasks.ts`, `packages/react/src/app/lib/app-sync-opt-in.tsx` | [`app-sync.md`](app-sync.md) |
+| App data sync (no-model refresh of Site Data from a connected tool) | `packages/contracts/src/app-sync.ts`, `packages/db/src/app-sync.ts`, `apps/api/src/app-sync/`, `apps/api/src/routes/app-sync.ts`, `apps/api/src/mcp/app-sync-tools.ts`, `apps/worker/src/activities/scheduled-tasks/`, `packages/react/src/app/lib/app-sync-opt-in.tsx` | [`app-sync.md`](app-sync.md) |
 | Site Data (Site collections, files, access modes, quotas, App change events) | `packages/db/src/site-data.ts`, `packages/db/src/site-data-policy.ts`, `packages/db/src/app-activity-events.ts`, `apps/api/src/site-data/`, `apps/api/src/routes/site-data.ts`, `apps/api/src/mcp/site-data-tools.ts`, `packages/sdk/src/site-data.ts` | [`site-data.md`](site-data.md) |
 | App packages (export, install, upgrade with Skills and automations, updates and going back, the Apps page, export file cleanup, syncs hook) | `packages/contracts/src/app-package.ts`, `apps/api/src/app-packages/`, `apps/api/src/routes/app-packages.ts`, `apps/api/src/mcp/app-package-tools.ts`, `packages/react/src/app/routes/apps.tsx` | [`app-packages.md`](app-packages.md) |
 | Generated images or media | `apps/worker/src/activities/generated-images.ts`, `packages/contracts/src/image-generation.ts` | [`image-generation.md`](image-generation.md) |
@@ -3847,7 +3976,7 @@ release gate. See [merge batcher](merge-batcher.md) and [main CI](main-ci.md).
 | --- | --- | --- |
 | Deployment profile, Helm, Terraform, or conformance | `packages/deployment/`, `deploy/` | [`deployment.md`](deployment.md) |
 | Build, CI, publishing, or release evidence | `package.json`, `.github/workflows/`, `scripts/release/` | [`../CONTRIBUTING.md`](../CONTRIBUTING.md), [`../AGENTS.md`](../AGENTS.md), [`main-ci.md`](main-ci.md) |
-| Merge batcher and batch CI | `scripts/batcher/`, `.github/workflows/merge-batcher.yml`, `.github/workflows/ci.yml` | [`merge-batcher.md`](merge-batcher.md), [`../AGENTS.md`](../AGENTS.md) |
+| Merge batcher and batch CI | `scripts/batcher/`, `.github/workflows/merge-batcher.yml`, `.github/workflows/ci.yml` | [`merge-batcher.md`](merge-batcher.md), [`rules/delivery.md`](rules/delivery.md) |
 | Logs, traces, metrics, or dashboards | `packages/observability/`, `deploy/observability/` | [`application-observability.md`](application-observability.md), [`deployment.md`](deployment.md) Observability |
 | Per-turn timing profiles (where a turn's time went) | `packages/db/src/turn-timing-profile.ts`, `packages/db/src/turn-timing-profile-store.ts`, `apps/worker/src/activities/turn-timing-profiles.ts` | [`turn-timing-profiles.md`](turn-timing-profiles.md) |
 

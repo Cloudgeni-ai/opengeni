@@ -1,6 +1,11 @@
-import { realtimeModelCapabilities, resolveOpenAiLiveModel } from "@opengeni/config";
+import {
+  isAzureLiveRealtimeModel,
+  realtimeModelCapabilities,
+  resolveOpenAiLiveModel,
+} from "@opengeni/config";
 import {
   ActivateCodexRealtimeConnectionRequest,
+  ReleaseSessionRealtimeConnectionRequest,
   BeginSessionRealtimeRequest,
   CodexRealtimeWebrtcRequest,
   EndSessionRealtimeRequest,
@@ -21,6 +26,7 @@ import {
   requireAccessGrant,
   requireAccessGrantAuthorization,
   resolveRealtimeDelegationAdmission,
+  resolveTurnAppActionGrant,
   workflowIdForSession,
 } from "@opengeni/core";
 import {
@@ -28,6 +34,7 @@ import {
   type Database,
   SessionRealtimeConflictError,
   activateSessionRealtimeConnectionInTransaction,
+  releaseSessionRealtimeConnectionInTransaction,
   beginSessionRealtimeInTransaction,
   claimSessionRealtimeConnectionInTransaction,
   completeSessionRealtimeConnectionInTransaction,
@@ -47,7 +54,7 @@ import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 import { creditDebitAttributionForGrant } from "../../access-grant-rls";
-import { AZURE_LIVE_MODEL_ID, buildSessionAzureLiveBroker } from "../../azure-live";
+import { buildSessionAzureLiveBroker } from "../../azure-live";
 import {
   CodexRealtimeBrokerError,
   buildSessionCodexRealtimeBroker,
@@ -295,7 +302,13 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
     const workspaceId = c.req.param("workspaceId");
     const sessionId = c.req.param("sessionId");
     const realtimeId = c.req.param("realtimeId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      workspaceId,
+      "sessions:control",
+    );
+    const grant = authorization.grant;
     if (
       !z.string().uuid().safeParse(sessionId).success ||
       !z.string().uuid().safeParse(realtimeId).success
@@ -310,6 +323,12 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
       { status: 400, message: "invalid realtime end request" },
     );
     try {
+      // What was said last still goes to the agent, with this person's access.
+      const appActionGrant = await resolveTurnAppActionGrant(deps, {
+        grant,
+        authorization,
+        workspaceId,
+      });
       const result = await withWorkspaceSessionActivityRls(db, workspaceId, async (scopedDb) =>
         endSessionRealtimeInTransaction(scopedDb, {
           workspaceId,
@@ -317,6 +336,7 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
           realtimeId,
           ownerSubjectId: grant.subjectId,
           ownerSubjectLabel: grant.subjectLabel ?? null,
+          appActionGrant,
           ...parsed,
         }),
       );
@@ -467,11 +487,12 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
             deps.codexFetch,
             { onTicket: (outcome) => observeInstantConnect(deps.observability, outcome) },
           )
-        : claim.mode.model === AZURE_LIVE_MODEL_ID
+        : isAzureLiveRealtimeModel(claim.mode.model)
           ? buildSessionAzureLiveBroker(
               db,
               settings,
               { accountId: grant.accountId, workspaceId, sessionId },
+              claim.mode.model,
               deps.codexFetch,
             )
           : buildSessionCodexRealtimeBroker(
@@ -594,6 +615,9 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
             details: {
               reason: error.reason,
               ...(error.providerStatus === null ? {} : { providerStatus: error.providerStatus }),
+              ...(error.retryAfterSeconds === null
+                ? {}
+                : { retryAfterSeconds: error.retryAfterSeconds }),
             },
           },
         },
@@ -919,6 +943,52 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
         const result = await withWorkspaceRls(db, workspaceId, async (scopedDb) =>
           scopedDb.transaction(async (tx) =>
             activateSessionRealtimeConnectionInTransaction(tx as unknown as Database, {
+              workspaceId,
+              sessionId,
+              realtimeId,
+              connectionId,
+              ownerSubjectId: grant.subjectId,
+              ...parsed,
+            }),
+          ),
+        );
+        c.header("cache-control", "private, no-store");
+        return c.json({ mode: result.mode, replay: result.replay });
+      } catch (error) {
+        throw sessionRealtimeHttpError(error);
+      }
+    },
+  );
+
+  /**
+   * The owner dropped a negotiated replacement without using it. Closing its
+   * connection at once keeps the provider cost recorded for it accurate; the
+   * caller pays nothing for the overlap whether or not this arrives.
+   */
+  app.post(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/:realtimeId/connections/:connectionId/release",
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const sessionId = c.req.param("sessionId");
+      const realtimeId = c.req.param("realtimeId");
+      const connectionId = c.req.param("connectionId");
+      const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+      if (
+        ![sessionId, realtimeId, connectionId].every(
+          (id) => z.string().uuid().safeParse(id).success,
+        )
+      ) {
+        throw new HTTPException(400, { message: "invalid realtime connection id" });
+      }
+      const parsed = parseRequestBody(
+        ReleaseSessionRealtimeConnectionRequest,
+        await c.req.json().catch(() => null),
+        { status: 422, message: "invalid realtime connection release" },
+      );
+      try {
+        const result = await withWorkspaceRls(db, workspaceId, async (scopedDb) =>
+          scopedDb.transaction(async (tx) =>
+            releaseSessionRealtimeConnectionInTransaction(tx as unknown as Database, {
               workspaceId,
               sessionId,
               realtimeId,

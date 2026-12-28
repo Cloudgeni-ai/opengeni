@@ -453,7 +453,11 @@ export function ManagedAuthPanel(props: {
     setResendBusy(true);
     try {
       await sendVerificationEmail({ email: normalizedEmail });
-      setSuccessMessage(`We sent a new verification link to ${normalizedEmail}.`);
+      // Signed out, the server answers alike whether or not the email could be
+      // sent, so the account's existence stays private; don't promise delivery.
+      setSuccessMessage(
+        `If ${normalizedEmail} still needs verification, we sent a new link. Check your inbox and spam folder.`,
+      );
     } catch {
       setFormError("We couldn't send a verification email. Please try again.");
       setFormActionMode(null);

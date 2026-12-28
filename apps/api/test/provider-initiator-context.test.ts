@@ -156,6 +156,7 @@ async function fixture(lane: "workspace" | "organization") {
   }
   async function bind(session: Session, turn: SessionTurn, attemptId = crypto.randomUUID()) {
     const resolver = await bindRunCredentialResolver({
+      personWhoLeft: async () => null,
       db: db.db,
       settings,
       ...scope,

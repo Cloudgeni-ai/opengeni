@@ -9,6 +9,8 @@ import {
 import { exactAgentAttemptClaims } from "../sandbox/agent-fleet-context";
 import type { JsonResult } from "./tool-support";
 
+const preferenceRegistryGetInput = { retrievalHandle: z4.string().min(1).max(512) };
+
 export function registerPreferenceRegistryTools(
   server: McpServer,
   deps: ApiRouteDeps,
@@ -40,7 +42,7 @@ export function registerPreferenceRegistryTools(
     {
       description:
         "Retrieve the full instructions for one Skill in this exact attempt snapshot. Handles from another account, workspace, human, or attempt are rejected.",
-      inputSchema: { retrievalHandle: z4.string().min(1).max(512) },
+      inputSchema: preferenceRegistryGetInput,
     },
     async ({ retrievalHandle }) =>
       json(await getPreferenceRegistryFullContent(deps.db, attemptClaims(), retrievalHandle)),

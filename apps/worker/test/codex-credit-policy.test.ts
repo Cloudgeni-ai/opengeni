@@ -8,7 +8,7 @@ import {
   createCodexCreditGuard,
   CodexIncludedUsageExhaustedError,
 } from "../src/activities/agent-turn/codex-credit-policy";
-import { classifyCodexCredentialFailure } from "../src/activities/agent-turn/errors";
+import { classifyCodexCredentialFailure } from "../src/activities/agent-turn/errors/codex-credentials";
 
 const now = Date.parse("2030-01-01T00:00:00Z");
 function headers(primary = 20, secondary = 40, at = now): CodexReportedUsage {

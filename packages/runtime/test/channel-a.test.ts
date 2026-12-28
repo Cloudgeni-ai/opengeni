@@ -37,6 +37,7 @@ import {
   ChannelAFileSystemRouteChangedError,
   ChannelANotFoundError,
   ChannelAConflictError,
+  ChannelAUnsupportedError,
   ChannelAValidationError,
   ChannelASymlinkPathError,
   ChannelAUnavailableError,
@@ -60,6 +61,7 @@ import {
 } from "../src/sandbox";
 import { createSandboxClientForBackend } from "../src/index";
 import { createTurnToolCancellationController } from "../src/sandbox/turn-tool-cancellation";
+import { SUPERVISED_STOP_KILL_AFTER_SECONDS } from "../src/sandbox/durable-shell-process";
 import {
   executeSynchronousCommand,
   type SynchronousCommandPage,
@@ -111,6 +113,13 @@ afterAll(() => {
   if (originalAgentsPython === undefined) delete process.env.OPENAI_AGENTS_PYTHON;
   else process.env.OPENAI_AGENTS_PYTHON = originalAgentsPython;
 });
+
+// Closing a session leaves a shell per command that waits this long before it
+// kills what ignored the stop. Let the last of them finish, or CI reports them
+// as leaked processes when this is the last file of a shard.
+afterAll(async () => {
+  await Bun.sleep(SUPERVISED_STOP_KILL_AFTER_SECONDS * 1_000 + 500);
+}, 30_000);
 
 async function makeBox(): Promise<{ session: LiveLocalSession; root: string }> {
   const settings = testSettings({ sandboxBackend: "local", webSearchEnabled: false });
@@ -1731,53 +1740,87 @@ describe("Workspace file import (real local box)", () => {
     }
   });
 
-  test("creates missing destination folders inside the workspace only", async () => {
-    const { session, root } = await makeBox();
-    const placement = withPlacementPrivateStaging(session);
-    const outside = mkdtempSync(join(tmpdir(), "opengeni-import-outside-"));
-    temporaryRoots.push(outside);
-    symlinkSync(outside, join(root, "linked"));
-    const bytes = Buffer.from("report bytes");
-    const sha256 = createHash("sha256").update(bytes).digest("hex");
-    const server = Bun.serve({ port: 0, fetch: () => new Response(bytes) });
-    const service = new SandboxChannelAService({
-      session: placement.session,
-      workspaceRoot: root,
-    });
-    const source = {
-      url: server.url.toString(),
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    };
-    try {
-      const saved = await service.importWorkspaceFile({
-        operationId: "00000000-0000-4000-8000-000000000086",
-        destinationPath: "reports/2026/report.pdf",
-        overwrite: false,
-        mayReplaceExisting: false,
-        createParents: true,
-        sizeBytes: bytes.byteLength,
-        sha256,
-        source,
+  // A Connected Machine's paths are relative to the workspace, so nothing in
+  // the transfer may depend on the folder an earlier step moved to.
+  test.each(["canonical", "workspace-relative"] as const)(
+    "creates missing destination folders inside the workspace only (%s paths)",
+    async (providerPathMode) => {
+      const { session, root } = await makeBox();
+      const placement = withPlacementPrivateStaging(session);
+      const outside = mkdtempSync(join(tmpdir(), "opengeni-import-outside-"));
+      temporaryRoots.push(outside);
+      symlinkSync(outside, join(root, "linked"));
+      const bytes = Buffer.from("report bytes");
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const server = Bun.serve({ port: 0, fetch: () => new Response(bytes) });
+      const service = new SandboxChannelAService({
+        session: placement.session,
+        workspaceRoot: root,
+        providerPathMode,
       });
-      expect(saved.destinationPath).toBe("reports/2026/report.pdf");
-      expect(readFileSync(join(root, "reports/2026/report.pdf"))).toEqual(bytes);
-      await expect(
-        service.importWorkspaceFile({
-          operationId: "00000000-0000-4000-8000-000000000087",
-          destinationPath: "linked/new/escape.pdf",
+      const source = {
+        url: server.url.toString(),
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      };
+      try {
+        const saved = await service.importWorkspaceFile({
+          operationId: "00000000-0000-4000-8000-000000000086",
+          destinationPath: "reports/2026/report.pdf",
           overwrite: false,
           mayReplaceExisting: false,
           createParents: true,
           sizeBytes: bytes.byteLength,
           sha256,
           source,
-        }),
-      ).rejects.toThrow(/outside workspace/);
-      expect(existsSync(join(outside, "new"))).toBeFalse();
-    } finally {
-      server.stop(true);
-    }
-  });
+        });
+        expect(saved.destinationPath).toBe("reports/2026/report.pdf");
+        expect(readFileSync(join(root, "reports/2026/report.pdf"))).toEqual(bytes);
+        // Only the file: no partial download and no folders created twice.
+        expect(readdirSync(join(root, "reports/2026"))).toEqual(["report.pdf"]);
+        const existing = {
+          destinationPath: "reports/2026/report.pdf",
+          createParents: true,
+          sizeBytes: bytes.byteLength,
+          sha256,
+          source,
+        };
+        expect(
+          await service.importWorkspaceFile({
+            ...existing,
+            operationId: "00000000-0000-4000-8000-000000000088",
+            overwrite: false,
+            mayReplaceExisting: false,
+          }),
+        ).toMatchObject({ replayed: true });
+        writeFileSync(join(root, "reports/2026/report.pdf"), "older");
+        expect(
+          await service.importWorkspaceFile({
+            ...existing,
+            operationId: "00000000-0000-4000-8000-000000000089",
+            overwrite: true,
+            mayReplaceExisting: true,
+          }),
+        ).toMatchObject({ replayed: false });
+        expect(readFileSync(join(root, "reports/2026/report.pdf"))).toEqual(bytes);
+        expect(readdirSync(join(root, "reports/2026"))).toEqual(["report.pdf"]);
+        await expect(
+          service.importWorkspaceFile({
+            operationId: "00000000-0000-4000-8000-000000000087",
+            destinationPath: "linked/new/escape.pdf",
+            overwrite: false,
+            mayReplaceExisting: false,
+            createParents: true,
+            sizeBytes: bytes.byteLength,
+            sha256,
+            source,
+          }),
+        ).rejects.toThrow(/outside workspace/);
+        expect(existsSync(join(outside, "new"))).toBeFalse();
+      } finally {
+        server.stop(true);
+      }
+    },
+  );
 
   test("rejects corrupt source bytes without publishing a target", async () => {
     const { session, root } = await makeBox();
@@ -2603,11 +2646,13 @@ describe("Workspace file transfer jobs (real local box)", () => {
       // box does); the directory stays, with a heartbeat that ages.
       process.kill(runner, "SIGKILL");
       process.kill(-pid, "SIGKILL");
+      for (let i = 0; i < 50 && (processAlive(runner) || processAlive(pid)); i++)
+        await Bun.sleep(20);
+      // Aged once, with nothing left to write it: a file written while the
+      // directory is being removed would leave the directory behind.
+      writeFileSync(`${dir}/heartbeat`, String(Math.floor(Date.now() / 1000) - 600));
       let error: unknown = undefined;
       for (let i = 0; i < 300 && error === undefined; i++) {
-        if (existsSync(dir)) {
-          writeFileSync(`${dir}/heartbeat`, String(Math.floor(Date.now() / 1000) - 600));
-        }
         error = await Promise.race([outcome, Bun.sleep(100).then(() => undefined)]);
       }
       expect(error).toBeInstanceOf(ChannelAUnavailableError);
@@ -4465,6 +4510,148 @@ describe("P4.4 SandboxChannelAService — Git (real local box)", () => {
     });
   });
 
+  test("git reads refuse a ref that Git would take as an option", async () => {
+    const { svc } = await makeRepoWithStagedChange();
+    const ref = "--stat";
+    const diff = {
+      path: "",
+      staged: false,
+      includeUntracked: false,
+      mergeBase: false,
+      pathspec: [],
+      contextLines: 3,
+      maxBytesPerFile: 512 * 1024,
+    };
+    const show = { path: "", ref, encoding: "utf8" as const, maxBytesPerFile: 512 * 1024 };
+    for (const read of [
+      () => svc.gitLog({ path: "", ref, maxCount: 1, skip: 0, pathspec: [] }),
+      () => svc.gitDiff({ ...diff, fromRef: ref }),
+      () => svc.gitDiff({ ...diff, fromRef: "HEAD", toRef: ref }),
+      () => svc.gitDiff({ ...diff, fromRef: ref, mergeBase: true }),
+      () => svc.gitDiff({ ...diff, fromRef: "HEAD", toRef: ref, mergeBase: true }),
+      () => svc.gitShow(show),
+      () => svc.gitShow({ ...show, filePath: "file.txt" }),
+    ]) {
+      await expect(read()).rejects.toThrow(ChannelAValidationError);
+    }
+  });
+
+  test("git show compares a commit with its parent, and a first commit with nothing", async () => {
+    for (const objectFormat of ["sha1", "sha256"]) {
+      const { session } = await makeBox();
+      const svc = new SandboxChannelAService({ session });
+      const run = (command: string) =>
+        svc.terminalExec({ command, cwd: "", timeoutMs: 20000, emitStream: false });
+      await run(
+        [
+          `git init -q --object-format=${objectFormat}`,
+          "git config user.email t@t.io",
+          "git config user.name t",
+          "git config commit.gpgsign false",
+          "git config tag.gpgsign false",
+          "printf 'one\\ntwo\\n' > file.txt",
+          "printf 'other\\n' > other.txt",
+          "git add .",
+          // A body line that looks like a header must not count as a parent.
+          "git commit -q -m baseline -m 'parent of everything'",
+          "git tag -a first -m first",
+          "printf 'one\\nchanged\\n' > file.txt",
+          "git commit -q -am second",
+        ].join(" && "),
+      );
+      const show = (ref: string) =>
+        svc.gitShow({ path: "", ref, encoding: "utf8", maxBytesPerFile: 512 * 1024 });
+
+      // By revision and through an annotated tag.
+      for (const ref of ["HEAD~1", "first"]) {
+        const first = await show(ref);
+        expect(first.commit?.subject).toBe("baseline");
+        expect(first.commit?.parents).toEqual([]);
+        expect(
+          first.files.map(({ path, status, additions, deletions }) => ({
+            path,
+            status,
+            additions,
+            deletions,
+          })),
+        ).toEqual([
+          { path: "file.txt", status: "added", additions: 2, deletions: 0 },
+          { path: "other.txt", status: "added", additions: 1, deletions: 0 },
+        ]);
+      }
+
+      const second = await show("HEAD");
+      expect(second.commit?.subject).toBe("second");
+      expect(second.files).toHaveLength(1);
+      expect(second.files[0]).toMatchObject({
+        path: "file.txt",
+        status: "modified",
+        additions: 1,
+        deletions: 1,
+      });
+    }
+  });
+
+  test("git show keeps to the first commit when the ref moves during the read", async () => {
+    const { session } = await makeRepoWithStagedChange();
+    let moved = false;
+    const racing = new Proxy(session as ChannelASession, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target) as unknown;
+        if (typeof value !== "function") return value;
+        if (property !== "exec" && property !== "execCommand") return value.bind(target);
+        return async (args: { cmd: string }) => {
+          const result = await value.call(target, args);
+          if (!moved && args.cmd.includes("git cat-file commit")) {
+            moved = true;
+            runFixtureCommand(session.state.workspaceRootPath, "git commit -q -m second");
+          }
+          return result;
+        };
+      },
+    });
+    const shown = await new SandboxChannelAService({ session: racing }).gitShow({
+      path: "",
+      ref: "HEAD",
+      encoding: "utf8",
+      maxBytesPerFile: 512 * 1024,
+    });
+    expect(moved).toBe(true);
+    expect(shown.commit?.subject).toBe("baseline");
+    // The second commit has four lines.
+    expect(shown.files.map(({ path, additions }) => ({ path, additions }))).toEqual([
+      { path: "file.txt", additions: 3 },
+    ]);
+  });
+
+  test("git show says when a shallow clone lacks the commit's parent", async () => {
+    const { svc } = await makeRepoWithStagedChange();
+    await svc.terminalExec({
+      command:
+        'git commit -q -m second && git clone -q --depth 1 "file://$PWD" shallow && git -C shallow rev-parse --is-shallow-repository',
+      cwd: "",
+      timeoutMs: 20000,
+      emitStream: false,
+    });
+    const log = await svc.gitLog({
+      path: "shallow",
+      ref: "HEAD",
+      maxCount: 10,
+      skip: 0,
+      pathspec: [],
+    });
+    expect(log.commits.map((commit) => commit.subject)).toEqual(["second"]);
+    // Never the whole repository as added by that commit.
+    const shown = svc.gitShow({
+      path: "shallow",
+      ref: "HEAD",
+      encoding: "utf8",
+      maxBytesPerFile: 512 * 1024,
+    });
+    await expect(shown).rejects.toThrow(ChannelAUnsupportedError);
+    await expect(shown).rejects.toThrow("git fetch --unshallow");
+  });
+
   test("git log returns the commit chain", async () => {
     const { svc } = await makeRepoWithStagedChange();
     await svc.terminalExec({
@@ -4478,6 +4665,31 @@ describe("P4.4 SandboxChannelAService — Git (real local box)", () => {
     expect(log.commits[0]!.subject).toBe("second");
     expect(log.commits[1]!.subject).toBe("baseline");
     expect(log.commits[0]!.author.name).toBe("t");
+  });
+
+  test("git reads never take a ref as a file path", async () => {
+    const { svc } = await makeRepoWithStagedChange();
+    const outside = mkdtempSync(join(tmpdir(), "opengeni-git-ref-"));
+    try {
+      writeFileSync(join(outside, "a"), "same");
+      writeFileSync(join(outside, "b"), "same");
+      // Identical files used to answer with an empty diff.
+      await expect(
+        svc.gitDiff({
+          path: "",
+          staged: false,
+          includeUntracked: false,
+          mergeBase: false,
+          pathspec: [],
+          contextLines: 3,
+          maxBytesPerFile: 512 * 1024,
+          fromRef: join(outside, "a"),
+          toRef: join(outside, "b"),
+        }),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
 

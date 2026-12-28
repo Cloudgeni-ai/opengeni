@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { moduleSource } from "../../../packages/testing/src/module-source";
 
 async function source(path: string): Promise<string> {
-  return Bun.file(`${import.meta.dir}/../../../packages/react/src/app/${path}`).text();
+  return moduleSource(join("packages/react/src/app/", path));
 }
 
 // Own-key and API refusals name one fix (Upgrade to Pro or Add credits). The
@@ -32,7 +34,7 @@ describe("credit refusal wiring", () => {
     expect(session).toMatch(/useComposer\(props\.session\.id, \{\s*canBuyCredits,/);
     expect(session).toContain("const showPurchasePrompts = useShowPurchasePrompts();");
     expect(session).toMatch(
-      /const fallbackCopy = props\.failure\s*\?\s*failedSessionCopy\([\s\S]*?stopRefusal,\s*showPurchasePrompts,\s*\)\s*:\s*null;\s*const fallbackReason = fallbackCopy\s*\?\s*failureFallbackReason\(fallbackCopy, canBuyCredits, showPurchasePrompts\)/,
+      /const fallbackCopy = props\.failure\s*\?\s*failedSessionCopy\([\s\S]*?stopRefusal,\s*showPurchasePrompts,\s*refusalAdvice,\s*\)\s*:\s*null;\s*const fallbackReason = fallbackCopy\s*\?\s*failureFallbackReason\(fallbackCopy, canBuyCredits, showPurchasePrompts\)/,
     );
   });
 

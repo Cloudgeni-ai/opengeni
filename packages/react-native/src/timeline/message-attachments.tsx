@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Image, Linking, Pressable, Text, View } from "react-native";
 import { Icon } from "./icon";
 import { NativeImageViewer, type NativeViewerImage } from "./image-viewer";
+import { storedPicture, useKeptPicture } from "./picture-store";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
@@ -33,20 +34,20 @@ export function NativeMessageAttachments(props: {
   const files = props.resources.filter(
     (resource): resource is FileResource => resource.kind === "file",
   );
-  const [ready, setReady] = useState<Record<string, NativeViewerImage>>({});
+  const [images, setImages] = useState<Record<string, NativeViewerImage>>({});
   const [viewing, setViewing] = useState<string | null>(null);
-  const onImageReady = useCallback((fileId: string, image: NativeViewerImage) => {
-    setReady((current) =>
-      current[fileId]?.url === image.url ? current : { ...current, [fileId]: image },
-    );
-  }, []);
+  const onImage = useCallback(
+    (fileId: string, image: NativeViewerImage) =>
+      setImages((current) => ({ ...current, [fileId]: image })),
+    [],
+  );
   const order = files.map((file) => file.fileId).join(",");
   const gallery = useMemo(
     () =>
       order
         .split(",")
-        .flatMap((fileId) => (ready[fileId] ? [{ fileId, image: ready[fileId]! }] : [])),
-    [order, ready],
+        .flatMap((fileId) => (images[fileId] ? [{ fileId, image: images[fileId]! }] : [])),
+    [order, images],
   );
   if (files.length === 0) return null;
   const index = Math.max(
@@ -62,7 +63,7 @@ export function NativeMessageAttachments(props: {
           workspaceId={props.workspaceId}
           sessionId={props.sessionId}
           resource={resource}
-          onImageReady={onImageReady}
+          onImage={onImage}
           onOpenImage={setViewing}
         />
       ))}
@@ -83,7 +84,7 @@ function Attachment(props: {
   workspaceId: string;
   sessionId?: string | undefined;
   resource: FileResource;
-  onImageReady: (fileId: string, image: NativeViewerImage) => void;
+  onImage: (fileId: string, image: NativeViewerImage) => void;
   onOpenImage: (fileId: string) => void;
 }) {
   const t = useOpenGeniText();
@@ -101,29 +102,36 @@ function Attachment(props: {
   const asset = stored.ready ? (stored.files.get(fileId) ?? null) : null;
   // The stored copy, re-signed once if it stops loading before falling back to a chip.
   const preview = useStoredFilePreview(source, asset);
-  const url = preview.url ?? null;
-  const failed = (stored.ready && !asset) || preview.failed;
+  const picture = useMemo(
+    () =>
+      storedPicture(source, fileId, {
+        alt: asset?.filename ?? "",
+        filename: asset?.filename,
+      }),
+    [asset?.filename, fileId, source],
+  );
+  const drawn = useKeptPicture(picture.id!, preview.url, preview.onError);
+  const failed = (stored.ready && !asset) || (preview.failed && !drawn.url);
 
   const open = async () => {
     try {
-      await Linking.openURL(url ?? (await readStoredFilePreviewUrl(source, fileId)));
+      await Linking.openURL(await readStoredFilePreviewUrl(source, fileId));
     } catch {
       // Opening is best effort; the chip stays.
     }
   };
   const name = asset?.filename ?? t("native.timeline.messageAttachments.attachment");
-  const image = asset?.contentType.startsWith("image/") === true && !failed;
-  const { onImageReady } = props;
+  const isImage = asset?.contentType.startsWith("image/") === true;
+  const { onImage } = props;
   useEffect(() => {
-    if (image && url) onImageReady(fileId, { url, alt: name, filename: asset?.filename });
-  }, [asset?.filename, fileId, image, name, onImageReady, url]);
+    if (isImage) onImage(fileId, picture);
+  }, [fileId, isImage, onImage, picture]);
 
-  if (image) {
+  if (isImage && !failed) {
     return (
       <Pressable
         accessibilityRole="imagebutton"
         accessibilityLabel={t("native.timeline.messageAttachments.openName", { name })}
-        disabled={!url}
         onPress={() => props.onOpenImage(fileId)}
         style={{
           width: PREVIEW_WIDTH,
@@ -137,15 +145,15 @@ function Attachment(props: {
           justifyContent: "center",
         }}
       >
-        {url ? (
+        {drawn.url ? (
           <Image
-            source={{ uri: url }}
+            source={{ uri: drawn.url }}
             resizeMode="cover"
             onLoad={(event) => {
               const { width, height } = event.nativeEvent.source;
               if (width > 0 && height > 0) setRatio(width / height);
             }}
-            onError={preview.onError}
+            onError={drawn.onError}
             style={{ width: "100%", height: "100%" }}
           />
         ) : (
@@ -159,7 +167,8 @@ function Attachment(props: {
       hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, 34)}
       accessibilityRole="button"
       accessibilityLabel={t("native.timeline.messageAttachments.openName", { name })}
-      onPress={() => void open()}
+      // An image that didn't load says so full screen, and can be tried again there.
+      onPress={() => (isImage ? props.onOpenImage(fileId) : void open())}
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",

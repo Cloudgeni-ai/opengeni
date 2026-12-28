@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { SandboxLeaseTransitionError } from "@opengeni/db";
-import { modelPreparationFailureEventPayload } from "../src/activities/agent-turn/errors";
+import { modelPreparationFailureEventPayload } from "../src/activities/agent-turn/errors/compaction";
 
 describe("model preparation lifecycle diagnostics", () => {
   test("carries a typed rotation through SDK wrappers without copying sandbox identities", () => {

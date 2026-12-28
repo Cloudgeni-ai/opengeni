@@ -67,10 +67,13 @@ export async function providerJson<T>(
   const timeout = AbortSignal.timeout(http.timeoutMs);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let response: Response;
+  let body: string;
   try {
     response = await http.fetch(url, { ...init, signal: combined, redirect: "follow" });
+    // The body can stall or drop too, and the timeout covers it.
+    body = await readBounded(response, http.provider);
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (signal?.aborted || error instanceof WebSearchProviderError) throw error;
     if (timeout.aborted) {
       throw new WebSearchProviderError(
         http.provider,
@@ -82,7 +85,6 @@ export async function providerJson<T>(
       retryable: true,
     });
   }
-  const body = await readBounded(response, http.provider);
   if (!response.ok) {
     const detail = errorDetail(body);
     throw new WebSearchProviderError(

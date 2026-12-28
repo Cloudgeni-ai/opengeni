@@ -323,6 +323,28 @@ describe("nextBatch", () => {
     expect(action?.kind === "build" && action.members.map((p) => p.number)).toEqual([4, 1, 3]);
   });
 
+  test("a CI change runs next once the PRs queued before it are done, though newer ones keep arriving", () => {
+    let queue = [
+      ...Array.from({ length: 14 }, (_, i) => pull(i + 1)),
+      pull(15, { controlPlane: true }),
+    ];
+    const batches: number[][] = [];
+    for (let next = 100; batches.length < 3; next += 20) {
+      // More than a full batch of ordinary PRs arrives behind it before every build.
+      queue.push(...Array.from({ length: 20 }, (_, i) => pull(next + i)));
+      const action = nextBatch(queue, [], NOW, DEFAULT_SETTINGS);
+      if (action?.kind !== "build") throw new Error("nothing was built");
+      const built = action.members.map((p) => p.number);
+      batches.push(built);
+      queue = queue.filter((p) => !built.includes(p.number));
+    }
+    expect(batches).toEqual([
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+      [13, 14, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109],
+      [15],
+    ]);
+  });
+
   test("the filled priority batch keeps maxBatch and numbered-file rules", () => {
     const slot = "packages/db/drizzle/1072";
     const pulls = [

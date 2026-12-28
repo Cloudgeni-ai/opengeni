@@ -5,6 +5,11 @@ import {
   githubGatewayRequestEnvironment,
   mergeGitConfigEnvironment,
 } from "@opengeni/runtime/sandbox";
+import {
+  PERSONAL_GIT_UNAVAILABLE_FALLBACK_ORIGIN,
+  PERSONAL_GIT_UNAVAILABLE_ROUTE_ID,
+  personalGitUnavailableMessage,
+} from "./personal-github-unavailable";
 import { personalGitHubRepositoryUris, type GitCredentialBindingSeed } from "./run-git-credentials";
 
 /**
@@ -56,17 +61,6 @@ export const PERSONAL_GIT_EMAIL_ENV = "OPENGENI_PERSONAL_GIT_EMAIL";
 
 /** The broker reads the pass from the Basic password; the name is cosmetic. */
 const BROKER_USERNAME = "x-access-token";
-/**
- * A broker route key of the valid shape that no route ever has: the broker
- * answers 401 without a pass, so Git asks the helper, which explains.
- */
-export const PERSONAL_GIT_UNAVAILABLE_ROUTE_ID = "opengeni-your-github-unavailable".padEnd(43, "0");
-/**
- * Where the personal repositories go when the deployment has no broker origin:
- * a host that never resolves, so Git fails rather than using the machine's
- * own credentials.
- */
-const UNAVAILABLE_FALLBACK_ORIGIN = "https://your-github-is-unavailable.opengeni.invalid";
 /**
  * Git's `insteadOf` matches prefixes, so `https://github.com/acme/web` would
  * also rewrite `https://github.com/acme/web-ops`. Longer identity rules for
@@ -263,7 +257,9 @@ export function personalGitBrokerExecEnvironment(
       !gitRemoteUriAliases(uri, "github").some((alias) => covered.has(alias)),
   );
   if (deniedUris.length > 0 && denied) {
-    const origin = new URL(brokerOrigin ?? routes[0]?.target ?? UNAVAILABLE_FALLBACK_ORIGIN).origin;
+    const origin = new URL(
+      brokerOrigin ?? routes[0]?.target ?? PERSONAL_GIT_UNAVAILABLE_FALLBACK_ORIGIN,
+    ).origin;
     const target = `${origin}/v1/git/personal/${PERSONAL_GIT_UNAVAILABLE_ROUTE_ID}`;
     origins.add(origin);
     helperEntries.push([
@@ -317,49 +313,6 @@ export function personalGitUnavailableExecEnvironment(input: {
     repositoryUris: input.repositoryUris,
     message: input.message,
   });
-}
-
-/**
- * Why the person's identity is unavailable, in words for the agent and the
- * person. The connect link is shown only where connecting or choosing
- * repositories in Your GitHub can fix it.
- */
-export function personalGitUnavailableMessage(error: unknown, setupUrl: string | null): string {
-  const text = error instanceof Error ? error.message : "";
-  const [reason, link] = classifyUnavailable(text);
-  return [
-    `Opengeni: this repository is used as the person through Your GitHub, which is unavailable here: ${reason}.`,
-    link && setupUrl ? `The person can connect or reconnect Your GitHub at ${setupUrl}` : null,
-    "Opengeni does not fall back to another GitHub identity for it.",
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
-
-function classifyUnavailable(text: string): [reason: string, link: boolean] {
-  if (
-    /repository authority changed|requested repositor|accepted repository|exceeds the accepted/iu.test(
-      text,
-    )
-  ) {
-    return ["this repository is no longer one this chat may use as the person", true];
-  }
-  if (/connection is unavailable|connection authority is no longer current/iu.test(text)) {
-    return ["the person’s GitHub connection needs to be reconnected", true];
-  }
-  if (/delegation is unavailable/iu.test(text)) {
-    return ["this chat was not given the person’s Your GitHub access", false];
-  }
-  if (/credential authority is no longer current|timed out/iu.test(text)) {
-    return [
-      "the person’s GitHub credentials could not be prepared just now; retry the command",
-      false,
-    ];
-  }
-  if (/broker is unavailable|broker configuration is unavailable/iu.test(text)) {
-    return ["Your GitHub is not available on this deployment", false];
-  }
-  return ["the person’s GitHub credentials could not be prepared", true];
 }
 
 export type PersonalGitExecEnvironmentDeps = {

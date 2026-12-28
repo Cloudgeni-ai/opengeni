@@ -18,6 +18,7 @@ $event == "push" and $mode == "full" and $bakeImages and
 ."integration-shards-postgres-orchestrator".result == "skipped" and
 ."e2e-shards".result == "skipped" and
 ."test-suite".result == "skipped" and
+."sandbox-acceptance".result == "skipped" and
 ."browser-acceptance".result == "skipped" and
 ."browserd-real-e2e".result == "skipped" and
 ."package-contracts".result == "skipped" and
@@ -44,12 +45,14 @@ else
   else ."orchestrator-fault-injection".result == "skipped" end)) and
 (if $mode == "docs" and ($bakeImages | not) then
    ."test-suite".result == "skipped" and
+   ."sandbox-acceptance".result == "skipped" and
    ."browser-acceptance".result == "skipped" and
    ."browserd-real-e2e".result == "skipped" and
    .deployment.result == "skipped" and
    (if $preImage then (has("images") | not) else .images.result == "skipped" end)
  else
    (if $mode == "docs" then ."test-suite".result == "skipped" else ."test-suite".result == "success" end) and
+   (if $mode == "docs" then ."sandbox-acceptance".result == "skipped" else ."sandbox-acceptance".result == "success" end) and
    (if $browserdRealE2e then ."browserd-real-e2e".result == "success" else ."browserd-real-e2e".result == "skipped" end) and
    (if $browser == 0 then ."browser-acceptance".result == "skipped" else ."browser-acceptance".result == "success" end) and
    .deployment.result == "success" and

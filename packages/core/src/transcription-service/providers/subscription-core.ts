@@ -82,7 +82,7 @@ export async function coreTranscriptionResult(
  * Codex rule, EP-N01..N04): a sessionless `transcription` operation for the
  * authenticated caller in an explicit account/workspace context, on a shared
  * organization- or workspace-scoped connection only, under its own operation
- * lease and the per-connection refresh lock. One forced refresh and one
+ * lease and the per-connection refresh lease. One forced refresh and one
  * retry when the provider refuses the bearer; nothing is retried through
  * another provider once a connection was selected, unless the subscription
  * is out of credit.

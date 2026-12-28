@@ -1,7 +1,7 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
-import { TurnExecutionPolicyV1 } from "./index";
+import { TurnExecutionPolicyV1 } from "./models/execution-policy";
 
 export const TURN_SERVING_POLICY_METADATA_KEY = "turnServingPolicyV1" as const;
 export const TURN_PENDING_SERVING_POLICY_METADATA_KEY = "turnPendingServingPolicyV1" as const;

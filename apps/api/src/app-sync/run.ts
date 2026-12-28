@@ -44,6 +44,7 @@ import { markToolDataBeforeSyncWrite, siteToolDataTarget } from "../site-tool-da
 import {
   type AppSyncDeps,
   type AppSyncRunContext,
+  type AppSyncRunAccount,
   type AppSyncToolCaller,
   appServer,
   forbidden,
@@ -296,6 +297,7 @@ async function runForPerson(
     const pass = crypto.randomUUID();
     const seen = new Set<string>();
     const cursors = new Set<string>();
+    const account: AppSyncRunAccount = {};
     let page = paging?.mode === "page" ? (paging.firstPage ?? 1) : 0;
     let args =
       paging?.mode === "page"
@@ -325,7 +327,7 @@ async function runForPerson(
         )
           throw server.appServerSyncVersionReplaced();
       } else {
-        const result = await callTool({ deps, grant, identity, arguments: args });
+        const result = await callTool({ deps, grant, identity, arguments: args, account });
         summary.pages += 1;
         // The lease renews per call; a lost lease stops before anything is written.
         await holdLease(context);

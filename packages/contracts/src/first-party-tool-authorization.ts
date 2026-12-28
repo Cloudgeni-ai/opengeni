@@ -1,4 +1,4 @@
-import type { FirstPartyMcpToolName } from "./index";
+import type { FirstPartyMcpToolName } from "./tools/first-party-tools";
 import type { Permission } from "./permissions";
 
 export type FirstPartyToolAuthorization = {
@@ -15,6 +15,11 @@ export type FirstPartyToolAuthorization = {
    * selection.
    */
   setupChatRequired?: true;
+  /**
+   * Listed only where the workspace has turned tasks on, to chats that have
+   * goals, whatever the selection. Never carried into a child's selection.
+   */
+  workspaceTasksRequired?: true;
   allOf?: readonly Permission[];
   anyOf?: readonly Permission[];
 };
@@ -37,6 +42,17 @@ export const FIRST_PARTY_TOOL_AUTHORIZATION = {
   notification_withdraw: { sessionRequired: true, allOf: ["sessions:control"] },
   inbox_tidy: { sessionRequired: true, allOf: ["sessions:control"] },
   call_user: { sessionRequired: true, allOf: ["sessions:control"] },
+  decision_card: { sessionRequired: true, allOf: ["sessions:control"] },
+  task_set: {
+    sessionRequired: true,
+    workspaceTasksRequired: true,
+    allOf: ["sessions:control"],
+  },
+  task_read: {
+    sessionRequired: true,
+    workspaceTasksRequired: true,
+    allOf: ["sessions:control"],
+  },
   goal_set: { sessionRequired: true, allOf: ["goals:manage"] },
   goal_update: { sessionRequired: true, allOf: ["goals:manage"] },
   goal_progress: { sessionRequired: true, allOf: ["goals:manage"] },
@@ -192,11 +208,13 @@ export const FIRST_PARTY_TOOL_AUTHORIZATION = {
   excel_run: { sessionRequired: true, allOf: ["sessions:control"] },
   computer_lifecycle: { sessionRequired: true, allOf: ["sessions:control"] },
   secret_search: { sessionRequired: true, allOf: ["secrets:list"] },
-  secret_save: { sessionRequired: true, allOf: ["secrets:write"] },
+  // `secrets:personal` alone reaches only the acting person's own logins,
+  // checked when the tool runs.
+  secret_save: { sessionRequired: true, anyOf: ["secrets:write", "secrets:personal"] },
   // Plaintext read: registered only for a literal `secrets:read` grant.
   secret_get: { sessionRequired: true, allOf: ["secrets:read"] },
-  secret_move: { sessionRequired: true, allOf: ["secrets:write"] },
-  secret_delete: { sessionRequired: true, allOf: ["secrets:write"] },
+  secret_move: { sessionRequired: true, anyOf: ["secrets:write", "secrets:personal"] },
+  secret_delete: { sessionRequired: true, anyOf: ["secrets:write", "secrets:personal"] },
   // Credential profiles: reading names item references (secret metadata);
   // changing one also needs workspace:admin (workspace) or sessions:control
   // (session), checked when the tool runs.
@@ -454,11 +472,11 @@ export function permissionsRequiredByFirstPartyTools(
 }
 
 /**
- * A tool only a ready-made agent's setup chat lists (`setupChatRequired`). It
- * is never part of any session's selection, so no other chat's tools, prompt
- * or tool router change because it exists.
+ * A tool that no session's selection holds, because the chat or its workspace
+ * alone decides whether it is listed: a setup chat's own, and those of tasks.
+ * So no other chat's tools, prompt or tool router change because it exists.
  */
-export function isSetupChatFirstPartyMcpTool(name: FirstPartyMcpToolName): boolean {
+export function isUnselectableFirstPartyMcpTool(name: FirstPartyMcpToolName): boolean {
   const policy: FirstPartyToolAuthorization | undefined = FIRST_PARTY_TOOL_AUTHORIZATION[name];
-  return policy?.setupChatRequired === true;
+  return policy?.setupChatRequired === true || policy?.workspaceTasksRequired === true;
 }

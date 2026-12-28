@@ -4,7 +4,7 @@ import {
   classifyProviderSandboxFailure,
   isProviderSandboxGoneDuringRoutedOperation,
 } from "../src/sandbox/provider-errors";
-import { isModalTaskExecStartPreDispatchUnavailableError } from "../src/sandbox/providers/modal";
+import { isModalTaskExecStartPreDispatchUnavailableError } from "../src/sandbox/providers/modal/exec-errors";
 import {
   ProviderCommandObservationUnavailableError,
   isProviderCommandObservationUnavailableError,

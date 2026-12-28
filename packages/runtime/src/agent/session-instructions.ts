@@ -8,7 +8,7 @@ import {
   workspaceEnvironmentInstructions,
 } from "../agent-instructions";
 import { KNOWLEDGE_GUIDANCE } from "../agent-instructions/modules/knowledge";
-import { CODEMODE_PROGRAMMATIC_DIRECTIVE, GENESIS_TITLE_DIRECTIVE } from "./turn-directives";
+import { CODEMODE_PROGRAMMATIC_DIRECTIVE } from "./turn-directives";
 
 /** @deprecated Persistent display metadata is no longer model-visible. */
 export type PersistentSessionSettings = {
@@ -121,13 +121,4 @@ export function appendWorkspaceMemory(composed: string, workspaceMemory?: string
  */
 export function appendCodemodeInstructions(composed: string, codemodeAvailable: boolean): string {
   return codemodeAvailable ? `${composed} ${CODEMODE_PROGRAMMATIC_DIRECTIVE}` : composed;
-}
-
-/**
- * Appends the one-shot missing-title directive, joined by " " and always LAST
- * so a white-label persona template or a per-session instruction can't drop it.
- * Retained for compatibility; live execution uses the request-local filter.
- */
-export function appendGenesisTitleDirective(instructions: string, titleHint?: boolean): string {
-  return titleHint ? `${instructions} ${GENESIS_TITLE_DIRECTIVE}` : instructions;
 }

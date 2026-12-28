@@ -6,6 +6,8 @@
  * opaque strings, and no type carries credential material.
  */
 
+import type { SubscriptionPlacementWaitReason } from "@opengeni/contracts/subscription-capacity-wait";
+
 export type ProviderId = string;
 export type ModelId = string;
 
@@ -357,40 +359,11 @@ export type PlacementSwitch =
   | "return_to_preferred";
 
 /**
- * Reasons carried by `subscription.account.switched` (design 6.2). Placement
- * produces the switching subset of `PlacementSwitch`; `explicit_choice` comes
- * from a person changing the binding and `revoked` from lease renewal.
+ * Why placement waits. It is the published list of placement wait reasons
+ * (`SUBSCRIPTION_PLACEMENT_WAIT_REASONS`, which documents each one), so a
+ * reason is added there and the two can never disagree.
  */
-export type AccountSwitchReason =
-  | "initial"
-  | "reselected_cold"
-  | "failover_same_provider"
-  | "failover_cross_provider"
-  | "return_to_preferred"
-  | "explicit_choice"
-  | "revoked";
-
-export type WaitReason =
-  | "pinned_account_unavailable"
-  /** Allocation was explicitly switched off; a person must enable it or change the pin. */
-  | "pinned_account_disabled"
-  /** The explicit choice can never serve this work until a person changes something (D-24). */
-  | "pinned_account_ineligible"
-  | "no_eligible_capacity"
-  /** No candidate model may be used: workspace ceiling or provider switch (D-17, D-26). */
-  | "model_not_allowed"
-  /**
-   * The session's compaction mode keeps it on its provider until it converts,
-   * and that is what keeps a usable model away (SUB-FAIL-09).
-   */
-  | "compaction_provider_locked"
-  /**
-   * The work's accepted authority cannot be used (design 5.3 decision 4): it
-   * was accepted before its provider's account move and its access could not
-   * be carried. It ends at the capacity-wait deadline; the remedy is to send
-   * the work again.
-   */
-  | "accepted_authority_unavailable";
+export type WaitReason = SubscriptionPlacementWaitReason;
 
 export type PlacementDecision =
   | {

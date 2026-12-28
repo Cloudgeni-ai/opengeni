@@ -81,7 +81,7 @@ describe("one menu for every subscription provider", () => {
   });
 
   test("the current account shows its plan, owner, email and usage the same way", () => {
-    const content = subscriptionAccountMenuContent(state());
+    const content = subscriptionAccountMenuContent(state({ serving: true }));
     expect(content.selectionLabel).toBe("Current account");
     expect(content.identity).toBe("a@example.test");
     expect(content.metadata).toBe("Claude Pro · Organization");
@@ -426,9 +426,16 @@ describe("plans and marks in the account list", () => {
       state({ automatic: false, chosenId: "b", serving: true }),
     );
     expect(content.accounts.map((row) => row.mark)).toEqual(["in_use", "next_turn", null]);
-    const automatic = subscriptionAccountMenuContent(state());
+    const automatic = subscriptionAccountMenuContent(state({ serving: true }));
     expect(automatic.automaticSelected).toBe(true);
     expect(automatic.accounts.map((row) => row.mark)).toEqual(["in_use", null, null]);
+  });
+
+  test("an account the chat's run isn't on is last used, not in use", () => {
+    const content = subscriptionAccountMenuContent(state({ serving: false }));
+    expect(content.selectionLabel).toBe("Last used account");
+    expect(content.accounts.map((row) => row.mark)).toEqual([null, null, null]);
+    expect(content.note).toBe("Applies next turn.");
   });
 
   test("ChatGPT and SuperGrok plans", () => {

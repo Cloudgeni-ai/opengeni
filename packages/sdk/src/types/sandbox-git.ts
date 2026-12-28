@@ -127,6 +127,8 @@ export type GitShowRequest = {
 export type GitShowResponse = {
   commit: GitCommit | null;
   files: GitFileDiff[];
+  /** True when the commit changed more files than `files` lists. */
+  filesTruncated?: boolean | undefined;
   blob: {
     content: string;
     encoding: FsEncoding;

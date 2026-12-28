@@ -112,6 +112,25 @@ impl tokio_websockets::resolver::Resolver for ResolvedAddress {
     }
 }
 
+/// Whether the server's certificate was refused.
+fn is_refused_certificate(error: &ConnectError) -> bool {
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = next {
+        if let Some(error) = error.downcast_ref::<rustls::Error>() {
+            return matches!(error, rustls::Error::InvalidCertificate(_));
+        }
+        // The `source` of an `io::Error` skips the error it wraps.
+        next = match error
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+        {
+            Some(inner) => Some(inner),
+            None => error.source(),
+        };
+    }
+    false
+}
+
 impl Connector {
     pub(crate) fn new<A: ToServerAddrs>(
         addrs: A,
@@ -383,7 +402,11 @@ impl Connector {
                             error = %inner,
                             "connection attempt failed"
                         );
-                        error.replace(inner)
+                        // A refused certificate stays the reason, also when another
+                        // address then fails on something else.
+                        if !error.as_ref().is_some_and(is_refused_certificate) {
+                            error = Some(inner);
+                        }
                     }
                 };
             }
@@ -558,6 +581,90 @@ mod tests {
         assert_eq!(duration.as_millis(), 4000);
     }
 
+    fn connector(
+        servers: Vec<ServerAddr>,
+        tls_client_config: Option<rustls::ClientConfig>,
+    ) -> Connector {
+        let (events_tx, _events_rx) = tokio::sync::mpsc::channel(8);
+        let (state_tx, _state_rx) = tokio::sync::watch::channel(State::Pending);
+        Connector::new(
+            &servers[..],
+            ConnectorOptions {
+                tls_required: false,
+                certificates: Vec::new(),
+                client_cert: None,
+                client_key: None,
+                tls_client_config,
+                tls_first: true,
+                auth: Auth::default(),
+                no_echo: false,
+                connection_timeout: Duration::from_secs(5),
+                name: None,
+                ignore_discovered_servers: true,
+                retain_servers_order: true,
+                read_buffer_capacity: 65535,
+                reconnect_delay_callback: Box::new(reconnect_delay_callback_default),
+                auth_callback: None,
+                max_reconnects: None,
+            },
+            events_tx,
+            state_tx,
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(Statistics::default()),
+        )
+        .unwrap()
+    }
+
+    /// Dials a server whose certificate nobody trusts and one that hangs up, in
+    /// both orders.
+    async fn assert_reports_the_refused_certificate(scheme: &str) {
+        let certs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/configs/certs");
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                tls::load_certs(certs.join("ip-cert.pem")).await.unwrap(),
+                tls::load_key(certs.join("ip-key.pem")).await.unwrap(),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let untrusted = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let _ = acceptor.accept(stream).await;
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hangs_up = listener.local_addr().unwrap();
+        tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+        let client = rustls::ClientConfig::builder()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+
+        for order in [[untrusted, hangs_up], [hangs_up, untrusted]] {
+            let servers = order
+                .iter()
+                .map(|addr| format!("{scheme}://{addr}").parse().unwrap())
+                .collect();
+            let error = connector(servers, Some(client.clone()))
+                .try_connect()
+                .await
+                .map(|_| ())
+                .expect_err("nobody trusts this certificate");
+            assert!(
+                error.to_string().contains("UnknownIssuer"),
+                "{order:?}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_certificate_is_reported_whatever_other_addresses_fail_on() {
+        assert_reports_the_refused_certificate("tls").await;
+        #[cfg(feature = "websockets")]
+        assert_reports_the_refused_certificate("wss").await;
+    }
+
     #[cfg(feature = "websockets")]
     #[tokio::test]
     async fn websocket_attempt_dials_the_address_being_tried() {
@@ -569,34 +676,7 @@ mod tests {
         let server_addr: ServerAddr = format!("ws://nats.invalid:{}", socket_addr.port())
             .parse()
             .unwrap();
-        let (events_tx, _events_rx) = tokio::sync::mpsc::channel(8);
-        let (state_tx, _state_rx) = tokio::sync::watch::channel(State::Pending);
-        let connector = Connector::new(
-            server_addr.clone(),
-            ConnectorOptions {
-                tls_required: false,
-                certificates: Vec::new(),
-                client_cert: None,
-                client_key: None,
-                tls_client_config: None,
-                tls_first: false,
-                auth: Auth::default(),
-                no_echo: false,
-                connection_timeout: Duration::from_secs(5),
-                name: None,
-                ignore_discovered_servers: true,
-                retain_servers_order: true,
-                read_buffer_capacity: 65535,
-                reconnect_delay_callback: Box::new(reconnect_delay_callback_default),
-                auth_callback: None,
-                max_reconnects: Some(1),
-            },
-            events_tx,
-            state_tx,
-            Arc::new(AtomicUsize::new(0)),
-            Arc::new(Statistics::default()),
-        )
-        .unwrap();
+        let connector = connector(vec![server_addr.clone()], None);
 
         let attempt = tokio::spawn(async move {
             connector

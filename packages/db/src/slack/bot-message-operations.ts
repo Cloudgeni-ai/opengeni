@@ -81,6 +81,11 @@ export type ClaimSlackBotPostOperationResult =
  * call; retries retain the original client_msg_id and immutable request digest.
  * A live claim suppresses concurrent work. An expired provider_started claim is
  * conservatively converted to outcome_unknown and may only be reconciled.
+ *
+ * `acceptChangedContent` lets a retry carry other bytes for the same post, as
+ * when another version wrote it: a post Slack was never asked to send takes the
+ * new digest, and one it may have been asked to send keeps its own digest and
+ * is only reconciled, so nothing is sent twice.
  */
 export async function claimSlackBotPostOperation(
   db: Database,
@@ -92,6 +97,7 @@ export async function claimSlackBotPostOperation(
     targetKind: "channel" | "user";
     targetId: string;
     requestDigest: string;
+    acceptChangedContent?: boolean;
     claimHolderId: string;
     claimLeaseMs: number;
   },
@@ -166,7 +172,7 @@ export async function claimSlackBotPostOperation(
           existing.accountId !== input.accountId ||
           existing.targetKind !== input.targetKind ||
           existing.targetId !== input.targetId ||
-          existing.requestDigest !== input.requestDigest ||
+          (existing.requestDigest !== input.requestDigest && !input.acceptChangedContent) ||
           existing.clientMessageId !== input.operationId
         ) {
           return { kind: "conflict" } as const;
@@ -197,6 +203,7 @@ export async function claimSlackBotPostOperation(
           .update(schema.slackBotPostOperations)
           .set({
             status: nextStatus,
+            ...(claimMode === "send" ? { requestDigest: input.requestDigest } : {}),
             claimHolderId: input.claimHolderId,
             claimExpiresAt: sql`now() + (${claimLeaseMs} * interval '1 millisecond')`,
             claimMode,
@@ -939,28 +946,6 @@ export async function completeSlackBotDeleteOperation(
         } as const;
       }),
   );
-}
-
-export async function getSlackBotDeleteOperation(
-  db: Database,
-  workspaceId: string,
-  connectionId: string,
-  operationId: string,
-): Promise<SlackBotDeleteOperation | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(schema.slackBotDeleteOperations)
-      .where(
-        and(
-          eq(schema.slackBotDeleteOperations.workspaceId, workspaceId),
-          eq(schema.slackBotDeleteOperations.connectionId, connectionId),
-          eq(schema.slackBotDeleteOperations.operationId, operationId),
-        ),
-      )
-      .limit(1);
-    return row ? mapSlackBotDeleteOperation(row) : null;
-  });
 }
 
 function mapSlackBotPostOperation(

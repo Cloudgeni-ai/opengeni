@@ -20,10 +20,11 @@ import type {
   AgentRecord,
   AgentRevisionRecord,
   AgentSlackInstallRecord,
+  AudienceSubjects,
   Database,
 } from "@opengeni/db";
 import { hasPermission } from "../access";
-import { scheduledTaskViewerSubjectForGrant } from "./scheduled-task-audience";
+import { audienceSubjectsForGrant } from "./scheduled-task-audience";
 
 /**
  * Agents (docs/agents.md): who may see and change one, and how it reads.
@@ -42,15 +43,16 @@ import { scheduledTaskViewerSubjectForGrant } from "./scheduled-task-audience";
  */
 
 /**
- * Who reads an agent: the person (null for a service), whether they
+ * Who reads an agent: the person (null for a service) and whose Only me agents
+ * they see (null once an agent goes on after that person left), whether they
  * administer the workspace, and whether they may start chats there.
  */
-export type AgentViewer = { subjectId: string | null; admin: boolean; contributor: boolean };
+export type AgentViewer = AudienceSubjects & { admin: boolean; contributor: boolean };
 
 /** The person a grant reads agents as (or the person an agent acts for). */
 export async function agentViewerForGrant(db: Database, grant: AccessGrant): Promise<AgentViewer> {
   return {
-    subjectId: await scheduledTaskViewerSubjectForGrant(db, grant),
+    ...(await audienceSubjectsForGrant(db, grant)),
     admin: hasPermission(grant.permissions, "workspace:admin", grant.permissionMode),
     contributor: hasPermission(grant.permissions, "sessions:create", grant.permissionMode),
   };
@@ -58,12 +60,12 @@ export async function agentViewerForGrant(db: Database, grant: AccessGrant): Pro
 
 /** Whether the viewer may see the agent at all. */
 export function agentVisibleTo(
-  viewer: AgentViewer,
+  viewer: Pick<AgentViewer, "privateSubject">,
   agent: Pick<AgentRecord, "visibility" | "ownerSubjectId">,
 ): boolean {
   return (
     agent.visibility === "workspace" ||
-    (viewer.subjectId !== null && agent.ownerSubjectId === viewer.subjectId)
+    (viewer.privateSubject !== null && agent.ownerSubjectId === viewer.privateSubject)
   );
 }
 

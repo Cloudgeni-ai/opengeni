@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
+import { withImageMemory } from "./image-memory";
 
 export type SizedImage = {
   data: string;
@@ -42,16 +43,56 @@ export function sniffModelImageType(bytes: Uint8Array): string | null {
  * request: seconds for a few phone photos, paid again on every attempt.
  * Sizing is deterministic for the same bytes and settings, so a hit is exactly
  * what a fresh computation would return and the request stays byte-identical.
+ *
+ * Most images already fit, and their result is the caller's own text. The cache
+ * remembers only that they fit: a copy of the text would fill it with images
+ * that need no work and push out the ones that do.
  */
 const SIZED_IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const SIZED_IMAGE_CACHE_MAX_ENTRIES = 512;
-const sizedImages = new Map<string, SizedImage>();
+/** `data` is null when the image fits as it is. */
+type RememberedImage = SizedImage | (Omit<SizedImage, "data"> & { data: null });
+const sizedImages = new Map<string, RememberedImage>();
 /** A computation in progress: concurrent requests for one image share it. */
 const sizingImages = new Map<string, Promise<SizedImage>>();
 let sizedImageBytes = 0;
 
-function rememberSizedImage(key: string, image: SizedImage) {
-  const size = image.data.length;
+/**
+ * Images of one request sized at the same time. Encoding runs outside the
+ * event loop, so a first request with many page scans no longer waits for
+ * them one after the other.
+ */
+const REQUEST_IMAGE_SIZING_CONCURRENCY = 4;
+
+/** WebP qualities tried in this order; the first that fits its budget is sent. */
+const WEBP_QUALITIES = [90, 65, 45] as const;
+/**
+ * When the lossless rendition is this many times over the budget, the highest
+ * quality rarely fits a scan or a screenshot either: there it takes about a
+ * quarter to a third of the lossless size. All qualities are then encoded at
+ * once, so the request waits for one encode instead of three. Below it they
+ * are encoded one after another, since the first one is usually the answer.
+ *
+ * Photos take far less room than their lossless size suggests, so for many of
+ * them the lower qualities are encoded for nothing. A JPEG's own size doesn't
+ * tell those from scans, which gain much more than such a photo loses.
+ *
+ * This decides only what is encoded early, never which rendition is sent.
+ */
+const ENCODE_TOGETHER_FROM = 4;
+
+type RequestImages = {
+  previous: ReadonlyMap<string, RememberedImage>;
+  current: Map<string, RememberedImage>;
+};
+
+/** An image that fits is remembered without a copy of the caller's own text. */
+function withoutCallersText(image: SizedImage, data: string): RememberedImage {
+  return image.data === data ? { ...image, data: null } : image;
+}
+
+function rememberSizedImage(key: string, image: RememberedImage) {
+  const size = image.data?.length ?? 0;
   if (size > SIZED_IMAGE_CACHE_MAX_BYTES || sizedImages.has(key)) return;
   while (
     sizedImages.size &&
@@ -59,15 +100,45 @@ function rememberSizedImage(key: string, image: SizedImage) {
       sizedImages.size >= SIZED_IMAGE_CACHE_MAX_ENTRIES)
   ) {
     const oldest = sizedImages.keys().next().value!;
-    sizedImageBytes -= sizedImages.get(oldest)!.data.length;
+    sizedImageBytes -= sizedImages.get(oldest)!.data?.length ?? 0;
     sizedImages.delete(oldest);
   }
   sizedImages.set(key, image);
   sizedImageBytes += size;
 }
 
+/** The WebP renditions of an oriented, resized image, in the order they are considered. */
+async function* webpRenditions(pipeline: Sharp, together: boolean) {
+  if (!together) {
+    for (const quality of WEBP_QUALITIES)
+      yield await pipeline.clone().webp({ quality }).toBuffer({ resolveWithObject: true });
+    return;
+  }
+  // Encoding the finished pixels gives the same bytes as starting from the
+  // source each time, with one decode and resize instead of three.
+  const { data, info } = await pipeline.clone().raw().toBuffer({ resolveWithObject: true });
+  const { width, height, channels } = info;
+  const encodes = WEBP_QUALITIES.map((quality) =>
+    sharp(data, { raw: { width, height, channels } })
+      .webp({ quality })
+      .toBuffer({ resolveWithObject: true }),
+  );
+  // An encode nobody waits for any more must not fail the process.
+  for (const encode of encodes) encode.catch(() => undefined);
+  for (const encode of encodes) yield await encode;
+}
+
 /** Image count never changes an image's projection. */
 export function createModelImageSizer(
+  maxDimension: number,
+  maxEncodedBytes?: number,
+  options?: ModelImageSizerOptions,
+): (data: string, mediaType: string) => Promise<SizedImage> {
+  const size = createHeldImageSizer(maxDimension, maxEncodedBytes, options);
+  return (data, mediaType) => size(data, mediaType);
+}
+
+function createHeldImageSizer(
   maxDimension: number,
   maxEncodedBytes = 10 * 1024 * 1024,
   options: ModelImageSizerOptions = {},
@@ -129,10 +200,14 @@ export function createModelImageSizer(
               .toBuffer({ resolveWithObject: true })
           : await pipeline.clone().png().toBuffer({ resolveWithObject: true });
         let outputType = asJpeg ? "image/jpeg" : "image/png";
-        for (const quality of [90, 65, 45]) {
-          if (Math.ceil(resized.data.length / 3) * 4 <= encodedBudget) break;
-          resized = await pipeline.clone().webp({ quality }).toBuffer({ resolveWithObject: true });
-          outputType = "image/webp";
+        const firstLength = Math.ceil(resized.data.length / 3) * 4;
+        if (firstLength > encodedBudget) {
+          const together = firstLength >= ENCODE_TOGETHER_FROM * encodedBudget;
+          for await (const rendition of webpRenditions(pipeline, together)) {
+            resized = rendition;
+            outputType = "image/webp";
+            if (Math.ceil(resized.data.length / 3) * 4 <= encodedBudget) break;
+          }
         }
         // Prefer a smaller, readable rendition to progressively destroying
         // high-frequency detail at the lowest codec quality.
@@ -170,7 +245,7 @@ export function createModelImageSizer(
       throw new Error("Model image could not be decoded within the image sizing limit.");
     }
   };
-  return async (data: string, mediaType: string): Promise<SizedImage> => {
+  return async (data: string, mediaType: string, held?: RequestImages): Promise<SizedImage> => {
     const key = createHash("sha256")
       .update(settings)
       .update("\0")
@@ -178,22 +253,63 @@ export function createModelImageSizer(
       .update("\0")
       .update(data)
       .digest("hex");
-    const prior = sizedImages.get(key);
+    const prior = held?.previous.get(key) ?? sizedImages.get(key);
     if (prior) {
       // Most recently used last, so the images a long chat keeps sending stay.
-      sizedImages.delete(key);
-      sizedImages.set(key, prior);
-      return prior;
+      if (sizedImages.delete(key)) sizedImages.set(key, prior);
+      held?.current.set(key, prior);
+      return prior.data === null ? { ...prior, data } : prior;
     }
-    const pending = sizingImages.get(key);
-    if (pending) return await pending;
-    const sizing = size(data)
-      .then((image) => {
-        rememberSizedImage(key, image);
-        return image;
-      })
-      .finally(() => sizingImages.delete(key));
-    sizingImages.set(key, sizing);
-    return await sizing;
+    let sizing = sizingImages.get(key);
+    if (!sizing) {
+      sizing = withImageMemory(() => size(data))
+        .then((image) => {
+          rememberSizedImage(key, withoutCallersText(image, data));
+          return image;
+        })
+        .finally(() => sizingImages.delete(key));
+      sizingImages.set(key, sizing);
+    }
+    const image = await sizing;
+    held?.current.set(key, withoutCallersText(image, data));
+    return image;
+  };
+}
+
+/**
+ * Sizes the images of one run's successive requests, which repeat nearly all
+ * of them. It holds what the latest request sent until the next one replaces
+ * it, so those images are never encoded again however many other chats fill
+ * the process-wide cache. Without that, a few chats reading page scans push
+ * each other's images out, and every request encodes all of its images anew.
+ *
+ * It holds at most the images of one request, and lives as long as the run.
+ */
+export function createRequestImageSizer(maxDimension: number, maxEncodedBytes?: number) {
+  const size = createHeldImageSizer(maxDimension, maxEncodedBytes);
+  let previous: RequestImages["previous"] = new Map();
+  return async (
+    images: ReadonlyArray<{ data: string; mediaType: string }>,
+    signal?: AbortSignal,
+  ): Promise<SizedImage[]> => {
+    const held: RequestImages = { previous, current: new Map() };
+    const sized = new Array<SizedImage>(images.length);
+    let next = 0;
+    const work = async () => {
+      while (next < images.length) {
+        const index = next++;
+        try {
+          signal?.throwIfAborted();
+          sized[index] = await size(images[index]!.data, images[index]!.mediaType, held);
+        } catch (error) {
+          // The request fails as a whole; start no more of its images.
+          next = images.length;
+          throw error;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: REQUEST_IMAGE_SIZING_CONCURRENCY }, work));
+    previous = held.current;
+    return sized;
   };
 }

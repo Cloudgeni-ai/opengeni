@@ -20,6 +20,7 @@ import {
   GoalStoppedWithFailedChatError,
   SessionContextBusyError,
   SessionControlConflictError,
+  SessionGoalNotFoundError,
   clearSessionContext,
   clearSessionGoal,
   getSession,
@@ -188,6 +189,9 @@ export function registerSessionGoalRoutes(app: Hono, deps: SessionRouteDeps): vo
         await publishDurableSessionEvents(bus, workspaceId, sessionId, result.events);
         return c.json({ revision: result.revision, replay: result.replay });
       } catch (error) {
+        if (error instanceof SessionGoalNotFoundError) {
+          throw new HTTPException(404, { message: "goal rewrite proposal not found" });
+        }
         if (error instanceof SessionControlConflictError) {
           throw new HTTPException(409, { message: error.message, cause: error });
         }
@@ -396,7 +400,7 @@ export function registerSessionGoalRoutes(app: Hono, deps: SessionRouteDeps): vo
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
     const sessionId = c.req.param("sessionId");
     await assertSessionExists(db, workspaceId, sessionId);
-    const { event } = await clearSessionGoal(db, workspaceId, sessionId, {
+    const { events } = await clearSessionGoal(db, workspaceId, sessionId, {
       actor: grant.principalKind === "agent_attempt" ? "agent" : "api",
     }).catch((error: unknown) => {
       if (error instanceof SessionControlConflictError) {
@@ -404,9 +408,9 @@ export function registerSessionGoalRoutes(app: Hono, deps: SessionRouteDeps): vo
       }
       throw error;
     });
-    if (event) {
+    if (events.length > 0) {
       try {
-        await bus.publish(workspaceId, sessionId, [event]);
+        await bus.publish(workspaceId, sessionId, events);
       } catch {
         console.warn("[api] cleared-goal live publish failed; durable event reconciles on replay", {
           errorClass: "EventPublishOperationError",

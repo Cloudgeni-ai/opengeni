@@ -212,17 +212,23 @@ export async function orchestratorSessionHasUnprocessedDispatch(
   return rows.length > 0;
 }
 
-/** Sessions owned by one engine that were asked to hand over. */
+/** Sessions owned by one engine that were asked to hand over, in session id order. */
 export async function listOrchestratorHandovers(
   db: Database,
-  input: { backend: OrchestratorBackend; taskQueue: string; limit: number },
+  input: {
+    backend: OrchestratorBackend;
+    taskQueue: string;
+    limit: number;
+    afterSessionId?: string;
+  },
 ): Promise<OrchestratorSessionRow[]> {
   const rows = await rawRows<SessionSqlRow>(
     db,
     sql`select ${SESSION_COLUMNS} from orchestrator_sessions s
       where s.handover_requested_at is not null and s.backend = ${input.backend}
         and s.task_queue = ${input.taskQueue}
-      order by s.handover_requested_at limit ${input.limit}`,
+        and s.session_id > ${input.afterSessionId ?? "00000000-0000-0000-0000-000000000000"}::uuid
+      order by s.session_id limit ${input.limit}`,
   );
   return rows.map(sessionRow);
 }

@@ -3,7 +3,7 @@ import { act, type CSSProperties } from "react";
 
 import { ChatComposer } from "../src/components/chat-composer";
 import { ModelPolicyPicker } from "../src/components/model-policy-picker";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import {
   PORTAL_SOURCE_INLINE_SIZE,
   usePortalTokenSource,

@@ -406,6 +406,17 @@ index = "index.html"
 api_bind_addr = "127.0.0.1:3903"
 {{- end -}}
 
+{{/* postgres.parameters as "-c name=value" arguments of the postgres container. */}}
+{{- define "opengeni.postgresParameterArgs" -}}
+{{- range $name, $value := . }}
+{{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_.]*$" $name) }}
+{{- fail (printf "postgres.parameters key %q is not a valid PostgreSQL setting name" $name) }}
+{{- end }}
+            - "-c"
+            - {{ printf "%s=%v" $name $value | quote }}
+{{- end }}
+{{- end -}}
+
 {{/* Release identity is non-secret and must survive ordinary Helm rendering,
 not exist only as a canary post-renderer mutation. */}}
 {{- define "opengeni.deploymentRevisionEnv" -}}
@@ -460,6 +471,25 @@ contains the image being deployed, and holds at most web.previousAssets.maxImage
 {{- toJson $images -}}
 {{- end -}}
 
+{{/* The runtime database URL of the embedded Postgres (postgres.enabled). */}}
+{{- define "opengeni.embeddedDatabaseUrlEnv" -}}
+{{- if .Values.postgres.runtime.existingSecret }}
+- name: OPENGENI_DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.postgres.runtime.existingSecret }}
+      key: {{ .Values.postgres.runtime.databaseUrlKey }}
+{{- else }}
+- name: OPENGENI_POSTGRES_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "opengeni.postgresSecretName" . }}
+      key: {{ .Values.postgres.auth.passwordKey }}
+- name: OPENGENI_DATABASE_URL
+  value: {{ printf "postgres://%s:$(OPENGENI_POSTGRES_PASSWORD)@%s:%d/%s" .Values.postgres.auth.username (include "opengeni.postgresHost" .) (.Values.postgres.service.port | int) .Values.postgres.auth.database | quote }}
+{{- end }}
+{{- end -}}
+
 {{- define "opengeni.generatedRuntimeEnv" -}}
 {{- $root := . -}}
 {{- $objectStorageEndpoint := "" -}}
@@ -480,21 +510,7 @@ contains the image being deployed, and holds at most web.previousAssets.maxImage
 {{- $objectStorageEndpoint = include "opengeni.objectStoragePublicEndpoint" $root -}}
 {{- end -}}
 {{- if and $includeDatabaseUrl $root.Values.postgres.enabled }}
-{{- if $root.Values.postgres.runtime.existingSecret }}
-- name: OPENGENI_DATABASE_URL
-  valueFrom:
-    secretKeyRef:
-      name: {{ $root.Values.postgres.runtime.existingSecret }}
-      key: {{ $root.Values.postgres.runtime.databaseUrlKey }}
-{{- else }}
-- name: OPENGENI_POSTGRES_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: {{ include "opengeni.postgresSecretName" $root }}
-      key: {{ $root.Values.postgres.auth.passwordKey }}
-- name: OPENGENI_DATABASE_URL
-  value: {{ printf "postgres://%s:$(OPENGENI_POSTGRES_PASSWORD)@%s:%d/%s" $root.Values.postgres.auth.username (include "opengeni.postgresHost" $root) ($root.Values.postgres.service.port | int) $root.Values.postgres.auth.database | quote }}
-{{- end }}
+{{- include "opengeni.embeddedDatabaseUrlEnv" $root }}
 {{- end }}
 {{- if $root.Values.temporal.enabled }}
 - name: OPENGENI_TEMPORAL_HOST

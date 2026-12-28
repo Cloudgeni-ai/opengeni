@@ -19,9 +19,9 @@ use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, Stream, StreamExt as _, stream};
 
-use super::files::{Checks, Earlier, Prepared, Reusable};
+use super::files::{Checks, Earlier, Known, Prepared, Reusable};
 use super::{Chunked, Piece, UPLOADS_PER_FILE, ZSTD_LEVEL, storage_error};
-use crate::image::{Hash, chunk_range};
+use crate::image::chunk_range;
 
 /// Packs of one file uploading at once: each holds its bytes in memory.
 const PACKS_IN_FLIGHT: usize = 2;
@@ -57,7 +57,7 @@ impl Chunked {
         length: u64,
         wanted: Vec<usize>,
         earlier: Arc<Earlier>,
-        known: Option<Arc<Vec<Hash>>>,
+        known: Known,
         stop: &CancellationToken,
     ) -> Result<Option<Vec<Piece>>, EngineError> {
         let checks = &Checks::default();
@@ -66,13 +66,14 @@ impl Chunked {
             .map(|index| {
                 let file = Arc::clone(file);
                 let earlier = Arc::clone(&earlier);
-                let expected = known.as_ref().map(|known| known[index]);
+                let known = known.clone();
                 async move {
                     if stop.is_cancelled() {
                         return Ok(None);
                     }
                     let range = chunk_range(index, length);
                     let earlier = earlier.get(&range.start).cloned().unwrap_or_default();
+                    let expected = known.expected(index, &earlier);
                     self.resolve_chunk(&file, range, earlier, expected, checks)
                         .await
                         .map(|prepared| Some((index, prepared)))
@@ -121,6 +122,9 @@ impl Chunked {
         const OP: &str = "archive";
         let file = Arc::clone(file);
         let hash = reference.hash.clone();
+        // Apart from what is read to find what changed: these bytes are
+        // stored already.
+        crate::observe::notes::bytes("reread", range.end - range.start);
         let _permit = self
             .compress
             .acquire()

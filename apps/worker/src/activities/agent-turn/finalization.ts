@@ -13,7 +13,7 @@ import {
 } from "@opengeni/runtime";
 import type { Settings } from "@opengeni/config";
 
-import { startActivityHeartbeat, type currentActivityContext } from "../streaming";
+import type { currentActivityContext } from "../streaming";
 import { turnFailureOriginMetricFields } from "./failure-attribution";
 import { startTurnFinalizationMonitor } from "./finalization-monitor";
 import type { CodemodeTokenRenewalController } from "../codemode-token-renewal";
@@ -34,15 +34,13 @@ import { type ChannelASession } from "@opengeni/runtime/sandbox";
 import { createModelCheckpointMemoryCollector } from "../../model-checkpoint-memory-collector";
 import {
   makeMachineOpObserver,
-  recordSessionEventAppendPhase,
-  turnLifecycleMetricsFor,
   runtimeMetricsHooksForObservability,
-} from "../../observability-metrics";
-import {
-  maybePersistWarmWorkspaceSnapshot,
-  waitForWarmSnapshot,
-  type ResumedTurnSandbox,
-} from "../../sandbox-resume";
+} from "../../observability-metrics/runtime-hooks";
+import { recordSessionEventAppendPhase } from "../../observability-metrics/session-events";
+import { turnLifecycleMetricsFor } from "../../observability-metrics/turn-lifecycle";
+import { maybePersistWarmWorkspaceSnapshot } from "../../sandbox-resume/workspace-snapshot";
+import { waitForWarmSnapshot } from "../../sandbox-resume/readiness";
+import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { coreCodexModelCallCompletedAt, finalizeCoreCodexUsage } from "./codex-core-settlement";
 import { finalizeCoreSubscriptionTurn } from "./subscription-core-settlement";
@@ -52,7 +50,11 @@ import { wakeSubscriptionCoreCodexWaitersAndDeliver } from "../subscription-core
 import { finalizeCoreClaudeTurn } from "./claude-core";
 import { drainPhysicalSandboxResumes } from "./sandbox-provision";
 import { keepChildResultReportedOnce, reportChildResultAtTurnEnd } from "./turn-end-child-result";
-import { isWorkerShutdownCancellation, safeErrorDiagnostic, safeErrorForTelemetry } from "./errors";
+import {
+  isWorkerShutdownCancellation,
+  safeErrorDiagnostic,
+  safeErrorForTelemetry,
+} from "./errors/diagnostics";
 import { handOffCloudIdentitiesToBackgroundCommands } from "./background-credential-handoff";
 import { CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS } from "../run-credentials";
 import {
@@ -133,8 +135,7 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
   deps.eventing.heartbeatDetails = details;
   // Keep one heartbeat owner through all physical cleanup, with the same op
   // acknowledgements used during execution. It must no longer say "running".
-  if (deps.eventing.heartbeatTimer) clearInterval(deps.eventing.heartbeatTimer);
-  deps.eventing.heartbeatTimer = startActivityHeartbeat(deps.activityContext, details);
+  deps.eventing.heartbeat.run(details);
   const monitor = startTurnFinalizationMonitor({
     observability: deps.observability,
     ...(deps.turnFinalizationTimeoutMs === undefined
@@ -149,11 +150,8 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
       }
     },
     requestWorkerDrain: deps.requestWorkerDrain,
-    releaseAttempt: () => {
-      deps.eventing.heartbeatsReleased = true;
-      if (deps.eventing.heartbeatTimer) clearInterval(deps.eventing.heartbeatTimer);
-      deps.eventing.heartbeatTimer = undefined;
-    },
+    // Nothing heartbeats again, so the engine recovers the attempt.
+    releaseAttempt: () => deps.eventing.heartbeat.close(),
     snapshotProgress: () => deps.sandboxState.snapshotInFlight?.tarProgress,
     outstandingWriters: () =>
       deps.eventing.toolCancellationFenceRef.current?.outstandingWriters?.() ?? [],
@@ -171,8 +169,7 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
     await finalizeTurnAttemptSteps(deps, monitor);
   } finally {
     monitor.stop();
-    if (deps.eventing.heartbeatTimer) clearInterval(deps.eventing.heartbeatTimer);
-    deps.eventing.heartbeatTimer = undefined;
+    deps.eventing.heartbeat.close();
   }
 }
 
@@ -223,7 +220,7 @@ async function finalizeTurnAttemptSteps(
   let finalizationError: unknown;
   // A child result reported before the turn-end work, kept to one report
   // once that work appended its last events.
-  let childResultEpisodeKey: string | null = null;
+  let childResultEpisodeKey = null as string | null;
   let deferredCheckpoint:
     | {
         owner: ResumedTurnSandbox;
@@ -252,6 +249,46 @@ async function finalizeTurnAttemptSteps(
     if (sandboxState.snapshotInFlight === snapshot) {
       sandboxState.snapshotInFlight = null;
     }
+  };
+  // A child with nothing left to do reports its result before anything of its
+  // turn end that waits on its sandbox (credential cleanup, the workspace
+  // review), so a parent waiting on it is not held by that work, nor by a
+  // sandbox that no longer answers.
+  const reportChildResult = async (): Promise<void> => {
+    if (
+      childResultEpisodeKey !== null ||
+      control.activityStatus !== "idle" ||
+      !attempt.turnId ||
+      !shouldRunTurnEndWorkspacePersistence({
+        activityStatus: control.activityStatus,
+        cancellationRequested: finalizerSignal?.aborted === true,
+        deadlineRotationRequested: sandboxState.deadlineRotationRequested,
+      })
+    ) {
+      return;
+    }
+    monitor.enter("event_flush");
+    childResultEpisodeKey = await reportChildResultAtTurnEnd(
+      {
+        db,
+        bus,
+        settings,
+        observability,
+        wakeSessionWorkflow: wakeSessionWorkflow ?? null,
+      },
+      {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        attemptId: input.attemptId,
+      },
+    ).catch((error: unknown) => {
+      observability.info("turn-end child result failed; it is reported later", {
+        "opengeni.session_id": input.sessionId,
+        "opengeni.attempt_id": input.attemptId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
   };
   try {
     const toolCancellationFence = eventing.toolCancellationFenceRef.current;
@@ -282,6 +319,8 @@ async function finalizeTurnAttemptSteps(
       // publication remains conditional on acknowledgeQuiescence.
       toolCancellationFence,
       onStage: monitor.enter,
+      // Again below when this one could not report yet.
+      onToolWritersSettled: reportChildResult,
       cancellationReason: cancellationSignal?.reason ?? new Error("TURN_ATTEMPT_FINALIZED"),
       handOffRemoteOperations: isWorkerShutdownCancellation(cancellationSignal?.reason),
       gitCredentialRenewals: gitRenewalsToStop,
@@ -721,32 +760,8 @@ async function finalizeTurnAttemptSteps(
         },
       );
     };
-    // A child with nothing left to do reports its result before its own
-    // turn-end work, so a parent waiting on it is not held by that work.
-    if (runTurnEndPersistence && control.activityStatus === "idle" && settledTurnForGate) {
-      monitor.enter("event_flush");
-      childResultEpisodeKey = await reportChildResultAtTurnEnd(
-        {
-          db,
-          bus,
-          settings,
-          observability,
-          wakeSessionWorkflow: wakeSessionWorkflow ?? null,
-        },
-        {
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          attemptId: input.attemptId,
-        },
-      ).catch((error: unknown) => {
-        observability.info("turn-end child result failed; the workflow reports it", {
-          "opengeni.session_id": input.sessionId,
-          "opengeni.attempt_id": input.attemptId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return null;
-      });
-    }
+    // Reported already, unless the first try found work still settling or failed.
+    await reportChildResult();
     let runTurnEndCapture:
       | ((writers: TurnEndSettlingAttempt["writers"]) => Promise<boolean>)
       | null = null;

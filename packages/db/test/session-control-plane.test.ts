@@ -16,7 +16,6 @@ import {
   applyCreditLedgerEntry,
   applyContextCompaction,
   applySessionTurnSettlement,
-  abandonRecordingForTurnAttempt,
   appendSessionEventToSandboxGroup,
   appendSessionEvents,
   appendSessionEventsAndUpdateSession,
@@ -64,9 +63,6 @@ import {
   markWarmLeaseInstanceLost,
   markSessionAttemptQuiesced,
   markSessionWorkflowWakeDelivered,
-  insertRecording,
-  getSessionRecording,
-  getLatestRunState,
   peekSessionWork,
   prepareConnectorActionApproval,
   previewConnectorActionApproval,
@@ -103,6 +99,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { boundModelToolOutputItem, canonicalizePersistedHistoryItem } from "@opengeni/codex";
 import postgres from "postgres";
+import { getSessionRecording, insertRecording } from "./helpers/media-rows";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -898,70 +895,6 @@ describe("clean session control plane", () => {
       providerArtifactsInvalidated: 0,
     });
     expect((await getSessionTurn(client.db, grant.workspaceId!, turn!.id))?.status).toBe("running");
-  });
-
-  test("provider-artifact recovery invalidates the frozen approval state for the same turn", async () => {
-    const { grant, session } = await fixture();
-    await send(
-      {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        subjectId: grant.subjectId,
-      },
-      session.id,
-      "provider artifact frozen state fixture",
-    );
-    const attemptId = crypto.randomUUID();
-    const turn = await claimTestSessionWork(
-      client.db,
-      grant.workspaceId!,
-      session.id,
-      session.temporalWorkflowId ?? `session-${session.id}`,
-      { attemptId },
-    );
-    expect(turn).not.toBeNull();
-    expect(
-      await saveRunState(client.db, {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        turnId: turn!.id,
-        expectedExecutionGeneration: turn!.executionGeneration,
-        expectedAttemptId: attemptId,
-        serializedRunState: JSON.stringify({
-          originalInput: [
-            {
-              type: "reasoning",
-              providerData: { encrypted_content: "opaque-run-state" },
-            },
-          ],
-        }),
-        pendingApprovals: [],
-      }),
-    ).toBe(true);
-    const frozen = await getLatestRunState(client.db, grant.workspaceId!, session.id);
-    expect(frozen).not.toBeNull();
-
-    const recovery = await requestSessionTurnRecovery(client.db, grant.workspaceId!, {
-      sessionId: session.id,
-      turnId: turn!.id,
-      triggerEventId: turn!.triggerEventId,
-      attemptId,
-      reason: "encrypted_content_rejected",
-      providerArtifactInvalidation: {
-        historyItemIds: [],
-        runStateId: frozen!.id,
-        reason: "encrypted_content_rejected",
-      },
-    });
-    expect(recovery).toMatchObject({
-      action: "recovering",
-      providerArtifactsInvalidated: 1,
-    });
-    expect(
-      (await getLatestRunState(client.db, grant.workspaceId!, session.id))
-        ?.providerArtifactInvalidatedAt,
-    ).toBeInstanceOf(Date);
   });
 
   test("incomplete SDK setup parks the exact turn without a lease deadline or redispatch", async () => {
@@ -2658,13 +2591,16 @@ describe("clean session control plane", () => {
       `),
     );
     await shared.admin`analyze sessions`;
+    await shared.admin`analyze session_event_cursors`;
     const [cursor] = await shared.admin<
       Array<{ id: string; createdAt: Date; updatedAt: Date; activityRevision: string }>
     >`
-      select id, created_at as "createdAt", updated_at as "updatedAt",
-        activity_xid::text as "activityRevision"
-      from sessions where workspace_id = ${grant.workspaceId!}
-      order by created_at desc, id desc offset 2500 limit 1`;
+      select session.id, session.created_at as "createdAt", cursor.activity_at as "updatedAt",
+        cursor.activity_xid::text as "activityRevision"
+      from sessions session
+      join session_event_cursors cursor on cursor.session_id = session.id
+      where session.workspace_id = ${grant.workspaceId!}
+      order by session.created_at desc, session.id desc offset 2500 limit 1`;
     expect(cursor).toBeDefined();
     const plans = await shared.admin.begin(async (transaction) => {
       await transaction`set local enable_seqscan = off`;
@@ -2681,7 +2617,7 @@ describe("clean session control plane", () => {
         order by created_at desc, id desc limit 20`;
       const updated = await transaction`
         explain (format json, costs off)
-        select id from sessions
+        select session_id from session_event_cursors
         where workspace_id = ${grant.workspaceId!}
           and activity_xid > '0'::xid8
           and (
@@ -2689,16 +2625,16 @@ describe("clean session control plane", () => {
             or (
               activity_xid = ${cursor!.activityRevision}::text::xid8
               and (
-                updated_at < ${cursor!.updatedAt}
-                or (updated_at = ${cursor!.updatedAt} and id < ${cursor!.id})
+                activity_at < ${cursor!.updatedAt}
+                or (activity_at = ${cursor!.updatedAt} and session_id < ${cursor!.id})
               )
             )
           )
-        order by activity_xid desc, updated_at desc, id desc limit 20`;
+        order by activity_xid desc, activity_at desc, session_id desc limit 20`;
       return { created, updated };
     });
     expect(JSON.stringify(plans.created)).toContain("sessions_workspace_created_id_idx");
-    expect(JSON.stringify(plans.updated)).toContain("sessions_workspace_activity_xid_idx");
+    expect(JSON.stringify(plans.updated)).toContain("session_event_cursors_workspace_activity_idx");
     // Seeding and analyzing the planner fixture takes about 25s on a 4-core CI
     // runner, so the 30s default leaves no headroom.
   }, 90_000);
@@ -2721,19 +2657,27 @@ describe("clean session control plane", () => {
       );
     };
     const activity = async (workspaceId: string, sessionId: string) => {
-      const [row] = await shared.admin<
-        Array<{ lastSequence: number; updatedAt: string; activityRevision: string }>
-      >`
-        select last_sequence as "lastSequence",
-          to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "updatedAt",
+      // Monitoring activity lives on the event cursor (1878); the sessions row
+      // copies its own activity changes there.
+      const [row] = await shared.admin<Array<{ updatedAt: string; activityRevision: string }>>`
+        select
+          to_char(activity_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "updatedAt",
           activity_xid::text as "activityRevision"
-        from sessions where workspace_id = ${workspaceId} and id = ${sessionId}`;
+        from session_event_cursors
+        where workspace_id = ${workspaceId} and session_id = ${sessionId}`;
       return row!;
+    };
+    const sequence = async (workspaceId: string, sessionId: string) => {
+      const [row] = await shared.admin<Array<{ lastSequence: number }>>`
+        select last_sequence as "lastSequence" from session_event_cursors
+        where workspace_id = ${workspaceId} and session_id = ${sessionId}`;
+      return Number(row!.lastSequence);
     };
 
     const generic = await fixture();
     await setBaseline(generic.grant.workspaceId!, generic.session.id);
     const genericBefore = await activity(generic.grant.workspaceId!, generic.session.id);
+    const genericSequence = await sequence(generic.grant.workspaceId!, generic.session.id);
     await appendSessionEvents(
       client.db,
       generic.grant.workspaceId!,
@@ -2743,13 +2687,12 @@ describe("clean session control plane", () => {
     // Like the attempt path below, a generic raw append leaves the session
     // row alone: the cursor alone carries the sequence.
     expect(await activity(generic.grant.workspaceId!, generic.session.id)).toEqual({
-      lastSequence: genericBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: genericBefore.activityRevision,
     });
     expect(
       (await getSession(client.db, generic.grant.workspaceId!, generic.session.id))?.lastSequence,
-    ).toBe(genericBefore.lastSequence + SESSION_EVENT_RAW_DELTA_TYPES.length);
+    ).toBe(genericSequence + SESSION_EVENT_RAW_DELTA_TYPES.length);
     await appendSessionEvents(client.db, generic.grant.workspaceId!, generic.session.id, [
       { type: "agent.message.completed", payload: { text: "semantic" } },
     ]);
@@ -2772,12 +2715,7 @@ describe("clean session control plane", () => {
     expect(turn).not.toBeNull();
     await setBaseline(attempt.grant.workspaceId!, attempt.session.id);
     const attemptBefore = await activity(attempt.grant.workspaceId!, attempt.session.id);
-    const [cursorBefore] = await shared.admin<Array<{ lastSequence: number }>>`
-      select last_sequence as "lastSequence"
-      from session_event_cursors
-      where workspace_id = ${attempt.grant.workspaceId!}
-        and session_id = ${attempt.session.id}`;
-    expect(cursorBefore?.lastSequence).toBe(attemptBefore.lastSequence);
+    const attemptSequence = await sequence(attempt.grant.workspaceId!, attempt.session.id);
 
     let releaseSessionRow!: () => void;
     let sessionRowLocked!: () => void;
@@ -2818,7 +2756,6 @@ describe("clean session control plane", () => {
     if (!rawResult) throw new Error("raw append waited on sessions FOR NO KEY UPDATE");
     expect(rawResult.accepted).toBeTrue();
     expect(await activity(attempt.grant.workspaceId!, attempt.session.id)).toEqual({
-      lastSequence: attemptBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: attemptBefore.activityRevision,
     });
@@ -2828,7 +2765,7 @@ describe("clean session control plane", () => {
       where workspace_id = ${attempt.grant.workspaceId!}
         and session_id = ${attempt.session.id}`;
     expect(cursorAfterRaw?.lastSequence).toBe(
-      attemptBefore.lastSequence + SESSION_EVENT_RAW_DELTA_TYPES.length,
+      attemptSequence + SESSION_EVENT_RAW_DELTA_TYPES.length,
     );
     expect(
       (await getSession(client.db, attempt.grant.workspaceId!, attempt.session.id))?.lastSequence,
@@ -2843,7 +2780,8 @@ describe("clean session control plane", () => {
       [{ type: "agent.message.completed", payload: { text: "semantic" } }],
     );
     const attemptSemantic = await activity(attempt.grant.workspaceId!, attempt.session.id);
-    expect(attemptSemantic.lastSequence).toBe((cursorAfterRaw?.lastSequence ?? 0) + 1);
+    const attemptSemanticSequence = await sequence(attempt.grant.workspaceId!, attempt.session.id);
+    expect(attemptSemanticSequence).toBe((cursorAfterRaw?.lastSequence ?? 0) + 1);
     expect(attemptSemantic.updatedAt).not.toBe(baseline);
     expect(BigInt(attemptSemantic.activityRevision)).toBeGreaterThan(
       BigInt(attemptBefore.activityRevision),
@@ -2858,12 +2796,10 @@ describe("clean session control plane", () => {
       [rawDeltas()[0]!],
     );
     expect(rawAfterSemantic.accepted).toBeTrue();
-    expect((await activity(attempt.grant.workspaceId!, attempt.session.id)).lastSequence).toBe(
-      attemptSemantic.lastSequence,
-    );
+    expect(await activity(attempt.grant.workspaceId!, attempt.session.id)).toEqual(attemptSemantic);
     expect(
       (await getSession(client.db, attempt.grant.workspaceId!, attempt.session.id))?.lastSequence,
-    ).toBe(attemptSemantic.lastSequence + 1);
+    ).toBe(attemptSemanticSequence + 1);
 
     const rollback = await fixture();
     await send(rollback.grant, rollback.session.id, "rollback activity");
@@ -2878,6 +2814,7 @@ describe("clean session control plane", () => {
     expect(rollbackTurn).not.toBeNull();
     await setBaseline(rollback.grant.workspaceId!, rollback.session.id);
     const rollbackBefore = await activity(rollback.grant.workspaceId!, rollback.session.id);
+    const rollbackSequence = await sequence(rollback.grant.workspaceId!, rollback.session.id);
     const previousRawLaneSetting = process.env.OPENGENI_SESSION_EVENT_RAW_LANE_ENABLED;
     process.env.OPENGENI_SESSION_EVENT_RAW_LANE_ENABLED = "false";
     try {
@@ -2899,7 +2836,6 @@ describe("clean session control plane", () => {
       }
     }
     expect(await activity(rollback.grant.workspaceId!, rollback.session.id)).toEqual({
-      lastSequence: rollbackBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: rollbackBefore.activityRevision,
     });
@@ -2909,12 +2845,13 @@ describe("clean session control plane", () => {
       where workspace_id = ${rollback.grant.workspaceId!}
         and session_id = ${rollback.session.id}`;
     expect(rollbackCursor?.lastSequence).toBe(
-      rollbackBefore.lastSequence + SESSION_EVENT_RAW_DELTA_TYPES.length,
+      rollbackSequence + SESSION_EVENT_RAW_DELTA_TYPES.length,
     );
 
     const grouped = await fixture();
     await setBaseline(grouped.grant.workspaceId!, grouped.session.id);
     const groupedBefore = await activity(grouped.grant.workspaceId!, grouped.session.id);
+    const groupedSequence = await sequence(grouped.grant.workspaceId!, grouped.session.id);
     await appendSessionEventToSandboxGroup(
       client.db,
       grouped.grant.workspaceId!,
@@ -2922,7 +2859,6 @@ describe("clean session control plane", () => {
       rawDeltas()[0]!,
     );
     expect(await activity(grouped.grant.workspaceId!, grouped.session.id)).toEqual({
-      lastSequence: groupedBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: groupedBefore.activityRevision,
     });
@@ -2932,17 +2868,18 @@ describe("clean session control plane", () => {
       grouped.session.sandboxGroupId,
       { type: "session.title_set", payload: { title: "semantic group event" } },
     );
-    const groupedSemantic = await activity(grouped.grant.workspaceId!, grouped.session.id);
     const [groupedCursor] = await shared.admin<Array<{ lastSequence: number }>>`
       select last_sequence as "lastSequence"
       from session_event_cursors
       where workspace_id = ${grouped.grant.workspaceId!}
         and session_id = ${grouped.session.id}`;
-    expect(groupedSemantic.lastSequence).toBe(groupedBefore.lastSequence + 2);
-    expect(groupedCursor?.lastSequence).toBe(groupedSemantic.lastSequence);
+    expect(groupedCursor?.lastSequence).toBe(groupedSequence + 2);
+    expect((await activity(grouped.grant.workspaceId!, grouped.session.id)).updatedAt).not.toBe(
+      baseline,
+    );
     expect(
       (await getSession(client.db, grouped.grant.workspaceId!, grouped.session.id))?.lastSequence,
-    ).toBe(groupedSemantic.lastSequence);
+    ).toBe(groupedSequence + 2);
 
     const updated = await fixture();
     await setBaseline(updated.grant.workspaceId!, updated.session.id);
@@ -2955,7 +2892,6 @@ describe("clean session control plane", () => {
       {},
     );
     expect(await activity(updated.grant.workspaceId!, updated.session.id)).toEqual({
-      lastSequence: updatedBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: updatedBefore.activityRevision,
     });
@@ -2983,7 +2919,6 @@ describe("clean session control plane", () => {
       { activity: "raw-only" },
     );
     expect(await activity(locked.grant.workspaceId!, locked.session.id)).toEqual({
-      lastSequence: lockedBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: lockedBefore.activityRevision,
     });
@@ -10541,7 +10476,7 @@ describe("clean session control plane", () => {
     }
   });
 
-  test("a stale attempt cannot mutate recording truth and cleanup requires its exact start receipt", async () => {
+  test("a stale attempt cannot mutate recording truth", async () => {
     const { grant, session } = await fixture();
     await send(grant, session.id, "race recording settlement");
     const attemptId = crypto.randomUUID();
@@ -10594,108 +10529,5 @@ describe("clean session control plane", () => {
       state: "recording",
       storageKey: null,
     });
-    expect(
-      await abandonRecordingForTurnAttempt(client.db, {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        turnId: turn.id,
-        executionGeneration: turn.executionGeneration,
-        attemptId: wrongAttemptId,
-        recordingId,
-        disposition: "failed",
-        reason: "wrong owner",
-      }),
-    ).toBe(false);
-    await appendSessionEventsForTurnAttempt(
-      client.db,
-      grant.workspaceId!,
-      session.id,
-      turn.id,
-      turn.executionGeneration,
-      attemptId,
-      [
-        {
-          type: "recording.started",
-          payload: {
-            recordingId,
-            turnId: turn.id,
-            mode: "on-turn",
-            codec: "h264-mp4",
-            dimensions: [1280, 800],
-            framerate: 15,
-            startedAt: new Date().toISOString(),
-            reason: null,
-          },
-        },
-      ],
-    );
-    expect(
-      await abandonRecordingForTurnAttempt(client.db, {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        turnId: turn.id,
-        executionGeneration: turn.executionGeneration,
-        attemptId,
-        recordingId,
-        disposition: "failed",
-        reason: "exact owner cleanup",
-      }),
-    ).toBe(true);
-    expect(await getSessionRecording(client.db, grant.workspaceId!, recordingId)).toMatchObject({
-      state: "failed",
-      reason: "exact owner cleanup",
-    });
-
-    const discardId = crypto.randomUUID();
-    await insertRecording(client.db, {
-      id: discardId,
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId!,
-      sessionId: session.id,
-      turnId: turn.id,
-      mode: "on-turn",
-      codec: "h264-mp4",
-      width: 1280,
-      height: 800,
-    });
-    await appendSessionEventsForTurnAttempt(
-      client.db,
-      grant.workspaceId!,
-      session.id,
-      turn.id,
-      turn.executionGeneration,
-      attemptId,
-      [
-        {
-          type: "recording.started",
-          payload: {
-            recordingId: discardId,
-            turnId: turn.id,
-            mode: "on-turn",
-            codec: "h264-mp4",
-            dimensions: [1280, 800],
-            framerate: 15,
-            startedAt: new Date().toISOString(),
-            reason: null,
-          },
-        },
-      ],
-    );
-    expect(
-      await abandonRecordingForTurnAttempt(client.db, {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        turnId: turn.id,
-        executionGeneration: turn.executionGeneration,
-        attemptId,
-        recordingId: discardId,
-        disposition: "discard",
-        reason: "no computer use",
-      }),
-    ).toBe(true);
-    expect(await getSessionRecording(client.db, grant.workspaceId!, discardId)).toBeNull();
   });
 });

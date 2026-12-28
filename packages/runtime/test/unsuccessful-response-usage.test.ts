@@ -6,7 +6,7 @@ import { ModelPreemption } from "../src/model-preemption";
 import {
   withModelCallLifecycle,
   type UnsuccessfulModelResponse,
-} from "../src/model-request-capture";
+} from "../src/model-call-lifecycle";
 import { ResponsesStreamingTerminalError } from "../src/responses-terminal-error";
 import { modelResponseUsageFromResponse } from "../src/run-events";
 

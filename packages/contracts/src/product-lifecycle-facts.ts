@@ -158,28 +158,5 @@ export const PRODUCT_LIFECYCLE_FACT_TYPES = Object.keys(
   PRODUCT_LIFECYCLE_FACT_ATTRIBUTES,
 ) as ProductLifecycleFactType[];
 
-/**
- * What kind of subject caused the fact. Only `user` and `api_key` facts carry
- * their opaque subject id; every other subject string is reduced to its kind
- * because embedded hosts may put their own identifiers in it.
- */
-export const PRODUCT_LIFECYCLE_SUBJECT_KINDS = [
-  "user",
-  "api_key",
-  "service",
-  "other",
-  "none",
-] as const;
-export type ProductLifecycleSubjectKind = (typeof PRODUCT_LIFECYCLE_SUBJECT_KINDS)[number];
-
 /** Pseudonymous subject ids that may leave the database. */
 export const PRODUCT_LIFECYCLE_SUBJECT_ID_PATTERN = /^(user|api_key):[A-Za-z0-9_-]{8,128}$/;
-
-export function isProductLifecycleFact(type: string, attribute: string | null): boolean {
-  if (!Object.hasOwn(PRODUCT_LIFECYCLE_FACT_ATTRIBUTES, type)) return false;
-  const allowed: readonly string[] =
-    PRODUCT_LIFECYCLE_FACT_ATTRIBUTES[type as ProductLifecycleFactType];
-  return allowed.length === 0
-    ? attribute === null
-    : attribute !== null && allowed.includes(attribute);
-}

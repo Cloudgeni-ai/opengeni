@@ -44,7 +44,7 @@ import { ToolCallRowProvider } from "./tool-details";
 import { redactToolCall } from "./credential-redaction";
 import { toolDisplayName } from "./tool-display-name";
 import { ToolKindIcon } from "./tool-icon";
-import { genericToolIconKind } from "./tool-presentation";
+import { genericToolIconKind } from "./tool-presentation/step-icons";
 import type { ActivityItem, AgentMessageItem, MemoryItem, ToolCallItem, WorkerItem } from "./types";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { isChunkLoadError } from "../lib/chunk-load-error";

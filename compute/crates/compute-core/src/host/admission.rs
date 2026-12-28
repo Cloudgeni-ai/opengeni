@@ -6,9 +6,8 @@
 //! [`crate::HostPolicy::cpu_budget`]) and the local disk its saves may need
 //! (see [`super::disk`]).
 
-use std::time::Duration;
-
-use super::disk::{DiskRoom, DiskSpace, Resource};
+use super::commands::IdleRule;
+use super::disk::{Asker, DiskRoom, DiskSpace, Resource};
 use super::{Action, Host, Notice, Squeeze};
 use crate::ids::SandboxId;
 use crate::level::{Level, Priority, Step};
@@ -437,16 +436,24 @@ impl Host {
             }
         }
         let mut awaits_reading = None;
-        if let Some((mut room, relief)) = self.queued_disk_room(now) {
+        // One from object storage is a sandbox being woken here.
+        let asker = if remote { Asker::Wake } else { Asker::Create };
+        if let Some((mut room, relief)) = self.queued_disk_room(now, asker) {
             if let Some(own) = own {
                 room.give_back(own.disk());
             }
             if let Some(wanted) = self.wants.get(&sandbox) {
-                room.give_back(*wanted);
+                room.give_back(wanted.disk);
             }
             let disk = FirstWake::new(size, policy, remote, now).disk().add(files);
             if let Err(short) = room.take(disk) {
                 if !room.may_take(disk, relief) {
+                    let short = match asker {
+                        Asker::Wake => {
+                            Self::blamed(short, &room, disk, relief, self.held_from_wakes(now))
+                        }
+                        Asker::Create => short,
+                    };
                     return CreateRoom::Short(short.resource, short.needed, short.free);
                 }
                 awaits_reading = Some(short);
@@ -457,6 +464,45 @@ impl Host {
             && size.request > free
         {
             return CreateRoom::Short(Resource::Memory, size.request, free);
+        }
+        awaits_reading.map_or(CreateRoom::Fits, |short| {
+            CreateRoom::AwaitsReading(short.resource, short.needed, short.free)
+        })
+    }
+
+    /// Whether a wake of `sandbox`, asked now, would be let in, queued
+    /// behind those already queued: what [`Self::admit_measured`] decides
+    /// once it is asked, told before anything of the sandbox changes. For
+    /// one whose wake is not queued yet: a queued one is counted twice.
+    /// Fits for one not known here, which needs nothing.
+    #[must_use]
+    pub fn wake_room(&self, now: At, sandbox: SandboxId) -> CreateRoom {
+        let Some(slot) = self.sandboxes.get(&sandbox) else {
+            return CreateRoom::Fits;
+        };
+        let queued = self.queued_wakes();
+        if let Some(cpu) = self.cpu_capacity() {
+            let wanted = queued.iter().map(|slot| i128::from(slot.cpu_need())).sum();
+            let (need, free) = (slot.cpu_need(), room(cpu.headroom(), 0, wanted));
+            if need > free {
+                return CreateRoom::Short(Resource::Cpu, need, free);
+            }
+        }
+        let mut awaits_reading = None;
+        if let Some((mut room, relief)) = self.queued_disk_room(now, Asker::Wake) {
+            let disk = slot.disk_need();
+            if let Err(short) = room.take(disk) {
+                if !room.may_take(disk, relief) {
+                    return CreateRoom::Short(short.resource, short.needed, short.free);
+                }
+                awaits_reading = Some(short);
+            }
+        }
+        let need = slot.wake_need(self.compressed_percent());
+        if let Some(free) = self.memory_room(now, Some(sandbox), 0, &queued)
+            && need > free
+        {
+            return CreateRoom::Short(Resource::Memory, need, free);
         }
         awaits_reading.map_or(CreateRoom::Fits, |short| {
             CreateRoom::AwaitsReading(short.resource, short.needed, short.free)
@@ -555,20 +601,16 @@ impl Host {
             .map_or(COMPRESSED_PERCENT, |memory| memory.compressed_percent)
     }
 
-    pub(super) fn busy_grace(&self) -> Duration {
-        self.policy
-            .admission
-            .map_or(Duration::ZERO, |admission| admission.busy_grace)
-    }
-
     /// What wakes may take in one decision, or `None` when every wake is
     /// admitted.
-    pub(super) fn left(&self) -> Option<Left> {
+    pub(super) fn left(&self, now: At) -> Option<Left> {
+        let (disk, held) = self.wakes_room(now).unzip();
         let left = Left {
             memory: self.capacity().map(|capacity| capacity.headroom()),
             cpu: self.cpu_capacity().map(|capacity| capacity.headroom()),
             waiting: 0,
-            disk: self.disk_room(),
+            disk,
+            held: held.unwrap_or_default(),
         };
         (left.memory.is_some() || left.cpu.is_some() || left.disk.is_some()).then_some(left)
     }
@@ -595,7 +637,8 @@ impl Host {
         let index = step.index();
         let limit = self.policy.limits.get(step);
         let percent = self.compressed_percent();
-        let relief = self.disk_spent.add(self.disk_relief(now));
+        let relief = self.disk_spent.add(self.disk_relief(now, Asker::Wake));
+        let held = self.held_from_wakes(now);
         let mut changed = false;
         let keys: Vec<QueueKey> = self.queues[index].iter().copied().collect();
         for key in keys {
@@ -636,6 +679,7 @@ impl Host {
                     disk.charge(save);
                     continue;
                 }
+                let short = Self::blamed(short, disk, save, relief, held);
                 left.give_back_cpu(cpu);
                 self.refuse(key, step, short.resource, short.needed, short.free, out);
                 changed = true;
@@ -675,17 +719,36 @@ impl Host {
         changed
     }
 
-    /// Starts queued checkpoints while their limit allows and the disk
-    /// left can book what each adds while it runs (see
+    /// Starts queued checkpoints, the longest due first, while their limit
+    /// allows and the disk left can book what each adds while it runs (see
     /// [`Sandbox::checkpoint_need`]). One that does not fit stays queued
     /// without holding up those behind it, and is tried again at every
     /// decision, a disk reading's among them; [`Host::keep_disk`] makes
-    /// room for it meanwhile.
-    pub(super) fn admit_checkpoints(&mut self, left: Option<&mut Left>, out: &mut Vec<Action>) {
+    /// room for it meanwhile. Only the one that starves comes before all
+    /// others and leaves them no more than its own room besides (see
+    /// [`Host::kept_checkpoint`]).
+    pub(super) fn admit_checkpoints(
+        &mut self,
+        now: At,
+        mut left: Option<&mut Left>,
+        out: &mut Vec<Action>,
+    ) {
+        // What was held from the wakes was held for these.
+        if let Some(left) = left.as_mut() {
+            let held = core::mem::take(&mut left.held);
+            if let Some(room) = left.disk.as_mut() {
+                room.give_back(held);
+            }
+        }
         let index = Step::Checkpoint.index();
+        if self.queues[index].is_empty() {
+            return;
+        }
         let limit = self.policy.limits.get(Step::Checkpoint);
         let mut disk = left.and_then(|left| left.disk.as_mut());
-        let keys: Vec<QueueKey> = self.queues[index].iter().copied().collect();
+        let kept = self.kept_checkpoint(now);
+        let mut keys: Vec<QueueKey> = self.queues[index].iter().copied().collect();
+        keys.sort_by_key(|key| Some(key.sandbox) != kept);
         for key in keys {
             if self.in_flight[index] >= limit {
                 break;
@@ -694,10 +757,12 @@ impl Host {
                 .sandboxes
                 .get(&key.sandbox)
                 .map_or_else(DiskSpace::default, Sandbox::checkpoint_need);
-            if disk
-                .as_deref_mut()
-                .is_some_and(|room| room.take(need).is_err())
+            if let Some(room) = disk.as_deref_mut()
+                && room.take(need).is_err()
             {
+                if Some(key.sandbox) == kept {
+                    room.charge(need);
+                }
                 continue;
             }
             self.queues[index].remove(&key);
@@ -732,8 +797,8 @@ impl Host {
                 .map(|slot| i128::from(slot.cpu_need()))
                 .sum::<i128>();
         }
-        let relief = self.disk_spent.add(self.disk_relief(now));
-        let mut disk = self.disk_room();
+        let relief = self.disk_spent.add(self.disk_relief(now, Asker::Wake));
+        let mut disk = self.wakes_room(now).map(|(room, _)| room);
         if let Some(room) = disk.as_mut() {
             for slot in &queued {
                 // What a wake already queued cannot book even with disk
@@ -838,12 +903,12 @@ impl Host {
         }
         needed = self.end_spares(needed);
         let percent = self.compressed_percent();
-        let grace = self.busy_grace();
+        let rule = self.idle_rule();
         let mut candidates: Vec<(At, SandboxId)> = self
             .sandboxes
             .iter()
             .filter(|(id, slot)| {
-                **id != waiter && slot.floor < Level::Saved && droppable_now(slot, now, grace)
+                **id != waiter && slot.floor < Level::Saved && droppable_now(slot, now, rule)
             })
             .map(|(id, slot)| (slot.last_activity, *id))
             .collect();
@@ -874,7 +939,7 @@ impl Host {
     /// until its backoff ends, so it counts for neither.
     fn instant_room(&self, now: At, waiter: Option<SandboxId>) -> (u64, u64) {
         let percent = self.compressed_percent();
-        let grace = self.busy_grace();
+        let rule = self.idle_rule();
         let (mut dropping, mut droppable) = (self.spares.ending(), self.spares.endable());
         for (id, slot) in &self.sandboxes {
             if waiter == Some(*id) {
@@ -889,7 +954,7 @@ impl Host {
                     && !slot.backing_off(now));
             if ending {
                 dropping += slot.occupies(percent);
-            } else if droppable_now(slot, now, grace) {
+            } else if droppable_now(slot, now, rule) {
                 droppable += slot.occupies(percent);
             }
         }
@@ -976,7 +1041,7 @@ impl Host {
     /// memory that is about to be freed anyway.
     fn push_idle(&mut self, now: At, mut needed: u64, measure: Measure) -> (bool, u64) {
         let percent = self.compressed_percent();
-        let grace = self.busy_grace();
+        let rule = self.idle_rule();
         let mut changed = false;
         let mut candidates: Vec<(At, SandboxId, Level, u64, u64)> = Vec::new();
         while needed > 0 {
@@ -984,7 +1049,7 @@ impl Host {
             candidates.extend(
                 self.sandboxes
                     .iter()
-                    .filter(|(_, slot)| pushable(slot, now, grace))
+                    .filter(|(_, slot)| pushable(slot, now, rule))
                     .filter_map(|(id, slot)| {
                         let reached = slot.state.level.max(slot.floor);
                         // The first level deeper that frees anything: one
@@ -1050,6 +1115,9 @@ pub(super) struct Left {
     waiting: u64,
     /// Disk saves may still book; `None` without a disk policy.
     disk: Option<DiskRoom>,
+    /// Disk left out of that for the checkpoint held from wakes; see
+    /// [`Host::wakes_room`].
+    held: DiskSpace,
 }
 
 impl Left {
@@ -1065,30 +1133,31 @@ impl Left {
 /// Whether ending `slot`'s VM process now frees memory instantly, without
 /// losing anything, keeping anyone waiting or ending a busy sandbox, and
 /// without waiting for a backoff to end.
-fn droppable_now(slot: &Sandbox, now: At, grace: Duration) -> bool {
+fn droppable_now(slot: &Sandbox, now: At, rule: IdleRule) -> bool {
     slot.in_flight.is_none()
         && slot.reclaimable()
         && !slot.backing_off(now)
-        && pushable(slot, now, grace)
+        && pushable(slot, now, rule)
 }
 
 /// Whether `slot` may be pushed deeper to free memory at `now`: nothing
 /// needs it awake, nothing is waking it, it is not new with its first wake
-/// booked, it is not busy, and it is sound.
-pub(super) fn pushable(slot: &Sandbox, now: At, grace: Duration) -> bool {
+/// booked, it is not busy and runs no command (see [`IdleRule`]), and it
+/// is sound.
+pub(super) fn pushable(slot: &Sandbox, now: At, rule: IdleRule) -> bool {
     !slot.is_broken()
         && !slot.wants_awake()
         && !slot.in_flight.is_some_and(|flight| flight.step.wakes())
         && slot.fresh_until.is_none()
-        && now.saturating_since(slot.last_activity) >= grace
+        && rule.quiet(slot, now)
 }
 
 /// Whether `slot` is idle in the sense of memory pressure: it is
 /// [`pushable`] and has a level deeper that pressure may push it to. One
 /// that never sleeps, such as a CI runner, is in use however quiet it is:
 /// its work goes on with nobody calling it (ADR 24).
-pub(super) fn releasable(slot: &Sandbox, now: At, grace: Duration) -> bool {
-    pushable(slot, now, grace) && slot.policy().relief_target(slot.state.level).is_some()
+pub(super) fn releasable(slot: &Sandbox, now: At, rule: IdleRule) -> bool {
+    pushable(slot, now, rule) && slot.policy().relief_target(slot.state.level).is_some()
 }
 
 /// Bytes of the budget `slot` takes once it reached `reached`.

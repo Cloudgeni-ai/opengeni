@@ -12,7 +12,7 @@ import {
   runCredentialRoot,
   withRunCredentialEnvironment,
 } from "../src/sandbox/run-credentials";
-import { cancellableShellCommand } from "../src/sandbox/turn-tool-cancellation";
+import { cancellableShellCommand } from "../src/sandbox/turn-tool-cancellation/shell-scripts";
 
 const require = createRequire(import.meta.url);
 const distributions = [

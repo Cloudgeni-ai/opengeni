@@ -5,6 +5,7 @@ import type { Settings } from "@opengeni/config";
 import {
   OPENGENI_API_CONTRACT_HEADER,
   OPENGENI_API_CONTRACT_REVISION,
+  type Permission,
   signDelegatedAccessToken,
 } from "@opengeni/contracts";
 import {
@@ -28,10 +29,13 @@ import { migrate } from "@opengeni/db/migrate";
 import { createSignedState, readSignedState } from "@opengeni/github";
 import { resolveOAuthStateReference } from "../src/integrations/oauth-state-reference";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { answerPublicDns } from "@opengeni/testing/public-dns";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
 
 import { createApp } from "../src/app";
+
+answerPublicDns("github.com");
 
 const DELEGATION_SECRET = "personal-github-oauth-delegation";
 const STATE_SECRET = "personal-github-oauth-state";
@@ -115,12 +119,13 @@ async function freshWorkspace() {
 async function bearer(
   workspace: Awaited<ReturnType<typeof freshWorkspace>>,
   principalKind: "human_session" | "service" = "human_session",
+  permissions: Permission[] = ["connections:read", "connections:write", "workspace:read"],
 ): Promise<string> {
   return `Bearer ${await signDelegatedAccessToken(DELEGATION_SECRET, {
     accountId: workspace.accountId,
     workspaceId: workspace.workspaceId,
     subjectId: workspace.subjectId,
-    permissions: ["connections:read", "connections:write", "workspace:read"],
+    permissions,
     principalKind,
     exp: Math.floor(Date.now() / 1_000) + 3_600,
   })}`;
@@ -1067,7 +1072,11 @@ describe("personal GitHub OAuth", () => {
       expectedVersion: connection.version,
       idempotencyKey: crypto.randomUUID(),
     };
-    const authorization = await bearer(workspace);
+    // One's own account: the narrow permission is enough to remove it.
+    const authorization = await bearer(workspace, "human_session", [
+      "workspace:read",
+      "connections:personal",
+    ]);
     const machineDisconnect = await testApp(fixture).request(
       `/v1/workspaces/${workspace.workspaceId}/connections/${connection.id}`,
       {

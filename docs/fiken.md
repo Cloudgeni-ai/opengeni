@@ -26,7 +26,8 @@ delegation-snapshot lane exists for them.
 - **OAuth (registered Fiken app).** `POST /v1/workspaces/:id/connections/fiken/oauth/start`
   (SDK `startFikenOAuth`) returns the `https://fiken.no/oauth/authorize` URL
   with signed single-use state; the public callback
-  `GET /v1/integrations/fiken/callback` re-checks the subject's
+  `GET /v1/integrations/fiken/callback` checks that the starter's own browser
+  finished it (`docs/integrations-design.md`), re-checks the subject's
   `connections:write` grant, consumes the state nonce, exchanges the code at
   Fiken's Basic-authenticated token endpoint, discovers the grant's companies,
   and stores a `kind: "oauth2"` connection whose bundle carries

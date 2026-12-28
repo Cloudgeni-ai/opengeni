@@ -29,7 +29,6 @@ import {
   getSession,
   getSessionGoal,
   setSessionGoalStatus,
-  updateSessionGoal,
   upsertSessionGoal,
   listEnabledMcpCapabilityServers,
   listSessionMcpServerMetadata,
@@ -40,8 +39,7 @@ import {
   listSessionsForSubject,
   updateScheduledTask,
   updateSessionMcpServerCredentials,
-  requireScheduledTaskTargetInTransaction,
-  ScheduledTaskTargetConflictError,
+  getScheduledTask,
   withWorkspaceRls,
   withRlsContext,
   upsertCapabilityCatalogItem,
@@ -54,6 +52,7 @@ import {
 } from "@opengeni/contracts";
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
 import { expectContiguousSequences } from "@opengeni/testing/assertions";
+import { updateSessionGoal } from "../../packages/db/test/helpers/session-rows";
 
 describe("DB integration", () => {
   let services: TestServices;
@@ -788,17 +787,9 @@ describe("DB integration", () => {
     await updateScheduledTask(dbClient.db, grant.workspaceId, task.id, {
       targetSessionId: secondTarget.id,
     });
-    await expect(
-      withWorkspaceRls(dbClient.db, grant.workspaceId, async (scopedDb) =>
-        scopedDb.transaction(async (tx) =>
-          requireScheduledTaskTargetInTransaction(tx as typeof scopedDb, {
-            workspaceId: grant.workspaceId,
-            taskId: task.id,
-            targetSessionId: firstTarget.id,
-          }),
-        ),
-      ),
-    ).rejects.toBeInstanceOf(ScheduledTaskTargetConflictError);
+    expect(await getScheduledTask(dbClient.db, grant.workspaceId, task.id)).toMatchObject({
+      targetSessionId: secondTarget.id,
+    });
   });
 
   test("session goal lifecycle: set, revise, complete, replace", async () => {

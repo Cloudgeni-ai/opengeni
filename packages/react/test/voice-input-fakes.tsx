@@ -282,6 +282,8 @@ export function fakePlatform(
     silence: (silent: boolean, label?: string) => void;
     /** The recorder opens the microphone again by itself; returns the new input. */
     reopen: (label?: string) => MediaStream;
+    /** The device can't save more audio, so the recorder ends by itself. */
+    cutShort: (nothingSaved?: boolean) => void;
   }> = [];
   const stream = { getTracks: () => [] } as unknown as MediaStream;
   const store = options?.store;
@@ -305,6 +307,7 @@ export function fakePlatform(
         error: null,
       };
       let input = stream;
+      let empty = false;
       const entry = {
         options: recorderOptions,
         stopped: false,
@@ -331,6 +334,15 @@ export function fakePlatform(
           };
           recorderOptions.onChange?.(snapshot);
           return input;
+        },
+        cutShort: (nothingSaved = false) => {
+          empty = nothingSaved;
+          snapshot = {
+            ...snapshot,
+            state: "stopping",
+            error: { code: "capture_failed", message: "The storage is full" },
+          };
+          recorderOptions.onChange?.(snapshot);
         },
       };
       recorders.push(entry);
@@ -404,6 +416,7 @@ export function fakePlatform(
           entry.stopped = true;
           const id = snapshot.recordingId!;
           snapshot = { ...snapshot, state: "stopped" };
+          if (empty) return { ...status(id), finalized: false, discarded: true };
           if (options?.uploadOnStop && recorderOptions.uploader) {
             return await recorderOptions.uploader.finish(id);
           }

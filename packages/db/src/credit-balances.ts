@@ -24,6 +24,7 @@ import {
   type PaidCreditTotals,
 } from "./paid-credit";
 import * as schema from "./schema";
+import { evaluateSignupRules } from "./signup-decisions";
 
 /** Read totals and grant remainders from one database snapshot. */
 type CreditBalanceSnapshot = BillingBalance & { creditPolicyRevision?: number };
@@ -762,10 +763,8 @@ export async function getSpendableCreditBalance(
   // only for admission, never for settlement of an already-dispatched call.
   await withAccountRls(db, accountId, async (tx) => {
     // A model-call admission: the signup checks record this organization's
-    // first use (migration 1493). Transaction-local.
-    await tx.execute(
-      sql`select pg_catalog.set_config('opengeni.signup_usage_admission', 'on', true)`,
-    );
+    // first use (migration 1493).
+    await evaluateSignupRules(tx, accountId, { admission: true });
     await tx.execute(sql`select free_plan_credit_eligible(${accountId}::uuid)`);
   });
   const balance = await getBillingBalance(db, accountId, policyRevision, settlementAt);

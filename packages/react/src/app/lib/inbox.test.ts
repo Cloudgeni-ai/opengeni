@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { ListInboxResponse } from "@opengeni/sdk";
+import type { DecisionStackSnapshot } from "../../decision-cards-model";
 
+import type { DecisionCardsGate } from "./decision-cards-gate";
 import {
   hasInbox,
+  inboxBesideCards,
+  inboxNeedsYouAnywhere,
   inboxRailBadge,
+  inboxWorkspaces,
   inboxItemSessionId,
   inboxLinkAppPath,
   inboxView,
@@ -113,6 +118,106 @@ describe("InboxStore", () => {
     expect(inboxRailBadge(response)).toEqual({ count: 2, updates: 2 });
     // A blocking billing notice the person can act on joins the number.
     expect(inboxRailBadge(response, () => true)).toEqual({ count: 3, updates: 1 });
+  });
+
+  test("a question that is a card in the stack counts once", () => {
+    const response = {
+      items: [
+        { id: "ask", workspaceId: "w", kind: "question", unread: true, snoozedUntil: null },
+        { id: "paused", workspaceId: "w", kind: "goal_paused", unread: true, snoozedUntil: null },
+      ],
+      needsYouCount: 2,
+      unreadCount: 2,
+    } as unknown as ListInboxResponse;
+    const stack = {
+      enabled: true,
+      needsYou: 1,
+      here: { workspaceId: null, needsYou: 1, pressing: [] },
+      requestIds: new Set(["ask"]),
+    } as unknown as DecisionStackSnapshot;
+    expect(inboxRailBadge(response, undefined, stack).count).toBe(2);
+    expect(inboxBesideCards(response, stack).items.map((item) => item.id)).toEqual(["paused"]);
+    // With cards off, the list is as it always was.
+    expect(inboxBesideCards(response, { ...stack, enabled: false })).toBe(response);
+  });
+
+  test("the count is of the workspace the Inbox shows; what can't wait elsewhere is a dot", () => {
+    const item = (id: string, workspaceId: string, over: object) => ({
+      id,
+      workspaceId,
+      sourceKey: id,
+      unread: true,
+      snoozedUntil: null,
+      createdAt: "2026-12-09T08:00:00Z",
+      ...over,
+    });
+    const paused = item("paused", "v", { kind: "goal_paused" });
+    const note = item("note", "v", { kind: "notification" });
+    const response = { items: [paused, note] } as unknown as ListInboxResponse;
+    const here = { workspaceId: "w" as string | null, needsYou: 1, pressing: [] as unknown[] };
+    const stack = (over: object = {}) =>
+      ({
+        enabled: true,
+        needsYou: 5,
+        here: { ...here, ...over },
+        requestIds: new Set(),
+      }) as unknown as DecisionStackSnapshot;
+    const badge = (over?: object, inbox: ListInboxResponse | null = response) =>
+      inboxRailBadge(inbox, undefined, stack(over));
+
+    expect(badge()).toEqual({ count: 1, updates: 0 });
+    expect(badge({ workspaceId: null, needsYou: 5 })).toEqual({ count: 6, updates: 1 });
+    expect(badge({ needsYou: 0, pressing: [{}] })).toEqual({ count: 0, updates: 1 });
+    expect(badge({ needsYou: 0, pressing: [{}] }, null)).toEqual({ count: 0, updates: 1 });
+    const urgent = { ...note, urgency: "time_sensitive" };
+    expect(badge({ needsYou: 0 }, { ...response, items: [urgent] } as never)).toEqual({
+      count: 0,
+      updates: 1,
+    });
+    // Someone who hid the Inbox still finds the way to it.
+    expect(inboxNeedsYouAnywhere(response, stack({ needsYou: 0 }))).toBe(true);
+    expect(inboxNeedsYouAnywhere(response, null)).toBe(true);
+    expect(inboxNeedsYouAnywhere(null, null)).toBe(false);
+    // With cards off, everything counts as it always did.
+    expect(inboxRailBadge(response, undefined, { ...stack(), enabled: false })).toEqual({
+      count: 1,
+      updates: 1,
+    });
+  });
+
+  test("the workspaces to choose between: with cards on, or with something in the inbox", () => {
+    const workspaces = [
+      { id: "cards", settings: { decisionCardsEnabled: true } },
+      { id: "nothing", settings: {} },
+      { id: "here", settings: {} },
+      { id: "note", settings: {} },
+    ] as never;
+    expect(inboxWorkspaces("here", workspaces, [{ workspaceId: "note" }])).toEqual([
+      "here",
+      "cards",
+      "note",
+    ]);
+  });
+
+  test("a new question shows as a card first: the inbox waits for the stack read with it", async () => {
+    let release!: () => void;
+    let reads = 0;
+    const cards = {
+      enabled: true,
+      read: () =>
+        reads++ ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve(),
+    } as unknown as DecisionCardsGate;
+    const response = { items: [], needsYouCount: 0, unreadCount: 0 } as ListInboxResponse;
+    const store = new InboxStore({ listInbox: async () => ({ ...response }) }, cards);
+    await store.refresh();
+    const before = store.snapshot.data;
+    expect(before).not.toBeNull();
+    store.invalidate();
+    await Bun.sleep(25);
+    expect(store.snapshot.data).toBe(before);
+    release();
+    await Bun.sleep(25);
+    expect(store.snapshot.data).not.toBe(before);
   });
 
   test("an item marked read here stays read when a read lands before the server has it", async () => {

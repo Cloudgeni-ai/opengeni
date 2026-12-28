@@ -20,7 +20,7 @@ import {
   xaiCoreTitleCustody,
   XAI_CORE_TURN_PROVIDER,
 } from "../src/activities/agent-turn/xai-core";
-import { isCoreSourceDisconnectedError } from "../src/activities/agent-turn/subscription-core-capacity";
+import { isCoreSourceLifecycleError } from "../src/activities/agent-turn/subscription-core-capacity";
 import {
   sessionTitleXaiRequestContext,
   xaiModelRequestEventPayload,
@@ -261,6 +261,9 @@ describe("SuperGrok capacity on the shared core", () => {
         turnId: "turn-1",
       },
     });
+    // Parking is a wait: it counts neither as a retry nor as a provider fault.
+    expect(deps.control.turnMetricOutcome).toBe("waiting_capacity");
+    expect(deps.control.turnRecoveryCause).toBeUndefined();
     expect(arm).toHaveBeenCalledTimes(1);
     expect(arm.mock.calls[0]![1]).toBe("xai");
     expect(arm.mock.calls[0]![2]).toMatchObject({
@@ -670,17 +673,17 @@ describe("SuperGrok request custody on the core", () => {
 
 test("a SuperGrok core source disconnect is recognised as a disconnect, as Codex's is", () => {
   const xaiDisconnect = XAI_CORE_TURN_PROVIDER.sourceDisconnectedError();
-  expect(isCoreSourceDisconnectedError(xaiDisconnect)).toBe(true);
-  expect(isCoreSourceDisconnectedError(new Error("stream", { cause: xaiDisconnect }))).toBe(true);
-  expect(isCoreSourceDisconnectedError(new db.SubscriptionCoreCodexSourceDisconnectedError())).toBe(
+  expect(isCoreSourceLifecycleError(xaiDisconnect)).toBe(true);
+  expect(isCoreSourceLifecycleError(new Error("stream", { cause: xaiDisconnect }))).toBe(true);
+  expect(isCoreSourceLifecycleError(new db.SubscriptionCoreCodexSourceDisconnectedError())).toBe(
     true,
   );
   expect(
-    isCoreSourceDisconnectedError(
+    isCoreSourceLifecycleError(
       new db.SubscriptionCoreError("subscription_core_lease_lost", "lease lost"),
     ),
   ).toBe(false);
-  expect(isCoreSourceDisconnectedError(new Error("network"))).toBe(false);
+  expect(isCoreSourceLifecycleError(new Error("network"))).toBe(false);
 });
 
 test("a core-placed SuperGrok turn never reaches the legacy image or video credential path", () => {

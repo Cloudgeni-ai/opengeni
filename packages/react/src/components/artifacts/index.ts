@@ -55,10 +55,12 @@ export {
 export {
   SpreadsheetArtifactSurface,
   SpreadsheetGrid,
-  SpreadsheetProjectionGrid,
+  type SpreadsheetDimensionCommit,
+} from "./spreadsheet-grid";
+export { SpreadsheetProjectionGrid } from "./spreadsheet-grid/projection-grid";
+export {
   type SpreadsheetArtifactSurfaceProps,
   type SpreadsheetCommit,
-  type SpreadsheetDimensionCommit,
   type SpreadsheetRangeCommit,
   type SpreadsheetGridProps,
   type SpreadsheetGridProjection,
@@ -66,7 +68,7 @@ export {
   type SpreadsheetProjectionGridProps,
   type SpreadsheetSelection,
   type SpreadsheetViewport,
-} from "./spreadsheet-grid";
+} from "./spreadsheet-grid/types";
 export {
   EditableSpreadsheetArtifactSurface,
   EditableSpreadsheetGrid,
@@ -91,6 +93,8 @@ export {
   DocumentEditor,
   DocumentProjectionArtifactSurface,
   DocumentProjectionEditor,
+} from "./document-editor";
+export {
   type DocumentArtifactSurfaceProps,
   type DocumentCommit,
   type DocumentCommitHandler,
@@ -111,7 +115,7 @@ export {
   type DocumentProjectionTextRun,
   type DocumentProjectionTextStyle,
   type DocumentSelection,
-} from "./document-editor";
+} from "./document-editor/types";
 export {
   EditablePresentationArtifactSurface,
   type EditablePresentationArtifactSurfaceProps,
@@ -121,6 +125,8 @@ export {
   PresentationEditor,
   PresentationProjectionArtifactSurface,
   PresentationProjectionEditor,
+} from "./presentation-editor";
+export {
   type PresentationArtifactSurfaceProps,
   type PresentationCommit,
   type PresentationCommitHandler,
@@ -146,4 +152,4 @@ export {
   type PresentationProjectionTextRun,
   type PresentationProjectionTextStyle,
   type PresentationSlideProjection,
-} from "./presentation-editor";
+} from "./presentation-editor/types";

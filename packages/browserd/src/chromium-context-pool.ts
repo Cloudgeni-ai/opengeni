@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { AgentBrowserDriver } from "./cdp-driver";
 import {
-  AgentBrowserDriver,
   type AgentBrowserDriverOptions,
   type BrowserCdpConnection,
   type BrowserCommandRunner,
-} from "./cdp-driver";
+} from "./cdp-driver/types";
 import { CdpConnection, CdpTransportError } from "./cdp";
 import { UnsettledCleanupError } from "./cleanup-error";
 

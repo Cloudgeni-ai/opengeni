@@ -8,9 +8,6 @@
 export {
   CodexRealtimeControl,
   NewSessionRealtimeControl,
-  RealtimeModelPickerMenu,
-  RealtimeVoiceControl,
-  RealtimeVoiceModelPanel,
   SessionCodexRealtimeControl,
   SessionRealtimeControl,
   codexRealtimeAdmissionAllowed,
@@ -24,6 +21,11 @@ export {
   useSessionRealtime,
   useWorkspaceRealtimeModelSelection,
 } from "./realtime/realtime-control";
+export {
+  RealtimeModelPickerMenu,
+  RealtimeVoiceModelPanel,
+} from "./realtime/realtime-control/model-picker";
+export { RealtimeVoiceControl } from "./realtime/realtime-control/voice-control";
 export type {
   MicrophoneAccess,
   RealtimeLoadState,

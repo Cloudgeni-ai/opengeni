@@ -68,18 +68,19 @@ import {
   assertOAuthConsentContentFlowAllowed,
   requireCallingWorkspaceContentExchange,
 } from "./mcp/workspace-content-flow";
+import {
+  mcpOAuthBearerToken,
+  WORKSPACE_MCP_PATH,
+  ORGANIZATION_MCP_PATH,
+  ACCESS_PREFIX,
+} from "./http/oauth-paths";
 
 const CLIENT_PREFIX = "ogmcp_client_";
 const REQUEST_PREFIX = "ogmcp_req_";
 const CODE_PREFIX = "ogmcp_code_";
-const ACCESS_PREFIX = "ogmcp_at_";
 const REFRESH_PREFIX = "ogmcp_rt_";
 const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/u;
 const PKCE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/u;
-const WORKSPACE_MCP_PATH = /^\/v1\/workspaces\/([0-9a-f-]{36})\/mcp(?:\/(docs|files))?$/u;
-
-/** One organization MCP server for everyone; the sign-in chooses the organization. */
-export const ORGANIZATION_MCP_PATH = "/v1/mcp";
 
 export type McpOAuthResource = {
   resource: string;
@@ -615,30 +616,8 @@ export async function resolveMcpOAuthRouteAccess(
   return { grant, allowedToolIdentities };
 }
 
-export function mcpOAuthBearerToken(request: Request): string | null {
-  const authorization = request.headers.get("authorization");
-  const token = authorization?.match(/^Bearer +(\S+)$/iu)?.[1];
-  if (!token) return null;
-  return token.startsWith(ACCESS_PREFIX) ? token : null;
-}
-
-export function isMcpOAuthResourcePath(pathname: string): boolean {
-  return WORKSPACE_MCP_PATH.test(pathname) || pathname === ORGANIZATION_MCP_PATH;
-}
-
 export function mcpOAuthConsentToolIdentities(catalog: ToolGatewayCatalog): ToolGatewayIdentity[] {
   return catalog.entries.map((entry) => entry.identity);
-}
-
-export function isMcpOAuthPublicProtocolPath(pathname: string): boolean {
-  return (
-    pathname === "/.well-known/oauth-authorization-server" ||
-    pathname.startsWith("/.well-known/oauth-authorization-server/") ||
-    pathname.startsWith("/.well-known/oauth-protected-resource/") ||
-    pathname === "/oauth/register" ||
-    pathname === "/oauth/authorize" ||
-    pathname === "/oauth/token"
-  );
 }
 
 /**

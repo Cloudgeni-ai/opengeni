@@ -13,17 +13,18 @@ import {
   withRlsContext,
   withWorkspaceRls,
 } from "../database";
+import { fromPostgresLosslessJson } from "../lossless-json";
 import { retainRigProviderImageArtifacts } from "./provider-images";
 import {
   type RigAccessContext,
   RigActiveVersionChangedError,
   RigChangeTransitionError,
+  type RigVerificationRunIdentity,
   type RigVersionContentInput,
+  assertRigVerificationRunCurrent,
   assertRigUsesPlatformImage,
-  loadRigHealthByActiveVersion,
   mapRigChange,
   mapRigVersion,
-  unknownRigHealth,
 } from "./rigs";
 
 // Mints the next version for a rig (promote/rollback-mint paths, M4). Row-locks
@@ -104,6 +105,8 @@ export async function createRigVersionForChangePromotion(
   input: RigVersionContentInput & {
     expectedActiveVersionId: string;
     providerImages?: RigProviderImages;
+    /** Promote only while this verification run still owns the change. */
+    expectedRun?: RigVerificationRunIdentity;
   },
 ): Promise<{ version: RigVersion; change: RigChange }> {
   assertRigUsesPlatformImage(input);
@@ -131,6 +134,19 @@ export async function createRigVersionForChangePromotion(
       .limit(1);
     if (!currentChange) {
       throw new Error(`Sandbox Environment change not found: ${changeId}`);
+    }
+    if (input.expectedRun) {
+      assertRigVerificationRunCurrent(
+        changeId,
+        {
+          status: currentChange.status,
+          verification: fromPostgresLosslessJson(
+            currentChange.verification,
+            currentChange.verificationCodecVersion,
+          ),
+        },
+        input.expectedRun,
+      );
     }
     if (currentChange.status === "merged" || currentChange.status === "rejected") {
       throw new RigChangeTransitionError(changeId, currentChange.status, "merged");
@@ -418,33 +434,6 @@ export async function materializeRigVersionForAttempt(
   });
 }
 
-/** Metadata-only health for one exact frozen rig version. Never reads setup,
- * variable values, credential material, or the currently active version. */
-export async function getRigVersionHealth(
-  db: Database,
-  workspaceId: string,
-  rigId: string,
-  versionId: string,
-): Promise<RigVerificationHealth | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(schema.rigVersions)
-      .where(
-        and(
-          eq(schema.rigVersions.workspaceId, workspaceId),
-          eq(schema.rigVersions.rigId, rigId),
-          eq(schema.rigVersions.id, versionId),
-        ),
-      )
-      .limit(1);
-    if (!row) return null;
-    const version = mapRigVersion(row);
-    const healthByVersion = await loadRigHealthByActiveVersion(scopedDb, workspaceId, [version]);
-    return healthByVersion.get(version.id) ?? unknownRigHealth(version);
-  });
-}
-
 export async function getRigVersionById(
   db: Database,
   workspaceId: string,
@@ -459,23 +448,6 @@ export async function getRigVersionById(
       )
       .limit(1);
     return row ? mapRigVersion(row) : null;
-  });
-}
-
-// M3 runtime: the rig's display name only (for the turn's doctrine block + setup
-// events/errors), without the extra active-version + count reads getRig does.
-export async function getRigName(
-  db: Database,
-  workspaceId: string,
-  rigId: string,
-): Promise<string | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({ name: schema.rigs.name })
-      .from(schema.rigs)
-      .where(and(eq(schema.rigs.workspaceId, workspaceId), eq(schema.rigs.id, rigId)))
-      .limit(1);
-    return row?.name ?? null;
   });
 }
 

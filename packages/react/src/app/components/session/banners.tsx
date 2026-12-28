@@ -10,9 +10,9 @@ import { MessageRepositoryChips } from "./message-resource-placeholders";
 
 export function TerminalSessionBanner(props: { session: Session; onNewSession: () => void }) {
   return (
-    <div className="mb-4 flex flex-col gap-3 rounded-og-lg border border-og-status-cancelled/30 bg-og-status-cancelled/10 p-3 text-og-status-cancelled sm:flex-row sm:items-center sm:justify-between">
+    <div className="mb-4 flex flex-col gap-3 rounded-og-lg border border-og-status-cancelled/30 bg-og-status-cancelled/10 p-3 text-og-fg-muted sm:flex-row sm:items-center sm:justify-between">
       <div className="flex min-w-0 gap-2.5">
-        <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-og-status-cancelled" />
+        <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
         <div className="min-w-0">
           <div className="text-sm font-medium">
             This session was cancelled and cannot be continued.

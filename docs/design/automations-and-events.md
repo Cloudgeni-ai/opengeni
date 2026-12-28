@@ -448,8 +448,19 @@ has.
     doubles. GitHub also
     answers 422 when it throttles, so a refusal counts toward giving the
     delivery up (at three) only when GitHub takes a later request of the
-    pass; two refusals in a row stop the pass. A delivery GitHub no longer
-    has (404 or 410) is given up at once. A failed redelivery that someone
+    pass; two refusals in a row stop the pass. GitHub answers 404 now and
+    then for a fresh delivery too, so a 404 or 410 counts as a refusal,
+    and gives the delivery up at once only when GitHub would stop keeping
+    its latest attempt within an hour of when it could next be asked for.
+    Before a delivery is given up, every workspace GitHub source it was
+    meant for (each bound workspace that allows its repository, by the
+    installation and repository GitHub's delivery list gives, kept since
+    migration 2123) is checked for `github:<delivery id>`: when every one
+    recorded it, it is settled quietly. Otherwise the give-up is counted in
+    `opengeni_github_webhook_redelivery_given_up_total{reason}` (`refused`,
+    `gone`, `expired` for one GitHub stopped keeping before a redelivery
+    got through, `attempt_id_unusable`) and logged with the delivery id
+    (`correlationId`) and event (`eventType`). A failed redelivery that someone
     else asked for waits until the scan reads the delivery's first
     attempt, so one whose first attempt succeeded is not repeated (on the
     first scan, one whose first attempt is before the range read is). A
@@ -945,8 +956,10 @@ the thread delivery from the wake; recurring ones don't. See [../session-status-
   back by the storm guard or a blocker its owner was told about, then the
   oldest). An automation left with none of the delivery's events records a
   skipped run with reason `duplicate_agent_run` (migration 1565), once per
-  streak. Automations of different agents or owners, and ones without an
-  agent, each run.
+  streak. A delivery never waits to record one: if another transaction holds
+  the automation, a later delivery in the streak records it, if there is one.
+  Automations of different agents or owners, and ones without an agent, each
+  run.
   Event sources have a page with their endpoint, status and delivery log. Chats
   show what they are waiting for: the chat row's mark and hover card, the
   command menu and the chat header name the event and its source ("Waiting

@@ -7,6 +7,7 @@ import { buildOpenGeniAgent, prepareAgentTools, type BuildAgentOptions } from "@
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../src/activities/agent-turn/agent-build";
+import { plainAgentBuildReads } from "./fixtures/early-answers";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 
 const restores: Array<{ mockRestore(): void }> = [];
@@ -92,7 +93,6 @@ async function buildSuperGrokTurn(
       governance: input.governance,
       layout: input.layout,
     })),
-    spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
   );
   const options: Array<BuildAgentOptions | undefined> = [];
   const deps: Partial<BuildTurnAgentDeps> = {
@@ -107,6 +107,7 @@ async function buildSuperGrokTurn(
       trigger: { kind: "next" },
     },
     db: {} as BuildTurnAgentDeps["db"],
+    turnStartReads: plainAgentBuildReads(),
     runtime: {
       buildAgent: (runSettings: Settings, resources, buildOptions) => {
         options.push(buildOptions);

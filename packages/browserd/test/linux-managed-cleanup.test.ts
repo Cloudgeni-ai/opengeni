@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { ManagedBrowserRunner, reapManagedBrowserProcesses } from "../src/runner";
+import { ManagedBrowserRunner } from "../src/runner";
+import { reapManagedBrowserProcesses } from "../src/runner/managed-processes";
 
 async function fixture() {
   const root = await mkdtemp("/tmp/og-linux-identity-");

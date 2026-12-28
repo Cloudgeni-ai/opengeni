@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   authorizationServerMetadataCandidates,
+  bearerTokenRefused,
   McpOAuthDiscoveryError,
   parseMcpOAuthChallenge,
   protectedResourceMetadataCandidates,
@@ -500,4 +501,25 @@ describe("MCP OAuth discovery", () => {
       }),
     ).rejects.toMatchObject({ classification: "oauth_discovery_broken" });
   });
+});
+
+test("only a Bearer invalid_token challenge on a 401 is a clear token refusal", () => {
+  const refused = (status: number, header?: string) =>
+    bearerTokenRefused(
+      new Response(null, { status, headers: header ? { "www-authenticate": header } : {} }),
+    );
+  expect(refused(401, 'Bearer realm="https://accounts.google.com/", error="invalid_token"')).toBe(
+    true,
+  );
+  expect(refused(401, "bearer error=invalid_token")).toBe(true);
+  for (const header of [
+    undefined,
+    "Bearer",
+    'Bearer realm="api"',
+    'Bearer error="insufficient_scope"',
+    'Bearer error_description="error=\\"invalid_token\\", error=invalid_token"',
+    'Basic realm="api", error="invalid_token"',
+  ])
+    expect(refused(401, header)).toBe(false);
+  expect(refused(403, 'Bearer error="invalid_token"')).toBe(false);
 });

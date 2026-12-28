@@ -40,6 +40,7 @@ import {
 } from "playwright";
 
 import { createApp } from "../../apps/api/src/app";
+import { settleDeferredManagedAuthEmails } from "../../apps/api/src/auth/managed-auth-deferred-email";
 import { withAccountMenuAxeDiagnostics } from "./browser-account-axe-diagnostics";
 import { createAccountReadDiagnostics } from "./browser-account-read-diagnostics";
 import {
@@ -158,7 +159,15 @@ type BrowserProblems = {
   }>;
   consoleErrors: string[];
   phase: string;
-  pageErrorEvidence: Array<{ message: string; observedAt: number }>;
+  pageErrorEvidence: Array<{
+    message: string;
+    observedAt: number;
+    /**
+     * The error arrived while a navigation was replacing the document, and names
+     * a read Playwright never reported as a request.
+     */
+    unreportedReadOfReplacedDocument?: boolean;
+  }>;
   pageErrors: string[];
   failedRequests: string[];
   pendingFiniteReads: Map<object, PendingFiniteRead>;
@@ -696,17 +705,18 @@ function finiteReadMayRetireAfterActorTransition(input: FiniteReadRetirementInpu
 function finiteReadMayRetireAfterLogoutAllAuthorityReset(
   input: LogoutAllFiniteReadRetirementInput,
 ): boolean {
-  // Chromium can omit every Playwright terminal for a finite request that was
-  // still queued when logout-all synchronously aborted the old actor. Retire
-  // only a pre-acceptance read whose old HttpOnly authority is bound to the
-  // exact accepted reset and differs from the confirmed replacement set.
+  // Chromium and Firefox can omit every Playwright terminal for a finite request
+  // that was still queued when logout-all synchronously aborted the old actor.
+  // Retire only a pre-acceptance read of the old workspace, or a poll of the old
+  // person's inbox, whose old HttpOnly authority is bound to the exact accepted
+  // reset and differs from the confirmed replacement set.
   const exactOldWorkspacePrefix = `/v1/workspaces/${encodeURIComponent(input.oldWorkspaceId)}/`;
   return (
     new Set(["GET", "HEAD"]).has(input.method) &&
     input.actorEpoch !== null &&
     input.actorEpoch !== input.confirmedActorEpoch &&
     !input.responseSeen &&
-    input.pathname.startsWith(exactOldWorkspacePrefix) &&
+    (input.pathname.startsWith(exactOldWorkspacePrefix) || input.pathname === "/v1/inbox") &&
     LOGOUT_ALL_FINITE_READ_RETIREMENT_DISPATCH_PHASES.has(input.dispatchPhase) &&
     input.currentSessionSetAuthorityHash !== null &&
     input.requestSessionSetAuthorityHash !== null &&
@@ -835,6 +845,8 @@ async function createActualUser(input: {
     }),
   });
   expect(signUp.status).toBeLessThan(300);
+  // The account is created just after the answer.
+  await settleDeferredManagedAuthEmails();
   await owned.admin`update auth_users set email_verified = true where email = ${input.email}`;
   return {
     displayName: input.displayName,
@@ -1090,7 +1102,19 @@ function observeBrowser(page: Page): BrowserProblems {
   });
   page.on("pageerror", (error) => {
     const message = `[${problems.phase}] ${error.message}`;
-    problems.pageErrorEvidence.push({ message, observedAt: performance.now() });
+    // WebKit cuts off a read the outgoing document starts once its replacing
+    // navigation is under way before Playwright reports it as a request. Only
+    // the page error remains, always before the new document commits.
+    const readUrl = webKitAccessControlError(message)?.pathnameAndSearch;
+    const unreportedReadOfReplacedDocument =
+      readUrl !== undefined &&
+      documents.replacingDocument() &&
+      ![...problems.pendingFiniteReads.values()].some(({ url }) => url.endsWith(readUrl));
+    problems.pageErrorEvidence.push({
+      message,
+      observedAt: performance.now(),
+      ...(unreportedReadOfReplacedDocument ? { unreportedReadOfReplacedDocument } : {}),
+    });
     problems.pageErrors.push(message);
   });
   page.on("requestfailed", (request) => {
@@ -1431,7 +1455,13 @@ async function settlePendingRequestFailureChecks(problems: BrowserProblems): Pro
 }
 
 async function expectNoBrowserProblems(problems: BrowserProblems): Promise<void> {
-  await settlePendingRequestFailureChecks(problems);
+  // An idle page can start a routine read between the caller's own wait and
+  // this snapshot. Let it finish: one that fails is still reported below, and
+  // one that never finishes fails the wait.
+  do {
+    await waitForFiniteReadQuiescence(problems);
+    await settlePendingRequestFailureChecks(problems);
+  } while (problems.pendingFiniteReads.size > 0);
   expect({
     actorFenceResponses: problems.actorFenceResponses,
     actorTransitionResponses: problems.actorTransitionResponses,
@@ -1586,17 +1616,25 @@ type WebKitReplacedDocumentPhase =
   | "slot-revocation-reauthentication"
   | "independent-set-after-other-logout-all";
 
+/** The workspace read a WebKit "access control checks" page error names, and its phase. */
+function webKitAccessControlError(
+  message: string,
+): { pathnameAndSearch: string; phase: string } | null {
+  const groups =
+    /^\[(?<phase>[a-z-]+)\] \/127\.0\.0\.1:\d+(?<pathnameAndSearch>\/v1\/workspaces\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[A-Za-z0-9_./?=&%-]+) due to access control checks\.$/u.exec(
+      message,
+    )?.groups;
+  return groups ? { pathnameAndSearch: groups.pathnameAndSearch!, phase: groups.phase! } : null;
+}
+
 function correlatedWebKitAccessControlTerminalIndex(
   pageError: BrowserProblems["pageErrorEvidence"][number],
   acceptedRequestTerminals: BrowserProblems["acceptedRequestTerminals"],
   phase: WebKitReplacedDocumentPhase,
 ): number | null {
-  const match =
-    /^\[(?<messagePhase>[a-z-]+)\] \/127\.0\.0\.1:\d+(?<pathnameAndSearch>\/v1\/workspaces\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[A-Za-z0-9_./?=&%-]+) due to access control checks\.$/u.exec(
-      pageError.message,
-    );
-  const pathnameAndSearch = match?.groups?.pathnameAndSearch;
-  if (pathnameAndSearch === undefined || match?.groups?.messagePhase !== phase) return null;
+  const error = webKitAccessControlError(pageError.message);
+  if (error?.phase !== phase) return null;
+  const { pathnameAndSearch } = error;
   const matchingTerminalIndexes = acceptedRequestTerminals
     .flatMap((terminal, index) => {
       const distance = Math.abs(pageError.observedAt - terminal.observedAt);
@@ -1626,23 +1664,36 @@ function optionalWebKitAccessControlPageErrors(
   // no terminal may authorize a second error. Playwright delivers renderer
   // page errors and request terminals independently, so either can arrive first.
   // Duplicate, late, concurrent, or stale evidence keeps the strict ledger red.
+  // The one error without a terminal is the one that can't have any: a read of
+  // the replaced document that Playwright never reported as a request.
   const available = problems.acceptedRequestTerminals.map((terminal, originalIndex) => ({
     originalIndex,
     terminal,
   }));
-  const candidates: Array<{ terminalIndex: number; message: string }> = [];
+  const candidates: Array<{ terminalIndex: number | null; message: string }> = [];
   for (const pageError of problems.pageErrorEvidence) {
     const availableIndex = correlatedWebKitAccessControlTerminalIndex(
       pageError,
       available.map(({ terminal }) => terminal),
       phase,
     );
-    if (availableIndex === null) return [];
+    if (availableIndex === null) {
+      const error = webKitAccessControlError(pageError.message);
+      if (
+        pageError.unreportedReadOfReplacedDocument !== true ||
+        error?.phase !== phase ||
+        available.some(({ terminal }) => terminal.pathnameAndSearch === error.pathnameAndSearch)
+      ) {
+        return [];
+      }
+      candidates.push({ terminalIndex: null, message: pageError.message });
+      continue;
+    }
     const [matched] = available.splice(availableIndex, 1);
     if (!matched) return [];
     candidates.push({ terminalIndex: matched.originalIndex, message: pageError.message });
   }
-  const terminalIndexes = candidates.map(({ terminalIndex }) => terminalIndex);
+  const terminalIndexes = candidates.flatMap(({ terminalIndex }) => terminalIndex ?? []);
   for (const terminalIndex of [...terminalIndexes].sort((left, right) => right - left)) {
     problems.acceptedRequestTerminals.splice(terminalIndex, 1);
   }
@@ -2477,7 +2528,14 @@ async function openResponsiveAccountMenu(
   return opened;
 }
 
-async function closeResponsiveAccountMenu(page: Page, width: number): Promise<void> {
+async function closeResponsiveAccountMenu(
+  page: Page,
+  problems: BrowserProblems,
+  width: number,
+): Promise<void> {
+  // The open menu reads the person's usage, and closing it cancels that read
+  // on purpose. Let it finish first, so any aborted request is a real problem.
+  await waitForFiniteReadQuiescence(problems);
   await page.keyboard.press("Escape");
   if (width < 1_024) {
     await page.getByRole("button", { name: "Close navigation" }).click();
@@ -2947,6 +3005,25 @@ async function captureResponsiveEvidence(
   }
 }
 
+/**
+ * Open the signed-in start page and wait until its own usage read is answered.
+ * Startup has gaps longer than the quiet window, so quiescence alone can pass
+ * before the page mounts. A menu opened then repeats the composer's usage read,
+ * which the app cancels once the first answer says there is no limit.
+ */
+async function openEvidenceStartPage(page: Page): Promise<void> {
+  const usageRead = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/v1/workspaces/${alpha.workspaceId}/usage/me`,
+  );
+  await Promise.all([
+    usageRead,
+    page.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
+      waitUntil: "domcontentloaded",
+    }),
+  ]);
+}
+
 async function captureResponsiveEvidenceInBrowser(
   browser: Browser,
   storageState: Awaited<ReturnType<BrowserContext["storageState"]>>,
@@ -2973,9 +3050,7 @@ async function captureResponsiveEvidenceInBrowser(
     const evidenceProblems = observeBrowser(evidencePage);
     setBrowserPhase(evidenceProblems, "responsive-evidence-bootstrap");
     try {
-      await evidencePage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-        waitUntil: "domcontentloaded",
-      });
+      await openEvidenceStartPage(evidencePage);
       await evidencePage.evaluate((theme) => {
         document.documentElement.setAttribute("data-og-theme", theme);
       }, capture.scheme);
@@ -2997,7 +3072,7 @@ async function captureResponsiveEvidenceInBrowser(
         fullPage: true,
       });
       expect(screenshot.readUInt32BE(16)).toBe(capture.width);
-      await closeResponsiveAccountMenu(evidencePage, capture.width);
+      await closeResponsiveAccountMenu(evidencePage, evidenceProblems, capture.width);
       // Menu open/close and accessibility inspection can trigger ordinary
       // routed refreshes after the initial bootstrap has already settled.
       // Close that second finite-read window before applying the strict final
@@ -3021,9 +3096,7 @@ async function captureResponsiveEvidenceInBrowser(
   const forcedColorsProblems = observeBrowser(forcedColorsPage);
   setBrowserPhase(forcedColorsProblems, "responsive-evidence-bootstrap");
   try {
-    await forcedColorsPage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-      waitUntil: "domcontentloaded",
-    });
+    await openEvidenceStartPage(forcedColorsPage);
     await forcedColorsPage.evaluate(() => {
       document.documentElement.setAttribute("data-og-theme", "light");
     });
@@ -3045,7 +3118,7 @@ async function captureResponsiveEvidenceInBrowser(
       fullPage: true,
     });
     expect(forcedColorsScreenshot.readUInt32BE(16)).toBe(768);
-    await closeResponsiveAccountMenu(forcedColorsPage, 768);
+    await closeResponsiveAccountMenu(forcedColorsPage, forcedColorsProblems, 768);
     await waitForFiniteReadQuiescence(forcedColorsProblems);
     await expectNoBrowserProblems(forcedColorsProblems);
   } finally {
@@ -3061,9 +3134,7 @@ async function captureResponsiveEvidenceInBrowser(
   const zoomPage = await zoom.newPage();
   const zoomProblems = observeBrowser(zoomPage);
   setBrowserPhase(zoomProblems, "responsive-evidence-bootstrap");
-  await zoomPage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await openEvidenceStartPage(zoomPage);
   await waitForFiniteReadQuiescence(zoomProblems);
   await openResponsiveAccountMenu(zoomPage, alpha.displayName, 384);
   await expectNoHorizontalOverflow(zoomPage);
@@ -3089,9 +3160,7 @@ async function captureResponsiveEvidenceInBrowser(
   const touchPage = await touch.newPage();
   const touchProblems = observeBrowser(touchPage);
   setBrowserPhase(touchProblems, "responsive-evidence-bootstrap");
-  await touchPage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await openEvidenceStartPage(touchPage);
   await waitForFiniteReadQuiescence(touchProblems);
   const touchTrigger = accountMenuTrigger(touchPage, alpha.displayName);
   await touchPage.getByRole("button", { name: "Open navigation" }).tap();
@@ -3152,11 +3221,13 @@ async function delayedWorkspaceResponse(page: Page, oldActorEpoch: string) {
     }
     await route.continue();
   };
-  await page.route("**/v1/workspaces", handler);
+  // The list is read in pages, so the address carries query parameters.
+  const workspaceList = (url: URL) => url.pathname === "/v1/workspaces";
+  await page.route(workspaceList, handler);
   return {
     intercepted,
     release,
-    dispose: () => page.unroute("**/v1/workspaces", handler),
+    dispose: () => page.unroute(workspaceList, handler),
   };
 }
 
@@ -4204,6 +4275,53 @@ describe("provider-neutral browser account acceptance", () => {
         "independent-set-after-other-logout-all",
       ),
     ).toEqual([]);
+    // A read the outgoing document started once its reload was under way was
+    // never reported as a request, so it has no terminal. Only that evidence,
+    // in that phase, stands in for one.
+    const unreportedRead = {
+      message:
+        "[independent-set-after-other-logout-all] /127.0.0.1:29041/v1/workspaces/b5b5cb8f-1c47-4729-bdce-45a70fe50775/channels due to access control checks.",
+      observedAt: 330,
+      unreportedReadOfReplacedDocument: true,
+    };
+    const independentReloadErrors = (
+      pageErrorEvidence: BrowserProblems["pageErrorEvidence"],
+      acceptedRequestTerminals: BrowserProblems["acceptedRequestTerminals"] = [],
+      phase: WebKitReplacedDocumentPhase = "independent-set-after-other-logout-all",
+    ) =>
+      optionalWebKitAccessControlPageErrors(
+        { acceptedRequestTerminals, pageErrorEvidence },
+        "webkit",
+        phase,
+      );
+    expect(independentReloadErrors([unreportedRead])).toEqual([unreportedRead.message]);
+    expect(
+      independentReloadErrors(
+        [independentReloadPageError, unreportedRead],
+        [independentReloadCancellation],
+      ),
+    ).toEqual([independentReloadPageError.message, unreportedRead.message]);
+    expect(
+      independentReloadErrors([
+        { message: unreportedRead.message, observedAt: unreportedRead.observedAt },
+      ]),
+    ).toEqual([]);
+    expect(
+      independentReloadErrors([unreportedRead], [], "slot-revocation-reauthentication"),
+    ).toEqual([]);
+    // A terminal for the same read, however stale, must explain it itself.
+    expect(
+      independentReloadErrors(
+        [unreportedRead],
+        [
+          {
+            ...independentReloadCancellation,
+            observedAt: 330 + WEBKIT_PAGE_ERROR_TERMINAL_MATCH_WINDOW_MS + 1,
+            pathnameAndSearch: "/v1/workspaces/b5b5cb8f-1c47-4729-bdce-45a70fe50775/channels",
+          },
+        ],
+      ),
+    ).toEqual([]);
     expect(
       requestFailureProblem({
         ...crossTabBootstrapRead,
@@ -4398,7 +4516,14 @@ describe("provider-neutral browser account acceptance", () => {
         dispatchPhase: "cross-slot-deep-link",
       }),
     ).toBe(true);
+    // The inbox polls, so one can be on its way at the moment of signing out.
+    const inboxPoll = { ...logoutAllRetirement, pathname: "/v1/inbox" };
+    expect(finiteReadMayRetireAfterLogoutAllAuthorityReset(inboxPoll)).toBe(true);
     for (const invalid of [
+      { ...inboxPoll, responseSeen: true },
+      { ...inboxPoll, startedAt: 201 },
+      { ...inboxPoll, requestSessionSetAuthorityHash: "c".repeat(64) },
+      { ...inboxPoll, pathname: "/v1/inbox/settings" },
       { ...logoutAllRetirement, method: "POST" },
       { ...logoutAllRetirement, actorEpoch: null },
       { ...logoutAllRetirement, actorEpoch: "new-neutral-epoch" },

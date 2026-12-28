@@ -187,11 +187,13 @@ export const runProcess: RunProcess = (file, args, options) =>
     let stderr = "";
     let partial = "";
     const timer = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs);
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
+    // Decoded as a stream: a character can be split across two chunks.
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (text: string) => {
+      stdout += text;
     });
-    child.stderr.on("data", (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
+    child.stderr.on("data", (text: string) => {
       stderr += text;
       partial += text;
       const lines = partial.split("\n");

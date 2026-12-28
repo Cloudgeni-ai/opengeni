@@ -12,9 +12,10 @@ import { notifyParentOfChildIdle, type NotifyServices } from "../parent-wake";
 
 /**
  * A child whose turn ended with nothing left to do reports its result to its
- * parent at once, before its own turn-end review work (the workspace capture
- * and recovery snapshot), instead of after it: that work can take minutes on
- * a large workspace, and the parent may be waiting on this result. This is
+ * parent at once, before its own turn-end work (credential cleanup, the
+ * workspace capture and the recovery snapshot), instead of after it: that work
+ * can take minutes on a large workspace or a sandbox that does not answer, and
+ * the parent may be waiting on this result. This is
  * the session workflow's own idle settlement (`markSessionIdle`), taken when
  * the workflow's peek after the turn would find the session idle: no work, no
  * held or due wait, and no active goal. A wait a later turn superseded is

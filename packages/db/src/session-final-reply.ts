@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { type Database, withWorkspaceRls, withWorkspaceSessionActivityRls } from "./database";
+import { type Database, withWorkspaceSessionActivityRls, readInWorkspace } from "./database";
 import * as schema from "./schema";
 
 /** Accepted goal authority plus causal turn facts, never the mutable goal head. */
@@ -60,7 +60,7 @@ export async function sessionTurnHasFinalReplyNudge(
   turnId: string,
   markerText: string,
 ): Promise<boolean> {
-  return withWorkspaceRls(db, workspaceId, async (scoped) => {
+  return readInWorkspace(db, workspaceId, async (scoped) => {
     const rows = await scoped
       .select({ id: schema.sessionHistoryItems.id })
       .from(schema.sessionHistoryItems)

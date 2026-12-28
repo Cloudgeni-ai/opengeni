@@ -185,6 +185,15 @@ export function requestBodyValidationHttpError(error: unknown): ApiHttpError | n
 }
 
 /**
+ * The `zValidator` hook: invalid input answers the API's error envelope, not
+ * the validator's own `{ success: false }` body.
+ */
+export function refuseInvalidJson(result: { success: boolean; error?: unknown }): void {
+  if (result.success) return;
+  throw requestValidationError(result.error as ZodError, "body", {});
+}
+
+/**
  * The public error for invalid client input, naming every offending field
  * (bounded), for a route that maps a `ZodError` from its input itself.
  */

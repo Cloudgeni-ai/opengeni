@@ -6,12 +6,15 @@ import AxeBuilder from "@axe-core/playwright";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { chromium, type Browser, type Locator, type Page } from "playwright";
-import { freePort } from "@opengeni/testing/compose";
-import { startProcess, type StartedProcess } from "@opengeni/testing/process";
+import {
+  BUILT_WEB_PREVIEW_TIMEOUT_MS,
+  startBuiltWebPreview,
+  type BuiltWebPreview,
+} from "./built-web-preview";
 
 let browser: Browser;
 let page: Page;
-let web: StartedProcess;
+let web: BuiltWebPreview;
 let url: string;
 const screenshots = process.env.OPENGENI_SESSION_USAGE_LIMIT_ARTIFACT_DIR;
 const pageErrors: string[] = [];
@@ -29,29 +32,14 @@ type Qa = {
 };
 
 beforeAll(async () => {
-  const port = Number(process.env.OPENGENI_SESSION_USAGE_LIMIT_PORT) || (await freePort());
-  url = `http://127.0.0.1:${port}/test/session-usage-limit.html`;
-  web = await startProcess(
-    [
-      "bun",
-      "run",
-      "vite",
-      "dev",
-      ".",
-      "--config",
-      "test/session-usage-limit.vite.config.ts",
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--strictPort",
-    ],
-    {
-      cwd: `${new URL("../..", import.meta.url).pathname}/apps/web`,
-      ready: async () => (await fetch(url).catch(() => null))?.ok === true,
-      timeoutMs: 45_000,
-    },
-  );
+  web = await startBuiltWebPreview({
+    config: "test/session-usage-limit.vite.config.ts",
+    page: "test/session-usage-limit.html",
+    ...(process.env.OPENGENI_SESSION_USAGE_LIMIT_PORT
+      ? { port: Number(process.env.OPENGENI_SESSION_USAGE_LIMIT_PORT) }
+      : {}),
+  });
+  url = web.url;
   browser = await chromium.launch({
     headless: true,
     ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH
@@ -64,7 +52,7 @@ beforeAll(async () => {
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await load();
   if (screenshots) await mkdir(screenshots, { recursive: true });
-}, 90_000);
+}, BUILT_WEB_PREVIEW_TIMEOUT_MS);
 
 afterAll(async () => {
   await Promise.allSettled([browser?.close(), web?.stop()]);

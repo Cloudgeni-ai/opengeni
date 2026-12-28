@@ -16,8 +16,6 @@ export {
 } from "./gh-gateway";
 export { repositoryIdentityCommandLines } from "./repository-identity";
 export {
-  gitProviderTokenRefreshCommand,
   gitCredentialBindingTokenRefreshCommand,
-  refreshGitProviderTokenFiles,
   refreshGitCredentialBindingTokenFiles,
 } from "./token-refresh";

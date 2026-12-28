@@ -37,6 +37,10 @@ const { registerClaudeSubscriptionAccountRoutes } =
   await import("../src/routes/claude-subscription-accounts");
 const { registerClaudeSubscriptionOAuthRoutes } =
   await import("../src/routes/claude-subscription-oauth");
+const { completeClaudeSubscriptionOAuth, startClaudeSubscriptionOAuth } =
+  await import("../src/claude-subscription-oauth");
+const { administratorQuestions } =
+  await import("../../../packages/db/test/helpers/one-connection-administrator");
 const { registerModelConnectionAccessRoutes } =
   await import("../src/routes/model-connection-access");
 const { subscriptionSettingsLockedHttpError } =
@@ -569,5 +573,39 @@ describe.skipIf(!realDb)("Claude routes on the shared core, as a managed browser
     expect(disconnected.status).toBe(200);
     const after = await browser(workspace(personalWorkspaceId, "/claude/accounts"));
     expect(JSON.stringify(after.body.accounts)).not.toContain(signedIn.body.accountId);
+  });
+
+  test("finishing a sign-in asks who administers before its transaction opens", async () => {
+    // One connection: a question inside the transaction can't be answered.
+    const one = opengeniDb.createDb(shared!.appUrl, { max: 1 });
+    try {
+      const deps = { db: one.db, settings } as never;
+      const scope = {
+        accountId: organizationId,
+        workspaceId: null,
+        actorSubjectId: ownerSubject,
+        browserSessionHash: "one-connection-browser",
+      };
+      signIn = { uuid: crypto.randomUUID(), email: "one-connection@example.test" };
+      const core = { connectedBySubjectId: ownerSubject };
+      const started = await startClaudeSubscriptionOAuth(deps, scope, { scope: "workspace" }, core);
+      const state = new URL(started.authorizationUrl).searchParams.get("state");
+      let connected: unknown;
+      const questions = await administratorQuestions(one, async () => {
+        const result = await completeClaudeSubscriptionOAuth(
+          deps,
+          scope,
+          { attemptId: started.attemptId, code: `browser-code#${state}` },
+          async () => null,
+          claudeFetch,
+          core,
+        );
+        connected = result.connected;
+      });
+      expect(connected).toBe(true);
+      expect(new Set(questions)).toEqual(new Set(["answered"]));
+    } finally {
+      await one.close();
+    }
   });
 });

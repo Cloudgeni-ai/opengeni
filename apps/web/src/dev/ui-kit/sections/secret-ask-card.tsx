@@ -8,6 +8,7 @@ import {
 } from "@opengeni/react/session-ui";
 import { MessageTimeline } from "@opengeni/react";
 import type {
+  HumanInputNewSecretsVault,
   HumanInputQuestion,
   HumanInputSecretSaveTo,
   HumanInputSecretSpec,
@@ -47,6 +48,7 @@ function AskCard({
   allowedSaveTo,
   submitting,
   allowSkip = true,
+  newVault,
 }: {
   id: string;
   prompt: string;
@@ -54,6 +56,8 @@ function AskCard({
   allowedSaveTo?: HumanInputSecretSaveTo[];
   submitting?: boolean;
   allowSkip?: boolean;
+  /** The connected vault chosen for new secrets, and why it can't be used. */
+  newVault?: Omit<HumanInputNewSecretsVault, "questionIds">;
 }) {
   return (
     <HumanInputForm
@@ -62,6 +66,7 @@ function AskCard({
         questions: [question(id, prompt, spec)],
         allowSkip,
         expiresAt: null,
+        ...(newVault ? { newSecretsVault: { ...newVault, questionIds: [id] } } : {}),
       }}
       autoFocus={false}
       allowedSaveTo={allowedSaveTo}
@@ -391,6 +396,26 @@ export default function SecretAskCardSection() {
                 />
               </Drive>
             </SecretsUiProvider>
+          </StateCell>
+          <StateCell label="Chosen vault for new secrets" align="stretch">
+            <AskCard
+              id="new-vault"
+              prompt="Your GitHub password"
+              spec={{ item: "GitHub" }}
+              newVault={{ name: "Bitwarden", problem: null }}
+            />
+          </StateCell>
+          <StateCell
+            label="Chosen vault can't be used"
+            align="stretch"
+            note="Said before anything is typed."
+          >
+            <AskCard
+              id="new-vault-problem"
+              prompt="Your GitHub password"
+              spec={{ item: "GitHub" }}
+              newVault={{ name: "Bitwarden", problem: "not_available_here" }}
+            />
           </StateCell>
           <StateCell label="Sending" align="stretch">
             <Drive type="kit-example-value">

@@ -1,9 +1,35 @@
 import type ExcelJS from "exceljs";
 import type { Worksheet } from "../spreadsheet";
 import { normalizeSpreadsheetImageConfig } from "../spreadsheet-image";
+import { EXCEL_MAX_COLUMNS, EXCEL_MAX_ROWS } from "../spreadsheet-address";
 import type { SpreadsheetImageConfig } from "../spreadsheet-types";
 import { copyArrayBuffer } from "./cell-values";
 import { securityError } from "./package-parts";
+
+type ExcelAnchor = {
+  worksheet: unknown;
+  readonly nativeRow: number;
+  readonly nativeCol: number;
+  readonly row: number;
+  readonly col: number;
+};
+
+/** Reads sizes without creating rows or columns, as ExcelJS would up to the anchor. */
+function boundAnchor(
+  anchor: ExcelAnchor,
+  sheet: ExcelJS.Worksheet,
+  lastRow: number,
+  lastCol: number,
+): void {
+  if (anchor.nativeRow > lastRow || anchor.nativeCol > lastCol) {
+    throw securityError("Spreadsheet picture lies outside the worksheet", "invalid-package");
+  }
+  const columns = (sheet as unknown as { _columns?: Array<ExcelJS.Column | undefined> })._columns;
+  anchor.worksheet = {
+    getColumn: (number: number) => columns?.[number - 1],
+    getRow: (number: number) => sheet.findRow(number),
+  };
+}
 
 export function importImages(
   source: ExcelJS.Workbook,
@@ -12,12 +38,16 @@ export function importImages(
 ): void {
   for (const image of sourceSheet.getImages()) {
     const media = source.getImage(Number(image.imageId));
-    if (!media?.buffer || !["png", "jpeg", "gif"].includes(media.extension)) continue;
+    // ExcelJS keeps the file's own extension, which can be the shorter JPEG one.
+    const extension = media?.extension.toLowerCase().replace(/^jpg$/, "jpeg") ?? "";
+    if (!media?.buffer || !["png", "jpeg", "gif"].includes(extension)) continue;
     const range = image.range as unknown as {
-      tl: { row: number; col: number };
-      br?: { row: number; col: number };
+      tl: ExcelAnchor;
+      br?: ExcelAnchor;
       ext?: { width: number; height: number };
     };
+    boundAnchor(range.tl, sourceSheet, EXCEL_MAX_ROWS - 1, EXCEL_MAX_COLUMNS - 1);
+    if (range.br) boundAnchor(range.br, sourceSheet, EXCEL_MAX_ROWS, EXCEL_MAX_COLUMNS);
     const fromRow = Math.max(0, Math.floor(range.tl.row));
     const fromCol = Math.max(0, Math.floor(range.tl.col));
     const rowOffsetPx = Math.max(0, (range.tl.row - fromRow) * worksheet.rowHeight(fromRow));
@@ -34,7 +64,7 @@ export function importImages(
     );
     worksheet.images.add({
       blob: copyArrayBuffer(media.buffer),
-      contentType: media.extension === "jpeg" ? "image/jpeg" : `image/${media.extension}`,
+      contentType: `image/${extension}`,
       anchor: {
         from: {
           row: fromRow,

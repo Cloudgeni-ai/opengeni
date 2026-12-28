@@ -80,6 +80,7 @@ import {
   validateCadence,
   nextRuns,
   parseCadence,
+  withoutPassedEnd,
 } from "./cadence-model";
 
 const SelectContainedPortal = containedPortal(SelectPrimitive.Portal);
@@ -1332,8 +1333,14 @@ function RuleDetails({
                       every: Math.min(rule.every, UNIT_LIMITS.days),
                       unit,
                       time: rule.time ?? DEFAULT_CADENCE_TIME,
+                      endAt: rule.endAt,
                     }
-                  : { frequency: "interval", every: Math.min(rule.every, UNIT_LIMITS[unit]), unit },
+                  : {
+                      frequency: "interval",
+                      every: Math.min(rule.every, UNIT_LIMITS[unit]),
+                      unit,
+                      endAt: rule.endAt,
+                    },
               )
             }
             className="w-[6.5rem]"
@@ -1665,8 +1672,9 @@ export function CadencePicker({
 
   const parts: PartProps = {
     value,
-    update: (rule) => onChange({ ...value, rule }),
-    updateZone: (timeZone) => onChange({ ...value, timeZone }),
+    update: (rule) => onChange({ ...value, rule: withoutPassedEnd(rule, now) }),
+    updateZone: (timeZone) =>
+      onChange({ ...value, timeZone, rule: withoutPassedEnd(value.rule, now) }),
     issue,
     issueId,
     now,

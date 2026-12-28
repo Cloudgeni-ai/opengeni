@@ -91,6 +91,12 @@ it does not require another **Authorize connection** click. The original dialog
 polls the durable attempt and refreshes repository state only after completion.
 Blocked popups leave the selection uncommitted so the user can retry.
 
+Each owner sign-in in this dialog must finish in the browser that started it, or
+in a browser signed in to Opengeni as the same person when it was started from
+the desktop app or a native client (see "OAuth states are bound to the browser
+that started them" in `docs/integrations-design.md`). Starts by API keys and
+host products are not bound.
+
 The selected installation then receives a second, exact fresh GitHub user
 authorization immediately before binding. The second pass is deliberate: no
 GitHub user token is persisted between discovery and selection, and authority is
@@ -228,6 +234,13 @@ starts a durable attempt and mints the authorization link at that moment, and
 **Repositories** fetches a fresh `configureUrl` before navigating. The dialog
 host lives outside the repository menu, because the menu closes when the
 authorization popup takes focus.
+
+On a managed deployment, only the person who asked for a link can finish it. A
+colleague who opens it gets a 403 page, and nothing is connected; they need to
+start their own. When an agent posts the link, that person is whoever sent the
+message the agent is working on. Links requested with an API key, by a service,
+for an external user or by agent work that no person started (such as some
+schedules) name no person, so whoever shares the link decides who may use it.
 
 The browser-navigation routes (`/github/connect`, `/github/setup`,
 `/github/install/callback`, `/github/oauth/callback`,

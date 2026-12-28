@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "postcss";
 import {
   STOCK_COLOR_TOKENS,
   contrastRatio,
@@ -133,6 +134,62 @@ describe("host surfaces", () => {
   });
 });
 
+describe("tokens built from the host's surfaces", () => {
+  // A var() resolves where it is declared. A token that tokens.css builds from
+  // a surface has to be declared again on the root that replaces the surface,
+  // or it keeps the page's stock color inside the chat.
+  const declared = (selector: string) => {
+    const values: Record<string, string> = {};
+    parse(readFileSync(join(import.meta.dir, "../styles/tokens.css"), "utf8")).walkRules((rule) => {
+      if (rule.selector.replace(/\s+/g, " ") !== selector) return;
+      rule.walkDecls(/^--og-/, (declaration) => {
+        values[declaration.prop] = declaration.value;
+      });
+    });
+    return values;
+  };
+
+  test.each([
+    ["dark", ":root", "rgb(40, 36, 32)"],
+    ["light", '[data-og-theme="light"], .og-light', "rgb(250, 246, 240)"],
+  ] as const)("the %s root declares every one again", (theme, selector, background) => {
+    const embed = mount(
+      `<div data-og-theme="${theme}" style="background-color: ${background}"><div data-embed></div></div>`,
+    );
+    const style = resolveHostThemeState(embed, "auto", "host").style ?? {};
+    const replaced = Object.keys(hostSurfaceStyle(theme, { r: 0, g: 0, b: 0 }));
+    const built = Object.entries(declared(selector)).filter(([, value]) =>
+      replaced.some((token) => value.includes(`var(${token})`)),
+    );
+    expect(built.map(([token]) => token)).toContain("--og-logo-ink-plate");
+    expect(Object.fromEntries(built.map(([token]) => [token, style[token]]))).toEqual(
+      Object.fromEntries(built),
+    );
+  });
+
+  test("no component or stylesheet reads Tailwind's copy of a color", () => {
+    // In a host that compiles the source with Tailwind, `--color-og-*` is
+    // resolved once on `:root` and keeps the stock color inside the chat.
+    // Utilities (`bg-og-surface-1`) are inlined; written out, a value has to
+    // read `--og-color-*`.
+    const packageRoot = join(import.meta.dir, "..");
+    const readers = ["src", "styles"].flatMap((folder) =>
+      readdirSync(join(packageRoot, folder), { recursive: true, encoding: "utf8" })
+        .filter((file) => /\.(tsx?|css)$/.test(file))
+        .map((file) => join(folder, file))
+        .filter((file) => /var\(--color-og-/.test(readFileSync(join(packageRoot, file), "utf8"))),
+    );
+    expect(readers).toEqual([]);
+  });
+
+  test("a root that keeps the stock surfaces declares none of them", () => {
+    const embed = mount(
+      `<div data-og-theme="dark" style="background-color: rgb(40, 36, 32)"><div data-embed></div></div>`,
+    );
+    expect(resolveHostThemeState(embed, "auto", "theme").style).toBeNull();
+  });
+});
+
 describe("review regressions", () => {
   test("a stylesheet color-scheme does not outrank the painted background", () => {
     // tokens.css declares `:root { color-scheme: dark }` on Tailwind hosts.
@@ -179,62 +236,109 @@ describe("secondary text on blended host surfaces", () => {
     g: Math.round((top.g * percent + bottom.g * (100 - percent)) / 100),
     b: Math.round((top.b * percent + bottom.b * (100 - percent)) / 100),
   });
-  // canvas, bg, surface-1 and surface-2: the grounds text sits on.
+  // canvas, bg, surface-1 and surface-2: the grounds every text step sits on.
   const groundMix = { dark: [0, 0, 5, 8], light: [0, 0, 0, 5] } as const;
-  const textTokens = ["--og-color-fg-label", "--og-color-fg-muted", "--og-color-fg-subtle"];
+  // Surface 3 and the selected row; the hover wash goes over any ground above.
+  const raisedMix = { dark: [12, 15], light: [8, 9] } as const;
+  const wash = { dark: 8, light: 6 } as const;
+  type Theme = "dark" | "light";
+  const stock = (token: string, theme: Theme) =>
+    parseTokenColor(STOCK_COLOR_TOKENS[token]![theme === "dark" ? 0 : 1])!;
+  const steps = ["--og-color-fg-subtle", "--og-color-fg-muted", "--og-color-fg-label"] as const;
 
-  function worstContrast(theme: "dark" | "light", background: Rgb, ink: Rgb): number {
-    const fg = parseTokenColor(STOCK_COLOR_TOKENS["--og-color-fg"]![theme === "dark" ? 0 : 1])!;
+  /** What each step is painted on: subtle text is muted on a raised fill. */
+  function surfacesFor(token: string, theme: Theme, background: Rgb): Rgb[] {
+    const fg = stock("--og-color-fg", theme);
+    const grounds = groundMix[theme].map((percent) => mix(fg, percent, background));
+    if (token === "--og-color-fg-subtle") return grounds;
+    return [
+      ...grounds,
+      ...raisedMix[theme].map((percent) => mix(fg, percent, background)),
+      ...grounds.map((ground) => mix(fg, wash[theme], ground)),
+    ];
+  }
+
+  function worstContrast(token: string, theme: Theme, background: Rgb, ink: Rgb): number {
     return Math.min(
-      ...groundMix[theme].map((percent) => contrastRatio(ink, mix(fg, percent, background))),
+      ...surfacesFor(token, theme, background).map((ground) => contrastRatio(ink, ground)),
     );
   }
 
-  test("every secondary step meets AA on any background the theme blends from", () => {
-    for (let level = 0; level <= 255; level += 3) {
-      for (const tint of [
-        { r: level, g: level, b: level },
-        { r: level, g: Math.max(0, level - 2), b: Math.max(0, level - 4) },
-        { r: Math.max(0, level - 20), g: Math.max(0, level - 12), b: level },
-      ]) {
-        const theme = themeForBackground(tint);
-        const style = hostTextContrastStyle(theme, tint);
-        for (const token of textTokens) {
-          const ink = parseTokenColor(
-            style[token as `--${string}`] ?? STOCK_COLOR_TOKENS[token]![theme === "dark" ? 0 : 1]!,
-          )!;
-          const fg = parseTokenColor(
-            STOCK_COLOR_TOKENS["--og-color-fg"]![theme === "dark" ? 0 : 1],
-          )!;
-          // Only where the theme's own text can reach AA there at all.
-          if (worstContrast(theme, tint, fg) < 4.5) continue;
-          const ratio = worstContrast(theme, tint, ink);
-          expect([theme, tint, token, ratio >= 4.5]).toEqual([theme, tint, token, true]);
-        }
+  const hosts: Rgb[] = [];
+  for (let level = 0; level <= 255; level += 1) {
+    hosts.push(
+      { r: level, g: level, b: level },
+      { r: level, g: Math.max(0, level - 2), b: Math.max(0, level - 4) },
+      { r: Math.max(0, level - 20), g: Math.max(0, level - 12), b: level },
+    );
+  }
+
+  test("every step meets AA where it is used, or is the theme's own text color", () => {
+    for (const host of hosts) {
+      const theme = themeForBackground(host);
+      const style = hostTextContrastStyle(theme, host);
+      const fg = stock("--og-color-fg", theme);
+      for (const token of steps) {
+        const own = style[token];
+        const ink = own ? parseTokenColor(own)! : stock(token, theme);
+        const best = worstContrast(token, theme, host, fg);
+        const ratio = worstContrast(token, theme, host, ink);
+        const where = [theme, host, token];
+        if (best >= 4.5) expect([...where, ratio >= 4.5]).toEqual([...where, true]);
+        else expect([...where, contrastRatio(ink, fg)]).toEqual([...where, 1]);
       }
     }
   });
 
-  test("a warm dark host lifts the subtle step just enough and leaves the rest", () => {
-    const style = hostTextContrastStyle("dark", { r: 42, g: 40, b: 38 });
-    expect(Object.keys(style)).toEqual(["--og-color-fg-subtle"]);
-    const subtle = parseTokenColor(style["--og-color-fg-subtle"]!)!;
-    const ratio = worstContrast("dark", { r: 42, g: 40, b: 38 }, subtle);
-    expect(ratio).toBeGreaterThanOrEqual(4.5);
-    expect(ratio).toBeLessThan(4.7);
-    // Still a quieter step than muted.
-    const muted = parseTokenColor(STOCK_COLOR_TOKENS["--og-color-fg-muted"]![0])!;
-    expect(contrastRatio(subtle, { r: 42, g: 40, b: 38 })).toBeLessThan(
-      contrastRatio(muted, { r: 42, g: 40, b: 38 }),
-    );
+  test("a mid-grey host takes the text color instead of an unreadable stock step", () => {
+    for (let level = 0x65; level <= 0x84; level += 1) {
+      const host = { r: level, g: level, b: level };
+      const theme = themeForBackground(host);
+      const style = hostTextContrastStyle(theme, host);
+      for (const token of steps) {
+        const ink = parseTokenColor(style[token]!)!;
+        // On the page itself. No text of either theme reads better there.
+        expect([level, token, contrastRatio(ink, host) >= 4]).toEqual([level, token, true]);
+      }
+    }
+  });
+
+  test("subtle stays quieter than muted, and muted than titles, where there is room", () => {
+    for (const host of hosts) {
+      const theme = themeForBackground(host);
+      const fg = stock("--og-color-fg", theme);
+      // Room: titles read at 7:1 or better on the most raised fill.
+      if (worstContrast("--og-color-fg", theme, host, fg) < 7) continue;
+      const style = hostTextContrastStyle(theme, host);
+      const [subtle, muted] = steps.map((token) =>
+        contrastRatio(style[token] ? parseTokenColor(style[token]!)! : stock(token, theme), host),
+      );
+      const title = contrastRatio(fg, host);
+      expect([theme, host, muted! / subtle! >= 1.08, title / muted! >= 1.25]).toEqual([
+        theme,
+        host,
+        true,
+        true,
+      ]);
+    }
+  });
+
+  test("a warm dark host lifts subtle and muted just enough and leaves labels", () => {
+    const host = { r: 42, g: 40, b: 38 };
+    const style = hostTextContrastStyle("dark", host);
+    expect(Object.keys(style).sort()).toEqual(["--og-color-fg-muted", "--og-color-fg-subtle"]);
+    for (const token of ["--og-color-fg-muted", "--og-color-fg-subtle"] as const) {
+      const ratio = worstContrast(token, "dark", host, parseTokenColor(style[token]!)!);
+      expect(ratio).toBeGreaterThanOrEqual(4.5);
+      expect(ratio).toBeLessThan(4.7);
+    }
   });
 
   test("stock-like hosts keep the stock steps, and a host's own step is kept", () => {
     expect(hostTextContrastStyle("dark", { r: 20, g: 20, b: 20 })).toEqual({});
     expect(hostTextContrastStyle("light", { r: 255, g: 255, b: 255 })).toEqual({});
-    expect(
-      hostTextContrastStyle("dark", { r: 42, g: 40, b: 38 }, { "--og-color-fg-subtle": "#777777" }),
-    ).toEqual({});
+    const own = { "--og-color-fg-subtle": "#777777", "--og-color-fg-muted": "#888888" };
+    expect(hostTextContrastStyle("dark", { r: 42, g: 40, b: 38 }, own)).toEqual({});
   });
 
   test("the resolved host theme carries the lifted step", () => {

@@ -32,19 +32,6 @@ export const GovernedLearningDecisionReason = /* @__PURE__ */ defineSchema(() =>
 );
 export type GovernedLearningDecisionReason = z.infer<typeof GovernedLearningDecisionReason>;
 
-export const GovernedLearningDecisionFacts = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      effectiveMode: WorkspaceLearningMode,
-      confidenceBps: z.number().int().min(0).max(10_000),
-      conflictCount: z.number().int().min(0).max(GOVERNED_LEARNING_MAX_CONFLICT_COUNT),
-      stale: primitives.boolean,
-      revoked: primitives.boolean,
-    })
-    .strict(),
-);
-export type GovernedLearningDecisionFacts = z.infer<typeof GovernedLearningDecisionFacts>;
-
 export const GovernedLearningDecision = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -92,21 +79,6 @@ export const GovernedLearningEvaluationAttempt = /* @__PURE__ */ defineSchema(()
     .strict(),
 );
 export type GovernedLearningEvaluationAttempt = z.infer<typeof GovernedLearningEvaluationAttempt>;
-
-export const EvaluateGovernedLearningProposalRequest = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      operationId: primitives.uuid,
-      policySnapshotId: primitives.uuid,
-      proposalId: primitives.uuid,
-      claimId: primitives.uuid,
-      evidenceId: primitives.uuid,
-    })
-    .strict(),
-);
-export type EvaluateGovernedLearningProposalRequest = z.infer<
-  typeof EvaluateGovernedLearningProposalRequest
->;
 
 const sha256 = /* @__PURE__ */ defineSchema(() => primitives.string.regex(/^[0-9a-f]{64}$/));
 

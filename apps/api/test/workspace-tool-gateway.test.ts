@@ -19,12 +19,12 @@ import { createWorkspaceToolGateway, type ToolGatewayAuthorization } from "@open
 import { HTTPException } from "hono/http-exception";
 import { mcpOAuthConsentToolIdentities } from "../src/mcp-oauth";
 import {
-  allGatewayToolRefs,
   mcpRequestCalledToolNames,
   prepareWorkspaceToolGatewayForMcpRequest,
   workspaceToolGatewayDefinitionFilter,
   workspaceToolGatewayPreparationRefs,
 } from "../src/workspace-tool-gateway/prepare";
+import { allGatewayToolRefs } from "../src/workspace-tool-gateway/tool-refs";
 import {
   buildWorkspaceToolGatewayMcpServer,
   approveWorkspaceToolGatewayCall,

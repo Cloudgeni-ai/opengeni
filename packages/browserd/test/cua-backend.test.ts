@@ -8,13 +8,9 @@ import {
 } from "@opengeni/contracts";
 import { ComputerInteractionController } from "@opengeni/interaction";
 import type { ToolResult } from "@trycua/cua-driver";
-import {
-  ambiguityForRefs,
-  CuaComputerBackend,
-  menuBarStep,
-  menuRefusal,
-  namedOperation,
-} from "../src/cua/backend";
+import { ambiguityForRefs, namedOperation } from "../src/cua/backend/named-steps";
+import { CuaComputerBackend } from "../src/cua/backend";
+import { menuBarStep, menuRefusal } from "../src/cua/backend/menu-bar";
 import { desktopInputLease } from "../src/cua/desktop-input-lease";
 import { ComputerDriver } from "../src/computer-driver";
 import {

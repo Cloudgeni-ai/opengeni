@@ -107,7 +107,12 @@ async function insertProjectChats(grant: Grant, channelId: string, count: number
 }
 
 /** Lists the folded project page and counts the rows its statement reads. */
-async function projectPage(grant: Grant, channelId: string, limit: number) {
+async function projectPage(
+  grant: Grant,
+  channelId: string,
+  limit: number,
+  options: { sortBy?: "createdAt"; archivedOnly?: boolean } = {},
+) {
   await shared.admin`analyze sessions`;
   await shared.admin`analyze session_event_cursors`;
   captured = undefined;
@@ -118,6 +123,7 @@ async function projectPage(grant: Grant, channelId: string, limit: number) {
     scheduledRuns: "group",
     includePinned: false,
     limit,
+    ...options,
   });
   const query = captured as { query: string; parameters: unknown[] } | undefined;
   if (!query) throw new Error("Folded page query was not captured");
@@ -245,4 +251,14 @@ test("a folded page of a large project reads its runs, not every chat in it", as
   // and their cursor rows; without the index, every project chat's entry in
   // `sessions_workspace_channel_idx`. With both, the project's 20 runs.
   expect(headRows).toBeLessThan(200);
+
+  // Whether a chat is archived or pinned must not be priced as a lookup per
+  // row: then a creation page sorts every chat in the project instead of
+  // reading its first 50 in order, and Archived rereads each root by key.
+  const created = await projectPage(grant, project.id, 50, { sortBy: "createdAt" });
+  expect(created.page.sessions).toHaveLength(50);
+  expect(created.sessionRows).toBeLessThan(500);
+  const archived = await projectPage(grant, project.id, 50, { archivedOnly: true });
+  expect(archived.page.sessions).toHaveLength(0);
+  expect(archived.sessionRows).toBeLessThan(500);
 }, 180_000);

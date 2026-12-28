@@ -12,7 +12,7 @@ import {
   withWorkspaceRls,
 } from "@opengeni/db";
 import { rawRows, type Database } from "../../../packages/db/src/database";
-import { lockSessionEventWriteRows } from "../../../packages/db/src/session-control";
+import { lockSessionEventWriteRows } from "../../../packages/db/src/session-control/write-lock";
 import { writerApplicationName } from "../../../packages/db/src/application-name";
 
 let shared: SharedTestDatabase;

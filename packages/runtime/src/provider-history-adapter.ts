@@ -1,6 +1,6 @@
 import { collapseRepeatedSessionGoalContexts } from "@opengeni/contracts";
 import { isAnthropicWebSearchItem } from "./anthropic-web-search";
-import { TURN_OPERATIONAL_NOTICE_PREFIX } from "./context-compaction";
+import { TURN_OPERATIONAL_NOTICE_PREFIX } from "./compaction/constants";
 import {
   claudeSignedThinkingBlock,
   claudeThinkingSecret,

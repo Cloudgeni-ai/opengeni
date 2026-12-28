@@ -4,6 +4,7 @@ import type { WorkspaceInsightsSnapshot } from "@opengeni/contracts";
 import type { Database } from "./database";
 import { rlsContextForWorkspace, withRlsContext } from "./database";
 import { withActivityProjection } from "./insights-activity-maintenance";
+import { othersPrivateSlackChatSql } from "./sessions/private-slack";
 import type {
   ModelCallFactAggregateRow,
   ModelCallFactSeriesAggregate,
@@ -13,6 +14,15 @@ import type {
   RootSessionDriverRow,
   ScheduleFactAggregate,
 } from "./insights";
+
+/** A joined chat's title, or null when it is somebody else's private Slack chat. */
+const visibleTitle = (chat: "root" | "session") => {
+  const column = (name: string) => sql.raw(`${chat}.${name}`);
+  return sql`case when ${othersPrivateSlackChatSql(
+    { workspaceId: column("workspace_id"), rootSessionId: column("root_session_id") },
+    "rls_actor",
+  )} then null else ${column("title")} end`;
+};
 
 export type WorkspaceInsightsModelBundleInput = {
   workspaceId: string;
@@ -501,7 +511,7 @@ async function modelBundle(
           limit ${INSIGHTS_ROOT_DRIVER_LIMIT + 1}
         ) aggregate
       ), current_root_titled as (
-        select current_root_rows.*, root.title
+        select current_root_rows.*, ${visibleTitle("root")} as title
         from current_root_rows
         left join sessions root
           on root.workspace_id = ${input.workspaceId}::uuid
@@ -567,7 +577,7 @@ async function modelBundle(
           on channel.workspace_id = ${input.workspaceId}::uuid
           and channel.id = project_row.channel_id
       ), prior_root_rows as (
-        select prior.*, root.title
+        select prior.*, ${visibleTitle("root")} as title
         from prior_grouped prior
         inner join current_root_rows selected_root
           on selected_root.root_session_id = prior.root_session_id
@@ -593,7 +603,7 @@ async function modelBundle(
       ), recent_rows as (
         select
           fact.*,
-          session.title as session_title,
+          ${visibleTitle("session")} as session_title,
           session.nested_agent_depth as session_depth,
           row_number() over (order by fact.occurred_at desc, fact.id desc) as rn
         from recent_limited fact

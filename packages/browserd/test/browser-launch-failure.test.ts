@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { InteractionDefiniteDriverError } from "@opengeni/interaction";
 
-import { AgentBrowserCommandError } from "../src/runner";
-import { browserLaunchFailure } from "../src/supervisor";
+import { AgentBrowserCommandError } from "../src/runner/types";
+import { browserLaunchFailure } from "../src/supervisor/launch-failure";
 
 describe("browser launch failures", () => {
   test("a machine without Chrome is an explicit unsupported placement", () => {

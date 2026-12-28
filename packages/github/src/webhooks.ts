@@ -45,6 +45,10 @@ export type GitHubAppWebhookDeliveryAttempt = {
   /** The receiver's HTTP status; 0 when GitHub got no response. */
   statusCode: number;
   event: string;
+  /** The installation the delivery was for; null when it was for none. */
+  installationId?: number | null;
+  /** The repository the delivery was about; null when it was about none. */
+  repositoryId?: number | null;
 };
 
 /** An attempt as `listGitHubAppWebhookDeliveries` returns it: with its exact id. */
@@ -98,12 +102,19 @@ export async function listGitHubAppWebhookDeliveries(
       redelivery: item.redelivery === true,
       statusCode: typeof item.status_code === "number" ? item.status_code : 0,
       event: typeof item.event === "string" ? item.event : "",
+      installationId: githubNumericId(item.installation_id),
+      repositoryId: githubNumericId(item.repository_id),
     });
   }
   return { attempts, nextCursor: nextPageCursor(response.headers.get("link")) };
 }
 
 const DECIMAL_ID = /^\d{1,19}$/u;
+
+/** An installation or repository id from GitHub's delivery list (well inside 2^53), or null. */
+function githubNumericId(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
 
 /**
  * JSON whose integer `id` fields are kept as their exact decimal text: GitHub's

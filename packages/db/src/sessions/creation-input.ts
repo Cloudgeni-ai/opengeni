@@ -28,10 +28,8 @@ import type {
 } from "@opengeni/contracts";
 import type { CodeSearchDeploymentPolicy } from "@opengeni/contracts/code-search";
 import type { Database } from "../database";
-import {
-  type SessionCommandActor,
-  assertAgentCommandAuthorityInTransaction,
-} from "../session-control";
+import { type SessionCommandActor } from "../session-control/types";
+import { assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
 import {
   type FrozenTurnInitiator,
   UNATTRIBUTED_LEGACY_INITIATOR,
@@ -51,6 +49,7 @@ export async function frozenSessionCreatorForInsert(
     createdByContext?: TurnInitiatorContext;
     createdByActor?: AgentSessionCreationActor | null;
   },
+  read: { privateSubject?: true } = {},
 ): Promise<FrozenTurnInitiator> {
   if (!input.createdByActor) {
     return {
@@ -69,7 +68,13 @@ export async function frozenSessionCreatorForInsert(
     targetSessionId: input.createdByActor.sessionId,
     action: "message",
   });
-  return await frozenInitiatorForCommandActor(tx, input.workspaceId, input.createdByActor);
+  return await frozenInitiatorForCommandActor(
+    tx,
+    input.workspaceId,
+    input.createdByActor,
+    undefined,
+    read,
+  );
 }
 
 export type SessionCreateInput = {

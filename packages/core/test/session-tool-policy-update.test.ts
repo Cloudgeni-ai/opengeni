@@ -22,7 +22,7 @@ import {
   type Database,
   type DbClient,
 } from "@opengeni/db";
-import { updateSessionToolPolicy } from "../src/domain/sessions";
+import { updateSessionToolPolicy } from "../src/domain/sessions/tool-policy";
 import { resolveSessionFirstPartyMcpTools } from "@opengeni/config";
 
 const OPENGENI: ToolRef = { kind: "mcp", id: "opengeni" };

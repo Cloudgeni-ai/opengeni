@@ -126,8 +126,10 @@ export function withRepositoryAttachApproval(
         : await inner(asking(call, decision.removedEarlier));
     };
   return {
+    ...(policy.asksForSomeCalls ? { asksForSomeCalls: policy.asksForSomeCalls } : {}),
     ...(policy.preview ? { preview: prepareWith(policy.preview) } : {}),
     prepare: prepareWith(policy.prepare),
+    ...(policy.approvedEdits ? { approvedEdits: policy.approvedEdits } : {}),
     begin: async (call) => {
       if (!isAttach(call)) return await policy.begin(call);
       const decision = await outcome(call);

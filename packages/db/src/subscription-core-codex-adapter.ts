@@ -26,7 +26,11 @@ import {
   refreshCodexToken,
   type CodexUsagePayload,
 } from "@opengeni/codex";
-import type { SubscriptionCoreAdapter, SubscriptionQuota } from "@opengeni/subscriptions";
+import {
+  fetchWithinRotation,
+  type SubscriptionCoreAdapter,
+  type SubscriptionQuota,
+} from "@opengeni/subscriptions";
 import { withCodexTokenDeadline } from "./codex-token-resolver";
 import type { SubscriptionCoreProvider } from "./subscription-core/provider";
 import { projectCodexSubscriptionWait } from "./subscription-core-codex-wait-reason";
@@ -154,8 +158,10 @@ export function subscriptionCoreCodexAdapter(
     refresh: {
       windowMs: CODEX_REFRESH_WINDOW_MS,
       fallbackMs: CODEX_REFRESH_FALLBACK_MS,
-      async rotate(tokens) {
-        const next = await withCodexTokenDeadline(refresh(tokens.refreshToken));
+      async rotate(tokens, call) {
+        const next = await withCodexTokenDeadline(
+          refresh(tokens.refreshToken, fetchWithinRotation(globalThis.fetch, call)),
+        );
         const rotated = {
           accessToken: next.accessToken ?? tokens.accessToken,
           refreshToken: next.refreshToken ?? tokens.refreshToken,

@@ -71,7 +71,11 @@ export async function setSessionLastInputTokensForTurnAttempt(
   });
 }
 
-/** The caller owns the exact session/turn/attempt locks through commit. */
+/**
+ * The caller owns the exact session/turn/attempt locks through commit. The
+ * count is not activity: the response's own events stamp that. No index of
+ * this wide row contains the column, so the update can leave them all alone.
+ */
 export async function setSessionLastInputTokensInTransaction(
   tx: Database,
   fence: Extract<TurnAttemptEventFenceResult, { allowed: true }>,
@@ -79,10 +83,7 @@ export async function setSessionLastInputTokensInTransaction(
 ): Promise<void> {
   await tx
     .update(schema.sessions)
-    .set({
-      lastInputTokens,
-      updatedAt: new Date(),
-    })
+    .set({ lastInputTokens })
     .where(
       and(
         eq(schema.sessions.workspaceId, fence.workspace.id),

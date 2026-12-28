@@ -101,7 +101,9 @@ describe("Slack access-link browser acceptance", () => {
       expect(new URL(page.url()).searchParams.has("slack_link")).toBe(false);
       expect(
         await page.evaluate(() => ({
-          local: Object.values(localStorage),
+          local: Object.entries(localStorage)
+            .filter(([key]) => key !== "opengeni.managedSignIn")
+            .map(([, value]) => value),
           session: Object.values(sessionStorage),
         })),
       ).toEqual({ local: [], session: [] });
@@ -228,7 +230,9 @@ describe("Slack access-link browser acceptance", () => {
       expect(new URL(page.url()).hash).toBe("");
       expect(
         await page.evaluate(() => ({
-          local: Object.values(localStorage),
+          local: Object.entries(localStorage)
+            .filter(([key]) => key !== "opengeni.managedSignIn")
+            .map(([, value]) => value),
           session: Object.values(sessionStorage),
         })),
       ).toEqual({ local: [], session: [] });
@@ -270,12 +274,14 @@ describe("Slack access-link browser acceptance", () => {
       await expectVisible(page.getByRole("button", { name: "Cancel" }));
       expect(new URL(page.url()).searchParams.has("slack_link")).toBe(false);
       expect(new URL(page.url()).hash).toBe("");
-      // Signed in, the only stored value is the appearance sync baseline (account id
-      // and look); nothing from the access link.
+      // Signed in, the only stored values are the appearance sync baseline (account id
+      // and look) and the managed sign-in flag; nothing from the access link.
       expect(
         await page.evaluate(() => ({
           local: Object.entries(localStorage)
-            .filter(([key]) => key !== "opengeni.appearanceBaseline")
+            .filter(
+              ([key]) => key !== "opengeni.appearanceBaseline" && key !== "opengeni.managedSignIn",
+            )
             .map(([, value]) => value),
           session: Object.values(sessionStorage),
         })),

@@ -38,14 +38,10 @@ import { APIError } from "openai";
 import { failureOrigin, createObservability, type FailureOrigin } from "@opengeni/observability";
 import { CompactionProviderResponseError } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
-import {
-  agentRunFailurePayload,
-  compactionFailureTurnEventPayload,
-} from "../src/activities/agent-turn/errors";
-import {
-  runtimeMetricsHooksForObservability,
-  TurnLifecycleMetrics,
-} from "../src/observability-metrics";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { compactionFailureTurnEventPayload } from "../src/activities/agent-turn/errors/compaction";
+import { runtimeMetricsHooksForObservability } from "../src/observability-metrics/runtime-hooks";
+import { TurnLifecycleMetrics } from "../src/observability-metrics/turn-lifecycle";
 
 test("production quota payload excludes customer quota but keeps deployment quota and uncertain transport", () => {
   const quota = agentRunFailurePayload({
@@ -148,6 +144,15 @@ test("settlement uses frozen payer rather than external metering and actual term
         { type: "turn.failed", payload: { code: "provider_unavailable" } },
       ]),
     ).toBe("platform");
+    // The provider's own error event named the fault, as in provider_stream_failed.
+    expect(
+      settledTurnFailureOrigin(billing, "failed", [
+        {
+          type: "turn.failed",
+          payload: { code: "provider_unavailable", providerErrorCode: "server_error" },
+        },
+      ]),
+    ).toBe("customer_provider");
   }
 });
 

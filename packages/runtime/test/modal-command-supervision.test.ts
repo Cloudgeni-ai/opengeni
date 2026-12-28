@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { CommandSupervisionReceipt, ModalRouterProviderCommand } from "@opengeni/contracts";
-import type { ChannelASession } from "../src/sandbox/channel-a";
+import type { ChannelASession } from "../src/sandbox/channel-a/types";
 import { parseExecBannerExitCode, parseExecBannerSessionId } from "../src/sandbox/exec-banner";
 import {
   type ProviderCommandPersistence,
@@ -13,11 +13,9 @@ import {
 } from "../src/sandbox/provider-command-session";
 import { installModalCommandSession } from "../src/sandbox/providers/modal-command-session";
 import { ModalCommandStartPreDispatchUnavailableError } from "../src/sandbox/providers/modal-command-router-wire";
-import { isModalTaskExecStartPreDispatchUnavailableError } from "../src/sandbox/providers/modal";
-import {
-  RoutingSandboxSession,
-  RoutingBackendRecoveryRequiredError,
-} from "../src/sandbox/routing/routing-session";
+import { isModalTaskExecStartPreDispatchUnavailableError } from "../src/sandbox/providers/modal/exec-errors";
+import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import { RoutingBackendRecoveryRequiredError } from "../src/sandbox/routing/routing-session/errors";
 import { isProviderSandboxGoneDuringRoutedOperation } from "../src/sandbox/provider-errors";
 
 function fixture() {

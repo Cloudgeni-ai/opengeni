@@ -4,7 +4,7 @@ import {
   countWarmModalLeasesMissingInstance,
   modalOrphanCandidateStillUnowned,
   modalOrphanTerminationStillEligible,
-} from "../src/activities/sandbox-lease";
+} from "../src/activities/sandbox-lease/modal-orphans";
 
 const lease: LiveModalSandboxLeaseAttribution = {
   leaseId: "lease-1",

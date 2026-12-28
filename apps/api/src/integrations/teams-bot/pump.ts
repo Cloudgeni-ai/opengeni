@@ -631,18 +631,40 @@ export async function drainTeamsBotOnce(
   else inventoryCursors.delete(deps);
   for (const i of installations) {
     if (!teamsTenantEnabled(deps.settings, i.tenant_id)) continue;
-    const route = await claimTeamsRoute(deps.db, i);
-    if (!route) continue;
-    const renewal = setInterval(() => {
-      void renewTeamsRoute(deps.db, i, route).catch(() => false);
-    }, 30_000);
     try {
-      await drainRoute(deps, i, route, deliver, readRoster);
-    } finally {
-      clearInterval(renewal);
-      await releaseTeamsRoute(deps.db, i, route);
+      await drainInstallation(deps, i, deliver, readRoster);
+    } catch (error) {
+      // One organization's failure must not hold up the ones after it. The
+      // released route is claimed again on a later pass.
+      reportTeamsPumpFailure(deps, error);
     }
   }
+}
+
+async function drainInstallation(
+  deps: ApiRouteDeps,
+  i: TeamsInstallation,
+  deliver: TeamsSender,
+  readRoster: TeamsRosterReader,
+): Promise<void> {
+  const route = await claimTeamsRoute(deps.db, i);
+  if (!route) return;
+  const renewal = setInterval(() => {
+    void renewTeamsRoute(deps.db, i, route).catch(() => false);
+  }, 30_000);
+  try {
+    await drainRoute(deps, i, route, deliver, readRoster);
+  } finally {
+    clearInterval(renewal);
+    await releaseTeamsRoute(deps.db, i, route);
+  }
+}
+
+function reportTeamsPumpFailure(deps: ApiRouteDeps, error: unknown): void {
+  deps.observability?.error("Teams conversation processing failed", {
+    origin: "api",
+    errorClass: error instanceof Error ? error.name : "TeamsPumpError",
+  });
 }
 
 export function startTeamsBotPump(deps: ApiRouteDeps): () => void {
@@ -654,10 +676,7 @@ export function startTeamsBotPump(deps: ApiRouteDeps): () => void {
     try {
       await drainTeamsBotOnce(deps);
     } catch (error) {
-      deps.observability?.error("Teams conversation processing failed", {
-        origin: "api",
-        errorClass: error instanceof Error ? error.name : "TeamsPumpError",
-      });
+      reportTeamsPumpFailure(deps, error);
     } finally {
       running = false;
     }

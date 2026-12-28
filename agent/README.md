@@ -12,7 +12,7 @@ which installed machines and release tooling depend on. Older text in this
 directory that says "the agent" means the Runner.
 
 **How the control plane treats a Connected Machine** (canonical:
-[`../docs/architecture.md`](../docs/architecture.md) §3.8 and [`../AGENTS.md`](../AGENTS.md)):
+[`../docs/architecture.md`](../docs/architecture.md) §3.8 and [`../docs/rules/connected-machines.md`](../docs/rules/connected-machines.md)):
 a machine-targeted turn runs on this agent **directly** — the control plane
 establishes the session on the machine and does **not** create, lease, or bill a
 cloud box for it. It ships no durable Opengeni credential or platform Git setup,
@@ -35,6 +35,7 @@ never `git clone`s a repo onto the machine.
 | `opengeni-agent-platform` | Per-OS `Platform` + the `service` (systemd/launchd/SCM) renderer.                                                            |
 | `opengeni-agent-files-ffi` | Safe descriptor-based macOS ACL inspection for transactional writes; no desktop dependencies. |
 | `opengeni-agent-stream`   | Relay-edge stream transport + pty/framebuffer pumps.                                                                         |
+| `opengeni-agent-tls`      | The root certificates every connection trusts: the bundled ones together with the system's own.                              |
 | `opengeni-agent-update`   | Self-update: signed-manifest discovery, minisign+sha256 verify, atomic replace, rollback.                                    |
 | `opengeni-relay`          | The stateless stream-relay edge image.                                                                                       |
 
@@ -187,10 +188,13 @@ work. Removing one connection sends its own going-offline event and leaves every
 other link and command running.
 
 The control plane deliberately rotates each connection's short-lived NATS user
-JWT. That expected expiry reconnects immediately with the durable enrollment
-bearer; established op-stream commands detach, keep running, and replay any
-missed output after re-attachment. Full-jitter backoff is reserved for actual
-transport failures.
+JWT. Before it expires the agent opens a replacement pair of sockets, and the
+old control socket takes no new requests but answers those it was given before
+it closes, for at most three quarters of the time its credential has left. With
+an older server that does not report the expiry, the agent reconnects
+immediately once it happens, with the durable enrollment bearer. Established
+op-stream commands detach, keep running, and replay any missed output after
+re-attachment. Full-jitter backoff is reserved for actual transport failures.
 
 An authentication refusal pauses that connection's transport until credentials
 are renewed or the person reconnects. Failed renewal never re-enables the same

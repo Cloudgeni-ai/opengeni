@@ -29,7 +29,7 @@
  *   function variant offers `then`.
  */
 import type { Tool } from "@openai/agents";
-import { TurnSandboxCommandCancelledError } from "./sandbox/turn-tool-cancellation";
+import { TurnSandboxCommandCancelledError } from "./sandbox/turn-tool-cancellation/types";
 
 type FunctionTool = Extract<Tool<unknown>, { type: "function" }>;
 type Invoke = FunctionTool["invoke"];

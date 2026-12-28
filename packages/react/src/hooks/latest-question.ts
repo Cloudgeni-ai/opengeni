@@ -3,9 +3,9 @@ import { SESSION_EVENT_TYPES, type SessionEvent, type SessionTurn } from "@openg
 import type { EmbeddedSessionClientLike } from "../client";
 import {
   isTimelineUserQuestion,
-  isTurnExecutionEvidence,
   timelineQuestionPlacement,
-} from "../timeline/projection";
+} from "../timeline/projection/human-input";
+import { isTurnExecutionEvidence } from "../timeline/projection";
 import { type OpenGeniText } from "../messages/runtime";
 
 export type LatestQuestionOptions = {

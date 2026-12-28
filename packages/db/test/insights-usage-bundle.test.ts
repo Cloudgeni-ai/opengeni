@@ -4,17 +4,12 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
 import {
-  aggregateWarmSecondsByGroup,
   createDb,
   createSession,
   ensureManagedAccessForUser,
   getOrganizationPrivateSessionSettings,
   readWorkspaceInsightsUsageBundle,
   registerDbBinding,
-  sumUsageQuantityByDay,
-  sumUsageQuantityByHour,
-  sumUsageQuantityInRange,
-  sumUsageQuantitySinceForInsights,
   transitionSessionVisibility,
   updateOrganizationPrivateSessionSettings,
   withSessionRlsActorContext,
@@ -23,6 +18,13 @@ import {
   type WorkspaceInsightsUsageBundle,
   type WorkspaceInsightsUsageBundleInput,
 } from "../src";
+import {
+  aggregateWarmSecondsByGroup,
+  sumUsageQuantityByDay,
+  sumUsageQuantityByHour,
+  sumUsageQuantityInRange,
+  sumUsageQuantitySinceForInsights,
+} from "./insights-reference-reads";
 import { writerApplicationName } from "../src/application-name";
 import * as schema from "../src/schema";
 

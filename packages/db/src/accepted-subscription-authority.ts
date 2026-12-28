@@ -141,10 +141,6 @@ export async function receiverSubscriptionAuthorityV2InTransaction(
   return EMPTY_SUBSCRIPTION_AUTHORITY_V2;
 }
 
-/** The Codex name of the receiver's v2 value (kept for existing callers). */
-export const receiverCodexSubscriptionAuthorityV2InTransaction =
-  receiverSubscriptionAuthorityV2InTransaction;
-
 async function receiverAuthoritySourceInTransaction(
   db: Database,
   input: { workspaceId: string; sessionId: string },
@@ -365,53 +361,5 @@ export async function getScheduledTaskSubscriptionAuthority(
       return EMPTY_SUBSCRIPTION_AUTHORITY_V2;
     }
     return subscriptionAuthorityV2OrEmpty(frozen);
-  });
-}
-
-export async function getAcceptedSubscriptionParentAuthority(
-  db: Database,
-  provider: SubscriptionProvider,
-  workspaceId: string,
-  childSessionId: string,
-): Promise<FrozenSubscriptionExecutionAuthority> {
-  return withWorkspaceRls(db, workspaceId, async (tx) => {
-    const [child] = await tx
-      .select({
-        parentSessionId: schema.sessions.parentSessionId,
-        parentTurnId: schema.sessions.parentTurnId,
-      })
-      .from(schema.sessions)
-      .where(
-        and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, childSessionId)),
-      )
-      .limit(1);
-    if (!child?.parentSessionId || !child.parentTurnId)
-      return { snapshot: workspaceAuthority, subjectId: null };
-    const [turn] = await tx
-      .select({
-        id: schema.sessionTurns.id,
-        snapshot:
-          provider === "xai"
-            ? schema.sessionTurns.xaiProviderAccountAuthoritySnapshot
-            : schema.sessionTurns.claudeProviderAccountAuthoritySnapshot,
-        xaiProviderAccountAuthoritySnapshot:
-          schema.sessionTurns.xaiProviderAccountAuthoritySnapshot,
-        claudeProviderAccountAuthoritySnapshot:
-          schema.sessionTurns.claudeProviderAccountAuthoritySnapshot,
-        initiatingHumanSubjectId: schema.sessionTurns.initiatingHumanSubjectId,
-        initiatorKind: schema.sessionTurns.initiatorKind,
-        initiatorSubjectId: schema.sessionTurns.initiatorSubjectId,
-      })
-      .from(schema.sessionTurns)
-      .where(
-        and(
-          eq(schema.sessionTurns.workspaceId, workspaceId),
-          eq(schema.sessionTurns.sessionId, child.parentSessionId),
-          eq(schema.sessionTurns.id, child.parentTurnId),
-        ),
-      )
-      .limit(1);
-    if (!turn) throw new Error(`Parent turn not found for child session ${childSessionId}`);
-    return subscriptionExecutionAuthorityFromTurn(turn, provider);
   });
 }

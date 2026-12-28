@@ -22,6 +22,7 @@ import {
 } from "jose";
 import { createApp } from "../src/app";
 import { resetMcpAutoConnectCaches } from "../src/mcp-auto-connect";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* Auto-connect end to end through the real app and PostgreSQL.
 
@@ -142,6 +143,7 @@ async function person(app: App, name: string, verified = true) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ name, email, password }),
   });
+  await settleDeferredManagedAuthEmails();
   await shared.admin`update auth_users set email_verified = ${verified} where email = ${email}`;
   const signin = await app.request("/v1/auth/sign-in/email", {
     method: "POST",
@@ -728,10 +730,10 @@ describe("auto-connect, outbound: Opengeni connects members to an outside MCP ap
         audience: "https://auth.app.test",
         resource: "https://mcp.app.test/mcp",
       };
-      const renewal = () =>
+      const renewal = (settings = appSettings()) =>
         refreshIdJagConnectionCredential(
           client.db,
-          appSettings(),
+          settings,
           {
             accountId: organizationId,
             workspaceId,
@@ -743,6 +745,18 @@ describe("auto-connect, outbound: Opengeni connects members to an outside MCP ap
         );
       const renewed = await renewal();
       expect(renewed.credential).toMatchObject({ grant: "id_jag", connector_id: connector.id });
+      // ...a failure on our side to sign it is not the app's refusal, so the
+      // login is not ended by it...
+      for (const broken of [
+        { environmentsEncryptionKey: Buffer.alloc(32, 99).toString("base64") },
+        { publicBaseUrl: undefined },
+      ]) {
+        const unsigned = await renewal({ ...appSettings(), ...broken }).catch(
+          (error: unknown) => error,
+        );
+        expect(unsigned).toBeInstanceOf(Error);
+        expect((unsigned as Error).name).not.toBe("IdJagExchangeError");
+      }
       // ...and never once it is removed.
       const removed = await app.request(
         `/v1/organizations/${organizationId}/connectors/${connector.id}`,

@@ -6,7 +6,7 @@ import { defaultToolRegistry } from "./tool-renderers";
 import type { ToolRegistry } from "./registry";
 import { toolDisplayName } from "./tool-display-name";
 import { ToolKindIcon } from "./tool-icon";
-import { genericToolIconKind } from "./tool-presentation";
+import { genericToolIconKind } from "./tool-presentation/step-icons";
 import { toolStepPhase } from "./tool-steps";
 import type { ActivityItem } from "./types";
 import { rollingActivityItem } from "./work-presentation";

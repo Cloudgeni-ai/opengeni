@@ -6,9 +6,16 @@ import {
   valueOf,
 } from "./attribute-values";
 import { DocxImportError, type ImportedParagraphStyle, type ImportedRunStyle } from "./contract";
+import { type DocxTheme, assertThemeColorIsResolved, parseScriptFonts } from "./theme";
 import { assertAllowedAttributes, assertAllowedPropertyChildren } from "./unsupported";
 import { stripUndefined, twipsToPt } from "./values";
-import { type XmlElement, assertUniqueChildNames, attribute, firstChild } from "./xml";
+import {
+  type XmlElement,
+  assertUniqueChildNames,
+  attribute,
+  firstChild,
+  prefixedAttribute,
+} from "./xml";
 
 export function parseParagraphProperties(element: XmlElement | undefined): ImportedParagraphStyle {
   assertAllowedPropertyChildren(
@@ -25,10 +32,12 @@ export function parseParagraphProperties(element: XmlElement | undefined): Impor
       "bidi",
       "numPr",
       "sectPr",
+      "rPr",
     ]),
     "paragraph properties",
   );
   assertUniqueChildNames(element, "paragraph properties");
+  assertInvisibleMarkProperties(firstChild(element, "rPr"));
   const spacing = firstChild(element, "spacing");
   const indent = firstChild(element, "ind");
   const numProperties = firstChild(element, "numPr");
@@ -113,7 +122,23 @@ export function parseParagraphProperties(element: XmlElement | undefined): Impor
   });
 }
 
-export function parseRunProperties(element: XmlElement | undefined): ImportedRunStyle {
+/**
+ * Formatting of the paragraph mark itself. The mark is not drawn, so these
+ * settings change nothing; others would change the height of an empty line.
+ */
+function assertInvisibleMarkProperties(element: XmlElement | undefined): void {
+  assertAllowedPropertyChildren(
+    element,
+    new Set(["lang", "kern", "ligatures"]),
+    "paragraph mark properties",
+  );
+  parseRunProperties(element, undefined);
+}
+
+export function parseRunProperties(
+  element: XmlElement | undefined,
+  theme: DocxTheme | undefined,
+): ImportedRunStyle {
   assertAllowedPropertyChildren(
     element,
     new Set([
@@ -131,34 +156,35 @@ export function parseRunProperties(element: XmlElement | undefined): ImportedRun
       "highlight",
       "vertAlign",
       "lang",
+      "kern",
+      "ligatures",
     ]),
     "run properties",
   );
   assertUniqueChildNames(element, "run properties");
   const fonts = firstChild(element, "rFonts");
   const color = firstChild(element, "color");
-  if (
-    ["asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"].some(
-      (name) => attribute(fonts, name) !== undefined,
-    )
-  ) {
-    throw new DocxImportError(
-      "unsupported_feature",
-      "Theme font references are not represented by the document model",
-      "run properties",
-    );
-  }
-  if (
-    ["themeColor", "themeTint", "themeShade"].some((name) => attribute(color, name) !== undefined)
-  ) {
-    throw new DocxImportError(
-      "unsupported_feature",
-      "Theme colors are not represented by the document model",
-      "run properties",
-    );
-  }
-  assertAllowedAttributes(fonts, new Set(["ascii", "hAnsi", "eastAsia", "cs"]), "run fonts");
-  assertAllowedAttributes(color, new Set(["val"]), "run color");
+  const { fonts: scriptFonts, themed, eastAsiaTheme } = parseScriptFonts(fonts, theme);
+  assertThemeColorIsResolved(color, theme);
+  assertAllowedAttributes(
+    fonts,
+    new Set([
+      "ascii",
+      "hAnsi",
+      "eastAsia",
+      "cs",
+      "asciiTheme",
+      "hAnsiTheme",
+      "eastAsiaTheme",
+      "cstheme",
+    ]),
+    "run fonts",
+  );
+  assertAllowedAttributes(
+    color,
+    new Set(["val", "themeColor", "themeTint", "themeShade"]),
+    "run color",
+  );
   const underlineElement = firstChild(element, "u");
   assertAllowedAttributes(underlineElement, new Set(["val"]), "run underline");
   for (const name of [
@@ -172,10 +198,26 @@ export function parseRunProperties(element: XmlElement | undefined): ImportedRun
     "strike",
     "highlight",
     "vertAlign",
-    "lang",
+    "kern",
   ] as const) {
     assertAllowedAttributes(firstChild(element, name), new Set(["val"]), `run ${name}`);
   }
+  const language = firstChild(element, "lang");
+  assertAllowedAttributes(language, new Set(["val", "eastAsia", "bidi"]), "run lang");
+  const ligatures = firstChild(element, "ligatures");
+  if (ligatures && ligatures.name !== "w14:ligatures") {
+    throw new DocxImportError(
+      "unsupported_feature",
+      `Unsupported run properties: ${ligatures.name}`,
+      "run properties",
+    );
+  }
+  assertAllowedAttributes(ligatures, new Set(["w14:val"]), "run ligatures");
+  const dropped = stripUndefined({
+    kerning: numberValue(firstChild(element, "kern")),
+    ligatures: prefixedAttribute(ligatures, "w14", "val"),
+    eastAsiaTheme: eastAsiaTheme || undefined,
+  });
   const underline = valueOf(underlineElement);
   if (underline !== undefined && underline !== "single" && underline !== "none") {
     throw new DocxImportError(
@@ -184,16 +226,8 @@ export function parseRunProperties(element: XmlElement | undefined): ImportedRun
       "run properties",
     );
   }
-  const directFonts = ["ascii", "hAnsi", "eastAsia", "cs"]
-    .map((name) => attribute(fonts, name))
-    .filter((value): value is string => value !== undefined);
-  if (new Set(directFonts).size > 1) {
-    throw new DocxImportError(
-      "unsupported_feature",
-      "Script-specific font families are not represented by the document model",
-      "run properties",
-    );
-  }
+  const slots = Object.values(scriptFonts);
+  const strictFonts = themed || new Set(slots).size > 1;
   const colorValue = valueOf(color);
   if (colorValue?.toLowerCase() === "auto") {
     throw new DocxImportError(
@@ -203,7 +237,9 @@ export function parseRunProperties(element: XmlElement | undefined): ImportedRun
     );
   }
   return stripUndefined({
-    fontFamily: directFonts[0],
+    fontFamily: strictFonts ? undefined : (slots[0] ?? undefined),
+    scriptFonts: strictFonts || (slots.length > 0 && slots.length < 4) ? scriptFonts : undefined,
+    strictFonts: strictFonts ? (true as const) : undefined,
     fontSizePt: numberValue(firstChild(element, "sz"), (value) => value / 2),
     fontSizeComplexScriptPt: numberValue(firstChild(element, "szCs"), (value) => value / 2),
     color: colorValue,
@@ -215,6 +251,8 @@ export function parseRunProperties(element: XmlElement | undefined): ImportedRun
     strike: optionalBoolean(firstChild(element, "strike")),
     highlight: valueOf(firstChild(element, "highlight")),
     verticalAlign: valueOf(firstChild(element, "vertAlign")),
-    language: attribute(firstChild(element, "lang"), "val"),
+    language:
+      attribute(language, "val") ?? attribute(language, "eastAsia") ?? attribute(language, "bidi"),
+    dropped: Object.keys(dropped).length > 0 ? dropped : undefined,
   });
 }

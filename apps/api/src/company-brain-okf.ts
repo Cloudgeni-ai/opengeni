@@ -328,15 +328,3 @@ export function serializeCompanyBrainOkf(value: CompanyBrainOkfPackageType): str
     "",
   ].join("\n");
 }
-
-export function parseCompanyBrainOkf(markdown: string): CompanyBrainOkfPackageType {
-  if (!markdown.startsWith(`${OKF_MARKER}\n`)) throw new Error("Invalid Company Brain OKF marker");
-  const opening = markdown.indexOf("```yaml\n");
-  if (opening < 0) throw new Error("Company Brain OKF payload is missing");
-  const payloadStart = opening + "```yaml\n".length;
-  const closing = markdown.indexOf("\n```", payloadStart);
-  if (closing < 0) throw new Error("Company Brain OKF payload is incomplete");
-  const trailing = markdown.slice(closing + "\n```".length).trim();
-  if (trailing.length > 0) throw new Error("Company Brain OKF has unexpected trailing content");
-  return CompanyBrainOkfPackage.parse(JSON.parse(markdown.slice(payloadStart, closing)));
-}

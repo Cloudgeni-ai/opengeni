@@ -10,7 +10,9 @@ import {
   GitHubWebhookReconcileError,
   githubWebhookReconcileFailureAttributes,
   reconcileGitHubWebhookDeliveries,
+  GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER,
   type GitHubWebhookAttempt,
+  type GitHubWebhookDeliveryToCheck,
   type GitHubWebhookRedeliveryPort,
 } from "../src/domain/event-triggers/github-redelivery";
 
@@ -26,6 +28,9 @@ const settings = {
   webhookBaseUrl: undefined,
 };
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/** What the fake's delivery list says every delivery was. */
+const DETAILS = { event: "pull_request", installationId: 4_242, repositoryId: 424_242 };
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient;
@@ -80,7 +85,7 @@ function fakeGitHub({
     /** Throw instead of answering this page. */
     failList: (_call: number, _cursor: string | null): unknown | Promise<unknown> => null,
     /** Throw instead of redelivering; otherwise the delivery's new attempt gets this status. */
-    redeliver: (_attempt: FakeAttempt): unknown => null,
+    redeliver: (_attempt: FakeAttempt): unknown | Promise<unknown> => null,
     redeliveryStatus: (_attempt: FakeAttempt): number => 200,
   };
   const add = (guid: string, ageMs: number, statusCode: number, redelivery = false) => {
@@ -94,12 +99,12 @@ function fakeGitHub({
     attempts.push(attempt);
     return attempt;
   };
-  const redeliver = (attemptId: string) => {
+  const redeliver = async (attemptId: string) => {
     redeliverCalls.push(attemptId);
     // GitHub has no attempt by a rounded id.
     const attempt = attempts.find((candidate) => candidate.id === attemptId);
     if (!attempt) throw new FakeGitHubError(404);
-    const failure = hooks.redeliver(attempt);
+    const failure = await hooks.redeliver(attempt);
     if (failure) throw failure;
     add(attempt.guid, 0, hooks.redeliveryStatus(attempt), true);
   };
@@ -119,6 +124,7 @@ function fakeGitHub({
       return {
         attempts: page.map(({ id, ...attempt }): GitHubWebhookAttempt => ({
           ...attempt,
+          ...DETAILS,
           // Parsed as `response.json()` does: rounded past 2^53.
           id: Number(id),
           ...(listsExact ? { attemptId: id } : {}),
@@ -128,9 +134,9 @@ function fakeGitHub({
     },
     redeliver: async (attemptId) => {
       numberRedeliverCalls.push(attemptId);
-      redeliver(BigInt(attemptId).toString());
+      await redeliver(BigInt(attemptId).toString());
     },
-    ...(legacy ? {} : { redeliverExact: async (attemptId: string) => redeliver(attemptId) }),
+    ...(legacy ? {} : { redeliverExact: async (attemptId: string) => await redeliver(attemptId) }),
   };
   return {
     port,
@@ -149,21 +155,70 @@ function fakeGitHub({
 
 type Fake = ReturnType<typeof fakeGitHub>;
 
+/** What a pass logged and counted. */
+function recorder() {
+  const log = {
+    warns: [] as Array<{ message: string; attributes: Record<string, unknown> }>,
+    infos: [] as Array<{ message: string; attributes: Record<string, unknown> }>,
+    counters: [] as Array<{ name: string; labels: Record<string, string>; amount: number }>,
+    registered: [] as string[],
+    givenUp: (reason?: string) =>
+      log.counters
+        .filter(
+          (counter) =>
+            counter.name === GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER &&
+            (reason === undefined || counter.labels.reason === reason),
+        )
+        .reduce((total, counter) => total + counter.amount, 0),
+  };
+  return log;
+}
+
+type Log = ReturnType<typeof recorder>;
+
 /** Run one pass now, whatever its due time. */
-async function pass(github: Fake, warnings: string[] = []) {
+async function pass(
+  github: Fake,
+  warnings: string[] = [],
+  options: {
+    log?: Log;
+    deliveryRecorded?: (delivery: GitHubWebhookDeliveryToCheck) => Promise<boolean>;
+  } = {},
+) {
   await shared!.admin`update github_webhook_reconciliations
     set next_run_at = now() - interval '1 second' where app_id = ${github.port.appId}`;
+  const log = options.log;
   return await reconcileGitHubWebhookDeliveries({
     db: client.db,
     settings,
     github: github.port,
     now: github.now,
+    deliveryRecorded: options.deliveryRecorded,
     observability: {
-      info: () => {},
-      warn: (message: string) => {
+      info: (message: string, attributes: Record<string, unknown> = {}) => {
+        log?.infos.push({ message, attributes });
+      },
+      warn: (message: string, attributes: Record<string, unknown> = {}) => {
         warnings.push(message);
+        log?.warns.push({ message, attributes });
       },
       error: () => {},
+      incrementCounter: (counter: {
+        name: string;
+        labels?: Record<string, string>;
+        amount?: number;
+      }) => {
+        // Each reason is registered at zero on the first pass.
+        if (counter.amount === 0) {
+          log?.registered.push(`${counter.name}{reason=${counter.labels?.reason}}`);
+          return;
+        }
+        log?.counters.push({
+          name: counter.name,
+          labels: counter.labels ?? {},
+          amount: counter.amount ?? 1,
+        });
+      },
     } as never,
   });
 }
@@ -426,10 +481,11 @@ describe("GitHub webhook reconciler", () => {
     expect((error as GitHubWebhookReconcileError).step).toBe("lease");
   });
 
-  test("failed deliveries are redelivered until one succeeds, asked again only once a scan read past the request; receiver refusals and deliveries GitHub lost are not repeated", async () => {
+  test("failed deliveries are redelivered until one succeeds, asked again only once a scan read past the request; receiver refusals and deliveries GitHub lost near the end of its three days are not repeated", async () => {
     const github = fakeGitHub();
+    // GitHub stops keeping it within the hour.
+    const goneOnGitHub = github.add("gone", 71.5 * HOUR, 502);
     const healed = github.add("healed", 12 * MINUTE, 0);
-    const goneOnGitHub = github.add("gone", 11 * MINUTE, 502);
     const flaky = github.add("flaky", 10 * MINUTE, 503);
     github.add("refused", 10 * MINUTE, 400);
     // Failed, then redelivered by someone else successfully.
@@ -447,7 +503,7 @@ describe("GitHub webhook reconciler", () => {
       caughtUp: true,
       examined: 6,
     });
-    expect(github.redeliverCalls).toEqual([healed.id, goneOnGitHub.id, flaky.id]);
+    expect(github.redeliverCalls).toEqual([goneOnGitHub.id, healed.id, flaky.id]);
 
     // A minute on: the healed one is settled; the flaky one failed again,
     // but isn't asked for again until a finished scan read past the request.
@@ -547,6 +603,220 @@ describe("GitHub webhook reconciler", () => {
     github.hooks.redeliver = () => null;
     github.advance(20 * MINUTE);
     expect(await pass(github)).toMatchObject({ redelivered: 1, unsettled: 1 });
+  });
+
+  test("a fresh delivery GitHub doesn't find is asked for again, and given up with its reason, id and event only after three refusals", async () => {
+    const github = fakeGitHub();
+    const missing = github.add("missing", 10 * MINUTE, 0);
+    // Its receiver keeps failing, so it is asked for again each time too.
+    github.add("flaky", 9 * MINUTE, 0);
+    // GitHub answers 404 now and then for a delivery it has.
+    github.hooks.redeliver = (attempt) =>
+      attempt.guid === "missing" ? new FakeGitHubError(404) : null;
+    github.hooks.redeliveryStatus = () => 503;
+    const log = recorder();
+    expect(await pass(github, [], { log })).toMatchObject({ redelivered: 1, unsettled: 2 });
+    // Not given up: it waits like a refused one.
+    expect(log.givenUp()).toBe(0);
+    // Every reason's series exists from the first pass, once per observer.
+    expect(log.registered).toEqual(
+      ["refused", "gone", "expired", "attempt_id_unusable"].map(
+        (reason) => `${GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER}{reason=${reason}}`,
+      ),
+    );
+    expect(log.warns.map((warn) => warn.message)).toEqual([
+      "GitHub webhook redelivery request failed; it will retry",
+    ]);
+    expect(log.warns[0]!.attributes).toMatchObject({
+      correlationId: "missing",
+      "error.status_code": 404,
+    });
+    github.advance(MINUTE);
+    expect(await pass(github, [], { log })).toMatchObject({ redelivered: 0, unsettled: 2 });
+    github.advance(10 * MINUTE);
+    expect(await pass(github, [], { log })).toMatchObject({ redelivered: 1, unsettled: 2 });
+    expect(log.givenUp()).toBe(0);
+    github.advance(11 * MINUTE);
+    expect(await pass(github, [], { log })).toMatchObject({ redelivered: 1, unsettled: 1 });
+    expect(github.redeliverCalls.filter((id) => id === missing.id).length).toBe(3);
+    expect(log.counters).toEqual([
+      {
+        name: GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER,
+        labels: { reason: "refused" },
+        amount: 1,
+      },
+    ]);
+    const givenUp = log.warns.filter((warn) => warn.message.includes("giving it up"));
+    expect(givenUp).toEqual([
+      {
+        message: "GitHub keeps refusing to redeliver a webhook delivery; giving it up",
+        attributes: {
+          op: "github_webhook_redelivery",
+          reason: "refused",
+          correlationId: "missing",
+          eventType: "pull_request",
+          "error.status_code": 404,
+        },
+      },
+    ]);
+  });
+
+  test("a delivery GitHub doesn't find near the end of its three days is given up at once, counted and logged", async () => {
+    const github = fakeGitHub();
+    const old = github.add("old", 71.5 * HOUR, 0);
+    const fresh = github.add("fresh", 10 * MINUTE, 0);
+    github.hooks.redeliver = () => new FakeGitHubError(410);
+    const log = recorder();
+    expect(await pass(github, [], { log })).toMatchObject({ redelivered: 0, unsettled: 1 });
+    expect(github.redeliverCalls).toEqual([old.id, fresh.id]);
+    expect(log.counters).toEqual([
+      { name: GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER, labels: { reason: "gone" }, amount: 1 },
+    ]);
+    expect(log.warns.find((warn) => warn.attributes.reason === "gone")).toEqual({
+      message: "GitHub no longer has a webhook delivery to redeliver; giving it up",
+      attributes: {
+        op: "github_webhook_redelivery",
+        reason: "gone",
+        correlationId: "old",
+        eventType: "pull_request",
+        "error.status_code": 410,
+      },
+    });
+  });
+
+  test("a lone delivery GitHub never finds is asked for less and less often and given up, counted, before GitHub stops keeping it", async () => {
+    const github = fakeGitHub();
+    const lone = github.add("lone", 10 * MINUTE, 0);
+    const ends = lone.deliveredAt.getTime() + 72 * HOUR;
+    github.hooks.redeliver = () => new FakeGitHubError(404);
+    const log = recorder();
+    let unsettled = 1;
+    while (unsettled > 0 && github.now().getTime() < ends) {
+      ({ unsettled } = await pass(github, [], { log }));
+      github.advance(30 * MINUTE);
+    }
+    expect(unsettled).toBe(0);
+    expect(github.now().getTime()).toBeLessThan(ends);
+    expect(log.counters).toEqual([
+      { name: GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER, labels: { reason: "gone" }, amount: 1 },
+    ]);
+    // Its wait doubled with each request: a dozen or so over three days.
+    const requests = github.redeliverCalls.length;
+    expect(requests).toBeGreaterThan(3);
+    expect(requests).toBeLessThan(15);
+  });
+
+  test("a delivery GitHub doesn't find that every workspace recorded already is settled quietly", async () => {
+    const github = fakeGitHub();
+    const recorded = github.add("recorded", 10 * MINUTE, 500);
+    github.add("unrecorded", 9 * MINUTE, 500);
+    github.hooks.redeliver = () => new FakeGitHubError(404);
+    const checked: GitHubWebhookDeliveryToCheck[] = [];
+    const deliveryRecorded = async (delivery: GitHubWebhookDeliveryToCheck) => {
+      checked.push(delivery);
+      return delivery.deliveryId === "recorded";
+    };
+    const log = recorder();
+    expect(await pass(github, [], { log, deliveryRecorded })).toMatchObject({
+      redelivered: 0,
+      unsettled: 1,
+    });
+    expect(checked).toEqual([
+      {
+        deliveryId: "recorded",
+        installationId: DETAILS.installationId,
+        repositoryId: DETAILS.repositoryId,
+        firstAt: recorded.deliveredAt,
+      },
+      expect.objectContaining({ deliveryId: "unrecorded" }),
+    ]);
+    expect(log.givenUp()).toBe(0);
+    expect(log.infos).toContainEqual({
+      message: "GitHub didn't find a webhook delivery Opengeni recorded already; settled",
+      attributes: expect.objectContaining({ correlationId: "recorded", "error.status_code": 404 }),
+    });
+    expect(log.warns.map((warn) => warn.attributes.correlationId)).toEqual(["unrecorded"]);
+
+    // A check that fails takes it as not recorded: it is asked for again.
+    github.advance(11 * MINUTE);
+    const failing = async () => {
+      throw new Error("database unavailable");
+    };
+    expect(await pass(github, [], { log, deliveryRecorded: failing })).toMatchObject({
+      unsettled: 1,
+    });
+    expect(log.warns.map((warn) => warn.message)).toContain(
+      "Could not check whether Opengeni recorded a webhook delivery; taking it as not recorded",
+    );
+    expect(log.givenUp()).toBe(0);
+  });
+
+  test("deliveries GitHub stopped keeping before a redelivery got through are counted as given up when forgotten", async () => {
+    const github = fakeGitHub();
+    const lost = github.add("lost", 10 * MINUTE, 0);
+    // Its first attempt timed out on GitHub's side after Opengeni recorded it.
+    const recorded = github.add("recorded", 10 * MINUTE, 0);
+    github.add("fine", 9 * MINUTE, 200);
+    // GitHub's redelivery endpoint fails each time.
+    github.hooks.redeliver = () => new FakeGitHubError(502);
+    const log = recorder();
+    expect(await pass(github, [], { log })).toMatchObject({ unsettled: 2 });
+    // Three days on GitHub keeps none of them.
+    github.advance(74 * HOUR);
+    github.attempts.splice(0);
+    github.add("new", 0, 200);
+    const checked: GitHubWebhookDeliveryToCheck[] = [];
+    const deliveryRecorded = async (delivery: GitHubWebhookDeliveryToCheck) => {
+      checked.push(delivery);
+      return delivery.deliveryId === "recorded";
+    };
+    expect(await pass(github, [], { log, deliveryRecorded })).toMatchObject({ unsettled: 0 });
+    // Each is checked against what Opengeni recorded, with what GitHub's list said.
+    expect(checked).toEqual([
+      {
+        deliveryId: "lost",
+        installationId: DETAILS.installationId,
+        repositoryId: DETAILS.repositoryId,
+        firstAt: lost.deliveredAt,
+      },
+      expect.objectContaining({ deliveryId: "recorded", firstAt: recorded.deliveredAt }),
+    ]);
+    expect(log.counters).toEqual([
+      {
+        name: GITHUB_WEBHOOK_REDELIVERY_GIVEN_UP_COUNTER,
+        labels: { reason: "expired" },
+        amount: 1,
+      },
+    ]);
+    expect(log.warns.find((warn) => warn.attributes.reason === "expired")).toEqual({
+      message:
+        "GitHub stopped keeping a webhook delivery before a redelivery got through; giving it up",
+      attributes: {
+        op: "github_webhook_redelivery",
+        reason: "expired",
+        correlationId: lost.guid,
+        eventType: "pull_request",
+      },
+    });
+  });
+
+  test("a delivery is not counted as given up by a pass that lost the App to another replica", async () => {
+    const github = fakeGitHub();
+    github.add("old", 71.5 * HOUR, 0);
+    github.hooks.redeliver = async () => {
+      // Another replica claims the App (this pass's lease ran out) while GitHub answers.
+      await shared!.admin`update github_webhook_reconciliations
+        set claim_generation = claim_generation + 1 where app_id = ${github.port.appId}`;
+      return new FakeGitHubError(404);
+    };
+    const log = recorder();
+    // Its writes match nothing now; what it read still returns.
+    await pass(github, [], { log });
+    expect(log.givenUp()).toBe(0);
+    const [state] = await shared!.admin<{ settled: boolean }[]>`
+      select settled from github_webhook_redelivery_states
+      where app_id = ${github.port.appId} and guid = 'old'`;
+    expect(state).toEqual({ settled: false });
   });
 
   test("a rate-limited redelivery stops the pass's redeliveries", async () => {

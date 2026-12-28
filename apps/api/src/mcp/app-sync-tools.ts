@@ -19,6 +19,7 @@ import {
   SITE_AGENT_MANAGEMENT_MESSAGE,
   type SiteAgentDataResolution,
 } from "../site-publishing/agent-data-tools";
+import { appToolErrorResult } from "./tool-refusal";
 
 type JsonResult = (value: unknown) => {
   content: Array<{ type: "text"; text: string }>;
@@ -114,6 +115,32 @@ const SAVE_FIELDS = {
   status: ScheduledTaskStatus.optional().describe("active (default) or paused."),
 };
 
+const appSyncSaveInput = {
+  siteId: AppIdInput,
+  syncId: SyncIdInput.optional().describe("Change this sync instead of creating one."),
+  ...SAVE_FIELDS,
+};
+
+const appSyncListInput = { siteId: AppIdInput };
+
+const appSyncDeleteInput = { siteId: AppIdInput, syncId: SyncIdInput };
+
+const appSyncRunInput = { siteId: AppIdInput, syncId: SyncIdInput };
+
+const appSyncOptInInput = {
+  siteId: AppIdInput,
+  syncId: SyncIdInput,
+  optedIn: z4.boolean().optional().describe("false opts out. Default true."),
+  account: z4
+    .string()
+    .min(1)
+    .max(256)
+    .optional()
+    .describe(
+      "Which of their accounts of the tool's connector it runs on. Omit to keep an earlier choice, else their first own account; the answer lists accounts when there are several.",
+    ),
+};
+
 /**
  * App data sync tools (docs/app-sync.md). Prefer a sync over a model-run
  * automation when an App only needs data refreshed from a connected tool:
@@ -141,14 +168,7 @@ export function registerAppSyncTools(
         return json(await fn(args));
       } catch (error) {
         if (!(error instanceof SiteDataError)) throw error;
-        const envelope = {
-          error: { code: error.code, message: error.message, details: error.details },
-        };
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(envelope, null, 2) }],
-          structuredContent: envelope,
-          isError: true as const,
-        };
+        return appToolErrorResult(error);
       }
     };
 
@@ -157,11 +177,7 @@ export function registerAppSyncTools(
     {
       description:
         "Create or change an app data sync: on a schedule or event, call one connected tool with fixed arguments, keep chosen fields of each returned record and upsert them by key into a collection of the app's data or one of its SQL tables. No model runs, so prefer it over an agent automation for plain data refresh. Without syncId it creates a sync (name, collection or target, tool, key and schedule are required); with syncId only the given fields change. Whoever saves a sync owns it: a shared sync runs on their connection. Tools that ask for approval first can't run unattended; a run of one fails with a readable error. Try it with app_sync_run.",
-      inputSchema: {
-        siteId: AppIdInput,
-        syncId: SyncIdInput.optional().describe("Change this sync instead of creating one."),
-        ...SAVE_FIELDS,
-      },
+      inputSchema: appSyncSaveInput,
     },
     call(
       async (args: { siteId: string; syncId?: string | undefined } & Record<string, unknown>) => {
@@ -181,7 +197,7 @@ export function registerAppSyncTools(
     {
       description:
         "List an app's data syncs: tool, collection, schedule, owner, opted-in people and each one's last run (time, status, error, counts). Needs a manager of the app.",
-      inputSchema: { siteId: AppIdInput },
+      inputSchema: appSyncListInput,
     },
     call(async ({ siteId }: { siteId: string }) => ({
       syncs: await listAppSyncs(deps, grant, siteId),
@@ -192,7 +208,7 @@ export function registerAppSyncTools(
     "app_sync_delete",
     {
       description: "Delete an app data sync. Records it already wrote stay.",
-      inputSchema: { siteId: AppIdInput, syncId: SyncIdInput },
+      inputSchema: appSyncDeleteInput,
     },
     call(async ({ siteId, syncId }: { siteId: string; syncId: string }) =>
       deleteAppSync(deps, grant, siteId, syncId),
@@ -204,7 +220,7 @@ export function registerAppSyncTools(
     {
       description:
         "Run an app data sync now (even while paused, if you set it up) and return its result: records read and written, or the error. Use it to check a new sync.",
-      inputSchema: { siteId: AppIdInput, syncId: SyncIdInput },
+      inputSchema: appSyncRunInput,
     },
     call(async ({ siteId, syncId }: { siteId: string; syncId: string }) =>
       runAppSyncNow(deps, grant, siteId, syncId),
@@ -216,19 +232,7 @@ export function registerAppSyncTools(
     {
       description:
         "Opt the person you act for in to a personal app data sync, or out with optedIn: false. Each run then fills only their own records, from their own account. Only do this when they ask.",
-      inputSchema: {
-        siteId: AppIdInput,
-        syncId: SyncIdInput,
-        optedIn: z4.boolean().optional().describe("false opts out. Default true."),
-        account: z4
-          .string()
-          .min(1)
-          .max(256)
-          .optional()
-          .describe(
-            "Which of their accounts of the tool's connector it runs on. Omit to keep an earlier choice, else their first own account; the answer lists accounts when there are several.",
-          ),
-      },
+      inputSchema: appSyncOptInInput,
     },
     call(
       async ({

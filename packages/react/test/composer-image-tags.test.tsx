@@ -9,7 +9,7 @@ import type { ResourceRef } from "@opengeni/sdk";
 import { act, useImperativeHandle, useState, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ChatComposer } from "../src/components/chat-composer";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import type { FileAttachment, UseFileAttachmentsResult } from "../src/hooks/use-file-attachments";
 import { registerDom } from "./render-hook";
 

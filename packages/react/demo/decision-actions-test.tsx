@@ -7,9 +7,12 @@
    card out at that width and returns the painted rectangles, so the browser
    test can sweep the row breakpoint. `case=<name>` shows one card, `width=N`
    sets its starting width and `theme=dark` or `theme=light` the theme.
+   `host=<color>` puts the cards in a chat on a host page of that background
+   instead, and `window.decisionActions.ink(name)` returns a review's text as
+   it is painted there.
    -------------------------------------------------------------------------- */
 import type { ToolActionReview } from "@opengeni/sdk";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   DecisionActions,
@@ -18,6 +21,7 @@ import {
   decisionCardPad,
 } from "../src/components/decision-card";
 import { ToolActionReviewCard } from "../src/components/tool-action-review";
+import { HOST_THEME_ROOT_ATTRIBUTE, useHostTheme } from "../src/lib/host-theme";
 import "@opengeni/react/compiled.css";
 
 type Rect = { left: number; right: number; top: number; bottom: number };
@@ -29,16 +33,23 @@ export type DecisionActionsMeasure = {
   lead: Rect[];
   buttons: Array<{ label: string; box: Rect; text: Rect[] }>;
 };
+type Rgb = [number, number, number];
+type Ink = { color: Rgb; ground: Rgb; size: string };
 declare global {
   interface Window {
-    decisionActions?: { measure: (width: number) => DecisionActionsMeasure[] };
+    decisionActions?: {
+      measure: (width: number) => DecisionActionsMeasure[];
+      /** The reason beside the buttons, and the card's own body text. */
+      ink: (name: string) => { reason: Ink; body: Ink };
+    };
   }
 }
 
 const params = new URLSearchParams(location.search);
 const theme = params.get("theme") === "dark" ? "dark" : "light";
-document.documentElement.dataset.ogTheme = theme;
-document.body.style.background = theme === "dark" ? "#141414" : "#f4f4f5";
+const host = params.get("host");
+if (!host) document.documentElement.dataset.ogTheme = theme;
+document.body.style.background = host ?? (theme === "dark" ? "#141414" : "#f4f4f5");
 
 const LONG_REASON =
   "This action can't be approved from here, because the connected account no longer allows it. Ask the person who owns the account to turn it on again, then ask for the change once more.";
@@ -155,6 +166,7 @@ const review = {
   status: "pending",
   title: "Send the update to the team?",
   effects: [],
+  consequence: "Nothing is sent or changed.",
   fields: [],
   moreFields: 0,
   reason: LONG_REASON,
@@ -166,6 +178,16 @@ const review = {
 } as ToolActionReview;
 const REVIEW_CASE = "review-reject-long-reason";
 cases[REVIEW_CASE] = <ToolActionReviewCard review={review} onReject={() => undefined} />;
+const REVIEW_LONG_WORD_CASE = "review-reject-reason-long-word";
+cases[REVIEW_LONG_WORD_CASE] = (
+  <ToolActionReviewCard
+    review={{
+      ...review,
+      reason: `The account no longer allows this. Its owner can turn it on again under ${"notification-".repeat(12)}settings`,
+    }}
+    onReject={() => undefined}
+  />
+);
 
 const only = params.get("case");
 const shown = Object.entries(cases).filter(([name]) => !only || name === only);
@@ -188,7 +210,31 @@ function setWidth(width: number) {
     card.style.width = `${width}px`;
 }
 
+const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+/** A computed color as painted, whatever notation it is in. */
+function painted(value: string): Rgb {
+  canvas.fillStyle = value;
+  canvas.fillRect(0, 0, 1, 1);
+  const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data;
+  return [r!, g!, b!];
+}
+function inkOf(text: Element, card: Element): Ink {
+  const { color, fontSize } = getComputedStyle(text);
+  return {
+    color: painted(color),
+    ground: painted(getComputedStyle(card).backgroundColor),
+    size: fontSize,
+  };
+}
+
 window.decisionActions = {
+  ink: (name) => {
+    const card = document.querySelector(`[data-case="${name}"] article`)!;
+    return {
+      reason: inkOf(card.querySelector("[data-og-decision-pair] span")!, card),
+      body: inkOf(card.querySelector("[data-og-review-consequence] > div")!, card),
+    };
+  },
   measure: (width) => {
     setWidth(width);
     return [...document.querySelectorAll<HTMLElement>("[data-case]")].map((card) => {
@@ -217,11 +263,28 @@ window.decisionActions = {
   },
 };
 
-createRoot(document.getElementById("root")!).render(
+/** The chat's own root on a host page, as an embedded chat resolves it. */
+function HostedChat({ children }: { children: ReactNode }) {
+  const root = useRef<HTMLDivElement>(null);
+  const hosted = useHostTheme(root, {});
+  return (
+    <div
+      ref={root}
+      className="og-root bg-og-bg"
+      {...{ [HOST_THEME_ROOT_ATTRIBUTE]: "" }}
+      data-og-theme={hosted.attribute}
+      style={hosted.style}
+    >
+      {children}
+    </div>
+  );
+}
+
+const cards = (
   <main style={{ padding: 24, display: "grid", gap: 24, justifyItems: "start" }}>
     {shown.map(([name, row]) => (
       <div key={name} data-case={name} style={{ width: Number(params.get("width") ?? 640) }}>
-        {name === REVIEW_CASE ? (
+        {name === REVIEW_CASE || name === REVIEW_LONG_WORD_CASE ? (
           row
         ) : (
           <article className={decisionCardClass}>
@@ -233,5 +296,8 @@ createRoot(document.getElementById("root")!).render(
         )}
       </div>
     ))}
-  </main>,
+  </main>
+);
+createRoot(document.getElementById("root")!).render(
+  host ? <HostedChat>{cards}</HostedChat> : cards,
 );

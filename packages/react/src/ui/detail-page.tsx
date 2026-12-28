@@ -152,7 +152,10 @@ export function DetailPageHeader({
           </div>
         </div>
         {actions ? (
-          <div data-slot="detail-page-actions" className="flex shrink-0 items-center gap-2">
+          <div
+            data-slot="detail-page-actions"
+            className="flex max-w-full shrink-0 items-center gap-2"
+          >
             {actions}
           </div>
         ) : null}

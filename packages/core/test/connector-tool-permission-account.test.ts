@@ -1,9 +1,6 @@
 import { expect, test } from "bun:test";
 import { type ConnectionMetadata, McpServerConnectionRef } from "@opengeni/contracts";
-import {
-  unpinnedConnectorToolPermissionAccount,
-  connectorToolPermissionReference,
-} from "../src/domain/connector-tool-permissions";
+import { connectorToolPermissionReference } from "../src/domain/connector-tool-permissions";
 
 const ref: McpServerConnectionRef = {
   providerDomain: "service.example.test",
@@ -43,49 +40,4 @@ test("discovery pins the selected account with a valid exact credential referenc
   });
   expect(pinned.accountSelection).toBeUndefined();
   expect(ref.accountSelection).toBe("all_eligible");
-});
-
-test("workspace selector uses its sole active shared account, excluding personal and unrelated rows", () => {
-  const shared = connection();
-  expect(
-    unpinnedConnectorToolPermissionAccount(
-      ref,
-      [
-        connection("alice"),
-        shared,
-        connection("bob"),
-        { ...connection(), providerDomain: "other.example.test" },
-        { ...connection(), kind: "api_key" },
-        { ...connection(), status: "disabled" },
-      ],
-      "alice",
-    ),
-  ).toBe(shared);
-  expect(unpinnedConnectorToolPermissionAccount(ref, [connection("alice")], "alice")).toBeNull();
-});
-
-test("personal selector never resolves another actor or a shared account", () => {
-  const personal = connection("alice");
-  const personalRef = { ...ref, subjectScope: "subject" as const };
-  expect(
-    unpinnedConnectorToolPermissionAccount(
-      personalRef,
-      [connection(), connection("bob"), personal],
-      "alice",
-    ),
-  ).toBe(personal);
-  expect(unpinnedConnectorToolPermissionAccount(personalRef, [personal], "bob")).toBeNull();
-});
-
-test("ambiguous selector refuses to pick an account for approval changes", () => {
-  expect(() =>
-    unpinnedConnectorToolPermissionAccount(ref, [connection(), connection()], "alice"),
-  ).toThrow("Choose one account");
-  expect(() =>
-    unpinnedConnectorToolPermissionAccount(
-      { ...ref, subjectScope: "subject" },
-      [connection("alice"), connection("alice")],
-      "alice",
-    ),
-  ).toThrow("Choose one account");
 });

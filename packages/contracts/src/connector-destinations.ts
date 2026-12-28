@@ -74,49 +74,6 @@ export function bindConnectorDocumentDestination(
   });
 }
 
-export function legacyWorkspaceConnectorDocumentDestination(context: {
-  accountId: string;
-  workspaceId: string;
-}): ConnectorDocumentDestination {
-  return ConnectorDocumentDestination.parse({
-    authorityKind: "workspace",
-    authorityAccountId: context.accountId,
-    authorityWorkspaceId: context.workspaceId,
-    authoritySubjectId: null,
-    collectionId: null,
-  });
-}
-
-export function resolveConnectorDocumentDestination(
-  value: unknown,
-  context: {
-    accountId: string;
-    workspaceId: string;
-    connectionSubjectId?: string | null | undefined;
-  },
-): ConnectorDocumentDestination {
-  if (value === undefined || value === null) {
-    return legacyWorkspaceConnectorDocumentDestination(context);
-  }
-  const destination = ConnectorDocumentDestination.parse(value);
-  if (destination.authorityAccountId !== context.accountId) {
-    throw new Error("connector destination organization authority mismatch");
-  }
-  if (
-    destination.authorityKind !== "organization" &&
-    destination.authorityWorkspaceId !== context.workspaceId
-  ) {
-    throw new Error("connector destination workspace authority mismatch");
-  }
-  if (
-    destination.authorityKind === "personal" &&
-    destination.authoritySubjectId !== context.connectionSubjectId
-  ) {
-    throw new Error("connector destination personal authority mismatch");
-  }
-  return destination;
-}
-
 export function connectorDestinationDocumentAuthority(destination: ConnectorDocumentDestination): {
   authorityKind: ConnectorDocumentDestinationAuthority;
   authorityWorkspaceId: string | null;

@@ -1,5 +1,9 @@
 # Ordered event-lock pipelining
 
+> The whole prefix now leaves in one flight, cursor and re-read included. See
+> [statements sent together](statements-sent-together.md). This page records the
+> first step, where the cursor was still a barrier.
+
 `lockSessionEventWriteRows` submits workspace/session reads together and then
 turn/attempt reads together on its existing transaction-pinned connection. The
 database executes each statement in the canonical lock order. The cursor read,

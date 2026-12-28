@@ -166,6 +166,11 @@ export type SidebarLayoutResponse = {
   };
   /** The navigation options in effect; absent from servers from before them (today's behaviour). */
   options?: ResolvedSidebarLayoutOptions;
+  /**
+   * Each app the items name, with whether the workspace pinned it and its icon
+   * when it has one; absent from older servers.
+   */
+  apps?: { appId: string; pinned: boolean; avatar?: SessionAvatar }[];
 };
 
 type NewSidebarChild =

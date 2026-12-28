@@ -9,7 +9,7 @@ import {
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
 import type { Settings } from "@opengeni/config";
-import { modelMetricProductId } from "./agent-turn/model-usage";
+import { modelMetricProductId } from "./agent-turn/model-usage/identity";
 import {
   MODEL_CALL_FACT_RECONCILE_LOOKBACK_MS,
   MODEL_CALL_FACT_RECONCILE_RUN_BUDGET_MS,

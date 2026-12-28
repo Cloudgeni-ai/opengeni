@@ -2,8 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   CompanyProfileContent,
   CompanyProfileAgentPolicy,
-  CompanyProfileAgentProposalReceipt,
-  CompanyProfileLearningWrite,
   UpdateCompanyProfileAgentPolicyRequest,
   normalizeCompanyProfileStableKey,
 } from "../src";
@@ -47,59 +45,7 @@ describe("company-profile contracts", () => {
     ).toBe(false);
   });
 
-  test("defines the fail-closed durable-learning authority-native write seam", () => {
-    const base = {
-      operationId: "00000000-0000-4000-8000-000000000001",
-      accountId: "00000000-0000-4000-8000-000000000002",
-      workspaceId: "00000000-0000-4000-8000-000000000003",
-      actorSubjectId: "agent:session",
-      actorKind: "agent" as const,
-      authority: "proposal" as const,
-      sourceId: "durable-learning-attempt:00000000-0000-4000-8000-000000000001",
-    };
-    expect(
-      CompanyProfileLearningWrite.parse({
-        ...base,
-        subject: {
-          kind: "company_goal",
-          content: "Reach dependable same-turn recovery.",
-          stableKey: " Recovery   Goal ",
-        },
-      }),
-    ).toMatchObject({ authority: "proposal", subject: { stableKey: "recovery-goal" } });
-    expect(
-      CompanyProfileLearningWrite.safeParse({
-        ...base,
-        subject: {
-          kind: "company_goal",
-          content: "Reach dependable same-turn recovery.",
-          stableKey: null,
-        },
-      }).success,
-    ).toBe(false);
-    expect(
-      CompanyProfileLearningWrite.safeParse({
-        ...base,
-        subject: {
-          kind: "company_identity",
-          content: "x".repeat(2_048),
-          stableKey: null,
-        },
-      }).success,
-    ).toBe(true);
-    expect(
-      CompanyProfileLearningWrite.safeParse({
-        ...base,
-        subject: {
-          kind: "company_identity",
-          content: "x".repeat(2_049),
-          stableKey: null,
-        },
-      }).success,
-    ).toBe(false);
-  });
-
-  test("keeps organization agent autonomy explicit and receipt outcomes unambiguous", () => {
+  test("keeps organization agent autonomy explicit", () => {
     expect(
       CompanyProfileAgentPolicy.parse({
         organizationId: "00000000-0000-4000-8000-000000000001",
@@ -114,25 +60,6 @@ describe("company-profile contracts", () => {
         expectedVersion: 1,
         operationId: "00000000-0000-4000-8000-000000000002",
         workspaceMode: "automatic",
-      }).success,
-    ).toBe(false);
-    expect(
-      CompanyProfileAgentProposalReceipt.safeParse({
-        status: "activated",
-        operationId: "00000000-0000-4000-8000-000000000003",
-        proposalReceiptId: "00000000-0000-4000-8000-000000000004",
-        automaticActivationReceiptId: "00000000-0000-4000-8000-000000000005",
-        policyMode: "automatic",
-        mutation: { revision: null, head: null, event: null },
-        replayed: false,
-      }).success,
-    ).toBe(true);
-    expect(
-      CompanyProfileAgentProposalReceipt.safeParse({
-        status: "confirmation_required",
-        operationId: "00000000-0000-4000-8000-000000000003",
-        proposalReceiptId: "00000000-0000-4000-8000-000000000004",
-        policyMode: "automatic",
       }).success,
     ).toBe(false);
   });

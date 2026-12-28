@@ -35,7 +35,7 @@ import {
 import type { CodexFetch, CodexUsagePayload } from "@opengeni/codex";
 import type { CodexConnectOfferedModel } from "./codex-connect-models";
 import { codexAccountJson, codexUsageJson } from "./codex/overview";
-import { codexModelsForPicker, codexWorkerReadiness } from "./codex";
+import { codexModelsForPicker, codexWorkerReadiness } from "./codex/availability";
 import { managedHumanOrAgent, requireCodexAppsHuman } from "./codex/authority";
 import { SUBSCRIPTION_CORE_CUTOVER_DISABLED, typedHttpError } from "./subscription-core-http";
 import { parseRequestBody } from "../http/request-body";
@@ -528,11 +528,13 @@ export async function coreCodexAllocator(
   admin: Admin,
   connectionId: string,
   body: { enabled: boolean; expectedVersion: number },
+  audit: DisconnectAuditActor,
 ) {
   const mutation = await setSubscriptionCoreCodexAllocator(deps.db, {
     ...admin,
     connectionId,
     ...body,
+    audit,
   });
   const result = mutation.result;
   if (result.kind === "not_found") {

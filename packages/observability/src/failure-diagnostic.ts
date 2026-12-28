@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getSystemErrorMap } from "node:util";
 import { SessionEventType } from "@opengeni/contracts";
+import { API_SOURCE_FILES } from "./api-source-files";
 import { DATABASE_SOURCE_FILES } from "./database-source-files";
+import { RUNTIME_SOURCE_FILES } from "./runtime-source-files";
+import { WORKER_SOURCE_FILES } from "./worker-source-files";
 
 const CODES = [
   "operational_failure",
@@ -67,6 +70,7 @@ const ERROR_NAMES = new Set([
   "AggregateError",
   "PostgresError",
   "DrizzleQueryError",
+  "RuntimeDatabasePostureError",
   "SessionEventPersistenceError",
   "SandboxWorkspaceMutationFencedError",
   "SandboxRetainedProcessTerminalError",
@@ -79,24 +83,16 @@ export const DIAGNOSTIC_SOURCE_FILES = [
   "apps/api/src/index.ts",
   "apps/api/src/app.ts",
   "apps/api/src/fatal-process-boundary.ts",
-  "apps/api/src/mcp/server.ts",
-  "apps/api/src/mcp/orchestration-failure-diagnostic.ts",
-  "apps/api/src/mcp/request-abort.ts",
+  ...API_SOURCE_FILES,
   "apps/api/src/sandbox/command-completion.ts",
   "apps/api/src/sandbox/metrics-ingestion.ts",
   "apps/api/src/sandbox/operation-inventory.ts",
   "apps/api/dist/process/index.js",
-  "packages/runtime/src/sandbox/selfhosted/control-rpc.ts",
-  "packages/runtime/src/sandbox/selfhosted/op-stream.ts",
-  "packages/runtime/src/sandbox/selfhosted/terminal-replay.ts",
-  "apps/worker/src/activities/agent-turn/run.ts",
-  "apps/worker/src/activities/agent-turn/stream-attempt.ts",
-  "packages/runtime/src/context-compaction.ts",
-  "apps/worker/src/activities/agent-turn/claim.ts",
-  "apps/worker/src/activities/agent-turn/failure-settlement.ts",
+  ...RUNTIME_SOURCE_FILES,
   "apps/worker/src/activities/parent-wake.ts",
   "apps/worker/src/activities/session-state.ts",
   "apps/worker/src/activities/sandbox-lease.ts",
+  ...WORKER_SOURCE_FILES,
   "apps/worker/dist/process/index.js",
   ...DATABASE_SOURCE_FILES,
   "packages/db/src/persistence-errors.ts",
@@ -266,6 +262,11 @@ const FATAL_CAUSE_CODES = new Set([
   "CONNECTION_ENDED",
   "CONNECTION_REFUSED",
   "CONNECT_TIMEOUT",
+  // Malformed connection settings (packages/config/src/connection-url.ts).
+  "INVALID_OPENGENI_DATABASE_NOTIFICATION_URL",
+  "INVALID_OPENGENI_DATABASE_POOLER_URL",
+  "INVALID_OPENGENI_DATABASE_URL",
+  "INVALID_OPENGENI_NATS_URL",
   "08000",
   "08001",
   "08003",
@@ -286,6 +287,23 @@ const FATAL_CAUSE_CODES = new Set([
   "57P03",
 ]);
 
+/** A closed runtime/driver code or the driver's SQLSTATE, from the error or what
+ * it wraps (a query builder's error has none of its own). Never text. */
+function fatalDriverCode(error: unknown): string | undefined {
+  const seen = new Set<unknown>();
+  let current = error;
+  while (current && typeof current === "object" && !seen.has(current) && seen.size < 4) {
+    seen.add(current);
+    const code = own(current, "code");
+    if (typeof code === "string") {
+      if (FATAL_CAUSE_CODES.has(code)) return code;
+      if (errorKind(current) === "PostgresError" && /^[0-9A-Z]{5}$/.test(code)) return code;
+    }
+    current = own(current, "cause");
+  }
+  return undefined;
+}
+
 /** Only the top-level class, a reviewed code and up to three reviewed locations.
  * Additional locations must come from trusted deployment artifacts, never the error. */
 export function fatalErrorLogCause(
@@ -298,11 +316,9 @@ export function fatalErrorLogCause(
 } {
   const rawCode = own(error, "code");
   const code =
-    typeof rawCode === "string" && FATAL_CAUSE_CODES.has(rawCode)
-      ? rawCode
-      : typeof rawCode === "number" && Number.isInteger(rawCode) && rawCode >= 0 && rawCode <= 16
-        ? String(rawCode)
-        : "unknown";
+    typeof rawCode === "number" && Number.isInteger(rawCode) && rawCode >= 0 && rawCode <= 16
+      ? String(rawCode)
+      : (fatalDriverCode(error) ?? "unknown");
   const frames: string[] = [];
   for (const { location, source, line, column } of stackLocations(error)) {
     const reviewed = source ?? bundleSources.get(location);

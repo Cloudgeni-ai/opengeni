@@ -6,6 +6,7 @@ import {
   azureLiveEndpointProfile,
   createGptLiveWebrtcSession,
   gptLiveSessionConfig,
+  providerRetryAfterSeconds,
   openAiLiveEndpointProfile,
 } from "../src/gpt-live";
 import { realtimeVoiceOptions } from "../src/realtime-websocket";
@@ -21,6 +22,7 @@ describe("GPT-Live session config", () => {
         azureLiveEndpoint: "https://voice.example.test/",
         azureLiveApiKey: "synthetic-key",
       }),
+      model: "opengeni-azure/gpt-live-1",
       request: { sdp: "synthetic offer" },
       context: { initialItems: [], agent: {} },
       fetch: async (_url, init) => {
@@ -63,7 +65,7 @@ describe("GPT-Live session config", () => {
     expect(
       azureLiveEndpointProfile({
         endpoint: "https://voice.example.test//",
-        apiKey: "k",
+        auth: { apiKey: "k" },
         deployment: "d",
         capabilities,
       }).url,
@@ -198,6 +200,46 @@ describe("GPT-Live session config", () => {
   });
 });
 
+describe("a busy provider's Retry-After", () => {
+  const now = Date.parse("2026-01-01T00:00:00Z");
+  test.each([
+    ["12", 12],
+    [" 12 ", 12],
+    ["Thu, 01 Jan 2026 00:00:30 GMT", 30],
+    ["999999", 3_600],
+    ["Fri, 01 Jan 2027 00:00:00 GMT", 3_600],
+    ["0", null],
+    ["-5", null],
+    ["1.5", null],
+    ["soon", null],
+    ["Wed, 31 Dec 2025 23:59:00 GMT", null],
+    ["", null],
+    [null, null],
+  ])("%p is %p seconds", (value, seconds) => {
+    expect(providerRetryAfterSeconds(value, now)).toBe(seconds);
+  });
+
+  test("goes on with a 429 only", async () => {
+    for (const [status, retryAfterSeconds] of [
+      [429, 12],
+      [503, null],
+    ] as const) {
+      const error = await createGptLiveWebrtcSession({
+        profile: openAiLiveEndpointProfile({
+          apiKey: "sk-synthetic",
+          region: "us",
+          model: "gpt-live-1.2",
+          capabilities: realtimeModelCapabilities("opengeni-openai/gpt-live-1.2"),
+        }),
+        session: {},
+        sdp: "offer",
+        fetch: async () => new Response("", { status, headers: { "retry-after": "12" } }),
+      }).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ retryAfterSeconds });
+    }
+  });
+});
+
 describe("GPT-Live voice options", () => {
   test("offer GPT-Live voices and reply timing for the OpenAI models", () => {
     for (const model of [
@@ -219,6 +261,7 @@ describe("GPT-Live voice options", () => {
       "workspace-openai/gpt-live-1.2",
       "workspace-openai/gpt-live-1.1",
       "opengeni-azure/gpt-live-1",
+      "opengeni-azure/gpt-live-1.2",
       "gpt-live-1-boulder-alpha",
     ] as const;
     for (const model of models) {

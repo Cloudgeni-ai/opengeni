@@ -29,7 +29,8 @@
 # SHARED_EXTENTS (a directory on XFS or btrfs, LAB/at), GUEST (where
 # guest/build.sh puts its output, LAB/gate-guest), RESULTS (where the lab
 # and guest tests keep their results and a failed test's agent log, and a
-# failed step its whole output, LAB/gate-results), CARGO_TARGET_DIR.
+# failed step its whole output, with the smoke agent's log beside it,
+# LAB/gate-results), CARGO_TARGET_DIR.
 #
 # Every step's status counts: the gate ends with GATE_PASSED, or with
 # GATE_FAILED and the failed steps and exits 1. KVM steps set
@@ -223,6 +224,8 @@ if wants smoke; then
     FAILED+=("smoke")
     echo "!! smoke: $passed of $smoke_tests passed; its last lines:"
     tail -60 "$smoke_log"
+    sudo mkdir -p "$RESULTS" && sudo cp "$smoke_log" "$RESULTS/smoke.log"
+    sudo cp "$LAB/smoke/agent.log" "$RESULTS/smoke-agent.log"
   fi
   rm -f "$smoke_log"
   left_vms smoke

@@ -2340,7 +2340,7 @@ describe("Transcription model picker", () => {
   });
 
   test("transcribing again prices every recorded track, since each is billed on its own", async () => {
-    const { transcribeAgainEstimate } = await import("./meeting-detail-page");
+    const { transcribeAgainEstimate } = await import("./meeting-detail-page/transcribe-again");
     const hour = 3_600_000;
     const track = (trackNumber: number, durationMilliseconds: number, chunkCount = 10) => ({
       trackNumber,
@@ -3124,6 +3124,15 @@ describe("Live transcript", () => {
     expect(
       recorderErrorText({ code: "upload_failed", message: "Chunk index out of range." }).body,
     ).toContain("The server refused the audio: Chunk index out of range.");
+  });
+
+  test("a recording that ended by itself says that the earlier audio is kept", async () => {
+    const { recorderErrorText } = await import("./recorder-panel");
+    const error = { code: "capture_failed", message: "boom" } as const;
+    expect(recorderErrorText(error, "display", undefined, true, true).body).toBe(
+      "This device couldn't go on recording. Anything saved before that is kept.",
+    );
+    expect(recorderErrorText(error).body).toBe("boom");
   });
 
   test("turns from one track read as one turn, in time order", async () => {

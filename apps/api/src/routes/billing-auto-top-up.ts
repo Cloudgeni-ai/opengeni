@@ -24,7 +24,7 @@ import {
   requireSelectedAccount,
   stripeClient,
   stripeCustomerProvider,
-} from "./billing";
+} from "./billing-stripe";
 
 export function createBillingAutoTopUpService(
   deps: ApiRouteDeps,

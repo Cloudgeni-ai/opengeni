@@ -168,9 +168,12 @@ async fn restart_with<S: Store>(
         disk_reading: None,
         stream_idle: HostConfig::STREAM_IDLE,
         hand_off_unwakeable: HostConfig::HAND_OFF_UNWAKEABLE,
+        leaving_unwakeable: HostConfig::LEAVING_UNWAKEABLE,
+        leaves_within: HostConfig::LEAVES_WITHIN,
         guest_ports: Vec::new(),
         restore_notice_port: None,
         guest_checks: compute_host::GuestChecks::DEFAULT,
+        command_asks: compute_host::CommandAsks::DEFAULT,
         first_uid,
         network: None,
         busy: None,
@@ -1396,6 +1399,8 @@ async fn saved_and_handed_off(agent: &Agent, id: Id, owner_epoch: u64) {
             owner_epoch,
             awake: false,
             keep_memory: false,
+            leaving: false,
+            once_stored: false,
         })
         .await
         .unwrap();

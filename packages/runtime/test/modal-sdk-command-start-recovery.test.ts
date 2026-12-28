@@ -33,14 +33,14 @@ import {
 import {
   isModalTaskExecStartPreDispatchUnavailableError,
   isModalCommandStartOutcomeUnknownError,
-} from "../src/sandbox/providers/modal";
+} from "../src/sandbox/providers/modal/exec-errors";
 import { verifyModalMaterializedPath } from "../src/sandbox/providers/modal-materialization-verification";
 import { materializationVerificationDiagnostic } from "../src/sandbox/materialization-verification-error";
+import { agentRunFailurePayload } from "../../../apps/worker/src/activities/agent-turn/errors/failure-payload";
 import {
-  agentRunFailurePayload,
   providerRecoveryResult,
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
-} from "../../../apps/worker/src/activities/agent-turn/errors";
+} from "../../../apps/worker/src/activities/agent-turn/errors/provider-recovery";
 
 const service = "modal.task_command_router.TaskCommandRouter";
 const dns = "Name resolution failed for target dns:task-spoof.w.modal.host:443";

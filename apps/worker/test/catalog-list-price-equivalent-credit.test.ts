@@ -15,7 +15,7 @@ import type { Database } from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 
-import { recordModelUsageAndDebitCredits } from "../src/activities/agent-turn/model-usage";
+import { recordModelUsageAndDebitCredits } from "../src/activities/agent-turn/model-usage/settlement";
 
 useNoSessionUsageLimitForFakeDatabases();
 

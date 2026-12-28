@@ -8,7 +8,7 @@ import { OpenGeniClient } from "../src/index";
 // in isolation, not the full core function, API route, or DB-backed admission.
 // SDK requests use an injected in-memory adapter; no service or global mock.
 const root = new URL("../../../", import.meta.url);
-const sessionsPath = new URL("packages/core/src/domain/sessions.ts", root);
+const sessionsPath = new URL("packages/core/src/domain/sessions/create/tools.ts", root);
 const workspaceId = "22222222-2222-4222-8222-222222222222";
 const admissionMessage =
   "firstPartyMcpPermissions must not be empty; omit it for the default worker permission set";
@@ -27,12 +27,14 @@ async function publicAdmissionGuard() {
   const source = await readFile(sessionsPath, "utf8");
   const parsed = parseSync(sessionsPath.pathname, source);
   expect(parsed.errors).toEqual([]);
-  const fn = parsed.program.body.find(
-    (node) =>
-      node.type === "FunctionDeclaration" && node.id?.name === "createSessionForRequestInFileScope",
-  );
+  const fn = parsed.program.body
+    .map((node) => (node.type === "ExportNamedDeclaration" ? node.declaration : node))
+    .find(
+      (node) =>
+        node?.type === "FunctionDeclaration" && node.id?.name === "resolveFirstPartyPermissions",
+    );
   if (fn?.type !== "FunctionDeclaration" || !fn.body)
-    throw new Error("public create function not found");
+    throw new Error("first-party permission function not found");
   const guards = fn.body.body.filter(
     (node): node is IfStatement =>
       node.type === "IfStatement" &&

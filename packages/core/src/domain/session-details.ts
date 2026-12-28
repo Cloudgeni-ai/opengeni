@@ -16,7 +16,7 @@ import {
   requireWorkspace,
   type Database,
 } from "@opengeni/db";
-import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
+import { settingsWithEnabledCapabilityMcpServers } from "./capabilities/runtime-servers";
 import {
   listConnectionsNeedingReconnect,
   mcpAccountsNeedingReconnect,

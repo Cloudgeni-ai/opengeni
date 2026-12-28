@@ -6,13 +6,13 @@ import { testSettings } from "@opengeni/testing/settings";
 import { antigravityModelFamilies } from "@opengeni/antigravity-subscription";
 import { antigravityRequest } from "../../antigravity-subscription/src/request";
 import { chatCompactionRequest } from "../src/chat-compaction";
+import { COMPACTION_PROMPT } from "../src/compaction/constants";
 import {
-  COMPACTION_PROMPT,
   CompactionProviderResponseError,
   EmptyCompactionSummaryError,
-  buildCompactionPromptInput,
-  estimateTextTokens,
-} from "../src/context-compaction";
+} from "../src/compaction/errors";
+import { buildCompactionPromptInput } from "../src/compaction/prompt-input";
+import { estimateTextTokens } from "../src/compaction/json-size";
 import { summarizeForCompaction } from "../src/index";
 import { OpenGeniChatCompletionsModel } from "../src/model-provider-routing";
 import { PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION } from "../src/prepared-compaction-request";

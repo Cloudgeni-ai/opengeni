@@ -84,6 +84,23 @@ test("only deployment-funded voice is credit-gated; enabled without pricing is u
     "opengeni-azure/gpt-live-1",
   )!;
   expect(realtimeVoiceOfferProblem(settings, unconfigured)?.code).toBe("not_configured");
+  // An endpoint without a key is offered with the deployment's Entra identity.
+  const identity = {
+    ...settings,
+    azureLiveApiKey: undefined,
+    azureTenantId: "tenant",
+    azureClientId: "client",
+    azureFederatedTokenFile: "/token",
+  };
+  expect(deploymentRealtimeVoice(identity, "opengeni-azure/gpt-live-1")?.configured).toBe(true);
+  // 1.2 is offered only where its deployment is named, at the same price.
+  expect(deploymentRealtimeVoice(identity, "opengeni-azure/gpt-live-1.2")?.configured).toBe(false);
+  expect(
+    deploymentRealtimeVoice(
+      { ...identity, azureLive12Deployment: "live-12" },
+      "opengeni-azure/gpt-live-1.2",
+    ),
+  ).toMatchObject({ provider: "azure-live", configured: true, pricing: azure.pricing });
   // Malformed pricing withholds the model rather than throwing (no boot failure).
   const malformed = deploymentRealtimeVoice(
     { ...settings, azureLivePricingJson: "{not json" },

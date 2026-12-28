@@ -13,7 +13,7 @@ import {
 } from "@opengeni/core";
 import type { AppPackageInstallAutomation } from "@opengeni/db";
 import { issueSummary, withSharedUnionIssues } from "../http/union-issues";
-import { AppPackageError, reason } from "./service";
+import { AppPackageError, reason } from "./errors";
 
 /**
  * The automations an app package carries (docs/app-packages.md#automations):

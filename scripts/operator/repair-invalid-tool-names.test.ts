@@ -170,9 +170,6 @@ describe("repair against PostgreSQL", () => {
     expect(after[0]).toEqual(before[0]!);
     expect(after[3]!.arguments).toBe(before[3]!.arguments);
     expect(after[4]!.output).toEqual(before[4]!.output);
-    const [jsonb] = await fixture.admin`select item->>'name' as name from session_history_items
-      where session_id = ${sessionId} and position = 3`;
-    expect(jsonb!.name).toBe(KNOWN);
     const [state] = await fixture.admin`select serialized_run_state as state from agent_run_states
       where session_id = ${sessionId}`;
     expect(JSON.parse(state!.state).modelResponses[0].output[0].name).toBe(KNOWN);

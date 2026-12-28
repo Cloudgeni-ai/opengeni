@@ -195,37 +195,6 @@ export async function prepareSlackUserLinkAccessRequest(
   );
 }
 
-export async function getSlackUserLinkAccessRequestForSubject(
-  db: Database,
-  input: {
-    workspaceId: string;
-    requestId: string;
-    subjectId: string;
-    /** The installation's tenancy, when it differs from the routed request's. */
-    identityHome?: SlackIdentityHome;
-  },
-  now = new Date(),
-): Promise<SlackUserLinkAccessRequest | null> {
-  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
-    return await scopedDb.transaction(async (tx) => {
-      const [row] = await tx
-        .select()
-        .from(schema.slackUserLinkAccessRequests)
-        .where(
-          and(
-            eq(schema.slackUserLinkAccessRequests.workspaceId, input.workspaceId),
-            eq(schema.slackUserLinkAccessRequests.id, input.requestId),
-            eq(schema.slackUserLinkAccessRequests.subjectId, input.subjectId),
-          ),
-        )
-        .for("update")
-        .limit(1);
-      if (!row) return null;
-      return mapRequest(await expireLockedRequest(tx as unknown as Database, row, now));
-    });
-  });
-}
-
 export async function requestSlackUserLinkWorkspaceAccess(
   db: Database,
   input: SlackUserLinkAccessMutationInput,

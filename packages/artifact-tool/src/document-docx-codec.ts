@@ -28,6 +28,7 @@ import { ownedArrayBuffer, ptToTwip } from "./document-docx-codec/values";
 import {
   DocxImportError,
   type ImportedDocument,
+  hasDefaultFormatting,
   importDocx as importDocxDto,
 } from "./document-docx-import";
 import { packDocxWithBoundedCompression } from "./document-docx-packer";
@@ -37,6 +38,7 @@ import {
   documentLossPreservationEnvelope,
 } from "./document-docx-state";
 import { FileBlob } from "./file-blob";
+import { modelOfficeSource } from "./office-model-refusal";
 
 export {
   DOCX_MEDIA_TYPE,
@@ -136,7 +138,15 @@ export async function importDocx(
       [opaqueContentIssue(imported.opaqueContent, "error")],
     );
   }
-  const document = documentFromImportedDocx(imported, await semanticNamespace(imported));
+  const namespace = await semanticNamespace(imported);
+  const document = modelOfficeSource(
+    () => documentFromImportedDocx(imported, namespace),
+    (detail) =>
+      new DocxImportError(
+        "invalid_package",
+        `The document contains an invalid or unsupported value${detail}`,
+      ),
+  );
   if (hasOpaqueContent(imported.opaqueContent)) {
     DOCUMENT_LOSS_PRESERVATION.set(document, {
       sourceBytes,
@@ -215,7 +225,19 @@ async function documentModelDigest(document: Document): Promise<string> {
 
 async function semanticNamespace(value: ImportedDocument): Promise<string> {
   const { opaqueContent: _opaqueContent, ...semanticValue } = value;
-  const canonicalBytes = new TextEncoder().encode(JSON.stringify(semanticValue));
+  const { docDefaults } = value;
+  // The fonts of single scripts and settings the model cannot hold are left out
+  // so that block ids stay what they were before the importer read them. Why a
+  // definition is unsupported is not part of the document.
+  const ignored = new Set(["scriptFonts", "strictFonts", "unsupported", "dropped"]);
+  const canonicalBytes = new TextEncoder().encode(
+    JSON.stringify(semanticValue, (key, entry: unknown) =>
+      ignored.has(key) ||
+      (key === "docDefaults" && entry === docDefaults && !hasDefaultFormatting(docDefaults))
+        ? undefined
+        : entry,
+    ),
+  );
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", canonicalBytes));
   return [...digest.subarray(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

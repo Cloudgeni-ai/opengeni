@@ -8,7 +8,7 @@ import {
   getRetainedProviderCommand,
   reserveRetainedProviderInput,
 } from "../src/retained-provider-commands";
-import { readSessionBackgroundCommandOutput } from "../src/session-background-commands";
+import { readSessionBackgroundCommandOutput } from "../src/session-background-commands/output-pages";
 
 let shared: SharedTestDatabase, client: DbClient;
 let accountId: string, workspaceId: string;

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   freezeAgentChildAutomaticTitleInCreatorContext,
   initialAutomaticTitleForSessionStart,
-} from "../src/domain/sessions";
+} from "../src/domain/sessions/automatic-title";
 
 describe("agent child session title repair", () => {
   test("uses the title frozen by the winning keyed create instead of a retry candidate", () => {

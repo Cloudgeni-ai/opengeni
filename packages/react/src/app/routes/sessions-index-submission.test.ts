@@ -1,6 +1,6 @@
 import { t } from "../lib/console-text";
 import { describe, expect, test } from "bun:test";
-import { FILE_ONLY_MESSAGE_TEXT } from "../../hooks/use-composer";
+import { FILE_ONLY_MESSAGE_TEXT } from "../../hooks/use-composer/send-input";
 
 import {
   newSessionCreateSnapshot,

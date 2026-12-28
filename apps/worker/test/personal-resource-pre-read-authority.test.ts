@@ -1,14 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { moduleSource } from "@opengeni/testing/module-source";
 
 describe("personal-resource direct-read authority", () => {
   // Native Google Drive publication admission retired with the Drive MCP
   // connection; the local title admission remains.
   test("local title admission uses the linked effective permission ceiling", async () => {
-    const source = await readFile(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-      "utf8",
-    );
+    const source = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     const start = source.indexOf("const needsTitle = shouldRequestMissingSessionTitle(");
     const end = source.indexOf("const attemptConnectorActionBindings", start);
     expect(start).toBeGreaterThan(-1);
@@ -24,19 +22,21 @@ describe("personal-resource direct-read authority", () => {
       new URL("../src/activities/agent-turn/governance-model.ts", import.meta.url),
       "utf8",
     );
-    const toolEnvironment = await readFile(
-      new URL("../src/activities/agent-turn/tool-environment.ts", import.meta.url),
-      "utf8",
-    );
+    const toolEnvironment = moduleSource("apps/worker/src/activities/agent-turn/tool-environment");
     const orchestrator = await readFile(
       new URL("../src/activities/agent-turn/run.ts", import.meta.url),
       "utf8",
     );
-    const authorize = governance.indexOf("await resolveSessionAttemptPersonalResources(db");
-    const rigRead = governance.indexOf("await materializeRigVersionForAttempt(db", authorize);
+    const authorize = governance.indexOf("resolveSessionAttemptPersonalResources(db");
+    // turn-start-read-overlap.test.ts runs this block: the rig is read only
+    // once the fence has passed.
+    const passed = governance.indexOf("await personalResourcesResolved;", authorize);
+    const rigRead = governance.indexOf("await materializeRigVersionForAttempt(db");
     expect(authorize).toBeGreaterThan(0);
-    expect(authorize).toBeLessThan(rigRead);
-    expect(governance.slice(authorize - 240, authorize)).toContain("zero-row no-op");
+    expect(authorize).toBeLessThan(passed);
+    expect(passed).toBeLessThan(rigRead);
+    expect(governance.indexOf("materializeRigVersionForAttempt(db", rigRead + 40)).toBe(-1);
+    expect(governance.slice(authorize - 300, authorize)).toContain("zero-row no-op");
     // W1 (secrets delivery): the turn no longer materializes Variable Sets at all.
     expect(toolEnvironment).not.toContain("loadWorkspaceEnvironmentForRunWithCredentials(");
     expect(toolEnvironment).not.toContain("variableSetAuthority");

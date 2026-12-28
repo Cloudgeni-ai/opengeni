@@ -369,26 +369,6 @@ export async function claimSlackAgentOpenNotice(
   });
 }
 
-/** The agents one Slack person has already used through this installation. */
-export async function listSlackAgentIdsUsedBy(
-  db: Database,
-  home: SlackAgentHome,
-  input: { connectionId: string; slackUserId: string },
-): Promise<string[]> {
-  return await withRlsContext(db, home, async (scopedDb) => {
-    const rows = await scopedDb
-      .select({ slackAgentId: schema.slackAgentUserStates.slackAgentId })
-      .from(schema.slackAgentUserStates)
-      .where(
-        and(
-          eq(schema.slackAgentUserStates.connectionId, input.connectionId),
-          eq(schema.slackAgentUserStates.slackUserId, input.slackUserId),
-        ),
-      );
-    return rows.map((row) => row.slackAgentId);
-  });
-}
-
 /**
  * Which agent, if any, a chat was started with (`sessions.agent_id`, or an
  * older Slack chat's metadata), read from the workspace that owns the chat.

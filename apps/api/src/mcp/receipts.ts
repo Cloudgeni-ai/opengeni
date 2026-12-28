@@ -220,6 +220,8 @@ export function sessionCreateMutationReceipt(
   // offers one and the organization's plan allows it, to say why a
   // standard-size child did not get it.
   largeSandboxRequest?: { offered: boolean; planAllows?: boolean },
+  // The number of the task the new chat owns, where tasks are on.
+  task: number | null = null,
 ): McpMutationReceiptType {
   const usageRecordingFailed = result.usageRecording === "failed";
   const retryable = usageRecordingFailed && idempotencyKeyRequested;
@@ -271,6 +273,7 @@ export function sessionCreateMutationReceipt(
       parentSessionId: result.session.parentSessionId,
       sessionCreateOutcome: result.outcome,
       ...(chatUrl ? { chatUrl } : {}),
+      ...(task === null ? {} : { task: `#${task}` }),
     },
     id: result.session.id,
     rootSessionId: result.session.rootSessionId,

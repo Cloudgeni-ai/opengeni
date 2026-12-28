@@ -11,7 +11,7 @@ import { act, useState, type ReactNode } from "react";
 import { ChatComposer } from "../src/components/chat-composer";
 import { QueueSurface } from "../src/components/queue-surface";
 import { SessionChrome } from "../src/components/session-chrome";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import type { UseFileAttachmentsResult } from "../src/hooks/use-file-attachments";
 import type { UseTurnQueueResult } from "../src/hooks/use-turn-queue";
 import { OpenGeniContext, type OpenGeniContextValue } from "../src/session-context";

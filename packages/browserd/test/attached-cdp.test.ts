@@ -12,10 +12,8 @@ import {
   CdpSessionDetachedError,
   CdpTransportError,
 } from "../src/cdp";
-import {
-  AttachedChromeCdpConnection,
-  type AttachedBrowserBridgeTransport,
-} from "../src/attached-cdp";
+import { AttachedChromeCdpConnection } from "../src/attached-cdp";
+import { type AttachedBrowserBridgeTransport } from "../src/attached-cdp/bridge";
 
 class FakeBridge implements AttachedBrowserBridgeTransport {
   readonly commands: Array<Record<string, unknown>> = [];

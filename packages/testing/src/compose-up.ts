@@ -1,4 +1,4 @@
-import { dockerPullFailureSummary, emitAcquisitionDiagnostic } from "./acquisition-diagnostics";
+import { localTestImage, pullTestImage } from "./test-image";
 
 const [projectName, composeFile, encodedImages] = Bun.argv.slice(2);
 
@@ -100,19 +100,23 @@ async function pinPulledImage(image: string, index: number): Promise<string> {
       stdout: "ignore",
       stderr: "ignore",
     });
-    const localImage = inspectImageId(image);
-    if (!localImage.imageId) {
+    const localImage = await localTestImage(image);
+    let reference: string;
+    if ("reference" in localImage) {
+      reference = localImage.reference;
+    } else {
       if (!isRetryablePinRace(localImage.failure)) {
         lastFailure = `failed to inspect local image ${image}: ${localImage.failure}`;
         break;
       }
-      const pullFailure = await pullImage(image);
-      if (pullFailure) {
-        lastFailure = pullFailure;
+      const pulled = await pullImage(image);
+      if ("failure" in pulled) {
+        lastFailure = pulled.failure;
         break;
       }
+      reference = pulled.reference;
     }
-    const created = Bun.spawnSync(createImagePinArgs(image, pinName), {
+    const created = Bun.spawnSync(createImagePinArgs(reference, pinName), {
       stdin: "ignore",
       stdout: "ignore",
       stderr: "pipe",
@@ -171,8 +175,11 @@ async function pinPulledImage(image: string, index: number): Promise<string> {
 }
 
 async function ensurePinnedImageAvailable(image: string, imageId: string): Promise<string | null> {
-  const inspected = inspectImageId(imageId);
-  if (inspected.imageId === imageId) return null;
+  const inspected = await localTestImage(imageId);
+  if ("imageId" in inspected) {
+    if (inspected.imageId === imageId) return null;
+    return `inspecting pinned image ${imageId} resolved ${inspected.imageId}`;
+  }
   if (!isRetryablePinRace(inspected.failure)) {
     return `failed to inspect pinned image ${imageId}: ${inspected.failure}`;
   }
@@ -183,72 +190,21 @@ async function ensurePinnedImageAvailable(image: string, imageId: string): Promi
   // image ID. Re-pulling while the pin is already running restores the same
   // image metadata; every later prune observes the running owner and skips it.
   console.error(`pinned image ${imageId} was deleted by an in-flight prune; restoring ${image}`);
-  const pullFailure = await pullImage(image);
-  if (pullFailure) return pullFailure;
-  const restored = inspectImageId(image);
-  if (restored.imageId !== imageId) {
-    return `restoring ${image} did not recover pinned image ${imageId}: ${restored.failure || `resolved ${restored.imageId ?? "no image ID"}`}`;
+  const pulled = await pullImage(image);
+  if ("failure" in pulled) return pulled.failure;
+  const restored = await localTestImage(pulled.reference);
+  if ("failure" in restored || restored.imageId !== imageId) {
+    return `restoring ${image} did not recover pinned image ${imageId}: ${"failure" in restored ? restored.failure : `resolved ${restored.imageId}`}`;
   }
   return null;
 }
 
-async function pullImage(image: string): Promise<string | null> {
-  let lastFailure = "";
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    const result = Bun.spawnSync(["docker", "pull", image], {
-      stdin: "ignore",
-      stdout: "inherit",
-      stderr: "pipe",
-    });
-    const stderr = new TextDecoder().decode(result.stderr).trim();
-    if (stderr) console.error(stderr);
-    if (result.exitCode === 0) return null;
-    emitAcquisitionDiagnostic(dockerPullFailureSummary(stderr));
-    lastFailure = stderr || `docker pull exited ${result.exitCode}`;
-    if (!isRetryablePullError(lastFailure) || attempt === 3) break;
-    console.error(`transient pull failure for ${image}; retrying (${attempt}/3)`);
-    await Bun.sleep(250 * attempt);
+async function pullImage(image: string): Promise<{ reference: string } | { failure: string }> {
+  try {
+    return { reference: await pullTestImage(image) };
+  } catch (error) {
+    return { failure: error instanceof Error ? error.message : String(error) };
   }
-  return `failed to pull required image ${image}: ${lastFailure}`;
-}
-
-function isRetryablePullError(message: string): boolean {
-  return [
-    "Client.Timeout exceeded",
-    "TLS handshake timeout",
-    "connection reset by peer",
-    "connection refused",
-    "i/o timeout",
-    "temporary failure",
-    "unexpected EOF",
-    "context deadline exceeded",
-    "connection timed out",
-    "network is unreachable",
-    "no such host",
-    "bad gateway",
-    "gateway timeout",
-    "internal server error",
-    "service unavailable",
-    "too many requests",
-    "toomanyrequests",
-  ].some((part) => message.toLowerCase().includes(part.toLowerCase()));
-}
-
-function inspectImageId(reference: string): { imageId?: string; failure: string } {
-  const result = Bun.spawnSync(["docker", "image", "inspect", "--format", "{{.Id}}", reference], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const stdout = new TextDecoder().decode(result.stdout).trim();
-  const stderr = new TextDecoder().decode(result.stderr).trim();
-  if (result.exitCode !== 0) {
-    return { failure: stderr || `docker image inspect exited ${result.exitCode}` };
-  }
-  if (!/^sha256:[0-9a-f]{64}$/.test(stdout)) {
-    return { failure: `docker image inspect returned invalid ID ${JSON.stringify(stdout)}` };
-  }
-  return { imageId: stdout, failure: "" };
 }
 
 function isRetryablePinRace(message: string): boolean {

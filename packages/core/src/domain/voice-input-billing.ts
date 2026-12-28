@@ -39,10 +39,6 @@ import {
   workspaceCreditsDisabled,
 } from "./realtime-voice-billing";
 
-/** Credit debit type and usage source for deployment-funded voice input. */
-export const VOICE_INPUT_DEBIT_TYPE = VOICE_TRANSCRIPTION_DEBIT_TYPE;
-export const VOICE_INPUT_SOURCE_TYPE = VOICE_TRANSCRIPTION_SOURCE_TYPE;
-
 /** How the billed quantity was measured; recorded on the ledger entry. */
 export type VoiceInputBillingBasis =
   | "provider_tokens"

@@ -37,22 +37,25 @@ import {
   databaseUnavailableHttpError,
   githubRepositoryUnavailableHttpError,
   insufficientCreditsHttpError,
+  interactionOperationIdHttpError,
   missingPermissionHttpError,
   modelPolicyRefusedHttpError,
   modelUnavailableHttpError,
   regionRestrictedHttpError,
   scheduledTaskSyncHttpError,
   scheduledTaskTargetAccessHttpError,
+  sessionCommandConflictHttpError,
   sessionMissingHttpError,
   sessionUsageLimitHttpError,
   workspaceControlBusyHttpError,
+  API_PUBLIC_ERROR_MESSAGE_MAX_BYTES,
 } from "./api-error";
 import { isNativeIosRequest, neutralPurchaseRefusalMessage } from "./native-purchase-presentation";
-import { invalidPathIdentifierHttpError } from "./path-identifier";
+import { nullCharacterHttpError } from "./null-character";
+import { invalidPathIdentifierHttpError, invalidQueryIdentifierHttpError } from "./path-identifier";
+import { rejectedValueHttpError } from "./rejected-value";
 import { requestBodyValidationHttpError } from "./request-body";
 import { errorCodeForStatus, httpStatusForError } from "./request-errors";
-
-const API_PUBLIC_ERROR_MESSAGE_MAX_BYTES = 512;
 
 export function installFallbackHandlers(
   app: Hono,
@@ -133,6 +136,11 @@ export function installFallbackHandlers(
               : null) ??
             requestBodyValidationHttpError(rawError) ??
             invalidPathIdentifierHttpError(rawError, new URL(c.req.url).pathname) ??
+            invalidQueryIdentifierHttpError(rawError, new URL(c.req.url).searchParams) ??
+            (await nullCharacterHttpError(rawError, c)) ??
+            (await rejectedValueHttpError(rawError, c)) ??
+            sessionCommandConflictHttpError(rawError) ??
+            interactionOperationIdHttpError(rawError) ??
             databaseUnavailableHttpError(rawError, c.req.method) ??
             databaseContentionHttpError(rawError, c.req.method) ??
             rawError);

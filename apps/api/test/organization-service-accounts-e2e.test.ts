@@ -4,6 +4,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* End to end through the real app and PostgreSQL: an organization owner
    creates service accounts, gives them keys, and the role caps those keys. */
@@ -52,6 +53,7 @@ describe("service accounts end to end", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Ola Owner", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const cookie = sessionCookie(
       await app.request("/v1/auth/sign-in/email", {

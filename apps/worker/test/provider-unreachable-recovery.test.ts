@@ -3,14 +3,16 @@ import { ToolCallError } from "@openai/agents";
 import { APIConnectionError } from "openai";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
-  PROVIDER_UNREACHABLE_RECOVERY_CODE,
-  agentRunFailurePayload,
-  isProviderUnreachableFailure,
   modelSocketFallbackRecoveryLimit,
-  providerRecoveryCode,
   providerRecoveryLimit,
   providerRecoveryResult,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-recovery";
+import { PROVIDER_UNREACHABLE_RECOVERY_CODE } from "../src/activities/agent-turn/errors";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import {
+  isProviderUnreachableFailure,
+  providerRecoveryCode,
+} from "../src/activities/agent-turn/errors/provider-errors";
 import {
   PROVIDER_UNREACHABLE_BACKOFF_MS,
   PROVIDER_UNREACHABLE_RECOVERY_WINDOW_MS,

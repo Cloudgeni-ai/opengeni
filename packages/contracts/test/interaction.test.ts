@@ -1,3 +1,4 @@
+import { boundedHttpUrl } from "../src/interaction/primitives";
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
@@ -1095,6 +1096,11 @@ describe("interaction contracts", () => {
         origins: ["https://example.com"],
       }).success,
     ).toBe(false);
+    const malformed = CreateSiteAuthConnectionRequest.safeParse({
+      ...auth,
+      loginUrl: "not an absolute URL",
+    });
+    expect(malformed.error?.issues.every((issue) => issue.path[0] === "loginUrl")).toBe(true);
     expect(
       CreateSiteAuthConnectionRequest.safeParse({
         ...auth,
@@ -1224,4 +1230,10 @@ describe("interaction contracts", () => {
         .success,
     ).toBe(false);
   });
+});
+
+test("a malformed HTTP address is a validation failure, never a throw", () => {
+  expect(boundedHttpUrl.safeParse("not an absolute URL").success).toBe(false);
+  expect(boundedHttpUrl.safeParse("https://user:pass@example.com/").success).toBe(false);
+  expect(boundedHttpUrl.safeParse("https://example.com/").success).toBe(true);
 });

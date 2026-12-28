@@ -82,10 +82,15 @@ spec:
         # deduplicated total: a replica switch moves it by a few runs at most.
         # An increase per replica would instead lose the runs counted before
         # the replica started, shrinking the 24h baseline after rollouts.
+        # A replica that can't reach the database keeps exporting its last
+        # reading. Once that is 10 minutes old it is left out: a total that
+        # stood still for hours and then catches up would look like a ramp.
         - record: opengeni:automation_runs:deployment_total
           expr: |
             max by (trigger_kind, outcome) (
               opengeni_automation_runs_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+              unless ignoring (trigger_kind, outcome)
+              (time() - opengeni_automation_runs_refreshed_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} > 600)
             )
         - record: opengeni:automation_runs:increase1h
           expr: |
@@ -326,6 +331,67 @@ spec:
             next_step: 'Find the attempt in the turn-worker logs and check whether a long tool command or model request is still running before intervening; it does not clear on its own if truly wedged.'
             description: This worker-local signal tracks physical runAgentTurn attempts. Inspect the exact attempt and recovery state; an overlapping replacement is counted independently.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        # The control workers export these from one database state, so every
+        # replica reports the same and the maximum is the value.
+        - alert: OpenGeniUsageAllowanceDrift
+          expr: |
+            max(opengeni_usage_allowance_drifted_workspaces{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The allowance balance of a workspace does not match the credit ledger.'
+            headline: 'Allowance balances wrong'
+            value: '{{ "{{ printf `%.0f` $value }}" }} workspace(s)'
+            user_impact: 'Their usage page shows the wrong amount, and their limit stops them too early or too late.'
+            next_step: 'Find the workspaces in the control worker log ("Allowance balance does not match the credit ledger"), then follow docs/usage-allowances.md, "Checking balances against the ledger".'
+            description: 'An hourly check recomputes each balance from the credit ledger. A workspace stays counted until its balance matches again.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/usage-allowances.md#checking-balances-against-the-ledger
+        - alert: OpenGeniUsageAllowanceCheckStalled
+          expr: |
+            max(opengeni_usage_allowance_balance_round_age_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 10800
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Allowance balances have not all been checked against the credit ledger for 3 hours.'
+            headline: 'Allowance balance check stalled'
+            value: 'last complete check {{ "{{ $value | humanizeDuration }}" }} ago'
+            user_impact: 'None yet; a wrong allowance balance would go unnoticed.'
+            next_step: 'Read the control worker log for errors of the usage-allowance-balance-check job and for "Allowance balances of some organizations could not be checked"; the database log names each such organization.'
+            description: 'A round is due every hour and is done in batches by one control worker at a time. A round that could not check every organization does not count.'
+        - alert: OpenGeniUsageAllowanceQueueOld
+          expr: |
+            max(opengeni_usage_allowance_oldest_pending_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 300
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Usage has waited more than 5 minutes to be counted in an allowance balance.'
+            headline: 'Allowance usage not being counted'
+            value: 'oldest waiting {{ "{{ $value | humanizeDuration }}" }}'
+            user_impact: 'Limits still hold, because reads add the waiting usage, but usage notifications come late and those reads get slower.'
+            next_step: 'Look for a workspace with fold_error set in opengeni_private.usage_allowance_fold_state, a transaction open for minutes, or slow passes (opengeni_usage_allowance_fold_duration_seconds).'
+            description: 'Queued usage is normally folded into the balances every second.'
+        - alert: OpenGeniUsageAllowanceFoldSlow
+          # 10 s is a bucket bound, so the difference is an exact count.
+          # Prometheus 2 stores that bound as "10", Prometheus 3 as "10.0". The
+          # queue is folded every second; a pass this slow holds a connection
+          # and the locks of the workspaces it folded.
+          expr: |
+            sum(increase(opengeni_usage_allowance_fold_duration_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[30m]))
+            - sum(increase(opengeni_usage_allowance_fold_duration_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},le=~"10(\\.0)?"}[30m]))
+            >= 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Passes that count allowance usage take more than 10 seconds.'
+            headline: 'Slow allowance counting'
+            value: '{{ "{{ printf `%.0f` $value }}" }} pass(es) over 10 s in 30 min'
+            user_impact: 'Limit changes and video refunds for the workspaces being counted wait for the pass.'
+            next_step: 'Compare with opengeni_usage_allowance_oldest_pending_seconds (a backlog makes passes long) and look at database waits during the passes.'
+            description: 'At least 3 passes in 30 minutes took longer than 10 seconds; a normal pass takes milliseconds.'
         - alert: OpenGeniSessionRecoveryBacklogStale
           # One session past its recovery due time, not the backlog size: a
           # session sleeping in the provider Retry-After or connectivity backoff
@@ -702,10 +768,10 @@ spec:
             (
               sum(increase(opengeni_turn_recoveries_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},cause!~"provider|route_change|organization_limit|customer_tool_server"}[10m]))
               /
-              clamp_min(sum(increase(opengeni_turns_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
+              clamp_min(sum(increase(opengeni_turns_total{outcome!="waiting_capacity",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
             ) > 0.2
             and on()
-            sum(increase(opengeni_turns_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
+            sum(increase(opengeni_turns_total{outcome!="waiting_capacity",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
           for: 5m
           labels:
             severity: warning
@@ -715,7 +781,7 @@ spec:
             value: '{{ "{{ $value | humanizePercentage }}" }} of turns retried (10 min)'
             user_impact: 'Replies are slower and may pause briefly while turns retry automatically; no work is lost.'
             next_step: 'Split opengeni_turn_recoveries_total by cause (sandbox, tool, worker, database, control, other) and follow the matching sandbox, MCP, worker or Postgres evidence.'
-            description: Recovery is preserving logical turns but consuming capacity and adding latency. Provider-caused retries (outages, rate limits, subscription capacity and lease changes) are excluded; OpenGeniModelCallFailureRatioHigh covers the provider per model route. Retries because a tool server a customer attached failed setup (cause customer_tool_server) are excluded and covered by OpenGeniCustomerMcpStrictConnectFailed. Deliberate active-sandbox moves mid-turn (cause route_change) continue on the new route by design and are excluded too, as are turns parked because their organization already runs as many boxes as its plan allows (cause organization_limit), which wait a minute for one of its own boxes with no retry budget. Inspect the dominant remaining cause.
+            description: Recovery is preserving logical turns but consuming capacity and adding latency. Provider-caused retries (outages, rate limits and lease changes) are excluded; OpenGeniModelCallFailureRatioHigh covers the provider per model route. Retries because a tool server a customer attached failed setup (cause customer_tool_server) are excluded and covered by OpenGeniCustomerMcpStrictConnectFailed. Deliberate active-sandbox moves mid-turn (cause route_change) continue on the new route by design and are excluded too, as are turns parked because their organization already runs as many boxes as its plan allows (cause organization_limit), which wait a minute for one of its own boxes with no retry budget. A turn that parks until a subscription has capacity is a wait, not a retry (outcome="waiting_capacity"), and counts on neither side. Inspect the dominant remaining cause.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniTurnWorkerRestarted
           expr: |
@@ -784,6 +850,20 @@ spec:
             user_impact: 'At least one user''s agent turn ended in an error because every worker that ran it died.'
             next_step: 'Find the turn.failed event with code worker_death_redispatch_exhausted and the worker crash cause; fix the crash before it hits more users.'
             description: One logical turn lost four workers and was durably failed after three re-dispatches. Inspect the turn-worker fatal boundary and the correlated turn.failed event with code worker_death_redispatch_exhausted.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        - alert: OpenGeniTurnReturnedAttemptsExhausted
+          expr: |
+            sum(increase(opengeni_turn_returned_attempt_recoveries_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="exhausted"}[15m])) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'An agent turn failed because its attempts kept ending without finishing it.'
+            headline: 'Agent turn failed after attempts that ended early'
+            value: '{{ "{{ printf `%.0f` $value }}" }} turn(s) failed (15 min)'
+            user_impact: 'At least one user''s agent turn ended in an error although no worker died and no provider refused it.'
+            next_step: 'Find the turn.failed event with code attempt_returned_exhausted; its exitReason names where the attempts ended.'
+            description: Ten attempts in a row of one logical turn returned without settling it, each after a longer pause. The worker logs "Turn attempt ended without settling its turn" with the exit reason for every one.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniModelCallFailureRatioHigh
           expr: |
@@ -921,25 +1001,86 @@ spec:
             user_impact: 'Agents keep working but without some connected tools (for example a user''s integrations), so answers may be less capable.'
             next_step: 'Check which connector is failing in the MCP lifecycle logs; usually an outage or a rejected credential on the connector''s side.'
             description: Turns may continue with missing tools, but users are losing capabilities. Check endpoint health, credentials the server rejects, and bounded MCP lifecycle logs. Accounts whose sign-in Opengeni already refused (outcome auth_needed, shown to the person as needing a reconnect) and destinations refused by policy are counted separately and never page.
+        # One chat always counts under one chat_group, whichever worker runs it.
+        # Both alerts below need failures in more groups than one, so a single chat
+        # calling a tool in a loop can't set them off, however many calls it makes.
         - alert: OpenGeniMcpToolFailureRatio
+          # The mean failure share of the active chat groups, without the two worst,
+          # and the failures outside the two groups with the most. Two, because the
+          # group with a loop in it need not be the worst one: with one more left
+          # out, nothing a single chat does can make the rest higher.
           expr: |
             (
-              sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome=~"provider_declared_error|auth_needed|outcome_uncertain|timeout|thrown_transport_error|thrown_protocol_error"}[10m]))
+              (
+                sum(sum by (chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result!="ok"}[10m])) / (sum by (chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) > 0))
+                -
+                sum(topk(2, sum by (chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result!="ok"}[10m])) / (sum by (chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) > 0)))
+              )
               /
-              clamp_min(sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome!="rejected"}[10m])), 1)
+              (count(sum by (chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) > 0) - 2)
             ) > 0.2
             and on()
-            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome!="rejected"}[10m])) >= 5
+            (
+              sum(sum by (chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result!="ok"}[10m])))
+              -
+              sum(topk(2, sum by (chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result!="ok"}[10m]))))
+            ) >= 5
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: 'More than 20% of agent tool (MCP) calls failed over the last 10 minutes.'
+            summary: 'More than 20% of agent tool (MCP) calls failed over the last 10 minutes, across several chats.'
             headline: 'Many tool calls failing'
-            value: '{{ "{{ $value | humanizePercentage }}" }} of tool calls failed (10 min)'
+            value: '{{ "{{ $value | humanizePercentage }}" }} of a typical chat''s calls failed (10 min)'
             user_impact: 'Agents hit errors when using tools, so tasks take longer or fail.'
-            next_step: 'Split by outcome in Grafana: auth_needed means users must reconnect; timeouts or transport errors point at a tool server outage.'
-            description: Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes. User cancellation and calls a tool refused as designed because of the caller's arguments or the current state (outcome rejected, not a tool failure) remain visible in Grafana but do not page operators.
+            next_step: 'Split opengeni_mcp_tool_calls_total by outcome in Grafana: auth_needed means users must reconnect; timeouts or transport errors point at a tool server outage.'
+            description: Every chat is counted in one of 16 fixed groups. The value is the average failure share of the groups that called tools, without the two worst groups, so one chat in a loop can't raise it. Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes on servers Opengeni runs or brokers. User cancellation and calls a tool refused as designed (outcome rejected, not a tool failure) remain visible in Grafana but do not page operators.
+        - alert: OpenGeniMcpToolServerFailing
+          # Chat groups where most calls to the server group fail. Two are enough when
+          # the server doesn't answer or says it is failing, with two such calls beyond
+          # the group that has the most. A plain tool error can also mean that the chat
+          # asked for something wrong, so with those it takes three groups and five
+          # calls. Accounts that must be connected again are left out.
+          expr: |
+            (
+              count by (server_group) (
+                sum by (server_group, chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result=~"server_fault|tool_error"}[10m]))
+                /
+                (sum by (server_group, chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result!="auth_needed"}[10m])) > 0)
+                > 0.5
+              ) >= 3
+              and on(server_group)
+              (
+                sum by (server_group) (sum by (server_group, chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result=~"server_fault|tool_error"}[10m])))
+                -
+                max by (server_group) (sum by (server_group, chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result=~"server_fault|tool_error"}[10m])))
+              ) >= 5
+            )
+            or
+            (
+              count by (server_group) (
+                sum by (server_group, chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result="server_fault"}[10m]))
+                /
+                (sum by (server_group, chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result!="auth_needed"}[10m])) > 0)
+                > 0.5
+              ) >= 2
+              and on(server_group)
+              (
+                sum by (server_group) (sum by (server_group, chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result="server_fault"}[10m])))
+                -
+                max by (server_group) (sum by (server_group, chat_group) (increase(opengeni_mcp_tool_calls_by_group_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},result="server_fault"}[10m])))
+              ) >= 2
+            )
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Most calls to one tool (MCP) server failed over the last 10 minutes, in more than one chat.'
+            headline: 'A tool server is failing'
+            value: '{{ "{{ printf `%.0f` $value }}" }} of 16 chat groups mostly fail (10 min)'
+            user_impact: 'Agents can''t use the tools of one server, so tasks that need them fail.'
+            next_step: 'Search the worker logs for "first failed tool call to a server" with serverGroup {{ "{{ $labels.server_group }}" }}: the line names the server and what failed. The group opengeni is Opengeni''s own server.'
+            description: Catches an outage of a server few chats use, which disappears among all other calls in OpenGeniMcpToolFailureRatio. Servers are counted in fixed groups by host, so a group can hold more than one server; the log line tells them apart. Two chat groups are enough when the server doesn't answer or says it is failing, three when its tools only return errors. Refused and cancelled calls and accounts that must be connected again are not counted.
         - alert: OpenGeniMcpToolOutcomeUncertain
           expr: |
             sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome="outcome_uncertain"}[5m])) > 0
@@ -1004,6 +1145,35 @@ spec:
             user_impact: 'Opening workspaces and session lists feels slow in the app.'
             next_step: 'Check database CPU and slow queries before adding API pods.'
             description: Workspace or session reads have stayed slow (p95 over 2 seconds in every 5-minute window for 10 minutes) and degrade the interactive control plane. A few-second burst, such as one page load during a slow query or pod start, does not page. Inspect database CPU, active queries, event append latency, and request volume before scaling API pods.
+        # A read one person needs can take 45 seconds while p95 looks fine, or
+        # come too seldom for a p95 at all. So count the reads over 10 seconds,
+        # per route. Left out: reads that wait for a browser, a computer or a
+        # connected machine, event streams, tool calls over MCP, and the two that
+        # hold the request on purpose: a transcript and the tool catalog for
+        # commands, each for up to 25 seconds.
+        - alert: OpenGeniApiReadsOverTenSeconds
+          # Prometheus 3 stores the "10" bucket as le="10.0".
+          expr: |
+            (
+              sum by (route) (increase(opengeni_http_request_duration_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",method="GET",route!~".*/(browser|computer)-sessions/.*|.*/stream|.*/stream-capabilities|.*/mcp(/.*)?|.*/recordings/:recordingId/transcripts|.*/codemode/catalog"}[30m]))
+              -
+              sum by (route) (increase(opengeni_http_request_duration_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",method="GET",route!~".*/(browser|computer)-sessions/.*|.*/stream|.*/stream-capabilities|.*/mcp(/.*)?|.*/recordings/:recordingId/transcripts|.*/codemode/catalog",le=~"10(\\.0)?"}[30m]))
+            ) >= 3
+          # Two slow reads in a new pod's first samples can count as three for a minute.
+          for: 2m
+          # The same cause often pauses for an hour: people stop trying.
+          keep_firing_for: 75m
+          labels:
+            severity: warning
+            notification_policy: investigate
+          annotations:
+            summary: '{{ "{{ printf `%.0f` $value }}" }} reads of {{ "{{ $labels.route }}" }} took more than 10 seconds in the last 30 minutes.'
+            headline: 'A page takes more than 10 seconds to load'
+            value: '{{ "{{ printf `%.0f` $value }}" }} slow reads in 30 minutes'
+            user_impact: 'Someone using this part of the product waits more than 10 seconds for it to load, or gives up.'
+            next_step: 'Find the slowest statement for this route in pg_stat_statements and read its plan with the same role and row security settings as the API. A route that asks an outside service may be waiting for that instead. If many routes fire together, check the database and the API pods first.'
+            description: Fires on at least 3 GET requests to the same route that each took more than 10 seconds within 30 minutes, whatever the p95 is. Clears 75 minutes after that was last the case, so one cause that comes and goes stays one alert. Leaves out reads that wait for a browser, a computer or a connected machine, event streams, MCP, and the transcript and tool catalog reads that hold the request on purpose.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # Requests that hang on a blocked event loop are often cut off by a
         # liveness restart before they complete, so the latency histogram above
         # never records them. The event-loop delay gauge reports the worst
@@ -1082,25 +1252,27 @@ spec:
         # session the agent handed them. This is the 2026-10-05 Personal
         # workspace stream:view incident class.
         - alert: OpenGeniHandoffAttachRefused
+          # mode="human" leaves out programs (agents, API keys) and
+          # outcome="stale" (the browser moved to a new controller; reopening works).
           expr: |
             (
-              sum by (route) (increase(opengeni_http_requests_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",route=~"/v1/workspaces/:workspaceId/(browser|computer)-sessions/:[A-Za-z]+/attachments",status=~"4.."}[30m]))
+              sum by (resource) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},operation="attach",mode="human",outcome=~"failed|denied"}[30m]))
               /
-              clamp_min(sum by (route) (increase(opengeni_http_requests_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",route=~"/v1/workspaces/:workspaceId/(browser|computer)-sessions/:[A-Za-z]+/attachments"}[30m])), 1)
+              clamp_min(sum by (resource) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},operation="attach",mode="human",outcome!="stale"}[30m])), 1)
             ) > 0.25
-            and on (route)
-            sum by (route) (increase(opengeni_http_requests_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",route=~"/v1/workspaces/:workspaceId/(browser|computer)-sessions/:[A-Za-z]+/attachments",status=~"4.."}[30m])) >= 3
+            and on (resource)
+            sum by (resource) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},operation="attach",mode="human",outcome=~"failed|denied"}[30m])) >= 3
           for: 5m
           labels:
             severity: warning
             notification_policy: investigate
           annotations:
-            summary: 'People cannot open the live browser or computer view the agent handed them ({{ "{{ $labels.route }}" }}).'
+            summary: 'People cannot open the live browser or computer view the agent handed them ({{ "{{ $labels.resource }}" }}).'
             headline: 'Browser/computer handoff: people cannot join'
             value: '{{ "{{ $value | humanizePercentage }}" }} of join attempts refused (30 min)'
             user_impact: 'When the agent asks a person to sign in or confirm something in its browser or computer, the person cannot open the live view, so the handoff expires and the agent reports that the human interaction was dismissed or expired.'
-            next_step: 'Check the API logs for this route: rejectionReason permission:stream:view means the viewer''s grant lacks stream:view; other reasons point at Connected Machine consent or a stale session. Fix the grant before users retry.'
-            description: 'More than 25% of POST .../attachments requests on the browser or computer session route failed with a 4xx over 30 minutes, with at least 3 failures.'
+            next_step: 'Split opengeni_interaction_operations_total{operation="attach",mode="human"} by reason, then read the API logs for the attachments route: rejectionReason permission:stream:view means the viewer''s grant lacks stream:view; other reasons point at Connected Machine consent or a stale session. Fix the grant before users retry.'
+            description: 'More than 25% of the attempts by people to join a live browser or computer view failed or were refused over 30 minutes, with at least 3 failures. Attempts by programs (agents, API keys; mode="automated") and refusals because the browser or computer had just moved to a new controller (outcome="stale"; opening the view again works) do not count.'
         - alert: OpenGeniInteractionOperationFailureRatio
           # A website that does not answer or cannot be reached
           # (reason="destination_*") is the website's failure, not ours: it is
@@ -1110,14 +1282,48 @@ spec:
           # that matched nothing or several elements (reason="locator_*") or an
           # action the page cannot take (reason="invalid_action") means the
           # browser answered correctly; the agent re-observes and retries.
+          # A program that attaches to a live view (mode="automated") has nobody
+          # waiting for the picture; its refusals are not people's failures.
+          # A closed laptop is offline, not broken (reason="control_agent_offline"),
+          # and a script can ask it many times. So the machine with the most such
+          # refusals is left out of both sides, and the others count: machines
+          # going offline together point at our control path. A cloud sandbox that
+          # is offline is in machine_group="other" and always counts.
           expr: |
             (
-              sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action"}[15m]))
+              sum by (resource, operation) (
+                increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action|control_agent_offline",mode!="automated"}[15m])
+                or
+                (
+                  sum by (resource, operation) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[15m]))
+                  -
+                  max by (resource, operation) (sum by (resource, operation, machine_group) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},machine_group!="other"}[15m])))
+                )
+              )
               /
-              clamp_min(sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},reason!~"destination_.+|locator_.+|invalid_action"}[15m])), 1)
+              clamp_min(
+                sum by (resource, operation) (
+                  increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},reason!~"destination_.+|locator_.+|invalid_action|control_agent_offline",mode!="automated"}[15m])
+                  or
+                  (
+                    sum by (resource, operation) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[15m]))
+                    -
+                    max by (resource, operation) (sum by (resource, operation, machine_group) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},machine_group!="other"}[15m])))
+                  )
+                ),
+                1
+              )
             ) > 0.25
             and on (resource, operation)
-            sum by (resource, operation) (increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action"}[15m])) >= 5
+            sum by (resource, operation) (
+              increase(opengeni_interaction_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"failed|denied|outcome_unknown",reason!~"destination_.+|locator_.+|invalid_action|control_agent_offline",mode!="automated"}[15m])
+              or
+              (
+                sum by (resource, operation) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[15m]))
+                -
+                max by (resource, operation) (sum by (resource, operation, machine_group) (increase(opengeni_interaction_offline_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},machine_group!="other"}[15m])))
+              )
+            ) >= 5
           for: 10m
           labels:
             severity: warning
@@ -1127,8 +1333,8 @@ spec:
             headline: '{{ "{{ $labels.resource }}" }} {{ "{{ $labels.operation }}" }} operations failing'
             value: '{{ "{{ $value | humanizePercentage }}" }} failed or refused (15 min)'
             user_impact: 'The agent (or a person) cannot drive the browser or computer: pages do not open, observations fail, or actions are refused, so tasks that need a browser stall.'
-            next_step: 'Split opengeni_interaction_operations_total by reason in Grafana: permission_denied/access_denied is an authorization bug, control_* is a Connected Machine problem, timeout/controller_lost/driver_failed/tab_* point at the browser or its controller, stale is usually benign churn.'
-            description: 'Counts every Browser/Computer control route (including observe, tab, and attach routes) plus receipt outcomes; denied means a 401/403 refusal. Websites that did not answer or could not be reached (reason destination_*) are excluded; if every site fails that way at once, check the browser''s network. The agent''s own addressing mistakes (reason locator_* or invalid_action) are excluded too.'
+            next_step: 'Split opengeni_interaction_operations_total by reason in Grafana: permission_denied/access_denied is an authorization bug, control_agent_offline means several machines, or a cloud sandbox, were offline, so check the control path, other control_* is a Connected Machine problem, timeout/controller_lost/driver_failed/tab_* point at the browser or its controller, stale is usually benign churn.'
+            description: 'Counts every Browser/Computer control route (including observe, tab, and attach routes) plus receipt outcomes; denied means a 401/403 refusal. Websites that did not answer or could not be reached (reason destination_*) are excluded; if every site fails that way at once, check the browser''s network. The agent''s own addressing mistakes (reason locator_* or invalid_action) are excluded too, as are programs attaching to a live view (mode="automated"). Of the machines that are offline (reason control_agent_offline), the one refusing the most operations is left out, so one closed laptop cannot raise this; the others count.'
         - alert: OpenGeniHandoffsExpiringUnanswered
           expr: |
             (
@@ -1754,6 +1960,31 @@ spec:
             user_impact: 'If this is the API or web service, users may be unable to use the app; if it is a worker, agent turns may stall.'
             next_step: 'Check the {{ "{{ $labels.job }}" }} pods (crash, OOM, failed deploy) and their health endpoint; roll back if it followed a deploy.'
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        # The API answers /metrics even when its request pool admits nothing,
+        # so OpenGeniServiceDown does not see that outage. Requests must wait
+        # on every pod while none, on any pod, gets a connection within 10
+        # seconds. A few working connections behind an endless queue are an
+        # outage too, so slower admissions do not count. A pod that works
+        # admits at least the count read each scrape starts.
+        - alert: OpenGeniApiDatabaseReadsStalled
+          # Prometheus 3 stores the "10" bucket as le="10.0".
+          expr: |
+            min by (namespace, release) (
+              min_over_time(opengeni_database_pool_transactions_waiting{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api"}[5m])
+            ) > 0
+            unless
+            sum by (namespace, release) (
+              increase(opengeni_database_pool_transaction_admission_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},pool="api",outcome="completed",le=~"10(\\.0)?"}[5m])
+            ) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'No API request has got a database connection within 10 seconds for more than 5 minutes, and requests are waiting on every API pod.'
+            headline: 'API: database requests stuck'
+            user_impact: 'Pages and chats hang, because API requests wait for a database connection they do not get.'
+            next_step: 'Check that the database is up and what its connections wait on; if it is healthy, restart the API pods one at a time, because a pod does not always replace connections that stopped answering.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # A liveness kill or crash restarts the container in place, so the pod
         # keeps its Service endpoint and OpenGeniServiceDown never fires. Turn
         # workers have their own restart alerts above; Job pods report through
@@ -2185,7 +2416,7 @@ spec:
             value: 'median cache hit {{ "{{ $value | humanizePercentage }}" }}'
             user_impact: 'Replies on Codex models are slower and use more of the subscription quota.'
             next_step: 'Check for frequent account rotation in the Codex usage logs; usually settles once rotation stops.'
-            description: The codex-subscription prompt cache is serving under 40% of prompt tokens from cache (median call) for 30m. Suspect prompt-cache thrash — an account rotation cold-starts the provider's per-account cache. Cross-check the per-call usage logs' accountChangedFromPrevCall against cachedTokens.
+            description: The codex-subscription prompt cache is serving under 40% of prompt tokens from cache (median call) for 30m. Suspect prompt-cache thrash — an account rotation cold-starts the provider's per-account cache. Check whether opengeni_subscription_account_changes_total with cache="warm" rose over the same time.
         - alert: OpenGeniCodexPromptCacheTelemetryMissing
           # A missing cached-token field is unknown, not a truthful 0% hit. Keep
           # that semantics and detect active calls with no usage observations.

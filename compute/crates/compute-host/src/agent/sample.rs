@@ -1,6 +1,7 @@
 //! Periodic sampling of host memory and disk, and of VM processor use and
 //! traffic; the checks of running guests start from it too (see
-//! [`super::check`]).
+//! [`super::check`]), as does asking them which commands they run
+//! ([`super::commands`]).
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -19,6 +20,37 @@ use super::{BusyRule, HostAgent};
 /// How often the VMs' processor share is read again: groups beside them
 /// that start holding processes take their share from then on.
 const SHARE_EVERY: Duration = Duration::from_secs(5);
+
+/// How often the room below the VMs' wall can be read for each sample while
+/// the host is short of memory (ADR 24).
+const LOOKS: u32 = 12;
+
+/// Of those, how often it is: every third, until there is little of it.
+const CALM: u32 = 3;
+
+/// The agent's looks at that room.
+#[derive(Debug)]
+pub(super) struct Wall {
+    /// The room at the last look.
+    room: Option<u64>,
+    /// Turns there were to look between samples.
+    turns: u32,
+    /// When the next turn is.
+    pub(super) look: tokio::time::Interval,
+}
+
+impl Wall {
+    /// Not looked at yet, by an agent that samples `every` so often.
+    pub(super) fn looked_at_between(every: Duration) -> Self {
+        let mut look = tokio::time::interval(every / LOOKS);
+        look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        Self {
+            room: None,
+            turns: 0,
+            look,
+        }
+    }
+}
 
 /// The VMs' processor share and the processor time the host last told
 /// its core it guarantees with it (see [`crate::cpu_share`]).
@@ -216,6 +248,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         if self.memory_policy.is_some()
             && let Some(available) = self.available_memory
         {
+            batch.push(self.memory_wall());
             batch.push(Input::Memory { available });
         }
         // What running VMs have written and which memory images are still
@@ -259,6 +292,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         self.measure_relief();
         self.measure_resting_disks();
         self.check_guests();
+        self.ask_guests();
         self.refill();
     }
 
@@ -316,6 +350,67 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
 }
 
 impl<E: Engine, S: Store> HostAgent<E, S> {
+    /// Whether the host is short enough of memory for the room below the
+    /// VMs' wall to be read more often than it samples (ADR 24): from
+    /// twice the low watermark down, so that a rate is known once the
+    /// watermark is reached.
+    pub(super) fn near_the_wall(&self) -> bool {
+        self.memory_policy
+            .zip(self.available_memory)
+            .is_some_and(|(memory, available)| available < 2 * memory.low_watermark)
+    }
+
+    /// Reads that room alone, between two samples: four times a second, and
+    /// at every turn once less is left than four times what the last call
+    /// is made at.
+    pub(super) fn look_at_the_wall(&mut self) {
+        self.wall.turns = self.wall.turns.wrapping_add(1);
+        let little = self
+            .memory_policy
+            .and_then(|memory| memory.outgrowth)
+            .zip(self.wall.room)
+            .is_some_and(|(rule, room)| room < rule.last_room.saturating_mul(4));
+        if !little && !self.wall.turns.is_multiple_of(CALM) {
+            return;
+        }
+        let _turn = super::busy::Turn::of("a look at the VMs' wall");
+        let wall = self.memory_wall();
+        self.input(wall);
+    }
+
+    /// How far the VMs together are from the most the kernel lets them
+    /// hold, and the page cache they keep, for the host's memory rule.
+    fn memory_wall(&mut self) -> Input {
+        let wall = self.engine.memory_wall().unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read how near the VMs are to their memory limit");
+            None
+        });
+        self.wall.room = wall.map(|wall| wall.room);
+        Input::MemoryWall {
+            room: self.wall.room,
+            kept_cache: wall.map_or(0, |wall| wall.kept_cache),
+        }
+    }
+
+    /// Drops the page cache VMs keep under their `memory.min`, `borrower`'s
+    /// first, until the low watermark is free again, in place of shrinking
+    /// or ending it (ADR 24, ADR 44).
+    pub(super) fn drop_kept_cache(&self, borrower: crate::protocol::Id) {
+        let (Some(memory), Some(live)) = (
+            self.memory_policy,
+            self.slots
+                .get(&borrower.0)
+                .and_then(|slot| slot.vm.as_ref()),
+        ) else {
+            return;
+        };
+        tracing::warn!(
+            id = %borrower,
+            "host short of memory: dropping the page cache its VMs keep before anything is ended"
+        );
+        self.engine.drop_kept_cache(&live.vm, memory.low_watermark);
+    }
+
     /// Reads how each running VM uses memory beyond its resident size in
     /// `batch`: what of it is compressed or swapped, and how long all its
     /// threads stalled on memory lately, for the host's memory rule
@@ -373,6 +468,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 stall: stall_thousandths(stats.pressure_full_avg10),
                 high: stats.high,
                 bringing_down: self.engine.bringing_down(&live.vm),
+                incompressible: resident
+                    .get(id)
+                    .is_some_and(|held| self.engine.incompressible(&live.vm, *held)),
             });
         }
         readings

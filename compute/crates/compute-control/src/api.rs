@@ -9,7 +9,8 @@
 //! - `GET` and `DELETE /v1/sandboxes/{id}`.
 //! - `GET /v1/sandboxes/{id}/state` asks its host how it is now: its level
 //!   and any step under way.
-//! - `POST /v1/sandboxes/{id}/wake`, `/sleep` and `/move`.
+//! - `POST /v1/sandboxes/{id}/wake`, `/sleep` and `/move`. A wake no host
+//!   had room for until its deadline answers `no_capacity`.
 //! - `POST /v1/sandboxes/{id}/resize` gives it a new shape (`vcpus`,
 //!   `memory_mib`, `memory_request_mib`, `cpu_request_millis`, `disk_mib`;
 //!   each omitted keeps its own), keeping its files. It is moved to do so:
@@ -23,7 +24,8 @@
 //!   its memory image, storing nothing first, so its next wake boots it
 //!   from its disk there, ending its running programs. A host from before
 //!   that hands it off as a resize does, even awake. A host busy with it,
-//!   as one handing it off, is answered `409 busy` with why.
+//!   as one handing it off, is answered `409 busy` with why, and so is one
+//!   between hosts whose programs its next wake brings back.
 //! - `POST /v1/sandboxes/{id}/grow-disk` with `{"disk_mib": N}` makes its
 //!   disk at least that long where it is, running or asleep, keeping
 //!   everything in it running: its guest grows its file system as it runs
@@ -468,6 +470,9 @@ pub struct HostView {
     /// Disk in MiB it frees for a sandbox without losing anything, by
     /// disk relief (ADR 30); placement counts it as free.
     pub disk_reclaimable_mib: u64,
+    /// Disk in MiB it frees for a sandbox by having running checkpoints
+    /// start over (ADR 52); placement uses it when no host fits without.
+    pub disk_from_checkpoints_mib: u64,
     pub sandboxes: u32,
     pub awake: u32,
 }
@@ -541,7 +546,10 @@ async fn create<S: Store>(
         {
             tracing::warn!(sandbox = %row.id, %failure, "removing a sandbox whose init failed");
         }
-        return Err(error.into());
+        return Err(match error {
+            InitError::Reach(failure) => failure.of_a_made_sandbox().into(),
+            refused @ InitError::Refused(_) => refused.into(),
+        });
     }
     Ok((StatusCode::CREATED, Json(SandboxView::of(service, row))))
 }
@@ -816,6 +824,7 @@ async fn hosts<S: Store>(
             cpu_free_millis: known.capacity.cpu_free_millis,
             disk_free_mib: known.capacity.disk_free_mib,
             disk_reclaimable_mib: known.capacity.disk_reclaimable_mib,
+            disk_from_checkpoints_mib: known.capacity.disk_from_checkpoints_mib,
             sandboxes: known.capacity.sandboxes,
             awake: known.capacity.awake,
         })

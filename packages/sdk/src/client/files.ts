@@ -21,6 +21,7 @@ import {
   type RetainedScreenshotDownloadOptions,
   type UpdateFileReachRequest,
   type UpdateFileReachResponse,
+  type DeleteFileResponse,
   type UpdateFileVisibilityRequest,
   type UpdateFileVisibilityResponse,
   type UploadFileInput,
@@ -308,6 +309,29 @@ export class FilesApi extends EventSourcesApi {
       "PUT",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/files/${encodeURIComponent(fileId)}/reach`,
       request,
+      undefined,
+      options,
+    );
+  }
+
+  /**
+   * Delete a file that was published to Artifacts, with its stored copy. It
+   * can't be restored, and links to it say it was deleted. Only the owner of an
+   * Only me file can; a shared one needs `artifacts:publish`. A 409 with
+   * `details.code` `file_in_use` means something still uses it (a chat it's
+   * attached to, a document or Knowledge); `file_not_deletable` means it
+   * belongs to the chat that made it, such as a generated image, and
+   * `file_deletion_not_available` that this installation can't delete files yet.
+   */
+  async deleteFile(
+    workspaceId: string,
+    fileId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<DeleteFileResponse> {
+    return await this.requestJson<DeleteFileResponse>(
+      "DELETE",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/files/${encodeURIComponent(fileId)}`,
+      undefined,
       undefined,
       options,
     );

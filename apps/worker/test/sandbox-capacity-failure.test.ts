@@ -7,20 +7,19 @@ import {
   markComputeRefusedSize,
 } from "@opengeni/runtime/sandbox";
 import { APIError } from "openai";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import {
-  agentRunFailurePayload,
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
   PROVIDER_BACKPRESSURE_DELAY_MS,
-  providerRecoveryCode,
   providerRecoveryExhaustedFailure,
   providerRecoveryLimit,
   providerRecoveryResult,
-  sandboxCapacityBackend,
-  sandboxCapacityRefusal,
   withModelRoutePresentation,
-} from "../src/activities/agent-turn/errors";
+} from "../src/activities/agent-turn/errors/provider-recovery";
+import { providerRecoveryCode } from "../src/activities/agent-turn/errors/provider-errors";
+import { sandboxCapacityRefusal } from "../src/activities/agent-turn/errors/sandbox-failures";
 import { SandboxProviderError } from "@openai/agents-core/sandbox";
-import { RoutingMutationOutcomeUnknownError } from "../../../packages/runtime/src/sandbox/routing/routing-session";
+import { RoutingMutationOutcomeUnknownError } from "../../../packages/runtime/src/sandbox/routing/routing-session/errors";
 
 // The staging failure: compute-control answered a sandbox create with
 // 503 {code: "no_capacity"}. That is the sandbox fleet being full, never the
@@ -166,20 +165,20 @@ describe("a sandbox capacity failure is never the chat model's provider", () => 
 
   test("the capacity line is named after the backend that refused", async () => {
     const compute = await noCapacityFromControlService();
-    expect(sandboxCapacityBackend(compute)).toBe("compute");
+    expect(sandboxCapacityRefusal(compute)).toEqual({ backend: "compute" });
     expect(
-      sandboxCapacityBackend(thrownByTool(new Error("lazy sandbox", { cause: compute }))),
-    ).toBe("compute");
+      sandboxCapacityRefusal(thrownByTool(new Error("lazy sandbox", { cause: compute }))),
+    ).toEqual({ backend: "compute" });
     const ServiceBusyError = await loadE2BServiceBusyError();
     if (!ServiceBusyError) throw new Error("expected the E2B SDK");
     const busy = new (ServiceBusyError as unknown as new (message: string) => Error)("busy");
-    expect(sandboxCapacityBackend(new Error("e2b", { cause: busy }))).toBe("e2b");
+    expect(sandboxCapacityRefusal(new Error("e2b", { cause: busy }))).toEqual({ backend: "e2b" });
     expect(
-      sandboxCapacityBackend(
+      sandboxCapacityRefusal(
         new ComputeControlError({ kind: "unavailable", status: 503, message: "down" }),
       ),
     ).toBeNull();
-    expect(sandboxCapacityBackend(new Error("model 503"))).toBeNull();
+    expect(sandboxCapacityRefusal(new Error("model 503"))).toBeNull();
   });
 
   test("the refused box's size picks the line, not the session's", async () => {

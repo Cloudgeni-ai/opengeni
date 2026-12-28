@@ -31,7 +31,6 @@ export {
 } from "./installation-tokens";
 export {
   type GitHubAppInstallationSummary,
-  listGitHubAppInstallationSummaries,
   getGitHubAppInstallationSummary,
 } from "./installations";
 export {
@@ -51,5 +50,4 @@ export {
   findInaccessibleGitHubAppInstallationRepositories,
 } from "./repositories";
 export * from "./signed-state";
-export { authorizeGitHubAppUser } from "./user-access";
 export * from "./webhooks";

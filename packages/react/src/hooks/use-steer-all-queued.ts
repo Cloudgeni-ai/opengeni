@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isAuthoritativeQueuedTurn } from "../queued-turns";
-import type { ComposerOptimisticMessage } from "./use-composer";
+import type { ComposerOptimisticMessage } from "./use-composer/operation-memory";
 import type { UseTurnQueueResult } from "./use-turn-queue";
 
 /** Another change that takes a queued message out of Steer-all; a move does not. */

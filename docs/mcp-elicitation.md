@@ -194,7 +194,9 @@ its `input_round` goes up by one. Each round gets its own decision, so a
 second question, or an answer that arrives in a later worker attempt, records
 a new decision instead of colliding with the first. The record keeps the
 decision of the current round only; the audit log keeps every round. An Allow
-call without a saved rule keeps having no record.
+call without a saved rule has no record until its server asks something: the
+call that carries the person's answer is recorded at that round, so a retry
+after a lost connection or worker never sends it twice.
 
 A rejected record moves to `executing` exactly once more, to deliver the
 decline to the server (audit outcome `decline_delivery`); the server's answer

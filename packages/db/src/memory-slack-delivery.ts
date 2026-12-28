@@ -10,6 +10,7 @@ import {
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { withWorkspaceRls, type Database } from "./database";
 import * as schema from "./schema";
+import { deterministicUuid } from "./deterministic-uuid";
 
 export type MemorySlackPublicationActor = {
   kind: "human" | "agent" | "service";
@@ -19,63 +20,6 @@ export type MemorySlackPublicationActor = {
   turnId?: string | null;
   attemptId?: string | null;
 };
-
-export type WorkspaceMemorySlackPublicationSnapshot = {
-  accountId: string;
-  workspaceId: string;
-  id: string;
-  version: number;
-  status: string;
-  kind: string;
-  scopeType: string;
-  namespace: string;
-  labels: string[];
-  validFrom: string;
-  validUntil: string | null;
-  supersedesId: string | null;
-  supersededById: string | null;
-};
-
-export async function getWorkspaceMemorySlackPublicationSnapshot(
-  db: Database,
-  workspaceId: string,
-  memoryId: string,
-): Promise<WorkspaceMemorySlackPublicationSnapshot | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        accountId: schema.knowledgeMemories.accountId,
-        workspaceId: schema.knowledgeMemories.workspaceId,
-        id: schema.knowledgeMemories.id,
-        version: schema.knowledgeMemories.memoryVersion,
-        status: schema.knowledgeMemories.status,
-        kind: schema.knowledgeMemories.kind,
-        scopeType: schema.knowledgeMemories.scopeType,
-        namespace: schema.knowledgeMemories.namespace,
-        labels: schema.knowledgeMemories.labels,
-        validFrom: schema.knowledgeMemories.validFrom,
-        validUntil: schema.knowledgeMemories.validUntil,
-        supersedesId: schema.knowledgeMemories.supersedesId,
-        supersededById: schema.knowledgeMemories.supersededById,
-      })
-      .from(schema.knowledgeMemories)
-      .where(
-        and(
-          eq(schema.knowledgeMemories.workspaceId, workspaceId),
-          eq(schema.knowledgeMemories.id, memoryId),
-        ),
-      )
-      .limit(1);
-    return row
-      ? {
-          ...row,
-          labels: [...row.labels],
-          validFrom: row.validFrom.toISOString(),
-          validUntil: row.validUntil?.toISOString() ?? null,
-        }
-      : null;
-  });
-}
 
 export type MemorySlackPublicationConfigurationInput = {
   accountId: string;
@@ -713,14 +657,6 @@ function bounded(value: string, maxBytes: number, label: string) {
     throw new Error(`${label} is invalid`);
   }
   return trimmed;
-}
-
-function deterministicUuid(value: string) {
-  const bytes = createHash("sha256").update(value).digest().subarray(0, 16);
-  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function record(value: unknown): Record<string, unknown> | null {

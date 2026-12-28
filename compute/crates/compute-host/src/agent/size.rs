@@ -1,13 +1,26 @@
 //! What a sandbox reserves on this host, and the sleep policy it gets
 //! here.
 
+use std::path::Path;
+
 use compute_core::{Size, SleepPolicy};
 use compute_engine::Engine;
 
-use super::{HostAgent, SAVE_EXTRA};
+use super::{HostAgent, HostError, SAVE_EXTRA};
 use crate::protocol::SandboxConfig;
 use crate::state::Record;
 use crate::store::Store;
+
+/// Copies of guest memory one save may write at most on the filesystem
+/// holding `root`: one where files share extents, otherwise two, since
+/// the merged image is then a whole new copy.
+pub(super) fn save_copies(root: &Path) -> Result<u64, HostError> {
+    match crate::layout::shares_extents(root) {
+        Ok(true) => Ok(1),
+        Ok(false) => Ok(2),
+        Err(error) => Err(HostError::Io(format!("probing the state root: {error}"))),
+    }
+}
 
 impl<E: Engine, S: Store> HostAgent<E, S> {
     /// Validates a sandbox's settings and fits its sleep policy to this

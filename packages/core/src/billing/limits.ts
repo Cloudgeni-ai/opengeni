@@ -159,6 +159,19 @@ const CORE_ROUTED_FUNDING: Partial<Record<string, (settings: Settings) => boolea
   claude: (settings) => settings.claudeSubscriptionEnabled,
 };
 
+/** The connected subscription this model runs on, while the deployment offers it. */
+export function connectedSubscriptionProvider(settings: Settings, model: string): string | null {
+  if (model.startsWith("antigravity/") && !antigravitySubscriptionOffersModel(settings, model))
+    return null;
+  const source = resolveModelProviderForTurn(settings, model)?.model.credentialSource;
+  if (source?.kind !== "connected_subscription") return null;
+  const enabled =
+    source.provider === "codex"
+      ? settings.codexSubscriptionEnabled
+      : CORE_ROUTED_FUNDING[source.provider]?.(settings);
+  return enabled ? source.provider : null;
+}
+
 export async function coreRoutedSubscriptionFunding(
   db: LimitDependencies["db"],
   settings: Settings,
@@ -468,21 +481,7 @@ async function checkStaticCaps(
           );
     }
     case "agent_run:create": {
-      if (!limits.maxMonthlyAgentRunsPerWorkspace || !input.workspaceId) {
-        return { allowed: true };
-      }
-      const used = await sumUsageQuantity(deps.db, {
-        workspaceId: input.workspaceId,
-        eventType: "agent_run.created",
-        since: startOfUtcMonth(),
-      });
-      const requested = input.quantity ?? 0;
-      return used + requested <= limits.maxMonthlyAgentRunsPerWorkspace
-        ? { allowed: true }
-        : blocked(
-            "max_monthly_agent_runs_per_workspace",
-            `monthly agent run limit reached (${limits.maxMonthlyAgentRunsPerWorkspace})`,
-          );
+      return await checkMonthlyAgentRuns(deps, limits, input.workspaceId, input.quantity ?? 0);
     }
     case "tokens:consume": {
       if (
@@ -578,6 +577,44 @@ function isCostlyAction(action: LimitAction): boolean {
 
 function blocked(code: string, message: string): LimitDecision {
   return { allowed: false, code, message };
+}
+
+async function checkMonthlyAgentRuns(
+  deps: LimitDependencies,
+  limits: ReturnType<typeof configuredStaticUsageLimits>,
+  workspaceId: string | null | undefined,
+  requested: number,
+): Promise<LimitDecision> {
+  if (!limits.maxMonthlyAgentRunsPerWorkspace || !workspaceId) return { allowed: true };
+  const used = await sumUsageQuantity(deps.db, {
+    workspaceId,
+    eventType: "agent_run.created",
+    since: startOfUtcMonth(),
+  });
+  return used + requested <= limits.maxMonthlyAgentRunsPerWorkspace
+    ? { allowed: true }
+    : blocked(
+        "max_monthly_agent_runs_per_workspace",
+        `monthly agent run limit reached (${limits.maxMonthlyAgentRunsPerWorkspace})`,
+      );
+}
+
+/**
+ * The monthly agent run limit alone: of the checks `requireLimit` makes for
+ * `agent_run:create`, the only one that more runs of the same work can
+ * change. Refuses as `requireLimit` does; no query without a configured limit.
+ */
+export async function requireMonthlyAgentRunLimit(
+  deps: LimitDependencies,
+  input: { workspaceId: string; quantity: number },
+): Promise<void> {
+  if (deps.settings.usageLimitsMode !== "static" && deps.settings.usageLimitsMode !== "managed") {
+    return;
+  }
+  const limits = configuredStaticUsageLimits(deps.settings);
+  const decision = await checkMonthlyAgentRuns(deps, limits, input.workspaceId, input.quantity);
+  if (!decision.allowed)
+    throw new HTTPException(429, { message: decision.message, cause: decision });
 }
 
 function startOfUtcMonth(): Date {

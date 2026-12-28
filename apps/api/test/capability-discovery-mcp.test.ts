@@ -34,7 +34,6 @@ import {
   finalizeEnrollmentByToken,
   installApiIntegration,
   listInstalledApiIntegrations,
-  listGitHubInstallationsForWorkspace,
   listSessionEvents,
   type DbClient,
 } from "@opengeni/db";
@@ -698,9 +697,6 @@ describe("agent capability discovery MCP (real PostgreSQL)", () => {
         },
       });
       expect(bus.published.flat().some((event) => event.id === authEvent?.id)).toBe(true);
-      expect(await listGitHubInstallationsForWorkspace(client.db, workspace.workspaceId)).toEqual(
-        [],
-      );
       const [installationCount] = await shared.admin<{ count: number }[]>`
         SELECT count(*)::int AS count
         FROM capability_installations

@@ -17,6 +17,7 @@ import {
   MENU_ITEM_CLASS,
   MENU_SEPARATOR_CLASS,
   MENU_SURFACE_CLASS,
+  SUBMENU_FIT_CLASS,
 } from "../lib/menu-styles";
 
 const MENU_MOTION_CLASS =
@@ -143,6 +144,7 @@ const DropdownMenuSubContent = /* @__PURE__ */ forwardRef<
         "og-root z-50 min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden",
         MENU_SURFACE_CLASS,
         MENU_MOTION_CLASS,
+        SUBMENU_FIT_CLASS,
         className,
       )}
       style={{ ...portalStyle, ...style }}

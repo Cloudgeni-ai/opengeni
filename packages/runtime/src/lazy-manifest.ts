@@ -1,6 +1,6 @@
 import { Manifest, type SandboxSessionLike } from "@openai/agents/sandbox";
 import { isDeepStrictEqual } from "node:util";
-import { isDefinitePathNotFoundError } from "./sandbox/channel-a";
+import { isDefinitePathNotFoundError } from "./sandbox/channel-a/workspace-paths";
 import { withSandboxOperationPurpose } from "./sandbox/operation-purpose";
 
 /** Record already-materialized directory placeholders after lazy setup. This is

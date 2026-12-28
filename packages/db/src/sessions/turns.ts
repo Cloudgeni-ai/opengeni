@@ -25,7 +25,10 @@ import {
 import { and, asc, desc, eq, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, setSubjectRlsContext, withWorkspaceRls } from "../database";
-import { getExternalLinkTurnAuthorization } from "../external-link-work";
+import {
+  authorizeSelectedExternalLinkTurn,
+  externalLinkTurnSnapshotColumn,
+} from "../external-link-work";
 import { getLiveSessionAttemptTurn } from "../live-session-attempt";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
 import { getScheduledScopedRigVersionMetadata } from "../rigs/versions";
@@ -110,7 +113,7 @@ export async function getSessionTurnSurfaces(
       .select({
         surface: schema.sessionTurns.surface,
         sessionId: schema.sessionTurns.sessionId,
-        position: schema.sessionTurns.position,
+        createdAt: schema.sessionTurns.createdAt,
       })
       .from(schema.sessionTurns)
       .where(
@@ -122,8 +125,9 @@ export async function getSessionTurnSurfaces(
     if (surface && (SESSION_PERSON_ENTRY_SURFACES as readonly string[]).includes(surface)) {
       return { surface, personSurface: surface };
     }
-    // Newest-first walk of session_turns_session_position_idx, stopping at the
-    // first person-entered turn.
+    // By when it was sent: `position` is a place in the queue, so a later
+    // message can have a lower one. Reads the chat's person and API turns only,
+    // by session_turns_session_person_api_idx.
     const [person] = await scopedDb
       .select({ surface: schema.sessionTurns.surface })
       .from(schema.sessionTurns)
@@ -131,11 +135,12 @@ export async function getSessionTurnSurfaces(
         and(
           eq(schema.sessionTurns.workspaceId, workspaceId),
           eq(schema.sessionTurns.sessionId, row.sessionId),
-          lte(schema.sessionTurns.position, row.position),
+          inArray(schema.sessionTurns.source, ["user", "api"]),
+          lte(schema.sessionTurns.createdAt, row.createdAt),
           inArray(schema.sessionTurns.surface, [...SESSION_PERSON_ENTRY_SURFACES]),
         ),
       )
-      .orderBy(desc(schema.sessionTurns.position))
+      .orderBy(desc(schema.sessionTurns.createdAt), desc(schema.sessionTurns.id))
       .limit(1);
     return { surface, personSurface: sessionTurnSurfaceOrNull(person?.surface) };
   });
@@ -221,7 +226,10 @@ export async function getActiveSessionTurnForExecution(
 ): Promise<SessionTurnForExecution | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
-      .select({ turn: schema.sessionTurns })
+      .select({
+        turn: schema.sessionTurns,
+        externalLink: externalLinkTurnSnapshotColumn(schema.sessionTurns),
+      })
       .from(schema.sessions)
       .innerJoin(
         schema.sessionTurns,
@@ -257,14 +265,7 @@ export async function getActiveSessionTurnForExecution(
       )
       .limit(1);
     if (!row) return null;
-    const linked = await getExternalLinkTurnAuthorization(
-      scopedDb,
-      {
-        accountId: row.turn.accountId,
-        workspaceId,
-      },
-      row.turn.id,
-    );
+    const linked = await authorizeSelectedExternalLinkTurn(scopedDb, row.externalLink);
     if (linked && !linked.authorized) return null;
     await goalSnapshotForAcceptedTurnInTransaction(scopedDb, row.turn);
     return mapSessionTurnForExecution(row.turn);

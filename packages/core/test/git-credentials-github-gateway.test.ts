@@ -264,7 +264,12 @@ describe("run_on's Your GitHub for one exact attempt", () => {
       attemptId: ATTEMPT,
       credentialBindingId: BINDING,
     });
+    // Not covered by the turn's access: never asked for, and Git for it stops
+    // with the reason instead of running as the machine.
     expect(JSON.stringify(seen[0])).not.toContain("unaccepted");
+    const configured = JSON.stringify(environment);
+    expect(configured).toContain("https://github.com/octocat/unaccepted");
+    expect(configured).toContain("Opengeni: this repository is used as the person");
     expect(environment?.[PASS]).toBe("pass-run-on");
     expect(request(environment ?? {})).toEqual({ origin: ORIGIN, passEnv: PASS });
   });

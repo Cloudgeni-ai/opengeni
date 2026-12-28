@@ -4,12 +4,11 @@ import { join } from "node:path";
 
 const sourceUrl = new URL("../src/", import.meta.url);
 
-// A browser or Desktop opened on one Connected Machine stays live there after
-// its task moves to another machine, until something uses or ends it. One
-// End must end it, stopping its controller on the former machine, rather than
-// failing on the move and leaving it lost for a second End.
-describe("ending a browser or Desktop left live on the task's former machine", () => {
-  test("one End retires it there and ends it; an unreachable machine still refuses", async () => {
+// A browser or Desktop opened on one Connected Machine stays there when its
+// task moves to another. End reaches it on its own machine wherever the task
+// works, and also ends one an older server recorded as lost to such a move.
+describe("ending a browser or Desktop on a Connected Machine", () => {
+  test("one End reaches it on its own machine, wherever its task works now", async () => {
     const directory = await mkdtemp("/tmp/og-api-end-former-placement-");
     const script = join(directory, "synthetic-end-former-placement.ts");
     await writeFile(script, `(${endFormerPlacementFixture.toString()})()`, { mode: 0o600 });
@@ -28,43 +27,26 @@ describe("ending a browser or Desktop left live on the task's former machine", (
       const results = JSON.parse(stdout) as Array<Record<string, unknown>>;
       for (const resource of ["computer", "browser"]) {
         expect(results.filter((result) => result.resource === resource)).toEqual([
-          {
+          ...[
+            "task on another machine",
+            "task on the same machine",
+            "already lost to a move by an older server",
+          ].map((scenario) => ({
             resource,
-            scenario: "active on former machine",
+            scenario,
             status: 200,
             lifecycle: "ended",
-            // Recorded as moved, retired on the former machine, any other
-            // resource the move left there retired in the background, then
-            // ended in the control plane with no controller left to reach.
-            calls: ["record move", "retire this on former", "retire others", "prepare", "complete"],
-          },
+            calls: ["prepare", "reach its own machine", "dispatch", "end there", "complete"],
+          })),
           {
             resource,
-            scenario: "former machine unreachable",
-            status: 409,
-            lifecycle: "lost",
-            calls: ["record move", "retire this on former"],
-            stillRunsThere: true,
-          },
-          {
-            resource,
-            scenario: "already lost to the move",
-            status: 200,
-            lifecycle: "ended",
-            // A retry once the machine is back also ends what else the task
-            // left there.
-            calls: ["retire this on former", "retire others", "prepare", "complete"],
-          },
-          {
-            resource,
-            scenario: "active on current machine",
-            status: 500,
+            scenario: "its machine is offline",
+            status: 503,
+            // Not ended: it can be ended once that machine is back.
             lifecycle: "active",
-            // Not moved: nothing is recorded, and the end goes to its
-            // controller as before.
             calls: [
               "prepare",
-              "controller",
+              "reach its own machine",
               ...(resource === "browser" ? ["restore prepared end"] : []),
             ],
           },
@@ -78,8 +60,8 @@ describe("ending a browser or Desktop left live on the task's former machine", (
   }, 30_000);
 });
 
-/** Drives both End routes in a separate process against a fake store, a fake
- * former-machine retirement and a controller route that only records use. */
+/** Drives both End routes in a separate process against a fake store and a
+ * fake machine that records which machine was named and what ended there. */
 async function endFormerPlacementFixture() {
   const sourceHref = process.argv[2]!;
   const apiDirectory = new URL("..", sourceHref).pathname;
@@ -87,6 +69,9 @@ async function endFormerPlacementFixture() {
   const { mock } = await import("bun:test");
   const { randomUUID } = await import("node:crypto");
   const { Hono } = (await import(resolveFromApi("hono"))) as typeof import("hono");
+  const { HTTPException } = (await import(
+    resolveFromApi("hono/http-exception")
+  )) as typeof import("hono/http-exception");
   const db = (await import(resolveFromApi("@opengeni/db"))) as typeof import("@opengeni/db");
   const core = (await import(resolveFromApi("@opengeni/core"))) as typeof import("@opengeni/core");
   const { testSettings } = (await import(
@@ -189,6 +174,9 @@ async function endFormerPlacementFixture() {
     state.bound = false;
     return { session: session(), operation: receipt(input.operationId, true) };
   };
+  const dispatch = async () => {
+    state.calls.push("dispatch");
+  };
   mock.module(resolveFromApi("@opengeni/db"), () => ({
     ...db,
     getComputerSessionControlRecord: async () => record(),
@@ -198,32 +186,13 @@ async function endFormerPlacementFixture() {
       workspaceId,
       activeSandboxId: state.moved ? currentMachine : formerMachine,
     }),
-    terminalizeStaleConnectedInteractionPlacement: async () => {
-      state.calls.push("record move");
-      if (!state.moved) {
-        return {
-          sourcePlacementChanged: false,
-          changed: false,
-          browserSessionIds: [],
-          computerSessionIds: [],
-          revision: 1,
-        };
-      }
-      state.lifecycle = "lost";
-      state.failureCode = "source_placement_changed";
-      return {
-        sourcePlacementChanged: true,
-        changed: true,
-        browserSessionIds: state.resource === "browser" ? [resourceId] : [],
-        computerSessionIds: state.resource === "computer" ? [resourceId] : [],
-        revision: 2,
-      };
-    },
     interactionControllerGone: async () => false,
     prepareComputerSessionEnd: prepare,
     prepareBrowserSessionEnd: prepare,
     completeComputerSessionEnd: complete,
     completeBrowserSessionEnd: complete,
+    dispatchComputerSessionOperation: dispatch,
+    dispatchBrowserSessionOperation: dispatch,
     failPreparedBrowserSessionEnd: async () => {
       state.calls.push("restore prepared end");
     },
@@ -233,43 +202,50 @@ async function endFormerPlacementFixture() {
     requireAccessGrant: async () => grant,
     requireSessionAuthorization: async () => ({}),
   }));
-  const retirementHref = new URL("./former-placement-retirement.ts", sourceHref).href;
-  const retirement = await import(retirementHref);
-  mock.module(retirementHref, () => ({
-    ...retirement,
-    retireFormerPlacementControllers: async (
-      _services: unknown,
-      input: {
-        connectedSandboxId: string;
-        browserSessionIds: string[];
-        computerSessionIds: string[];
-      },
-    ) => {
-      const ids = [...input.browserSessionIds, ...input.computerSessionIds];
-      state.calls.push(
-        input.connectedSandboxId === formerMachine && ids.length === 1 && ids[0] === resourceId
-          ? "retire this on former"
-          : "retire unexpected",
-      );
-      if (!state.reachable) return { retired: [], remaining: ids, unreachable: true };
-      state.bound = false;
-      return { retired: ids, remaining: [], unreachable: false };
-    },
-    retireSourceFormerPlacements: async () => {
-      state.calls.push("retire others");
-      return [];
-    },
-  }));
   const channelHref = new URL("./sandbox/channel-a.ts", sourceHref).href;
   const channel = await import(channelHref);
-  const controllerRoute = async () => {
-    state.calls.push("controller");
-    throw new Error("synthetic controller route");
+  const machineRoute = async (
+    _services: unknown,
+    context: { machineSandboxId?: string },
+    callback: (handle: unknown) => Promise<unknown>,
+  ) => {
+    state.calls.push(
+      context.machineSandboxId === formerMachine
+        ? "reach its own machine"
+        : "reach another machine",
+    );
+    if (!state.reachable) {
+      throw new HTTPException(503, { message: "synthetic offline machine" });
+    }
+    return await callback({
+      lease: null,
+      pinnedMachine: { sandboxId: formerMachine, enrollment: { status: "active" } },
+      routingSession: {
+        prime: async () => ({
+          kind: "selfhosted",
+          sandboxId: formerMachine,
+          providerInstanceId: "instance",
+          session: {},
+        }),
+      },
+    });
   };
   mock.module(channelHref, () => ({
     ...channel,
-    withChannelA: controllerRoute,
-    withChannelARead: controllerRoute,
+    withChannelA: machineRoute,
+    withChannelARead: machineRoute,
+  }));
+  const runtime = (await import(
+    resolveFromApi("@opengeni/runtime/sandbox")
+  )) as typeof import("@opengeni/runtime/sandbox");
+  const endThere = async () => {
+    state.calls.push("end there");
+  };
+  mock.module(resolveFromApi("@opengeni/runtime/sandbox"), () => ({
+    ...runtime,
+    provisionBrowserControlClient: async () => ({
+      client: { endSession: endThere, endComputerSession: endThere },
+    }),
   }));
   const { registerComputerSessionRoutes } = await import(
     new URL("./routes/computer-sessions.ts", sourceHref).href
@@ -299,19 +275,19 @@ async function endFormerPlacementFixture() {
   try {
     for (const resource of ["computer", "browser"] as const) {
       for (const scenario of [
-        "active on former machine",
-        "former machine unreachable",
-        "already lost to the move",
-        "active on current machine",
+        "task on another machine",
+        "task on the same machine",
+        "already lost to a move by an older server",
+        "its machine is offline",
       ]) {
-        const lost = scenario === "already lost to the move";
+        const lost = scenario === "already lost to a move by an older server";
         state = {
           resource,
           lifecycle: lost ? "lost" : "active",
           failureCode: lost ? "source_placement_changed" : null,
           bound: true,
-          moved: scenario !== "active on current machine",
-          reachable: scenario !== "former machine unreachable",
+          moved: scenario !== "task on the same machine",
+          reachable: scenario !== "its machine is offline",
           calls: [],
         };
         const response = await app.request(
@@ -322,20 +298,14 @@ async function endFormerPlacementFixture() {
             body: JSON.stringify({ operationId: randomUUID() }),
           },
         );
-        const body = (await response.json()) as { message?: string };
-        const result: Record<string, unknown> = {
+        await response.text();
+        results.push({
           resource,
           scenario,
           status: response.status,
           lifecycle: state.lifecycle,
           calls: state.calls,
-        };
-        if (response.status === 409) {
-          result.stillRunsThere = String(body.message).includes(
-            "still runs on the Connected Machine its task moved away from",
-          );
-        }
-        results.push(result);
+        });
       }
     }
   } finally {

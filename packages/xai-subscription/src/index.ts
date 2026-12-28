@@ -1,6 +1,7 @@
 export * from "./constants";
 export * from "./client-version";
 export * from "./errors";
+export * from "./client-version-request";
 export * from "./bounded-operation";
 export * from "./oauth";
 export * from "./request-context";

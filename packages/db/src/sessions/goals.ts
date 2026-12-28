@@ -18,6 +18,7 @@ import {
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import * as schema from "../schema";
+import { agentTaskDuties, startAgentTasksGoal, withoutAgentTasksMark } from "../agent-tasks/goal";
 import {
   type Database,
   rlsContextForWorkspace,
@@ -28,18 +29,20 @@ import {
   withWorkspaceSessionActivityRls,
 } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
+import { GOAL_IDLE_BACKOFF_WAKE_REASON } from "../session-control/wakes";
+import { type SessionCommandActor } from "../session-control/types";
 import {
-  GOAL_IDLE_BACKOFF_WAKE_REASON,
-  type SessionCommandActor,
   SessionControlConflictError,
   SessionControlInvariantError,
-  assertAgentCommandAuthorityInTransaction,
+} from "../session-control/errors";
+import { assertAgentCommandAuthorityInTransaction } from "../session-control/agent-authority";
+import {
   canonicalSessionCommandHash,
-  evaluateSessionControl,
-  lockSessionEventWriteRows,
   reserveSessionCommandReceipt,
   updateSessionCommandReceiptResult,
-} from "../session-control";
+} from "../session-control/command-receipts";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { SESSION_GOAL_SUPPRESSION_CLEARED } from "../session-goal-pacing";
 import {
   GOAL_REPORT_REQUIREMENTS_KEY,
@@ -419,7 +422,7 @@ export async function clearSessionGoal(
 ): Promise<{
   cleared: boolean;
   goal: SessionGoal | null;
-  event: SessionEvent | null;
+  events: SessionEvent[];
 }> {
   return await withWorkspaceSessionActivityRls(
     db,
@@ -447,7 +450,7 @@ export async function clearSessionGoal(
           .for("update")
           .limit(1);
         if (!existing) {
-          return { cleared: false, goal: null, event: null };
+          return { cleared: false, goal: null, events: [] };
         }
         if (
           existing.status !== "completed" &&
@@ -487,14 +490,25 @@ export async function clearSessionGoal(
             ),
           )
           .returning();
-        if (!event) throw new Error("Failed to create system-update pending event");
         if (!event) {
           throw new Error("Failed to append goal.cleared event");
         }
+        // An idle chat with a task left to work on goes on with it. Pausing stops it,
+        // and clearing a paused goal doesn't start it.
+        const inTx = tx as unknown as Database;
+        const goesOn =
+          session.status === "idle" &&
+          session.activeTurnId === null &&
+          (await agentTaskDuties(inTx, session)).ready
+            ? await startAgentTasksGoal(inTx, session, sequence + 1, {
+                answered: false,
+                ...(existing.status === "paused" ? { paused: existing } : {}),
+              })
+            : null;
         return {
           cleared: true,
           goal: mapSessionGoal(existing),
-          event: mapEvent(event),
+          events: [mapEvent(event), ...(goesOn ? [goesOn] : [])],
         };
       }),
   );
@@ -698,8 +712,12 @@ export async function upsertSessionGoal(
           rootConstraints,
           metadata: appendGoalReportRequirements(
             existing.status === "completed"
-              ? { ...existing.metadata, [GOAL_REPORT_REQUIREMENTS_KEY]: [], reportDeliveriesV1: [] }
-              : existing.metadata,
+              ? {
+                  ...withoutAgentTasksMark(existing.metadata),
+                  [GOAL_REPORT_REQUIREMENTS_KEY]: [],
+                  reportDeliveriesV1: [],
+                }
+              : withoutAgentTasksMark(existing.metadata),
             input.reportRequirements,
           ),
           maxAutoContinuations: input.maxAutoContinuations ?? null,
@@ -1015,57 +1033,6 @@ export async function upsertSessionGoalWithEvent(
         return { ...result, workflowWakeRevision, events: [mapEvent(event)] };
       }),
   );
-}
-
-/**
- * Low-level semantic goal revision. The established lifecycle version still
- * advances so stale continuation updates are cancelled, while the migration
- * trigger advances the separate objective revision. A semantic rewrite does
- * not synthesize or consume another continuation.
- */
-export async function updateSessionGoal(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  input: {
-    text?: string;
-    successCriteria?: string | null;
-    mutationPolicy?: SessionGoalMutationPolicy;
-  },
-): Promise<SessionGoal> {
-  if (input.text !== undefined) {
-    assertSessionGoalFieldBytes(input.text, SESSION_GOAL_TEXT_MAX_BYTES, "goal text");
-  }
-  if (input.successCriteria !== null && input.successCriteria !== undefined) {
-    assertSessionGoalFieldBytes(
-      input.successCriteria,
-      SESSION_GOAL_SUCCESS_CRITERIA_MAX_BYTES,
-      "goal success criteria",
-    );
-  }
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .update(schema.sessionGoals)
-      .set({
-        ...(input.text !== undefined ? { text: input.text } : {}),
-        ...(input.successCriteria !== undefined ? { successCriteria: input.successCriteria } : {}),
-        ...(input.mutationPolicy !== undefined ? { mutationPolicy: input.mutationPolicy } : {}),
-        version: sql`${schema.sessionGoals.version} + 1`,
-        ...SESSION_GOAL_SUPPRESSION_CLEARED,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(schema.sessionGoals.workspaceId, workspaceId),
-          eq(schema.sessionGoals.sessionId, sessionId),
-        ),
-      )
-      .returning();
-    if (!row) {
-      throw new Error(`Session goal not found: ${sessionId}`);
-    }
-    return mapSessionGoal(row);
-  });
 }
 
 /**
@@ -1417,6 +1384,7 @@ export async function updateSessionGoalWithEvent(
             ? { successCriteria: input.successCriteria }
             : {}),
           ...(input.mutationPolicy !== undefined ? { mutationPolicy: input.mutationPolicy } : {}),
+          metadata: withoutAgentTasksMark(existing.metadata),
           version: existing.version + 1,
           objectiveRevision: existing.objectiveRevision + 1,
           ...SESSION_GOAL_SUPPRESSION_CLEARED,

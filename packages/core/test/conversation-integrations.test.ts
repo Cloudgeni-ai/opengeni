@@ -2,21 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   CONVERSATION_ATTACHMENT_MAX_COUNT,
   CONVERSATION_TEXT_MAX_UTF8_BYTES,
-  assertConversationDeliveryCommand,
-  assertConversationDeliveryCommandMatches,
-  assertConversationDeliveryMayRetry,
-  assertConversationInboundEnvelope,
-  canonicalConversationDeliveryCommandJson,
-  canonicalConversationDeliveryOutcomeJson,
-  canonicalConversationInboundEnvelopeJson,
-  canonicalConversationProviderReceiptJson,
-  conversationDeliveryNextAction,
   normalizeConversationActor,
-  normalizeConversationDeliveryCommand,
-  normalizeConversationDeliveryOutcome,
   normalizeConversationInboundEnvelope,
   normalizeConversationInstallationIdentity,
-  normalizeConversationProviderReceipt,
   normalizeConversationRoute,
   type ConversationInboundEnvelope,
   type ConversationSignal,
@@ -182,10 +170,6 @@ function semanticProjection(envelope: ConversationInboundEnvelope) {
   };
 }
 
-function routeFixture() {
-  return slackLike.normalize(slackDelivery("app_mention"));
-}
-
 describe("conversation integration adapter conformance", () => {
   test("Slack-like and Teams-like adapters normalize identical start, continue, and stop behavior", () => {
     const pairs: readonly [SlackLikeDelivery, TeamsLikeDelivery, ConversationSignal][] = [
@@ -200,8 +184,6 @@ describe("conversation integration adapter conformance", () => {
       expect(semanticProjection(fromSlack)).toEqual(semanticProjection(fromTeams));
       expect(fromSlack.signal).toEqual(signal);
       expect(fromTeams.signal).toEqual(signal);
-      assertConversationInboundEnvelope(fromSlack);
-      assertConversationInboundEnvelope(fromTeams);
     }
   });
 
@@ -318,164 +300,12 @@ describe("conversation integration deterministic identities", () => {
   });
 });
 
-describe("conversation integration delivery reliability", () => {
-  test("post, update, and delete operation identities survive retries and restarts", () => {
-    const envelope = routeFixture();
-    const inputs = [
-      {
-        kind: "post",
-        logicalOperationKey: "result:post:42",
-        installation: envelope.installation,
-        route: envelope.route,
-        text: "Result",
-      },
-      {
-        kind: "update",
-        logicalOperationKey: "result:update:42",
-        installation: envelope.installation,
-        route: envelope.route,
-        targetProviderMessageId: "provider-message-42",
-        text: "Updated result",
-      },
-      {
-        kind: "delete",
-        logicalOperationKey: "result:delete:42",
-        installation: envelope.installation,
-        route: envelope.route,
-        targetProviderMessageId: "provider-message-42",
-      },
-    ] as const;
-    const firstProcess = inputs.map(normalizeConversationDeliveryCommand);
-    const restartedProcess = inputs.map((input) =>
-      normalizeConversationDeliveryCommand({ ...input }),
-    );
-
-    expect(firstProcess.map((command) => command.operationId)).toEqual(
-      restartedProcess.map((command) => command.operationId),
-    );
-    expect(firstProcess.map((command) => command.requestDigest)).toEqual(
-      restartedProcess.map((command) => command.requestDigest),
-    );
-    expect(new Set(firstProcess.map((command) => command.operationId)).size).toBe(3);
-    for (let index = 0; index < firstProcess.length; index += 1) {
-      assertConversationDeliveryCommand(firstProcess[index]!);
-      assertConversationDeliveryCommandMatches(firstProcess[index]!, restartedProcess[index]!);
-    }
-  });
-
-  test("stable operation identity plus request digest detects conflicting reuse", () => {
-    const envelope = routeFixture();
-    const first = normalizeConversationDeliveryCommand({
-      kind: "post",
-      logicalOperationKey: "one-logical-post",
-      installation: envelope.installation,
-      route: envelope.route,
-      text: "first bytes",
-    });
-    const conflicting = normalizeConversationDeliveryCommand({
-      kind: "post",
-      logicalOperationKey: "one-logical-post",
-      installation: envelope.installation,
-      route: envelope.route,
-      text: "different bytes",
-    });
-    expect(conflicting.operationId).toBe(first.operationId);
-    expect(conflicting.requestDigest).not.toBe(first.requestDigest);
-    expect(() => assertConversationDeliveryCommandMatches(first, conflicting)).toThrow(
-      "reused for different request content",
-    );
-  });
-
-  test("provider receipts remain namespaced and bind the exact operation request", () => {
-    const envelope = routeFixture();
-    const command = normalizeConversationDeliveryCommand({
-      kind: "update",
-      logicalOperationKey: "update-42",
-      installation: envelope.installation,
-      route: envelope.route,
-      targetProviderMessageId: "message-42",
-      text: "updated",
-    });
-    const receipt = normalizeConversationProviderReceipt({
-      command,
-      providerMessageId: "message-42",
-      providerReceiptId: "receipt-42",
-      observedAt: occurredAt,
-    });
-    expect(receipt).toMatchObject({
-      operationId: command.operationId,
-      requestDigest: command.requestDigest,
-      installation: command.installation,
-      providerMessageId: { provider: command.installation.provider, value: "message-42" },
-      providerReceiptId: { provider: command.installation.provider, value: "receipt-42" },
-    });
-    expect(() =>
-      normalizeConversationProviderReceipt({
-        command,
-        providerMessageId: "different-message",
-        observedAt: occurredAt,
-      }),
-    ).toThrow("does not match the mutation target");
-  });
-
-  test("unknown is reconcile-first, safe failures retry the same operation, and permanent failure stops", () => {
-    const notStarted = normalizeConversationDeliveryOutcome({
-      status: "not_started",
-      code: "admission_rejected",
-    });
-    const unknown = normalizeConversationDeliveryOutcome({
-      status: "unknown",
-      code: "response_lost",
-    });
-    const retryable = normalizeConversationDeliveryOutcome({
-      status: "retryable_failure",
-      code: "provider_unavailable",
-      retryAfterMs: 2_000,
-    });
-    const permanent = normalizeConversationDeliveryOutcome({
-      status: "permanent_failure",
-      code: "permission_denied",
-    });
-
-    expect(conversationDeliveryNextAction(notStarted)).toBe("retry_same_operation");
-    expect(conversationDeliveryNextAction(retryable)).toBe("retry_same_operation");
-    expect(conversationDeliveryNextAction(unknown)).toBe("reconcile");
-    expect(conversationDeliveryNextAction(permanent)).toBe("stop");
-    expect(() => assertConversationDeliveryMayRetry(notStarted)).not.toThrow();
-    expect(() => assertConversationDeliveryMayRetry(retryable)).not.toThrow();
-    expect(() => assertConversationDeliveryMayRetry(unknown)).toThrow(
-      "must be reconciled before retry",
-    );
-    expect(() => assertConversationDeliveryMayRetry(permanent)).toThrow("may not be retried");
-  });
-
-  test("success completes with the exact provider receipt", () => {
-    const envelope = routeFixture();
-    const command = normalizeConversationDeliveryCommand({
-      kind: "post",
-      logicalOperationKey: "post-success",
-      installation: envelope.installation,
-      route: envelope.route,
-      text: "done",
-    });
-    const receipt = normalizeConversationProviderReceipt({
-      command,
-      providerMessageId: "provider-message-success",
-      observedAt: occurredAt,
-    });
-    const success = normalizeConversationDeliveryOutcome({ status: "success", receipt });
-    expect(conversationDeliveryNextAction(success)).toBe("complete");
-    expect(success).toEqual({ status: "success", receipt });
-  });
-});
-
-describe("conversation integration validation and wire projection", () => {
+describe("conversation integration validation", () => {
   test("preserves exact accepted user text without credential-shaped rewriting", () => {
     const exactText =
       "  Bearer abcdefghijklmnopqrstuvwxyz012345 and https://private.example/path?token=same  \n";
     const normalized = slackLike.normalize(slackDelivery("message", { text: exactText }));
     expect(normalized.text).toBe(exactText);
-    expect(JSON.parse(canonicalConversationInboundEnvelopeJson(normalized)).text).toBe(exactText);
   });
 
   test("invalid and oversized input fails closed", () => {
@@ -534,80 +364,6 @@ describe("conversation integration validation and wire projection", () => {
         }),
       ).toThrow();
     }
-  });
-
-  test("canonical JSON projections are deterministic and reject forged normalized values", () => {
-    const input = slackLikeInput();
-    const reordered = {
-      text: input.text,
-      signal: input.signal,
-      occurredAt: input.occurredAt,
-      providerMessageId: input.providerMessageId,
-      providerEventId: input.providerEventId,
-      route: {
-        providerThreadId: input.route.providerThreadId,
-        providerConversationId: input.route.providerConversationId,
-      },
-      actor: { kind: input.actor.kind, providerActorId: input.actor.providerActorId },
-      installationId: input.installationId,
-      provider: input.provider,
-      attachments: input.attachments,
-    } as const;
-    const first = normalizeConversationInboundEnvelope(input);
-    const second = normalizeConversationInboundEnvelope(reordered);
-    const firstJson = canonicalConversationInboundEnvelopeJson(first);
-    expect(firstJson).toBe(canonicalConversationInboundEnvelopeJson(second));
-    expect(Object.keys(JSON.parse(firstJson))).toEqual([
-      "schemaVersion",
-      "installation",
-      "actor",
-      "route",
-      "providerEventId",
-      "providerMessageId",
-      "eventIdentity",
-      "occurredAt",
-      "signal",
-      "text",
-      "attachments",
-    ]);
-
-    const command = normalizeConversationDeliveryCommand({
-      kind: "post",
-      logicalOperationKey: "wire-post",
-      installation: first.installation,
-      route: first.route,
-      text: "wire text",
-    });
-    expect(canonicalConversationDeliveryCommandJson(command)).toBe(
-      canonicalConversationDeliveryCommandJson(
-        normalizeConversationDeliveryCommand({
-          text: "wire text",
-          route: first.route,
-          installation: first.installation,
-          logicalOperationKey: "wire-post",
-          kind: "post",
-        }),
-      ),
-    );
-    const receipt = normalizeConversationProviderReceipt({
-      command,
-      providerMessageId: "wire-message",
-      observedAt: occurredAt,
-    });
-    expect(canonicalConversationProviderReceiptJson(receipt)).toBe(
-      canonicalConversationProviderReceiptJson({ ...receipt }),
-    );
-    expect(
-      canonicalConversationDeliveryOutcomeJson(
-        normalizeConversationDeliveryOutcome({
-          status: "retryable_failure",
-          code: "provider_unavailable",
-        }),
-      ),
-    ).toBe('{"status":"retryable_failure","code":"provider_unavailable","retryAfterMs":null}');
-
-    const forged = { ...command, requestDigest: `sha256:${"0".repeat(64)}` };
-    expect(() => assertConversationDeliveryCommand(forged)).toThrow("not canonical");
   });
 });
 

@@ -1109,6 +1109,108 @@ describe("useNewSessionDraft", () => {
     await hook.unmount();
   });
 
+  describe("an edit made just before leaving", () => {
+    /** A server that keeps one draft and fences saves on its revision. */
+    function draftServer(text: string) {
+      let stored = remote(3, { text });
+      const saves: { text: string; keepalive: boolean }[] = [];
+      return {
+        saves,
+        stored: () => stored,
+        client: client({
+          getNewSessionDraft: async () => stored,
+          saveNewSessionDraft: async (_workspaceId, request, options) => {
+            saves.push({ text: request.text, keepalive: options?.keepalive === true });
+            if (request.expectedRevision !== stored.revision) throw conflict(stored.revision);
+            stored = remote(stored.revision + 1, request);
+            return stored;
+          },
+        }),
+      };
+    }
+
+    test("a cleared draft stays cleared when the form is left and opened again", async () => {
+      const server = draftServer("old text");
+      const hook = await renderDraftHook(server.client);
+      await flush();
+      expect(hook.result.current.value.text).toBe("old text");
+      await actRun(() => hook.result.current.setValue(editable({ text: "" })));
+      await hook.unmount();
+      const again = await renderDraftHook(server.client);
+      await flush();
+      expect(again.result.current.value.text).toBe("");
+      expect(server.saves).toEqual([{ text: "", keepalive: true }]);
+      await again.unmount();
+      expect(server.saves).toHaveLength(1);
+    });
+
+    test("closing the page saves it in a request that outlives the page", async () => {
+      const server = draftServer("old text");
+      const hook = await renderDraftHook(server.client);
+      await flush();
+      await actRun(() => hook.result.current.setValue(editable({ text: "" })));
+      await actRun(() => void window.dispatchEvent(new Event("pagehide")));
+      expect(server.saves).toEqual([{ text: "", keepalive: true }]);
+      // A page kept for the Back button goes on from that save.
+      await actRun(() => hook.result.current.setValue(editable({ text: "later" })));
+      await flush(550);
+      expect(server.stored()).toMatchObject({ text: "later", revision: 5 });
+      await hook.unmount();
+      expect(server.saves).toHaveLength(2);
+    });
+
+    test("a page closed with nothing new to save sends nothing", async () => {
+      const server = draftServer("old text");
+      const hook = await renderDraftHook(server.client);
+      await flush();
+      await actRun(() => void window.dispatchEvent(new Event("pagehide")));
+      await hook.unmount();
+      await flush();
+      expect(server.saves).toEqual([]);
+    });
+
+    test("it is saved after the save under way, and read first on coming back", async () => {
+      const first = deferred<void>();
+      const server = draftServer("old text");
+      const save = server.client.saveNewSessionDraft;
+      const slow = {
+        ...server.client,
+        saveNewSessionDraft: async (...args: Parameters<typeof save>) => {
+          if (args[1].text === "first") await first.promise;
+          return await save(...args);
+        },
+      };
+      const hook = await renderDraftHook(slow);
+      await flush();
+      await actRun(() => hook.result.current.setValue(editable({ text: "first" })));
+      await flush(520);
+      await actRun(() => hook.result.current.setValue(editable({ text: "second" })));
+      await hook.unmount();
+      const again = await renderDraftHook(slow);
+      await flush();
+      expect(again.result.current.draft.loading).toBe(true);
+      await actRun(() => first.resolve());
+      await flush();
+      expect(again.result.current.value.text).toBe("second");
+      expect(server.stored()).toMatchObject({ text: "second", revision: 5 });
+      await again.unmount();
+    });
+
+    test("it never lands on a draft that moved on meanwhile", async () => {
+      const server = draftServer("old text");
+      const hook = await renderDraftHook(server.client);
+      await flush();
+      await server.client.saveNewSessionDraft(WORKSPACE_A, {
+        ...editable({ text: "from another device" }),
+        expectedRevision: 3,
+      });
+      await actRun(() => hook.result.current.setValue(editable({ text: "" })));
+      await hook.unmount();
+      await flush();
+      expect(server.stored().text).toBe("from another device");
+    });
+  });
+
   test("serializes saves and advances from the latest acknowledged revision", async () => {
     const first = deferred<NewSessionDraft>();
     const requests: SaveNewSessionDraftRequest[] = [];

@@ -12,10 +12,8 @@
  */
 import { afterAll, expect } from "bun:test";
 import { createHmac } from "node:crypto";
-import {
-  subscriptionCoreClaudeProvider,
-  type SubscriptionCoreClaudeCredential,
-} from "../src/subscription-core-claude-adapter";
+import { subscriptionCoreClaudeProvider } from "../src/subscription-core-claude-adapter";
+import { type SubscriptionCoreClaudeCredential } from "../src/subscription-core-claude-quota";
 import { installNetworkDenialGuard } from "./fixtures/subscription-core-fake-api-key";
 import { ScriptedClaudeUpstream } from "./fixtures/subscription-core-claude-upstream";
 import { describeSubscriptionCoreConformance } from "./helpers/subscription-core-conformance";

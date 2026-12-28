@@ -50,19 +50,6 @@ export function normalizeComputerFrameStreamOptions(
   };
 }
 
-export function sameComputerFrameOptions(
-  left: NormalizedComputerFrameStreamOptions,
-  right: NormalizedComputerFrameStreamOptions,
-): boolean {
-  return (
-    left.format === right.format &&
-    left.quality === right.quality &&
-    left.maxWidth === right.maxWidth &&
-    left.maxHeight === right.maxHeight &&
-    left.everyNthFrame === right.everyNthFrame
-  );
-}
-
 export function computerFrameStreamProfileKey(
   options: NormalizedComputerFrameStreamOptions,
 ): string {

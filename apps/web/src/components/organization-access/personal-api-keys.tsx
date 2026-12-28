@@ -17,7 +17,6 @@ import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { Field, FieldStack, TextInput } from "@opengeni/react/ui/field";
 import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "@opengeni/react/ui/list-row";
 import { LogoTile } from "@opengeni/react/ui/logo-tile";
-import { RowButton } from "@opengeni/react/ui/page-actions";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { SecretOnce } from "@/components/ui/secret-field";
 import { Section } from "@opengeni/react/ui/section";
@@ -29,6 +28,7 @@ import {
   userErrorText,
   userErrorTextWithoutReference,
 } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import {
   policyBlockedReason,
   policySummary,
@@ -171,7 +171,7 @@ export function PersonalApiKeys(props: PersonalApiKeysProps) {
         variant="block"
         title="Couldn't load personal API keys."
         announce
-        action={<RowButton onClick={() => void refresh()}>Try again</RowButton>}
+        action={<RetryButton onRetry={() => refresh()} />}
         {...apiErrorDetails(error)}
       >
         {userErrorTextWithoutReference(error)}

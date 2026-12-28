@@ -1,7 +1,5 @@
-import { readFile } from "node:fs/promises";
-
 import { describe, expect, test } from "bun:test";
-import * as codexWire from "@opengeni/codex/realtime-v3";
+import * as wire from "@opengeni/contracts/codex-realtime-v3";
 
 import {
   CODEX_REALTIME_V3_PENDING_MAX_BYTES,
@@ -11,7 +9,6 @@ import {
   type CodexRealtimeV3BridgeOptions,
   type CodexRealtimeV3UndelegatedTranscript,
 } from "../src/codex-realtime-v3";
-import * as sdkWire from "../src/codex-realtime-v3-wire";
 import type {
   SessionRealtimeInboundEntry,
   SessionRealtimeLedgerEntry,
@@ -169,84 +166,6 @@ function sessionUpdate(sequence: number, text: string): SessionRealtimeLedgerEnt
     payload: { channel: "speakable" },
   });
 }
-
-describe("Codex realtime V3 wire parity", () => {
-  test("keeps the SDK-local wire source byte-identical to Codex", async () => {
-    const [codexBytes, sdkBytes] = await Promise.all([
-      readFile(new URL("../../codex/src/realtime-v3.ts", import.meta.url)),
-      readFile(new URL("../src/codex-realtime-v3-wire.ts", import.meta.url)),
-    ]);
-    expect(sdkBytes.equals(codexBytes)).toBe(true);
-  });
-
-  test("keeps every wire bound constant identical", () => {
-    expect({
-      context: sdkWire.CODEX_REALTIME_CONTEXT_APPEND_MAX_BYTES,
-      event: sdkWire.CODEX_REALTIME_V3_MAX_EVENT_BYTES,
-      identifier: sdkWire.CODEX_REALTIME_V3_MAX_IDENTIFIER_BYTES,
-      initialCount: sdkWire.CODEX_REALTIME_INITIAL_ITEMS_MAX_COUNT,
-      initialTokens: sdkWire.CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS,
-      text: sdkWire.CODEX_REALTIME_V3_MAX_TEXT_BYTES,
-    }).toEqual({
-      context: codexWire.CODEX_REALTIME_CONTEXT_APPEND_MAX_BYTES,
-      event: codexWire.CODEX_REALTIME_V3_MAX_EVENT_BYTES,
-      identifier: codexWire.CODEX_REALTIME_V3_MAX_IDENTIFIER_BYTES,
-      initialCount: codexWire.CODEX_REALTIME_INITIAL_ITEMS_MAX_COUNT,
-      initialTokens: codexWire.CODEX_REALTIME_INITIAL_ITEMS_MAX_TOKENS,
-      text: codexWire.CODEX_REALTIME_V3_MAX_TEXT_BYTES,
-    });
-  });
-
-  test("keeps valid, malformed, unsupported, and oversized parser results identical", () => {
-    const payloads = [
-      transcript(1, "hello"),
-      JSON.stringify({ type: "input_audio.speech_started", event_id: "vad-1" }),
-      "{",
-      JSON.stringify({ type: "response.function_call_arguments.done" }),
-      JSON.stringify({
-        type: "turn.done",
-        turn: {
-          id: "turn-1",
-          role: "assistant",
-          transcript: "🙂".repeat(Math.floor(sdkWire.CODEX_REALTIME_V3_MAX_TEXT_BYTES / 4) + 1),
-        },
-      }),
-      "x".repeat(sdkWire.CODEX_REALTIME_V3_MAX_EVENT_BYTES + 1),
-    ];
-    expect(payloads.map(sdkWire.parseCodexRealtimeV3Event)).toEqual(
-      payloads.map(codexWire.parseCodexRealtimeV3Event),
-    );
-  });
-
-  test("keeps context chunking and both append encoders identical", () => {
-    const text = `${"a".repeat(700)}${"🙂".repeat(200)}`;
-    expect(sdkWire.contextAppendChunks(text)).toEqual(codexWire.contextAppendChunks(text));
-    expect(
-      sdkWire.encodeCodexRealtimeV3DelegationContextAppend({
-        delegationItemId: "delegation-1",
-        text,
-        channel: "speakable",
-      }),
-    ).toEqual(
-      codexWire.encodeCodexRealtimeV3DelegationContextAppend({
-        delegationItemId: "delegation-1",
-        text,
-        channel: "speakable",
-      }),
-    );
-    expect(
-      sdkWire.encodeCodexRealtimeV3SessionContextAppend({
-        text,
-        channel: "commentary",
-      }),
-    ).toEqual(
-      codexWire.encodeCodexRealtimeV3SessionContextAppend({
-        text,
-        channel: "commentary",
-      }),
-    );
-  });
-});
 
 describe("Codex realtime V3 bridge", () => {
   test("freezes the current host model context into each durable message-bearing entry", async () => {
@@ -1399,7 +1318,7 @@ describe("Codex realtime V3 bridge", () => {
     for (const message of messages) {
       expect(message.type).toBe("session.context.append");
       expect(Buffer.byteLength(message.content[0].text)).toBeLessThanOrEqual(
-        sdkWire.CODEX_REALTIME_CONTEXT_APPEND_MAX_BYTES,
+        wire.CODEX_REALTIME_CONTEXT_APPEND_MAX_BYTES,
       );
     }
     const details = messages.slice(0, -1);
@@ -1424,7 +1343,7 @@ describe("Codex realtime V3 bridge", () => {
     bridge.close();
     expect(sent.map((value) => JSON.parse(value))).toEqual(
       [opening, result].flatMap((entry) =>
-        sdkWire.encodeCodexRealtimeV3SessionContextAppend({
+        wire.encodeCodexRealtimeV3SessionContextAppend({
           text: entry.text!,
           channel: "speakable",
         }),
@@ -1682,7 +1601,7 @@ describe("Codex realtime V3 bridge", () => {
     await bridge.ingest("{");
     await bridge.ingest(JSON.stringify({ type: "rate_limits.updated" }));
     await bridge.ingest(
-      transcript(1, "🙂".repeat(Math.floor(sdkWire.CODEX_REALTIME_V3_MAX_TEXT_BYTES / 4) + 1)),
+      transcript(1, "🙂".repeat(Math.floor(wire.CODEX_REALTIME_V3_MAX_TEXT_BYTES / 4) + 1)),
     );
     await Promise.all([bridge.ingest(transcript(2)), bridge.ingest(transcript(3))]);
 
@@ -1738,7 +1657,7 @@ describe("Codex realtime V3 bridge", () => {
         onFatal: (fatal) => byteFatals.push(fatal),
       }),
     );
-    const maxText = "x".repeat(sdkWire.CODEX_REALTIME_V3_MAX_TEXT_BYTES);
+    const maxText = "x".repeat(wire.CODEX_REALTIME_V3_MAX_TEXT_BYTES);
     const byteIngests: Array<Promise<void>> = [];
     for (let index = 0; index < CODEX_REALTIME_V3_PENDING_MAX_ENTRIES; index += 1) {
       byteIngests.push(byteBridge.ingest(transcript(index, maxText)));

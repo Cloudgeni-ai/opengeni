@@ -18,6 +18,7 @@ import { getSessionForSubject } from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { requireAgentEveryWorkspace } from "../http/acting-person";
 import { parseRequestJson } from "../http/request-body";
 import { ensureAgentInLinkedSlack } from "../integrations/agent-slack-availability";
 import { requireUsableSessionAvatar } from "./session-avatar";
@@ -57,6 +58,12 @@ export function registerBotTemplateRoutes(app: Hono, deps: ApiRouteDeps): void {
       });
     }
   }
+
+  // An agent or key limited to some workspaces changes no agent that the whole
+  // organization uses (see routes/agents.ts).
+  const reachOf = (c: Context) => (agent: { organizationAccess: unknown }) => {
+    if (agent.organizationAccess) requireAgentEveryWorkspace(c, "An agent for the organization");
+  };
 
   function templateIdParam(c: Context): string {
     const templateId = c.req.param("templateId") ?? "";
@@ -125,6 +132,7 @@ export function registerBotTemplateRoutes(app: Hono, deps: ApiRouteDeps): void {
       templateId,
       viewer,
       request,
+      requireReach: reachOf(c),
     });
     await placeInLinkedSlack(grant.accountId, workspaceId, template);
     return c.json(BotTemplateResponse.parse({ template }));
@@ -133,7 +141,13 @@ export function registerBotTemplateRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.delete(`${path}/:templateId`, async (c) => {
     const { viewer, workspaceId } = await viewerFor(c, "sessions:create");
     const templateId = templateIdParam(c);
-    await deleteBotTemplateForViewer({ db, workspaceId, templateId, viewer });
+    await deleteBotTemplateForViewer({
+      db,
+      workspaceId,
+      templateId,
+      viewer,
+      requireReach: reachOf(c),
+    });
     return c.json({ ok: true });
   });
 }

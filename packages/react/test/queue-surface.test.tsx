@@ -7,7 +7,7 @@ import {
   requestQueueDraftEdit,
 } from "../src/components/queue-surface";
 import { queueComposerCheckoutEnabled } from "../src/components/queue-surface-implementation";
-import type { ComposerState } from "../src/hooks/use-composer";
+import type { ComposerState } from "../src/hooks/use-composer/types";
 import type { UseTurnQueueResult } from "../src/hooks/use-turn-queue";
 import type { SessionQueueSnapshot } from "@opengeni/sdk";
 import { fakeTurn } from "./fake-client";

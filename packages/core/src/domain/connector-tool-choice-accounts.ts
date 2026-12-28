@@ -10,7 +10,7 @@ import {
   listConnectorToolPermissionPolicies,
   type Database,
 } from "@opengeni/db";
-import { listOwnConnectionMetadata } from "./personal-connection-delegations";
+import { listOwnConnectionMetadata } from "./own-connection-metadata";
 
 /**
  * A person's tool choices belong to the provider account they signed in as,

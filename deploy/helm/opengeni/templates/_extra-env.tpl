@@ -20,6 +20,9 @@
 {{- $_ := set $reserved "OPENGENI_DATABASE_PASSWORD_FILE" true -}}
 {{- $_ := set $reserved "OPENGENI_DATABASE_PREVIOUS_PASSWORD_FILE" true -}}
 {{- end -}}
+{{- if .root.Values.pgbouncer.enabled -}}
+{{- $_ := set $reserved "OPENGENI_DATABASE_POOLER_URL" true -}}
+{{- end -}}
 {{- $seen := dict -}}
 {{- range .entries -}}
 {{- if not (kindIs "map" .) -}}

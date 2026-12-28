@@ -47,6 +47,7 @@ import {
   type AuthCalloutDeps,
 } from "../../apps/api/src/sandbox/auth-callout";
 import { freePort } from "@opengeni/testing/compose";
+import { ensureTestImage } from "@opengeni/testing/test-image";
 
 // ── A minimal in-memory DB stand-in for getEnrollment ────────────────────────
 // The responder only calls db.getEnrollment via the @opengeni/db helper, which runs
@@ -162,11 +163,11 @@ interface RunningNats {
 const NATS_DOCKER_IMAGE =
   "nats:2.10.21-alpine@sha256:b76faa6b447604217b5526b8adc1229d3db5c5d2773e43ae4aea328817e7fecb";
 
-function natsServerLaunch(
+async function natsServerLaunch(
   configPath: string,
   port: number,
   monitorPort: number,
-): { command: string[]; cleanupCommand: string[] | null } {
+): Promise<{ command: string[]; cleanupCommand: string[] | null }> {
   const configured = process.env.OPENGENI_NATS_SERVER_BIN;
   if (configured) {
     return { command: [configured, "-c", configPath], cleanupCommand: null };
@@ -201,7 +202,7 @@ function natsServerLaunch(
         `127.0.0.1:${monitorPort}:${monitorPort}`,
         "--volume",
         `${configPath}:/etc/nats/nats.conf:ro`,
-        NATS_DOCKER_IMAGE,
+        await ensureTestImage(NATS_DOCKER_IMAGE),
         "-c",
         "/etc/nats/nats.conf",
       ],
@@ -250,7 +251,7 @@ ${renderNatsAuthCalloutConfig({
   // stalls the server under `debug:true`; the test can read it on a failure.
   const logPath = join(configDir, "nats.log");
   const logFile = Bun.file(logPath);
-  const launch = natsServerLaunch(configPath, port, monitorPort);
+  const launch = await natsServerLaunch(configPath, port, monitorPort);
 
   const proc = Bun.spawn(launch.command, {
     stdout: logFile,

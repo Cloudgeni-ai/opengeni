@@ -7,7 +7,8 @@
 #   scripts/bake-agent.sh sign      sign what `build` staged
 #   scripts/bake-agent.sh inputs    print the digest of everything the binaries
 #                                   are built from (`inputs --paths` lists the
-#                                   source paths it covers)
+#                                   source paths it covers); installs the
+#                                   workspace's dependencies when missing
 #
 # Run both as CI STEPS in the deployed-env API image build
 # (release-candidate.yml, ci.yml, and operator-controlled per-SHA builds)
@@ -28,8 +29,9 @@
 # new API image adds, yet most commits change nothing it is built from. The
 # bake's identity (OPENGENI_RUNTIME_BUILD_ID, which the agent and its embedded
 # browserd compare when they start) is the `inputs` digest: the tracked source
-# paths below by content, the toolchain that actually compiles them (rustc and
-# Cargo as selected inside agent/, Bun) and any compile-affecting environment.
+# paths below by content, browserd as Bun bundles it, the toolchain that
+# actually compiles them (rustc and Cargo as selected inside agent/, Bun) and
+# any compile-affecting environment.
 # When OGE_BAKE_REUSE_DIR holds an earlier bake of the same digest, signed by
 # the release key, `build` stages that bake's exact bytes instead of compiling,
 # so the API image's agent layer stays byte-identical. Anything that changes
@@ -82,22 +84,15 @@ TOOLS="$REPO_ROOT/scripts/install-agent-build-tools.sh"
 # embedded in the agent.
 COMPONENTS="opengeni-agent"
 
-# Every tracked path the baked binaries are built from, kept deliberately
-# broad: whole packages rather than the files they happen to import today.
+# The tracked paths that count by content, kept deliberately broad:
 #   agent/                  the Rust workspace, its lockfile, vendored crates,
 #                           toolchain file, Cargo config and build scripts
-#   packages/browserd,      browserd and the workspace packages it imports
-#   contracts, interaction  (scripts/bake-agent.test.ts checks Bun's own list
-#                           of bundled files against these paths)
 #   shell-tools manifest    the pinned rg and jq and their notices
 #   scripts and docker/     this script, the tool pins, the fetch and
 #                           root-distrust steps it runs
-#   root package files      Bun's lockfile, version, patches and compiler config
+#   root files              Bun's version and compiler config
 AGENT_INPUT_PATHS=(
   agent
-  packages/browserd
-  packages/contracts
-  packages/interaction
   packages/runtime/src/sandbox/shell-tools-manifest.ts
   packages/runtime/src/sandbox/shell-tools-THIRD-PARTY-NOTICES.txt
   scripts/bake-agent.sh
@@ -105,11 +100,22 @@ AGENT_INPUT_PATHS=(
   scripts/fetch-shell-tools.ts
   docker/distrust-embedded-roots.ts
   docker/distrusted-roots.pem
-  package.json
-  bun.lock
   bunfig.toml
   .bun-version
   tsconfig.base.json
+)
+# The tracked paths browserd is bundled from. They count only through the
+# bundle: most commits to the shared packages, the lockfile and the patches
+# leave browserd's program as it was, and counting them by content rebuilt and
+# re-shipped the same agent (scripts/verify-baked-agent.test.ts checks Bun's own
+# list of bundled files against these paths).
+BROWSERD_ENTRY=packages/browserd/src/main.ts
+BROWSERD_SOURCE_PATHS=(
+  packages/browserd
+  packages/contracts
+  packages/interaction
+  package.json
+  bun.lock
   patches
 )
 # Environment variables that can change what Cargo, rustc, the C toolchain or
@@ -148,28 +154,47 @@ sha256_of_stdin() {
 # ---------------------------------------------------------------------------
 # inputs: the digest of everything the binaries are built from.
 # ---------------------------------------------------------------------------
+# browserd's program: every file Bun bundles from its entry point, with the
+# installed dependencies, before the build identity goes in. A bundle for
+# plain `bun` keeps every platform's branches, so one digest covers all targets.
+browserd_bundle_digest() {
+  local bundle status=0
+  if [ ! -d "$REPO_ROOT/node_modules" ]; then
+    (cd "$REPO_ROOT" && bun install --frozen-lockfile) >&2 || return 1
+  fi
+  bundle="$(mktemp -d)" || return 1
+  (cd "$REPO_ROOT" && bun build --target=bun "$BROWSERD_ENTRY" --outdir "$bundle") >&2 \
+    && [ -s "$bundle/main.js" ] \
+    && (cd "$bundle" && find . -type f | LC_ALL=C sort | while IFS= read -r file; do
+      printf '%s %s\n' "$(sha256_of_stdin < "$file")" "$file"
+    done) || status=1
+  rm -rf "$bundle"
+  return "$status"
+}
+
 input_digest() {
   # Uncommitted or untracked changes would compile into a binary the digest
   # does not describe. Every step checks its own status: this runs inside a
   # command substitution, where `set -e` does not apply.
   local changes
-  changes="$(git -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all -- "${AGENT_INPUT_PATHS[@]}")" || return 1
+  changes="$(git -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all -- "${AGENT_INPUT_PATHS[@]}" "${BROWSERD_SOURCE_PATHS[@]}")" || return 1
   if [ -n "$changes" ]; then
     log "the agent's inputs have uncommitted changes; commit them before baking:"
     printf '%s\n' "$changes" >&2
     return 1
   fi
-  local tree rustc cargo bun environment
+  local tree browserd rustc cargo bun environment
   tree="$(git -C "$REPO_ROOT" ls-tree -r --full-tree HEAD -- "${AGENT_INPUT_PATHS[@]}")" || return 1
   [ -n "$tree" ] || return 1
+  browserd="$(browserd_bundle_digest)" || { log "could not bundle browserd"; return 1; }
   # The toolchain agent/rust-toolchain.toml selects, as Cargo will use it.
   rustc="$(cd "$AGENT_DIR" && rustc -Vv)" || return 1
   cargo="$(cd "$AGENT_DIR" && cargo -V)" || return 1
   bun="$(cd "$REPO_ROOT" && bun --revision)" || return 1
   [ -n "$rustc" ] && [ -n "$cargo" ] && [ -n "$bun" ] || return 1
   environment="$(env | LC_ALL=C sort | grep -E "$BUILD_ENV_PATTERN" || true)"
-  printf 'opengeni-agent-bake-inputs v1\n%s\n%s\n%s\nbun %s\n%s\n' \
-    "$tree" "$rustc" "$cargo" "$bun" "$environment" | sha256_of_stdin
+  printf 'opengeni-agent-bake-inputs v2\n%s\n%s\n%s\n%s\nbun %s\n%s\n' \
+    "$tree" "$browserd" "$rustc" "$cargo" "$bun" "$environment" | sha256_of_stdin
 }
 
 # ---------------------------------------------------------------------------
@@ -229,7 +254,7 @@ case "$MODE" in
     ;;
   inputs)
     if [ "${2:-}" = "--paths" ]; then
-      printf '%s\n' "${AGENT_INPUT_PATHS[@]}"
+      printf '%s\n' "${AGENT_INPUT_PATHS[@]}" "${BROWSERD_SOURCE_PATHS[@]}"
       exit 0
     fi
     input_digest

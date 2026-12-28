@@ -5,12 +5,12 @@ import {
   pptxXmlDescendants,
 } from "../presentation-pptx-xml";
 import type { ImportContext } from "./context";
-import { readXml } from "./package";
+import { readSharedXml } from "./package";
 import { parseTextBody } from "./text";
 import { PRESENTATION_NAMESPACE, requireRoot, requiredChild } from "./xml-values";
 
 export function parseNotes(context: ImportContext, partName: string): string {
-  const root = readXml(context, partName);
+  const root = readSharedXml(context, partName);
   requireRoot(root, "notes", PRESENTATION_NAMESPACE, partName);
   const common = requiredChild(root, "cSld", partName);
   const tree = requiredChild(common, "spTree", partName);

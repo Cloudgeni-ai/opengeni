@@ -92,7 +92,7 @@ describe("web management chunk boundary", () => {
     const settingsPattern = settingsGroup?.[0].match(/test: \/(.+)\/,/u)?.[1];
     expect(settingsPattern).toBeDefined();
     const settingsTest = new RegExp(settingsPattern!);
-    const sharedGroup = config.match(/name: "session-shared-primitives",[\s\S]*?priority: (\d+),/u);
+    const sharedGroup = config.match(/name: "barrel-shared-helpers",[\s\S]*?priority: (\d+),/u);
     const sharedPattern = sharedGroup?.[0].match(/test: \/(.+)\/,/u)?.[1];
     expect(sharedPattern).toBeDefined();
     const sharedTest = new RegExp(sharedPattern!);
@@ -138,7 +138,7 @@ describe("web management chunk boundary", () => {
     for (const separator of ["/", "\\"]) {
       const moduleId = (relative: string) =>
         path.posix.join("/repo/apps/web/src", relative).replaceAll("/", separator);
-      for (const module of ["diff-view", "revision-history", "error-message"]) {
+      for (const module of ["diff-view", "error-message"]) {
         expect(managementTest.test(moduleId(`components/ui/${module}.tsx`))).toBe(true);
       }
       for (const module of [
@@ -157,9 +157,44 @@ describe("web management chunk boundary", () => {
     }
   });
 
+  test("keeps management-only UI out of the form controls a chat loads", async () => {
+    const config = await readFile(new URL("../vite.config.ts", import.meta.url), "utf8");
+    const chunk = (name: string) => {
+      const group = config.match(new RegExp(`name: "${name}",[\\s\\S]*?priority: (\\d+),`, "u"));
+      const pattern = group?.[0].match(/test: \/(.+)\/,/u)?.[1];
+      expect(pattern).toBeDefined();
+      return { priority: Number(group?.[1]), test: new RegExp(pattern!) };
+    };
+    const lazy = {
+      "management-access-ui": ["access-list", "revision-history", "role-select"],
+      "management-page-ui": [
+        "content-layout",
+        "destructive-confirm",
+        "disclosure",
+        "flush-form-page",
+        "secret-field",
+        "settings-nav",
+      ],
+    };
+    const primitives = chunk("management-ui-primitives");
+    for (const [name, modules] of Object.entries(lazy)) {
+      const group = chunk(name);
+      for (const separator of ["/", "\\"]) {
+        for (const module of modules) {
+          const id = `/repo/packages/react/src/ui/${module}.tsx`.replaceAll("/", separator);
+          expect(group.test.test(id)).toBe(true);
+          expect(primitives.test.test(id)).toBe(false);
+        }
+      }
+      for (const routeGroup of ["session", "workspace-members", "workspace-settings"]) {
+        expect(group.priority).toBeGreaterThan(chunk(routeGroup).priority);
+      }
+    }
+  });
+
   test("keeps shared scheduling and usage glyphs out of management entry-aware chunks", async () => {
     const config = await readFile(new URL("../vite.config.ts", import.meta.url), "utf8");
-    const group = config.match(/name: "session-shared-primitives",[\s\S]*?priority: (\d+),/u);
+    const group = config.match(/name: "barrel-shared-helpers",[\s\S]*?priority: (\d+),/u);
     const pattern = group?.[0].match(/test: \/(.+)\/,/u)?.[1];
     expect(pattern).toBeDefined();
     expect(group?.[0]).toContain("includeDependenciesRecursively: false");
@@ -171,10 +206,16 @@ describe("web management chunk boundary", () => {
           primitiveTest.test(moduleId(`node_modules/lucide-react/dist/esm/icons/${icon}.mjs`)),
         ).toBe(true);
       }
-      for (const module of ["diff-view", "revision-history", "error-message"]) {
-        expect(primitiveTest.test(moduleId(`apps/web/src/components/ui/${module}.tsx`))).toBe(
-          false,
-        );
+      for (const module of [
+        "apps/web/src/components/ui/diff-view.tsx",
+        "apps/web/src/components/ui/revision-history.tsx",
+        "apps/web/src/components/ui/error-message.tsx",
+        // The Console draws these glyphs too and must not load the chat's model code for them.
+        "packages/react/src/model-policy.ts",
+        "packages/react/src/app/components/rail/rail-context.tsx",
+        "packages/react/src/hooks/use-machines.ts",
+      ]) {
+        expect(primitiveTest.test(moduleId(module))).toBe(false);
       }
     }
     const sessionPriority = config.match(/name: "session",[\s\S]*?priority: (\d+),/u)?.[1];

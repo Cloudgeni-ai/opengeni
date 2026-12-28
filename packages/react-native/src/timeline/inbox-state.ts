@@ -2,7 +2,7 @@
 // shared (the app's badge and its Inbox screen) and tested on its own.
 import type { ChatClient } from "@opengeni/sdk";
 import type { InboxEntry, ListInboxResponse, OpenGeniClient } from "@opengeni/sdk";
-import { inboxAttention, inboxBadgeCount, inboxHasUpdates } from "@opengeni/sdk";
+import { inboxAttention, inboxBadgeCount, inboxHasUpdates, inboxUrgentNote } from "@opengeni/sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 
@@ -13,7 +13,9 @@ export type NativeInboxClient = Pick<
   | "sendApprovalDecision"
   | "getHumanInputRequest"
   | "submitHumanInputResponse"
->;
+> &
+  // Says whether an action's account lacks access before it is approved here.
+  Partial<Pick<ChatClient<OpenGeniClient>, "getToolActionReview">>;
 
 /** A client that can follow a workspace's live stream (older SDKs can't). */
 type NativeInboxLiveClient = {
@@ -66,6 +68,13 @@ export function nativeInboxHasUpdates(data: NativeInboxView | ListInboxResponse 
   return data ? inboxHasUpdates(nativeAttention(data)) : false;
 }
 
+/** The title of the newest unread note an agent called time-sensitive; null when there is none. */
+export function nativeInboxUrgentTitle(
+  data: NativeInboxView | ListInboxResponse | null,
+): string | null {
+  return data ? (inboxUrgentNote(data.items)?.title ?? null) : null;
+}
+
 function nativeAttention(data: NativeInboxView | ListInboxResponse) {
   const notices = "notices" in data ? (data.notices ?? []) : [];
   return inboxAttention([...data.items, ...notices]);
@@ -88,16 +97,26 @@ function normalizeInboxItem<Entry extends InboxEntry>(item: Entry): Entry {
 }
 
 const NOTHING_YET: InboxState = { data: null, error: null, loading: true };
+/** How long the inbox waits for what is read beside it. */
+const BESIDE_FIRST_MS = 3_000;
 
 /**
  * The person's inbox, refreshed on an interval, on foreground and after every
  * action, and, while the app is in front, whenever the live stream of
  * `liveWorkspaceId` says it changed (as on the web and desktop). `enabled:
- * false` (signed out, still loading) reads nothing.
+ * false` (signed out, still loading) reads nothing. `onRead` hears every read as
+ * it starts, so what else depends on the inbox is read at the same moments, and
+ * whether the server hinted at a change or it is only time again; what it
+ * returns is waited for a moment before the list shows.
  */
 export function useNativeInbox(
   client: NativeInboxClient,
-  options: { pollMs?: number; enabled?: boolean; liveWorkspaceId?: string | null } = {},
+  options: {
+    pollMs?: number;
+    enabled?: boolean;
+    liveWorkspaceId?: string | null;
+    onRead?: ((hinted: boolean) => void | Promise<unknown>) | undefined;
+  } = {},
 ) {
   // What was read belongs to the client that read it: another account's
   // client starts empty, and a late answer for the last client never shows.
@@ -110,30 +129,43 @@ export function useNativeInbox(
   const pollMs = options.pollMs ?? 30_000;
   const liveWorkspaceId = options.liveWorkspaceId ?? null;
   const generation = useRef(0);
-  const refresh = useCallback(async () => {
-    if (!enabled) return;
-    const request = ++generation.current;
-    try {
-      const readStartedAt = Date.now();
-      const listed = await client.listInbox();
-      const { notices, ...rest } = listed;
-      const data: NativeInboxView = {
-        ...rest,
-        items: [...listed.items, ...(notices ?? [])]
-          .map(normalizeInboxItem)
-          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-        readStartedAt,
-      };
-      if (request === generation.current) setHeld({ client, data, error: null, loading: false });
-    } catch (error) {
-      if (request === generation.current)
-        setHeld((current) =>
-          current.client === client
-            ? { ...current, error, loading: false }
-            : { client, data: null, error, loading: false },
-        );
-    }
-  }, [client, enabled]);
+  const onRead = useRef(options.onRead);
+  onRead.current = options.onRead;
+  const read = useCallback(
+    async (hinted: boolean) => {
+      if (!enabled) return;
+      const request = ++generation.current;
+      const beside = onRead.current?.(hinted);
+      try {
+        const readStartedAt = Date.now();
+        const listed = await client.listInbox();
+        if (beside) {
+          await Promise.race([
+            beside,
+            new Promise((resolve) => setTimeout(resolve, BESIDE_FIRST_MS)),
+          ]);
+        }
+        const { notices, ...rest } = listed;
+        const data: NativeInboxView = {
+          ...rest,
+          items: [...listed.items, ...(notices ?? [])]
+            .map(normalizeInboxItem)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+          readStartedAt,
+        };
+        if (request === generation.current) setHeld({ client, data, error: null, loading: false });
+      } catch (error) {
+        if (request === generation.current)
+          setHeld((current) =>
+            current.client === client
+              ? { ...current, error, loading: false }
+              : { client, data: null, error, loading: false },
+          );
+      }
+    },
+    [client, enabled],
+  );
+  const refresh = useCallback(() => read(false), [read]);
   useEffect(() => {
     if (!enabled) return;
     void refresh();
@@ -151,7 +183,9 @@ export function useNativeInbox(
     if (!enabled || !liveWorkspaceId || typeof open !== "function") return;
     let controller: AbortController | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let hinted = false;
     const reread = (delayMs: number) => {
+      hinted ||= delayMs === 0;
       if (timer !== undefined) {
         // A hint reads now; that read also covers a pending reconnect re-read.
         if (delayMs > 0) return;
@@ -159,7 +193,8 @@ export function useNativeInbox(
       }
       timer = setTimeout(() => {
         timer = undefined;
-        void refresh();
+        void read(hinted);
+        hinted = false;
       }, delayMs);
     };
     const start = () => {
@@ -197,6 +232,7 @@ export function useNativeInbox(
       controller = null;
       clearTimeout(timer);
       timer = undefined;
+      hinted = false;
     };
     // Only while the app is in front; coming back reads anew (above).
     if (AppState.currentState !== "background") start();
@@ -208,7 +244,7 @@ export function useNativeInbox(
       subscription.remove();
       stop();
     };
-  }, [client, enabled, liveWorkspaceId, refresh]);
+  }, [client, enabled, liveWorkspaceId, read]);
   const patch = useCallback((update: (items: InboxEntry[]) => InboxEntry[]) => {
     setHeld((current) =>
       current.data

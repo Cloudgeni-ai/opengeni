@@ -23,6 +23,7 @@ import {
   CONNECTED_COMMAND_CHILD_CLEANUP_NOTICE,
   isSecretReferenceError,
   machineAccessNeededMessage,
+  machineTurnedOffMessage,
   type SecretResolver,
   VIRTUAL_WORKSPACE_ROOT,
 } from "@opengeni/contracts";
@@ -34,6 +35,7 @@ import {
   getLiveEnrollmentConnection,
   getSandbox,
   isPersonalMachineAccessRefusal,
+  isPersonalMachineTurnedOffRefusal,
   listEnrollments,
   listSandboxes,
   meetingSummarySessionScope,
@@ -69,6 +71,7 @@ import {
   SelfhostedSession,
   resolveConnectedMachineWorkspaceRoot,
   swapTargetEstablishability,
+  withBoundedOutputText,
   type BackendUnresolvableCode,
   type ControlRpc,
   type NatsRequestConnection,
@@ -78,6 +81,12 @@ import {
   type SelfhostedOperationResourcePolicy,
   type SelfhostedSessionDeps,
 } from "@opengeni/runtime/sandbox";
+import { MCP_MAX_RESPONSE_BYTES } from "@opengeni/runtime/mcp-network";
+import {
+  RUN_ON_KEEP_OUTPUT_UNITS,
+  RUN_ON_SHOWN_OUTPUT_TOKENS,
+  runOnFileTooLarge,
+} from "./run-on-output";
 import { directRequestAbandonCommand, relayConfigFromSettings } from "./routing";
 import { agentBackgroundCommandDeps } from "./agent-background-commands";
 import { createSecretResolver } from "../domain/vaults/secret-resolver";
@@ -320,6 +329,9 @@ export type PersonalMachineRefusalCode =
   | "personal_machine_not_permitted"
   | "machine_access_required";
 
+const ASK_TO_ALLOW_MACHINE =
+  "To ask them, call capability_authorization_request once with capabilityId api:connected-machine: the card it posts lets them allow it, so do not describe buttons or steps.";
+
 /**
  * Plain refusal for a personal ("Only me") Connected Machine that the database
  * admission (`authorize_session_attempt_personal_machine`) turned down. The
@@ -327,7 +339,8 @@ export type PersonalMachineRefusalCode =
  * owner, authority or enrollment row is not current. The check right before
  * the machine is used (`assert_session_attempt_personal_machine`) can still
  * find this turn's approval used up, revoked or expired; that is
- * `machine_access_required`, named after the machine when known. Anything else
+ * `machine_access_required`, named after the machine when known. When the
+ * machine is turned off in this workspace, either says so. Anything else
  * is a real failure and stays an error. The raw database error is never shown.
  */
 export function personalMachineRefusal(
@@ -335,10 +348,26 @@ export function personalMachineRefusal(
   machineName?: string | null,
 ): { code: PersonalMachineRefusalCode; reason: string } | null {
   const admission = personalMachineAdmissionRefusal(error);
+  const turnedOff = isPersonalMachineTurnedOffRefusal(error);
   // Admission's "requires explicit grant" has its own setup card. Otherwise the
   // exact pre-use refusal wins, even when one statement ran both checks.
-  if (admission?.code === "personal_machine_permission_required") return admission;
+  if (admission?.code === "personal_machine_permission_required") {
+    return turnedOff
+      ? {
+          code: admission.code,
+          reason: `${machineTurnedOffMessage(machineName)} ${ASK_TO_ALLOW_MACHINE}`,
+        }
+      : admission;
+  }
   if (!isPersonalMachineAccessRefusal(error)) return admission;
+  if (turnedOff) {
+    return {
+      code: "machine_access_required",
+      reason:
+        `${machineTurnedOffMessage(machineName)} ` +
+        "Trying again won't help during this turn. Keep working where you are, and tell the person.",
+    };
+  }
   return {
     code: "machine_access_required",
     reason:
@@ -365,7 +394,7 @@ function personalMachineAdmissionRefusal(
       code: "personal_machine_permission_required",
       reason:
         "This is a personal (Only me) machine, and its owner has not turned it on for agents in this workspace. " +
-        "To ask them, call capability_authorization_request once with capabilityId api:connected-machine: the card it posts lets them allow it, so do not describe buttons or steps.",
+        ASK_TO_ALLOW_MACHINE,
     };
   }
   if (
@@ -1397,11 +1426,14 @@ export async function executeRunOnSelfhostedMachine(
       let res: Awaited<ReturnType<typeof session.exec>> | undefined;
       try {
         res = await runWithSecretCarry(prepared?.carry ?? null, () =>
-          session.execWithYield({
-            cmd: prepared?.text ?? op.cmd,
-            ...(op.workdir ? { workdir: op.workdir } : {}),
-            ...(machine.yieldTimeMs !== undefined ? { yieldTimeMs: machine.yieldTimeMs } : {}),
-          }),
+          session.execWithYield(
+            {
+              cmd: prepared?.text ?? op.cmd,
+              ...(op.workdir ? { workdir: op.workdir } : {}),
+              ...(machine.yieldTimeMs !== undefined ? { yieldTimeMs: machine.yieldTimeMs } : {}),
+            },
+            RUN_ON_KEEP_OUTPUT_UNITS,
+          ),
         );
       } finally {
         // Retained work still owns its private files. Only a terminal one-off
@@ -1416,6 +1448,7 @@ export async function executeRunOnSelfhostedMachine(
       const profileNote = credentialProfileNoteText(prepared?.notes);
       const credentialProfileNote = profileNote ? { credentialProfileNote: profileNote } : {};
       const githubNote = res.ghWithoutProxy ? { githubNote: GH_BLOCKED_ON_OLDER_CONNECTOR } : {};
+      const { stdout, stderr } = withBoundedOutputText(res, RUN_ON_SHOWN_OUTPUT_TOKENS);
       if (res.backgroundCommandId) {
         return {
           target,
@@ -1423,8 +1456,8 @@ export async function executeRunOnSelfhostedMachine(
           ok: true,
           state: "running",
           commandId: res.backgroundCommandId,
-          stdout: res.stdout,
-          stderr: res.stderr,
+          stdout,
+          stderr,
           exitCode: null,
           timedOut: false,
           deadlineMs,
@@ -1443,8 +1476,8 @@ export async function executeRunOnSelfhostedMachine(
         // the established non-zero-exit behavior, but never claim success when
         // the machine killed the child or returned no terminal exit proof.
         ok: !timedOut && hasTerminalExit,
-        stdout: res.stdout,
-        stderr: res.stderr,
+        stdout,
+        stderr,
         exitCode: res.exitCode,
         timedOut,
         deadlineMs,
@@ -1465,7 +1498,12 @@ export async function executeRunOnSelfhostedMachine(
       };
     }
     if (op.kind === "read") {
-      const bytes = await session.readFile({ path: op.path });
+      // One byte more than a result can hold tells that the file is too large.
+      const bytes = await session.readFile({
+        path: op.path,
+        maxBytes: MCP_MAX_RESPONSE_BYTES + 1,
+      });
+      if (bytes.byteLength > MCP_MAX_RESPONSE_BYTES) return runOnFileTooLarge(target);
       return {
         target,
         kind: "read",

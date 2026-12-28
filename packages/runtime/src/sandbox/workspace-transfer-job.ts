@@ -373,12 +373,6 @@ export function workspaceImportReceiptLine(input: {
     `printf 'import\\t%s\\t%s\\t%s\\t%s\\t%s' ${shellQuote(input.operationId)} ${outcome} ${shellQuote(String(input.sizeBytes))} ${shellQuote(input.sha256)} ${destination} >"$dir/receipt"`;
 }
 
-/** Read a job's receipt from any output that carries it (the job's own
- * output), or null. The last one wins. */
-export function parseWorkspaceTransferReceipt(output: string): WorkspaceTransferReceipt | null {
-  return parseWorkspaceTransferReceipts(output).at(-1) ?? null;
-}
-
 /** Every well-formed receipt in an output that carries several (such as
  * {@link workspaceTransferSettleScript}'s, one per finished job), in order. */
 export function parseWorkspaceTransferReceipts(output: string): WorkspaceTransferReceipt[] {
@@ -498,7 +492,6 @@ export function workspaceTransferPollScript(input: {
 }): string {
   const head = shellQuote(`__OPENGENI_TRANSFER_${input.frame}_STATE__`);
   const wait = Math.max(0, Math.min(60, Math.floor(input.waitSeconds)));
-  const done = `{ printf '%s\\tdone\\t%s\\n' ${head} "$(cat "$dir/status")"; cat "$dir/out" 2>/dev/null; exit 0; }`;
   return [
     "set +e",
     `dir=${shellQuote(input.dir)}`,
@@ -506,20 +499,25 @@ export function workspaceTransferPollScript(input: {
     LAUNCHING_FUNCTION,
     // No directory: a launch that has not claimed it yet is starting.
     `opengeni_absent() { if opengeni_launching; then printf '%s\\tstarting\\n' ${head}; else printf '%s\\tabsent\\n' ${head}; fi; }`,
+    // A finished job's output is in place before its status. Another request
+    // that read the result may be removing both: what is gone by the time it is
+    // read here is a result somebody has taken, not one without output. A file
+    // that is there but cannot be read right now ends the check unanswered.
+    `opengeni_done() { st=; read -r st 2>/dev/null <"$dir/status"; if test -n "$st" && out=$(cat "$dir/out" 2>/dev/null); then printf '%s\\tdone\\t%s\\n%s\\n' ${head} "$st" "$out"; exit 0; fi; test -f "$dir/out" && test -f "$dir/status" && exit 1; sleep 1; if test -f "$dir/status"; then printf '%s\\tdone\\t%s\\n' ${head} "$st"; else opengeni_absent; fi; exit 0; }`,
     `test -d "$dir" || { opengeni_absent; exit 0; }`,
     `if test -f "$dir/meta"; then printf '%s\\t%s\\n' ${shellQuote(`__OPENGENI_TRANSFER_${input.frame}_META__`)} "$(head -c 512 "$dir/meta" | tr -d '\\n')"; fi`,
     // A job whose directory disappears (its sandbox restarted) is reported
     // at once, not after the wait.
     `waited=0; while test -d "$dir" && ! test -f "$dir/status" && test "$waited" -lt ${wait}; do sleep 1; waited=$((waited + 1)); done`,
     `test -d "$dir" || { opengeni_absent; exit 0; }`,
-    `test -f "$dir/status" && ${done}`,
+    `test -f "$dir/status" && opengeni_done`,
     STALE_FUNCTION,
     JOB_FUNCTIONS,
     // A lost job that a live launch is replacing is starting, not lost. A job
     // is lost only when it is provably gone (see opengeni_job_gone).
     `opengeni_replacing() { opengeni_launching && { printf '%s\\tstarting\\n' ${head}; exit 0; }; }`,
     `if opengeni_job_gone; then opengeni_replacing; sleep ${HEARTBEAT_SECONDS + 1}; if opengeni_job_gone; then opengeni_replacing; printf '%s\\tlost\\n' ${head}; exit 0; fi; fi`,
-    `test -f "$dir/status" && ${done}`,
+    `test -f "$dir/status" && opengeni_done`,
     `bytes=$( ${input.progress} ) 2>/dev/null; case "$bytes" in ''|*[!0-9]*) bytes=0 ;; esac`,
     `printf '%s\\trunning\\t%s\\n' ${head} "$bytes"`,
   ].join("; ");

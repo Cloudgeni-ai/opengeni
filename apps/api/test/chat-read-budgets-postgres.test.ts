@@ -23,7 +23,7 @@ const budgets: Record<string, { statements: number; transactions: number }> = {
   recordings: { statements: 20, transactions: 4 },
   queue: { statements: 34, transactions: 6 },
   "human-input-requests": { statements: 28, transactions: 6 },
-  goal: { statements: 33, transactions: 6 },
+  goal: { statements: 32, transactions: 6 },
   lineage: { statements: 55, transactions: 11 },
   "events/stream": { statements: 48, transactions: 10 },
 };

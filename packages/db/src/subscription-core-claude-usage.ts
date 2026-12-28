@@ -50,6 +50,7 @@ import {
 import { readResponseJsonBounded } from "@opengeni/network";
 import {
   quotaCapacity,
+  type QuotaLimitsCleared,
   type QuotaWindow,
   type SubscriptionCoreConnectionRead,
   type SubscriptionQuota,
@@ -60,9 +61,9 @@ import {
   SUBSCRIPTION_CORE_CLAUDE_CLAIMABLE_WINDOW_IDS,
   SUBSCRIPTION_CORE_CLAUDE_WINDOW_ALIASES,
   type SubscriptionCoreClaudeCredential,
-} from "./subscription-core-claude-adapter";
+} from "./subscription-core-claude-quota";
 import { claudeSubscriptionUpstreamModelId } from "@opengeni/contracts/claude-subscription-model-ids";
-import { decodeSubscriptionQuota } from "./subscription-core-repository";
+import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
 
 /** The Claude usage endpoint (the legacy `requestClaudeUsage` URL). */
 export const SUBSCRIPTION_CORE_CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
@@ -350,6 +351,42 @@ export function subscriptionCoreClaudeUsageEndsClaimedBlock(
       (id) =>
         SUBSCRIPTION_CORE_CLAUDE_CLAIMABLE_WINDOW_IDS.has(id) && reportsBelowLimit(reading, id),
     );
+}
+
+/** When a reading was requested (the adapter's `usageReadRequestedAt`). */
+export function subscriptionCoreClaudeUsageRequestedAt(response: unknown): number | null {
+  if (!isUsageReading(response)) return null;
+  const requestedAt = Date.parse(response.checkedAt);
+  return Number.isFinite(requestedAt) ? requestedAt : null;
+}
+
+/**
+ * The adapter's `usageReadLimitsCleared`: after a reset Claude's usage answer
+ * leaves out a window that has not started again, but its reset status still
+ * lists every limit that is spent (`exhausted`, with `at_limit`). The plan
+ * limits it does not list, and that the reading does not report as full, are
+ * not spent. Null without a reset status, or when it says the account is at a
+ * limit without naming one.
+ */
+export function subscriptionCoreClaudeUsageLimitsCleared(
+  response: unknown,
+): QuotaLimitsCleared | null {
+  const at = subscriptionCoreClaudeUsageRequestedAt(response);
+  if (at === null) return null;
+  const { status, observation } = response as SubscriptionCoreClaudeUsageReading;
+  const resets = observation?.details?.limitResets;
+  if (status !== "available" || !resets || (resets.atLimit && resets.exhausted.length === 0))
+    return null;
+  const spent = new Set([
+    ...resets.exhausted,
+    ...observation.windows.flatMap((window) =>
+      (window.usedPercent ?? 0) >= 100 || window.status === "rejected" ? [window.id] : [],
+    ),
+  ]);
+  const windowIds = [...SUBSCRIPTION_CORE_CLAUDE_CLAIMABLE_WINDOW_IDS].filter(
+    (id) => !spent.has(id) && !spent.has(SUBSCRIPTION_CORE_CLAUDE_WINDOW_ALIASES[id] ?? id),
+  );
+  return windowIds.length > 0 ? { windowIds, at } : null;
 }
 
 /** The fields of a core connection row the usage projection reads. */

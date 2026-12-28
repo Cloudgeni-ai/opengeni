@@ -107,7 +107,7 @@ export function requireEventTriggersEnabled(
 }
 
 /** Who is asking: a person (subjectId) or a workspace-level caller such as an API key (null). */
-export type EventSourceViewer = Pick<ScheduledTaskViewer, "subjectId" | "admin">;
+export type EventSourceViewer = Pick<ScheduledTaskViewer, "subjectId" | "privateSubject" | "admin">;
 
 /**
  * `manage`: change, rotate, test, replay and delete. `use`: see it, read its
@@ -119,7 +119,7 @@ export function eventSourceAccess(
   viewer: EventSourceViewer,
   source: Pick<EventSourceRecord, "visibility" | "ownerSubjectId">,
 ): "manage" | "use" | "none" {
-  if (!eventSourceVisibleTo(source, viewer.subjectId)) return "none";
+  if (!eventSourceVisibleTo(source, viewer.privateSubject)) return "none";
   if (source.ownerSubjectId !== null && source.ownerSubjectId === viewer.subjectId) return "manage";
   return viewer.admin || viewer.subjectId === null ? "manage" : "use";
 }

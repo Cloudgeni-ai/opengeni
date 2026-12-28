@@ -44,7 +44,12 @@ saves them whatever the sandbox's rules say.
   nothing is forced, so no connection ends. A host from before
   `keep_memory` ignores it; the sleep before the hand-off still keeps
   programs there, short of a wake and a new pause between the two.
-- **A draining host is given no sandbox it does not own already.** The
+- **A wake moves a sandbox off it too**, as off a host an operator drains:
+  one rule for both ([51](0051-a-sandbox-leaves-a-draining-host-at-a-wake.md)).
+  One in use between passes leaves at a wake once its host has it all
+  stored, and wakes on another host, with its programs, from the store.
+- **A draining host is given no sandbox**, not even one it owns already
+  (since [51](0051-a-sandbox-leaves-a-draining-host-at-a-wake.md)). The
   store refuses to make it the owner of a new sandbox or of one another
   host held or nobody held (`Write::OwnerLost`), under the same row lock
   that orders writes with a give-up, so the caller places the sandbox

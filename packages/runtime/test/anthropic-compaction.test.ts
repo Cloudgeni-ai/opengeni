@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { compactionPrefixCuts, fitCompactionPrefix } from "../src/anthropic-compaction";
-import { anthropicMessages } from "../src/anthropic-messages";
-import type { CompactionItem } from "../src/context-compaction";
+import { anthropicMessages } from "../src/anthropic-messages/messages";
+import type { CompactionItem } from "../src/compaction/items";
 import type { ModelRequest } from "@openai/agents";
 
 const user = (content: string): CompactionItem => ({ type: "message", role: "user", content });

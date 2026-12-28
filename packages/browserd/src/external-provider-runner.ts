@@ -1,5 +1,5 @@
-import type { BrowserCommandRunner, BrowserExternalAuthDispatchResult } from "./cdp-driver";
-import { AgentBrowserCommandError, type AgentBrowserRunOptions } from "./runner";
+import type { BrowserCommandRunner, BrowserExternalAuthDispatchResult } from "./cdp-driver/types";
+import { AgentBrowserCommandError, type AgentBrowserRunOptions } from "./runner/types";
 import {
   BrowserExternalAuthResult,
   type AuthRunExternalAction,

@@ -87,10 +87,13 @@ an init system of its own.
   routes each HTTP request, keeping a small pool of streams per sandbox and
   port. A kept stream is open on the host, so it holds the sandbox awake
   like any open stream; streams are kept only 2 s, then closed. envd's
-  access token passes through; a sandbox created without public traffic
-  also needs its traffic token on user ports. A pause or kill ends every
-  stream through the front door. The traffic token is checked before
-  anything else, auto-resume included. A connect to the guest, or a
+  port takes the sandbox's access token, or a file URL signed with it; a
+  sandbox created without public traffic needs its traffic token on user
+  ports. The front door checks either before anything else, auto-resume
+  included, and envd checks its own again. A health check and a browser's
+  preflight need no token on envd's port: the front door answers them from
+  the record, so they do not wake a sandbox. A pause or kill ends every
+  stream through the front door. A connect to the guest, or a
   stream hold, may wake a sandbox that another replica paused meanwhile.
   So however it ends (opened, refused, failed, or abandoned), the front
   door reads the lifecycle again: a request is forwarded only if the
@@ -155,7 +158,11 @@ an init system of its own.
   for the host's answer, inside the ten a create may take. A create
   waiting for its image's fetch keeps its first wake's memory and
   processor time booked, so nothing the host takes meanwhile gets its
-  room. An E2B
+  room. The fetch starts only if the create also fits beside the image,
+  with its first files and its first wake at the image's real length, and
+  all of that stays booked while the image comes. A create that does not
+  fit is refused before anything is downloaded, so another host can take
+  it at once. An E2B
   template id names one of these images.
 - **Images that follow releases.** The service can be told the OCI image,
   pinned by digest, that a release's sandboxes of an image name start

@@ -5,11 +5,10 @@ import {
   InteractionDefiniteDriverError,
 } from "@opengeni/interaction";
 import type { BrowserActionCommand } from "@opengeni/contracts";
-import { AgentBrowserDriver, type BrowserCdpConnection } from "../src/cdp-driver";
-import {
-  AttachedChromeCdpConnection,
-  type AttachedBrowserBridgeTransport,
-} from "../src/attached-cdp";
+import { AgentBrowserDriver } from "../src/cdp-driver";
+import { type BrowserCdpConnection } from "../src/cdp-driver/types";
+import { AttachedChromeCdpConnection } from "../src/attached-cdp";
+import { type AttachedBrowserBridgeTransport } from "../src/attached-cdp/bridge";
 import { CdpCommandTimeoutError, CdpProtocolError, CdpTransportError } from "../src/cdp";
 import { AttachedBrowserBridgeError } from "../src/attached-bridge";
 import { protectedFieldsProbeAnswer } from "./fixtures/protected-fields-probe";

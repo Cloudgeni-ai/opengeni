@@ -15,36 +15,16 @@ import {
   DropdownMenuTrigger,
 } from "../../../ui/dropdown-menu";
 import { cn } from "../../lib/utils";
-import type { SubscriptionWindow } from "../../lib/subscription-accounts";
+import type {
+  SubscriptionAccountMenuRow,
+  SubscriptionAccountMenuUsage,
+} from "../../../subscription-account-model";
 import { SubscriptionUsageWindows } from "../models/subscription-usage";
 
-export type SubscriptionAccountMenuRow = {
-  id: string;
-  /** The account's full name (label or email); wraps, never truncated. */
-  label: string;
-  /** The email under a label that differs from it. */
-  email?: string | null | undefined;
-  /** The plan's own name, only when the listed accounts' plans differ. */
-  plan?: string | null | undefined;
-  status?: string | null;
-  /** `next_turn`: the chosen account. `in_use`: the account the chat runs on. */
-  mark?: "next_turn" | "in_use" | null | undefined;
-  /** Every reported window; null while hidden (the current account, a live check). */
-  windows?: SubscriptionWindow[] | null | undefined;
-  /** Words instead of windows: no reading yet, or a limit no window shows. */
-  usageMessage?: string | null | undefined;
-  detail?: string;
-  personal?: boolean;
-  disabled?: boolean;
-};
-
-export type SubscriptionAccountMenuUsage = {
-  checking?: boolean | undefined;
-  unavailable?: boolean | undefined;
-  message?: string | undefined;
-  note?: string | undefined;
-  windows?: SubscriptionWindow[] | undefined;
-};
+export type {
+  SubscriptionAccountMenuRow,
+  SubscriptionAccountMenuUsage,
+} from "../../../subscription-account-model";
 
 const MARK_TEXT = { next_turn: "Next turn", in_use: "In use" } as const;
 

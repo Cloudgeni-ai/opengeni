@@ -20,7 +20,7 @@ import { statusEvidence } from "../src/code-search/search";
 import { WorkspaceSession } from "../src/code-search/session";
 import { isChangelogPath, questionMentionsHistory } from "../src/code-search/text";
 import {
-  buildFileWindows,
+  rankFileWindows,
   cutLine,
   definitionWindow,
   renderLines,
@@ -122,7 +122,7 @@ describe("long lines and char caps", () => {
       },
     ];
     const ro = { maxLineChars: cfg.wave2.maxProseLineChars, needles: [/KEYWORDX/i] };
-    const ws = buildFileWindows(
+    const ws = rankFileWindows(
       md,
       [{ line: 16, text: md[15]!, kws: [0] }],
       kws,

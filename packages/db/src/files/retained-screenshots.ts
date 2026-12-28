@@ -10,7 +10,7 @@ import {
   withWorkspaceRls,
 } from "../database";
 import { assertReadThroughFilesHiddenFromEarlierReleases } from "../file-read-authority";
-import { lockSessionEventWriteRows } from "../session-control";
+import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { mapFile } from "./files";
 
 export type RetainedScreenshotArtifactStatus =
@@ -519,13 +519,15 @@ function retainedScreenshotSessionArtifactPredicate(
         where l.id = ${schema.retainedScreenshotArtifacts.sessionId}
           and exists (
             select 1 from session_history_items h
+            -- Decode each row once for the four containment tests.
+            cross join lateral (select h.item_ordered::jsonb as item offset 0) decoded
             where h.workspace_id = ${workspaceId} and h.session_id = ${sessionId}
               and h.turn_id is null
               and (
-                h.item @> ${JSON.stringify({ output: { type: "retained_artifact", artifact: { artifactId } } })}::jsonb
-                or h.item @> ${JSON.stringify({ output: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
-                or h.item @> ${JSON.stringify({ output: { content: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] } })}::jsonb
-                or h.item @> ${JSON.stringify({ output: [{ file: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
+                decoded.item @> ${JSON.stringify({ output: { type: "retained_artifact", artifact: { artifactId } } })}::jsonb
+                or decoded.item @> ${JSON.stringify({ output: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
+                or decoded.item @> ${JSON.stringify({ output: { content: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] } })}::jsonb
+                or decoded.item @> ${JSON.stringify({ output: [{ file: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
               )
           )
       )`,
@@ -935,23 +937,6 @@ async function completeRetainedScreenshotMaintenanceInOwnerScope(
         return true;
       }),
   );
-}
-
-export async function getWorkspaceScreenshotQuota(
-  db: Database,
-  workspaceId: string,
-): Promise<{ reservedBytes: number; readyBytes: number } | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        reservedBytes: schema.workspaceScreenshotQuotas.reservedBytes,
-        readyBytes: schema.workspaceScreenshotQuotas.readyBytes,
-      })
-      .from(schema.workspaceScreenshotQuotas)
-      .where(eq(schema.workspaceScreenshotQuotas.workspaceId, workspaceId))
-      .limit(1);
-    return row ?? null;
-  });
 }
 
 async function getRetainedScreenshotArtifactByWorkspace(

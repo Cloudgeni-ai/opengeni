@@ -17,12 +17,19 @@
 //! drops the group's cache, and only its cache, by the difference, in the
 //! background: the reserve is free memory for whoever grows into it, and
 //! what borrowers hold beyond their bounds is theirs to give back.
+//!
+//! Cache a VM keeps under its `memory.min` is memory it was promised
+//! (ADR 44), and that drop leaves it alone. Only where the host would
+//! otherwise end a program or a VM does it ask for that too
+//! ([`Room::take_kept`]): a write to the VMs' group cannot take it, so it
+//! goes to each VM's own.
 
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use crate::RoomKept;
 use crate::cgroup::Cgroup;
+use crate::{MemoryWall, RoomKept};
 
 /// Less than this is not worth a write: the kernel reclaims in batches,
 /// and the next reading asks again.
@@ -43,8 +50,10 @@ const SAID: u8 = 2;
 /// Keeps the VMs' group's reserve free of page cache.
 #[derive(Debug, Default)]
 pub(super) struct Room {
-    /// Whether a thread is dropping cache.
+    /// Whether a thread is dropping the group's cache.
     working: AtomicBool,
+    /// Whether a thread is dropping cache its VMs keep.
+    taking: AtomicBool,
     /// Whether the kernel cannot be asked for cache alone, and whether
     /// that was said.
     refused: AtomicU8,
@@ -82,6 +91,63 @@ impl Room {
         RoomKept::Dropping(wanted)
     }
 
+    /// Drops the page cache `group`'s VMs hold, that they keep under their
+    /// `memory.min` too, in the background until `reserve` is free under
+    /// its `memory.high`: that of `first`, then of the one with the most,
+    /// and so on. Nothing without a high, on a kernel that cannot be asked
+    /// for cache alone, or while an earlier call is still at it.
+    pub(super) fn take_kept(self: &Arc<Self>, group: &Cgroup, first: &Cgroup, reserve: u64) {
+        if self.refused.load(Ordering::Acquire) != TAKEN || self.taking.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let (room, group, first) = (Arc::clone(self), group.clone(), first.clone());
+        std::thread::spawn(move || {
+            for vm in in_turn(&group, first) {
+                if room.take_steps(&group, &vm, reserve) {
+                    break;
+                }
+            }
+            room.taking.store(false, Ordering::Release);
+        });
+    }
+
+    /// Drops `vm`'s cache step by step until `reserve` is free under
+    /// `group`'s high, it is gone, or a step frees little. Returns whether
+    /// there is no reason to go on with another VM.
+    fn take_steps(&self, group: &Cgroup, vm: &Cgroup, reserve: u64) -> bool {
+        loop {
+            let (Ok(high), Ok(current)) = (group.memory_high(), group.memory_current()) else {
+                return true;
+            };
+            if to_drop(high, current, u64::MAX, reserve) == 0 {
+                return true;
+            }
+            // A VM that ended meanwhile has none.
+            let (Ok(droppable), Ok(before)) = (vm.droppable_cache(), vm.memory_current()) else {
+                return false;
+            };
+            let asked = to_drop(high, current, droppable, reserve).min(STEP);
+            if asked == 0 {
+                return false;
+            }
+            match vm.drop_cache(asked) {
+                Ok(Some(())) => {}
+                Ok(None) => {
+                    self.refused.store(REFUSED, Ordering::Release);
+                    return true;
+                }
+                Err(_) => return false,
+            }
+            let Ok(after) = vm.memory_current() else {
+                return false;
+            };
+            if before.saturating_sub(after) < asked / 4 {
+                return false;
+            }
+        }
+    }
+
     /// Drops `group`'s cache step by step until `reserve` is free under
     /// its high, the cache is gone, or a step frees little.
     fn drop_steps(&self, group: &Cgroup, reserve: u64) {
@@ -106,6 +172,54 @@ impl Room {
             }
         }
     }
+}
+
+/// What the VMs under `group` may still take before it is past its
+/// `memory.high`; `None` without one. The high as it is now, not as the
+/// agent set it: an operator may lift it while the agent runs.
+pub(super) fn left(group: &Cgroup) -> io::Result<Option<u64>> {
+    let Some(high) = group.memory_high()? else {
+        return Ok(None);
+    };
+    Ok(Some(high.saturating_sub(held(group)?.0)))
+}
+
+/// What they may still take before the kernel ends one of them, at
+/// `group`'s `memory.max`, and the cache they keep; `None` without one.
+pub(super) fn wall(group: &Cgroup) -> io::Result<Option<MemoryWall>> {
+    let Some(max) = group.memory_max()? else {
+        return Ok(None);
+    };
+    let (held, kept_cache) = held(group)?;
+    Ok(Some(MemoryWall {
+        room: max.saturating_sub(held),
+        kept_cache,
+    }))
+}
+
+/// What the VMs under `group` hold, and how much of it is cache they keep
+/// under their `memory.min`: that is held too, since neither the kernel nor
+/// a drop of the group's cache takes it for the others.
+fn held(group: &Cgroup) -> io::Result<(u64, u64)> {
+    let held = group.memory_held()?;
+    let kept = group.kept_cache_of_children()?;
+    Ok((held.saturating_add(kept), kept))
+}
+
+/// `first`, then the other VMs under `group`, those with the most page
+/// cache first.
+fn in_turn(group: &Cgroup, first: Cgroup) -> Vec<Cgroup> {
+    let mut others: Vec<(u64, Cgroup)> = group
+        .children()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|vm| vm.path() != first.path())
+        .map(|vm| (vm.droppable_cache().unwrap_or(0), vm))
+        .collect();
+    others.sort_by_key(|(cache, _)| std::cmp::Reverse(*cache));
+    std::iter::once(first)
+        .chain(others.into_iter().map(|(_, vm)| vm))
+        .collect()
 }
 
 /// What `group` should drop for `reserve` to be free under its high, and

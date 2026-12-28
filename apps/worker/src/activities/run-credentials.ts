@@ -22,6 +22,7 @@ import {
 } from "./session-cloud-identities";
 import { CLOUD_IDENTITY_KEEP_MARGIN_MS } from "./cloud-identity-resolver";
 import { cloudIdentityFileDirectory } from "./cloud-identity-run-credentials";
+import { credentialRequestWithout, type TurnPersonWhoLeft } from "./host-credential-identity";
 import {
   nextRunCredentialRenewalDelay,
   RUN_CREDENTIAL_MAX_RETRY_MS,
@@ -59,6 +60,8 @@ export type RunCredentialResolutionContext = {
   /** Enables the workspace's configured HTTP credential provider. */
   settings?: Settings;
   initiatingHumanSubjectId?: string | null;
+  /** Who the provider must no longer hear of. */
+  personWhoLeft: TurnPersonWhoLeft;
   /** Installed in-process API routes must never enter a product callback. */
   localMcpServerIds?: readonly string[];
   /** Exact execution selection, resolved once at the turn policy boundary. */
@@ -195,7 +198,12 @@ export function backgroundCloudIdentityMaterial(
 export function buildRunCredentialsRequest(
   input: Omit<
     RunCredentialResolutionContext,
-    "db" | "connectionCredentials" | "settings" | "initiatingHumanSubjectId" | "effectiveTools"
+    | "db"
+    | "connectionCredentials"
+    | "settings"
+    | "initiatingHumanSubjectId"
+    | "personWhoLeft"
+    | "effectiveTools"
   > & {
     rootSessionId: string;
     purpose: "provision" | "renewal";
@@ -283,11 +291,11 @@ export async function bindRunCredentialResolver(
         },
       )
     : null;
-  const resolver =
-    workspaceResolver ??
-    (input.effectiveSandboxBackend === "none"
+  const hostResolver =
+    input.effectiveSandboxBackend === "none"
       ? undefined
-      : input.connectionCredentials?.runCredentials);
+      : input.connectionCredentials?.runCredentials;
+  const resolver = workspaceResolver ?? hostResolver;
   // The session's cloud identities (an AWS role, Azure and GCP identity:
   // its agent's choice or the workspace default) add to whichever provider
   // applies; they never replace it.
@@ -330,8 +338,16 @@ export async function bindRunCredentialResolver(
       forceRefresh: false,
     }),
   );
-  const resolveProvided = async (request: RunCredentialsRequest) =>
-    normalizeRunCredentialsResolution(await resolver!(request), scope);
+  const resolveProvided = async (request: RunCredentialsRequest) => {
+    const left = await input.personWhoLeft(request.purpose === "provision" ? "start" : "now");
+    const asked = credentialRequestWithout(request, left);
+    return normalizeRunCredentialsResolution(
+      workspaceResolver
+        ? await workspaceResolver(asked, left !== null)
+        : await hostResolver!(asked),
+      scope,
+    );
+  };
   if (cloudResolvers.length === 0) {
     return {
       resolve: async ({ purpose, forceRefresh }) =>

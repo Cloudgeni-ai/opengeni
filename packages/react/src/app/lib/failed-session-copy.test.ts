@@ -572,6 +572,7 @@ test("codes that record operator text get the plain headline, like unclassified 
   for (const failureCode of [
     "interrupted_turn_retired",
     "worker_death_redispatch_exhausted",
+    "attempt_returned_exhausted",
     "sandbox_command_observation_unavailable",
     "invalid_sse_terminal",
   ]) {

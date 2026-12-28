@@ -11,6 +11,7 @@ const POLICY = "api-compatibility-policy.md";
 // major release permits a breaking change.
 const SUMMARIES = [
   "AGENTS.md",
+  "docs/rules/public-api.md",
   ".agents/skills/opengeni/SKILL.md",
   ".agents/skills/opengeni-client/references/versions-and-upgrades.md",
   ".github/pull_request_template.md",

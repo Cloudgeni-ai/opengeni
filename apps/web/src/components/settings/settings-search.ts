@@ -265,6 +265,7 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
       search: { view: "agent-defaults" },
     },
     { label: "Agent activity", keywords: ["pause agents", "resume agents", "stop"] },
+    { label: "Decision cards", keywords: ["inbox", "questions", "approve", "swipe"] },
     { label: "Default machine", keywords: ["computer", "runs on", "new session", "schedule"] },
     { label: "Sandbox environment", keywords: ["default sandbox", "rig"] },
     { label: "Sandbox image", keywords: ["docker", "container"] },
@@ -353,11 +354,17 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
         "focus",
         "teammates",
         "tidy",
+        "decision cards",
+        "order of cards",
       ],
     },
     {
       label: "Agent learning in your private chats",
       keywords: ["only me", "private chats", "learning", "knowledge", "skills", "memory"],
+    },
+    {
+      label: "Full access for chats you start",
+      keywords: ["new chats", "approvals", "stop asking", "without asking", "permission"],
     },
   ],
   "organization:people": [
@@ -431,7 +438,7 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
       label: "Actions in chat",
       keywords: ["agents", "confirm", "invite", "share", "settings in chat"],
     },
-    { label: "Full access for agent sessions", keywords: ["agents", "admin", "elevate"] },
+    { label: "Full access for chats", keywords: ["agents", "agent sessions", "admin", "elevate"] },
     {
       label: "Members connect their own machines",
       keywords: ["own machines", "connected machines", "computers", "servers", "connect a machine"],

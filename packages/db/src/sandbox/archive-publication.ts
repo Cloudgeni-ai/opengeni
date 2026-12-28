@@ -10,7 +10,7 @@ import * as schema from "../schema";
 import { decodeCanonicalBase64 } from "../column-values";
 import { type Database, withRlsContext } from "../database";
 import { crashedWorkerOrphanAdmissionSql } from "../session-attempt-writers";
-import { lockWorkspaceInferenceControl } from "../session-control";
+import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
 import { transactionNow } from "../transaction-clock";
 import {
   captureRanAroundCommands,

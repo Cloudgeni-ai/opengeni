@@ -384,6 +384,25 @@ the console uses:
 - The smaller pieces they are built from: `RecorderPanel`,
   `MeetingTranscript`, `MeetingPlayer` and `LiveTranscript`.
 
+To keep the names of transcription models and their providers from the people
+who use your meetings, pass `showTranscriptionModels={false}` to
+`MeetingsListPage`, `MeetingDetailPage`, `MeetingDefaultsView` and
+`RecorderPanel`, and `showTranscriptionModels: false` to `useMeetingView` and
+`MeetingsList` in `@opengeni/react-native/meetings`. It is `true` by default.
+With `false`:
+
+- a transcript version shows its number, date and language, or that it was
+  imported, never a model's name or id;
+- Transcribe again asks only for the language and the number of speakers and
+  sends no model, so the server uses the workspace's default;
+- transcription, upload and recorder errors say what to do without naming a
+  model or suggesting another one, and don't quote the server or provider;
+- the settings leave out the choice of model. What the workspace chose stays.
+
+It only changes what these components show. The recordings API still returns
+the names. When a page can't load, `renderError` and the built-in error's
+technical details still get the original error.
+
 The pages navigate through callbacks (`onOpen`, `meetingHref`, `onBack`), so
 any router works. `@opengeni/react/testing/meetings` has an in-memory
 recordings client with meetings in every state, for previews and tests.

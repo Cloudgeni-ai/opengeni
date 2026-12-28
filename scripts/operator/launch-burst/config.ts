@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
 export const STAGING_ORIGIN = "https://staging.app.opengeni.ai";
-// packages/config/src/index.ts: creditsDefaultModel / creditsDefaultReasoningEffort.
+// packages/config/src/settings/model-serving-fields.ts: creditsDefaultModel / creditsDefaultReasoningEffort.
 export const LUNA_MODEL = "gpt-6-luna";
 export const FRESH_ENROLLMENT_MIN_GAP_MS = 3_100;
 export const FRESH_ENROLLMENT_MAX_BATCH_SIZE = 20;

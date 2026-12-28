@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { defineSchema } from "./define-schema";
+import { AgentCapabilities } from "./agent-config/capabilities";
 import {
-  AgentCapabilities,
   AgentConfigRequest,
   AgentIdentity,
   AgentRenderer,
   AgentTitleInstructions,
-} from "./agent-config";
+} from "./agent-config/config";
 import { ConsoleEndUser } from "./console";
 import { McpElicitationContent } from "./mcp-elicitation";
 import { ReasoningEffort } from "./reasoning-effort";

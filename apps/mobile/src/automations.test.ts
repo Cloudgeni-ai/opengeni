@@ -94,6 +94,15 @@ test("a run row reads when, what started it and why it failed", () => {
   expect(words.failed).toBe(true);
 });
 
+test("a run row says its chat was deleted", () => {
+  const words = runRowWords(
+    t,
+    run("r", { status: "succeeded", triggerType: "manual", sessionId: null, sessionDeleted: true }),
+    now,
+  );
+  expect(words.subtitle).toBe("Run now\nIts chat was deleted");
+});
+
 test("a word at the row's end for one that won't run", () => {
   expect(automationStateWord(task("a"))).toBeNull();
   expect(automationStateWord(task("a", { status: "paused" }))).toBe("Paused");

@@ -13,7 +13,7 @@ import {
   claimSessionWorkForAttempt,
 } from "../../packages/db/src/index";
 import { withWorkspaceRls } from "../../packages/db/src/database";
-import { lockSessionEventWriteRows } from "../../packages/db/src/session-control";
+import { lockSessionEventWriteRows } from "../../packages/db/src/session-control/write-lock";
 import { submitTestHumanPrompt } from "../../test/integration/helpers/session-control";
 import { postgresWireBudget } from "./postgres-wire-budget";
 

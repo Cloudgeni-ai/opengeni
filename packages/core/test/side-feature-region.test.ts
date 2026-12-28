@@ -124,6 +124,56 @@ describe("live voice under EU-only inference", () => {
     expect(realtimeVoiceRegionAllowed(declaredFor("gpt-live-global"), azureModel)).toBe(true);
   });
 
+  test("each version's Azure deployment has its own declaration", () => {
+    const model12 = "opengeni-azure/gpt-live-1.2";
+    const sideFeatureResidencyJson = declare({
+      "realtime_voice.azure_live": [
+        azureLive.azureLiveEndpoint,
+        declaration("azure_data_zone", "swedencentral"),
+        "live-1",
+      ],
+    });
+    const settings = testSettings({
+      ...azureLive,
+      azureLiveDeployment: "live-1",
+      azureLive12Deployment: "live-12",
+      requiredModelGeography: "eu",
+      sideFeatureResidencyJson,
+    });
+    expect(realtimeVoiceRoute(model12, settings)).toEqual({
+      route: "realtime_voice.azure_live_1_2",
+      endpoint: azureLive.azureLiveEndpoint,
+      deployment: "live-12",
+    });
+    expect(realtimeVoiceRegionAllowed(settings, azureModel)).toBe(true);
+    expect(realtimeVoiceRegionAllowed(settings, model12)).toBe(false);
+    // A declaration naming the 1.2 deployment under version 1's route says
+    // nothing about 1.2.
+    const only12 = testSettings({
+      ...azureLive,
+      azureLive12Deployment: "live-1",
+      requiredModelGeography: "eu",
+      sideFeatureResidencyJson,
+    });
+    expect(realtimeVoiceRegionAllowed(only12, model12)).toBe(false);
+    const declared12 = {
+      ...only12,
+      sideFeatureResidencyJson: declare({
+        "realtime_voice.azure_live_1_2": [
+          azureLive.azureLiveEndpoint,
+          declaration("azure_data_zone", "swedencentral"),
+          "live-1",
+        ],
+      }),
+    };
+    expect(realtimeVoiceRegionAllowed(declared12, model12)).toBe(true);
+    const voice = (candidate: Settings) =>
+      inferenceFeatureAvailability(candidate).find((feature) => feature.id === "realtime_voice");
+    expect(voice(declared12)?.available).toBe(true);
+    // Declared, but nothing to sign in with: not set up, so not available.
+    expect(voice({ ...declared12, azureLiveApiKey: undefined })?.available).toBe(false);
+  });
+
   test("admission refuses a non-EU model in an EU-only workspace before any connection", async () => {
     const settings = testSettings({
       ...azureLive,

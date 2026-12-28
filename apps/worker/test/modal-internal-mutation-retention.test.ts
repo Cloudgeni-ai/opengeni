@@ -49,10 +49,11 @@ import {
 import type { ModalRouterProviderCommand } from "@opengeni/contracts";
 import { createSandboxTurnRuntime } from "../src/activities/agent-turn/sandbox-runtime";
 import { ChannelAPartialMutationError } from "@opengeni/runtime/sandbox";
-import { wrapTurnBoxWithRouting, wrapLazyTurnBoxWithRouting } from "../src/sandbox-routing";
-import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
-import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
-import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
+import { wrapTurnBoxWithRouting } from "../src/sandbox-routing/wrap-turn-box";
+import { wrapLazyTurnBoxWithRouting } from "../src/sandbox-routing/wrap-lazy-turn-box";
+import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
+import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement/settle";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import { createTurnToolCancellationController } from "../../../packages/runtime/src/sandbox/turn-tool-cancellation";
 import { installModalCommandSession } from "../../../packages/runtime/src/sandbox/providers/modal-command-session";

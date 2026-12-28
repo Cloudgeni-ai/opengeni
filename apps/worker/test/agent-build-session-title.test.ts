@@ -43,26 +43,47 @@ const minimalAgentConfig = resolveAgentConfig({
 
 describe("sessionTitlePromptFor", () => {
   test("the first turn titles from the first message, as before", () => {
-    expect(sessionTitlePromptFor("Fix the login bug", "Fix the login bug")).toBe(
-      "Fix the login bug",
-    );
+    expect(
+      sessionTitlePromptFor("Fix the login bug", { source: "user", prompt: "Fix the login bug" }),
+    ).toBe("Fix the login bug");
     // A first turn whose message wraps the first message adds nothing.
     expect(
-      sessionTitlePromptFor("Fix the login bug", "[Attached: log.txt]\nFix the login bug"),
+      sessionTitlePromptFor("Fix the login bug", {
+        source: "user",
+        prompt: "[Attached: log.txt]\nFix the login bug",
+      }),
     ).toBe("Fix the login bug");
   });
 
   test("a later turn of an untitled session adds its own message after the first", () => {
-    expect(sessionTitlePromptFor("hei hei", "Kan du lage et tilbud på et nytt bad?")).toBe(
-      "hei hei\n\nKan du lage et tilbud på et nytt bad?",
-    );
+    for (const source of ["user", "api"] as const) {
+      expect(
+        sessionTitlePromptFor("hei hei", {
+          source,
+          prompt: "Kan du lage et tilbud på et nytt bad?",
+        }),
+      ).toBe("hei hei\n\nKan du lage et tilbud på et nytt bad?");
+    }
   });
 
   test("a session without a first message titles from the turn's message", () => {
-    expect(sessionTitlePromptFor("", "Summarize the quarterly report")).toBe(
-      "Summarize the quarterly report",
+    expect(
+      sessionTitlePromptFor("", { source: "user", prompt: "Summarize the quarterly report" }),
+    ).toBe("Summarize the quarterly report");
+    expect(sessionTitlePromptFor("Plan the release", { source: "user", prompt: "  " })).toBe(
+      "Plan the release",
     );
-    expect(sessionTitlePromptFor("Plan the release", "  ")).toBe("Plan the release");
+  });
+
+  test("a turn started by a session update or a goal adds nothing", () => {
+    const prompt = "Process the delivered internal session updates.";
+    for (const source of ["system", "goal"] as const) {
+      expect(sessionTitlePromptFor("hei hei", { source, prompt })).toBe("hei hei");
+      expect(sessionTitlePromptFor("Check the backups", { source, prompt })).toBe(
+        "Check the backups",
+      );
+      expect(sessionTitlePromptFor("", { source, prompt })).toBe("");
+    }
   });
 });
 

@@ -13,6 +13,7 @@ import {
   WORKSPACE_XAI_PROVIDER_ACCOUNT_AUTHORITY_SNAPSHOT_V1,
   type XaiProviderAccountAuthoritySnapshotV1,
 } from "@opengeni/contracts";
+import type { ProviderRefusal } from "@opengeni/contracts/provider-refusal";
 import { sql } from "drizzle-orm";
 import {
   bigint,
@@ -215,6 +216,10 @@ export const sessionTurns = pgTable(
       table.workspaceId,
       table.id,
     ),
+    // Followed when a chat is deleted (2191-2201).
+    activeAttemptLink: index("session_turns_active_attempt_fk_idx")
+      .on(table.workspaceId, table.activeAttemptId)
+      .where(sql`${table.activeAttemptId} is not null`),
     queue: index("session_turns_workspace_queue_idx").on(
       table.workspaceId,
       table.sessionId,
@@ -492,6 +497,10 @@ export const sessionTurnAttempts = pgTable(
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     closedAt: timestamp("closed_at", { withTimezone: true }),
+    // The provider's category and explanation when its safety systems refused
+    // this attempt. For people reading the failed chat, so it stays off the
+    // `turn.failed` event that agents, webhooks and embeds read.
+    providerRefusal: jsonb("provider_refusal").$type<ProviderRefusal>(),
     // The cancelled activity writes this after losing inference, user-visible
     // output, and workspace-persistence authority. Fenced/idempotent cleanup
     // and telemetry may still finish. Temporal activity cancellation or
@@ -526,6 +535,8 @@ export const sessionTurnAttempts = pgTable(
       table.turnId,
       table.id,
     ),
+    // Followed when a chat is deleted (2191-2201).
+    turnLink: index("session_turn_attempts_turn_fk_idx").on(table.workspaceId, table.turnId),
     liveTurn: uniqueIndex("session_turn_attempts_live_turn_uq")
       .on(table.workspaceId, table.turnId)
       .where(sql`${table.state} in ('claimed', 'running')`),

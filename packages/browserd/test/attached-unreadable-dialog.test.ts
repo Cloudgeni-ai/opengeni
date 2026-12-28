@@ -4,17 +4,15 @@ import type {
   BrowserActionCommand as BrowserActionCommandValue,
   BrowserTargetState as BrowserTargetStateValue,
 } from "@opengeni/contracts";
+import { AgentBrowserDriver } from "../src/cdp-driver";
 import {
-  AgentBrowserDriver,
   DIALOG_NOT_CANCELLABLE_MESSAGE,
   PAGE_NOT_ANSWERING_MESSAGE,
   PAGE_NOT_ANSWERING_HIDDEN_MESSAGE,
   PAGE_STILL_BUSY_MESSAGE,
-} from "../src/cdp-driver";
-import {
-  AttachedChromeCdpConnection,
-  type AttachedBrowserBridgeTransport,
-} from "../src/attached-cdp";
+} from "../src/cdp-driver/page-errors";
+import { AttachedChromeCdpConnection } from "../src/attached-cdp";
+import { type AttachedBrowserBridgeTransport } from "../src/attached-cdp/bridge";
 import { CdpCommandTimeoutError } from "../src/cdp";
 import { protectedFieldsProbeAnswer } from "./fixtures/protected-fields-probe";
 

@@ -24,7 +24,7 @@ import {
   type Database,
   type DbClient,
 } from "@opengeni/db";
-import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions";
+import { acceptSessionUserMessageWithOutcome } from "../src/domain/sessions/accept-message";
 import { resolveContinuedConnectionAccounts } from "../src/domain/session-connection-accounts";
 import {
   intentFor,

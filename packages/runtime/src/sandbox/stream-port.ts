@@ -85,6 +85,8 @@ export type ExposeStreamPortInput = {
   subjectId?: string;
   /** The session authority epoch observed at mint (0281). */
   authorityEpoch?: number;
+  /** The client renews its token on the open relay connection. */
+  renews?: boolean;
 };
 
 export type ExposeStreamPortResult = {
@@ -271,6 +273,7 @@ export async function exposeStreamPort(
     ...(input.subjectId ? { subjectId: input.subjectId } : {}),
     ...(input.authorityEpoch ? { authorityEpoch: input.authorityEpoch } : {}),
     ...(endpoint.relayChannel ? { relayChannel: endpoint.relayChannel } : {}),
+    ...(input.renews ? { renews: true } : {}),
   });
 
   return {

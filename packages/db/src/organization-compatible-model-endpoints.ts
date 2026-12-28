@@ -251,17 +251,6 @@ export async function listOrganizationCompatibleEndpoints(
   });
 }
 
-/** One endpoint of the organization, active or revoked, for its administrators. */
-export async function getOrganizationCompatibleEndpoint(
-  db: Database,
-  input: { organizationId: string; actorSubjectId: string; connectionId: string },
-): Promise<OrganizationCompatibleEndpoint | null> {
-  return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
-    const row = await endpointRow(scopedDb, input.organizationId, input.connectionId);
-    return row ? mapEndpoint(row) : null;
-  });
-}
-
 /**
  * Connect a new endpoint with its first model, which the caller has already
  * checked against the endpoint with this key. A replay of the same operation

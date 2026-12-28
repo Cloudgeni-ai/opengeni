@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { BrowserActionCommand } from "@opengeni/contracts";
 import { AttachedBrowserBridgeError } from "../src/attached-bridge";
-import type { AttachedBrowserBridgeConnector } from "../src/attached-cdp";
+import type { AttachedBrowserBridgeConnector } from "../src/attached-cdp/bridge";
 import { readAttachedTabLedger, writeAttachedTabLedger } from "../src/attached-tab-ledger";
 import { CdpConnection } from "../src/cdp";
 import { BrowserSupervisor } from "../src/supervisor";

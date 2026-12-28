@@ -20,9 +20,9 @@ import {
 import {
   createModelResponseEventState,
   processModelResponseTerminalEvent,
-  type ModelResponseEventState,
-  type TurnEventPublisher,
-} from "../src/activities/agent-turn/model-usage";
+} from "../src/activities/agent-turn/model-usage/response-terminal";
+import { type ModelResponseEventState } from "../src/activities/agent-turn/model-usage/response-estimates";
+import { type TurnEventPublisher } from "../src/activities/agent-turn/model-usage/events";
 
 // New user input (a Steer) supersedes a running turn while its model request
 // streams. The request ends with a preempted response of its own, which
@@ -151,8 +151,6 @@ function terminalInput(
     providerApi: "responses" as const,
     metricProvider: "openai",
     externallyBilled: true,
-    servingCredentialId: null,
-    priorSessionCredentialId: null,
     renewLease: async () => {},
     leaseLost: () => false,
     leaseLostMessage: "fixture lease lost",

@@ -358,13 +358,15 @@ describe("session search browser e2e (real API + non-superuser PostgreSQL)", () 
         { user: "Please find cedartrace saved passage." },
         { assistant: "The cedartrace answer is ready." },
       ]);
-      // Keep the real retiring Sheet alive long enough to cover navigation
-      // before its close-focus callback. No focus or callback is simulated.
+      // Hold the real retiring Sheet at the start of its closing animation, so
+      // navigation always lands before its close-focus callback however slow the
+      // machine is. No focus or callback is simulated.
       await page.addStyleTag({
         content: `@keyframes retained-drawer-close { from { opacity: 1; } to { opacity: 0.99; } }
-          [data-slot="sheet-overlay"] { --og-modal-exit-duration: 5s !important; }
           [data-slot="sheet-content"][data-state="open"] { animation: none !important; }
-          [data-slot="sheet-content"][data-state="closed"] { animation: retained-drawer-close 5s linear !important; }`,
+          [data-slot="sheet-content"][data-state="closed"] { animation: retained-drawer-close 300ms linear !important; }
+          html:not([data-retire-drawer]) [data-slot="sheet-overlay"][data-state="closed"],
+          html:not([data-retire-drawer]) [data-slot="sheet-content"][data-state="closed"] { animation-play-state: paused !important; }`,
       });
       await page.getByRole("button", { name: "Open navigation", exact: true }).click();
       const dialog = await openSearchDialog(page);
@@ -379,11 +381,15 @@ describe("session search browser e2e (real API + non-superuser PostgreSQL)", () 
       const drawer = page.locator('[role="dialog"][aria-label="Session navigation"]');
       expect(await drawer.count()).toBe(1);
       await dialog.getByRole("button", { name: "Open here", exact: true }).click();
-      const input = conversationFind(page).getByRole("searchbox", {
+      // The page is hidden from assistive technology until the drawer is gone.
+      const input = page.getByRole("searchbox", {
         name: "Find in conversation",
         exact: true,
+        includeHidden: true,
       });
       await expectFocused(input);
+      expect(await drawer.count()).toBe(1);
+      await page.evaluate(() => document.documentElement.setAttribute("data-retire-drawer", ""));
       await drawer.waitFor({ state: "detached" });
       await expectFocused(input);
       expect(await input.evaluate((element) => element === document.activeElement)).toBe(true);

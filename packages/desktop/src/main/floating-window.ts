@@ -14,6 +14,17 @@ export type FloatingWindowLog = (message: string, error?: unknown) => void;
 export const warnFloatingWindow: FloatingWindowLog = (message, error) =>
   console.warn(message, error ?? "");
 
+/**
+ * Whether a floating window's hidden page is throttled like any other. Where
+ * it can be, it isn't, so the page is ready the moment its window shows. On
+ * Windows it must be: a page that never counts as hidden doesn't get its input
+ * window back when its window shows again, and as the window takes no focus,
+ * Windows then drops every press on it.
+ */
+export function floatingPageThrottled(platform: NodeJS.Platform): boolean {
+  return platform === "win32";
+}
+
 /** Calls `lost` once, saying why, when the window's page dies or stops responding. */
 export function watchFloatingPage(window: BrowserWindow, lost: (why: string) => void): void {
   let told = false;

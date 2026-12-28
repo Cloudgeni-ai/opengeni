@@ -162,6 +162,18 @@ describe("failure ownership", () => {
       expect(isCustomerEndpointMetricProvider(provider)).toBe(false);
     }
   });
+  test("a server fault the customer's provider named in its own stream is theirs", () => {
+    const failed = { outcome: "failed", code: "provider_unavailable" } as const;
+    expect(failureOrigin({ ...failed, customerManaged: true, providerStreamError: true })).toBe(
+      "customer_provider",
+    );
+    expect(failureOrigin({ ...failed, customerManaged: false, providerStreamError: true })).toBe(
+      "platform",
+    );
+    expect(failureOrigin({ ...failed, customerManaged: true, providerStreamError: false })).toBe(
+      "platform",
+    );
+  });
   test("internal lease and authority failures do not become customer quota errors", () => {
     for (const code of [
       "subscription_lease_busy",

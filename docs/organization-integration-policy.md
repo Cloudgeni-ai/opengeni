@@ -42,7 +42,7 @@ organization API integration checks its definition's key or
   turn one back on that an admin turned off, or turn one off for everyone.
 - `admins`: only people who manage integrations (`capabilities:manage`) turn
   integrations on, add MCP servers or API integrations, or install plugins.
-  Members can still connect their own accounts to integrations that are on,
+  Members can still connect and manage their own accounts for integrations that are on,
   configure their sources, and remove the ones they added.
 
 The workspace catalog (`GET /v1/workspaces/{workspaceId}/capabilities`)

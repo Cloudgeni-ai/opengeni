@@ -240,5 +240,23 @@ describe("passkey sync contracts", () => {
         acknowledgeEventIds: [],
       }).success,
     ).toBe(false);
+    for (const [credentialsTag, valid] of [
+      ["set-1", true],
+      ["x".repeat(256), true],
+      ["x".repeat(257), false],
+      ["", false],
+      [null, false],
+    ] as const) {
+      expect(
+        BrowserPasskeySyncRequest.safeParse({
+          protocolVersion: 1,
+          browserSessionId: browserCommand.browserSessionId,
+          controllerGeneration: "controller-1",
+          credentials: [],
+          acknowledgeEventIds: [],
+          credentialsTag,
+        }).success,
+      ).toBe(valid);
+    }
   });
 });

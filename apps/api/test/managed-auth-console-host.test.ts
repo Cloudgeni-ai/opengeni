@@ -11,7 +11,7 @@ import {
   managedAuthRequestBaseUrl,
 } from "../src/auth/managed-auth";
 import { resolveOrganizationUserSetupDeliveryEmail } from "../src/auth/organization-user-setup";
-import { billingReturnOrigins, checkoutReturnUrl } from "../src/routes/billing";
+import { billingReturnOrigins, checkoutReturnUrl } from "../src/routes/billing-stripe";
 
 // Opengeni Console is served on its own hosts (console.opengeni.ai,
 // staging.console.opengeni.ai) by the same API. Links sent for a request open

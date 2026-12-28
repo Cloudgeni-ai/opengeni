@@ -1,17 +1,19 @@
 import { PurchasePresentationProvider } from "@opengeni/react/app/lib/purchase-presentation";
+import { OpenGeniMessagesProvider } from "@opengeni/react/messages";
 import { useRetainedReads } from "@opengeni/react/session";
 import { OpenGeniNativePendingSends, OpenGeniReactNativeProvider } from "@opengeni/react-native";
-import { Stack, router, usePathname } from "expo-router";
+import { forgetPictures } from "@opengeni/react-native/expo";
+import { DefaultTheme, Stack, ThemeProvider, router, usePathname } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useRef } from "react";
-import { ActivityIndicator, Platform, View } from "react-native";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ActivityIndicator, useColorScheme, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AccountProvider, useAccount } from "@/account";
 import { AiConsentProvider } from "@/ai-consent";
 import { restoreAppearance } from "@/appearance";
 import { CallProvider } from "@/call";
-import { AppInboxProvider } from "@/inbox-store";
+import { AppInboxProvider, useDecisionCardsOn } from "@/inbox-store";
 import { restoreOutsideCallTarget } from "@/call-preferences";
 import { AppLinkRouting } from "@/app-link-routing";
 import { FeedbackHost } from "@/feedback/host";
@@ -19,14 +21,19 @@ import { AppKeyboardProvider } from "@/keyboard-frame";
 import { MeetingRecorderProvider } from "@/meetings";
 import { SessionsDrawerBackdrop, SessionsDrawerHost } from "@/sessions-drawer";
 import { NotificationRouting, notifyUnsentMessage } from "@/notifications";
+import { pageOptions } from "@/over-sheet";
+import { phoneLocale } from "@/phone-locale";
 import { settleNotedRequest, subscribeRequested, whileSigningIn } from "@/sign-in-return";
 import { canOpenLabRoutes } from "@/store-review";
+import { pageBackground } from "@/theme";
 
 // A link opened from outside lands on its screen with Home underneath, so Back works.
 export const unstable_settings = { initialRouteName: "index" };
 
 void restoreAppearance();
 void restoreOutsideCallTarget();
+// Pictures are kept only while the app runs.
+forgetPictures();
 
 function NativeEnvironment({ children }: { children: React.ReactNode }) {
   const { adapters, client, account, status } = useAccount();
@@ -111,6 +118,20 @@ function SignInReturn() {
 }
 
 /**
+ * The navigator paints every page's background, light grey unless told
+ * otherwise. It showed below Home in dark mode wherever the page itself
+ * didn't reach. Only the background: the pages set their own headers.
+ */
+function PageBackground({ children }: { children: ReactNode }) {
+  const background = pageBackground(useColorScheme());
+  const theme = useMemo(
+    () => ({ ...DefaultTheme, colors: { ...DefaultTheme.colors, background } }),
+    [background],
+  );
+  return <ThemeProvider value={theme}>{children}</ThemeProvider>;
+}
+
+/**
  * Screens that need an account (src/sign-in-return.ts lists them) open only
  * signed in or while the account loads. Signed out, a link or notification
  * to one lands on Home, which is the sign-in, instead of a screen the server
@@ -118,12 +139,21 @@ function SignInReturn() {
  */
 function AppStack() {
   const { status } = useAccount();
+  const cards = useDecisionCardsOn();
+  // Whether a page has the native header is said here, not by the page: over a
+  // sheet, iOS starts a page afresh when that changes, which takes back what the
+  // page itself said, and so on without end.
   return (
-    <Stack screenOptions={{ headerShown: true }}>
+    <Stack screenOptions={pageOptions}>
       <Stack.Screen name="index" options={{ title: "Opengeni" }} />
       <Stack.Protected guard={canOpenLabRoutes(__DEV__)}>
         <Stack.Screen name="lab" />
         <Stack.Screen name="lab-call" />
+        {/* As the Inbox: its own title row, and a swipe right belongs to the card. */}
+        <Stack.Screen
+          name="lab-cards"
+          options={{ headerShown: false, gestureEnabled: false, animation: "none" }}
+        />
         <Stack.Screen name="lab-meeting" />
         <Stack.Screen name="lab-app-review" />
       </Stack.Protected>
@@ -149,7 +179,12 @@ function AppStack() {
         {/* The chats menu opens as a drawer (SessionsDrawerHost); this
             page is for links straight to it, and leaves with the back swipe. */}
         <Stack.Screen name="sessions" options={{ title: "Sessions" }} />
-        <Stack.Screen name="inbox" options={{ title: "Inbox", animation: "none" }} />
+        <Stack.Screen
+          name="inbox"
+          // The stack of cards draws its own title row: it doubles as the place to undo.
+          options={{ title: "Inbox", animation: "none", headerShown: !cards }}
+        />
+        <Stack.Screen name="inbox-more" options={{ title: "Also in your inbox" }} />
         {/* The bottom bar's places sit above Home and swap in place, like
             tabs, so they appear without a slide. */}
         <Stack.Screen name="artifacts" options={{ title: "Artifacts", animation: "none" }} />
@@ -166,6 +201,12 @@ function AppStack() {
           options={{ headerShown: false, presentation: "modal" }}
         />
         <Stack.Screen name="session/[id]" options={{ title: "" }} />
+        <Stack.Screen
+          name="session-cards/[id]"
+          // A page sheet over its chat, once however fast the chip is pressed.
+          dangerouslySingular
+          options={{ headerShown: false, presentation: "modal" }}
+        />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
         <Stack.Screen name="ai-providers" options={{ title: "AI providers" }} />
         <Stack.Screen
@@ -191,40 +232,46 @@ function AppStack() {
 }
 
 export default function RootLayout() {
+  // iOS restarts the app when the person changes their language or region.
+  const [locale] = useState(phoneLocale);
   return (
-    // The iOS app never offers purchases: chats and errors say what is
-    // missing without a way to buy it, as hosted pages opened with client=ios do.
-    <PurchasePresentationProvider showPurchasePrompts={Platform.OS !== "ios"}>
-      <GestureHandlerRootView style={{ flex: 1 }}>
-        <SafeAreaProvider>
-          <AppKeyboardProvider>
-            <AccountProvider>
-              <NativeEnvironment>
-                <AiConsentProvider>
-                  <MeetingRecorderProvider>
-                    <AppInboxProvider>
-                      <CallProvider>
-                        {/* oxlint-disable-next-line react/style-prop-object -- expo-status-bar takes a string */}
-                        <StatusBar style="auto" />
-                        <NotificationRouting />
-                        <AppLinkRouting />
-                        <SignInReturn />
-                        <FeedbackHost />
-                        <PendingSends />
-                        <SessionsDrawerBackdrop>
-                          <AppStack />
-                        </SessionsDrawerBackdrop>
-                        {/* After the navigator, so the drawer covers its header. */}
-                        <SessionsDrawerHost />
-                      </CallProvider>
-                    </AppInboxProvider>
-                  </MeetingRecorderProvider>
-                </AiConsentProvider>
-              </NativeEnvironment>
-            </AccountProvider>
-          </AppKeyboardProvider>
-        </SafeAreaProvider>
-      </GestureHandlerRootView>
+    // The phone app never offers purchases: chats and errors say what is
+    // missing without a way to buy it, as the hosted pages it opens do.
+    <PurchasePresentationProvider showPurchasePrompts={false}>
+      <OpenGeniMessagesProvider locale={locale}>
+        <GestureHandlerRootView style={{ flex: 1 }}>
+          <SafeAreaProvider>
+            <AppKeyboardProvider>
+              <AccountProvider>
+                <NativeEnvironment>
+                  <AiConsentProvider>
+                    <MeetingRecorderProvider>
+                      <AppInboxProvider>
+                        <CallProvider>
+                          {/* oxlint-disable-next-line react/style-prop-object -- expo-status-bar takes a string */}
+                          <StatusBar style="auto" />
+                          <NotificationRouting />
+                          <AppLinkRouting />
+                          <SignInReturn />
+                          <FeedbackHost />
+                          <PendingSends />
+                          <SessionsDrawerBackdrop>
+                            <PageBackground>
+                              <AppStack />
+                            </PageBackground>
+                          </SessionsDrawerBackdrop>
+                          {/* After the navigator, so the drawer covers its header. */}
+                          <SessionsDrawerHost />
+                        </CallProvider>
+                      </AppInboxProvider>
+                    </MeetingRecorderProvider>
+                  </AiConsentProvider>
+                </NativeEnvironment>
+              </AccountProvider>
+            </AppKeyboardProvider>
+          </SafeAreaProvider>
+        </GestureHandlerRootView>
+      </OpenGeniMessagesProvider>
     </PurchasePresentationProvider>
   );
 }

@@ -162,6 +162,39 @@ fn a_running_sandbox_is_checkpointed_within_a_minute_then_every_interval() {
     assert_eq!(step, Step::Checkpoint);
 }
 
+/// One asked for is due at once, whether the sandbox runs or first wakes
+/// later, and only once: the next follows the rules again. A sandbox whose
+/// rules never checkpoint it takes none.
+#[test]
+fn a_checkpoint_asked_for_is_due_at_once() {
+    let mut rig = Rig::new(&HostPolicy::default());
+    let copied = State::new(Level::Paused, Durability::Remote, true);
+    rig.add(1, copied, checkpointed(), Size::whole(GIB));
+    rig.add(2, State::RUNNING, checkpointed(), Size::whole(GIB));
+    rig.add(3, State::RUNNING, SleepPolicy::NEVER, Size::whole(GIB));
+    rig.at(secs(10));
+    for id in [1, 2, 3] {
+        let asked = started(&rig.send(Input::Checkpoint {
+            sandbox: SandboxId(id),
+        }));
+        let steps: Vec<Step> = asked.iter().map(|(_, step, _)| *step).collect();
+        let expected: &[Step] = if id == 2 { &[Step::Checkpoint] } else { &[] };
+        assert_eq!(steps, expected, "sandbox {id}");
+        if let [(id, _, op)] = asked[..] {
+            rig.now = At::from_duration(secs(12));
+            assert_eq!(started(&rig.finish(id, op, Outcome::Done)), Vec::new());
+        }
+    }
+    assert_eq!(
+        rig.host.next_deadline(),
+        Some(At::from_duration(secs(12) + EVERY))
+    );
+    let (_, resume) = only_start(&rig.hold(1));
+    let (step, op) = only_start(&rig.finish(1, resume, Outcome::Done));
+    assert_eq!(step, Step::Checkpoint, "as soon as it runs");
+    assert_eq!(started(&rig.finish(1, op, Outcome::Done)), Vec::new());
+}
+
 #[test]
 fn a_checkpoint_counts_from_the_wake_after_a_sleep() {
     let mut rig = Rig::new(&HostPolicy::default());

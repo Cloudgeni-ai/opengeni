@@ -8,11 +8,11 @@ import {
   ResponsesStreamingTerminalError,
 } from "../src/index";
 import { finalReplyNudge } from "../../../apps/worker/src/activities/agent-turn/final-reply";
+import { agentRunFailurePayload } from "../../../apps/worker/src/activities/agent-turn/errors/failure-payload";
 import {
-  agentRunFailurePayload,
   classifyContextWindowOverflowError,
   providerRetryAfterMs,
-} from "../../../apps/worker/src/activities/agent-turn/errors";
+} from "../../../apps/worker/src/activities/agent-turn/errors/provider-errors";
 
 test("review: structured developer handoff uses Chat-native content on the wire", async () => {
   let wire: Record<string, unknown> | undefined;

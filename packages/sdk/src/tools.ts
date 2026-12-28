@@ -7,7 +7,6 @@ import type {
   ToolGatewayCatalogEntry,
   ToolGatewayDeclarationsResponse,
   ToolGatewayIdentity,
-  ToolGatewayResult,
   ToolGatewayTarget,
   ToolGatewayResolvedTool,
   ToolGatewayInvokeRequest,
@@ -20,6 +19,11 @@ import type {
 import { createKnownWorkspaceTools } from "./known-tools";
 import { OpenGeniApiError } from "./errors";
 import { createSharedCatalogLoader } from "./shared-catalog-loader";
+import {
+  OpenGeniToolCallError,
+  OpenGeniToolReapprovalRequiredError,
+  toolReadiness,
+} from "./tool-readiness";
 
 export type OpenGeniToolCallOptions = {
   operationId?: string;
@@ -101,6 +105,13 @@ export type OpenGeniWorkspaceTools<
       options?: {
         operationId?: string;
         signal?: AbortSignal;
+        /**
+         * The account value the person was shown: `accounts[serverId]` from
+         * the `$catalog()` result. By default the one in the catalog this
+         * client last loaded. If a different account is connected, nothing is
+         * approved and `OpenGeniToolReapprovalRequiredError` is thrown.
+         */
+        account?: string | undefined;
       },
     ) => Promise<ToolGatewayApprovalResponse>;
     readonly $declarations: (options?: {
@@ -124,52 +135,6 @@ export interface OpenGeniToolsFacade {
   forWorkspace(workspaceId: string): OpenGeniWorkspaceTools;
 }
 
-export class OpenGeniToolCallError extends Error {
-  readonly code: string;
-  readonly retryable: boolean;
-  readonly outcomeUnknown: boolean;
-
-  constructor(readonly result: ToolGatewayResult) {
-    const structured = result.structuredContent as
-      | {
-          error?: {
-            code?: unknown;
-            message?: unknown;
-            retryable?: unknown;
-            outcomeUnknown?: unknown;
-          };
-        }
-      | undefined;
-    super(
-      typeof structured?.error?.message === "string"
-        ? structured.error.message
-        : "Tool call failed",
-    );
-    this.name = "OpenGeniToolCallError";
-    this.code = typeof structured?.error?.code === "string" ? structured.error.code : "tool_error";
-    this.retryable = structured?.error?.retryable === true;
-    this.outcomeUnknown = structured?.error?.outcomeUnknown === true;
-  }
-}
-
-/** A catalog refresh invalidated the single-use approval capability for this call. */
-export class OpenGeniToolReapprovalRequiredError extends Error {
-  readonly code = "tool_reapproval_required" as const;
-  readonly retryable = false;
-
-  constructor(
-    readonly operationId: string,
-    readonly previousCatalogDigest: string,
-    readonly catalogDigest: string,
-    readonly identity: ToolGatewayIdentity,
-  ) {
-    super(
-      "The workspace tool catalog changed after approval. Request a new approval for the refreshed tool identity and retry with the same operation ID.",
-    );
-    this.name = "OpenGeniToolReapprovalRequiredError";
-  }
-}
-
 export class OpenGeniToolsClient implements OpenGeniToolsFacade {
   constructor(private readonly transport: OpenGeniToolTransport) {}
 
@@ -190,7 +155,7 @@ export class OpenGeniToolsClient implements OpenGeniToolsFacade {
           "GET",
           catalogPath,
           undefined,
-          {},
+          { accounts: "1" },
           // Shared by every waiter: aborted only once all of them abort.
           { signal },
         ),
@@ -310,9 +275,11 @@ export class OpenGeniToolsClient implements OpenGeniToolsFacade {
       options: {
         operationId?: string;
         signal?: AbortSignal;
+        account?: string | undefined;
       } = {},
     ): Promise<ToolGatewayApprovalResponse> => {
       const operationId = options.operationId ?? crypto.randomUUID();
+      let account = options.account;
       const approve = async (current: ToolGatewayCatalog): Promise<ToolGatewayApprovalResponse> => {
         const request: ToolGatewayApprovalRequest = {
           operationId,
@@ -325,7 +292,7 @@ export class OpenGeniToolsClient implements OpenGeniToolsFacade {
             "POST",
             `/v1/workspaces/${encodeURIComponent(normalizedWorkspaceId)}/tools/approvals`,
             request,
-            {},
+            account === undefined ? {} : { account },
             options.signal ? { signal: options.signal } : {},
           );
           approvalBindings.set(response.approvalToken, {
@@ -340,12 +307,25 @@ export class OpenGeniToolsClient implements OpenGeniToolsFacade {
         }
       };
       const initial = await catalog(options.signal ? { signal: options.signal } : {});
+      account ??= initial.accounts?.[identity.serverId];
       try {
         return await approve(initial);
       } catch (error) {
         if (!isCatalogStaleApiError(error)) throw error;
       }
       const refreshed = await catalogAfterStale(initial.digest, options.signal);
+      // A removed tool has no account to ask about: say that it is gone.
+      requireCatalogIdentity(refreshed, identity);
+      // Approve again by itself only for the account the person was shown. A
+      // server that never named one can't be checked, and works as before.
+      if (account !== undefined && refreshed.accounts?.[identity.serverId] !== account)
+        throw new OpenGeniToolReapprovalRequiredError(
+          operationId,
+          initial.digest,
+          refreshed.digest,
+          identity,
+          "account_changed",
+        );
       return await approve(refreshed);
     };
     const invokePath = async (
@@ -399,25 +379,6 @@ export class OpenGeniToolsClient implements OpenGeniToolsFacade {
       },
     });
   }
-}
-
-/** `$readiness` over one workspace's tool routes. */
-export function toolReadiness(
-  transport: OpenGeniToolTransport,
-  base: string,
-): OpenGeniWorkspaceTools["$readiness"] {
-  return async (targets, options = {}) =>
-    await transport.requestJson<ToolGatewaySiteReadinessResponse>(
-      "POST",
-      `${base}/readiness`,
-      {
-        targets: [...targets],
-        ...(options.siteArtifactId ? { siteArtifactId: options.siteArtifactId } : {}),
-        ...(options.siteVersionId ? { siteVersionId: options.siteVersionId } : {}),
-      },
-      {},
-      options.signal ? { signal: options.signal } : {},
-    );
 }
 
 function findCatalogEntry(

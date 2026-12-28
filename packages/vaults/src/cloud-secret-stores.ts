@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { VAULT_LIMITS } from "@opengeni/contracts";
+import { cutText } from "./item-names";
 import {
   VaultProviderError,
   type ProviderItemMeta,
@@ -141,7 +142,8 @@ function cloudMessage(json: Record<string, unknown>): string | undefined {
   const nested =
     json.error && typeof json.error === "object" ? (json.error as Record<string, unknown>) : null;
   const said = str(nested?.message) ?? str(json.message) ?? str(json.Message);
-  return said?.split(/\r?\n/u)[0]?.slice(0, 400);
+  const line = said?.split(/\r?\n/u)[0];
+  return line === undefined ? undefined : cutText(line, 400);
 }
 
 function refusal(
@@ -257,7 +259,7 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
   };
   const item = (name: string, updatedAt: string | null): ProviderItemMeta => ({
     externalItemId: itemIdOf(name),
-    name: name.slice(0, VAULT_LIMITS.nameMaxChars),
+    name: cutText(name, VAULT_LIMITS.nameMaxChars),
     type: "api_key",
     websites: [],
     fields: [{ externalFieldId: VALUE_FIELD, name: VALUE_FIELD, kind: "concealed" }],
@@ -500,12 +502,12 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
         }
       }
       if (!reached) throw refused;
-      return { accountName: options.accountName ?? `${label}: ${vaults.join(", ")}`.slice(0, 200) };
+      return { accountName: options.accountName ?? cutText(`${label}: ${vaults.join(", ")}`, 200) };
     },
     async listVaults(): Promise<ProviderVault[]> {
       return vaults.map((vault) => ({
         externalVaultId: vault,
-        name: `${label} ${vault}`.slice(0, VAULT_LIMITS.nameMaxChars),
+        name: cutText(`${label} ${vault}`, VAULT_LIMITS.nameMaxChars),
         contentVersion: null,
         itemCount: null,
         writeAccess: "read_only" as const,

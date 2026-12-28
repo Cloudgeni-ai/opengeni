@@ -649,7 +649,8 @@ beforeAll(async () => {
   await owned.admin`alter table session_event_cursors
     add column if not exists activity_at timestamp with time zone,
     add column if not exists activity_xid xid8,
-    add column if not exists scheduled_task_id text`;
+    add column if not exists scheduled_task_id text,
+    add column if not exists usage_settled_sequence integer not null default 0`;
   // Today's session code counts only visible background commands, which
   // 2075's purpose column marks.
   await owned.admin`alter table session_background_commands add column if not exists purpose text`;

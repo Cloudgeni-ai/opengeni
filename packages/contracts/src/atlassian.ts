@@ -1,25 +1,12 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
-import { ConnectionMetadata } from "./index";
+import { ConnectionMetadata } from "./connections/connections";
 import { ConnectorDocumentDestination } from "./connector-destinations";
 
 export const ATLASSIAN_PROVIDER_DOMAIN = "api.atlassian.com" as const;
 export const ATLASSIAN_CREDENTIAL_ROLE = "atlassian_knowledge" as const;
 export const ATLASSIAN_CREDENTIAL_LABEL = "Atlassian read-only knowledge sync" as const;
-
-export const ATLASSIAN_REQUIRED_SCOPES = [
-  "offline_access",
-  "read:me",
-  "read:jira-work",
-  "read:jira-user",
-  "read:confluence-content.all",
-  "read:confluence-space.summary",
-  "search:confluence",
-  "read:space:confluence",
-  "read:page:confluence",
-  "read:comment:confluence",
-] as const;
 
 export const AtlassianSourceKind = /* @__PURE__ */ defineSchema(() =>
   z.enum(["jira_project", "confluence_space"]),
@@ -100,13 +87,6 @@ export const AtlassianConnectionMetadata = /* @__PURE__ */ defineSchema(() =>
 );
 export type AtlassianConnectionMetadata = z.infer<typeof AtlassianConnectionMetadata>;
 
-export const AtlassianOAuthStartRequest = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    connectionId: primitives.optionalUuid,
-  }),
-);
-export type AtlassianOAuthStartRequest = z.infer<typeof AtlassianOAuthStartRequest>;
-
 export const AtlassianOAuthStartResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     authorizationUrl: z.string().url(),
@@ -181,8 +161,3 @@ export const AtlassianDisconnectRequest = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type AtlassianDisconnectRequest = z.infer<typeof AtlassianDisconnectRequest>;
-
-export function atlassianScopesAllowRead(scopes: readonly string[]): boolean {
-  const granted = new Set(scopes);
-  return ATLASSIAN_REQUIRED_SCOPES.every((scope) => granted.has(scope));
-}

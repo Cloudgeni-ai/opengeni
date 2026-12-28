@@ -37,6 +37,7 @@ function fakeSelfhostedSession(port: number) {
       path: "/stream",
       query: `ws=${WS}&agent=${AGENT}&port=${p}&channel=ch-abc`,
       protocol: port === 6080 ? "vnc" : "pty",
+      relayChannel: { workspaceId: WS, agentId: AGENT, channelId: "ch-abc" },
     }),
   };
 }
@@ -238,6 +239,28 @@ describe("mintTerminalStream / mintDesktopStream — selfhosted-active dispatch 
     expect(await mint(true)).toBe("control");
     expect(await mint(false)).toBe("view");
     expect(await mint()).toBe("view");
+  });
+
+  test("a relay token says that its client renews only when the client asked for it", async () => {
+    const secret = resolveStreamTokenSecret(settings)!;
+    const input = { accountId: "acc", workspaceId: WS, session: baseSession as never };
+    for (const [mint, port] of [
+      [mintDesktopStream, 6080],
+      [mintTerminalStream, 7681],
+    ] as const) {
+      for (const [asked, renews] of [
+        [{ renewsStreamTokens: true }, true],
+        [{}, undefined],
+      ] as const) {
+        const cell = await mint(services, {
+          ...input,
+          ...asked,
+          viewerId: VIEWER,
+          resolveSelfhostedSession: fakeResolveSession(port),
+        });
+        expect((await verifyStreamToken(secret, cell!.token))?.renews).toBe(renews);
+      }
+    }
   });
 
   test("mintDesktopStream: routes to relay when activeSandboxId is selfhosted + attaches resolution", async () => {

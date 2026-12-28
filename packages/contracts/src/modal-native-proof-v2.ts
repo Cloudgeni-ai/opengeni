@@ -3,11 +3,6 @@ import { defineSchema } from "./define-schema";
 import { z } from "zod";
 import { ModalRouterProviderCommand } from "./sandbox-provider-command";
 
-/** Secret-free descriptions for the NEW native proof protocol. Parsing any
- * value below establishes correlation ONLY. It does not authenticate a host,
- * native response, grant, election, capture, Start, or semantic continuation.
- * Frozen reservation/journal v1 values are never adopted into this protocol. */
-export const MODAL_NATIVE_PROOF_PROTOCOL_VERSION = 2 as const;
 export const MODAL_NATIVE_FRESH_COMPILER_FINGERPRINT =
   "db6d33c8a1142e5ffe3d1a130d8b9f9d819e46832ad0417d41d5606b7fe25ab1" as const;
 
@@ -418,13 +413,3 @@ export const ModalNativePreparedStartDescriptionV1 = /* @__PURE__ */ defineSchem
 export type ModalNativePreparedStartDescriptionV1 = z.infer<
   typeof ModalNativePreparedStartDescriptionV1
 >;
-
-/** Host/native acquisition objects are intentionally NOT constructed here.
- * Raw DTOs, copied refs and any schema-success result cannot mint those objects.
- * Capture needs issuer-authenticated OWN bytes, the exact original claim and a
- * durable capture key; unknown ACK reconciles that same key/acquisition. */
-export type ModalNativeProofCaptureStatusV2 =
-  | { status: "committed"; captureId: string; receiptId: string; recordRevision: number }
-  | { status: "absent_fenced"; captureId: string }
-  | { status: "conflict"; captureId: string }
-  | { status: "unresolved"; captureId: string };

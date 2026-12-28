@@ -124,7 +124,7 @@ import {
 const typingLoops = new WeakMap<ApiRouteDeps, Map<string, TeamsTypingLoop>>();
 
 /** Shows that Opengeni is working on a reply. Teams clears it when the next message arrives. */
-async function sendTyping(app: App, m: TeamsTarget): Promise<void> {
+export async function sendTyping(app: App, m: TeamsTarget): Promise<void> {
   await app.api
     .fromServiceUrl({ serviceUrl: teamsServiceUrl(m.serviceUrl) })
     .conversations.createActivity(deliveryConversation(m), {

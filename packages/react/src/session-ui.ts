@@ -25,10 +25,18 @@ export { ApprovalSurface } from "./components/approval-surface";
 export { McpElicitationRequest } from "./components/mcp-elicitation-request";
 export { ToolActionReviewCard, ToolActionReviewDetails } from "./components/tool-action-review";
 export type { ToolReviewDetailsLoader } from "./components/tool-action-review";
+export { useToolReviewParts } from "./components/tool-review-parts";
+export { UnsentToolReviewNotices } from "./components/tool-review-unsent";
+export type {
+  ToolReviewParts,
+  ToolReviewPartsAction,
+  ToolReviewPartsOptions,
+} from "./components/tool-review-parts";
 export type { ApprovalSurfaceProps, ApprovalSurfaceMessages } from "./components/approval-surface";
 export type { HumanInputSurfaceProps } from "./components/human-input-surface";
-export { MessageTimeline, TimelineRow } from "./components/message-timeline";
-export type { MessageTimelineProps } from "./components/message-timeline";
+export { MessageTimeline } from "./components/message-timeline";
+export { TimelineRow } from "./components/message-timeline/row";
+export type { MessageTimelineProps } from "./components/message-timeline/types";
 export type { RenderAllowanceExhausted } from "./timeline/allowance-exhausted-row";
 export type { AllowanceLabels, AllowanceScope } from "./usage/allowance-copy";
 export {
@@ -89,7 +97,7 @@ export type {
 // So a host component in the conversation can send its own message.
 export { useConversationSend } from "./lib/conversation-send";
 export type { ConversationSend } from "./lib/conversation-send";
-export type { ComposerSendOptions } from "./hooks/use-composer";
+export type { ComposerSendOptions } from "./hooks/use-composer/types";
 export { SessionConversation, SessionConversationView } from "./components/session-conversation";
 export { useSessionConversation } from "./hooks/use-session-conversation";
 export { useNewConversation } from "./hooks/use-new-conversation";
@@ -124,20 +132,21 @@ export type {
   SessionConversationViewProps,
 } from "./components/session-conversation";
 export type { QueueSurfaceProps } from "./components/queue-surface";
+export { SessionChrome } from "./components/session-chrome";
 export {
-  SessionChrome,
   sessionChromeGoalPillExplanation,
   sessionChromeGoalPillLabel,
   sessionChromeGoalPillState,
-} from "./components/session-chrome";
+} from "./components/session-chrome/goal-pill";
 export type {
   SessionChromeAgentsSignal,
   SessionChromeNeedsYou,
+  SessionChromeWaitingCards,
   SessionChromeProps,
   SessionChromeSignalId,
   SessionChromeSignalTone,
   SessionChromeWait,
-} from "./components/session-chrome";
+} from "./components/session-chrome/types";
 export { SessionCommandsPanel } from "./components/session-commands-panel";
 export { SessionCommands } from "./components/session-commands";
 

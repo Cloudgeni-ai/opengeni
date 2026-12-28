@@ -45,14 +45,16 @@ import {
   replacePersonalGitHubRepositorySelections,
   readSitePlatformTotals,
   readSessionUsageLimit,
-  recordSitePlatformUsage,
   releaseSiteRuntimeConversationStart,
   reserveSiteRuntimeConversationWork,
   settleSiteRuntimeConversationSpend,
+  setSessionAccessDefault,
   setSessionUsageLimitInTransaction,
   withWorkspaceSessionActivityRls,
+  type Database,
   type DbClient,
 } from "@opengeni/db";
+import { sql } from "drizzle-orm";
 import type { Settings } from "@opengeni/config";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -63,6 +65,10 @@ import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import { buildOrganizationMcpServer } from "../src/organization-mcp";
 import { sha256Hex, signSiteGatewayRequest } from "../src/site-publishing/gateway-signature";
 import type { SiteContentScanner } from "../src/site-publishing/content-scanner";
+import {
+  authorizePublishedSiteTools,
+  publishedSiteToolAuthority,
+} from "../src/site-publishing/page-tool-authority";
 import { siteRuntimeBudgetLimits } from "../src/site-publishing/runtime";
 import { clearSiteOutsideFundingMemo } from "../src/site-publishing/agent-model";
 import { SITE_AGENT_DEFAULTS_VERSION } from "../src/site-publishing/agent-session";
@@ -77,6 +83,7 @@ import {
   SITE_EFFECT_CONCURRENCY,
   sitePublishingEffects,
 } from "../src/site-publishing/service";
+import { recordSitePlatformUsage } from "../../../packages/db/test/helpers/workspace-rows";
 
 // Published Sites run the real management, sign-in and site-runtime routes
 // against PostgreSQL as the restricted application role. The gateway is played
@@ -87,7 +94,8 @@ beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("published-sites");
   if (!acquired) throw new Error("Published Sites tests require real PostgreSQL");
   shared = acquired;
-  db = createDb(shared.appUrl);
+  // One connection: a transaction that waits for a second one hangs its test.
+  db = createDb(shared.appUrl, { max: 1 });
 }, 180_000);
 afterAll(async () => {
   await db?.close();
@@ -342,6 +350,58 @@ test("guest agents are confined by native authority without a Site-agent write a
     if (method !== "GET") expect(text.toLowerCase()).toContain("permission");
   }
 }, 30_000);
+
+test("a chat a Site starts never gets the full access its viewer chose for new chats", async () => {
+  const f = await fixture();
+  const site = await f.live("Planner", { access: "public", agent: { enabled: true } });
+  const { accountId } = f;
+  const workspaceId = f.workspace.id;
+  const userId = crypto.randomUUID();
+  const subjectId = `user:${userId}`;
+  await shared.admin`
+    insert into auth_users (id, name, email, email_verified)
+    values (${userId}, 'Maja Berg', ${`${userId}@example.com`}, true)`;
+  const personal = await createWorkspace(db.db, { accountId, name: "Personal" });
+  await shared.admin`
+    insert into organization_memberships (account_id, subject_id, role, status, personal_workspace_id)
+    values (${accountId}, ${subjectId}, 'member', 'active', ${personal.id})`;
+  await shared.admin`
+    insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+    values (${accountId}, ${workspaceId}, ${subjectId}, 'admin',
+      ${shared.admin.json(["workspace:admin"])})`;
+  const whose = { accountId, workspaceId, subjectId };
+  await shared.admin`
+    insert into organization_agent_admin_access (account_id, session_admin_access_allowed)
+    values (${accountId}, true)
+    on conflict (account_id) do update set session_admin_access_allowed = true`;
+  expect(await setSessionAccessDefault(db.db, { ...whose, workspaceAccess: true })).toMatchObject({
+    workspaceAccess: true,
+  });
+  const session = randomBytes(32).toString("base64url");
+  await createSiteViewerSession(
+    db.db,
+    { accountId, workspaceId },
+    {
+      siteId: site.id,
+      tokenHash: createHash("sha256").update(session).digest("hex"),
+      subjectId,
+      kind: "member",
+      email: "maja@example.com",
+      displayName: "Maja Berg",
+      absoluteSeconds: 3_600,
+    },
+  );
+  const started = await f.gateway(site.host, "POST", "/sessions", {
+    session,
+    body: { initialMessage: "Written by the page", idempotencyKey: crypto.randomUUID() },
+  });
+  expect(started.status, JSON.stringify(started.json)).toBe(202);
+  const [chat] = await shared.admin`
+    select created_by_subject_id, (select count(*)::int from session_workspace_access a
+      where a.session_id = sessions.id) as access
+    from sessions where id = ${started.json.id}`;
+  expect({ ...chat }).toEqual({ created_by_subject_id: subjectId, access: 0 });
+});
 
 test("a Site viewer's time zone reaches each message they send", async () => {
   const f = await fixture();
@@ -1976,6 +2036,58 @@ test.each(["catalog", "declarations", "call", "resolve", "invoke"])(
   180_000,
 );
 
+test("published page tools: a check inside a caller's transaction leaves its settings as they were", async () => {
+  const f = await pageToolsFixture();
+  try {
+    const authorization = await authorizePublishedSiteTools(
+      f.deps as unknown as ApiRouteDeps,
+      DOMAIN,
+      { host: f.host, session: f.session, visitor: "", clientIp: "", human: true },
+    );
+    const { origin, readVersion } = publishedSiteToolAuthority(authorization);
+    // Every setting the tenant rules read, and the lookups' own.
+    const settings = (tx: Database) =>
+      tx.execute(sql`select name, current_setting('opengeni.' || name, true) as value
+        from unnest(array['account_id', 'workspace_id', 'subject_id', 'actor_subject_id',
+          'organization_tenancy_lifecycle', 'site_hostname_label']) as name`);
+    const check = async (given: { lifecycle: string; label: string }) => {
+      const seen = await db.db.transaction(async (raw) => {
+        const tx = raw as unknown as Database;
+        await tx.execute(sql`select
+          set_config('opengeni.account_id', ${f.accountId}, true),
+          set_config('opengeni.organization_tenancy_lifecycle', ${given.lifecycle}, true),
+          set_config('opengeni.site_hostname_label', ${given.label}, true)`);
+        const before = [...(await settings(tx))];
+        const answer = await readVersion(
+          tx,
+          authorization.grant,
+          origin.siteId,
+          origin.versionId,
+        ).then(
+          ({ status }) => status,
+          (error: { status?: number }) => error.status,
+        );
+        return { answer, before, after: [...(await settings(tx))] };
+      });
+      expect(seen.after).toEqual(seen.before);
+      return seen.answer;
+    };
+    for (const given of [
+      { lifecycle: "", label: "" },
+      { lifecycle: "a-callers-own", label: "a-callers-own" },
+    ])
+      expect(await check(given)).toBe("active");
+    await shared.admin`delete from workspace_memberships where workspace_id = ${f.workspace.id} and subject_id = ${f.member.subjectId}`;
+    for (const given of [
+      { lifecycle: "", label: "" },
+      { lifecycle: "a-callers-own", label: "a-callers-own" },
+    ])
+      expect(await check(given)).toBe(403);
+  } finally {
+    f.close();
+  }
+}, 180_000);
+
 test("viewer sign-in: one-time PKCE codes bound to their host, then revocable sessions", async () => {
   const f = await fixture();
   const outsiders = await fixture();
@@ -3388,8 +3500,8 @@ test("a viewer's own conversation serves the composer draft, queue and human-inp
   expect(code(missingRequest)).not.toBe("site_operation_unsupported");
 
   // A reconnecting stream resumes after the gateway-forwarded Last-Event-ID.
-  const firstEventId = async (headers: Record<string, string> = {}) => {
-    const response = await f.gatewayRaw(site.host, "GET", `${conversation}/events/stream`, {
+  const firstEventId = async (headers: Record<string, string> = {}, query = "") => {
+    const response = await f.gatewayRaw(site.host, "GET", `${conversation}/events/stream${query}`, {
       visitor,
       headers,
     });
@@ -3414,6 +3526,9 @@ test("a viewer's own conversation serves the composer draft, queue and human-inp
   const fromStart = await firstEventId();
   expect(fromStart).not.toBeNull();
   expect(await firstEventId({ "last-event-id": String(fromStart) })).toBeGreaterThan(fromStart!);
+  expect(await firstEventId({ "last-event-id": String(fromStart) }, "?after=0")).toBeGreaterThan(
+    fromStart!,
+  );
 }, 60_000);
 
 test("a viewer's event stream and pages carry only the Site-safe projection", async () => {

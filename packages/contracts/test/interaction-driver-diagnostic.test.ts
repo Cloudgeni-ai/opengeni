@@ -52,6 +52,50 @@ describe("interaction driver diagnostics", () => {
     expect(interactionDriverDiagnostic("Secret Plans")).toEqual({ errorClass: "NonError" });
   });
 
+  test.each([
+    "CDP connection closed",
+    "CDP connection closed by browserd",
+    "CDP returned an invalid message",
+    "CDP pending-command bound was reached",
+    "CDP Target.createTarget timed out",
+    "CDP Page.navigate target session detached",
+  ])("keeps the connection's own reason: %s", (message) => {
+    const { reason } = interactionDriverDiagnostic(new Error(message));
+    expect(reason).toBe(message);
+    expect(parseInteractionDriverDiagnostic({ errorClass: "Error", reason })).toEqual({
+      errorClass: "Error",
+      reason: message,
+    });
+  });
+
+  test.each([
+    "Cannot navigate to https://example.test/private",
+    "CDP connection closed: Secret Plans",
+    "CDP connection closed Secret",
+    "CDP Page.navigate https://example.test/private",
+    "CDP Runtime.evaluate failed for user@example.test",
+    "CDP connection closed\nSecret",
+  ])("drops any other text: %s", (message) => {
+    expect(interactionDriverDiagnostic(new Error(message))).not.toHaveProperty("reason");
+    expect(parseInteractionDriverDiagnostic({ errorClass: "Error", reason: message })).toEqual({
+      errorClass: "Error",
+    });
+  });
+
+  test("a browser's refusal keeps its method and code, never its text", () => {
+    const refusal = Object.assign(new Error("Cannot open Secret Plans"), {
+      name: "CdpProtocolError",
+      method: "Target.createTarget",
+      code: -32000,
+    });
+    const diagnostic = interactionDriverDiagnostic(refusal);
+    expect(diagnostic.reason).toBe("CDP Target.createTarget refused with code -32000");
+    expect(JSON.stringify(diagnostic)).not.toContain("Secret");
+    expect(
+      interactionDriverDiagnostic(Object.assign(refusal, { method: "Secret Plans" })),
+    ).not.toHaveProperty("reason");
+  });
+
   test("accepts only code names from another process", () => {
     expect(
       parseInteractionDriverDiagnostic({ errorClass: "TypeError", frame: "Backend.observe" }),

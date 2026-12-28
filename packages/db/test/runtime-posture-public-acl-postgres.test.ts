@@ -5,7 +5,7 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createDb, type DbClient } from "../src/database";
-import { inspectRuntimeDatabasePosture } from "../src/runtime-posture";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
 
 let fixture: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;

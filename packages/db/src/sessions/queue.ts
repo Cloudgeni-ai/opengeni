@@ -10,8 +10,9 @@ import * as schema from "../schema";
 import { type Database, withWorkspaceRls } from "../database";
 import { fromPostgresLosslessText } from "../lossless-json";
 import { scheduledRunPreclaimDenial } from "../scheduled-tasks/runs";
-import { evaluateSessionControl, serializeEffectiveSessionControl } from "../session-control";
-import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger";
+import { evaluateSessionControl } from "../session-control/effective-control";
+import { serializeEffectiveSessionControl } from "../session-control/discovery-control";
+import { isSessionRealtimeDelegationTurnMetadata } from "../session-realtime-ledger/delegation";
 import { mapSessionTurn, publicSessionTurn } from "../session-turn-mapping";
 import { withTurnUsage } from "../turn-credit-usage";
 import {

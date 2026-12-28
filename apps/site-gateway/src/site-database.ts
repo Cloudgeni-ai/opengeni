@@ -1375,6 +1375,15 @@ export class SiteDatabase {
     return ["rowid", "_rowid_", "oid"].find((alias) => !columns.has(alias)) ?? null;
   }
 
+  /** A table's generated columns (hidden 2 virtual, 3 stored): readable, never inserted. */
+  private generatedColumns(table: SiteDbSchemaEntry): string[] {
+    return this.sql
+      .exec(`PRAGMA table_xinfo(${quoteSiteSqlIdentifier(table.name)})`)
+      .toArray()
+      .filter((column) => Number(column.hidden) === 2 || Number(column.hidden) === 3)
+      .map((column) => String(column.name));
+  }
+
   private export(body: SiteDbExportRequest): SiteDbExportResponse {
     const maxRows = positiveInt(body.maxRows, SITE_SQL_HARD_LIMITS.maxRowsPerCall * 10, "maxRows");
     const maxBytes = positiveInt(
@@ -1427,7 +1436,13 @@ export class SiteDatabase {
                   resume.r,
                 );
         const columns = alias === null ? cursor.columnNames : cursor.columnNames.slice(1);
-        const page = { name: table.name, columns, rows: [] as unknown[][] };
+        const generatedColumns = this.generatedColumns(table);
+        const page = {
+          name: table.name,
+          columns,
+          rows: [] as unknown[][],
+          ...(generatedColumns.length > 0 ? { generatedColumns } : {}),
+        };
         out.push(page);
         let offset = resume?.o ?? 0;
         let lastRowid = resume?.r ?? null;

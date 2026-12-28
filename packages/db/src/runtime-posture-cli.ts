@@ -1,4 +1,4 @@
-import { dbSearchPath, getSettings } from "@opengeni/config";
+import { assertDatabaseUrl, dbSearchPath, getSettings } from "@opengeni/config";
 import {
   assertRuntimeDatabasePosture,
   createDb,
@@ -16,6 +16,7 @@ import {
 
 export async function runRuntimePostureCli(): Promise<void> {
   const settings = getSettings();
+  assertDatabaseUrl(settings.databaseUrl, "OPENGENI_DATABASE_URL");
   const searchPath = dbSearchPath(settings);
   const client = createDb(settings.databaseUrl, {
     serviceName: "runtime-posture",

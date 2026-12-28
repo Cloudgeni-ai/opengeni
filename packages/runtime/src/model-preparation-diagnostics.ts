@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setTraceProcessors, type Span, type Trace, type TracingProcessor } from "@openai/agents";
-import { beforeModelRequest } from "./model-request-capture";
+import { beforeModelRequest } from "./model-call-lifecycle";
 
 export type ModelPreparationPhase =
   | "sandbox_agent_preparation"

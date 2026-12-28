@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
-import { runtimeMetricsHooksForObservability } from "../src/observability-metrics";
+import { runtimeMetricsHooksForObservability } from "../src/observability-metrics/runtime-hooks";
 
 describe("sandbox create image-source metrics", () => {
   test("separates provider-immutable starts from logical-image starts with bounded labels", async () => {

@@ -8,7 +8,6 @@ import type {
   ApiKey,
   NativeSnapshotDescriptor,
   SandboxProviderContinuityRecovery,
-  TarWorkspaceArchiveDescriptor,
   WorkspaceArchiveDescriptor,
 } from "@opengeni/contracts";
 import type * as schema from "../schema";
@@ -55,8 +54,6 @@ export type SandboxWorkspaceReadiness =
   | "ready"
   | "degraded"
   | "unrecoverable";
-
-export type SandboxTarArchiveRevision = TarWorkspaceArchiveDescriptor;
 
 export type SandboxNativeSnapshotRevision = NativeSnapshotDescriptor;
 

@@ -86,10 +86,10 @@ import {
   withSlackPreviousContinuationCopy,
 } from "./session-policy";
 import { acknowledgeSlackSession, slackStartMessageLineForAgentEntry } from "./start-message";
+import { deterministicUuid } from "../../deterministic-uuid";
 import {
   type PreparedSlackReactionTask,
   SLACK_INTERACTION_BOT_SUBJECT_ID,
-  deterministicUuid,
   isDirectMessageShortcut,
   slackChannelIsDirectMessage,
   withCatalogSettings,

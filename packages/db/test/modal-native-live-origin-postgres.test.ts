@@ -13,8 +13,6 @@ import {
   updateOrganizationPrivateSessionSettings,
   transitionSessionVisibility,
   withSessionRlsActorContext,
-  lockLiveNativeOriginalOriginTx,
-  type ModalNativeLiveOriginScope,
   type DbClient,
   withWorkspaceSessionActivityRls,
   withWorkspaceSubjectSessionActivityRls,
@@ -28,10 +26,12 @@ import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 import { nestedPostgresSqlState } from "../src/persistence-errors";
 import { writerApplicationName } from "../src/application-name";
+import { inspectRuntimeDatabasePosture } from "../src/runtime-posture/inspection";
+import { evaluateRuntimeDatabasePosture } from "../src/runtime-posture/contract";
 import {
-  inspectRuntimeDatabasePosture,
-  evaluateRuntimeDatabasePosture,
-} from "../src/runtime-posture";
+  type ModalNativeLiveOriginScope,
+  lockLiveNativeOriginalOriginTx,
+} from "./helpers/modal-native-live-origin";
 
 let fixture: OwnerMigratedTestDatabase;
 let client: DbClient;
@@ -800,6 +800,9 @@ describe("inert LIVE native origin projection under restricted FORCE RLS", () =>
           where capability_id=${outer!.id}`
           )[0]!.n,
         ).toBe(1);
+        // The owner reads the memberships of the organization in scope (2141).
+        // Outside that scope this capability alone decides.
+        await tx`select set_config('opengeni.account_id','',true)`;
         expect(
           await tx`select id from organization_memberships where account_id=${f.scope.accountId}`,
         ).toHaveLength(0);
@@ -822,6 +825,7 @@ describe("inert LIVE native origin projection under restricted FORCE RLS", () =>
           where account_id=${f.scope.accountId} and subject_id=${f.human} returning id`,
         ).toHaveLength(0);
         await tx`delete from opengeni_private.modal_native_origin_read_capabilities where capability_id=${cap}`;
+        await tx`select set_config('opengeni.account_id',${f.scope.accountId},true)`;
         await tx`select opengeni_private.close_session_tenancy_fenced_access(${outer!.id}::uuid)`;
       });
     } finally {

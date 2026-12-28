@@ -297,7 +297,7 @@ describe("lossless canonical JSON PostgreSQL boundary", () => {
       JSON.stringify(historyItem),
     );
     const [rawHistory] = await shared.admin<Array<{ type: string | null }>>`
-      select item ->> 'type' as type from session_history_items
+      select item_ordered ->> 'type' as type from session_history_items
       where workspace_id = ${workspaceId} and session_id = ${session.id} and position = 1`;
     expect(rawHistory).toEqual({ type: "message" });
     const pagedHistory = await getActiveSessionHistoryItemsPaged(

@@ -1,39 +1,24 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { chromium, type Browser, type Page } from "playwright";
-import { freePort } from "@opengeni/testing/compose";
-import { startProcess, type StartedProcess } from "@opengeni/testing/process";
+import {
+  BUILT_WEB_PREVIEW_TIMEOUT_MS,
+  startBuiltWebPreview,
+  type BuiltWebPreview,
+} from "./built-web-preview";
 
 let browser: Browser;
 let page: Page;
-let web: StartedProcess;
+let web: BuiltWebPreview;
 const screenshots = process.env.OPENGENI_PROJECT_RENAME_ARTIFACT_DIR;
 const pageErrors: string[] = [];
 
 beforeAll(async () => {
-  const port = await freePort();
-  const url = `http://127.0.0.1:${port}/test/project-rename.html`;
-  web = await startProcess(
-    [
-      "bun",
-      "run",
-      "vite",
-      "dev",
-      ".",
-      "--config",
-      "test/project-rename.vite.config.ts",
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--strictPort",
-    ],
-    {
-      cwd: `${new URL("../..", import.meta.url).pathname}/apps/web`,
-      ready: async () => (await fetch(url).catch(() => null))?.ok === true,
-      timeoutMs: 45_000,
-    },
-  );
+  web = await startBuiltWebPreview({
+    config: "test/project-rename.vite.config.ts",
+    page: "test/project-rename.html",
+    mode: "production",
+  });
   browser = await chromium.launch({
     headless: true,
     ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH
@@ -42,9 +27,9 @@ beforeAll(async () => {
   });
   page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  await page.goto(url);
+  await page.goto(web.url);
   if (screenshots) await mkdir(screenshots, { recursive: true });
-}, 60_000);
+}, BUILT_WEB_PREVIEW_TIMEOUT_MS);
 
 afterAll(async () => {
   await Promise.allSettled([browser?.close(), web?.stop()]);

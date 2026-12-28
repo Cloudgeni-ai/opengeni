@@ -3,6 +3,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { sql } from "drizzle-orm";
 
 import { createDb, isStalePreparedResultError, rawRows, type Database } from "../src/database";
+import { startPooledStatementsProxy } from "./pooled-statements-proxy";
 
 // A rolling migration that adds a column to a table changes the row type a
 // `select *` (or `returning *`, `table.*`) statement returns. Pods that are
@@ -209,6 +210,56 @@ describe("a column added while statements are prepared", () => {
       }),
     ).rejects.toThrow();
     expect(runs).toBe(1);
+  });
+});
+
+// A transaction pooler keeps server connections, and the statements prepared on
+// them, across client connections. Parsing the same text again reaches the same
+// stale statement, so every repeat used to be refused until the pooler closed
+// that server connection.
+describe("a column added while a transaction pooler holds prepared statements", () => {
+  let proxy: Awaited<ReturnType<typeof startPooledStatementsProxy>>;
+  beforeAll(async () => {
+    proxy = await startPooledStatementsProxy(shared.appUrl);
+  });
+  afterAll(async () => {
+    await proxy?.close();
+  });
+  const pooled = async <T>(run: (db: Database) => Promise<T>) => {
+    const client = createDb(proxy.url, { max: 1, preparedStatements: true });
+    try {
+      return await run(client.db);
+    } finally {
+      await client.close();
+    }
+  };
+  const readInTransaction = (db: Database) => db.transaction((tx) => readOne(tx));
+
+  test("a client that prepared the statement reads the new column", async () => {
+    await pooled(async (db) => {
+      await readInTransaction(db);
+      await addColumn("added_behind_pooler");
+      let runs = 0;
+      const rows = await db.transaction((tx) => {
+        runs += 1;
+        return readOne(tx);
+      });
+      expect(rows[0]).toHaveProperty("added_behind_pooler", null);
+      expect(runs).toBe(2);
+      await addColumn("added_behind_pooler_again");
+      expect((await readOne(db))[0]).toHaveProperty("added_behind_pooler_again", null);
+    });
+  });
+
+  test("a new client gets past every stale version of a statement", async () => {
+    // The server connection now holds two stale versions from the test above.
+    await addColumn("added_before_new_client");
+    await pooled(async (db) => {
+      expect((await readInTransaction(db))[0]).toHaveProperty("added_before_new_client", null);
+    });
+    await pooled(async (db) => {
+      expect((await readOne(db))[0]).toHaveProperty("added_before_new_client", null);
+    });
   });
 });
 

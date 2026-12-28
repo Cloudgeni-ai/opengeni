@@ -11,15 +11,20 @@
 //! or an eviction for a copy). Whether one is in use is checked again
 //! before it goes: one in use stays and is forgotten until measured free.
 //!
+//! An image a local sandbox's disk was copied from mostly shares its
+//! blocks with that disk: removing it frees little, and the next create of
+//! it downloads all of it again. Relief leaves such an image alone unless
+//! removing it frees a good part of it (see [`worth_removing`]).
+//!
 //! Every removal, by disk relief or by the week rule, is an event,
 //! `compute.disk.freed`, with its kind, the bytes measured and why.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use compute_core::{CacheId, DiskSpace, Input, Level, Outcome, SandboxId, Step};
+use compute_core::{CacheId, DiskSpace, Input, Level, Outcome, SandboxId, SandboxView, Step};
 use compute_engine::Engine;
 use tokio::time::Instant;
 
@@ -27,7 +32,7 @@ use crate::disk_growth::freed_by_removing;
 use crate::layout::Paths;
 use crate::observe::{Event as Observed, Observer, Severity};
 use crate::pool::{self, Shape, Template};
-use crate::protocol::ImageId;
+use crate::protocol::{Id, ImageId};
 use crate::step::local_copy;
 use crate::store::Store;
 
@@ -164,6 +169,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 .into_iter()
                 .map(|image| (Kept::Image(image), vec![self.rootfs.path(image)], None)),
         );
+        let sources = self.copied_images();
         let copies: Vec<(SandboxId, Arc<Paths>)> = self
             .slots
             .iter()
@@ -188,6 +194,12 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                         .ok(),
                 });
                 let disk = freed(&paths);
+                if let Kept::Image(image) = kept
+                    && sources.contains(&image)
+                    && !worth_removing(disk.bytes, &paths[0])
+                {
+                    continue;
+                }
                 if !disk.is_empty() {
                     measured.kept.push((kept, disk, last.unwrap_or(UNIX_EPOCH)));
                 }
@@ -255,6 +267,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             Some(Kept::Template(shape)) => self.retire_for_disk(shape),
             Some(Kept::Image(image)) if self.free_images().contains(&image) => {
                 let rootfs = Arc::clone(&self.rootfs);
+                tracing::info!(%image, "removing a cached image for disk");
                 Some(Box::pin(async move { rootfs.remove(image).await })
                     as std::pin::Pin<Box<dyn Future<Output = bool> + Send>>)
             }
@@ -382,20 +395,37 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     }
 
     /// The cached images nothing uses now: none a kept or building
-    /// template is of, or a create or fetch waits for. One a copy holds
-    /// is never removed (see [`crate::rootfs::Cache::remove`]).
+    /// template is of, a create or fetch waits for, or a sandbox's disk is
+    /// being fetched over. One a copy holds is never removed (see
+    /// [`crate::rootfs::Cache::remove`]).
     fn free_images(&self) -> HashSet<ImageId> {
         let keep = self
             .warm
             .as_ref()
             .map(|warm| warm.pool.images())
             .unwrap_or_default();
-        let (_, images) = self.waiting_uses();
+        let (_, mut images) = self.waiting_uses();
+        images.extend(self.images_of(|view| view.step == Some(Step::Fetch)));
         self.rootfs
             .images()
             .into_iter()
             .filter(|image| !keep.contains(image) && !images.contains(image))
             .collect()
+    }
+
+    /// The images the local disks of this host's sandboxes were copied
+    /// from.
+    fn copied_images(&self) -> HashSet<ImageId> {
+        self.images_of(|view| view.state.level != Level::Remote)
+            .collect()
+    }
+
+    /// The images of this host's sandboxes that are as `like` asks.
+    fn images_of(&self, like: impl Fn(&SandboxView) -> bool) -> impl Iterator<Item = ImageId> {
+        self.slots
+            .keys()
+            .filter(move |id| self.core.sandbox(**id).is_some_and(|view| like(&view)))
+            .filter_map(|id| self.records.get(Id(*id))?.config.image)
     }
 
     /// The shapes and images of the creates and adopts that wait for a
@@ -443,6 +473,17 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     }
 }
 
+/// Whether disk relief may remove the image at `path`, which local disks
+/// were copied from, for the `bytes` that frees: only if that is at least
+/// half of what the image holds, since the next create of it fetches all
+/// of it again. An image whose size cannot be read stays.
+fn worth_removing(bytes: u64, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    std::fs::metadata(path)
+        .is_ok_and(|found| bytes >= found.blocks().saturating_mul(512).div_ceil(2))
+}
+
 /// Says through `observer` that the week rule removed `images`, each with
 /// what it held as `measured` (see [`HostAgent::measured_images`]).
 pub(super) fn retired_images(
@@ -466,4 +507,23 @@ fn freed(observer: &Observer, kind: &'static str, bytes: u64, reason: &'static s
             .with("compute.disk.bytes", bytes)
             .with("compute.disk.reason", reason),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An image a disk was copied from goes only when that frees at least
+    /// half of what it holds; one that cannot be read stays.
+    #[test]
+    fn a_copied_image_goes_only_for_a_good_part_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("image");
+        std::fs::write(&image, vec![0xab; 1 << 20]).unwrap();
+        std::fs::File::open(&image).unwrap().sync_all().unwrap();
+        assert!(worth_removing(2 << 20, &image));
+        assert!(!worth_removing(100 << 10, &image));
+        assert!(!worth_removing(0, &image));
+        assert!(!worth_removing(u64::MAX, &dir.path().join("missing")));
+    }
 }

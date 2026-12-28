@@ -2,7 +2,7 @@ import {
   EDITABLE_ARTIFACT_HINT_MAX_BYTES,
   type EditableArtifactHintBrokerPort,
 } from "@opengeni/core";
-import { connect, type NatsConnection } from "@opengeni/events";
+import { connectNats, type NatsConnection } from "@opengeni/events";
 
 const DEFAULT_CONNECTION_NAME = "opengeni-editable-artifact-outbox";
 
@@ -156,7 +156,7 @@ export async function connectEditableArtifactHintBroker(
   const natsUrl = boundedText(input.natsUrl, "NATS URL", 2_048);
   const name = boundedText(input.name ?? DEFAULT_CONNECTION_NAME, "NATS connection name", 128);
   const auth = natsAuthOptions(input.auth);
-  const connection = await connect({
+  const connection = await connectNats({
     servers: natsUrl,
     name,
     reconnect: true,

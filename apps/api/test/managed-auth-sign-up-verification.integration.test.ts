@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import type { ManagedEmailMessage, ManagedEmailTransport } from "@opengeni/core";
 import { createDb, type DbClient } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -8,6 +8,7 @@ import { SignJWT } from "jose";
 
 import { createApp } from "../src/app";
 import { createManagedAuth, verifyManagedAuthPassword } from "../src/auth/managed-auth";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 // Verifying an email address proves who controls it, not who chose the
 // password stored on the account. While the address is unverified the newest
@@ -30,6 +31,12 @@ afterAll(async () => {
   await client?.close().catch(() => undefined);
   await shared?.release();
 }, 180_000);
+
+// Signed-out verification emails send after their answer; none may outlive
+// its test.
+afterEach(async () => {
+  await settleDeferredManagedAuthEmails();
+});
 
 const mail: ManagedEmailMessage[] = [];
 const transport: ManagedEmailTransport = {
@@ -88,6 +95,7 @@ function harness(managedAuthSessionSetMode: "legacy" | "dual" | "broker" = "lega
       headers: requestHeaders(),
       body: JSON.stringify({ name, email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     const sent = verificationMailTo(email, before);
     expect(sent).toHaveLength(1);
     return { response, link: linkIn(sent[0]) };
@@ -109,6 +117,7 @@ function harness(managedAuthSessionSetMode: "legacy" | "dual" | "broker" = "lega
       body: JSON.stringify({ email }),
     });
     expect(response.status).toBe(200);
+    await settleDeferredManagedAuthEmails();
     const sent = verificationMailTo(email, before);
     expect(sent).toHaveLength(1);
     return linkIn(sent[0]);
@@ -201,6 +210,7 @@ describe("email verification keeps the newest sign-up's password", () => {
       headers: requestHeaders(),
       body: JSON.stringify({ name: "Later", email, password: "later-password-789" }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(later.status).toBe(200);
     expect(verificationMailTo(email, before)).toHaveLength(0);
     expect((await h.signIn(email, "later-password-789")).status).toBe(401);
@@ -310,6 +320,8 @@ describe("an account without a password is never verified by a link", () => {
         body: JSON.stringify({ email }),
       });
       expect(resend.status).toBe(200);
+      // The resend runs after the answer; wait for it before checking.
+      await settleDeferredManagedAuthEmails();
       expect(verificationMailTo(email, before)).toEqual([]);
     }, 120_000);
   }

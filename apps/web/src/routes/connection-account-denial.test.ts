@@ -1,12 +1,9 @@
 import { expect, test } from "bun:test";
+import { moduleSource } from "../../../../packages/testing/src/module-source";
 
-const newSession = await Bun.file(
-  new URL("../../../../packages/react/src/app/routes/sessions-index.tsx", import.meta.url),
-).text();
+const newSession = moduleSource("packages/react/src/app/routes/sessions-index.tsx");
 // The schedule form (with its connection-account picker) lives in components/schedules.
-const schedules = await Bun.file(
-  new URL("../components/schedules/schedule-form-page.tsx", import.meta.url),
-).text();
+const schedules = moduleSource("apps/web/src/components/schedules/schedule-form-page.tsx");
 
 test("new-session connector menu and notice distinguish denied access from a retryable failure", () => {
   expect(newSession).toContain("accessDenied: connectionAccounts.accessDenied,");
@@ -16,7 +13,7 @@ test("new-session connector menu and notice distinguish denied access from a ret
     "connectionAccounts.error !== null && !connectionAccounts.unavailable",
   );
   expect(newSession).toMatch(
-    /accountsFailure\s*\? connectionAccounts\.accessDenied\s*\? connectionAccounts\.error\s*: "Couldn't send your message\. Try again\."/,
+    /accountsFailure\s*\? connectionAccounts\.accessDenied\s*\? connectionAccounts\.error\s*: "Couldn't load your connected accounts\."/,
   );
 });
 

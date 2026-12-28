@@ -1,5 +1,6 @@
-import { isNull, sql, type SQL } from "drizzle-orm";
+import { and, isNull, sql, type SQL } from "drizzle-orm";
 import { rawRows, type Database } from "./database";
+import { currentPrivateFilesUnreadable } from "./database/actor-context";
 import * as schema from "./schema";
 
 /**
@@ -18,9 +19,18 @@ import * as schema from "./schema";
  * statement sets (database.ts). An earlier API or worker, during a rollout,
  * after a rollback or in a rolling self-hosted upgrade, never lists or
  * serves one.
+ *
+ * An agent whose private files belong to someone who lost access to the
+ * workspace reads none of them by id either. It keeps that owner for the files
+ * it still makes, so row-level security alone would show them all.
  */
 export function fileReadableById(): SQL {
-  return isNull(schema.files.readThroughSessionId);
+  return and(isNull(schema.files.readThroughSessionId), privateFileReadable())!;
+}
+
+/** The part of {@link fileReadableById} about private files, for generated images and videos. */
+export function privateFileReadable(): SQL | undefined {
+  return currentPrivateFilesUnreadable() ? isNull(schema.files.privateOwnerSubjectIds) : undefined;
 }
 
 /**

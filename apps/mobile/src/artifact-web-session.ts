@@ -9,6 +9,7 @@ import { webUrl } from "@/web-links";
  */
 
 const SIGNED_IN_FOR_MS = 20 * 60_000;
+const SIGN_IN_WAIT_MS = 30_000;
 /*
  * One web sign-in cookie per server: each sign-in replaces the last, whichever
  * account made it. So the cache is per server and remembers who signed in
@@ -26,12 +27,20 @@ export async function signInWebViews(account: { id: string; baseUrl: string }): 
   const known = signedIn.get(key);
   if (known && known.who === who && Date.now() - known.at < SIGNED_IN_FOR_MS) return known.request;
   const request = (async () => {
-    const response = await fetch(webUrl(account.baseUrl, "/v1/native-app/web-session"), {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}` },
-      credentials: "include",
-    });
-    return response.ok;
+    // A request that never answers would be the shared answer for 20 minutes.
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), SIGN_IN_WAIT_MS);
+    try {
+      const response = await fetch(webUrl(account.baseUrl, "/v1/native-app/web-session"), {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+        credentials: "include",
+        signal: abort.signal,
+      });
+      return response.ok;
+    } finally {
+      clearTimeout(timer);
+    }
   })().catch(() => false);
   const entry = { at: Date.now(), who, request };
   signedIn.set(key, entry);

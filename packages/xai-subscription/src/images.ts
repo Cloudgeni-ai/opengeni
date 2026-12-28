@@ -5,8 +5,8 @@ import {
   XAI_IMAGE_REQUEST_TIMEOUT_MS,
   XAI_PUBLIC_API_BASE_URL,
 } from "./constants";
-import { currentXaiClientVersion } from "./client-version";
-import { XaiSubscriptionError } from "./errors";
+import { sendWithXaiClientVersion } from "./client-version-request";
+import { XaiSubscriptionClientOutdatedError, XaiSubscriptionError } from "./errors";
 import type { XaiFetchLike } from "./fetch";
 import type { XaiSubscriptionTokenSnapshot } from "./request-context";
 
@@ -63,44 +63,47 @@ export async function generateXaiSubscriptionImage(input: {
   }
   const url = `${(input.baseUrl ?? XAI_PUBLIC_API_BASE_URL).replace(/\/+$/, "")}/images/${references.length > 0 ? "edits" : "generations"}`;
   const request = async (token: XaiSubscriptionTokenSnapshot): Promise<Response> =>
-    await fetchImpl(url, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        accept: "application/json",
-        authorization: `Bearer ${token.accessToken}`,
-        "content-type": "application/json",
-        "user-agent": `opengeni/${currentXaiClientVersion()}`,
-        "x-grok-client-version": currentXaiClientVersion(),
-        "x-grok-client-identifier": "opengeni",
-        ...(input.sessionId ? { "x-grok-session-id": input.sessionId } : {}),
-      },
-      body: JSON.stringify(
-        references.length > 0
-          ? {
-              model: XAI_IMAGE_MODEL,
-              prompt: input.prompt,
-              n: 1,
-              resolution: "1k",
-              response_format: "b64_json",
-              ...(references.length === 1
-                ? { image: referencePayload(references[0]!) }
-                : {
-                    images: references.map(referencePayload),
-                    aspect_ratio: input.aspectRatio ?? "auto",
-                  }),
-            }
-          : {
-              model: XAI_IMAGE_MODEL,
-              prompt: input.prompt,
-              n: 1,
-              aspect_ratio: input.aspectRatio ?? "auto",
-              resolution: "1k",
-              response_format: "b64_json",
-            },
-      ),
-      signal,
-    });
+    await sendWithXaiClientVersion(
+      async (clientVersion) =>
+        await fetchImpl(url, {
+          method: "POST",
+          redirect: "error",
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${token.accessToken}`,
+            "content-type": "application/json",
+            "user-agent": `opengeni/${clientVersion}`,
+            "x-grok-client-version": clientVersion,
+            "x-grok-client-identifier": "opengeni",
+            ...(input.sessionId ? { "x-grok-session-id": input.sessionId } : {}),
+          },
+          body: JSON.stringify(
+            references.length > 0
+              ? {
+                  model: XAI_IMAGE_MODEL,
+                  prompt: input.prompt,
+                  n: 1,
+                  resolution: "1k",
+                  response_format: "b64_json",
+                  ...(references.length === 1
+                    ? { image: referencePayload(references[0]!) }
+                    : {
+                        images: references.map(referencePayload),
+                        aspect_ratio: input.aspectRatio ?? "auto",
+                      }),
+                }
+              : {
+                  model: XAI_IMAGE_MODEL,
+                  prompt: input.prompt,
+                  n: 1,
+                  aspect_ratio: input.aspectRatio ?? "auto",
+                  resolution: "1k",
+                  response_format: "b64_json",
+                },
+          ),
+          signal,
+        }),
+    );
   try {
     let response = await request(await input.getToken());
     if (response.status === 401) {
@@ -114,6 +117,8 @@ export async function generateXaiSubscriptionImage(input: {
         "xAI image generation error",
         { signal },
       ).catch(() => "");
+      const outdated = XaiSubscriptionClientOutdatedError.fromText(detail, response.status);
+      if (outdated) throw outdated;
       throw new XaiSubscriptionError(
         "provider_rejected",
         `xAI image generation failed (${response.status})${detail ? `: ${boundedMessage(detail)}` : ""}`,

@@ -37,9 +37,10 @@ import { appendSessionCommandOutput } from "@opengeni/db/session-command-output"
 import { createObservability, type Observability } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { createSandboxLeaseActivities, type TerminateBoxFn } from "../src/activities/sandbox-lease";
+import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import { type TerminateBoxFn } from "../src/activities/sandbox-lease/types";
 import type { ActivityServices } from "../src/activities/types";
-import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume";
+import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 
 const WINDOW_MS = 30 * 60_000;
 const EPOCH = 12;
@@ -530,9 +531,10 @@ describe("idle command containment", () => {
     await admin`insert into session_events (account_id, workspace_id, session_id, turn_id,
       turn_attempt_id, sequence, type, payload)
       select attempt.account_id, attempt.workspace_id, attempt.session_id, attempt.turn_id,
-        attempt.id, session.last_sequence+1,
+        attempt.id, cursor.last_sequence+1,
         'turn.recovery.requested', '{}'::jsonb
-      from session_turn_attempts attempt join sessions session on session.id=attempt.session_id
+      from session_turn_attempts attempt
+      join session_event_cursors cursor on cursor.session_id=attempt.session_id
       where attempt.id=${fixture.attempt.attemptId}`;
     const [dispatch] = await admin`select temporal_workflow_id, temporal_workflow_run_id,
       temporal_activity_id from session_turn_attempts where id=${fixture.attempt.attemptId}`;

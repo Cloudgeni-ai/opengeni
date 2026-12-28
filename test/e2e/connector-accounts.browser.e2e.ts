@@ -48,47 +48,64 @@ describe("composer connector account controls (local fixture)", () => {
     await Promise.allSettled([browser?.close(), web?.stop()]);
   }, 30_000);
 
-  test("connector controls load on demand and preserve Back while loading", async () => {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-    page.setDefaultTimeout(10_000);
-    let release!: () => void;
-    const moduleReady = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let moduleRequests = 0;
-    await page.route(
-      /\/src\/app\/components\/session-connectors-menu-body\.tsx(?:\?|$)/,
-      async (route) => {
-        moduleRequests++;
-        await moduleReady;
-        await route.continue();
-      },
-    );
-    try {
-      await page.goto(`${baseUrl}/test/connector-menu.html`);
-      const trigger = page.getByRole("button", { name: "More composer actions" });
-      await trigger.waitFor();
-      expect(moduleRequests).toBe(0);
-      await trigger.click();
-      await page.getByRole("menuitem", { name: /Connectors/ }).click();
-      const loading = page.getByRole("status", { name: "Loading connectors", exact: true });
-      await loading.waitFor();
-      // First-load placeholders preserve the row geometry and announce loading
-      // without putting a loading sentence into the action menu.
-      expect(await loading.locator(':scope > [aria-hidden="true"]').count()).toBe(4);
-      expect(await loading.innerText()).toBe("");
-      expect(moduleRequests).toBe(1);
-      await page.getByRole("menuitem", { name: "Back", exact: true }).click();
-      await page.getByRole("menuitem", { name: /Connectors/ }).waitFor();
-      release();
-      await page.getByRole("menuitem", { name: /Connectors/ }).click();
-      await page.getByRole("menuitem", { name: "Slack account settings" }).waitFor();
-      expect(await loading.count()).toBe(0);
-    } finally {
-      release();
-      await page.close();
-    }
-  }, 45_000);
+  test.each([
+    { width: 1280, hasTouch: false },
+    { width: 390, hasTouch: true },
+  ])(
+    "connector controls load on demand and preserve Back while loading at $width px",
+    async ({ width, hasTouch }) => {
+      const page = await browser.newPage({
+        viewport: { width, height: 900 },
+        hasTouch,
+        isMobile: hasTouch,
+      });
+      page.setDefaultTimeout(10_000);
+      let release!: () => void;
+      const moduleReady = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let moduleRequests = 0;
+      await page.route(
+        /\/src\/app\/components\/session-connectors-menu-body\.tsx(?:\?|$)/,
+        async (route) => {
+          moduleRequests++;
+          await moduleReady;
+          await route.continue();
+        },
+      );
+      try {
+        await page.goto(`${baseUrl}/test/connector-menu.html?customizing`);
+        const trigger = page.getByRole("button", { name: "More composer actions" });
+        await trigger.waitFor();
+        expect(moduleRequests).toBe(0);
+        await trigger.click();
+        await page.getByRole("menuitem", { name: /Connectors/ }).click();
+        const loading = page.getByRole("status", { name: "Loading connectors", exact: true });
+        await loading.waitFor();
+        // First-load placeholders preserve the row geometry and announce loading
+        // without putting a loading sentence into the action menu.
+        expect(await loading.locator(':scope > [aria-hidden="true"]').count()).toBe(4);
+        expect(await loading.innerText()).toBe("");
+        expect(moduleRequests).toBe(1);
+        const menuHeight = async () => (await page.getByRole("menu").boundingBox())!.height;
+        const loadingHeight = await menuHeight();
+        await page.getByRole("menuitem", { name: "Back", exact: true }).click();
+        await page.getByRole("menuitem", { name: /Connectors/ }).waitFor();
+        release();
+        await page.getByRole("menuitem", { name: /Connectors/ }).click();
+        await page.getByRole("menuitem", { name: "Slack account settings" }).waitFor();
+        expect(await loading.count()).toBe(0);
+        await page.getByRole("menuitem", { name: "Use workspace defaults" }).waitFor();
+        await page.getByRole("menuitem", { name: "Manage connectors" }).waitFor();
+        // The menu opened at its final size.
+        expect(await menuHeight()).toBe(loadingHeight);
+      } finally {
+        release();
+        await page.close();
+      }
+    },
+    45_000,
+  );
 
   for (const viewport of [
     { width: 1280, height: 900 },
@@ -109,21 +126,32 @@ describe("composer connector account controls (local fixture)", () => {
         const connector = page.getByRole("menuitemcheckbox", { name: "Linear", exact: true });
         const slack = page.getByRole("menuitemcheckbox", { name: "Slack", exact: true });
         const settings = page.getByRole("menuitem", { name: "Slack account settings" });
-        const settingsBefore = await settings.boundingBox();
-        const toggleBefore = await slack.boundingBox();
+        // Both controls are read at one moment: the menu repositions itself
+        // when its content changes height, and two separate reads can fall on
+        // either side of that.
+        await settings.waitFor();
+        const measure = () =>
+          slack.evaluate((toggle) => {
+            const gear = toggle.parentElement!.querySelector(
+              '[aria-label="Slack account settings"]',
+            )!;
+            const { x, y, width } = toggle.getBoundingClientRect();
+            const box = gear.getBoundingClientRect();
+            return { toggle: { x, y, width }, settings: { x: box.x, y: box.y } };
+          });
+        const before = await measure();
         // The account settings gear sits after the row's switch.
-        expect(toggleBefore!.x + toggleBefore!.width).toBeLessThanOrEqual(settingsBefore!.x);
+        expect(before.toggle.x + before.toggle.width).toBeLessThanOrEqual(before.settings.x);
         await slack.click();
         // Turning a connector off adds "Use workspace defaults" below the
         // list, and the menu opens upward, so the whole list may shift; the
         // row and its gear keep their size and place relative to each other.
-        const settingsAfter = await settings.boundingBox();
-        const toggleAfter = await slack.boundingBox();
-        expect(settingsAfter!.x).toBe(settingsBefore!.x);
-        expect(toggleAfter!.x).toBe(toggleBefore!.x);
-        expect(toggleAfter!.width).toBe(toggleBefore!.width);
-        expect(settingsAfter!.y - toggleAfter!.y).toBe(settingsBefore!.y - toggleBefore!.y);
         await page.getByRole("menuitem", { name: "Use workspace defaults" }).waitFor();
+        const after = await measure();
+        expect(after.settings.x).toBe(before.settings.x);
+        expect(after.toggle.x).toBe(before.toggle.x);
+        expect(after.toggle.width).toBe(before.toggle.width);
+        expect(after.settings.y - after.toggle.y).toBe(before.settings.y - before.toggle.y);
         await slack.click();
         expect(await connector.getAttribute("aria-checked")).toBe("true");
         if (process.env.CONNECTOR_SCREENSHOT_DIR) {

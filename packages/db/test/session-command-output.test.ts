@@ -14,10 +14,8 @@ import {
   appendSessionCommandOutputs,
   createConnectedCommandOutputCapture,
 } from "../src/session-command-output";
-import {
-  readSessionBackgroundCommandOutput,
-  recordConnectedMachineBackgroundCommandProof,
-} from "../src/session-background-commands";
+import { readSessionBackgroundCommandOutput } from "../src/session-background-commands/output-pages";
+import { recordConnectedMachineBackgroundCommandProof } from "../src/session-background-commands/connected-claims";
 import { fromPostgresLosslessJson } from "../src/lossless-json";
 import {
   FakeOpRunner,

@@ -9,8 +9,9 @@ import {
   writeSessionContentBlobs,
 } from "./session-content-blobs";
 import { fromPostgresLosslessJson, LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
-import { lockSessionEventWriteRows } from "./session-control";
+import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import {
+  type EncodedColumn,
   redactJsonText,
   redactJsonValue,
   redactStoredText,
@@ -174,9 +175,7 @@ const DIRECT_TABLES: readonly DirectTableSpec[] = [
     key: "id",
     keyType: "uuid",
     session: { column: "session_id" },
-    cells: [
-      { column: "item", kind: "jsonb", codec: "item_codec_version", ordered: "item_ordered" },
-    ],
+    cells: [{ column: "item_ordered", kind: "json", codec: "item_codec_version" }],
   },
   {
     table: "session_pending_tool_calls",
@@ -317,6 +316,7 @@ const DIRECT_TABLES: readonly DirectTableSpec[] = [
     cells: [
       { column: "review_arguments", kind: "text" },
       { column: "review_context", kind: "jsonb" },
+      { column: "approved_edits", kind: "jsonb" },
     ],
   },
   {
@@ -385,26 +385,26 @@ export const SESSION_SECRET_REDACTION_TABLES: readonly string[] = [
   ...PRIVATE_READ_TABLES,
 ];
 
-const TEXT_COLUMNS = new Map<string, Set<string>>();
+const ENCODED_COLUMNS = new Map<string, Map<string, EncodedColumn>>();
 for (const spec of DIRECT_TABLES) {
-  for (const cell of spec.cells) {
-    if (cell.kind !== "text") continue;
-    let columns = TEXT_COLUMNS.get(spec.table);
-    if (!columns) {
-      columns = new Set();
-      TEXT_COLUMNS.set(spec.table, columns);
-    }
-    columns.add(cell.column);
+  const columns = new Map<string, EncodedColumn>();
+  for (const { column, kind, codec, ordered } of spec.cells) {
+    if (!codec) continue;
+    columns.set(column, { codec, text: kind === "text" });
+    if (ordered) columns.set(ordered, { codec, text: false });
   }
+  ENCODED_COLUMNS.set(spec.table, columns);
 }
-const NO_TEXT_COLUMNS: ReadonlySet<string> = new Set();
+const NO_ENCODED_COLUMNS: ReadonlyMap<string, EncodedColumn> = new Map();
 
 /**
- * A table's content columns stored as text rather than JSON, so a row read
- * back as JSON (the archive bundle) uses the text form of the lossless codec.
+ * A table's content columns that the lossless codec can have encoded, for a row
+ * read back as JSON (the archive bundle).
  */
-export function sessionSecretRedactionTextColumns(table: string): ReadonlySet<string> {
-  return TEXT_COLUMNS.get(table) ?? NO_TEXT_COLUMNS;
+export function sessionSecretRedactionEncodedColumns(
+  table: string,
+): ReadonlyMap<string, EncodedColumn> {
+  return ENCODED_COLUMNS.get(table) ?? NO_ENCODED_COLUMNS;
 }
 
 /** Tables whose rewrite (or read) needs the 1091 routines. */

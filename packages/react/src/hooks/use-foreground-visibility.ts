@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { listenToPage } from "../lib/page-listener";
 
 function documentForeground(): boolean {
   if (typeof document === "undefined") return false;
@@ -15,17 +16,14 @@ export function useDocumentForeground(): boolean {
   useEffect(() => {
     const update = () => setForeground(documentForeground());
     update();
-    document.addEventListener("visibilitychange", update);
-    window.addEventListener("focus", update);
-    window.addEventListener("blur", update);
-    window.addEventListener("pageshow", update);
-    window.addEventListener("pagehide", update);
+    const stops = [
+      listenToPage(document, "visibilitychange", update),
+      ...["focus", "blur", "pageshow", "pagehide"].map((type) =>
+        listenToPage(window, type, update),
+      ),
+    ];
     return () => {
-      document.removeEventListener("visibilitychange", update);
-      window.removeEventListener("focus", update);
-      window.removeEventListener("blur", update);
-      window.removeEventListener("pageshow", update);
-      window.removeEventListener("pagehide", update);
+      for (const stop of stops) stop();
     };
   }, []);
   return foreground;

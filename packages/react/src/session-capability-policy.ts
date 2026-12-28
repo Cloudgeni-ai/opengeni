@@ -241,18 +241,20 @@ export async function completeSessionCapabilityOAuth(
 /**
  * After setup from an agent's capability card is verified, let the agent
  * continue the request that needed it, so the person does not have to say
- * they are done. The server sends at most one continuation per card and none
- * once the person has written since; a failure here never fails the setup the
+ * they are done. The server sends at most one continuation per card, and none
+ * when a message of theirs already carries on; a failure here never fails the setup the
  * person just finished, so it is swallowed. Call only on verified success.
  */
 export function continueAfterCapabilitySetup(
   client: ChatClient<OpenGeniClient>,
   workspaceId: string,
   sessionId: string,
-  capabilityId: string,
+  /** The capability the card asked for, or the account a reconnect card names. */
+  subject: string | { connectionId: string },
 ): void {
+  const request = typeof subject === "string" ? { capabilityId: subject } : subject;
   void Promise.resolve()
-    .then(() => client.continueAfterCapabilitySetup(workspaceId, sessionId, { capabilityId }))
+    .then(() => client.continueAfterCapabilitySetup(workspaceId, sessionId, request))
     .catch(() => undefined);
 }
 

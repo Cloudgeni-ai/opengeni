@@ -9,10 +9,12 @@ import {
   configureManagedActorEpoch,
   configureClientAuth,
   createOpenGeniClient,
+  fetchClientConfig,
   handleManagedActorPageHide,
   managedActorTrackedResponse,
   managedActorMutationBusySnapshot,
   managedActorFetch,
+  managedSignInExpected,
   redeemCodexResetCredit,
   resolveApiBaseUrl,
   signInEmail,
@@ -981,6 +983,41 @@ describe("web API auth helpers", () => {
     }
   });
 
+  test("lets a request that outlives its page finish when the document is replaced", async () => {
+    const originalFetch = globalThis.fetch;
+    const signals: (AbortSignal | null | undefined)[] = [];
+    globalThis.fetch = ((_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      signals.push(init?.signal);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+      });
+    }) as unknown as typeof fetch;
+
+    try {
+      configureManagedActorEpoch("document-keepalive");
+      const save = { method: "PUT", body: "{}" };
+      const url = "https://api.example.test/v1/draft";
+      const ordinary = managedActorFetch(url, save).catch((error: unknown) => error);
+      const outliving = managedActorFetch(url, { ...save, keepalive: true }).catch(
+        (error: unknown) => error,
+      );
+      await Promise.resolve();
+      expect(signals).toHaveLength(2);
+
+      handleManagedActorPageHide(false);
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
+      expect(await ordinary).toMatchObject({ name: "AbortError" });
+
+      // Another account taking over still stops it.
+      configureManagedActorEpoch("someone-else");
+      expect(signals[1]?.aborted).toBe(true);
+      expect(await outliving).toMatchObject({ name: "AbortError" });
+    } finally {
+      configureManagedActorEpoch(null);
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("keeps live transports intact when the document enters the back-forward cache", async () => {
     const originalFetch = globalThis.fetch;
     const observed: { signal?: AbortSignal | null } = {};
@@ -1763,6 +1800,38 @@ describe("createOpenGeniClient", () => {
       }
     };
   }
+
+  test("remembers whether the last configuration used managed sign-in", async () => {
+    const restoreLocalStorage = installTestLocalStorage();
+    const originalFetch = globalThis.fetch;
+    let mode = "managedSession";
+    globalThis.fetch = (async () =>
+      Response.json({
+        apiContractRevision: OPENGENI_API_CONTRACT_REVISION,
+        deploymentRevision: "",
+        auth: { mode },
+      })) as unknown as typeof fetch;
+    try {
+      expect(managedSignInExpected()).toBe(false);
+      await fetchClientConfig();
+      expect(managedSignInExpected()).toBe(true);
+      mode = "none";
+      await fetchClientConfig();
+      expect(managedSignInExpected()).toBe(false);
+
+      // Full or refused storage only costs the head start.
+      localStorage.setItem = () => {
+        throw new DOMException("Full", "QuotaExceededError");
+      };
+      mode = "managedSession";
+      expect((await fetchClientConfig()).auth.mode).toBe("managedSession");
+      expect(managedSignInExpected()).toBe(false);
+    } finally {
+      restoreLocalStorage();
+      globalThis.fetch = originalFetch;
+      configureClientAuth({ mode: "none" });
+    }
+  });
 
   test("routes SDK calls through canonical workspace paths with cookies and access-key headers", async () => {
     const restoreLocalStorage = installTestLocalStorage();

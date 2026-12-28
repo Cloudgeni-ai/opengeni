@@ -148,6 +148,42 @@ describe("prompt-cache warm-miss classification", () => {
     });
   });
 
+  test("another account explains the miss whatever changed in the request", () => {
+    const changed = (
+      request: PromptCacheRequestFingerprint,
+      overrides: Partial<PromptCacheCallSample> = {},
+    ) =>
+      classifyPromptCacheWarmMiss(
+        { ...previous, connectionId: "a" },
+        sample({
+          sourceKey: "current",
+          inputTokens: 201_000,
+          cachedTokens: 29_739,
+          connectionId: "b",
+          occurredAt: at(30),
+          observation: { request, thinkingBlocksDropped: { prefix_binding_mismatch: 4 } },
+          ...overrides,
+        }),
+      );
+    for (const request of [
+      fingerprint(104),
+      // The new account cannot read what the previous one signed.
+      fingerprint(104, { rewrittenFrom: 32 }),
+      fingerprint(104, { system: digest("c") }),
+      fingerprint(104, { tools: digest("d") }),
+    ])
+      expect(changed(request)?.class).toBe("account_changed");
+    // The same rewrite on the same account, or on an unknown one, is a defect.
+    const rewritten = fingerprint(104, { rewrittenFrom: 32 });
+    expect(changed(rewritten, { connectionId: "a" })?.class).toBe("history_rewritten");
+    expect(changed(rewritten, { connectionId: null })?.class).toBe("history_rewritten");
+    // An expired cache or a replaced history lost nothing to the account.
+    expect(changed(rewritten, { occurredAt: new Date(at(0).getTime() + 6 * 60_000) })?.class).toBe(
+      "idle_gap",
+    );
+    expect(changed(fingerprint(20))?.class).toBe("context_replaced");
+  });
+
   test("without a request explanation, account and time are reported", () => {
     const miss = { inputTokens: 201_000, cachedTokens: 29_739 };
     expect(

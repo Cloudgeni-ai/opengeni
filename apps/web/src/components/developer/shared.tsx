@@ -6,8 +6,8 @@ import { toast } from "sonner";
 import { CopyField } from "@opengeni/react/ui/copy-field";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { Notice } from "@opengeni/react/ui/notice";
-import { RowButton } from "@opengeni/react/ui/page-actions";
 import { apiErrorAdvice, apiErrorDetails, isPermissionDenied } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 
 /**
  * Data for one part of a page: loading, ready, refused for this viewer (a
@@ -60,13 +60,13 @@ export function LoadFailure({
 }: {
   title: string;
   error: unknown;
-  onRetry: () => void;
+  onRetry: () => Promise<unknown>;
 }) {
   return (
     <ErrorMessage
       className="py-4"
       title={title}
-      action={<RowButton onClick={onRetry}>Try again</RowButton>}
+      action={<RetryButton onRetry={onRetry} />}
       {...apiErrorDetails(error)}
     >
       {apiErrorAdvice(error)}

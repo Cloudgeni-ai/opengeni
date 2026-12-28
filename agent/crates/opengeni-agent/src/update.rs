@@ -901,11 +901,11 @@ mod tests {
             let execed = directory.join("execed");
             if !execed.exists() {
                 std::fs::write(&execed, b"").unwrap();
-                crate::exec_successor_holding_reconnect(&None).expect("successor exec");
+                crate::successor::exec_successor_holding_reconnect(&None).expect("successor exec");
                 panic!("successful Unix exec never returns");
             }
             // The successor, as its `main` starts, and not yet handling it.
-            crate::reconnect_signal::catch_until_handled().unwrap();
+            crate::stop_requests::reconnect_signal::catch_until_handled().unwrap();
             kill(nix::unistd::Pid::this(), Signal::SIGUSR1).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(100));
             let runtime = tokio::runtime::Builder::new_multi_thread()

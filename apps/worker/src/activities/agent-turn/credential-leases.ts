@@ -17,7 +17,7 @@ import {
   type SubscriptionLeaseDeps,
 } from "./subscription-lease";
 export type { LeaseRenewReason, LeaseLossReason } from "./subscription-lease";
-import { safeErrorDiagnostic } from "./errors";
+import { safeErrorDiagnostic } from "./errors/diagnostics";
 
 export class CodexCredentialLeaseLostError extends Error {
   readonly code = "codex_credential_lease_lost";

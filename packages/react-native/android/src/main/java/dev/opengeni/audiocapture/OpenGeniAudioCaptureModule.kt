@@ -1,5 +1,6 @@
 package dev.opengeni.audiocapture
 
+import dev.opengeni.foreground.BackgroundTimers
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -19,7 +20,10 @@ class OpenGeniAudioCaptureModule : Module() {
 
     Events("onChunk", "onState", "onError", "onPcm")
 
-    OnCreate { AudioCapture.emit = { name, body -> sendEvent(name, body) } }
+    OnCreate {
+      BackgroundTimers.attach(appContext.reactContext)
+      AudioCapture.emit = { name, body -> sendEvent(name, body) }
+    }
 
     OnDestroy { AudioCapture.emit = null }
 

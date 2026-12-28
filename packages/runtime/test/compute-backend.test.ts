@@ -70,7 +70,7 @@ import {
 import { selfhostedFaultContext } from "../src/sandbox/selfhosted/fault-rendering";
 import { applyDiff } from "@openai/agents";
 import { Manifest } from "@openai/agents/sandbox";
-import { setSelfhostedApplyDiff } from "../src/sandbox/selfhosted/session";
+import { setSelfhostedApplyDiff } from "../src/sandbox/selfhosted/session/apply-diff";
 import { fileContentDigest } from "../src/sandbox/selfhosted/file-transfer";
 import { FakeOpRunner, InMemoryOpStreamTransport } from "../src/sandbox/selfhosted/op-testing";
 
@@ -3354,6 +3354,37 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(Date.now() - startedAt).toBeLessThan(2_000);
     expect(calls).toEqual([{ timeoutMs: 70_000, maxAttempts: 1 }]);
   }, 10_000);
+
+  test("a fleet with no room for the wake ends the recovery at once with that answer", async () => {
+    let wakes = 0;
+    let connections = 0;
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async () => {
+          wakes += 1;
+          throw new ComputeControlError({
+            kind: "no_capacity",
+            status: 503,
+            message: "no host can take it now",
+          });
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () => {
+        connections += 1;
+        return null;
+      },
+      probe: async () => true,
+      readyTimeoutMs: 60_000,
+    });
+    const refused = await gate.recover().catch((error: unknown) => error);
+    // The turn parks as waiting for room on this kind; "unavailable" would
+    // read as an agent that does not answer.
+    expect((refused as ComputeControlError).kind).toBe("no_capacity");
+    expect(wakes).toBe(1);
+    expect(connections).toBe(0);
+  });
 
   test("a full fleet refusing to wake a box created large says so, so its turn waits in the large line", async () => {
     const refusal = () =>

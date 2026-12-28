@@ -10,7 +10,7 @@
  */
 import type { Database } from "./database";
 import { encryptEnvironmentValue } from "./environment-crypto";
-import { decodeSubscriptionQuota } from "./subscription-core-repository";
+import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
 import {
   readSubscriptionCoreOrganizationPool,
   readSubscriptionCoreWorkspaceView,

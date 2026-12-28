@@ -12,7 +12,8 @@
 
 use compute_fleet::{HostId, HostState};
 
-use super::{PostgresStore, big, database, state_name};
+use super::hosts::state_name;
+use super::{PostgresStore, big, database};
 use crate::store::Result;
 
 /// `drained_by` of a host the leader took back as too slow to drain, as

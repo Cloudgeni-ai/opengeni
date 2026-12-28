@@ -23,18 +23,17 @@ import type {
   InteractionIntervention,
 } from "@opengeni/contracts";
 import { OpenGeniApiError, type InteractionTransport } from "@opengeni/sdk";
+import { INTERACTION_ATTEMPT_TOOL_NAMES } from "../src/interaction-tools/tool-names";
+import { BROWSER_OPEN_RESULT_GUIDANCE } from "../src/interaction-tools/schemas/browser-pages";
+import { createInteractionAttemptToolDefinitions } from "../src/interaction-tools";
 import {
-  INTERACTION_ATTEMPT_TOOL_NAMES,
-  BROWSER_OPEN_RESULT_GUIDANCE,
-  createInteractionAttemptToolDefinitions,
   interactionRequestNeedingCurrentTarget,
-  launchCarrier,
-  launchReceiptOnAppWindow,
-  nativeCuaSchema,
-  openComputerAppWindow,
   readInteractionRequestTarget,
-  type UserSetupCardPoster,
-} from "../src/interaction-tools";
+} from "../src/interaction-tools/request-target";
+import { launchCarrier, launchReceiptOnAppWindow } from "../src/interaction-tools/open-computer";
+import { nativeCuaSchema } from "../src/interaction-tools/tools/native-computer";
+import { openComputerAppWindow } from "../src/interaction-tools/computer-apps";
+import { type UserSetupCardPoster } from "../src/interaction-tools/setup-refusals";
 import { computerObservationText } from "../src/computer-model-text";
 import { MCP_MAX_TOOL_RESULT_BYTES, mcpSerializedSizeBytes } from "../src/mcp-network";
 
@@ -2299,6 +2298,45 @@ describe("interaction attempt tools", () => {
         error: { message: expect.stringContaining("controller authority changed") },
       },
     });
+  });
+
+  const REMOVED_UNUSED =
+    "BrowserSession is not active: it was last used on 2026-01-02 and was removed on 2026-02-03, with its tabs and sign-ins, because it had gone unused. Open a new browser instead.";
+
+  test.each([
+    ["browser_open", {}, REMOVED_UNUSED],
+    ["browser_observe", {}, REMOVED_UNUSED],
+    ["browser_tabs", { operation: "list" }, REMOVED_UNUSED],
+    // Any other ended browser opens as before: the session, without tabs.
+    ["browser_open", {}, null],
+  ] as const)("%s on a browser removed as unused says so (%o)", async (tool, args, removed) => {
+    const ended = discoveredBrowserSession(browserSessionId, sessionId);
+    ended.lifecycle = "ended";
+    const refuse = async () => {
+      throw new OpenGeniApiError(409, removed ?? "BrowserSession is not active");
+    };
+    const definitions = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        getBrowserSession: async () => ended,
+        listBrowserTargets: refuse,
+        observeBrowserTarget: refuse,
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: [tool],
+      permissions: ["sessions:read", "sessions:control"],
+    });
+    const result = await definitions[0]!.execute(
+      { browserSessionId, ...args },
+      { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
+    );
+    if (removed === null) {
+      expect(result.isError).toBeFalsy();
+      return;
+    }
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as { error: { message: string } };
+    expect(error.message).toContain(removed);
   });
 
   /** A session in the person's own Chrome that the server marked lost when

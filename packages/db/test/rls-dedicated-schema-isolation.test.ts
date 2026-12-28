@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 
 import postgres from "postgres";
+import { ensureTestImage } from "@opengeni/testing/test-image";
 import { sql } from "drizzle-orm";
 import {
   assertRuntimeDatabasePosture,
@@ -35,9 +36,6 @@ import {
   setSubjectRlsContext,
   transitionSessionVisibility,
   updateOrganizationPrivateSessionSettings,
-  upsertKnowledgeProvider,
-  upsertKnowledgeSource,
-  upsertKnowledgeSourceObject,
   withRlsContext,
   withSessionRlsActorContext,
   withWorkspaceRls,
@@ -46,7 +44,11 @@ import {
 } from "../src/index";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import { RETIRING_FEATURE_TABLES } from "../src/runtime-posture";
+import {
+  insertKnowledgeSource,
+  insertKnowledgeSourceObject,
+} from "./helpers/scoped-knowledge-rows";
+import { RETIRING_FEATURE_TABLES } from "../src/runtime-posture/retiring-features";
 
 // The decisive migration-replay and RLS-isolation proof that the existing
 // suites do NOT cover: a NON-OWNER role (`opengeni_app`) under FORCE RLS, in a
@@ -218,6 +220,7 @@ beforeAll(async () => {
   if (!EXTERNAL_ADMIN_URL) {
     try {
       removeContainer();
+      const image = await ensureTestImage(IMAGE);
       docker([
         "run",
         "--rm",
@@ -228,7 +231,7 @@ beforeAll(async () => {
         `${PORT}:5432`,
         "--name",
         CONTAINER,
-        IMAGE,
+        image,
       ]);
       dockerStarted = true;
     } catch (err) {
@@ -1226,40 +1229,18 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
 
     const workspace = await freshWorkspace();
     const subjectId = `knowledge-lock-${crypto.randomUUID()}`;
-    const actor = {
-      kind: "human" as const,
-      subjectId,
-      initiatingHumanSubjectId: subjectId,
-    };
-    const scope = {
-      kind: "workspace" as const,
-      workspaceId: workspace.workspaceId,
-      subjectId: null,
-    };
-    const provider = await upsertKnowledgeProvider(db, {
+    const context = {
       ...workspace,
-      scope,
-      operationId: `provider-${crypto.randomUUID()}`,
-      actor,
+      actor: { kind: "human" as const, subjectId, initiatingHumanSubjectId: subjectId },
+    };
+    const label = crypto.randomUUID();
+    const { source } = await insertKnowledgeSource(db, context, {
+      label,
+      scope: { kind: "workspace", workspaceId: workspace.workspaceId, subjectId: null },
       providerKey: "google-drive",
-      externalTenantId: `tenant-${crypto.randomUUID()}`,
-    });
-    const source = await upsertKnowledgeSource(db, {
-      ...workspace,
-      scope,
-      operationId: `source-${crypto.randomUUID()}`,
-      actor,
-      providerId: provider.id,
-      externalSourceId: `source-${crypto.randomUUID()}`,
       sourceKind: "google-drive",
     });
-    const object = await upsertKnowledgeSourceObject(db, {
-      ...workspace,
-      operationId: `object-${crypto.randomUUID()}`,
-      actor,
-      sourceId: source.id,
-      externalObjectId: `object-${crypto.randomUUID()}`,
-    });
+    const object = await insertKnowledgeSourceObject(db, context, { label, source });
 
     await withRlsContext(db, workspace, async (scopedDb) => {
       await setSubjectRlsContext(scopedDb, subjectId);

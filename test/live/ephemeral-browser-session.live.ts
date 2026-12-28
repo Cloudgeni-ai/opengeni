@@ -22,6 +22,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import type { SessionWorkflowClient } from "@opengeni/core";
 import { createApp } from "../../apps/api/src/app";
+import { hostAddressFromContainers } from "./docker-host";
 
 // Explicitly supply a disposable image built from THIS source revision, with
 // OPENGENI_BROWSERD_EPHEMERAL_CONTEXT_POOL=1 in its environment. Never run against
@@ -171,7 +172,7 @@ describe("ephemeral BrowserSession public HTTP acceptance", () => {
           );
         },
       });
-      const fixtureUrl = `http://${isolatedLocal ? "127.0.0.1" : "host.docker.internal"}:${fixture.port}/`;
+      const fixtureUrl = `http://${isolatedLocal ? "127.0.0.1" : await hostAddressFromContainers()}:${fixture.port}/`;
       const created: { session: BrowserSession; headers: typeof actors.a }[] = [];
       let containerId: string | null = null;
       let primary: unknown;

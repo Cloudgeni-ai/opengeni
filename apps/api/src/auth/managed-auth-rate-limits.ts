@@ -9,6 +9,7 @@ import {
   TRUSTED_CLIENT_ADDRESS_HEADER,
   UNKNOWN_REQUEST_SOURCE_ADDRESS,
 } from "../http/request-source";
+import { inManagedAuthDeferredEmailReplay } from "./managed-auth-deferred-email";
 
 export type ManagedAuthClientRateLimitRule = { window: number; max: number };
 
@@ -265,13 +266,23 @@ export async function consumeManagedAuthEmailThrottle(
  *
  * `admit` runs after the throttle for every request the throttle lets through,
  * so a refusal it makes is still rate limited like any other attempt.
+ * Whatever it returns is the hook's result (for example a body change).
+ *
+ * The background replay of a deferred signed-out email request skips the
+ * hook: the request was throttled and admitted when it arrived.
  */
 export function createManagedAuthEmailThrottleHook(
   db: Pick<Database, "execute">,
   secret: string,
-  admit?: (ctx: { path: string; body: unknown; query: unknown }) => Promise<void>,
+  admit?: (ctx: {
+    path: string;
+    body: unknown;
+    query: unknown;
+    headers?: Headers | undefined;
+  }) => Promise<unknown>,
 ) {
   return createAuthMiddleware(async (ctx) => {
+    if (inManagedAuthDeferredEmailReplay()) return;
     const throttle = managedAuthEmailThrottleFor(ctx.path);
     const email = (ctx.body as { email?: unknown } | undefined)?.email;
     if (throttle && typeof email === "string" && email.trim()) {
@@ -289,6 +300,6 @@ export function createManagedAuthEmailThrottleHook(
       });
       if (!perEmail.allowed) throw new ManagedAuthEmailThrottleError(perEmail.retryAfterSeconds);
     }
-    await admit?.({ path: ctx.path, body: ctx.body, query: ctx.query });
+    return await admit?.(ctx);
   });
 }

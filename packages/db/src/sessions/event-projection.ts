@@ -465,7 +465,12 @@ export function sessionEventProjectionSelect(
       payloadMode === "full"
         ? sql<number | null>`case when ${fullPayloadOversized} then null
             else ${source.payloadCodecVersion} end`.as("payload_codec_version")
-        : sql<number | null>`null`.as("payload_codec_version"),
+        : payloadMode === "none"
+          ? sql<number | null>`null`.as("payload_codec_version")
+          : // A summary keeps short strings exactly as stored, so the reader
+            // must still decode them. A preview it builds never decodes: the
+            // decoder only accepts a whole encoded string.
+            sql<number | null>`${source.payloadCodecVersion}`.as("payload_codec_version"),
     occurredAt: sql<Date>`${source.occurredAt}`.as("occurred_at"),
     clientEventId:
       payloadMode === "full"

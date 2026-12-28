@@ -27,7 +27,7 @@ import {
 } from "../src/sandbox/codemode-client";
 import { withCodemodeTokenEnvironment } from "../src/sandbox/codemode-token";
 import { ModalCommandStartPreDispatchUnavailableError } from "../src/sandbox/providers/modal-command-router-wire";
-import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session";
+import { RoutingMutationOutcomeUnknownError } from "../src/sandbox/routing/routing-session/errors";
 
 // Emulate the managed workspace beneath a private host directory. CI runners
 // are intentionally unprivileged and must never need to create /workspace.

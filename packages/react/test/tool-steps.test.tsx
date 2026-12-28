@@ -8,7 +8,8 @@ import { englishMessages } from "../src/messages/en";
 import { createOpenGeniText } from "../src/messages/runtime";
 import type { ToolCallItem } from "../src/timeline";
 import { toolDisplayName } from "../src/timeline/tool-display-name";
-import { genericToolIconKind, toolRowPresentation } from "../src/timeline/tool-presentation";
+import { genericToolIconKind } from "../src/timeline/tool-presentation/step-icons";
+import { toolRowPresentation } from "../src/timeline/tool-presentation";
 import { toolIcon } from "../src/timeline/tool-icon";
 import {
   BUILT_IN_TOOL_STEP_NAMES,

@@ -28,6 +28,7 @@ import {
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { createOpenGeniSlackBotInteractionClient } from "./slack-bot/create-client";
+import { slackChannelChatIsPrivate } from "./slack-interactions/channel-chat-access";
 import { runSlackFileUpload, SlackFileUploadClaimLostError } from "./slack-file-upload-flow";
 
 export const SLACK_TASK_FILE_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
@@ -72,6 +73,12 @@ export async function uploadSlackTaskFile(
       });
     }
     assertSlackTaskUploadTarget(interaction);
+    // Checked again before each Slack request, so also mid-upload.
+    if (await slackChannelChatIsPrivate(deps, interaction)) {
+      throw new HTTPException(403, {
+        message: "This chat is Only me, so its files stay in Opengeni",
+      });
+    }
     const home = await resolveSlackInstallationRoute(deps.db, interaction.slackTeamId);
     if (
       !home ||

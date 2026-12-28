@@ -23,11 +23,8 @@ import { McpPayloadTooLargeError, boundedMcpRequest } from "@opengeni/runtime/mc
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { ActionAuditProvenance } from "../http/disconnect-audit-actor";
-import {
-  ORGANIZATION_MCP_PATH,
-  mcpOAuthAuthenticateHeader,
-  resolveOrganizationMcpOAuthAccess,
-} from "../mcp-oauth";
+import { mcpOAuthAuthenticateHeader, resolveOrganizationMcpOAuthAccess } from "../mcp-oauth";
+import { ORGANIZATION_MCP_PATH } from "../http/oauth-paths";
 import { createSharedConnectionRateLimiter } from "../mcp/connection-rate-limit";
 import { handleMcpRequestWithClientAbort } from "../mcp/request-abort";
 import { createApiMcpTransport } from "../mcp/transport";

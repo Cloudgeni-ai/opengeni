@@ -13,13 +13,15 @@ import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import {
   SESSION_TURN_LIVE_STEP_TAIL,
   SESSION_TURN_STEP_PAGE_SIZE,
-  activeConversationTurn,
-  conversationFilterMode,
-  conversationTurnBounds,
   isConversationHistoryEvent,
-  REJOIN_STALL_TIMEOUT_MS,
-  useSessionEvents,
-} from "../src/hooks/use-session-events";
+} from "../src/hooks/use-session-events/step-stores";
+import {
+  activeConversationTurn,
+  conversationTurnBounds,
+} from "../src/hooks/use-session-events/turn-bounds";
+import { conversationFilterMode } from "../src/hooks/use-session-events/conversation-read";
+import { REJOIN_STALL_TIMEOUT_MS } from "../src/hooks/use-session-events/limits";
+import { useSessionEvents } from "../src/hooks/use-session-events";
 import { useSession } from "../src/hooks/use-session";
 import { PAGE_WAKE_GAP_MS } from "../src/hooks/page-wake";
 import { useTurnlessOutputGap } from "../src/hooks/turnless-output-gaps";
@@ -168,6 +170,17 @@ function keptBookkeeping(store: readonly SessionEvent[]): Set<string> {
   return kept;
 }
 
+/** A current server lets the event before a gap that holds no stored event cover it. */
+function coverStorageGaps(store: readonly SessionEvent[], page: readonly SessionEvent[]) {
+  return page.map((event, index) => {
+    const before = page[index + 1]?.sequence;
+    const next = store.find((row) => row.sequence > event.sequence)?.sequence;
+    return before !== undefined && next !== undefined && next > event.sequence + 1
+      ? { ...event, coveredThrough: next - 1 }
+      : event;
+  });
+}
+
 /** The server's filters: type include/exclude, presented calls, bounds, direction. */
 function serverRead(
   store: readonly SessionEvent[],
@@ -209,7 +222,7 @@ function serverRead(
       ? rows.slice(-limit)
       : rows.slice(0, limit);
   return {
-    events: page,
+    events: keptRows ? coverStorageGaps(store, page) : page,
     hasMore: rows.length > page.length,
     conversationFilter: server === "current" && presented ? 2 : null,
   };
@@ -734,6 +747,89 @@ describe("conversation-first session history", () => {
       } else {
         delete (document as { visibilityState?: unknown }).visibilityState;
       }
+    }
+  });
+
+  // A host pauses the stream itself with `enabled` (the native app does while
+  // it is in the background), so the page never counts as hidden.
+  test("re-enabling a paused stream joins the tip instead of replaying a long backlog", async () => {
+    jest.useRealTimers();
+    const store = longTurn({ start: 1, turnId: "T1", steps: 5 });
+    const live: SessionEvent[] = [];
+    const { client, streamCalls } = historyClient({
+      store: () => store,
+      live: () => live,
+      withPages: true,
+    });
+    const hook = await renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID, enabled }),
+      { enabled: true },
+    );
+    try {
+      await settle(60);
+      const before = store.at(-1)!.sequence;
+      await hook.rerender({ enabled: false });
+      expect(hook.result.current.connectionState).toBe("idle");
+      const answers = () =>
+        hook.result.current.timeline.flatMap((item) =>
+          item.kind === "agent-message" ? [item.text] : [],
+        );
+      expect(answers()).toEqual(["answer T1"]);
+
+      // Two long turns ran while the app was away.
+      const missed = [
+        ...longTurn({ start: before + 1, turnId: "T2", steps: 1_000 }),
+        ...longTurn({ start: before + 2_005, turnId: "T3", steps: 1_000 }),
+      ];
+      store.push(...missed);
+      live.push(...missed);
+      await hook.rerender({ enabled: true });
+      await settle(60);
+
+      const head = store.at(-1)!.sequence;
+      // Nothing of the backlog came through the stream: it opened at the head.
+      expect(streamCalls.slice(1)).toEqual([head]);
+      expect(answers()).toEqual(["answer T1", "answer T2", "answer T3"]);
+      expect(stepEvents(hook.result.current.events)).toHaveLength(0);
+      const sequences = hook.result.current.events.map((event) => event.sequence);
+      expect(sequences).toEqual([...new Set(sequences)].sort((a, b) => a - b));
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("re-enabling a paused stream replays a short gap once and in order", async () => {
+    jest.useRealTimers();
+    const store = longTurn({ start: 1, turnId: "T1", steps: 2 });
+    const live: SessionEvent[] = [];
+    const { client, streamCalls } = historyClient({
+      store: () => store,
+      live: () => live,
+      withPages: true,
+    });
+    const hook = await renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID, enabled }),
+      { enabled: true },
+    );
+    try {
+      await settle(60);
+      const before = store.at(-1)!.sequence;
+      await hook.rerender({ enabled: false });
+      const missed = longTurn({ start: before + 1, turnId: "T2", steps: 2 });
+      store.push(...missed);
+      live.push(...missed);
+      await hook.rerender({ enabled: true });
+      await settle(60);
+      expect(streamCalls.slice(1)).toEqual([before]);
+      const conversation = hook.result.current.events
+        .map((event) => event.sequence)
+        .filter((sequence) => sequence > before);
+      expect(conversation).toEqual([...new Set(conversation)].sort((a, b) => a - b));
+      expect(conversation.at(-1)).toBe(store.at(-1)!.sequence);
+    } finally {
+      await hook.unmount();
     }
   });
 
@@ -2400,6 +2496,45 @@ describe("turn bookkeeping in conversation history", () => {
     },
     HEAVY_TEST_TIMEOUT_MS,
   );
+
+  test("turns whose old technical events left the database read as before", async () => {
+    const all = [
+      ...failedStartTurn(1, "T0"),
+      ...modelTurn({ start: 6, turnId: "T1", calls: 0 }),
+      ...modelTurn({ start: 17, turnId: "T2", calls: 2 }),
+    ];
+    // What the storage pass leaves: usage rows, and requests of a turn that got no answer.
+    const moved = all.filter(
+      (event) =>
+        !event.type.startsWith("turn.startup.phase.") &&
+        (event.type !== "agent.model.request" || event.turnId === "T0"),
+    );
+    expect(moved.length).toBeLessThan(all.length - 10);
+    const { client } = historyClient({ store: () => moved, withPages: true });
+    const hook = await renderHook(
+      () => useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    try {
+      await settle();
+      // Only the turn with a tool call offers steps.
+      expect(stepMarkers(hook.result.current.timeline).map((marker) => marker.turnId)).toEqual([
+        "T2",
+      ]);
+      const rendered = await renderComponent(
+        <MessageTimeline items={hook.result.current.timeline} />,
+      );
+      try {
+        const text = rendered.container.textContent ?? "";
+        expect(text).toContain("answer T1");
+        expect(text).toMatch(/Model didn.t respond30\.0s/);
+      } finally {
+        await rendered.unmount();
+      }
+    } finally {
+      await hook.unmount();
+    }
+  });
 
   test("live bookkeeping joins its turn's steps once the model responded", async () => {
     const history = modelTurn({ start: 1, turnId: "T0", calls: 0 });

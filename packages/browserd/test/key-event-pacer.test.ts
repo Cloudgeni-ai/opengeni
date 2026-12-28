@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { keyEventPacer } from "../src/cdp-driver";
+import { keyEventPacer } from "../src/cdp-driver/keys";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

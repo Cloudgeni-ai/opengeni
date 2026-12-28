@@ -44,11 +44,6 @@ export type OrgToolServerToolFetcher = (input: {
 
 const cache = new Map<string, { expiresAt: number; value: OrgToolServerToolsResponse }>();
 
-/** Clears the in-memory cache (tests). */
-export function clearOrgToolServerToolsCache(): void {
-  cache.clear();
-}
-
 export const fetchOrgToolServerTools: OrgToolServerToolFetcher = async ({
   settings,
   url,

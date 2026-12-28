@@ -469,12 +469,9 @@ form: every curated Definition today is oauth2-only and already reviewed
 (Official), so starting or adding an account is a single click that redirects
 straight to the provider's own consent screen - that screen is the disclosure,
 not a local step. `apps/web/src/components/capabilities/use-api-integration-accounts.tsx`
-mints and preserves the exact instance key across a failed-start retry, owns
-the OAuth return path (`apiIntegrationOAuthReturnPath`/`pendingApiIntegrationOAuth`,
-matched by `definitionId` in the URL so one shared effect handles every
-provider's return regardless of how many rows are on screen), and performs
-callback preview/install for that exact instance before folding it into its
-provider row's Connected accounts block. A local step exists only for an
+mints and preserves the exact instance key across a failed-start retry; the API
+finishes the installation in the OAuth callback, and the account then shows in
+its provider row's Connected accounts block. A local step exists only for an
 *uncurated* Connector whose `oauth2` is not yet reviewed: one line naming the
 domain, rendered by the shared `quick-connect-dialog.tsx` described above.
 

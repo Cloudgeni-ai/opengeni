@@ -27,6 +27,10 @@ const NEW_ROUTES = [
     path: "/v1/workspaces/:workspaceId/sessions/:sessionId/viewers/:viewerId/heartbeat",
   },
   { method: "delete", path: "/v1/workspaces/:workspaceId/sessions/:sessionId/viewers/:viewerId" },
+  {
+    method: "post",
+    path: "/v1/workspaces/:workspaceId/sessions/:sessionId/viewers/:viewerId/renew-streams",
+  },
 ];
 
 // Extract the body of an app.<method>("<path>", async (c) => { … }) handler by
@@ -76,7 +80,7 @@ describe("P1.4 viewer/stream-capabilities route discipline", () => {
   }
 
   test("the mutating viewer handlers validate with parseRequestBody and an explicit 400, never a raw ZodError", () => {
-    for (const route of [NEW_ROUTES[1]!, NEW_ROUTES[2]!]) {
+    for (const route of [NEW_ROUTES[1]!, NEW_ROUTES[2]!, NEW_ROUTES[4]!]) {
       const body = handlerBody(sessionsRoute, route.method, route.path);
       expect(body).toContain("parseRequestBody(");
       expect(body).toContain("status: 400");
@@ -96,7 +100,10 @@ describe("P1.4 viewer/stream-capabilities route discipline", () => {
     // mint must pass the route's terminal:attach verdict, or every terminal
     // silently becomes read-only.
     const body = handlerBody(sessionsRoute, "post", NEW_ROUTES[1]!.path);
-    expect(body).toContain('requirePermission(grant, "terminal:attach")');
+    expect(body).toContain("terminal: wantTerminal,");
+    expect(sessionsRoute).toContain(
+      'if (planes.terminal) requirePermission(grant, "terminal:attach");',
+    );
     const mints = body.split("mintTerminalStream(").slice(1);
     expect(mints.length).toBeGreaterThanOrEqual(2);
     for (const mint of mints) {

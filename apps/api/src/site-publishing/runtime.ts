@@ -21,9 +21,8 @@ import {
   consumeSiteRuntimeRate,
   findSiteHostname,
   findSiteViewerSession,
-  getPublishedSite,
+  getPublishedSiteWithPublication,
   getSession,
-  getSitePublication,
   getSiteWorkspaceMemberPermissions,
   isSiteWorkspaceMember,
   claimSiteRuntimeReservationSweep,
@@ -98,12 +97,9 @@ export async function findSiteRuntimeHost(
   const record = await findSiteHostname(deps.db, label);
   if (!record || record.releasedAt !== null) return null;
   const scope = { accountId: record.accountId, workspaceId: record.workspaceId };
-  const [publication, site] = await Promise.all([
-    getSitePublication(deps.db, scope, record.siteId),
-    getPublishedSite(deps.db, scope, record.siteId),
-  ]);
-  if (!publication || !site || publication.label !== label) return null;
-  return { domain, label, hostname: siteHostname(label, domain), scope, publication, site };
+  const found = await getPublishedSiteWithPublication(deps.db, scope, record.siteId);
+  if (!found || found.publication.label !== label) return null;
+  return { domain, label, hostname: siteHostname(label, domain), scope, ...found };
 }
 
 /** The Site behind a host when it is served: 404 for no Site, 410 when not served. */

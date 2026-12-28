@@ -6,6 +6,7 @@ import { useOpenGeniText } from "../messages/runtime";
 import { OpenGeniContext } from "../session-context";
 import {
   isStoredImage,
+  readStoredFilePreviewUrl,
   useStoredFilePreview,
   useStoredFiles,
   type StoredFileSource,
@@ -102,6 +103,8 @@ function StoredImageThumbnail({ source, file }: { source: StoredFileSource; file
             download: t("composerMessages.downloadName", { name: file.filename }),
             close: t("composerMessages.close"),
           },
+          undefined,
+          (options) => readStoredFilePreviewUrl(source, file.id, options),
         )
       }
     >

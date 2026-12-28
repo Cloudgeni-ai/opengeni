@@ -300,6 +300,10 @@ export function runtimeEnvValues(
             env.OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED,
           ),
           valueEnv(
+            "OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED",
+            env.OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED,
+          ),
+          valueEnv(
             "OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID",
             env.OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID,
           ),

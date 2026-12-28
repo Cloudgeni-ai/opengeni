@@ -68,7 +68,10 @@ import {
   buildAuthorizationUrl,
 } from "../src/integrations/oauth-client/authorize-url";
 import { chooseMcpAuthorizeScopes } from "../src/integrations/oauth-client/scopes";
-import { preferredOAuthSelfRegistration } from "../src/integrations/oauth-client/client-registration";
+import {
+  clientForState,
+  preferredOAuthSelfRegistration,
+} from "../src/integrations/oauth-client/client-registration";
 import {
   DEFAULT_OAUTH_PROFILE,
   OFFICIAL_GMAIL_MCP_BASE_SCOPES,
@@ -336,6 +339,8 @@ function startFakeAuthorizationServer(
     authorizeKnownClientsOnly?: boolean;
     /** Answer dynamic registration with this client ID and auth method, without a secret. */
     registeredClient?: { clientId: string; tokenEndpointAuthMethod: string };
+    /** Register every client with this auth method and its own secret, whatever it asked for. */
+    registeredSecretMethod?: "client_secret_basic" | "client_secret_post";
   } = {},
 ): FakeAuthorizationServer {
   const tokenRequests: URLSearchParams[] = [];
@@ -398,9 +403,10 @@ function startFakeAuthorizationServer(
           );
         }
         const authMethod =
-          typeof registration.token_endpoint_auth_method === "string"
+          options.registeredSecretMethod ??
+          (typeof registration.token_endpoint_auth_method === "string"
             ? registration.token_endpoint_auth_method
-            : "none";
+            : "none");
         return Response.json(
           {
             client_id: `${origin}/registered-client/${registrations.length}`,
@@ -1728,6 +1734,16 @@ describe("connections routes", () => {
       (await rename(named.id, { label: "Other", expectedVersion: named.version + 5 })).status,
     ).toBe(409);
     expect((await rename(randomUUID(), { label: "Other" })).status).toBe(404);
+    // Any other update refuses a stale version too, and changes nothing.
+    const credential = { headers: { authorization: `Bearer ${randomUUID()}` } };
+    expect(
+      (await rename(named.id, { credential, expectedVersion: named.version + 5 })).status,
+    ).toBe(409);
+    const updated = await rename(named.id, { credential, expectedVersion: named.version });
+    expect(updated.status).toBe(200);
+    expect(((await updated.json()) as { connection: ConnectionMetadata }).connection.version).toBe(
+      named.version + 1,
+    );
     // Another person's own connection is not theirs to name.
     const other = {
       authorization: await bearer(workspace, "subject-b", [
@@ -2631,6 +2647,72 @@ describe("connections routes", () => {
     expect(
       await getConnectionMetadata(client.db, workspace.workspaceId, workspaceRow.id, "subject-a"),
     ).toMatchObject({ status: "active", subjectId: null, kind: "app_install" });
+  });
+
+  test("moving a shared connection's token endpoint needs a new credential", async () => {
+    if (!available) throw new Error("Shared connection retargeting requires PostgreSQL");
+    const workspace = await freshWorkspace();
+    const permissions: Permission[] = [
+      "connections:read",
+      "connections:write",
+      "capabilities:manage",
+    ];
+    await shared!
+      .admin`update workspace_memberships set permissions = ${shared!.admin.json(permissions)}
+        where workspace_id = ${workspace.workspaceId} and subject_id = 'subject-a'`;
+    const headers = {
+      authorization: await bearer(workspace, "subject-a", permissions),
+      "content-type": "application/json",
+    };
+    const memberHeaders = {
+      authorization: await bearer(workspace, "subject-b", [
+        "connections:read",
+        "connections:write",
+      ]),
+      "content-type": "application/json",
+    };
+    const url = `/v1/workspaces/${workspace.workspaceId}/connections`;
+    const tokenEndpoint = "https://login.example.test/token";
+    const credential = { access_token: "fixture-access", refresh_token: "fixture-refresh" };
+    const created = await app().request(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        providerDomain: "service.example.test",
+        kind: "oauth2",
+        credential,
+        metadata: { tokenEndpoint },
+      }),
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const id = ((await created.json()) as { connection: { id: string } }).connection.id;
+    const patch = async (as: Record<string, string>, body: Record<string, unknown>) =>
+      (
+        await app().request(`${url}/${id}`, {
+          method: "PATCH",
+          headers: as,
+          body: JSON.stringify(body),
+        })
+      ).status;
+
+    for (const field of ["tokenEndpoint", "token_endpoint"]) {
+      const moved = { metadata: { [field]: "https://elsewhere.example.test/token" } };
+      expect(await patch(memberHeaders, moved)).toBe(403);
+      expect(await patch(headers, moved)).toBe(400);
+    }
+    // Keeping the address, in either spelling, or leaving it out is an ordinary edit.
+    for (const metadata of [
+      { tokenEndpoint, displayName: "Renamed" },
+      { token_endpoint: tokenEndpoint },
+      { displayName: "Renamed again" },
+    ])
+      expect(await patch(memberHeaders, { metadata })).toBe(200);
+    expect(
+      await patch(headers, {
+        metadata: { tokenEndpoint: "https://moved.example.test/token" },
+        credential,
+      }),
+    ).toBe(200);
   });
 
   test("an oauth2 credential saved through the generic routes is bound to its own client", async () => {
@@ -5318,6 +5400,88 @@ describe("connections routes", () => {
       mcp.close();
       as.close();
     }
+  });
+
+  for (const authMethod of ["none", "client_secret_basic"] as const) {
+    test(`two people can sign in at once with different permissions (${authMethod})`, async () => {
+      if (!available) return;
+      const workspace = await freshWorkspace();
+      const as = startFakeAuthorizationServer({
+        clientIdMetadataDocumentSupported: false,
+        dcr: true,
+        scopesSupported: ["read", "write"],
+        tokenEndpointAuthMethodsSupported: [authMethod],
+        ...(authMethod === "none" ? {} : { registeredSecretMethod: authMethod }),
+      });
+      const mcp = startTestMcpServer({
+        requiredAuthorization: "Bearer mcp-access-token",
+        unauthorizedAuthenticateHeader: `Bearer resource_metadata="${as.url}/.well-known/oauth-protected-resource"`,
+      });
+      const start = async (subject: string, requestedScopes: string[]) => {
+        const response = await app().request(
+          `/v1/workspaces/${workspace.workspaceId}/connections/oauth/start`,
+          {
+            method: "POST",
+            headers: {
+              authorization: await bearer(workspace, subject, ["connections:write"]),
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              providerDomain: "shared-provider.example.com",
+              mcpUrl: mcp.url,
+              ownership: "personal",
+              requestedScopes,
+            }),
+          },
+        );
+        expect(response.status, await response.clone().text()).toBe(200);
+        return ((await response.json()) as { state: string }).state;
+      };
+      const finish = async (state: string) => {
+        const response = await publicApp(client.db).request(
+          `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(state)}`,
+        );
+        expect(response.status).toBe(302);
+        return response.headers.get("location");
+      };
+      try {
+        const first = await start("subject-a", ["read"]);
+        const second = await start("subject-b", ["read", "write"]);
+        expect(as.registrations).toHaveLength(2);
+
+        // Each sign-in finishes with the client it started with.
+        expect(await finish(first)).toContain("integration_oauth=success");
+        expect(await finish(second)).toContain("integration_oauth=success");
+        expect(as.tokenRequests).toHaveLength(2);
+        for (const index of [0, 1]) {
+          const clientId = `${as.url}/registered-client/${index + 1}`;
+          if (authMethod === "none") {
+            expect(as.tokenRequests[index]!.get("client_id")).toBe(clientId);
+            expect(as.tokenRequestAuthHeaders[index]).toBeNull();
+          } else {
+            const basic = atob(as.tokenRequestAuthHeaders[index]!.replace(/^Basic /u, ""));
+            expect(basic).toBe(`${clientId}:secret-${index + 1}`);
+          }
+        }
+      } finally {
+        mcp.close();
+        as.close();
+      }
+    });
+  }
+
+  test("a sign-in that never carried its replaced client's secret still asks to start again", async () => {
+    if (!available) return;
+    const state = {
+      clientRegistrationMethod: "dcr",
+      issuer: "https://replaced-client.example.test/",
+      authorizationServer: "https://replaced-client.example.test",
+      clientId: "replaced-client",
+      tokenEndpointAuthMethod: "client_secret_basic",
+    } as Parameters<typeof clientForState>[2];
+    await expect(clientForState(client.db, settings, state)).rejects.toThrow(
+      "OAuth client registration is no longer available",
+    );
   });
 
   test("oauth start replaces a stale DCR client when provider endpoints change", async () => {

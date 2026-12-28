@@ -87,24 +87,26 @@ import {
   publicListenerServesMetrics,
   registerPrometheusMetricsRoute,
 } from "./http/metrics-listener";
-import { readinessCatalogCheck, readinessChecks, runReadinessChecks } from "./http/readiness";
+import {
+  READINESS_PROBE_TIMEOUT_MS,
+  readinessCatalogCheck,
+  readinessChecks,
+  runReadinessChecks,
+} from "./http/readiness";
 import { registeredHandlerRoutePath } from "./http/registered-route-label";
 import { apiRequestBodyLimitBytes, installApiRequestGuards } from "./http/request-guards";
 import { installRequestCompletionLog } from "./http/request-log";
 import { replaceTrustedClientAddressHeader } from "./http/request-source";
 import { routeLabel } from "./http/route-labels";
 import { observeConnectAttemptTransition } from "./integration-connect-metrics";
+import { initializeInteractionRouteMetrics } from "./interaction-metrics";
 import { registerConnectCallbackReturns } from "./integrations/connect-callback-return";
 import { registerSlackInteractionRoutes } from "./integrations/slack-interactions/routes";
 import { registerTeamsBotRoutes } from "./integrations/teams-bot/routes";
 import { createVaultInteractionSecretsPort } from "./interaction-secrets-vault";
 import { registerManagedAuthHandler } from "./managed-auth-handler";
-import {
-  isMcpOAuthProtocolPostRequest,
-  isMcpOAuthResourcePath,
-  mcpOAuthBearerToken,
-  registerMcpOAuthRoutes,
-} from "./mcp-oauth";
+import { isMcpOAuthProtocolPostRequest, registerMcpOAuthRoutes } from "./mcp-oauth";
+import { isMcpOAuthResourcePath, mcpOAuthBearerToken } from "./http/oauth-paths";
 import { callingWorkspaceContentFlowGuard } from "./mcp/workspace-content-flow";
 import { createMessageNamedRepositoryResolver } from "./message-named-repositories";
 import { createDecisionCallService } from "./model-calls/decisions";
@@ -127,6 +129,7 @@ import { registerAppSyncRoutes } from "./routes/app-sync";
 import { registerAppTemplateRoutes } from "./routes/app-templates";
 import { registerAppWebhookRoutes } from "./routes/app-webhooks";
 import { registerAppearanceRoutes } from "./routes/appearance";
+import { registerKeyboardShortcutRoutes } from "./routes/keyboard-shortcuts";
 import { registerArtifactCatalogRoutes } from "./routes/artifact-catalog";
 import { registerAutomationTemplateRoutes } from "./routes/automation-templates";
 import { registerBillingRoutes } from "./routes/billing";
@@ -164,6 +167,7 @@ import { registerFeedbackRoutes } from "./routes/feedback";
 import { registerFileRoutes } from "./routes/files";
 import { registerGitHubRoutes } from "./routes/github";
 import { registerImageProxyRoutes } from "./routes/image-proxy";
+import { registerDecisionCardRoutes } from "./routes/decision-cards";
 import { registerInboxRoutes } from "./routes/inbox";
 import { registerInsightsRoutes } from "./routes/insights";
 import { registerInsightsUsageRoutes } from "./routes/insights-usage";
@@ -263,6 +267,7 @@ import {
   registerWorkspaceToolGatewayRoutes,
 } from "./routes/workspace-tool-gateway";
 import { registerWorkspaceRoutes } from "./routes/workspaces";
+import { API_INDEXING_WAIT, apiDocumentParserOptions } from "./document-reading";
 import { createApiSandboxClient, makeResumeBoxById } from "./sandbox/access";
 import { resolveSignedStateSecret } from "./signed-state-secret";
 
@@ -391,6 +396,8 @@ export function createAppComposition(
 
   assertManagedEmailTransportMetadata(managedEmailTransport);
 
+  initializeInteractionRouteMetrics(observability);
+
   // Connect attempt state lives in the db layer; count its committed
   // transitions with bounded provider/state labels (integration-connect-metrics).
   setConnectAttemptTransitionObserver((transition) =>
@@ -428,7 +435,7 @@ export function createAppComposition(
   let documentServices: DocumentServices | null = deps.documentServices ?? null;
 
   const getDocumentServices = () => {
-    documentServices ??= createDocumentServices(deps.settings);
+    documentServices ??= createDocumentServices(deps.settings, {}, apiDocumentParserOptions());
     return documentServices;
   };
 
@@ -487,6 +494,8 @@ export function createAppComposition(
         documentId,
         getDocumentServices(),
         { viewerSubjectId: authoritySubjectId },
+        crypto.randomUUID(),
+        { wait: API_INDEXING_WAIT, lastTry: true },
       );
       if (
         document.authorityKind !== authorityKind ||
@@ -887,6 +896,8 @@ export function createAppComposition(
 
   registerAppearanceRoutes(app, routeDeps);
 
+  registerKeyboardShortcutRoutes(app, routeDeps);
+
   registerModelPickerPreferencesRoutes(app, routeDeps);
 
   registerAccountDeletionRoutes(app, routeDeps);
@@ -916,18 +927,23 @@ export function createAppComposition(
   // Kept across probes; dependencies are read when a probe runs, as before.
   const catalogReady = readinessCatalogCheck(deps);
   app.get("/readyz", async (c) => {
-    const result = await runReadinessChecks(readinessChecks(deps, catalogReady), 2_000);
+    const result = await runReadinessChecks(
+      readinessChecks(deps, catalogReady),
+      READINESS_PROBE_TIMEOUT_MS,
+    );
     return c.json(result, result.ok ? 200 : 503);
   });
 
   app.get("/traffic-readyz", async (c) => {
     const { db } = readinessChecks(deps, catalogReady);
-    const result = await runReadinessChecks({ db }, 2_000);
+    const result = await runReadinessChecks({ db }, READINESS_PROBE_TIMEOUT_MS);
     return c.json(result, result.ok ? 200 : 503);
   });
 
   if (publicListenerServesMetrics(deps.settings)) {
-    registerPrometheusMetricsRoute(app, observability, () =>
+    registerPrometheusMetricsRoute(
+      app,
+      observability,
       automationRunMetrics(deps.db, deps.settings),
     );
   }
@@ -1150,6 +1166,7 @@ export function createAppComposition(
   // they register before the session module's fail-closed middleware, which
   // only classifies the session module's own paths.
   registerInboxRoutes(app, routeDeps);
+  registerDecisionCardRoutes(app, routeDeps);
 
   registerSessionRoutes(app, routeDeps);
 

@@ -1,0 +1,354 @@
+{{- if not .Values.pgbouncer.enabled }}
+{{- include "opengeni.pgbouncer.removalGuard" . }}
+{{- else }}
+{{- $values := .Values.pgbouncer }}
+{{- $directory := "/run/pgbouncer" }}
+{{- $priorityClassName := include "opengeni.priorityClassName" (dict "root" . "explicit" $values.priorityClassName "tier" "durable") }}
+{{- if lt (int $values.terminationGracePeriodSeconds) 60 }}
+{{- fail "pgbouncer.terminationGracePeriodSeconds must be at least 60: clients need that long to move to the next pod" }}
+{{- end }}
+{{- $replicas := max 1 (int $values.replicas) }}
+{{- /* A rollout runs one pod more. When PostgreSQL has no connection left for it,
+its clients' transactions fail, so refuse the setup here. */}}
+{{- if .Values.postgres.enabled }}
+{{- $given := regexFind "max_connections=[0-9]+" (join " " .Values.postgres.args) | trimPrefix "max_connections=" }}
+{{- $available := int (.Values.postgres.parameters.max_connections | default $given | default 100) }}
+{{- $reserve := max 2 (div (add (int $values.poolSize) 7) 8) }}
+{{- $needed := mul (add1 $replicas) (add (int $values.poolSize) $reserve) }}
+{{- if lt $available (int $needed) }}
+{{- fail (printf "pgbouncer.poolSize=%d with pgbouncer.replicas=%d needs up to %d PostgreSQL connections during a rollout, before Temporal and other direct connections, but postgres allows %d: raise postgres.parameters.max_connections (which restarts PostgreSQL) or lower the pool size" (int $values.poolSize) $replicas (int $needed) $available) }}
+{{- end }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "opengeni.fullname" . }}-pgbouncer
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+spec:
+  replicas: {{ $replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # The next pod serves before this one asks its clients to move.
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "opengeni.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: pgbouncer
+  template:
+    metadata:
+      labels:
+        {{- include "opengeni.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: pgbouncer
+      {{- if .Values.secret.create }}
+      annotations:
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ int $values.terminationGracePeriodSeconds }}
+      {{- if $priorityClassName }}
+      priorityClassName: {{ $priorityClassName | quote }}
+      {{- end }}
+      # Both containers run as one user: the pooler's admin console admits only
+      # its own user id, over a socket in the shared directory.
+      securityContext:
+        {{- toYaml $values.podSecurityContext | nindent 8 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: pgbouncer
+          image: {{ printf "%s:%s%s" $values.image.repository $values.image.tag (ternary (printf "@%s" $values.image.digest) "" (ne $values.image.digest "")) | quote }}
+          imagePullPolicy: {{ $values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml $values.securityContext | nindent 12 }}
+          # The agent writes the configuration, then the pooler starts.
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until [ -e {{ $directory }}/pgbouncer.ini ]; do sleep 0.2; done
+              exec pgbouncer {{ $directory }}/pgbouncer.ini
+          ports:
+            - name: postgres
+              containerPort: {{ int $values.port }}
+          startupProbe:
+            tcpSocket:
+              port: postgres
+            periodSeconds: 1
+            failureThreshold: 60
+          livenessProbe:
+            tcpSocket:
+              port: postgres
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          lifecycle:
+            preStop:
+              # Holds the stop signal back. The agent moves the clients to the next
+              # pod and then shuts the pooler down, which ends this container and
+              # this wait. The signal is only for an agent that could not.
+              exec:
+                command: ["sleep", {{ sub (int $values.terminationGracePeriodSeconds) 10 | quote }}]
+          {{- with $values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: run
+              mountPath: {{ $directory }}
+            {{- if $values.serverCaSecret }}
+            - name: server-ca
+              mountPath: /etc/pgbouncer-server-ca
+              readOnly: true
+            {{- end }}
+            {{- if $values.clientTlsSecret }}
+            - name: client-tls
+              mountPath: /etc/pgbouncer-client-tls
+              readOnly: true
+            {{- end }}
+        # Configuration, password rotation, draining and metrics
+        # (packages/db/src/pooler-agent.ts).
+        - name: agent
+          image: {{ include "opengeni.image" (dict "root" . "image" .Values.api.image) | quote }}
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          securityContext:
+            {{- toYaml $values.securityContext | nindent 12 }}
+          command:
+            - bun
+            - packages/db/src/pooler-agent.ts
+          ports:
+            - name: metrics
+              containerPort: {{ int $values.metricsPort }}
+          env:
+            {{- if .Values.postgres.enabled }}
+            {{- include "opengeni.embeddedDatabaseUrlEnv" . | nindent 12 }}
+            {{- else }}
+            - name: OPENGENI_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "opengeni.secretName" . }}
+                  key: OPENGENI_DATABASE_URL
+            {{- end }}
+            {{- with include "opengeni.databasePasswordFiles.env" . }}{{ . | nindent 12 }}{{- end }}
+            - name: OPENGENI_POOLER_DIRECTORY
+              value: {{ $directory }}
+            - name: OPENGENI_POOLER_PORT
+              value: {{ int $values.port | quote }}
+            - name: OPENGENI_POOLER_METRICS_PORT
+              value: {{ int $values.metricsPort | quote }}
+            - name: OPENGENI_POOLER_POOL_SIZE
+              value: {{ int $values.poolSize | quote }}
+            - name: OPENGENI_POOLER_MAX_CLIENT_CONNECTIONS
+              value: {{ int $values.maxClientConnections | quote }}
+            - name: OPENGENI_POOLER_MAX_PREPARED_STATEMENTS
+              value: {{ int $values.maxPreparedStatements | quote }}
+            # A stopping pod waits here until another one answers. The rest of the
+            # time is for moving the clients and for transactions that still run.
+            - name: OPENGENI_POOLER_SERVICE_ADDRESS
+              value: {{ printf "%s-pgbouncer:%d" (include "opengeni.fullname" .) (int $values.port) | quote }}
+            - name: OPENGENI_POOLER_NEXT_POOLER_WAIT_MS
+              value: {{ mul 1000 (sub (int $values.terminationGracePeriodSeconds) 30) | quote }}
+            - name: OPENGENI_POOLER_SERVER_LIFETIME_SECONDS
+              value: {{ int $values.serverLifetimeSeconds | quote }}
+            - name: OPENGENI_POOLER_SERVER_IDLE_TIMEOUT_SECONDS
+              value: {{ int $values.serverIdleTimeoutSeconds | quote }}
+            {{- if $values.serverCaSecret }}
+            - name: OPENGENI_POOLER_SERVER_CA_FILE
+              value: /etc/pgbouncer-server-ca/{{ $values.serverCaKey }}
+            # The agent checks the login's password over the same connection.
+            - name: NODE_EXTRA_CA_CERTS
+              value: /etc/pgbouncer-server-ca/{{ $values.serverCaKey }}
+            {{- end }}
+            {{- if $values.clientTlsSecret }}
+            - name: OPENGENI_POOLER_CLIENT_CERTIFICATE_FILE
+              value: /etc/pgbouncer-client-tls/tls.crt
+            - name: OPENGENI_POOLER_CLIENT_KEY_FILE
+              value: /etc/pgbouncer-client-tls/tls.key
+            {{- end }}
+          # Answers only while the pooler's console does.
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 5
+            timeoutSeconds: 3
+          {{- with $values.agentResources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: run
+              mountPath: {{ $directory }}
+            {{- if $values.serverCaSecret }}
+            - name: server-ca
+              mountPath: /etc/pgbouncer-server-ca
+              readOnly: true
+            {{- end }}
+            {{- with include "opengeni.databasePasswordFiles.volumeMount" . }}{{ . | nindent 12 }}{{- end }}
+      volumes:
+        # Holds the login's password, so it never reaches a disk.
+        - name: run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- with include "opengeni.databasePasswordFiles.volume" . }}{{ . | nindent 8 }}{{- end }}
+        {{- if $values.serverCaSecret }}
+        - name: server-ca
+          secret:
+            secretName: {{ $values.serverCaSecret | quote }}
+            defaultMode: 0444
+        {{- end }}
+        {{- if $values.clientTlsSecret }}
+        - name: client-tls
+          secret:
+            secretName: {{ $values.clientTlsSecret | quote }}
+            defaultMode: 0444
+        {{- end }}
+      {{- if gt $replicas 1 }}
+      # One lost node should not take every pooler.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: pgbouncer
+      {{- end }}
+      {{- with $values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "opengeni.fullname" . }}-pgbouncer
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "opengeni.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+  ports:
+    - name: postgres
+      port: {{ int $values.port }}
+      targetPort: postgres
+      protocol: TCP
+    - name: metrics
+      port: {{ int $values.metricsPort }}
+      targetPort: metrics
+      protocol: TCP
+{{- if gt $replicas 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "opengeni.fullname" . }}-pgbouncer
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "opengeni.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: pgbouncer
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "opengeni.fullname" . }}-pgbouncer
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "opengeni.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: pgbouncer
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: api
+        - podSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+            matchExpressions:
+              - key: opengeni.ai/worker-role
+                operator: Exists
+        # A stopping pooler checks that another one answers.
+        - podSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: pgbouncer
+      ports:
+        - protocol: TCP
+          port: {{ int $values.port }}
+    {{- with .Values.networkPolicy.monitoring }}
+    - from:
+        - namespaceSelector:
+            {{- toYaml .namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .podSelector | nindent 12 }}
+      ports:
+        - protocol: TCP
+          port: {{ int $values.metricsPort }}
+    {{- end }}
+{{- end }}
+{{- if and ((.Values.observability).serviceMonitor).enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1") }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "opengeni.fullname" . }}-pgbouncer
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+    {{- with ((.Values.observability).serviceMonitor).labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with ((.Values.observability).serviceMonitor).annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "opengeni.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: pgbouncer
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ ((.Values.observability).serviceMonitor).interval | default "30s" | quote }}
+      scrapeTimeout: {{ ((.Values.observability).serviceMonitor).scrapeTimeout | default "10s" | quote }}
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+        - sourceLabels: [__meta_kubernetes_service_label_app_kubernetes_io_instance]
+          targetLabel: release
+{{- end }}
+{{- end }}

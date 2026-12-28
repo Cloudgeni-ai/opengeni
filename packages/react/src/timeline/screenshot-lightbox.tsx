@@ -1,4 +1,10 @@
-import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, XIcon } from "lucide-react";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  DownloadIcon,
+  LoaderCircleIcon,
+  XIcon,
+} from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   createContext,
@@ -8,6 +14,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -19,6 +26,7 @@ import {
   ZoomControls,
   ZoomPanSurface,
 } from "../components/zoom-pan-image";
+import { saveBlob } from "../app/lib/save-blob";
 import { cn } from "../lib/cn";
 import { isTextEntryTarget } from "../lib/keyboard-targets";
 import { ModalLayer } from "../lib/modal-layer";
@@ -40,6 +48,13 @@ const DialogContainedPortal = containedPortal(Dialog.Portal);
    `useLightbox().open(src)`.
    -------------------------------------------------------------------------- */
 
+/**
+ * Reads a link that works now. The links to stored images are signed and run
+ * out within minutes, long before the page showing them closes. `refresh`
+ * asks for a new one, because the last one didn't load.
+ */
+export type LightboxImageLink = (options: { refresh: boolean }) => Promise<string>;
+
 type LightboxController = {
   open: (
     src: string,
@@ -49,6 +64,7 @@ type LightboxController = {
     downloadFilename?: string,
     controlLabels?: LightboxControlLabels,
     releaseSource?: () => void,
+    link?: LightboxImageLink,
   ) => void;
 };
 
@@ -69,6 +85,8 @@ export type LightboxGalleryImage = {
   src: string;
   caption?: string | undefined;
   label?: string | undefined;
+  /** Replaces `src` once it has run out. */
+  link?: LightboxImageLink | undefined;
   /** Releases a source owned by this load, such as an object URL. */
   release?: (() => void) | undefined;
 };
@@ -203,15 +221,22 @@ export function LightboxProvider({ children }: { children: ReactNode }) {
   return <LightboxRoot>{children}</LightboxRoot>;
 }
 
+type OpenLightboxImage = {
+  /** The opening or paging that showed this image, so late answers never reach the next one. */
+  id: number;
+  src: string;
+  caption?: string;
+  label: string;
+  downloadFilename?: string;
+  controlLabels?: LightboxControlLabels;
+  link?: LightboxImageLink;
+  /** Set once the first link didn't load. */
+  renewed?: { attempt: number; src?: string; state: "loading" | "shown" | "failed" };
+};
+
 function LightboxRoot({ children }: { children: ReactNode }) {
   const t = useOpenGeniText();
-  const [state, setState] = useState<{
-    src: string;
-    caption?: string;
-    label: string;
-    downloadFilename?: string;
-    controlLabels?: LightboxControlLabels;
-  } | null>(null);
+  const [state, setState] = useState<OpenLightboxImage | null>(null);
   const [tokenSource, setTokenSource] = useState<HTMLElement | null>(null);
   const sourceOwner = useMemo(() => createLightboxSourceOwner(), []);
   const portalStyle = usePortalTokenStyle(tokenSource);
@@ -227,6 +252,8 @@ function LightboxRoot({ children }: { children: ReactNode }) {
   const pressedBackdrop = useRef(false);
   // Each image opens fitted; paging to the next one starts fitted again.
   const zoom = useZoomPan(state?.src ?? "");
+  const renewed = state?.renewed;
+  const shownSrc = renewed?.src ?? state?.src ?? "";
   useZoomPanShortcuts(zoom, state !== null);
 
   const registry = useMemo<LightboxGalleryRegistry>(
@@ -287,17 +314,20 @@ function LightboxRoot({ children }: { children: ReactNode }) {
       downloadFilename?: string,
       controlLabels?: LightboxControlLabels,
       releaseSource?: () => void,
+      link?: LightboxImageLink,
     ) => {
       const token = ++generation.current;
       sourceOwner.replace(releaseSource);
       setTokenSource(source ?? null);
       setGallery(null);
       setState({
+        id: token,
         src,
         label,
         ...(caption ? { caption } : {}),
         ...(downloadFilename ? { downloadFilename } : {}),
         ...(controlLabels ? { controlLabels } : {}),
+        ...(link ? { link } : {}),
       });
       if (source) discoverGallery(source, token);
     },
@@ -332,10 +362,12 @@ function LightboxRoot({ children }: { children: ReactNode }) {
           setState((previous) =>
             previous
               ? {
+                  id: token,
                   src: image.src,
                   label: image.label ?? previous.label,
                   ...(image.caption ? { caption: image.caption } : {}),
                   ...(previous.controlLabels ? { controlLabels: previous.controlLabels } : {}),
+                  ...(image.link ? { link: image.link } : {}),
                 }
               : previous,
           );
@@ -345,6 +377,42 @@ function LightboxRoot({ children }: { children: ReactNode }) {
     },
     [gallery, sourceOwner],
   );
+
+  /** Loads the open image again, with a new link when it has one. */
+  const reload = () => {
+    if (!state) return;
+    const { id, link, src } = state;
+    const attempt = (state.renewed?.attempt ?? 0) + 1;
+    const settle = (next: Omit<NonNullable<OpenLightboxImage["renewed"]>, "attempt">) =>
+      setState((current) =>
+        current?.id === id ? { ...current, renewed: { ...next, attempt } } : current,
+      );
+    if (!link) {
+      settle({ src, state: "shown" });
+      return;
+    }
+    settle({ state: "loading" });
+    link({ refresh: true }).then(
+      (fresh) => settle({ src: fresh, state: "shown" }),
+      () => settle({ state: "failed" }),
+    );
+  };
+
+  const onImageError = () => {
+    if (!state) return;
+    const { id } = state;
+    // A link that ran out is replaced once without a word; after that the person decides.
+    if (state.link && !state.renewed) {
+      reload();
+      return;
+    }
+    // The image can still fail while the closed viewer fades out; that must not open it again.
+    setState((current) =>
+      current?.id === id
+        ? { ...current, renewed: { attempt: 0, ...current.renewed, state: "failed" } }
+        : current,
+    );
+  };
 
   const galleryOpen = state !== null && gallery !== null;
   useEffect(() => {
@@ -456,13 +524,36 @@ function LightboxRoot({ children }: { children: ReactNode }) {
                       >
                         <div className="relative min-h-0 w-full flex-1">
                           {/* A plain <img>: this SDK is framework-agnostic, with no host Image component. */}
-                          <ZoomPanSurface
-                            controller={zoom}
-                            src={state.src}
-                            alt={state.caption ?? state.label}
-                            onBackdropClick={close}
-                            imageClassName="rounded-og-md border border-white/10 shadow-og-lg"
-                          />
+                          {renewed?.state === "failed" ? (
+                            <div
+                              role="alert"
+                              className="flex size-full flex-col items-center justify-center gap-4 text-center text-og-base text-white/80"
+                            >
+                              {t("timeline.screenshotLightbox.couldntLoad")}
+                              <button
+                                type="button"
+                                onClick={reload}
+                                className={cn(ROUND_BUTTON, "h-9 px-4 text-og-sm")}
+                              >
+                                {t("retryButton.tryAgain")}
+                              </button>
+                            </div>
+                          ) : renewed?.state === "loading" ? (
+                            <LoaderCircleIcon
+                              aria-hidden="true"
+                              className="absolute inset-0 m-auto size-6 animate-og-spin text-white/55"
+                            />
+                          ) : (
+                            <ZoomPanSurface
+                              key={`${state.id}:${renewed?.attempt ?? 0}`}
+                              controller={zoom}
+                              src={shownSrc}
+                              alt={state.caption ?? state.label}
+                              onBackdropClick={close}
+                              onError={onImageError}
+                              imageClassName="rounded-og-md border border-white/10 shadow-og-lg"
+                            />
+                          )}
                         </div>
                         <ZoomControls
                           controller={zoom}
@@ -501,7 +592,9 @@ function LightboxRoot({ children }: { children: ReactNode }) {
                         )}
                       </figure>
                       <ScreenshotLightboxControls
-                        src={state.src}
+                        key={`controls:${state.id}:${renewed?.attempt ?? 0}`}
+                        src={shownSrc}
+                        link={state.link}
                         downloadFilename={state.downloadFilename}
                         controlLabels={state.controlLabels}
                       />
@@ -553,26 +646,68 @@ function LightboxStepButton({
   );
 }
 
+/**
+ * Saves a stored image as a file. Storage is another origin, where a browser
+ * opens a linked image instead of saving it, so the bytes are read first. They
+ * never come from the browser's cache: the thumbnail's copy was read without
+ * permission for the page to use its bytes. Storage that doesn't give that
+ * permission shows the image in a new tab, so the app stays open.
+ */
+async function downloadImage(link: LightboxImageLink, filename: string): Promise<void> {
+  for (const refresh of [false, true]) {
+    const url = await link({ refresh });
+    const response = await fetch(url, { cache: "no-store" }).catch(() => null);
+    if (!response) {
+      if (!navigator.onLine) break;
+      window.open(url, "_blank", "noopener");
+      return;
+    }
+    if (response.ok) return saveBlob(await response.blob(), filename);
+  }
+  throw new Error("The image could not be downloaded.");
+}
+
 /** @internal Exact controls rendered by an open screenshot lightbox. */
 export function ScreenshotLightboxControls({
   src,
+  link,
   downloadFilename,
   controlLabels,
 }: {
   src: string;
+  link?: LightboxImageLink | undefined;
   downloadFilename?: string | undefined;
   controlLabels?: LightboxControlLabels | undefined;
 }) {
   const t = useOpenGeniText();
+  const [download, setDownload] = useState<"idle" | "starting" | "failed">("idle");
+  // The image can stay open long after its link ran out, so a download reads the link first.
+  const startDownload = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!link || !downloadFilename) return;
+    event.preventDefault();
+    if (download === "starting") return;
+    setDownload("starting");
+    downloadImage(link, downloadFilename).then(
+      () => setDownload("idle"),
+      () => setDownload("failed"),
+    );
+  };
   return (
     <div
       data-lightbox-controls
       className="absolute right-3 top-3 z-10 flex items-center gap-2 sm:right-6 sm:top-6"
     >
+      {download === "failed" ? (
+        <span role="alert" className="text-og-sm text-white/80">
+          {t("timeline.screenshotLightbox.couldntDownload")}
+        </span>
+      ) : null}
       {downloadFilename ? (
         <a
           href={src}
           download={downloadFilename}
+          onClick={startDownload}
+          aria-busy={download === "starting" || undefined}
           className={cn(ROUND_BUTTON, "size-9")}
           aria-label={
             controlLabels?.download ??

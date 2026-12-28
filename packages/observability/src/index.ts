@@ -46,7 +46,6 @@ export {
   type OrgAgentCredentialOutcome,
   type OrgAgentCredentialSource,
   type OrgAgentPublishMoveOutcome,
-  type OrgAgentResolveOutcome,
 } from "./org-agent-metrics";
 export { failureDiagnostic, fatalErrorLogCause } from "./failure-diagnostic";
 export { createLogThrottle, type LogThrottle } from "./log-throttle";
@@ -103,8 +102,18 @@ export {
 } from "./cpu-sampling";
 export * from "./default-metrics";
 export {
+  installEventLoopBlockLog,
+  markEventLoopStep,
+  runInEventLoopSlices,
+  trackEventLoopStep,
+  watchEventLoopBlocks,
+  type EventLoopBlock,
+} from "./event-loop-steps";
+export {
   type InteractionOperationMetricObservation,
   interactionOperationMetricObserver,
+  initializeInteractionOfflineMetrics,
+  INTERACTION_MACHINE_GROUPS,
   type InteractionAuthMetricObservation,
   interactionAuthMetricObserver,
   type InteractionInterventionMetricObservation,
@@ -126,7 +135,9 @@ export {
 } from "./sandbox-operation-metrics";
 export {
   type StartupDependencyRetryEvent,
+  type StartupDependencyWaitingEvent,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
 } from "./startup-dependencies";
 export * from "./telemetry-keys";
 export {

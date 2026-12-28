@@ -32,7 +32,7 @@ import type { Settings } from "@opengeni/config";
 import { type ObjectStorage } from "@opengeni/storage";
 import { objectStorageForSandboxDownloads } from "./file-resources";
 import { resolveShellPlacement } from "./shell-placement";
-import type { ResumedTurnSandbox } from "../../sandbox-resume";
+import type { ResumedTurnSandbox } from "../../sandbox-resume/services";
 
 const UPLOAD_INTENT_TTL_MS = 60 * 60_000;
 /** Stored texts this attempt keeps in memory for repeated reads. */

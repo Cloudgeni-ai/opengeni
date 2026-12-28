@@ -30,7 +30,6 @@ import {
 
 export const SESSION_EVENT_MCP_MAX_BYTES = 64 * 1024;
 export const SESSION_EVENT_MCP_FIELD_MAX_CHARS = 4_000;
-export const DEFAULT_SESSION_DETAIL_CHARS = 6_000;
 export const SESSION_DETAIL_MCP_MAX_BYTES = 64 * 1024;
 export const RIG_DETAIL_MCP_MAX_BYTES = 64 * 1024;
 
@@ -693,30 +692,6 @@ export function boundSessionDetailMcp(
     throw new RangeError(`session_get projection exceeds its ${maxBytes}-byte envelope`);
   }
   return result;
-}
-
-/** @deprecated use boundSessionDetailMcp for the actual MCP response. */
-export function capSessionDetail<T extends { metadata?: unknown; initialMessage?: unknown }>(
-  session: T,
-  perFieldChars: number = DEFAULT_SESSION_DETAIL_CHARS,
-): T {
-  let changed = false;
-  const out: T = { ...session };
-  if (session.metadata !== undefined) {
-    const capped = capPayloadValue(session.metadata, perFieldChars);
-    if (capped !== session.metadata) {
-      (out as { metadata?: unknown }).metadata = capped;
-      changed = true;
-    }
-  }
-  if (typeof session.initialMessage === "string" && session.initialMessage.length > perFieldChars) {
-    (out as { initialMessage?: unknown }).initialMessage = clampString(
-      session.initialMessage,
-      perFieldChars,
-    );
-    changed = true;
-  }
-  return changed ? out : session;
 }
 
 /** Bounded current definition plus compact-by-query historical rig summaries. */
