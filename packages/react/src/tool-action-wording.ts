@@ -58,7 +58,17 @@ const COUNTED_TITLES = {
 const COUNTED_TITLE =
   /^(Move|Remove|Update) ([\d,]+) (message|conversation)s?( (?:to|from) Trash)?$/;
 
-function writtenTitle(t: OpenGeniText, title: string): string | undefined {
+/** Gmail's tools with a title about emails; another service's messages can be chat messages. */
+const EMAIL_TOOL =
+  /^(batch_modify_messages|(modify|label|unlabel|trash|restore)_(message|thread))$/;
+
+function writtenTitle(
+  t: OpenGeniText,
+  toolName: string | undefined,
+  title: string,
+): string | undefined {
+  if (toolName && / (messages?|conversations?)\b/.test(title) && !EMAIL_TOOL.test(leaf(toolName)))
+    return undefined;
   if (Object.hasOwn(WRITTEN_TITLES, title))
     return t(WRITTEN_TITLES[title as keyof typeof WRITTEN_TITLES]);
   const counted = COUNTED_TITLE.exec(title);
@@ -93,7 +103,7 @@ export function toolActionTitleInWords(
   toolName: string | undefined,
   title: string | undefined,
 ): string | undefined {
-  return toolActionTitle(t, toolName) ?? (title && writtenTitle(t, title)) ?? title;
+  return toolActionTitle(t, toolName) ?? (title && writtenTitle(t, toolName, title)) ?? title;
 }
 
 /**

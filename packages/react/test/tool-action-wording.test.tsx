@@ -269,6 +269,8 @@ test("every title the server writes for Gmail can be translated, and reads the s
         .map(([key, value]) => [key, `[${value}]`]),
     ),
   });
+  for (const { toolName, title } of GMAIL_TITLES)
+    expect(toolActionTitleInWords(marked, `gmail__${toolName}`, title)).toStartWith("[");
   for (const title of titles) {
     // A number keeps the word after it on its line.
     expect(toolActionTitleInWords(english, undefined, title).replaceAll("\u00a0", " ")).toBe(title);
@@ -283,6 +285,7 @@ test("a Gmail action reads in the host's language on its card and in the line af
     messages: {
       ...NORWEGIAN,
       "toolActionReview.title.deleteDraft": "Slett e-postutkast",
+      "toolActionReview.title.updateMessages": "Oppdater e-poster",
       "toolActionReview.title.trashMessageCount_one": "Flytt {number} e-post til papirkurven",
       "toolActionReview.title.trashMessageCount_other": "Flytt {number} e-poster til papirkurven",
     },
@@ -308,6 +311,10 @@ test("a Gmail action reads in the host's language on its card and in the line af
   );
   expect(card.title).toBe("Slett e-postutkast");
   expect(wordedToolActionReview(card, t).title).toBe("Slett e-postutkast");
+  // Another service's messages aren't emails, though its tool's name reads the same.
+  expect(toolActionTitleInWords(t, "teams__update_messages", "Update messages")).toBe(
+    "Update messages",
+  );
   // Anything else stays as it was saved, also when it only begins alike.
   for (const title of ["Move 2 messages to Archive", "Update 2 labels", "Send email to Kari", ""])
     expect(toolActionTitleInWords(t, undefined, title)).toBe(title);
