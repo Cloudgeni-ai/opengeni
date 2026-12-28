@@ -64,10 +64,11 @@ const MICROPHONE_WAITS_FOR_PERSON: ReadonlySet<SessionRealtimeControllerSnapshot
   new Set(["permission_denied", "device_not_found", "device_unavailable", "acquisition_failed"]);
 
 /**
- * The longest "End call" that a phone row has room for beside other words, in
- * characters. A longer translation shows its icon alone there.
+ * The longest "End call" that a phone row has room for beside its other
+ * controls, in characters. The English one just fits on a 390px screen; a
+ * longer translation shows its icon alone there.
  */
-const LONG_END_LABEL = 12;
+const LONG_END_LABEL = "End call".length;
 
 export function RealtimeVoiceControl(props: {
   snapshot: SessionRealtimeControllerSnapshot;
@@ -245,6 +246,8 @@ export function RealtimeVoiceControl(props: {
         : startFailed
           ? t("realtime.realtimeControl.tryVoiceAgain")
           : t("realtime.realtimeControl.startVoice");
+  // The word on the button; its accessible name says which call it is.
+  const shownLabel = cancelsStart ? t("composerMessages.cancel") : mainLabel;
   const runMainAction = retryIsMain ? props.onRetry : modeOwned ? props.onStop : props.onStart;
   const onPrepare = props.onPrepare;
   const prepareStart = useCallback(() => {
@@ -356,11 +359,12 @@ export function RealtimeVoiceControl(props: {
       aria-label={t("realtime.realtimeControl.realtimeVoice")}
       data-picker-side={props.menuSide ?? "top"}
       data-model-menu={modelMenu}
+      data-attached-voice-menu={showAttachedModelMenu && !desktopOnlyModelMenu ? "" : undefined}
       data-call-open={modeOwned ? "" : undefined}
       data-reconnecting={showReconnecting ? "" : undefined}
       data-live-notice={liveNotice}
       data-voice-menu-open={pickerOpen ? "" : undefined}
-      data-long-end-label={endsCall && mainLabel.length > LONG_END_LABEL ? "" : undefined}
+      data-long-end-label={endsCall && shownLabel.length > LONG_END_LABEL ? "" : undefined}
       className={cn(
         "og-realtime-control inline-flex shrink-0 items-center",
         // The call's own controls (mutes and End call) sit together in one
@@ -675,7 +679,7 @@ export function RealtimeVoiceControl(props: {
                 but drop the visible word, so the call never pushes Send out. */}
             {endsCall ? (
               <span aria-hidden className="og-realtime-end-label max-[359.98px]:hidden">
-                {cancelsStart ? t("composerMessages.cancel") : mainLabel}
+                {shownLabel}
               </span>
             ) : null}
           </motion.button>

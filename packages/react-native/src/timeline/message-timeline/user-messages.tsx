@@ -151,6 +151,8 @@ export function UserMessageRow({
           <MessageBody
             onTap={context.screenReader ? undefined : () => setRevealed((open) => !open)}
             style={{
+              // A long list item asks for its marker's width on top.
+              maxWidth: "100%",
               backgroundColor: theme.colors["surface-2"],
               borderWidth: 1,
               borderColor: theme.colors.border,

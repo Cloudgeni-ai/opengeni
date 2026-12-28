@@ -112,6 +112,7 @@ const PREVIEW_READABLE_KINDS: ReadonlySet<PresentedToolKind> = new Set([
   "write_stdin",
   "apply_patch",
   "generic",
+  "run_on",
 ]);
 
 /**
@@ -127,8 +128,8 @@ export function presentsToolOutputPreview(item: ToolCallItem): boolean {
   const shown = invokedToolCall(item);
   const kind = presentedToolKind(shown);
   if (!PREVIEW_READABLE_KINDS.has(kind)) return false;
-  if (kind !== "generic") return true;
-  // A generic row draws retained images from its result, and parses JSON
+  if (kind !== "generic" && kind !== "run_on") return true;
+  // Such a row draws retained images from its result, and parses JSON
   // result text whole (an MCP `content[].text` included) for its error flag:
   // cut JSON would not parse.
   if (hasCutJsonText(shown.output, 0)) return false;

@@ -261,8 +261,8 @@
     margin-left: auto;
   }
 
-  /* As on a small screen: a live call keeps only the microphone's mute, and a
-     long "End call" its icon. */
+  /* As on a small screen: a live call that says what is wrong keeps only the
+     microphone's mute, and a long "End call" keeps only its icon in any call. */
   [data-og-responsive-basis="container"]
     .og-composer-footer
     .og-realtime-control[data-live-notice]
@@ -270,7 +270,7 @@
     > div
     > :not(:first-child),
   [data-og-responsive-basis="container"]
-    .og-composer-footer[data-footer-realtime-attention]
+    .og-composer-footer
     .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"])
     .og-realtime-end-label {
     display: none;
@@ -300,6 +300,27 @@
     .og-realtime-failure-label {
     max-width: none;
     -webkit-line-clamp: 3;
+  }
+}
+
+/* As on a small touch screen: beside the voice menu's arrow, even a short
+   "End call" keeps only its icon. */
+@media (pointer: coarse) {
+  @container og-composer (max-width: 25.999rem) {
+    [data-og-responsive-basis="container"]
+      .og-composer-footer:not([data-footer-realtime-attention])
+      .og-realtime-control[data-attached-voice-menu]
+      .og-realtime-end-label {
+      display: none;
+    }
+  }
+
+  @container og-composer (max-width: 21.999rem) {
+    [data-og-responsive-basis="container"]
+      .og-composer-footer:not([data-footer-realtime-attention])
+      .og-realtime-end-label {
+      display: none;
+    }
   }
 }
 

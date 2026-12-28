@@ -1,4 +1,5 @@
 import { and, asc, eq, isNotNull, sql } from "drizzle-orm";
+import { planEachPage } from "./chat-files";
 import { type Database, rawRows, withRlsContext } from "./database";
 import * as schema from "./schema";
 import type { SessionArchiveScope } from "./session-archive";
@@ -195,7 +196,12 @@ export function codemodeAnswerObjectKey(scope: SessionArchiveScope, objectId: st
   return `code-call-answers/${scope.workspaceId}/${scope.sessionId}/${objectId}.jsonl.zst`;
 }
 
-/** Apply `set` to every row whose answer is exactly the file's. Returns how many. */
+/**
+ * Apply `set` to every row whose answer is exactly the file's. Returns how many.
+ * Only the ID is a condition of its own, so that is how the rows are found. With
+ * the text beside it, PostgreSQL could join on both, and then read every answer in
+ * the chat for each page.
+ */
 async function updateMatchingRows(
   tx: Database,
   scope: SessionArchiveScope,
@@ -207,10 +213,10 @@ async function updateMatchingRows(
     tx,
     sql`update session_attempt_codemode_calls c set ${set}
       from json_to_recordset(${JSON.stringify(page)}::json) as stored(id uuid, codec integer, answer text)
-      where c.operation_id = stored.id and c.workspace_id = ${scope.workspaceId}::uuid
+      where c.operation_id = stored.id and (c.workspace_id = ${scope.workspaceId}::uuid
         and c.session_id = ${scope.sessionId}::uuid and c.state = 'completed'
         and ${where} and c.outcome_codec_version is not distinct from stored.codec
-        and c.result::text = stored.answer and ${turnEnded(sql`c.turn_id`)}
+        and c.result::text = stored.answer) is true and ${turnEnded(sql`c.turn_id`)}
       returning c.operation_id as id`,
   );
   return rows.length;
@@ -227,6 +233,7 @@ export async function linkCodemodeAnswerFile(
   pages: AsyncIterable<readonly CodemodeAnswer[]>,
 ): Promise<{ answers: number; answerChars: number }> {
   return await withRlsContext(db, context(scope), async (tx) => {
+    await planEachPage(tx);
     let answers = 0;
     let same = 0;
     let answerChars = 0;
@@ -320,6 +327,7 @@ export async function moveCodemodeAnswerFile(
       )
       .for("update");
     if (!current) return 0;
+    await planEachPage(tx);
     let answers = 0;
     let moved = 0;
     for await (const page of pages) {

@@ -1329,6 +1329,9 @@ describe("ordinary session Codex realtime control", () => {
       await render(busy(1, false));
       expect(reason()).toBe("Voice calls are busy. Trying again…");
       expect(button().getAttribute("aria-label")).toBe("Cancel call");
+      // The button says only "Cancel", which a narrow row has room for.
+      expect(button().querySelector(".og-realtime-end-label")?.textContent).toBe("Cancel");
+      expect(container.querySelector("[data-long-end-label]")).toBeNull();
       const region = container.querySelector('[role="status"]')!;
       expect(region.textContent).toBe("Voice calls are busy. Trying again…");
       expect(container.querySelector('[role="alert"]')).toBeNull();

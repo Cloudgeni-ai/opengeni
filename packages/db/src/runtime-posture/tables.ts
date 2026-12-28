@@ -455,7 +455,9 @@ export const FORCE_RLS_TABLES = [
   "session_events",
   "session_goal_revisions",
   "session_goals",
+  "session_history_files",
   "session_history_items",
+  "session_history_storage",
   "session_human_input_requests",
   "session_list_hint_outbox",
   "session_list_hint_pumps",
@@ -482,6 +484,8 @@ export const FORCE_RLS_TABLES = [
   "session_tenancy_additional_organization_activation_evidence",
   "session_tenancy_greenfield_activation_evidence",
   "session_title_operations",
+  "session_tool_call_files",
+  "session_tool_call_storage",
   "session_turn_app_action_grants",
   "session_turn_attempts",
   // 1663_session_turn_credit_totals: per-turn credit sums its triggers keep.
@@ -961,7 +965,9 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_event_storage",
   "session_events",
   "session_goals",
+  "session_history_files",
   "session_history_items",
+  "session_history_storage",
   "session_human_input_requests",
   // 2018: session-list hints queued while an API process drains them, and the draining processes.
   "session_list_hint_outbox",
@@ -984,6 +990,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_system_update_outbox",
   "session_system_updates",
   "session_title_operations",
+  "session_tool_call_files",
+  "session_tool_call_storage",
   "session_turn_app_action_grants",
   "session_turn_attempts",
   // 1663_session_turn_credit_totals: written and deleted only by the
