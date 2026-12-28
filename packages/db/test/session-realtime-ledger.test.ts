@@ -1159,7 +1159,7 @@ describe("session realtime ledger", () => {
     ).toHaveLength(1);
   });
 
-  test("gives the voice a link's label, and keeps the link in the stored entry", async () => {
+  test("gives the voice a link's label and a word for it, and keeps the link in the stored entry", async () => {
     const value = await fixture();
     const first = await claimInitial(value);
     await complete(value, first.claimed.connection);
@@ -1185,7 +1185,7 @@ describe("session realtime ledger", () => {
       }),
     );
     const sent = synced.outbound.find((entry) => entry.sourceUpdateId === added.update.id)!;
-    expect(sent.text).toContain("Read the offer.");
+    expect(sent.text).toContain("Read the offer (link).");
     expect(sent.text).not.toContain("example.com");
 
     const operationId = crypto.randomUUID();

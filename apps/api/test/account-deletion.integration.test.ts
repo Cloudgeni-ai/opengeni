@@ -985,7 +985,11 @@ test("both erasers cover every workspace-owned external object column", async ()
   for (const storage of sources) {
     // Its rows go with the workspace, and a trigger then queues each object for
     // deletion, as for a chat's archive files. So no eraser has to list them.
-    if (["session_codemode_answer_files", "session_event_files"].includes(storage.table_name)) {
+    if (
+      ["session_codemode_answer_files", "session_event_files", "session_history_files"].includes(
+        storage.table_name,
+      )
+    ) {
       const [queues] = await shared.admin`select pg_get_triggerdef(oid) as definition
         from pg_trigger where tgname = ${`${storage.table_name}_object_deletion`}
           and tgrelid = ${`${shared.schema}.${storage.table_name}`}::regclass
