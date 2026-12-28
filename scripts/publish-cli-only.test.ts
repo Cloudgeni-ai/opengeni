@@ -2,31 +2,53 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { YAML } from "bun";
-import { binOnlyManifest, isNewer } from "./publish-cli-only";
+import { isNewer, publishedManifest, rewriteContractSpecifiers } from "./publish-cli-only";
 
 const root = join(import.meta.dir, "..");
 const cli = JSON.parse(readFileSync(join(root, "packages/cli/package.json"), "utf8"));
+const contracts = JSON.parse(readFileSync(join(root, "packages/contracts/package.json"), "utf8"));
 
 describe("CLI-only publication", () => {
-  test("publishes a bin-only manifest without any dependency", () => {
-    const manifest = binOnlyManifest(cli);
+  test("publishes the command and the library entry without any @opengeni package", () => {
+    const manifest = publishedManifest(cli, contracts);
     expect(manifest.name).toBe("opengeni");
     expect(manifest.bin).toEqual({ opengeni: "./dist/bin/opengeni.cjs" });
-    for (const field of [
-      "dependencies",
-      "devDependencies",
-      "peerDependencies",
-      "optionalDependencies",
-      "scripts",
-      "exports",
-      "main",
-    ])
+    expect(manifest.type).toBe("module");
+    expect(manifest.main).toBe("./dist/index.js");
+    expect(manifest.types).toBe("./dist/index.d.ts");
+    expect(manifest.exports).toEqual({
+      ".": { types: "./dist/index.d.ts", import: "./dist/index.js" },
+    });
+    expect(manifest.files).toEqual(["dist", "schemas"]);
+    expect(manifest.dependencies).toEqual({
+      yaml: cli.dependencies.yaml,
+      zod: contracts.dependencies.zod,
+    });
+    for (const field of ["devDependencies", "peerDependencies", "optionalDependencies", "scripts"])
       expect(manifest[field]).toBeUndefined();
   });
 
+  test("refuses a manifest whose library it would not ship whole", () => {
+    const exports = { ...cli.exports, "./connect": "./src/connect.ts" };
+    expect(() => publishedManifest({ ...cli, exports }, contracts)).toThrow("library entries");
+    const dependencies = { ...cli.dependencies, "@opengeni/sdk": "workspace:*" };
+    expect(() => publishedManifest({ ...cli, dependencies }, contracts)).toThrow("@opengeni/sdk");
+  });
+
+  test("points contract types at the copies shipped in the package", () => {
+    expect(
+      rewriteContractSpecifiers(
+        'import { type A } from "@opengeni/contracts/organization-agents";\nimport { z } from "zod";',
+        "./contracts",
+      ),
+    ).toBe(
+      'import { type A } from "./contracts/organization-agents.js";\nimport { z } from "zod";',
+    );
+  });
+
   test("refuses any other package", () => {
-    expect(() => binOnlyManifest({ ...cli, name: "@opengeni/sdk" })).toThrow();
-    expect(() => binOnlyManifest({ ...cli, version: "6.35.1-canary.1" })).toThrow();
+    expect(() => publishedManifest({ ...cli, name: "@opengeni/sdk" }, contracts)).toThrow();
+    expect(() => publishedManifest({ ...cli, version: "6.35.1-canary.1" }, contracts)).toThrow();
   });
 
   test("never moves latest backwards", () => {
