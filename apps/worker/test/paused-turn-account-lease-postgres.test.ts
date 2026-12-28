@@ -535,6 +535,21 @@ async function finalizer(
   return { run, leases, activities };
 }
 
+/** The attempt's tools, which have stopped once `stopped` resolves. */
+function withToolFence(
+  context: ReturnType<typeof createTurnContext>,
+  stopped: () => Promise<void>,
+): Partial<TurnFinalizationDeps> {
+  return {
+    eventing: {
+      ...context.eventing,
+      toolCancellationFenceRef: {
+        current: { cancel: () => undefined, waitForQuiescence: stopped } as never,
+      },
+    },
+  };
+}
+
 describe("a turn paused for a person gives its model account to the resumed attempt", () => {
   for (const provider of PROVIDERS) {
     test(`${provider}: after a cleanup the workspace admission refuses`, async () => {
@@ -562,36 +577,41 @@ describe("a turn paused for a person gives its model account to the resumed atte
       });
     });
 
-    test(`${provider}: while its sandbox cleanup still waits`, async () => {
-      const turn = await runningTurn(provider);
-      let release!: () => void;
-      let reach!: () => void;
-      const released = new Promise<void>((resolve) => (release = resolve));
-      const reached = new Promise<void>((resolve) => (reach = resolve));
-      const finalization = await finalizer(turn, {
-        provider,
-        status: "requires_action",
-        renewalStops: async () => {
+    for (const waitsFor of ["a tool", "its sandbox cleanup"] as const) {
+      test(`${provider}: while ${waitsFor} has not stopped`, async () => {
+        const turn = await runningTurn(provider);
+        let release!: () => void;
+        let reach!: () => void;
+        const released = new Promise<void>((resolve) => (release = resolve));
+        const reached = new Promise<void>((resolve) => (reach = resolve));
+        const hold = async () => {
           reach();
           await released;
-        },
+        };
+        const finalization = await finalizer(turn, {
+          provider,
+          status: "requires_action",
+          ...(waitsFor === "a tool"
+            ? { deps: (context) => withToolFence(context, hold) }
+            : { renewalStops: hold }),
+        });
+        const answer = await askPerson(turn);
+        const finished = finalization.run();
+        try {
+          await reached;
+          const resumed = await claimResumed(turn, await answer());
+          expect(heartbeats(finalization.leases, provider)).toBe(false);
+          expect(await acquireLease(resumed, provider)).not.toBeNull();
+          release();
+          await finished;
+          // The paused attempt's late cleanup leaves the resumed one's lease.
+          expect(await leaseGenerations(turn)).toEqual([resumed.executionGeneration]);
+        } finally {
+          release();
+          await finished;
+        }
       });
-      const answer = await askPerson(turn);
-      const finished = finalization.run();
-      try {
-        await reached;
-        const resumed = await claimResumed(turn, await answer());
-        expect(heartbeats(finalization.leases, provider)).toBe(false);
-        expect(await acquireLease(resumed, provider)).not.toBeNull();
-        release();
-        await finished;
-        // The paused attempt's late cleanup leaves the resumed one's lease.
-        expect(await leaseGenerations(turn)).toEqual([resumed.executionGeneration]);
-      } finally {
-        release();
-        await finished;
-      }
-    });
+    }
   }
 });
 
@@ -701,19 +721,10 @@ describe("a finalization that fails anywhere stops renewing the lease", () => {
     const finalization = await finalizer(turn, {
       provider: "codex",
       status: "failed",
-      deps: (context) => ({
-        eventing: {
-          ...context.eventing,
-          toolCancellationFenceRef: {
-            current: {
-              cancel: () => undefined,
-              waitForQuiescence: async () => {
-                throw new Error("a tool did not stop");
-              },
-            } as never,
-          },
-        },
-      }),
+      deps: (context) =>
+        withToolFence(context, async () => {
+          throw new Error("a tool did not stop");
+        }),
     });
     await finalization.run().catch(() => undefined);
     expect(heartbeats(finalization.leases, "codex")).toBe(false);
@@ -748,20 +759,23 @@ test("a recovering turn clears its credentials and confirms it stopped", async (
 });
 
 for (const provider of PROVIDERS) {
-  test(`${provider}: a failed cleanup never leaves the lease renewing`, async () => {
-    const turn = await runningTurn(provider);
-    const finalization = await finalizer(turn, {
-      provider,
-      status: "requires_action",
-      box: {} as LocalBox,
-      clear: async () => {
-        throw new Error("sandbox is gone");
-      },
+  // A paused turn has given its account up by then; an idle one does it after.
+  for (const status of ["requires_action", "idle"] as const) {
+    test(`${provider}: a failed cleanup gives the lease up, ${status}`, async () => {
+      const turn = await runningTurn(provider);
+      const finalization = await finalizer(turn, {
+        provider,
+        status,
+        box: {} as LocalBox,
+        clear: async () => {
+          throw new Error("sandbox is gone");
+        },
+      });
+      if (status === "requires_action") await askPerson(turn);
+      await finalization.run();
+      expect(heartbeats(finalization.leases, provider)).toBe(false);
+      expect(await leaseGenerations(turn)).toEqual([]);
+      expect(finalization.activities).toEqual(["cleanup_failed"]);
     });
-    await askPerson(turn);
-    await finalization.run();
-    expect(heartbeats(finalization.leases, provider)).toBe(false);
-    expect(await leaseGenerations(turn)).toEqual([]);
-    expect(finalization.activities).toEqual(["cleanup_failed"]);
-  });
+  }
 }
