@@ -974,6 +974,31 @@
   }
 }
 
+/* The long words about a camera would be a narrow column beside the buttons of
+   the narrowest phones: they take a line of their own above them. */
+@media (max-width: 22.999rem) {
+  .og-composer-footer .og-realtime-control[data-live-notice="camera"] {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .og-composer-footer .og-realtime-camera-denied {
+    flex-basis: 100%;
+    order: -1;
+    margin: 0;
+    padding: 0.375rem 0.5rem;
+  }
+
+  .og-composer-footer .og-realtime-camera-denied > span {
+    max-width: none;
+  }
+
+  .og-composer-footer
+    .og-composer-actions:has(> .og-realtime-control > .og-realtime-camera-denied) {
+    align-items: flex-end;
+  }
+}
+
 @media (forced-colors: active) {
   /* Forced-colors can replace a painted background with Canvas while custom
      properties retain their authored dark/light values. That combination is

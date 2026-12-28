@@ -15338,6 +15338,24 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
     border-radius: var(--og-radius-full);
   }
 }
+@media (max-width: 22.999rem) {
+  :where(.og-root).og-composer-footer .og-realtime-control[data-live-notice="camera"],:where(.og-root) .og-composer-footer .og-realtime-control[data-live-notice="camera"] {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  :where(.og-root).og-composer-footer .og-realtime-camera-denied,:where(.og-root) .og-composer-footer .og-realtime-camera-denied {
+    flex-basis: 100%;
+    order: -1;
+    margin: 0;
+    padding: 0.375rem 0.5rem;
+  }
+  :where(.og-root).og-composer-footer .og-realtime-camera-denied > span,:where(.og-root) .og-composer-footer .og-realtime-camera-denied > span {
+    max-width: none;
+  }
+  :where(.og-root).og-composer-footer .og-composer-actions:has(> .og-realtime-control > .og-realtime-camera-denied),:where(.og-root) .og-composer-footer .og-composer-actions:has(> .og-realtime-control > .og-realtime-camera-denied) {
+    align-items: flex-end;
+  }
+}
 @media (forced-colors: active) {
   :where(.og-root) {
     --og-color-bg: Canvas;
