@@ -731,8 +731,16 @@ impl Host {
         };
         let idle_rule = self.idle_rule();
         // While there is time to ask another guest, one that can give no
-        // more has the whole wait before its VM is ended.
+        // more has the whole wait before its VM is ended. Near the wall one
+        // that answered lately and freed next to nothing would only answer
+        // so again: its VM is ended once its time is up (`end_in_time`).
         let spares = rush == Rush::Soon && !self.settled(rule);
+        let answered = |slot: &Sandbox| {
+            let lately = |at| now.saturating_since(at) < rule.last_answer;
+            rush == Rush::Last
+                && slot.shrink == Shrink::Open
+                && slot.paging.asked.is_some_and(lately)
+        };
         // Only one that costs the others: the host is short, or the kernel
         // cannot hold it to its bound. An idle one goes to sleep instead.
         let Some((excess, id)) = self
@@ -741,6 +749,7 @@ impl Host {
             .filter(|(_, slot)| slot.outgrows() && !releasable(slot, now, idle_rule))
             .filter(|(_, slot)| short || unheld(slot))
             .filter(|(_, slot)| !spares || slot.shrink != Shrink::Spent)
+            .filter(|(_, slot)| !answered(slot))
             .map(|(id, slot)| (slot.held_above_request(), *id))
             .max()
         else {

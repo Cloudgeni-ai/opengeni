@@ -261,7 +261,9 @@ samples once a second.
     answer. One that can give nothing more is passed over while there is
     time to ask another. With less than 128 MiB left the next waits no
     longer than the room lasts, but at least 0.6 s after a VM was ended,
-    when the first of its memory should show.
+    when the first of its memory should show. A guest that has just
+    freed next to nothing is not asked again there, for it would only say
+    the same: its VM is ended when its two seconds are up.
     With the 10 s, a model of the host with two to six borrowers reached
     the wall in 156 of 360 cases, from 300 MiB a second and four borrowers;
     now in none, at up to 600.

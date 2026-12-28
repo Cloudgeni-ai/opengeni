@@ -1378,9 +1378,9 @@ fn a_guest_that_gave_back_what_it_was_asked_keeps_its_vm_and_the_next_is_asked()
 /// from 200 MiB, and the sandboxes of [`two_borrow`] hold as much as they
 /// did: whose guest is asked, and whose VM is ended, by quarters of a
 /// second.
-fn slowly(rig: &mut Rig, quarters: u64) -> Vec<(u64, u128, bool)> {
+fn slowly(rig: &mut Rig, quarters: std::ops::Range<u64>) -> Vec<(u64, u128, bool)> {
     let mut done = Vec::new();
-    for quarter in 12..12 + quarters {
+    for quarter in quarters {
         rig.now = At::from_duration(Duration::from_millis(quarter * 250));
         let room = 200_u64.saturating_sub((quarter - 12) * 10).max(100) * MIB;
         let actions = if quarter % 4 == 0 {
@@ -1409,7 +1409,30 @@ fn what_a_guest_freed_is_waited_for_and_then_it_is_asked_again_before_its_vm_is_
     });
     // Under 128 MiB from second 5 on, and what it freed is due at 5.5.
     // Then, still above its bound, its guest has two seconds again.
-    assert_eq!(slowly(&mut rig, 20), [(22, 1, false), (30, 1, true)]);
+    let done = slowly(&mut rig, 12..32);
+    assert_eq!(done, [(22, 1, false), (30, 1, true)]);
+}
+
+#[test]
+fn a_guest_that_freed_next_to_nothing_is_not_asked_again_at_once() {
+    let (mut rig, request) = two_borrow();
+    let answers = |rig: &mut Rig, ms, request, freed| {
+        rig.now = At::from_duration(Duration::from_millis(ms));
+        rig.send(Input::Shrunk {
+            sandbox: SandboxId(1),
+            request,
+            freed,
+            spent: false,
+        })
+    };
+    answers(&mut rig, 3000, request, GIB);
+    assert_eq!(slowly(&mut rig, 12..23), [(22, 1, false)]);
+    let again = ShrinkRequest(request.0 + 1);
+    let actions = answers(&mut rig, 5550, again, 5 * MIB);
+    // The other is asked at once, and this one's two seconds go on.
+    let asked: Vec<u128> = shrinks(&actions).iter().map(|shrink| shrink.0).collect();
+    assert_eq!((asked, ended(&actions)), (vec![2], vec![]));
+    assert_eq!(slowly(&mut rig, 23..32), [(30, 1, true)]);
 }
 
 #[test]
