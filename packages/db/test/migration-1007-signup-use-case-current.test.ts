@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { acquireOwnerMigratedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
@@ -130,20 +131,26 @@ postgresTest(
       ).toEqual([]);
       // The release before this one inspects the same catalog and does not
       // know the table: its forward-compatible readiness must accept it.
-      for (const name of ["runtime-posture.ts", "role-relationships.ts", "provision-roles.ts"]) {
-        await writeFile(
-          `${oldRoot}/${name}`,
-          execFileSync("git", ["show", `origin/main:packages/db/src/${name}`], { cwd: repoRoot }),
-        );
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+      const mainCommit = git("rev-parse", "origin/main").trim();
+      // Same files as main's loadRuntimePostureBaseline: runtime-posture may be
+      // one file, or a file plus a folder of modules.
+      const sourceDirectory = "packages/db/src";
+      const sources = [
+        "runtime-posture.ts",
+        "runtime-posture",
+        "runtime-posture-legacy-routines.json",
+        "role-relationships.ts",
+      ].map((name) => `${sourceDirectory}/${name}`);
+      const paths = git("ls-tree", "-r", "--name-only", mainCommit, "--", ...sources)
+        .split("\n")
+        .filter(Boolean);
+      for (const path of paths) {
+        const target = join(oldRoot, relative(sourceDirectory, path));
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, git("show", `${mainCommit}:${path}`));
       }
-      await writeFile(
-        `${oldRoot}/runtime-posture-legacy-routines.json`,
-        execFileSync(
-          "git",
-          ["show", "origin/main:packages/db/src/runtime-posture-legacy-routines.json"],
-          { cwd: repoRoot },
-        ),
-      );
       const old = await import(pathToFileURL(`${oldRoot}/runtime-posture.ts`).href);
       expect(
         mentionsTable(
