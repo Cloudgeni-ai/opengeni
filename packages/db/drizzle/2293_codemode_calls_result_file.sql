@@ -47,7 +47,7 @@ BEGIN
   -- past their time, and files whose writer never finished.
   EXECUTE pg_catalog.format($definition$
     CREATE FUNCTION opengeni_private.list_codemode_answer_work_v1(
-      p_ended_before timestamptz, p_move boolean, p_limit integer)
+      p_ended_before timestamptz, p_move boolean, p_skip uuid[], p_limit integer)
     RETURNS TABLE(account_id uuid, workspace_id uuid, session_id uuid)
     LANGUAGE plpgsql
     VOLATILE
@@ -67,6 +67,7 @@ BEGIN
           JOIN session_turns T ON T.id = C.turn_id AND T.session_id = C.session_id
           JOIN sessions S ON S.id = C.session_id AND S.content_archive_state IS NULL
           WHERE p_ended_before IS NOT NULL AND C.completed_at < p_ended_before
+            AND C.session_id <> ALL (coalesce(p_skip, '{}'))
             AND C.state = 'completed' AND C.result IS NOT NULL AND C.result_file_id IS NULL
             AND T.status IN ('completed', 'failed', 'cancelled', 'superseded', 'withdrawn_for_edit')
             AND T.finished_at < p_ended_before
@@ -75,9 +76,10 @@ BEGIN
         SELECT F.account_id, F.workspace_id, F.session_id, F.created_at
           FROM session_codemode_answer_files F
           JOIN sessions S ON S.id = F.session_id
-          WHERE (F.compared_at IS NULL AND F.created_at < clock_timestamp() - interval '2 hours')
-            OR (S.content_archive_state IS NULL AND (F.expires_at <= clock_timestamp()
-              OR (p_move AND F.compared_at IS NOT NULL AND F.moved_at IS NULL)))
+          WHERE F.session_id <> ALL (coalesce(p_skip, '{}'))
+            AND ((F.compared_at IS NULL AND F.created_at < clock_timestamp() - interval '2 hours')
+              OR (S.content_archive_state IS NULL AND (F.expires_at <= clock_timestamp()
+                OR (p_move AND F.compared_at IS NOT NULL AND F.moved_at IS NULL))))
       )
       SELECT W.account_id, W.workspace_id, W.session_id
       FROM waiting W
@@ -91,6 +93,6 @@ BEGIN
     END
     $body$
   $definition$, data_schema);
-  REVOKE ALL ON FUNCTION opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, integer) FROM PUBLIC;
+  REVOKE ALL ON FUNCTION opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, uuid[], integer) FROM PUBLIC;
 END
 $migration$;

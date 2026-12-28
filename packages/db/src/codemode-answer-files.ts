@@ -18,10 +18,16 @@ import type { SessionArchiveScope } from "./session-archive";
 const files = schema.sessionCodemodeAnswerFiles;
 const calls = schema.sessionAttemptCodemodeCalls;
 
-const LIST_WORK = "opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, integer)";
+const LIST_WORK =
+  "opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, uuid[], integer)";
 
 /** An answer as the exact text PostgreSQL gives for it, and the codec it was written with. */
 export type CodemodeAnswer = { id: string; codec: number | null; answer: string };
+
+/** An answer to write, and how much PostgreSQL holds for it. */
+export type CodemodeAnswerSize = { id: string; storedBytes: number };
+
+const STORED_BYTES_PER_READ = 256 * 1024;
 
 export type CodemodeAnswerFile = {
   id: string;
@@ -48,6 +54,8 @@ const context = (scope: SessionArchiveScope) => ({
   workspaceId: scope.workspaceId,
 });
 
+const uuidArray = (ids: Iterable<string>) => sql`${`{${[...ids].join(",")}}`}::uuid[]`;
+
 /** False until the runtime may call the list (2293 withholds it). */
 export async function codemodeAnswerWorkAvailable(db: Database): Promise<boolean> {
   const [routine] = await rawRows<{ granted: boolean | null }>(
@@ -59,17 +67,19 @@ export async function codemodeAnswerWorkAvailable(db: Database): Promise<boolean
 
 /**
  * Chats with answers to write (none when `endedBefore` is null), compared files
- * to move, or files that are past their time or were never finished.
+ * to move, or files that are past their time or were never finished. Chats in
+ * `skip` are left out, so one that fails can't fill the list.
  */
 export async function listCodemodeAnswerWork(
   db: Database,
-  input: { endedBefore: Date | null; move: boolean; limit: number },
+  input: { endedBefore: Date | null; move: boolean; skip: Iterable<string>; limit: number },
 ): Promise<SessionArchiveScope[]> {
   return await rawRows<SessionArchiveScope>(
     db,
     sql`select account_id as "accountId", workspace_id as "workspaceId", session_id as "sessionId"
       from opengeni_private.list_codemode_answer_work_v1(
-        ${input.endedBefore?.toISOString() ?? null}::timestamptz, ${input.move}, ${input.limit})`,
+        ${input.endedBefore?.toISOString() ?? null}::timestamptz, ${input.move},
+        ${uuidArray(input.skip)}, ${input.limit})`,
   );
 }
 
@@ -79,14 +89,14 @@ const turnEnded = (turnId: ReturnType<typeof sql>) => sql`exists (
     and t.status in ('completed', 'failed', 'cancelled', 'superseded', 'withdrawn_for_edit'))`;
 
 /** The next answers of a chat to write, oldest first, about `storedBytes` as PostgreSQL holds them. */
-export async function readCodemodeAnswersToStore(
+export async function listCodemodeAnswersToStore(
   db: Database,
   scope: SessionArchiveScope,
   input: { endedBefore: Date; limit: number; storedBytes: number },
-): Promise<CodemodeAnswer[]> {
+): Promise<CodemodeAnswerSize[]> {
   const before = sql`${input.endedBefore.toISOString()}::timestamptz`;
   return await withRlsContext(db, context(scope), async (scoped) =>
-    rawRows<CodemodeAnswer>(
+    rawRows<CodemodeAnswerSize>(
       scoped,
       sql`with due as materialized (
           select c.operation_id, c.completed_at, pg_column_size(c.result)::bigint as size
@@ -99,16 +109,72 @@ export async function readCodemodeAnswersToStore(
           order by c.completed_at, c.operation_id
           limit ${input.limit}
         ), counted as (
-          select operation_id, completed_at,
+          select operation_id, completed_at, size,
             sum(size) over (order by completed_at, operation_id) - size as before_it
           from due
         )
-        select c.operation_id::text as id, c.outcome_codec_version as codec, c.result::text as answer
-        from counted join session_attempt_codemode_calls c on c.operation_id = counted.operation_id
-        where counted.before_it < ${input.storedBytes} and c.result is not null
-        order by counted.completed_at, counted.operation_id`,
+        select operation_id::text as id, size::integer as "storedBytes" from counted
+        where before_it < ${input.storedBytes} order by completed_at, operation_id`,
     ),
   );
+}
+
+/**
+ * The answers listed, a few at a time, until `textChars` have been read. What
+ * PostgreSQL holds compressed can be hundreds of times larger as text, so they
+ * are never all in memory.
+ */
+export async function* readCodemodeAnswersToStore(
+  db: Database,
+  scope: SessionArchiveScope,
+  due: readonly CodemodeAnswerSize[],
+  input: { textChars: number },
+): AsyncGenerator<CodemodeAnswer> {
+  let chars = 0;
+  for (let next = 0; next < due.length && chars < input.textChars;) {
+    const ids: string[] = [];
+    let stored = 0;
+    do {
+      ids.push(due[next]!.id);
+      stored += due[next]!.storedBytes;
+      next += 1;
+    } while (next < due.length && stored + due[next]!.storedBytes <= STORED_BYTES_PER_READ);
+    const answers = await withRlsContext(db, context(scope), async (scoped) =>
+      rawRows<CodemodeAnswer>(
+        scoped,
+        sql`select c.operation_id::text as id, c.outcome_codec_version as codec, c.result::text as answer
+          from session_attempt_codemode_calls c
+          where c.workspace_id = ${scope.workspaceId}::uuid and c.session_id = ${scope.sessionId}::uuid
+            and c.operation_id = any(${uuidArray(ids)}) and c.result is not null
+            and c.result_file_id is null
+          order by c.completed_at, c.operation_id`,
+      ),
+    );
+    for (const answer of answers) {
+      if (chars >= input.textChars) return;
+      chars += answer.answer.length;
+      yield answer;
+    }
+  }
+}
+
+/** False once a chat was deleted or its archive began: its rows go then, and that is no difference. */
+export async function codemodeAnswerChatIsLive(
+  db: Database,
+  scope: SessionArchiveScope,
+): Promise<boolean> {
+  return await withRlsContext(db, context(scope), async (scoped) => {
+    const [session] = await scoped
+      .select({ state: schema.sessions.contentArchiveState })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, scope.workspaceId),
+          eq(schema.sessions.id, scope.sessionId),
+        ),
+      );
+    return session?.state === null;
+  });
 }
 
 /** Name the object before it is written, so one that is never linked is deleted too. */
@@ -289,7 +355,8 @@ export async function moveCodemodeAnswerFile(
 
 /**
  * Forget a file whose rows still hold their answers, so they are written again
- * later. False when an answer is only in the file: it is then kept.
+ * later. True when nothing refers to its object any more, also because the chat
+ * was deleted. False when an answer is only in the file: it is then kept.
  */
 export async function discardCodemodeAnswerFile(
   db: Database,
@@ -302,7 +369,8 @@ export async function discardCodemodeAnswerFile(
       .from(files)
       .where(and(eq(files.id, fileId), eq(files.sessionId, scope.sessionId)))
       .for("update");
-    if (!file || file.movedAt) return false;
+    if (!file) return true;
+    if (file.movedAt) return false;
     await tx
       .update(calls)
       .set({ resultFileId: null })
@@ -355,7 +423,7 @@ export async function expireCodemodeAnswerFiles(
         where ${own} and expires_at <= clock_timestamp() and compared_at is not null for update`,
     );
     if (due.length > 0) {
-      const ids = sql`${`{${due.map(({ id }) => id).join(",")}}`}::uuid[]`;
+      const ids = uuidArray(due.map(({ id }) => id));
       await tx.execute(sql`update session_attempt_codemode_calls
         set result_expired_at = case when result is null then clock_timestamp() end,
           result_file_id = null

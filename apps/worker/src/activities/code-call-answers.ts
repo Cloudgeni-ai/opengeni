@@ -9,6 +9,7 @@ import {
 } from "@opengeni/core";
 import {
   beginCodemodeAnswerFile,
+  codemodeAnswerChatIsLive,
   CodemodeAnswerMismatchError,
   codemodeAnswerWorkAvailable,
   discardCodemodeAnswerFile,
@@ -16,6 +17,7 @@ import {
   jsonObjectMembers,
   linkCodemodeAnswerFile,
   listCodemodeAnswerFiles,
+  listCodemodeAnswersToStore,
   listCodemodeAnswerWork,
   moveCodemodeAnswerFile,
   nestedPostgresSqlState,
@@ -41,6 +43,8 @@ export const CODE_CALL_ANSWERS_TIME_BUDGET_MS = 10 * 60 * 1_000;
 export const CODE_CALL_ANSWERS_PER_FILE = 1_000;
 /** As PostgreSQL holds them, compressed; one larger answer still gets a file. */
 export const CODE_CALL_ANSWER_STORED_BYTES_PER_FILE = 4 * 1024 * 1024;
+/** The same answers as text: this much in one file at most, or one larger answer. */
+export const CODE_CALL_ANSWER_CHARS_PER_FILE = 64 * 1024 * 1024;
 const UNFINISHED_SECONDS = 2 * 60 * 60;
 const CHATS_PER_LISTING = 100;
 
@@ -62,6 +66,7 @@ export type StoreCodeCallAnswersResult = {
 export type CodeCallAnswerActivityOptions = {
   timeBudgetMs?: number;
   answersPerFile?: number;
+  charsPerFile?: number;
   now?: () => number;
   liveness?: ActivityLivenessOptions;
 };
@@ -78,6 +83,7 @@ export function createCodeCallAnswerActivities(
   const now = options.now ?? Date.now;
   const timeBudgetMs = options.timeBudgetMs ?? CODE_CALL_ANSWERS_TIME_BUDGET_MS;
   const answersPerFile = options.answersPerFile ?? CODE_CALL_ANSWERS_PER_FILE;
+  const charsPerFile = options.charsPerFile ?? CODE_CALL_ANSWER_CHARS_PER_FILE;
 
   async function storeCodeCallAnswers(): Promise<StoreCodeCallAnswersResult> {
     const { settings } = await services();
@@ -121,13 +127,12 @@ export function createCodeCallAnswerActivities(
     // A chat is taken once per pass, so one that fails doesn't hold up the rest.
     const taken = new Set<string>();
     while (now() < deadline) {
-      const chats = (
-        await listCodemodeAnswerWork(db, {
-          endedBefore: storage ? endedBefore : null,
-          move,
-          limit: CHATS_PER_LISTING + taken.size,
-        })
-      ).filter((chat) => !taken.has(chat.sessionId));
+      const chats = await listCodemodeAnswerWork(db, {
+        endedBefore: storage ? endedBefore : null,
+        move,
+        skip: taken,
+        limit: CHATS_PER_LISTING,
+      });
       if (chats.length === 0) break;
       for (const chat of chats) {
         if (now() >= deadline) break;
@@ -145,6 +150,10 @@ export function createCodeCallAnswerActivities(
           }
           if (move) await moveCompared(db, storage, chat, deadline, result);
         } catch (error) {
+          if (await isGone(db, chat)) continue;
+          if (error instanceof CodemodeAnswerMismatchError) {
+            result.differentAnswers += error.answers;
+          }
           result.failedChats += 1;
           observability.warn("code call answers could not be stored; they stay in the database", {
             workspaceId: chat.workspaceId,
@@ -170,12 +179,12 @@ export function createCodeCallAnswerActivities(
     input: { endedBefore: Date; expiresAt: Date },
     result: StoreCodeCallAnswersResult,
   ): Promise<boolean> {
-    const answers = await readCodemodeAnswersToStore(db, chat, {
+    const due = await listCodemodeAnswersToStore(db, chat, {
       endedBefore: input.endedBefore,
       limit: answersPerFile,
       storedBytes: CODE_CALL_ANSWER_STORED_BYTES_PER_FILE,
     });
-    if (answers.length === 0) return false;
+    if (due.length === 0) return false;
     const id = randomUUID();
     const { objectKey } = await beginCodemodeAnswerFile(db, chat, {
       id,
@@ -183,7 +192,10 @@ export function createCodeCallAnswerActivities(
     });
     const directory = await mkdtemp(join(tmpdir(), "opengeni-code-call-answers-"));
     try {
-      const spool = await writeCodemodeAnswerFile(join(directory, "answers.jsonl.zst"), answers);
+      const spool = await writeCodemodeAnswerFile(
+        join(directory, "answers.jsonl.zst"),
+        readCodemodeAnswersToStore(db, chat, due, { textChars: charsPerFile }),
+      );
       await uploadWorkspaceArchiveSpool(storage, objectKey, spool);
       const stored = { bytes: spool.byteSize, sha256: spool.sha256 };
       const linked = await withStoredFile(storage, { objectKey, ...stored }, (path) =>
@@ -204,7 +216,6 @@ export function createCodeCallAnswerActivities(
       if (await discardCodemodeAnswerFile(db, chat, id)) {
         await storage.deleteObject(objectKey).catch(() => undefined);
       }
-      if (error instanceof CodemodeAnswerMismatchError) result.differentAnswers += error.answers;
       throw error;
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -231,13 +242,18 @@ export function createCodeCallAnswerActivities(
       } catch (error) {
         if (!(error instanceof CodemodeAnswerMismatchError)) throw error;
         // The rows are right and still whole: write them again in a later pass.
-        result.differentAnswers += error.answers;
+        if (!(await isGone(db, chat))) result.differentAnswers += error.answers;
         await discardCodemodeAnswerFile(db, chat, file.id);
       }
     }
   }
 
   return { storeCodeCallAnswers };
+}
+
+/** Deleted or being archived meanwhile, so nothing is wrong with its answers. */
+async function isGone(db: Database, chat: SessionArchiveScope): Promise<boolean> {
+  return !(await codemodeAnswerChatIsLive(db, chat).catch(() => true));
 }
 
 async function withStoredFile<T>(

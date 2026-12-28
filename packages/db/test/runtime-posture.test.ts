@@ -4710,7 +4710,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "sync_decision_card_pushes_v1(uuid)",
       "list_due_decision_cards_v1(integer)",
       "list_agent_task_searches_v1(integer)",
-      "list_codemode_answer_work_v1(timestamp with time zone, boolean, integer)",
+      "list_codemode_answer_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "prune_event_intake_v1(integer, integer, integer)",
       "list_stalled_recording_work_v1(integer)",
       "list_due_mcp_event_subscriptions_v1(integer)",
@@ -4809,7 +4809,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
       "list_due_decision_cards_v1(integer)",
       "list_agent_task_searches_v1(integer)",
-      "list_codemode_answer_work_v1(timestamp with time zone, boolean, integer)",
+      "list_codemode_answer_work_v1(timestamp with time zone, boolean, uuid[], integer)",
       "delete_published_file_v1(uuid, uuid, uuid)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);

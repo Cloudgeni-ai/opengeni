@@ -785,9 +785,9 @@ or capacity, or that is recovering, keeps its answers. Everything else in the ro
 (the call, its arguments, state and times) stays.
 
 **How it is proved.** The storage maintenance run takes a chat's answers, oldest
-first, about 4 MB at a time, and writes them to one compressed file
-(`code-call-answers/<workspace>/<session>/<id>.jsonl.zst`), each as the exact text
-PostgreSQL gives for it. Then it downloads the file and compares every answer with
+first, up to about 4 MB as stored or 64 million characters at a time, and writes them
+to one compressed file (`code-call-answers/<workspace>/<session>/<id>.jsonl.zst`),
+each as the exact text PostgreSQL gives for it. Then it downloads the file and compares every answer with
 its row, text and codec version. Only when all are equal do the rows get the
 file's id (`result_file_id`) and the file `compared_at`. `compare` ends there, and
 the rows still hold their answers. `move` downloads the file again and empties the
@@ -797,7 +797,7 @@ logs its counts, `differentAnswers` among them. With storage missing or
 unavailable, the answers stay in the database.
 
 **Turning it on.** Grant the runtime role
-`opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, integer)`,
+`opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, uuid[], integer)`,
 which migration 2293 withholds; until then the pass does nothing. Run `compare`
 until its passes find nothing more, check the counts, and only then use `move`.
 Each step writes a new version of the row, so vacuum has work to do. Rewrite the

@@ -31,7 +31,7 @@ import type { ActivityServices } from "../src/activities/types";
 // docs/session-storage-lifecycle.md, "Answers of finished code calls".
 
 const GRANT =
-  "grant execute on function opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, integer) to opengeni_app";
+  "grant execute on function opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, uuid[], integer) to opengeni_app";
 const TOKEN = "ghp_Fk3Q9zLm2Xv8Rt5Wy1Pn7Bc4Hd6Js0KaQe";
 /** Text a parse and a new serialization would change, or a line reader would split. */
 const EXACT = 'a\u2028b "quoted" \\ 1.50 \u0000 \ud83d\ude00';
@@ -266,6 +266,7 @@ function worker(input: {
   mode: "off" | "compare" | "move";
   storage?: object;
   answersPerFile?: number;
+  charsPerFile?: number;
   now?: () => number;
 }) {
   const warnings: unknown[] = [];
@@ -288,6 +289,7 @@ function worker(input: {
     warnings,
     answers: createCodeCallAnswerActivities(services, {
       ...(input.answersPerFile ? { answersPerFile: input.answersPerFile } : {}),
+      ...(input.charsPerFile ? { charsPerFile: input.charsPerFile } : {}),
       ...(input.now ? { now: input.now } : {}),
     }).storeCodeCallAnswers,
     archive: createSessionArchiveActivities(services),
@@ -407,6 +409,56 @@ describe("answers of finished code calls", () => {
       movedAnswers: 0,
     });
     expect((await rowsOf(chat)).map((row) => row.result)).toEqual(before.map((row) => row.result));
+  }, 120_000);
+
+  test("a chat that fails does not hold up the others, however many answers it has", async () => {
+    const failing = await chatWithAnswers(["one"], 72);
+    const other = await chatWithAnswers(["two"]);
+    await direct(async (sql) => {
+      await sql`insert into session_attempt_codemode_calls
+        select (jsonb_populate_record(c, jsonb_build_object('operation_id', gen_random_uuid()))).*
+        from session_attempt_codemode_calls c, generate_series(1, 20000)
+        where c.session_id = ${failing.sessionId}`;
+    });
+    const { storage } = memoryStorage();
+    const down = {
+      ...storage,
+      putObjectStream: async (input: Parameters<typeof storage.putObjectStream>[0]) => {
+        if (input.key.includes(failing.sessionId)) throw new Error("down");
+        await storage.putObjectStream(input);
+      },
+    };
+    expect(await worker({ mode: "compare", storage: down }).answers()).toMatchObject({
+      comparedAnswers: 1,
+      failedChats: 1,
+    });
+    expect((await rowsOf(other)).every((row) => row.file !== null)).toBe(true);
+  }, 180_000);
+
+  test("a file stops at a limit of text, however small its answers are stored", async () => {
+    const chat = await chatWithAnswers([" ".repeat(400_000), " ".repeat(400_001), "three"]);
+    const { storage } = memoryStorage();
+    const { answers } = worker({ mode: "move", storage, charsPerFile: 300_000 });
+    expect(await answers()).toMatchObject({ comparedFiles: 3, movedAnswers: 3, failedChats: 0 });
+    expect((await filesOf(chat)).map((file) => file.answers)).toEqual([1, 1, 1]);
+  }, 120_000);
+
+  test("a chat deleted during the upload leaves no object and is no difference", async () => {
+    const chat = await chatWithAnswers(["one"]);
+    const { objects, storage } = memoryStorage();
+    const deleting = {
+      ...storage,
+      putObjectStream: async (input: Parameters<typeof storage.putObjectStream>[0]) => {
+        expect((await deleteSessionTreeIfQuiescent(client.db, chat)).status).toBe("deleted");
+        // The queued deletion runs before the object exists.
+        await shared.admin`delete from opengeni_private.session_archive_object_deletions`;
+        await storage.putObjectStream(input);
+      },
+    };
+    const { answers, warnings } = worker({ mode: "move", storage: deleting });
+    expect(await answers()).toMatchObject({ differentAnswers: 0, failedChats: 0 });
+    expect(warnings).toEqual([]);
+    expect(objects.size).toBe(0);
   }, 120_000);
 
   test("nothing runs until the list is granted", async () => {
