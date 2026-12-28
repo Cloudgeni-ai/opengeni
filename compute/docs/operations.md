@@ -1679,7 +1679,9 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   which says that sandbox's memory does not compress. The log line asking
   the guest names the same cause, with the shortfall or what it holds over
   its bound, and a VM ended because that guest did not free enough in time
-  names it again. Before a guest is asked, the host drops page cache the VMs
+  names it again. An `over_mib` near 0 there means that many sandboxes were
+  each hardly above their bound and together left no room: the host is too
+  full of borrowers, whatever that one's memory is like. Before a guest is asked, the host drops page cache the VMs
   keep, if there is enough of it, and logs that. Each running
   sandbox's summary carries its peak use, request, compressed and swapped
   memory and its stall: a kind of job that keeps peaking far above its

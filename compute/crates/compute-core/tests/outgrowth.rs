@@ -1467,6 +1467,122 @@ fn a_guest_back_within_its_bound_that_has_not_answered_holds_up_nobody() {
     assert_eq!((asked, ended(&actions)), (vec![2], vec![]));
 }
 
+/// What the host does by quarters of a second from second 0 on, with ten
+/// borrowers of 3 GiB each and `available` memory, as the room left goes
+/// from 200 MiB to 100 within five seconds and stays there: whose guest is
+/// asked, whose VM is ended, and how far above its bound each was.
+fn ten_alike(available: u64) -> Vec<(u64, u128, bool, u64)> {
+    let mut rig = Rig::new();
+    for id in 1..=10 {
+        rig.running(id, GIB, 16 * GIB, 3 * GIB, true);
+    }
+    let mut left: Vec<u128> = (1..=10).collect();
+    let mut done = Vec::new();
+    for quarter in 0..40_u64 {
+        rig.now = At::from_duration(Duration::from_millis(quarter * 250));
+        let room = 200_u64.saturating_sub(quarter * 5).max(100) * MIB;
+        let actions = if quarter % 4 == 0 {
+            for id in &left {
+                rig.uses(*id, 3 * GIB, 0, 0, 0);
+            }
+            rig.near(available, room, 0)
+        } else {
+            rig.look(room, 0)
+        };
+        for (id, cause) in causes(&actions) {
+            let ShrinkCause::OverBound { over, .. } = cause else {
+                panic!("the host is not short: {cause:?}");
+            };
+            let ends = ended(&actions).contains(&id);
+            if ends {
+                left.retain(|other| *other != id);
+                rig.send(Input::Lost {
+                    sandbox: SandboxId(id),
+                });
+            }
+            done.push((quarter, id, ends, over));
+        }
+    }
+    done
+}
+
+#[test]
+fn near_the_wall_borrowers_each_hardly_above_their_bound_pay_one_after_the_other() {
+    // 300 MiB under the low watermark: 30 above its bound for each.
+    let done = ten_alike(4 * GIB - 300 * MIB);
+    assert!(done.iter().all(|(.., over)| *over <= 64 * MIB), "{done:?}");
+    let done = done.iter().map(|(at, id, ends, _)| (*at, *id, *ends));
+    // Under 128 MiB from quarter 15 on: the guest of one is asked, its VM
+    // ended after two seconds without an answer, and the next one asked
+    // once that one's memory is due.
+    assert_eq!(
+        done.collect::<Vec<_>>(),
+        [
+            (15, 10, false),
+            (23, 10, true),
+            (29, 9, false),
+            (37, 9, true)
+        ]
+    );
+}
+
+#[test]
+fn near_the_wall_borrowers_within_their_bounds_pay_nothing_above_the_low_watermark() {
+    assert_eq!(ten_alike(4 * GIB + 64 * MIB), []);
+}
+
+/// The VM of 2 is ended at second 8. At 8.25 the guest of 1, asked long
+/// before and back within its request since, gets `late`. Returns when the
+/// next guest is asked, in milliseconds, and whose.
+fn next_after(late: impl Fn(SandboxId, ShrinkRequest) -> Input) -> Option<(u64, u128)> {
+    let (mut rig, request) = two_borrow();
+    rig.running(4, GIB, 16 * GIB, 4 * GIB, true);
+    for quarter in 12..48_u64 {
+        let ms = quarter * 250;
+        rig.now = At::from_duration(Duration::from_millis(ms));
+        let mut actions = Vec::new();
+        if quarter == 33 {
+            actions.extend(rig.send(late(SandboxId(1), request)));
+        }
+        // Room that goes until second 6, and then stays.
+        let room = 126 + 24_u64.saturating_sub(quarter) * 10;
+        actions.extend(rig.look(room * MIB, 0));
+        if ended(&actions) == [2] {
+            assert_eq!(ms, 8000);
+            rig.send(Input::Lost {
+                sandbox: SandboxId(2),
+            });
+        } else if quarter > 32
+            && let Some((next, ..)) = shrinks(&actions).first()
+        {
+            return Some((ms, *next));
+        }
+        if quarter % 4 == 0 {
+            rig.uses(1, GIB, 0, 0, 0);
+            if quarter < 32 {
+                rig.uses(2, 4 * GIB + 512 * MIB, 0, 0, 0);
+            }
+            rig.uses(4, 4 * GIB, 0, 0, 0);
+            rig.available(0);
+        }
+    }
+    None
+}
+
+#[test]
+fn a_late_answer_does_not_hide_what_an_ended_vm_gives_back() {
+    // Due a second and a half after the end, whatever 1 says.
+    let little = |sandbox, request| Input::Shrunk {
+        sandbox,
+        request,
+        freed: 5 * MIB,
+        spent: false,
+    };
+    assert_eq!(next_after(little), Some((9500, 4)));
+    let failed = |sandbox, request| Input::ShrinkFailed { sandbox, request };
+    assert_eq!(next_after(failed), Some((9500, 4)));
+}
+
 #[test]
 fn a_guest_with_nothing_left_waits_for_the_others_while_there_is_time() {
     let (mut rig, request) = two_borrow();

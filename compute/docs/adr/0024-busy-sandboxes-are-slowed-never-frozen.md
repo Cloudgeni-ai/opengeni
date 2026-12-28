@@ -264,9 +264,21 @@ samples once a second.
     when the first of its memory should show. A guest that has just
     freed next to nothing is not asked again there, for it would only say
     the same: its VM is ended when its two seconds are up.
-    With the 10 s, a model of the host with two to six borrowers reached
-    the wall in 156 of 360 cases, from 300 MiB a second and four borrowers;
-    now in none, at up to 600.
+    What one still gives back is waited for, even when another guest
+    answers in the meantime. With the 10 s, a model of the host with one to
+    six borrowers reached the wall in 156 of 360 cases, from 300 MiB a
+    second and four borrowers; now in none, at up to 600.
+  - **Borrowers can cost the others together.** The bounds share what the
+    host lacks among all who borrow. With the wall in sight that is about
+    the low watermark, so many that hold about the same are each less than
+    64 MiB above their high, however much they hold together. In the model
+    nobody was then asked or ended in time: the wall could be reached from
+    ten equal borrowers on, and from six where the low watermark is
+    512 MiB. So with less than 128 MiB left, less than the low watermark
+    available and nobody 64 MiB above its high, everyone in use who borrows
+    counts, and the one that holds most above its request is asked first.
+    The model then never reached the wall with 2 to 72 equal borrowers and
+    low watermarks from 512 MiB to 4 GiB.
   - Until the guest answers, its high is lifted by a quarter of the room
     left and at most 64 MiB, not by 256: it is room taken from the others.
 - **Cache goes before programs** (amended 2026-12-27). Before a guest is
@@ -356,8 +368,15 @@ samples once a second.
   in one run each at 100 and 200 and two at each higher rate; at 700 and
   at 800 it ended a VM in one of two. A host with less room, or with less
   of the processor to spare, reaches that sooner.
+- That also rests on how soon an ended VM's memory starts to come back:
+  0.16 s where it was measured. In the model, with 0.4 s in its place, many
+  cases reached the wall from 300 MiB a second.
 - Growth that comes within 128 MiB of the wall and then stops by itself
   costs the borrower a program or its VM for nothing.
+- With so many equal borrowers that none is 64 MiB above its high, a guest
+  is asked only with less than 128 MiB left. What it frees is then mostly
+  too late, and its VM is ended, where one of a few borrowers would have
+  lost a program.
 - A borrower that is idle is paused and saved, not asked or ended, and its
   memory is back only once it is saved. A neighbour that grows fast can
   reach the wall before that.

@@ -19,11 +19,6 @@ use compute_core::{
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
 
-/// From the low watermark to the VMs' `memory.high`, and from there to the
-/// wall.
-const LOW: u64 = 1120 * MIB;
-const PAST_HIGH: u64 = 60 * MIB;
-
 /// Turns the agent has to look at the wall in a second, and in one sample.
 const LOOKS: u64 = 12;
 
@@ -34,6 +29,8 @@ const NEIGHBOUR: u128 = 100;
 struct Vm {
     id: u128,
     held: u64,
+    /// What it held at the latest sample.
+    sampled: u64,
     /// The shrink its guest works on, what it is asked to free, and when
     /// it answers.
     asked: Option<(ShrinkRequest, u64, u64)>,
@@ -41,8 +38,28 @@ struct Vm {
     returning: Vec<(u64, u64)>,
 }
 
+/// How much room a host has: from the low watermark to its VMs'
+/// `memory.high`, and from there to the wall.
+#[derive(Clone, Copy, Debug)]
+struct Room {
+    low: u64,
+    past_high: u64,
+}
+
+/// A host whose `memory.high` is close to the wall, and one of 16 GiB with
+/// the default limits.
+const NARROW: Room = Room {
+    low: 1120 * MIB,
+    past_high: 60 * MIB,
+};
+const SMALL: Room = Room {
+    low: 512 * MIB,
+    past_high: 256 * MIB,
+};
+
 #[derive(Clone, Copy, Debug)]
 struct Case {
+    room: Room,
     borrowers: u64,
     /// What each borrows.
     each: u64,
@@ -64,6 +81,9 @@ struct Seen {
     asked: Vec<(u64, u128)>,
     /// When a VM was ended, which, and why.
     ended: Vec<(u64, u128, ShrinkCause)>,
+    /// Those of them that held no more than their bound while another held
+    /// more than its own.
+    wronged: Vec<u128>,
 }
 
 /// A host with its borrowers, and a neighbour that takes everything they
@@ -86,8 +106,8 @@ impl Model {
     fn new(case: Case) -> Self {
         let policy = HostPolicy {
             memory: Some(MemoryPolicy {
-                low_watermark: LOW,
-                high_watermark: LOW + 128 * MIB,
+                low_watermark: case.room.low,
+                high_watermark: case.room.low + 128 * MIB,
                 compressed_percent: 30,
                 balloon_grace: Duration::from_secs(2),
                 outgrowth: Some(Outgrowth::default()),
@@ -98,6 +118,7 @@ impl Model {
             .map(|id| Vm {
                 id,
                 held: GIB + case.each,
+                sampled: GIB + case.each,
                 asked: None,
                 returning: Vec::new(),
             })
@@ -106,7 +127,7 @@ impl Model {
             case,
             host: Host::new(policy).unwrap(),
             // Twice the low watermark is left as they begin.
-            high: vms.iter().map(|vm| vm.held).sum::<u64>() + GIB + 2 * LOW,
+            high: vms.iter().map(|vm| vm.held).sum::<u64>() + GIB + 2 * case.room.low,
             leaving: Vec::new(),
             bounds: HashMap::new(),
             last_room: u64::MAX,
@@ -239,6 +260,7 @@ impl Model {
                         self.seen.asked.push((ms, vm.id));
                     }
                     Action::EndForMemory { sandbox, cause } => {
+                        self.judge(sandbox.0, cause);
                         let vm = self.vms.iter().position(|vm| vm.id == sandbox.0);
                         let vm = self.vms.remove(vm.expect("only borrowers are ended"));
                         self.leaving.push((vm.held, ms));
@@ -253,18 +275,37 @@ impl Model {
         }
     }
 
+    /// Notes whether another VM should have been ended than `id`, for
+    /// `cause`: one that held more than its bound by a step at the latest
+    /// sample, where this one did not.
+    fn judge(&mut self, id: u128, cause: ShrinkCause) {
+        let ShrinkCause::OverBound { over, .. } = cause else {
+            return;
+        };
+        let above = |vm: &Vm| {
+            let bound = self.bounds.get(&vm.id).copied().unwrap_or(u64::MAX);
+            vm.id != id && vm.sampled > bound.saturating_add(64 * MIB)
+        };
+        if over <= 64 * MIB && self.vms.iter().any(above) {
+            self.seen.wronged.push(id);
+        }
+    }
+
     /// One of the agent's turns. Returns whether the wall was reached.
     fn turn(&mut self, turn: u64) -> bool {
         let ms = turn * 1000 / LOOKS;
         let mut inputs = self.guests(ms);
         let used = self.used(ms);
-        let room = (self.high + PAST_HIGH).saturating_sub(used);
+        let room = (self.high + self.case.room.past_high).saturating_sub(used);
         if room == 0 {
             self.seen.wall = Some(ms);
             return true;
         }
         let sample = turn.is_multiple_of(LOOKS);
         if sample {
+            for vm in &mut self.vms {
+                vm.sampled = vm.held;
+            }
             inputs.extend(self.sample(ms));
         }
         if sample || self.last_room < 512 * MIB || turn.is_multiple_of(3) {
@@ -293,19 +334,23 @@ fn run(case: Case) -> Seen {
     model.seen
 }
 
+/// From one borrower to so many that what the host is short of, shared
+/// among them, puts none of them a step above its bound.
 fn cases() -> impl Iterator<Item = Case> {
-    [(1, 9), (2, 4), (3, 3), (4, 2), (6, 2)]
+    [(1, 9), (2, 4), (3, 3), (4, 2), (6, 2), (10, 2), (20, 2)]
         .into_iter()
         .flat_map(|(borrowers, each)| {
             [100, 200, 300, 400, 500, 600]
                 .into_iter()
                 .map(move |rate| (borrowers, each, rate))
         })
-        .flat_map(|(borrowers, each, rate)| {
+        .flat_map(|given| [NARROW, SMALL].map(|room| (given, room)))
+        .flat_map(|((borrowers, each, rate), room)| {
             [(300, true), (700, true), (300, false), (4000, true)]
                 .into_iter()
                 .flat_map(move |(answers, known)| {
                     [256 * MIB, GIB, each * GIB].map(|program| Case {
+                        room,
                         borrowers,
                         each: each * GIB,
                         program,
@@ -318,15 +363,11 @@ fn cases() -> impl Iterator<Item = Case> {
 }
 
 #[test]
-fn the_wall_is_never_reached_and_only_a_vm_above_its_bound_is_ended() {
+fn the_wall_is_never_reached_and_no_vm_pays_for_one_that_is_above_its_bound() {
     let mut wrong = Vec::new();
     for case in cases() {
         let seen = run(case);
-        let spared = |cause: &ShrinkCause| match *cause {
-            ShrinkCause::OverBound { over, .. } => over < 64 * MIB,
-            ShrinkCause::Short { shortfall, .. } => shortfall == 0,
-        };
-        if seen.wall.is_some() || seen.ended.iter().any(|(.., cause)| spared(cause)) {
+        if seen.wall.is_some() || !seen.wronged.is_empty() {
             wrong.push(format!("{case:?}:\n    {seen:?}"));
         }
     }
@@ -338,8 +379,19 @@ fn the_wall_is_never_reached_and_only_a_vm_above_its_bound_is_ended() {
 #[test]
 fn guests_that_answer_within_a_second_keep_their_vms_at_200_mib_a_second() {
     // Four seconds from the low watermark to the wall and more: what one
-    // guest frees is back before that, and the next is asked in time.
-    for case in cases().filter(|case| case.known && case.answers < 1000 && case.rate <= 200) {
+    // guest frees is back before that, and the next is asked in time. Not
+    // where there is less room, nor with so many borrowers that none is a
+    // step above its bound before hardly any room is left: then a guest is
+    // asked too late for what it frees to be back.
+    let given = |case: &Case| {
+        case.room.low == NARROW.low
+            && case.borrowers <= 6
+            && case.known
+            && case.answers < 1000
+            && case.rate <= 200
+    };
+    assert!(cases().any(|case| given(&case)));
+    for case in cases().filter(given) {
         let seen = run(case);
         assert!(!seen.asked.is_empty(), "{case:?}: {seen:?}");
         assert!(seen.ended.is_empty(), "{case:?}: {seen:?}");
