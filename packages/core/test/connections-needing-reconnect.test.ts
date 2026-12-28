@@ -406,7 +406,7 @@ describe("connections that need reconnecting", () => {
     expect(northNotice).toMatchObject({
       title: "CRM (North) needs a new key",
       body: "It stopped accepting the saved key, so agents can't use it. Add a new key under Connections in Capabilities. The connection keeps its settings.",
-      origin: { facts: { service: "CRM (North)" } },
+      origin: { facts: { service: "Crm", connector: "CRM (North)" } },
     });
     // What the person called the account stays out of a shared chat.
     expect(JSON.stringify(northNotice)).not.toContain("Ada's key");

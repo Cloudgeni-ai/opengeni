@@ -97,6 +97,8 @@ export type NotificationPlatformOriginFacts = {
   };
   connection_reconnect: {
     service: string;
+    /** What the chat's workspace calls the connector, when it has a name there. */
+    connector?: string | undefined;
     providerDomain: string;
     connectionId: string;
     /** The account, only where the chat may name it. */

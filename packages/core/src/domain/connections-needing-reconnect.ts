@@ -322,9 +322,11 @@ export async function postConnectionNeedsReauthNotice(
       (await noticeShown(deps.db, use, key, connection?.updatedAt ?? null))
     )
       return;
-    const service =
-      (connection && (await connectorNameInWorkspace(deps.db, use.workspaceId, connection))) ??
-      connectionProviderName(broken.providerDomain);
+    const service = connectionProviderName(broken.providerDomain);
+    const connector = connection
+      ? await connectorNameInWorkspace(deps.db, use.workspaceId, connection)
+      : null;
+    const name = connector ?? service;
     // Others may see a chat's notices: name whose account it is only in a
     // private chat or in the account owner's own Personal workspace. Any other
     // or unknown visibility names only the connector.
@@ -342,19 +344,20 @@ export async function postConnectionNeedsReauthNotice(
     const ending = isKey ? " needs a new key" : " needs reconnecting";
     const payload = SessionNotificationPostedPayload.parse({
       key,
-      title: `${clip(service, NOTIFICATION_TITLE_MAX_CHARS - ending.length)}${ending}`,
+      title: `${clip(name, NOTIFICATION_TITLE_MAX_CHARS - ending.length)}${ending}`,
       ...(account ? { subtitle: clip(account, NOTIFICATION_SUBTITLE_MAX_CHARS) } : {}),
       body: isKey
         ? `It stopped accepting the saved key${
             account ? ` for ${account}` : ""
           }, so agents can't use it. Add a new key under Connections in Capabilities. The connection keeps its settings.`
-        : `${service} stopped accepting ${
+        : `${name} stopped accepting ${
             account ? `the sign-in for ${account}` : "its saved sign-in"
           }, so agents can't use it until it is reconnected. Reconnect it from Connections in settings, or from the card an agent shows when it needs it; reconnecting keeps the same connection and its settings.`,
       urgency: "normal",
       replaced: false,
       origin: platformNotificationOrigin("connection_reconnect", {
         service,
+        connector: connector ?? undefined,
         providerDomain: broken.providerDomain.trim().toLowerCase(),
         connectionId: broken.connectionId,
         accountLabel: account || undefined,
