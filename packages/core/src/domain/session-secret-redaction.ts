@@ -9,7 +9,6 @@ import {
   hydrateModelContextSnapshotFromValues,
   jsonObjectMembers,
   listCodemodeAnswerFiles,
-  listSessionEventFiles,
   listSessionsForSecretRedaction,
   modelContextSnapshotRefDigests,
   readSessionArchiveManifestForRedaction,
@@ -18,8 +17,8 @@ import {
   redactJsonValue,
   replaceCodemodeAnswerObject,
   replaceJsonMembers,
-  replaceSessionEventObject,
-  sessionEventFileObjectKey,
+  sessionEventFiles,
+  sessionHistoryFiles,
   sessionSecretRedactionEncodedColumns,
   type JsonObjectMember,
   replaceSessionArchiveManifestForRedaction,
@@ -43,12 +42,13 @@ import {
 } from "@opengeni/storage";
 import { readCodemodeAnswerFile, writeCodemodeAnswerFile } from "./codemode-answer-file";
 import { readSessionEventFile, writeSessionEventFile } from "./session-event-file";
+import { readSessionHistoryFile, writeSessionHistoryFile } from "./session-history-file";
 
 /**
  * The secret history scrub with the session archive (docs/secrets.md,
  * "Removing secrets from stored history"): the database pass, then the files
- * with answers of finished code calls and old technical events and, for each
- * archived session, its bundle and transcript in object storage.
+ * with answers of finished code calls, old technical events and old model
+ * history and, for each archived session, its bundle and transcript in object storage.
  *
  * An archive object is rewritten line by line into a new object under a fresh
  * archive id (published keys are never overwritten), and the session's
@@ -61,6 +61,7 @@ export const ARCHIVE_BUNDLE_TABLE = "archive_bundle";
 export const ARCHIVE_TRANSCRIPT_TABLE = "archive_transcript";
 export const CODE_CALL_ANSWER_FILES_TABLE = "code_call_answer_files";
 export const TECHNICAL_EVENT_FILES_TABLE = "technical_event_files";
+export const MODEL_HISTORY_FILES_TABLE = "model_history_files";
 
 type ArchiveObject = { key: string; bytes: number; sha256: string };
 
@@ -600,9 +601,9 @@ const STORED_FILE_KINDS: readonly StoredFileKind[] = [
   },
   {
     table: TECHNICAL_EVENT_FILES_TABLE,
-    list: listSessionEventFiles,
-    objectKey: sessionEventFileObjectKey,
-    replace: replaceSessionEventObject,
+    list: sessionEventFiles.list,
+    objectKey: sessionEventFiles.objectKey,
+    replace: sessionEventFiles.replaceObject,
     rewrite: async (source, target, matchers, found) =>
       await writeSessionEventFile(
         target,
@@ -612,6 +613,23 @@ const STORED_FILE_KINDS: readonly StoredFileKind[] = [
             const result = redactJsonRowText(stored.row, columns, matchers);
             found(result.matches);
             yield { ...stored, row: result.text };
+          }
+        })(),
+      ),
+  },
+  {
+    table: MODEL_HISTORY_FILES_TABLE,
+    list: sessionHistoryFiles.list,
+    objectKey: sessionHistoryFiles.objectKey,
+    replace: sessionHistoryFiles.replaceObject,
+    rewrite: async (source, target, matchers, found) =>
+      await writeSessionHistoryFile(
+        target,
+        (async function* () {
+          for await (const stored of readSessionHistoryFile(source)) {
+            const result = redactJsonText(stored.item, stored.codec, matchers);
+            found(result.matches);
+            yield { ...stored, item: result.text };
           }
         })(),
       ),
@@ -659,7 +677,7 @@ async function scrubStoredFiles(
       if (changed === 0 || input.dryRun) continue;
       const objectKey = kind.objectKey(chat, randomUUID());
       await uploadWorkspaceArchiveSpool(storage, objectKey, spool);
-      // Replacing the key queues the old object for deletion (2292, 2297). On an
+      // Replacing the key queues the old object for deletion (2292, 2297, 2298). On an
       // error the swap may have committed, so the new object is left alone.
       const swapped = await kind.replace(db, chat, file, {
         objectKey,

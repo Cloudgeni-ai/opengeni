@@ -1,0 +1,397 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { forkWithStoredHistory, secretRedactionMatcherForValue } from "@opengeni/core";
+import {
+  createDb,
+  deleteSessionTreeIfQuiescent,
+  forkSessionContent,
+  toPostgresLosslessJson,
+  unarchiveSession,
+} from "@opengeni/db";
+import type { ObjectStorage } from "@opengeni/storage";
+import {
+  acquireSharedTestDatabase,
+  grantDeferredRuntimeAccess,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import { testSettings } from "@opengeni/testing/settings";
+import { createOldModelHistoryActivities } from "../src/activities/old-model-history";
+import { createSessionArchiveActivities } from "../src/activities/session-archive";
+import type { ActivityServices } from "../src/activities/types";
+import { memoryStorage, type OldChat, oldChats } from "./old-chats";
+
+// docs/session-storage-lifecycle.md, "Old model history".
+
+const TOKEN = "ghp_Fk3Q9zLm2Xv8Rt5Wy1Pn7Bc4Hd6Js0KaQe";
+
+let shared: SharedTestDatabase;
+let client: ReturnType<typeof createDb>;
+let old: ReturnType<typeof oldChats>;
+
+beforeAll(async () => {
+  const acquired = await acquireSharedTestDatabase("worker-old-model-history");
+  if (!acquired) throw new Error("PostgreSQL test database unavailable");
+  shared = acquired;
+  await grantDeferredRuntimeAccess(shared.admin);
+  await shared.admin.unsafe(
+    "grant execute on function opengeni_private.list_session_history_file_work_v1(timestamptz, boolean, uuid[], integer) to opengeni_app",
+  );
+  client = createDb(shared.appUrl);
+  old = oldChats(shared, client);
+}, 180_000);
+
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+}, 60_000);
+
+beforeEach(async () => {
+  await old.direct(async (sql) => {
+    await sql`delete from organization_memberships where subject_id like 'user:colleague-%'`;
+  });
+  await shared.admin`delete from workspaces`;
+  await shared.admin`delete from opengeni_private.session_archive_object_deletions`;
+});
+
+type Item = Record<string, unknown>;
+
+/** Text that PostgreSQL can't compress away. */
+const long = (seed: string) =>
+  `${seed} ${Array.from({ length: 130 }, () => crypto.randomUUID()).join("")}`;
+
+const says = (role: string, text: string): Item => ({
+  type: "message",
+  role,
+  content: [{ type: role === "assistant" ? "output_text" : "input_text", text }],
+});
+
+const ANSWER = long("The answer");
+
+/** One turn that a compaction has replaced since: four large items and three small ones. */
+const REPLACED: Item[] = [
+  says("user", "question"),
+  { type: "reasoning", id: "rs_1", encrypted_content: long("sealed"), summary: [] },
+  { type: "function_call", callId: "c1", name: "read", status: "completed", arguments: long("{") },
+  {
+    type: "function_call_result",
+    providerData: { call_id: "c1", more: "x" },
+    output: long('"\u2028"'),
+  },
+  says("developer", long("notes")),
+  { type: "function_call", callId: "c2", name: "tool_search", arguments: "{}" },
+  { type: "function_call_result", callId: "c2", output: "[]" },
+  says("assistant", ANSWER),
+];
+const LARGE = 4;
+
+async function addItems(chat: OldChat, items: Item[], active: boolean): Promise<void> {
+  // PostgreSQL can't hold a NUL character, so such content is stored encoded.
+  const list = items.map((item) =>
+    JSON.stringify(item).includes("\\u0000")
+      ? { item: JSON.stringify(toPostgresLosslessJson(item)), codec: 1 }
+      : { item: JSON.stringify(item), codec: null },
+  );
+  await shared.admin`insert into session_history_items
+      (account_id, workspace_id, session_id, turn_id, position, item_ordered,
+        item_codec_version, active)
+    select ${chat.accountId}, ${chat.workspaceId}, ${chat.sessionId}, ${chat.turnId},
+      coalesce((select max(position) from session_history_items
+        where session_id = ${chat.sessionId}), -1) + row.n,
+      (row.entry ->> 'item')::json, (row.entry ->> 'codec')::integer, ${active}
+    from jsonb_array_elements(${shared.admin.json(list as never)}::jsonb)
+      with ordinality as row(entry, n) order by row.n`;
+}
+
+/** A chat whose old turn was compacted: `replaced`, then a short live summary. */
+const compactedChat = (replaced = REPLACED, agedDays?: number) =>
+  old.chat(async (chat) => {
+    await shared.admin`update session_history_items set active = false
+      where session_id = ${chat.sessionId}`;
+    await addItems(chat, replaced, false);
+    await addItems(chat, [says("user", "summary")], true);
+  }, agedDays);
+
+async function itemsOf(chat: OldChat) {
+  return [
+    ...(await shared.admin<
+      { id: string; item: string; codec: number | null; call: string | null; file: string | null }[]
+    >`select id::text as id, item_ordered::text as item, item_codec_version as codec,
+        tool_call_id as call, item_file_id::text as file
+      from session_history_items where session_id = ${chat.sessionId} order by position`),
+  ];
+}
+
+async function filesOf(chat: OldChat) {
+  return [
+    ...(await shared.admin<{ key: string; moved: boolean; items: number }[]>`
+      select object_key as key, moved_at is not null as moved, items
+      from session_history_files where session_id = ${chat.sessionId} order by first_position`),
+  ];
+}
+
+function worker(mode: "off" | "compare" | "move", storage?: object, scan?: number) {
+  const services = async () =>
+    ({
+      db: client.db,
+      bus: { publish: async () => undefined },
+      objectStorage: storage,
+      observability: { info: () => undefined, warn: () => undefined },
+      settings: testSettings({
+        modelHistoryStorage: mode,
+        sessionArchiveEnabled: true,
+        sessionArchiveIdleDays: 30,
+      }),
+    }) as unknown as ActivityServices;
+  return {
+    pass: createOldModelHistoryActivities(services, {
+      minRowsPerFile: 1,
+      ...(scan ? { scan } : {}),
+    }).storeOldModelHistory,
+    archive: createSessionArchiveActivities(services),
+  };
+}
+
+const scrub = (storage: object, chat: OldChat, dryRun: boolean) =>
+  old.scrub(storage, secretRedactionMatcherForValue(TOKEN, "secret:test/token"), chat, dryRun);
+
+/** Somebody in the workspace who may fork the chat. */
+async function colleague(chat: OldChat): Promise<string> {
+  const subjectId = `user:colleague-${crypto.randomUUID()}`;
+  await shared.admin.begin(async (tx) => {
+    const personal = crypto.randomUUID();
+    await tx`insert into workspaces (id, account_id, name)
+      values (${personal}, ${chat.accountId}, 'Colleague')`;
+    await tx`insert into organization_memberships
+        (account_id, subject_id, role, status, personal_workspace_id)
+      values (${chat.accountId}, ${subjectId}, 'member', 'active', ${personal})`;
+    await tx`insert into workspace_memberships (account_id, workspace_id, subject_id, role)
+      values (${chat.accountId}, ${chat.workspaceId}, ${subjectId}, 'admin')`;
+  });
+  return subjectId;
+}
+
+const fork = async (chat: OldChat, storage: object | null, sourceEventId?: string) => {
+  const actorSubjectId = await colleague(chat);
+  const operationKey = `fork-${crypto.randomUUID()}`;
+  return await forkWithStoredHistory(
+    { db: client.db, objectStorage: storage as ObjectStorage | null },
+    chat,
+    () =>
+      forkSessionContent(client.db, {
+        sourceWorkspaceId: chat.workspaceId,
+        sourceSessionId: chat.sessionId,
+        actorSubjectId,
+        destinationWorkspaceId: chat.workspaceId,
+        destinationVisibility: "workspace_shared",
+        workspaceSharedAcknowledged: true,
+        operationKey,
+        ...(sourceEventId ? { sourceEventId } : {}),
+      }),
+  );
+};
+
+describe("old model history of live chats", () => {
+  test("compare writes and checks the files, and every row stays", async () => {
+    const chat = await compactedChat([...REPLACED, says("assistant", long("\u0000"))]);
+    const before = await itemsOf(chat);
+    const { objects, storage } = memoryStorage();
+    const { pass } = worker("compare", storage, 4);
+    expect(await pass()).toMatchObject({
+      chats: 1,
+      comparedRows: LARGE + 1,
+      differentRows: 0,
+      movedRows: 0,
+      failedChats: 0,
+    });
+    expect(await itemsOf(chat)).toEqual(before);
+    const files = await filesOf(chat);
+    expect(files.length).toBeGreaterThan(1);
+    expect(files.map((file) => file.key).sort()).toEqual([...objects.keys()].sort());
+    expect(await pass()).toMatchObject({ chats: 0, comparedFiles: 0 });
+  }, 120_000);
+
+  test("move leaves what identifies a large item, and everything else as it was", async () => {
+    const chat = await compactedChat();
+    const before = await itemsOf(chat);
+    const { storage } = memoryStorage();
+    expect(await worker("move", storage).pass()).toMatchObject({
+      movedRows: LARGE,
+      differentRows: 0,
+      failedChats: 0,
+    });
+    const after = await itemsOf(chat);
+    expect(after.map((row) => [row.id, row.call])).toEqual(before.map((row) => [row.id, row.call]));
+    expect(after.filter((row) => row.file === null)).toEqual(
+      before.filter((_, index) => after[index]!.file === null),
+    );
+    expect(after.filter((row) => row.file).map((row) => JSON.parse(row.item))).toEqual([
+      { type: "reasoning", id: "rs_1" },
+      { type: "function_call", callId: "c1", name: "read", status: "completed" },
+      { type: "function_call_result", providerData: { call_id: "c1" } },
+      { type: "message", role: "assistant" },
+    ]);
+    // A moved item can never be sent to the model again.
+    await expect(
+      Promise.resolve(shared.admin`update session_history_items set active = true
+        where session_id = ${chat.sessionId}`),
+    ).rejects.toThrow("session_history_items_item_file_check");
+    await shared.admin`update session_history_storage set check_after = now()`;
+    expect(await worker("move", storage).pass()).toMatchObject({ chats: 1, comparedFiles: 0 });
+  }, 120_000);
+
+  test("what may still be needed stays", async () => {
+    const { objects, storage } = memoryStorage();
+    await compactedChat(REPLACED, 13);
+    const live = await old.chat((chat) => addItems(chat, REPLACED, true));
+    const remote = await compactedChat();
+    const opaque = await compactedChat();
+    const failed = await compactedChat();
+    const waiting = await compactedChat();
+    await old.direct(async (sql) => {
+      await sql`update sessions set codex_compaction_mode = 'remote_v2'
+        where id = ${remote.sessionId}`;
+      await sql`update session_turns set status = 'failed' where session_id = ${failed.sessionId}`;
+      await sql`update session_turns set status = 'waiting_capacity', finished_at = null
+        where session_id = ${waiting.sessionId}`;
+    });
+    await addItems(opaque, [{ type: "compaction", encrypted_content: "sealed" }], true);
+    expect(await worker("move", storage).pass()).toMatchObject({
+      comparedFiles: 0,
+      movedRows: 0,
+      failedChats: 0,
+    });
+    expect((await itemsOf(live)).every((row) => row.file === null)).toBe(true);
+    expect(objects.size).toBe(0);
+  }, 240_000);
+
+  test("one item that changed since it was compared keeps its file from moving", async () => {
+    const chat = await compactedChat();
+    const { storage } = memoryStorage();
+    await worker("compare", storage, 4).pass();
+    const files = await filesOf(chat);
+    expect(files.length).toBeGreaterThan(1);
+    await old.direct(async (sql) => {
+      await sql`update session_history_items
+        set item_ordered = ${JSON.stringify(says("assistant", long("changed")))}::json
+        where session_id = ${chat.sessionId} and item_ordered::text like '%The answer%'`;
+    });
+    expect(await worker("move", storage).pass()).toMatchObject({
+      differentRows: 1,
+      movedRows: LARGE,
+      failedChats: 0,
+    });
+    expect((await old.queuedObjects()).get(files.at(-1)!.key)).toBe(true);
+  }, 120_000);
+
+  test("a fork puts the items it needs back first", async () => {
+    const chat = await compactedChat();
+    const before = await itemsOf(chat);
+    const { objects, storage } = memoryStorage();
+    await worker("move", storage).pass();
+    const [file] = await filesOf(chat);
+
+    // Storage is down: the fork fails, and nothing has changed.
+    const moved = await itemsOf(chat);
+    await expect(fork(chat, null)).rejects.toMatchObject({ status: 503 });
+    const down = {
+      ...storage,
+      headObject: async () => {
+        throw new Error("down");
+      },
+    };
+    await expect(fork(chat, down)).rejects.toMatchObject({ status: 503 });
+    expect(await itemsOf(chat)).toEqual(moved);
+
+    const copy = await fork(chat, storage);
+    expect(await itemsOf(chat)).toEqual(before);
+    expect(
+      (await itemsOf({ ...chat, sessionId: copy.sessionId })).map((row) => [row.item, row.file]),
+    ).toEqual(before.map((row) => [row.item, null]));
+    expect(await filesOf(chat)).toEqual([]);
+    expect((await old.queuedObjects()).get(file!.key)).toBe(true);
+    expect(objects.size).toBe(1);
+  }, 120_000);
+
+  test("a fork at an old message finds it although its text had moved", async () => {
+    const chat = await old.chat(async (created) => {
+      await shared.admin`delete from session_history_items where session_id = ${created.sessionId}`;
+      await addItems(created, REPLACED, false);
+      await addItems(created, [says("user", "summary")], true);
+    });
+    const [row] = await shared.admin<{ sequence: number; position: string }[]>`
+      select (select max(sequence) from session_events where session_id = ${chat.sessionId})
+          as sequence,
+        (select max(position) from session_history_items where session_id = ${chat.sessionId})::text
+          as position`;
+    const events = await shared.admin<{ id: string; type: string }[]>`insert into session_events
+        (account_id, workspace_id, session_id, turn_id, sequence, type, payload)
+      select ${chat.accountId}, ${chat.workspaceId}, ${chat.sessionId}, ${chat.turnId},
+        ${row!.sequence} + e.n, e.type, e.payload
+      from (values (1, 'agent.message.completed', ${shared.admin.json({ text: ANSWER, messageId: "m1" })}::jsonb),
+        (2, 'session.context.compacted', jsonb_build_object(
+          'summaryPosition', ${row!.position}::numeric, 'replacementFromPosition', ${row!.position}::numeric)))
+        as e(n, type, payload)
+      returning id::text as id, type`;
+    const message = events.find((event) => event.type === "agent.message.completed")!.id;
+    const before = await itemsOf(chat);
+    const { storage } = memoryStorage();
+    // Several files, so the turn and the rest of its history are asked for apart.
+    expect(await worker("move", storage, 4).pass()).toMatchObject({ movedRows: LARGE });
+    const copy = await fork(chat, storage, message);
+    expect(
+      (await itemsOf({ ...chat, sessionId: copy.sessionId })).map((item) => item.item),
+    ).toEqual(before.slice(0, -1).map((item) => item.item));
+    expect(await itemsOf(chat)).toEqual(before);
+  }, 120_000);
+
+  test("archiving and restoring keep moved items in their file, compared ones in the rows", async () => {
+    const { objects, storage } = memoryStorage();
+    const moved = await compactedChat(REPLACED, 40);
+    await worker("move", storage).pass();
+    const compared = await compactedChat(REPLACED, 40);
+    const { pass, archive } = worker("compare", storage);
+    await pass();
+    const before = [await itemsOf(moved), await itemsOf(compared)];
+    const files = await filesOf(moved);
+    expect(await archive.archiveIdleSessions()).toMatchObject({ archived: 2, failed: 0 });
+    expect(await filesOf(moved)).toEqual(files);
+    expect(await filesOf(compared)).toEqual([]);
+    for (const chat of [moved, compared]) {
+      expect((await unarchiveSession(client.db, chat))?.outcome).toBe("restoring");
+      expect(await archive.restoreArchivedSessions(chat)).toEqual({ restored: 1 });
+    }
+    expect([await itemsOf(moved), await itemsOf(compared)]).toEqual(before);
+    expect(objects.has(files[0]!.key)).toBe(true);
+    expect(await worker("move", storage).pass()).toMatchObject({
+      movedRows: LARGE,
+      differentRows: 0,
+      failedChats: 0,
+    });
+  }, 180_000);
+
+  test("deleting a chat or its workspace deletes the stored items", async () => {
+    const { objects, storage } = memoryStorage();
+    const [chat, inWorkspace] = [await compactedChat(), await compactedChat()];
+    await worker("move", storage).pass();
+    expect(objects.size).toBe(2);
+    expect((await deleteSessionTreeIfQuiescent(client.db, chat)).status).toBe("deleted");
+    await shared.admin`delete from workspaces where id = ${inWorkspace.workspaceId}`;
+    expect([...(await old.queuedObjects()).values()]).toEqual([true, true]);
+  }, 120_000);
+
+  test("a secret scrub reaches moved items, and a fork gets them scrubbed", async () => {
+    const chat = await compactedChat([
+      says("assistant", long(`token ${TOKEN}`)),
+      says("assistant", long(`\u0000 token ${TOKEN}`)),
+    ]);
+    const { storage } = memoryStorage();
+    await worker("move", storage).pass();
+    const applied = await scrub(storage, chat, false);
+    expect(applied.failures).toEqual([]);
+    expect(applied.tables.model_history_files).toMatchObject({ rowsChanged: 2 });
+    expect((await scrub(storage, chat, true)).tables.model_history_files!.rowsMatched).toBe(0);
+    await fork(chat, storage);
+    const back = JSON.stringify(await itemsOf(chat));
+    expect(back).not.toContain(TOKEN);
+    expect(back).toContain("token");
+  }, 120_000);
+});
