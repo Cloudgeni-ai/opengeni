@@ -268,31 +268,83 @@ export async function visibleChatScope(
   });
 }
 
+/** What a full read brought back: what it asked for, and the rest of the same files. */
+export type ToolCallsReadContent = "arguments" | "picture" | "run_on" | "result" | "neighbour";
+export type ToolCallsRead = { content: ToolCallsReadContent; calls: number; chars: number };
+
+const RUN_ON = sql.raw("'(^|__)run_on$'");
+
 /**
- * Someone read these calls in full while their files are compared but the rows
- * are still whole. Those files then rest as if the rows had been put back, so
- * what `move` would have cost is known beforehand. Each file counts once per
- * rest.
+ * What a read of these calls in full has put back (`putBack`, once the rows are
+ * whole again). With `since`, also what it would have: files that are compared
+ * while their rows are still whole. Those then rest as if the rows had been put
+ * back, so what `move` would have cost is known beforehand. Each file counts
+ * once per rest, so a neighbour that is asked for later stays a neighbour here.
  */
 export async function noteToolCallsRead(
   db: Database,
-  input: { workspaceId: string; sessionId: string; sequences: readonly number[]; since: Date },
-): Promise<{ calls: number; chars: number }> {
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    sequences: readonly number[];
+    since: Date | null;
+    putBack: readonly string[];
+  },
+): Promise<ToolCallsRead[]> {
+  const chat = (row: SQL) => sql`${row}.workspace_id = ${input.workspaceId}::uuid
+    and ${row}.session_id = ${input.sessionId}::uuid`;
   return await withWorkspaceRls(db, input.workspaceId, async (tx) => {
-    const [noted] = await rawRows<{ calls: number; chars: number }>(
+    const read = await rawRows<ToolCallsRead>(
       tx,
       sql`with noted as (
           update session_tool_call_files f set put_back_at = clock_timestamp()
-          where f.workspace_id = ${input.workspaceId}::uuid
-            and f.session_id = ${input.sessionId}::uuid
-            and f.compared_at is not null and f.moved_at is null
-            and (f.put_back_at is null or f.put_back_at < ${input.since.toISOString()}::timestamptz)
+          where ${chat(sql`f`)} and f.compared_at is not null and f.moved_at is null
+            and f.id <> all(${`{${input.putBack.join(",")}}`}::uuid[])
+            and (f.put_back_at is null
+              or f.put_back_at < ${input.since?.toISOString() ?? null}::timestamptz)
+            and ${input.since !== null}::boolean
             and exists (select 1 from unnest(${`{${input.sequences.join(",")}}`}::integer[]) as s(at)
               where s.at between f.first_sequence and f.last_sequence)
-          returning f.calls, f.call_chars
-        ) select coalesce(sum(calls), 0)::float8 as calls,
-            coalesce(sum(call_chars), 0)::float8 as chars from noted`,
+          returning f.first_sequence, f.last_sequence, f.calls, f.call_chars
+        ), files as materialized (
+          select * from noted
+          union all
+          select f.first_sequence, f.last_sequence, f.calls, f.call_chars
+          from session_tool_call_files f
+          where ${chat(sql`f`)} and f.id = any(${`{${input.putBack.join(",")}}`}::uuid[])
+        ), asked as materialized (
+          select length(e.payload::text) as chars,
+            case when e.type = 'agent.toolCall.created' then 'arguments'
+              when exists (select 1 from session_events c
+                where ${chat(sql`c`)} and c.type = 'agent.toolCall.created'
+                  and c.tool_call_id = e.tool_call_id and octet_length(c.tool_call_id) <= 2048
+                  and (c.tool_name ~ ${RUN_ON} or (c.tool_name = 'tool_invoke'
+                    and substring(c.payload ->> 'arguments'
+                      from '"name"\\s*:\\s*"([^"]{1,255})"') ~ ${RUN_ON}))) then 'run_on'
+              when position('artifactId' in e.payload::text) > 0 then 'picture'
+              else 'result' end as content
+          from session_events e
+          where ${chat(sql`e`)}
+            and e.sequence = any(${`{${input.sequences.join(",")}}`}::integer[])
+            and exists (select 1 from files
+              where e.sequence between files.first_sequence and files.last_sequence)
+            and e.type in ('agent.toolCall.created', 'agent.toolCall.output')
+            and e.turn_id is not null and pg_column_size(e.payload) > ${LARGE_PAYLOAD_STORED_BYTES}
+            and (e.type <> 'agent.toolCall.created' or not ${presentedToolName(sql`coalesce(e.tool_name, '')`)})
+            and ${SHORTENED} is not null
+        ), counted as (
+          select content, count(*) as calls, sum(chars) as chars from asked group by content
+          union all
+          select 'neighbour', sum(calls) - (select count(*) from asked),
+            sum(call_chars) - (select coalesce(sum(chars), 0) from asked)
+          from files having count(*) > 0
+        ) select content, calls::float8 as calls, greatest(chars, 0)::float8 as chars
+          from counted where calls > 0 order by content`,
     );
-    return { calls: Number(noted?.calls ?? 0), chars: Number(noted?.chars ?? 0) };
+    return read.map(({ content, calls, chars }) => ({
+      content,
+      calls: Number(calls),
+      chars: Number(chars),
+    }));
   });
 }

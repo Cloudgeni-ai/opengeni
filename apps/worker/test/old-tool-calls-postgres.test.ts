@@ -167,7 +167,7 @@ const page = (chat: OldChat, options: ListSessionEventPageOptions = {}) =>
   });
 
 function reader(storage: object | null, mode: "compare" | "move" = "move") {
-  const counted: { name: string; reader: unknown; amount: number }[] = [];
+  const counted: { name: string; reader: unknown; content: unknown; amount: number }[] = [];
   const deps = {
     db: client.db,
     objectStorage: storage as ObjectStorage | null,
@@ -182,6 +182,7 @@ function reader(storage: object | null, mode: "compare" | "move" = "move") {
         void counted.push({
           name: metric.name,
           reader: metric.labels?.reader,
+          content: metric.labels?.content,
           amount: metric.amount ?? 1,
         }),
     },
@@ -196,6 +197,14 @@ function reader(storage: object | null, mode: "compare" | "move" = "move") {
         (result) => result.events,
         options?.toolOutputPreview,
       ),
+    /** Calls and characters by content. */
+    counts: () => {
+      const total: Record<string, [calls: number, chars: number]> = {};
+      for (const { name, content, amount } of counted) {
+        (total[String(content)] ??= [0, 0])[name.includes("chars") ? 1 : 0] += amount;
+      }
+      return total;
+    },
     run: <T>(read: () => Promise<T>) => withStoredToolCalls(deps, "agent_event_read", read),
   };
 }
@@ -330,16 +339,21 @@ describe("old tool calls", () => {
       }),
     ).rejects.toThrow(StoredToolCallsNeededError);
 
-    const { counted, read } = reader(storage);
+    const { counted, counts, read } = reader(storage);
     const result = await read(chat);
     expect(result.events).toEqual(whole);
     expect(result.fullPayloadsExact).toBe(true);
     expect(await contents(chat)).toEqual(before);
-    expect(counted.map(({ name, reader: who }) => [name, who])).toEqual([
-      ["opengeni_stored_tool_calls_read_total", "events_page"],
-      ["opengeni_stored_tool_call_chars_read_total", "events_page"],
-    ]);
-    expect(counted[0]!.amount).toBe(LARGE);
+    expect(new Set(counted.map(({ name, reader: who }) => `${name} ${who}`))).toEqual(
+      new Set([
+        "opengeni_stored_tool_calls_read_total events_page",
+        "opengeni_stored_tool_call_chars_read_total events_page",
+      ]),
+    );
+    expect(counts()).toEqual({
+      arguments: [3, expect.any(Number)],
+      result: [3, expect.any(Number)],
+    });
 
     // The copy stays, and rests as long as a new call before it is used again.
     expect(await filesOf(chat)).toMatchObject([{ moved: false, back: true }]);
@@ -389,7 +403,15 @@ describe("old tool calls", () => {
     await worker("compare", storage, 1).pass();
     const compared = reader(storage, "compare");
     await compared.read(chat, options);
-    expect(compared.counted[0]).toMatchObject({ reader: "events_page", amount: 3 });
+    const [w1, w2, w3] = previews.slice(5, 8).map((event) => JSON.stringify(event.payload).length);
+    const others = expect.objectContaining({
+      result: [2, expect.any(Number)],
+      picture: [1, expect.any(Number)],
+    });
+    expect(compared.counts()).toEqual(others);
+    expect(Object.keys(compared.counts())).toHaveLength(2);
+    expect(compared.counts().result![1]).toBeGreaterThanOrEqual(w1! + w3!);
+    expect(compared.counts().picture![1]).toBeGreaterThanOrEqual(w2!);
     await shared.admin`update session_tool_call_files set put_back_at = null`;
     expect(await worker("move", storage, 1).pass()).toMatchObject({ movedRows: 8 });
     const only = (count: number) => ({
@@ -414,10 +436,10 @@ describe("old tool calls", () => {
     expect(await shortened(chat)).toHaveLength(8);
 
     await expect(page(chat, options)).rejects.toThrow(StoredToolCallsNeededError);
-    const { counted, read } = reader(storage);
+    const { counts, read } = reader(storage);
     const back = (await read(chat, options)).events;
     expect(back.slice(5)).toEqual(previews.slice(5));
-    expect(counted[0]).toMatchObject({ reader: "events_page", amount: 3 });
+    expect(counts()).toEqual(compared.counts());
     expect((await shortened(chat)).map((row) => row.call)).toEqual(["t1", "j1", "j2", "j3", "j4"]);
     expect((await read(chat, { ...options, toolOutputPreview: false })).events).toEqual(
       (await page(chat, { ...options, toolOutputPreview: false })).events,
@@ -449,22 +471,74 @@ describe("old tool calls", () => {
     const { storage } = memoryStorage();
     await worker("compare", storage).pass();
     const [file] = await filesOf(chat);
-    const { counted, read } = reader(storage, "compare");
+    const { counted, counts, read } = reader(storage, "compare");
     await read(chat, { includeTypes: ["agent.toolCall.output"], toolOutputPreview: true });
     // Of the kept results two are whole in previews too, so take the file's own away.
     counted.length = 0;
     await shared.admin`update session_tool_call_files set put_back_at = null`;
     await read(chat);
     await read(chat);
-    expect(counted).toEqual([
-      { name: "opengeni_stored_tool_calls_read_total", reader: "events_page", amount: LARGE },
-      {
-        name: "opengeni_stored_tool_call_chars_read_total",
-        reader: "events_page",
-        amount: file!.chars,
-      },
-    ]);
+    expect(counts()).toEqual({
+      arguments: [3, expect.any(Number)],
+      result: [3, expect.any(Number)],
+    });
+    expect(counts().arguments![1] + counts().result![1]).toBe(file!.chars);
+    expect(new Set(counted.map((count) => count.reader))).toEqual(new Set(["events_page"]));
   }, 120_000);
+
+  test("counts say what was asked for, and what came along in the same file", async () => {
+    const pictureText = JSON.stringify({ artifactId: "a1", body: long("picture") });
+    const chat = await chatWith([
+      created("r1", "machines__run_on", "{}"),
+      output("r1", long("remote")),
+      created("r2", "tool_invoke", JSON.stringify({ name: "machines__run_on" })),
+      output("r2", long("remote too")),
+      created("n1", "not_run_on_it", "{}"),
+      output("n1", long("text")),
+      output("i1", { content: [{ type: "text", text: pictureText }] }),
+      created("a1", "write", { body: long("arguments") }),
+    ]);
+    const { storage } = memoryStorage();
+    await worker("compare", storage).pass();
+    const [file] = await filesOf(chat);
+    expect(file).toMatchObject({ calls: 5 });
+    const rows = await rowsOf(chat);
+    const only = (type: string, call: string) => {
+      const { sequence } = rows.find((row) => row.type.endsWith(type) && row.call === call)!;
+      return { after: sequence - 1, before: sequence + 1 };
+    };
+    const sizeOf = (type: string, call: string) =>
+      rows.find((row) => row.type.endsWith(type) && row.call === call)!.payload.length;
+    const cases = [
+      ["output", "r1", "run_on"],
+      ["output", "r2", "run_on"],
+      ["output", "n1", "result"],
+      ["output", "i1", "picture"],
+      ["created", "a1", "arguments"],
+    ] as const;
+    for (const mode of ["compare", "move"] as const) {
+      for (const [type, call, content] of cases) {
+        await shared.admin`update session_tool_call_files set put_back_at = null`;
+        await shared.admin`update session_tool_call_storage set check_after = now()`;
+        if (mode === "move") {
+          expect(await worker("move", storage).pass()).toMatchObject({ movedRows: 5 });
+        }
+        const { counts, read } = reader(storage, mode);
+        await read(chat, only(type, call));
+        const size = sizeOf(type, call);
+        expect(counts()).toEqual({ [content]: [1, size], neighbour: [4, file!.chars - size] });
+        // The rest came along, so nothing more is counted.
+        await read(chat);
+        expect(counts()).toEqual({ [content]: [1, size], neighbour: [4, file!.chars - size] });
+      }
+    }
+    // A chat's whole page asks for everything in the file.
+    await shared.admin`update session_tool_call_files set put_back_at = null`;
+    const { counts, read } = reader(storage, "compare");
+    await read(chat);
+    expect(Object.keys(counts()).sort()).toEqual(["arguments", "picture", "result", "run_on"]);
+    expect(counts().run_on![0]).toBe(2);
+  }, 180_000);
 
   test("storage that fails halfway through a page gives an error, and later the page", async () => {
     const chat = await chatWith();

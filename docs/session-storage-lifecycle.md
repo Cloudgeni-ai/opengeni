@@ -963,8 +963,11 @@ down or the database can't be written, only the full read fails, with a 503.
 
 **What it would bring back** is known before `move` is turned on. In `compare` and `move`,
 `opengeni_stored_tool_calls_read_total` and `opengeni_stored_tool_call_chars_read_total`
-count, by `reader`, the calls whose files a full read has put back, or would have. Each file
-counts once per 14 days. Compare it with the characters the pass says it stored.
+count, by `reader` and `content`, the calls whose files a full read has put back, or would
+have. `content` is what was asked for: `arguments`, `picture`, `run_on` or any other `result`.
+The rest of the same files is `neighbour`. Each file counts once per 14 days, so a neighbour
+that someone asks for later is still counted as one: keeping neighbours out would save at
+most that much. Compare the counts with the characters the pass says it stored.
 
 **How it is proved, and turning it on.** The steps are those of
 [old technical events](#old-technical-events), with files under
