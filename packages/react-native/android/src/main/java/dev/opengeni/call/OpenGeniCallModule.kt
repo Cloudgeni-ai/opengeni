@@ -2,6 +2,7 @@ package dev.opengeni.call
 
 import android.content.Context
 import android.os.Build
+import dev.opengeni.foreground.BackgroundTimers
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
@@ -31,7 +32,10 @@ class OpenGeniCallModule : Module() {
 
     Events("onCallEvent", "onCallRecordingAudio", "onCallRecordingFrame")
 
-    OnCreate { CallEvents.emit = { event -> sendEvent("onCallEvent", event) } }
+    OnCreate {
+      BackgroundTimers.attach(appContext.reactContext)
+      CallEvents.emit = { event -> sendEvent("onCallEvent", event) }
+    }
 
     OnDestroy {
       CallAudio.end(null)
