@@ -104,7 +104,12 @@ const KEEP_SET_ASIDE_MS = 30 * 24 * 60 * 60 * 1000;
  * `flush` waits until the data is on disk, so losing power can't leave an empty
  * file. With `keepOld`, the file it replaces stays as a copy with that name.
  */
-function writeAtomic(path: string, data: string | Buffer, flush: boolean, keepOld?: string): void {
+export function writeAtomic(
+  path: string,
+  data: string | Buffer,
+  flush: boolean,
+  keepOld?: string,
+): void {
   const temporary = `${path}.${process.pid}.tmp`;
   let kept = false;
   try {
