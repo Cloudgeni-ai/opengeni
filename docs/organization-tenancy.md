@@ -1817,8 +1817,8 @@ identity key, and saving organization Skills, documents and Knowledge cover ever
 workspace, so they need a credential for every workspace. A person signed in,
 and a change they confirm in their own chat, are not limited this way. A chat
 message sent with a limited credential, in a chat without full access, passes on
-neither app-action changes nor the reads that cover every workspace, such as
-Console.
+neither app-action changes nor the reads that need organization administration,
+such as Console.
 
 Organization settings that aren't about which workspaces something reaches
 (name, retention, privacy, residency, single sign-on, model providers) follow

@@ -412,9 +412,11 @@ exactly their access, and each change waits for them to confirm it in the chat.
   users, but never the "Only me" chats of Opengeni accounts. Workspace routes
   themselves (`/v1/workspaces/:workspaceId/…`) read only the chat's workspace.
   - In a chat without full access, a message sent with a personal key or
-    connected agent limited to selected workspaces can't read Console,
-    webhooks, the credential provider or the organization's list of chats. It
-    can still read the rest.
+    connected agent limited to selected workspaces can't read what needs
+    organization administration, such as Console, webhooks, the credential
+    provider, the organization's list of chats, organization agents and
+    Microsoft single sign-on. API keys and service accounts are then readable
+    only when the person is an owner.
   - A member's Console role counts only in the app itself, never in a chat.
   - An owner or admin turns all of this off with "Actions in chat" (below).
 - A change shows the person the ordinary in-chat approval card with a plain
