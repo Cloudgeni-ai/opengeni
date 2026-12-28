@@ -15,9 +15,9 @@ import { migrate } from "../src/migrate";
 const shipped = join(import.meta.dir, "../drizzle");
 const PROJECTION = "2303_knowledge_ann_projection.sql";
 const INDEX = "2304_knowledge_entry_vectors_ann.sql";
-const NEXT = "2115_next.sql";
-const MEMORY_INDEX = "2116_memory_probe.sql";
-const MEMORY_NEXT = "2117_memory_next.sql";
+const NEXT = "2305_next.sql";
+const MEMORY_INDEX = "2306_memory_probe.sql";
+const MEMORY_NEXT = "2307_memory_next.sql";
 const extraSources: Record<string, string> = {
   [NEXT]: `-- deployment-mode: rolling
 CREATE TABLE path_seen AS SELECT current_setting('search_path') AS path;
