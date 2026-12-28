@@ -3,6 +3,7 @@ import { type SQL, and, asc, eq, gt, isNotNull, isNull, notInArray, sql } from "
 import * as schema from "../schema";
 import { type Database, rawRows, withRlsContext, withSessionActivityRlsContext } from "../database";
 import { fromPostgresLosslessJson } from "../lossless-json";
+import { transcriptPayload } from "../sessions/stored-payload";
 import type { SessionArchiveScope } from "./lifecycle";
 
 export const SESSION_ARCHIVE_TRANSCRIPT_FORMAT = "opengeni.session-transcript" as const;
@@ -331,7 +332,10 @@ export async function readSessionArchiveTranscriptEvents(
         sessionId: row.sessionId,
         sequence: row.sequence,
         type: row.type as SessionEventType,
-        payload: fromPostgresLosslessJson(row.payload, row.payloadCodecVersion),
+        payload: transcriptPayload({
+          type: row.type,
+          payload: fromPostgresLosslessJson(row.payload, row.payloadCodecVersion),
+        }),
         occurredAt: row.occurredAt.toISOString(),
         clientEventId: row.clientEventId,
         turnId: row.turnId,
@@ -384,7 +388,10 @@ export function sessionArchiveTranscriptEvent(row: string): SessionEvent | null 
     sessionId: event.session_id,
     sequence: event.sequence,
     type: event.type as SessionEventType,
-    payload: fromPostgresLosslessJson(event.payload, event.payload_codec_version),
+    payload: transcriptPayload({
+      type: event.type,
+      payload: fromPostgresLosslessJson(event.payload, event.payload_codec_version),
+    }),
     // The same instant, truncated to milliseconds, as the driver's Date.
     occurredAt: new Date(event.occurred_at).toISOString(),
     clientEventId: event.client_event_id,

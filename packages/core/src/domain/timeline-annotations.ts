@@ -7,8 +7,9 @@ import {
   type SubmittedTimelineAnnotation,
   type TimelineAnnotation,
 } from "@opengeni/contracts";
-import { getSessionEvent, type Database } from "@opengeni/db";
+import { getSessionEvent } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
+import { type StoredToolCallDeps, withStoredToolCalls } from "./stored-tool-calls";
 
 const SOURCE_CONTEXT_BYTES = 160;
 const ANSI_SEQUENCE = new RegExp("\\u001B\\[[0-?]*[ -/]*[@-~]", "g");
@@ -141,7 +142,7 @@ function resolveQuoteOffset(sourceText: string, annotation: DraftTimelineAnnotat
 }
 
 async function validateTimelineAnnotations(
-  db: Database,
+  deps: StoredToolCallDeps,
   workspaceId: string,
   sessionId: string,
   annotations: readonly DraftTimelineAnnotation[],
@@ -152,7 +153,12 @@ async function validateTimelineAnnotations(
     : DraftTimelineAnnotations.parse(annotations);
   const validated: DraftTimelineAnnotation[] = [];
   for (const annotation of parsed) {
-    const event = await getSessionEvent(db, workspaceId, annotation.source.eventId);
+    const event = await withStoredToolCalls(
+      deps,
+      "annotation",
+      () => getSessionEvent(deps.db, workspaceId, annotation.source.eventId),
+      (found) => (found ? [found] : []),
+    );
     if (
       !event ||
       event.sessionId !== sessionId ||
@@ -181,23 +187,23 @@ async function validateTimelineAnnotations(
 }
 
 export async function validateDraftTimelineAnnotations(
-  db: Database,
+  deps: StoredToolCallDeps,
   workspaceId: string,
   sessionId: string,
   annotations: readonly DraftTimelineAnnotation[],
 ): Promise<DraftTimelineAnnotation[]> {
-  return await validateTimelineAnnotations(db, workspaceId, sessionId, annotations, {
+  return await validateTimelineAnnotations(deps, workspaceId, sessionId, annotations, {
     requireNotes: false,
   });
 }
 
 export async function validateSubmittedTimelineAnnotations(
-  db: Database,
+  deps: StoredToolCallDeps,
   workspaceId: string,
   sessionId: string,
   annotations: readonly SubmittedTimelineAnnotation[],
 ): Promise<TimelineAnnotation[]> {
-  const validated = await validateTimelineAnnotations(db, workspaceId, sessionId, annotations, {
+  const validated = await validateTimelineAnnotations(deps, workspaceId, sessionId, annotations, {
     requireNotes: true,
   });
   return numberTimelineAnnotations(validated as SubmittedTimelineAnnotation[]);

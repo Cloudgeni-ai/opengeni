@@ -37,6 +37,7 @@ import {
   sessionWithEffectiveToolPolicy,
   workspaceSessionEffectiveToolsContext,
   workspaceSessionToolPolicyContext,
+  withStoredToolCalls,
 } from "@opengeni/core";
 import {
   type SessionDiscoveryOrderBy,
@@ -848,13 +849,24 @@ function registerSessionReadTools(
                 limit,
               },
               (options) =>
-                listSessionEventSlices(
-                  deps.db,
-                  grant.workspaceId,
-                  sessionId,
-                  options,
-                  (legacyOptions) =>
-                    listSessionEventPage(deps.db, grant.workspaceId, sessionId, legacyOptions),
+                withStoredToolCalls(
+                  deps,
+                  "agent_event_read",
+                  () =>
+                    listSessionEventSlices(
+                      deps.db,
+                      grant.workspaceId,
+                      sessionId,
+                      options,
+                      (legacyOptions) =>
+                        listSessionEventPage(deps.db, grant.workspaceId, sessionId, legacyOptions),
+                    ),
+                  (slices) =>
+                    slices.events.filter((event) =>
+                      event.type === "agent.toolCall.output"
+                        ? options.includeOutput
+                        : options.includeArguments,
+                    ),
                 ),
             );
             const consumed = [{ sessionId, sequences: completeChildReadSequences(page) }];
@@ -904,23 +916,29 @@ function registerSessionReadTools(
             requestedResultMode === "compact"
               ? "full"
               : (requestedPayloadMode ?? (mode === "monitoring" ? "summary" : "full"));
-          const dbPage = await listSessionEventPage(deps.db, grant.workspaceId, sessionId, {
-            after: after ?? 0,
-            ...(before !== undefined ? { before } : {}),
-            direction,
-            limit: latestClass ? 1 : boundedSessionEventMcpLimit(limit),
-            payloadMode,
-            includeTypes: includeTypes ?? [],
-            excludeTypes: excludeTypes ?? [],
-            includeClasses: latestClass ? [latestClass] : (includeClasses ?? []),
-            excludeClasses: excludeClasses ?? [],
-            ...(mode === "monitoring"
-              ? { defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES }
-              : {}),
-            ...(mode === "monitoring" ? { excludeUnclaimedHumanPrompts: true } : {}),
-            ...(latestClass ? { authoritativeLatest: true } : {}),
-            maxBytes: SESSION_EVENT_MCP_MAX_BYTES * 4,
-          });
+          const dbPage = await withStoredToolCalls(
+            deps,
+            "agent_event_read",
+            () =>
+              listSessionEventPage(deps.db, grant.workspaceId, sessionId, {
+                after: after ?? 0,
+                ...(before !== undefined ? { before } : {}),
+                direction,
+                limit: latestClass ? 1 : boundedSessionEventMcpLimit(limit),
+                payloadMode,
+                includeTypes: includeTypes ?? [],
+                excludeTypes: excludeTypes ?? [],
+                includeClasses: latestClass ? [latestClass] : (includeClasses ?? []),
+                excludeClasses: excludeClasses ?? [],
+                ...(mode === "monitoring"
+                  ? { defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES }
+                  : {}),
+                ...(mode === "monitoring" ? { excludeUnclaimedHumanPrompts: true } : {}),
+                ...(latestClass ? { authoritativeLatest: true } : {}),
+                maxBytes: SESSION_EVENT_MCP_MAX_BYTES * 4,
+              }),
+            (page) => (payloadMode === "full" ? page.events : []),
+          );
           if (requestedResultMode === "compact") {
             const event = dbPage.events[0];
             const result = event

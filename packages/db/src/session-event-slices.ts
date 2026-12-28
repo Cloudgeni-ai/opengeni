@@ -11,6 +11,11 @@ import {
 } from "./lossless-json";
 import * as schema from "./schema";
 import { typedCandidateRows } from "./sessions/event-pages";
+import {
+  requireWholePayloads,
+  STORED_PAYLOAD_KEY,
+  storedPayloadMarker,
+} from "./sessions/stored-payload";
 import { excludeUnclaimedHumanPromptEventFilter } from "./session-prompt-visibility";
 
 export type SessionEventSliceOptions = ListSessionEventPageOptions & {
@@ -260,6 +265,33 @@ async function listSessionEventSlicesInternal(
   const events: SessionEvent[] = [];
   let consumed = 0;
   const readScalars = async (tx: Database) => {
+    // All at once, so the caller has every file of the page put back together.
+    const whole = ordered.filter(({ type }) =>
+      type === "agent.toolCall.output"
+        ? options.view !== "tools" || options.includeOutput
+        : type === "agent.toolCall.created" &&
+          (options.view !== "tools" || options.includeArguments),
+    );
+    if (whole.length > 0) {
+      const event = schema.sessionEvents;
+      const markers = await tx
+        .select({ id: event.id, marker: storedPayloadMarker(event) })
+        .from(event)
+        .where(
+          and(
+            eq(event.workspaceId, workspaceId),
+            eq(event.sessionId, sessionId),
+            inArray(
+              event.id,
+              whole.map(({ id }) => id),
+            ),
+          ),
+        );
+      const markerOf = new Map(markers.map(({ id, marker }) => [id, marker]));
+      requireWholePayloads(
+        whole.map((row) => ({ ...row, payload: { [STORED_PAYLOAD_KEY]: markerOf.get(row.id) } })),
+      );
+    }
     for (const event of ordered) {
       consumed++;
       if (

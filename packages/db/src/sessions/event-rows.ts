@@ -2,8 +2,10 @@ import type { SessionEvent, SessionEventType } from "@opengeni/contracts";
 import type * as schema from "../schema";
 import { fromPostgresLosslessJson } from "../lossless-json";
 import type { SessionEventProjectionRow } from "./event-projection";
+import { requireWholePayloads } from "./stored-payload";
 
 export function mapEvent(row: typeof schema.sessionEvents.$inferSelect): SessionEvent {
+  requireWholePayloads([row]);
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -23,6 +25,7 @@ export function mapEvent(row: typeof schema.sessionEvents.$inferSelect): Session
 }
 
 export function mapProjectedEvent(row: SessionEventProjectionRow): SessionEvent {
+  requireWholePayloads([row]);
   return {
     id: row.id,
     workspaceId: row.workspaceId,

@@ -1,17 +1,15 @@
-import {
-  type ChatFile,
-  type Database,
-  putSessionHistoryBack,
-  type SessionArchiveScope,
-  sessionForkNeedsFiles,
-  sessionHistoryFiles,
-} from "@opengeni/db";
-import { downloadWorkspaceArchiveSpool, type ObjectStorage } from "@opengeni/storage";
+import { type SessionArchiveScope, sessionForkNeedsFiles, sessionHistoryFiles } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { readSessionHistoryFile, sessionHistoryPages } from "../domain/session-history-file";
+import { putStoredChatRowsBack, type StoredChatRowsDeps } from "../domain/stored-chat-rows";
 
 /** The selected message's turn, then the rest of its history, and one more if a pass moved some. */
 const MAX_ROUNDS = 4;
+
+const HISTORY = {
+  files: sessionHistoryFiles,
+  pages: (path: string) => sessionHistoryPages(readSessionHistoryFile(path)),
+};
 
 const unavailable = (cause?: unknown) =>
   new HTTPException(503, {
@@ -26,7 +24,7 @@ const unavailable = (cause?: unknown) =>
  * chat first, and the fork runs again.
  */
 export async function forkWithStoredHistory<T>(
-  deps: { db: Database; objectStorage?: ObjectStorage | null | undefined },
+  deps: StoredChatRowsDeps,
   source: SessionArchiveScope,
   fork: () => Promise<T>,
 ): Promise<T> {
@@ -37,33 +35,7 @@ export async function forkWithStoredHistory<T>(
       const needed = sessionForkNeedsFiles(error);
       if (!needed) throw error;
       if (round === MAX_ROUNDS) throw unavailable(error);
-      for (const file of await sessionHistoryFiles.list(deps.db, source)) {
-        if (needed.has(file.id)) await putBack(deps, source, file);
-      }
+      await putStoredChatRowsBack(deps, source, needed, HISTORY, unavailable);
     }
-  }
-}
-
-async function putBack(
-  deps: { db: Database; objectStorage?: ObjectStorage | null | undefined },
-  source: SessionArchiveScope,
-  file: ChatFile,
-): Promise<void> {
-  if (!deps.objectStorage) throw unavailable();
-  const spool = await downloadWorkspaceArchiveSpool(deps.objectStorage, file.objectKey, {
-    bytes: file.bytes,
-    sha256: file.sha256,
-  }).catch((cause: unknown) => {
-    throw unavailable(cause);
-  });
-  try {
-    await putSessionHistoryBack(
-      deps.db,
-      source,
-      file,
-      sessionHistoryPages(readSessionHistoryFile(spool.path)),
-    );
-  } finally {
-    await spool.dispose();
   }
 }

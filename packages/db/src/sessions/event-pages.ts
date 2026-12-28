@@ -28,6 +28,7 @@ import {
   sql,
 } from "drizzle-orm";
 import * as schema from "../schema";
+import { requireWholePayloads } from "./stored-payload";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
 import { excludeUnclaimedHumanPromptEventFilter } from "../session-prompt-visibility";
 import {
@@ -114,6 +115,15 @@ const APP_ACTION_CALL_NAME_PATTERNS = [SESSION_EVENT_APP_ACTION_CALL_LEAF].flatM
   const literal = leaf.replace(/[\\%_]/g, "\\$&");
   return [literal, `%\\_\\_${literal}`];
 });
+
+/** Whether opening a chat may read this tool's calls whole: every presented name, and app actions. */
+export const presentedToolName = (name: SQL): SQL =>
+  sql`(${name} like any (array[${sql.join(
+    [...PRESENTED_TOOL_NAME_PATTERNS, ...APP_ACTION_CALL_NAME_PATTERNS].map(
+      (pattern) => sql`${pattern}::text`,
+    ),
+    sql`, `,
+  )}]))`;
 
 /**
  * The SQL pieces that classify a presented `agent.toolCall.created` row, as
@@ -757,6 +767,8 @@ export async function listSessionEventPage(
         if (rows.length === 0) break;
       }
 
+      // All at once, so the caller has every file of the page put back together.
+      requireWholePayloads(rows);
       for (const row of rows) {
         if (events.length >= requestedLimit) {
           hasMore = true;
@@ -1037,6 +1049,7 @@ export async function listSessionEvents(
           : asc(schema.sessionEvents.sequence),
       )
       .limit(limit);
+    requireWholePayloads(rows);
     return (direction === "before" ? rows.reverse() : rows).map(mapProjectedEvent);
   });
 }

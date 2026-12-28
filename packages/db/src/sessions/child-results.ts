@@ -28,6 +28,7 @@ import {
   meaningfulSessionEventSql,
 } from "../session-meaningful-events";
 import { withTemporarySubjectRls } from "../subscriptions/model-restrictions";
+import { STORED_PAYLOAD_KEY } from "./stored-payload";
 import { terminalTurnContentPayload } from "../turn-credit-usage";
 import {
   accountIdInRlsScope,
@@ -838,7 +839,11 @@ export async function reconcileHistoricalChildReadAcknowledgments(
     let provenEvents = 0;
     let unsupportedReceipts = 0;
     for (const output of outputs.slice(0, limit)) {
-      const payload = logicalChildReadEvent(output).payload as Record<string, unknown> | null;
+      // One whose content is in storage counts as unsupported, and stays there.
+      const stored = STORED_PAYLOAD_KEY in ((output.payload ?? {}) as object);
+      const payload = stored
+        ? null
+        : (logicalChildReadEvent(output).payload as Record<string, unknown> | null);
       if (!output.turnId || !payload || typeof payload.id !== "string" || payload.truncation) {
         unsupportedReceipts += 1;
         continue;
@@ -878,7 +883,7 @@ export async function reconcileHistoricalChildReadAcknowledgments(
           ),
         )
         .limit(2);
-      if (calls.length !== 1) {
+      if (calls.length !== 1 || STORED_PAYLOAD_KEY in ((calls[0]!.payload ?? {}) as object)) {
         unsupportedReceipts += 1;
         continue;
       }

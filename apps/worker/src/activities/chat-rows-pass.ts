@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   chatFiles,
-  codemodeAnswerChatIsLive,
   nestedPostgresSqlState,
   StoredFileMismatchError,
   type Database,
@@ -150,12 +149,12 @@ export function createChatRowsPass<Row>(
           result.unfinishedFiles += await kind.files.removeUnfinished(db, chat, UNFINISHED_SECONDS);
           if (!storage) continue;
           // Moved first, so a file that differs is written again right away.
-          if (move) await moveCompared(db, storage, chat, deadline, result);
+          if (move) await moveCompared(db, storage, chat, { before, deadline }, result);
           await storeChat(db, storage, chat, { before, deadline }, result);
-          if (move) await moveCompared(db, storage, chat, deadline, result);
+          if (move) await moveCompared(db, storage, chat, { before, deadline }, result);
         } catch (error) {
           // Deleted or being archived meanwhile, so nothing is wrong with its rows.
-          if (!(await codemodeAnswerChatIsLive(db, chat).catch(() => true))) continue;
+          if (!(await kind.files.chatIsLive(db, chat).catch(() => true))) continue;
           if (error instanceof StoredFileMismatchError) {
             result.differentRows += error.rows;
           }
@@ -247,12 +246,12 @@ export function createChatRowsPass<Row>(
     db: Database,
     storage: ObjectStorage,
     chat: SessionArchiveScope,
-    deadline: number,
+    input: { before: Date; deadline: number },
     result: StoreChatRowsResult,
   ): Promise<void> {
     for (const file of await kind.files.list(db, chat)) {
-      if (now() >= deadline) return;
-      if (file.movedAt) continue;
+      if (now() >= input.deadline) return;
+      if (file.movedAt || (file.putBackAt && file.putBackAt >= input.before)) continue;
       try {
         const moved = await withStoredFile(storage, file, (path) =>
           kind.files.move(db, chat, file, kind.pages(path)),
@@ -262,7 +261,7 @@ export function createChatRowsPass<Row>(
         result.movedRows += moved;
       } catch (error) {
         if (!(error instanceof StoredFileMismatchError)) throw error;
-        if (!(await codemodeAnswerChatIsLive(db, chat))) return;
+        if (!(await kind.files.chatIsLive(db, chat))) return;
         // The rows are right and still there: write them again.
         result.differentRows += error.rows;
         await kind.files.storeAgain(db, chat, file.id);

@@ -37,7 +37,7 @@ import {
   type ConsoleRange,
   type ConsoleReviewLevel,
 } from "@opengeni/contracts";
-import type { ApiRouteDeps } from "@opengeni/core";
+import { type ApiRouteDeps, withStoredToolCalls } from "@opengeni/core";
 import {
   ConsoleCursorError,
   consoleSessionCounts,
@@ -364,14 +364,20 @@ export function registerConsoleRoutes(app: Hono, deps: ApiRouteDeps): void {
       },
     });
     const page = await withConsoleSessionRead(() =>
-      listSessionEventPage(deps.db, workspace.id, detail.summary.id, {
-        after: query.after,
-        limit: query.limit,
-        direction: "after",
-        payloadMode: "full",
-        toolOutputPreview: true,
-        defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES,
-      }),
+      withStoredToolCalls(
+        deps,
+        "console",
+        () =>
+          listSessionEventPage(deps.db, workspace.id, detail.summary.id, {
+            after: query.after,
+            limit: query.limit,
+            direction: "after",
+            payloadMode: "full",
+            toolOutputPreview: true,
+            defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES,
+          }),
+        (read) => read.events,
+      ),
     );
     return c.json({
       events: page.events,
