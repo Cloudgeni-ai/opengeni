@@ -147,6 +147,7 @@ const { ActivityRow, NativeActivityOptionsProvider } =
   };
 
 const LONG = Array.from({ length: 500 }, (_, index) => `line ${index}`).join("\n");
+const { outputPieces } = await import("../src/timeline/output-text");
 
 function previewItem(name: string, state: "preview" | "loading" | "error" = "preview") {
   let loads = 0;
@@ -204,6 +205,41 @@ test("a failed read says the body is a preview and retries on request", async ()
   await act(async () => retry.click());
   expect(loads()).toBe(1);
   await view.unmount();
+});
+
+test("a long output is drawn in pieces that hold all of it, a short one in one", async () => {
+  const output = Array.from({ length: 3_000 }, (_, index) => `line ${index}`).join("\n");
+  const item = {
+    ...previewItem("exec_command").item,
+    output,
+    outputPreview: null,
+  } as ToolCallItem;
+  const view = await renderComponent(<ActivityRow item={item} />);
+  // Only the texts that hold the output's lines, in the order they are drawn.
+  const texts = () =>
+    [...view.container.querySelectorAll("span")]
+      .filter((span) => span.children.length === 0 && /^line \d+(\n|$)/.test(span.textContent!))
+      .map((span) => span.textContent!);
+  await press(view.container);
+  expect(texts()).toHaveLength(1);
+  const showAll = [...view.container.querySelectorAll("button")].find((button) =>
+    button.textContent!.includes("full output"),
+  )!;
+  await act(async () => showAll.click());
+  expect(texts().length).toBeGreaterThan(1);
+  expect(texts().join("\n")).toBe(output);
+  await view.unmount();
+});
+
+test("pieces keep every character, also of one very long line and of empty lines", () => {
+  expect(outputPieces("one\n\ntwo\n")).toEqual(["one\n\ntwo\n"]);
+  expect(outputPieces("")).toEqual([""]);
+  const blank = "\n".repeat(3_000);
+  expect(outputPieces(blank).join("\n")).toBe(blank);
+  const long = "x".repeat(100_000);
+  const cut = outputPieces(long);
+  expect(cut.length).toBeGreaterThan(1);
+  expect(cut.join("")).toBe(long);
 });
 
 test("a custom renderer and a parsed presentation read the exact output first", async () => {
