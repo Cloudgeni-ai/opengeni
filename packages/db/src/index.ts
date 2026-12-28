@@ -609,6 +609,7 @@ export {
   type AgentTaskItem,
   callAgentTasks,
 } from "./agent-tasks/call";
+export { openAgentTasksItem } from "./agent-tasks/after-compaction";
 export type { AgentTaskReach } from "./agent-tasks/reach";
 export { type AgentTaskQuery, readAgentTasks } from "./agent-tasks/read";
 export {

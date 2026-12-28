@@ -607,12 +607,19 @@ as any message does.
 
 ### After compaction
 
-In the transaction that replaces the history, one item is added after the summary:
-the chat's open tasks, with the text the chat was last told and its latest note, and one line
-for each group it asked for, with how many are done, dropped, standing still and open. A text
-that has changed since comes as news with the next turn, not here. The item's bytes never
-change afterwards. It has room for 4,000 tokens. When a chat owns more than fits, the ones
-that can move now come first in full and the rest as titles.
+When the history is replaced, one item is added after the summary: the chat's open tasks,
+word for word as it was last told, with its latest note, and one line for what it asked for
+under each task or in each call, with how many are done, dropped, standing still and open. It is read
+just before the replacement is written, and counted with it, so that it takes room from the
+kept messages rather than from the summary. The item's bytes never change afterwards, and the
+next compaction writes a new one in its place.
+
+It holds only what the chat has heard. A task it hasn't been told of comes as news, and so does
+a text that somebody has changed since: it may be from a person whom the turn doesn't run for.
+Until then the item says only that the task was changed.
+
+It has room for about 4,000 tokens. When a chat owns more than fits, the tasks that can move now come
+first in full, the rest as titles, and at last a number.
 
 ## What agents read
 

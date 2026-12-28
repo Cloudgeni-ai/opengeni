@@ -109,7 +109,7 @@ async function nearestSeen(
 const chat = (id: string) => `chat ${id}`;
 const count = (tasks: number) => tasks.toLocaleString("en-US");
 const quoted = (say: string) => `"${say}"`;
-const cut = (say: string, number: number) =>
+export const cut = (say: string, number: number) =>
   say.length <= RESULT_ROOM
     ? quoted(say)
     : `${quoted(`${say.slice(0, RESULT_ROOM).trimEnd()}…`)} Read all of it with task_read {"task":"${number}"}.`;

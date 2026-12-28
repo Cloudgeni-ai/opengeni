@@ -733,6 +733,7 @@ export * from "./mcp-catalog-limits";
 export * from "./slack-rest-mcp";
 export * from "./skill-catalog-context";
 export * from "./knowledge-hints-context";
+export * from "./open-agent-tasks-context";
 export * from "./workspace-governance-context";
 export * from "./personal-instructions";
 export * from "./organization-instruction-policies";

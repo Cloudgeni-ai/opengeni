@@ -9,6 +9,7 @@ import {
   ActiveSessionHistoryLimitExceededError,
   addSessionSystemUpdate,
   applyContextCompaction,
+  callAgentTasks,
   applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
@@ -712,6 +713,74 @@ describe("standalone context compaction execution", () => {
   }
 
   for (const mode of ["portable", "remote_v2"] as const) {
+    test(`${mode} puts the chat's open tasks after the checkpoint, the newest list only`, async () => {
+      const fixture = await finishedTurnsFixture(() => []);
+      const { workspaceId, scope } = fixture;
+      await shared!.admin`update workspaces
+        set settings = settings || ${shared!.admin.json({ agentTasksEnabled: true })}
+        where id = ${workspaceId}`;
+      const set = async (item: { task?: string; title?: string; text?: string; say?: string }) =>
+        expect(
+          await callAgentTasks(client.db, {
+            accountId: fixture.grant.accountId,
+            workspaceId,
+            actor: { type: "agent_attempt", ...scope },
+            operationKey: crypto.randomUUID(),
+            items: [item],
+            reach: { read: async () => new Set(), message: async () => new Set() },
+          }),
+        ).toMatchObject({ ok: true });
+      await set({ title: "Fix the parser", text: "Every test passes." });
+      const compact = async () => {
+        const outcome = await maybeCompactContext(
+          client.db,
+          testSettings({ contextWindowTokens: 250_000 }),
+          scope,
+          null,
+          async () => `Checkpoint ${crypto.randomUUID()}`,
+          {
+            force: true,
+            codexCompactionMode: mode,
+            isCodexSubscriptionTurn: mode === "remote_v2",
+            requestRemoteCompactionV2: async () => ({
+              type: "compaction",
+              encrypted_content: `checkpoint-${crypto.randomUUID()}`,
+            }),
+          },
+        );
+        expect(outcome.compacted).toBe(true);
+        return (
+          await getActiveSessionHistoryItemsPaged(client.db, workspaceId, fixture.session.id)
+        ).map((row) => row.item);
+      };
+      const isList = (item: Record<string, unknown>) =>
+        typeof item.content === "string" && item.content.startsWith("[Your tasks as of ");
+      const first = await compact();
+      expect(first.filter(isList)).toEqual([first.at(-1)!]);
+      expect(first.at(-1)!.content).toContain(
+        "You own:\n#1 Fix the parser. Asked for by you.\nEvery test passes.",
+      );
+
+      await set({ task: "1", say: "Half of it is done." });
+      await withWorkspaceRls(client.db, workspaceId, (db) =>
+        db.insert(schema.sessionHistoryItems).values({
+          accountId: fixture.grant.accountId,
+          workspaceId,
+          sessionId: fixture.session.id,
+          turnId: scope.turnId,
+          position: 1_000,
+          item: {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "More work. ".repeat(4_000) }],
+          },
+        }),
+      );
+      const second = await compact();
+      expect(second.filter(isList)).toEqual([second.at(-1)!]);
+      expect(second.at(-1)!.content).toContain('Your latest note: "Half of it is done."');
+    });
+
     test(`${mode} keeps turn ids aligned when a rejected provider artifact row is dropped`, async () => {
       // Projection drops a rejected compaction row, so turn ids must follow
       // rows, not list positions; otherwise every later request would take

@@ -3,6 +3,7 @@ import { readReasoningConfiguration } from "@opengeni/codex";
 import {
   applyContextCompaction,
   getFiles,
+  openAgentTasksItem,
   readActiveSessionHistory,
   recordSkippedContextCompaction,
   recordStartedContextCompaction,
@@ -927,7 +928,10 @@ async function compactContextRemoteV2(
     },
   );
   const replacementHistory = replacement.history;
-  const estimatedTokensAfter = estimateTokens(await projectForWire(replacementHistory));
+  const openTasks = await openAgentTasksItem(db, scope);
+  const estimatedTokensAfter = estimateTokens(
+    await projectForWire([...replacementHistory, ...(openTasks ? [openTasks] : [])]),
+  );
   const replacementFingerprint = compactionReplacementFingerprint(replacementHistory);
   const summaryIndex =
     replacementHistory.length -
@@ -949,9 +953,10 @@ async function compactContextRemoteV2(
     attachmentSources: options.attachmentSources,
     replacementItems: replacementHistory.slice(0, summaryIndex),
     replacementTurnIds: replacement.turnIds.slice(0, summaryIndex),
-    ...(replacementHistory.length > summaryIndex + 1
-      ? { trailingItems: replacementHistory.slice(summaryIndex + 1) }
-      : {}),
+    trailingItems: [
+      ...replacementHistory.slice(summaryIndex + 1),
+      ...(openTasks ? [openTasks] : []),
+    ],
     summaryItem: tailItem as Record<string, unknown>,
     ...(options.clearRequestedCompaction ? { clearRequestedCompaction: true } : {}),
     ...foldedAgentPromptRevision(canonicalItems, options.agentPrompt),
@@ -1143,6 +1148,8 @@ async function compactContextPortable(
     summarizedItems = canonicalItems.slice(0, cut);
     deferredItems = canonicalItems.slice(cut);
   }
+  const openTasks = await openAgentTasksItem(db, scope);
+  const afterCheckpoint = [...(openTasks ? [openTasks] : []), ...deferredItems];
   const retainedTokens = await retentionTokenCounts(canonicalItems, projectForWire);
   const retainedItemTokens = (item: CompactionItem) =>
     retainedTokens.get(item) ?? estimateTokens([item]);
@@ -1156,6 +1163,7 @@ async function compactContextPortable(
       summarized
         ? buildSummaryItem(summarized.summaryBody)
         : buildTrimmedContextCheckpointItem(summarizedItems, turnContext),
+      ...(openTasks ? [openTasks] : []),
     ]);
     const retainedBudget = Math.min(
       outputReserve,
@@ -1179,7 +1187,7 @@ async function compactContextPortable(
           turnContext,
         );
     const tokensAfter = estimateTokens(
-      await projectForWire([...built.history, ...deferredItems], { replacement: true }),
+      await projectForWire([...built.history, ...afterCheckpoint], { replacement: true }),
     );
     return { replacement: built, estimatedTokensAfter: tokensAfter };
   };
@@ -1267,9 +1275,9 @@ async function compactContextPortable(
     attachmentSources: options.attachmentSources,
     replacementItems: replacementHistory.slice(0, summaryIndex),
     replacementTurnIds: replacement.turnIds.slice(0, summaryIndex),
-    ...(replacementHistory.length > summaryIndex + 1 || deferredItems.length > 0
+    ...(replacementHistory.length > summaryIndex + 1 || afterCheckpoint.length > 0
       ? {
-          trailingItems: [...replacementHistory.slice(summaryIndex + 1), ...deferredItems],
+          trailingItems: [...replacementHistory.slice(summaryIndex + 1), ...afterCheckpoint],
           imageNotes: options.imageNotes,
         }
       : {}),
