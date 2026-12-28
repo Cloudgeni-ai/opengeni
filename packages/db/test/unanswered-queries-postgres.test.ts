@@ -401,6 +401,44 @@ describe("the check itself", () => {
     }, 20_000);
   }
 
+  test("drops the connection it left open when the pool closes", async () => {
+    const sockets: net.Socket[] = [];
+    const server = net.createServer((socket) => {
+      sockets.push(socket);
+      socket.on("error", () => {}).resume();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const abort = new AbortController();
+    let open = () => false;
+    try {
+      const check = askDatabase(
+        {
+          databaseUrl: `postgres://app:secret@127.0.0.1:${port}/app`,
+          serviceName: "test",
+          client: { options: {} },
+        },
+        { host: "127.0.0.1", address: "127.0.0.1", port },
+        [1],
+        {
+          signal: abort.signal,
+          timeoutMs: 200,
+          closeTimeoutMs: 50,
+          hold: (still) => (open = still),
+        },
+      );
+      await expect(check).rejects.toThrow("took too long");
+      expect(open()).toBe(true);
+      abort.abort();
+      expect(open()).toBe(false);
+      await until("the server sees the close", () => sockets.every(({ destroyed }) => destroyed));
+      expect(sockets).toHaveLength(1);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    }
+  }, 20_000);
+
   test("ends with the pool", async () => {
     await withNetwork(async (network, { pool, monitor, checks }) => {
       const { sql, counted, unwatch } = pool(network.url);

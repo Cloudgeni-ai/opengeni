@@ -122,7 +122,7 @@ export function unansweredQueryStopMessage(reason: UnansweredQueryStop): string 
     driver:
       "Unanswered database queries are not checked: the installed postgres driver lacks Opengeni's patch",
     unconfirmed:
-      "Unanswered database queries are not counted yet: PostgreSQL did not answer the check, so a pooler can't be ruled out",
+      "Unanswered database queries are not counted yet: no check has reached PostgreSQL, so a pooler can't be ruled out",
   }[reason];
 }
 
