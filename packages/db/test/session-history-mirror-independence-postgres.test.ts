@@ -11,10 +11,10 @@ import {
 } from "../src/index";
 import * as schema from "../src/schema";
 
-// session_history_items keeps the model history twice: item_ordered (the bytes
-// the model is sent) and item, a jsonb mirror. Every reader must work from
-// item_ordered alone, so a later release can stop writing the mirror without
-// changing anything a model request is built from.
+// session_history_items holds the model history in item_ordered (the bytes the
+// model is sent). item is a jsonb mirror of it that only rows from before 2290
+// still have. Nothing writes it any more, and every reader must work from
+// item_ordered alone, so the column can go without changing a model request.
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -148,8 +148,24 @@ async function reads(fixture: Awaited<ReturnType<typeof sessionFixture>>) {
   return JSON.stringify(out);
 }
 
-describe("model history readers", () => {
-  test("read identical bytes, footprints and recovery plans with the jsonb mirror cleared", async () => {
+async function mirrors(fixture: { sessionId: string }) {
+  const rows = await shared.admin<{ item: unknown }[]>`select item from session_history_items
+    where session_id = ${fixture.sessionId} order by position`;
+  return rows.map((row) => row.item);
+}
+
+/** Stores a mirror as rows from before 2290 have it, or `item` in every row. */
+async function storeMirror(fixture: { sessionId: string }, item?: Record<string, string>) {
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update session_history_items
+      set item = coalesce(${item ? tx.json(item) : null}::jsonb, item_ordered::jsonb)
+      where session_id = ${fixture.sessionId}`;
+  });
+}
+
+describe("model history", () => {
+  test("read identical bytes, footprints and recovery plans whatever the jsonb mirror holds", async () => {
     const fixture = await sessionFixture();
     const rows = transcript();
     await withWorkspaceRls(client.db, fixture.workspaceId, async (db) => {
@@ -165,9 +181,9 @@ describe("model history readers", () => {
         })),
       );
     });
-    const withMirror = await reads(fixture);
+    const withoutMirror = await reads(fixture);
     // The fixture exercises the paths it claims to.
-    const parsed = JSON.parse(withMirror) as Record<
+    const parsed = JSON.parse(withoutMirror) as Record<
       string,
       { recovery: unknown; items: unknown[] }
     >;
@@ -175,37 +191,68 @@ describe("model history readers", () => {
       expect(parsed[mode]!.recovery).not.toBeNull();
     }
     expect(parsed.transcript!.items.length).toBe(rows.length - 1);
-    expect(withMirror).toContain('"zeta":1,"type":"message","alpha":{"b":2,"a":1}');
+    expect(withoutMirror).toContain('"zeta":1,"type":"message","alpha":{"b":2,"a":1}');
 
-    // Restore the column as it was: a later release stores no mirror and the
-    // column is already nullable there.
-    const [column] = await shared.admin<{ required: boolean }[]>`
-      select attnotnull as required from pg_attribute
-      where attrelid = 'session_history_items'::regclass and attname = 'item'`;
-    await shared.admin`alter table session_history_items alter column item drop not null`;
-    try {
-      await shared.admin.begin(async (tx) => {
-        await tx`set local session_replication_role = replica`;
-        await tx`update session_history_items set item = null
-          where workspace_id = ${fixture.workspaceId} and session_id = ${fixture.sessionId}`;
-      });
-      const [mirror] = await shared.admin<{ cleared: number; rows: number }[]>`
-        select count(*) filter (where item is null)::int as cleared, count(*)::int as rows
-        from session_history_items
-        where workspace_id = ${fixture.workspaceId} and session_id = ${fixture.sessionId}`;
-      expect(mirror).toEqual({ cleared: rows.length, rows: rows.length });
+    expect(await mirrors(fixture)).toEqual(rows.map(() => null));
 
-      expect(await reads(fixture)).toBe(withMirror);
-    } finally {
-      if (column!.required) {
-        await shared.admin.begin(async (tx) => {
-          await tx`set local session_replication_role = replica`;
-          await tx`update session_history_items set item = item_ordered::jsonb
-            where workspace_id = ${fixture.workspaceId} and session_id = ${fixture.sessionId}`;
-        });
-        await shared.admin`alter table session_history_items alter column item set not null`;
-      }
-    }
+    const other = { type: "message", role: "user", content: "not what item_ordered says" };
+    await storeMirror(fixture, other);
+    expect(await mirrors(fixture)).toEqual(rows.map(() => other));
+    expect(await reads(fixture)).toBe(withoutMirror);
+  });
+
+  test("no write stores the jsonb mirror", async () => {
+    const fixture = await sessionFixture();
+    const { sessionId } = fixture;
+    const first = { type: "function_call", callId: "c1", name: "t", arguments: "{}" };
+    const second = { type: "function_call_result", callId: "c2", output: "ok" };
+    await insertStored(fixture, [JSON.stringify(first)]);
+    // A writer that only knows item still works: item_ordered is taken from it.
+    await shared.admin`insert into session_history_items
+      (account_id, workspace_id, session_id, turn_id, position, item, item_codec_version)
+      values (${fixture.accountId}, ${fixture.workspaceId}, ${sessionId}, null, 1,
+        ${shared.admin.json(second)}, 1)`;
+    const stored = () => shared.admin<
+      { mirror: unknown; item: unknown; tool_call_id: string | null; codec: number | null }[]
+    >`select item as mirror, item_ordered as item, tool_call_id, item_codec_version as codec
+      from session_history_items where session_id = ${sessionId} order by position`;
+    const row = (item: { callId: string }, codec: number | null) => ({
+      mirror: null,
+      item,
+      tool_call_id: item.callId,
+      codec,
+    });
+    expect([...(await stored())]).toEqual([row(first, null), row(second, 1)]);
+
+    // Rows from before still have a mirror. Changing the content removes it.
+    await storeMirror(fixture);
+    const changed = { ...first, callId: "c3" };
+    await shared.admin`update session_history_items
+      set item_ordered = ${JSON.stringify(changed)}::text::json
+      where session_id = ${sessionId} and position = 0`;
+    expect([...(await stored())]).toEqual([
+      row(changed, null),
+      { ...row(second, 1), mirror: second },
+    ]);
+
+    // Clearing it keeps the content and its codec version, on a row that has
+    // the mirror and on one that doesn't.
+    await shared.admin`update session_history_items set item = null
+      where session_id = ${sessionId}`;
+    expect([...(await stored())]).toEqual([row(changed, null), row(second, 1)]);
+
+    // A writer that changes only item still changes the content, and loses the
+    // codec version it left unchanged, as before.
+    const last = { ...second, callId: "c4" };
+    await shared.admin`update session_history_items set item = ${shared.admin.json(last)}
+      where session_id = ${sessionId} and position = 1`;
+    expect([...(await stored())]).toEqual([row(changed, null), row(last, null)]);
+
+    // Other updates leave an older row's mirror where it is.
+    await storeMirror(fixture);
+    await shared.admin`update session_history_items set active = false
+      where session_id = ${sessionId}`;
+    expect(await mirrors(fixture)).toEqual([changed, last]);
   });
 
   /**
@@ -240,8 +287,9 @@ describe("model history readers", () => {
         (definition.includes("session_history_items") && mirrorReads(definition).length > 0) ||
         (fires && /\b(?:NEW|OLD)\.item\b/.test(definition)),
     );
-    // The trigger that fills the mirror and the fence for a writer that sets it.
+    // The triggers for a writer that still sets it, and the one that clears it.
     expect(reading.map((routine) => routine.name).sort()).toEqual([
+      "derive_session_history_item_tool_call_id()",
       "opengeni_private.fence_legacy_lossless_content_update()",
       "sync_session_history_items_ordered()",
     ]);

@@ -346,12 +346,10 @@ works but holds an exclusive lock for the duration.
 
 ## Model history stored once
 
-`session_history_items` keeps each model history item twice: `item_ordered`
+`session_history_items` kept each model history item twice: `item_ordered`
 (json, the exact bytes the model is sent, keys in their original order) and
-`item`, a jsonb mirror that the `a_sync_ordered_model_history` trigger keeps
-equal to `item_ordered::jsonb`. The mirror holds nothing of its own. It is
-about 40% of the table and grows by about as many bytes a day as
-`item_ordered`.
+`item`, a jsonb mirror equal to `item_ordered::jsonb`. The mirror holds nothing
+of its own and is about half of the table's row bytes.
 
 It goes away in three steps, each in its own release:
 
@@ -362,19 +360,26 @@ It goes away in three steps, each in its own release:
    as jsonb (top-level `->>`, including the last of duplicate keys). Writes are
    unchanged, so the way back is an ordinary rollback: the mirror is complete and
    the previous release's readers find it as before.
-2. **Nothing writes the mirror.** `item` becomes nullable and the trigger clears
-   it. A release without step 1 can't read a row written after this, so this step
-   waits until no such release is running and can't be rolled back past step 1.
-   Until step 3, the way back past step 1 is to fill the mirror again from
-   `item_ordered`, which holds everything.
-3. **The column is dropped.** Existing rows keep their mirror bytes on disk until
-   the table is rewritten (see "Returning disk space" above).
+2. **Nothing writes the mirror** (migration 2290). `item` is nullable and the
+   last trigger that sees it clears it, so new rows hold only `item_ordered`. A
+   release without step 1 can't read such a row, so this step waits until no such
+   release is running and can't be rolled back past step 1. Until step 3, the way
+   back past step 1 is to fill the mirror again from `item_ordered`, which holds
+   everything.
+3. **The column is dropped.**
+
+Step 2 stops the growth but frees nothing: older rows keep their mirror, and a
+rewrite of the table copies it along. The space comes back when the table is
+rewritten after step 3 (see "Returning disk space" above). `UPDATE
+session_history_items SET item = NULL` on older rows makes their mirror's TOAST
+pages reusable for new rows of the same table before that. It leaves
+`item_ordered` and its codec version as they are.
 
 A new reader must not use `item`.
 `session-history-mirror-independence-postgres.test.ts` reads a chat's history in
-every mode and forks it, clears the mirror and requires the same result, and it
-fails when a routine, view, policy, index or constraint in the database reads
-the mirror.
+every mode with no mirror and with one that says something else and requires the
+same result, checks that no write stores a mirror, and fails when a routine,
+view, policy, index or constraint in the database reads the mirror.
 
 ## Idle-session archive
 
