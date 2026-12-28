@@ -1164,19 +1164,41 @@ differs a good deal from time to time.
 an empty query.
 ## The bar, written before anything is measured
 
-**Real work.** A few groups of chats work with tasks for five working days. They are compared
-with the same chats' previous 14 days, sorted by the same script and the same rules. During
+**Real work.** One top-level chat and everything under it works with tasks for five working days.
+It is compared with its own previous 14 days, by the same script and the same rules. During
 the five days an outside tracker gets the issue and the closing comment, and the coordination
 goes in tasks. Otherwise both are paid for.
+
+**Chats that go without tasks in the same days** are measured in the same way, so that a change
+that has nothing to do with tasks shows. They are every other top-level chat with at least 10
+chats that had a turn in the 14 days before, and that starts or messages a worker in the five
+days. The list is written down before any cost is read. Each is also shown by itself, so that one
+large group doesn't decide the result.
+
+**The staged work comes first.** Tasks are turned on for real chats only when all the staged
+pieces are finished with tasks, with no work lost or done twice.
 
 **Staged work.** About ten fixed pieces of work are each done both ways, in throwaway chats on
 one fixed model. They include an owner that is stopped halfway, a compaction, a changed
 request and a "done" that is wrong. This is where the two ways meet the same conditions, which
 real work never gives.
 
-**Counted per finished handover**, from the moment work is given until the asker acts
-on the result: tokens that messages, child results, task news, tracker calls and chat
-reads put into any chat, plus every token of turns that did nothing but coordinate.
+**A finished handover** is that one chat turns to another and later hears back from it. To turn to
+a chat is to start it, or to send it a message or a steer. The handover ends with the last answer
+before the first chat turns to the other again. Between a chat and one it started, the asker is
+the one that started it. Between others, it is the one that wrote first. A new task and its result
+count as the same two contacts, so the definition is the same with tasks and without. It is worked
+out from who wrote to whom and when, never from the text.
+
+Its weak point: two handovers in a row between the same chats may be one piece of work that goes
+on. The records can't tell, and the error is the same in both periods only if tasks don't change
+how often chats turn to each other again. So contacts per handover are shown beside it.
+
+**Counted per finished handover:** tokens that messages, child results, task news, tracker calls
+and chat reads put into any chat, plus every token of turns that did nothing but coordinate. Such
+a turn was started only by other chats, and used only tools for chats, goals, tasks and the
+tracker. The saving is always shown as a share of all cost too, since a large part of a small
+number is still small.
 
 **The standing cost is counted too.** The tools are in every request. Their price, with caching, in
 dollars at list price, is taken from the saving before it is judged. One variant leaves
