@@ -24,6 +24,8 @@ export type ToolReviewUnsent = {
   outcome: ToolReviewUnsentOutcome;
   /** The action as it stands now, when it could be read. */
   review: ToolActionReview | null;
+  /** The draft of a decision card, not an email that waited for approval. */
+  card?: boolean | undefined;
   /** What the person wrote, field by field as they changed it, for them to copy. */
   mine?: readonly ToolReviewUnsentField[] | undefined;
 };
@@ -88,7 +90,7 @@ export function useUnsentToolReviews({
 /** What the notice says, in the card's words. */
 export function unsentToolReviewText(
   t: OpenGeniText,
-  { outcome, review }: Pick<ToolReviewUnsent, "outcome" | "review">,
+  { card, outcome, review }: Pick<ToolReviewUnsent, "card" | "outcome" | "review">,
 ): { title: string; line: string } {
   const line = (() => {
     switch (outcome) {
@@ -103,8 +105,9 @@ export function unsentToolReviewText(
     }
   })();
   return {
-    title:
-      review?.toolName !== undefined && !editableEmailToolSends(review.toolName)
+    title: card
+      ? t("decisionCards.draftNotSent")
+      : review?.toolName !== undefined && !editableEmailToolSends(review.toolName)
         ? t("toolActionReview.unsent.notSaved")
         : t("toolActionReview.unsent.notSent"),
     line,

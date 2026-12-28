@@ -1,6 +1,7 @@
 import type {
   DecisionCardAnswerKind,
   DecisionCardAssumed,
+  DecisionCardDraftVersion,
   DecisionCardKind,
   DecisionCardPriority,
   DecisionCardPriorityReason,
@@ -102,6 +103,8 @@ export const decisionCardAnswers = pgTable(
     answer: text("answer").$type<DecisionCardAnswerKind>().notNull(),
     choiceId: text("choice_id"),
     said: text("said").notNull(),
+    /** Their own version of the card's draft, when they changed it (2309). */
+    draft: jsonb("draft").$type<DecisionCardDraftVersion>(),
     turnId: uuid("turn_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     /** When the person took back an answer an agent gave for them (2238). */

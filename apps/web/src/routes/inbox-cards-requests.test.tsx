@@ -677,3 +677,138 @@ test("an answer given while they read the card is told, with a way to take it ba
   expect(offers("Take back")).toBe(false);
   expect(card().textContent).toContain("You took back “Merge");
 });
+
+// The draft on a card of the agent's own: changed in the same editor as an email.
+const SEND = "Send it";
+const DRAFT_TO = "Ida Berg, Nordlys Hosting";
+const DRAFT_SUBJECT = "Re: Offer for next year";
+const OWN = "Hi Ida,\n\nThree months, please.\n\nIngrid";
+const changeDraft = async (value: string) => {
+  await until(() => offers("Edit"));
+  await press("Edit");
+  await until(() => offers("Done"));
+  await rewrite(value);
+};
+
+test("a card's draft goes out as the person wrote it, after the time to undo", async () => {
+  const { answers, store } = await open("draft");
+  await changeDraft(OWN);
+  await press("Done");
+  await until(() => card().textContent!.includes("You changed this text."));
+  expect(card().textContent).toContain("Three months, please.");
+  expect(card().textContent).not.toContain("from six months to three");
+
+  await press(SEND);
+  await until(() => heading() === MERGE);
+  expect(page().textContent).toContain("You: Send it. With your changes to the text");
+  await press("Undo");
+  await until(() => offers(SEND));
+  expect(card().textContent).toContain("Three months, please.");
+  expect(answers).toEqual([]);
+
+  await press(SEND);
+  await until(() => answers.length === 1);
+  expect(answers[0]).toMatchObject({
+    answer: "yes",
+    revision: 1,
+    draft: { to: DRAFT_TO, subject: DRAFT_SUBJECT, text: OWN },
+  });
+  // Looking back, it says what they approved, not what the agent wrote first.
+  await until(() => store.getSnapshot().withAgents.some((each) => each.answers.at(-1)?.draft));
+  await press("1 card is waiting. Show all cards".replace("1 card", "1\u00a0card"));
+  await until(() => document.body.textContent!.includes("Changed to:"));
+  expect(document.body.textContent).toContain("Three months, please.");
+});
+
+test("a card's draft that isn't changed goes with a yes as before", async () => {
+  const { answers } = await open("draft");
+  await until(() => offers("Edit"));
+  await press("Edit");
+  await until(() => offers("Done"));
+  await press(SEND);
+  await until(() => heading() === MERGE);
+  expect(page().textContent).toContain("You: Send it");
+  expect(page().textContent).not.toContain("With your changes");
+  await until(() => answers.length === 1);
+  expect(answers[0]).not.toHaveProperty("draft");
+});
+
+test("Undo my changes brings the agent's text back", async () => {
+  const { answers } = await open("draft");
+  await changeDraft(OWN);
+  await press("Undo my changes");
+  await until(() => !card().textContent!.includes("You changed this text."));
+  if (offers("Done")) await press("Done");
+  await until(() => card().textContent!.includes("from six months to three"));
+  await press(SEND);
+  await until(() => answers.length === 1);
+  expect(answers[0]).not.toHaveProperty("draft");
+});
+
+test("another card, a read and Escape leave a changed draft alone", async () => {
+  const { store } = await open("draft");
+  await changeDraft(OWN);
+  await actRun(() => {
+    message().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  });
+  await until(() => offers("Edit"));
+  // The keys still work the stack.
+  expect(document.activeElement?.closest("[data-decision-deck]")).not.toBeNull();
+  await actRun(() => store.refresh());
+  await actRun(() => store.show("merge"));
+  await until(() => heading() === MERGE);
+  await actRun(() => store.show("email"));
+  await until(() => card().textContent!.includes("You changed this text."));
+  expect(card().textContent).toContain("Three months, please.");
+});
+
+test("a very long draft is changed and sent whole, and an empty one isn't sent", async () => {
+  const { answers } = await open("draft-long");
+  await until(() => offers("Edit"));
+  await press("Edit");
+  await until(() => offers("Done"));
+  const before = message().value;
+  expect(before.length).toBeGreaterThan(4_000);
+  await rewrite("  \n ");
+  await press(SEND);
+  await until(() => card().textContent!.includes("Write something, or undo your changes."));
+  expect(answers).toEqual([]);
+  await rewrite(`${before}\n\nIngrid`);
+  await press(SEND);
+  await until(() => answers.length === 1);
+  expect(answers[0]!.draft!.text).toBe(`${before}\n\nIngrid`);
+});
+
+test("the agent replaced the card first: it waits again and offers the person's version", async () => {
+  const { answers, store } = await open("draft-changed");
+  await changeDraft(OWN);
+  await press(SEND);
+  await until(() => page().textContent!.includes("Your answer wasn't used"));
+  expect(page().textContent).toContain("Three months, please.");
+  expect(answers).toEqual([]);
+  await actRun(() => store.show("email"));
+  await until(() => card().textContent!.includes("The agent changed this after you did."));
+  expect(card().textContent).toContain("Three months from March works for us.");
+  await press("Use my changes");
+  await until(() => card().textContent!.includes("You changed this text."));
+  await press(SEND);
+  await until(() => answers.length === 1);
+  expect(answers[0]).toMatchObject({ revision: 2, draft: { text: OWN } });
+});
+
+test("an older server's draft is only to be read", async () => {
+  const { answers } = await open("draft", (client) => {
+    const list = client.listDecisionCards.bind(client);
+    client.listDecisionCards = async (...asked) => {
+      const read = await list(...asked);
+      return { ...read, cards: read.cards.map(({ draftEditable: _, ...each }) => each) };
+    };
+  });
+  await until(() => offers(SEND));
+  expect(card().textContent).toContain("from six months to three");
+  expect(offers("Edit")).toBe(false);
+  await press(SEND);
+  await until(() => answers.length === 1);
+});

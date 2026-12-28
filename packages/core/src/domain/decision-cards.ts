@@ -7,7 +7,12 @@ import {
   DecisionCard,
   DecisionCardContent,
   type DecisionCardConflict,
+  type DecisionCardDraftVersion,
 } from "@opengeni/contracts";
+import {
+  checkDecisionCardDraft,
+  type DecisionCardDraftProblem,
+} from "@opengeni/contracts/tool-review-text";
 import {
   type Database,
   DecisionCardAnswerIdError,
@@ -72,9 +77,10 @@ export function presentDecisionCard(
   now = Date.now(),
 ): DecisionCard {
   const away = card.awayUntil !== null && Date.parse(card.awayUntil) > now;
+  // Checked when it was posted; a field added since takes its default.
+  const content = DecisionCardContent.parse(card.content);
   return DecisionCard.parse({
-    // Checked when it was posted; a field added since takes its default.
-    ...DecisionCardContent.parse(card.content),
+    ...content,
     id: card.id,
     workspaceId: card.workspaceId,
     sessionId: card.sessionId,
@@ -89,6 +95,7 @@ export function presentDecisionCard(
     state: card.state === "waiting" && away ? "away" : card.state,
     revision: card.revision,
     awayUntil: away ? card.awayUntil : null,
+    draftEditable: content.draft !== null && card.kind === "decision",
     failed: card.failed,
     assumed: card.assumed,
     withdrawnBecause: card.withdrawnBecause,
@@ -103,6 +110,7 @@ export function presentDecisionCard(
       answer: answer.answer,
       choiceId: answer.choiceId,
       said: answer.said,
+      draft: answer.draft,
       createdAt: answer.createdAt,
       takenBackAt: answer.takenBackAt,
     })),
@@ -154,36 +162,73 @@ const ANSWER_SAID_MAX_CHARS = 20_500;
 
 export type DecisionCardAnswerGiven = Pick<
   AnswerDecisionCardRequest,
-  "answer" | "choiceId" | "text" | "fields" | "fieldsSaid"
+  "answer" | "choiceId" | "text" | "fields" | "fieldsSaid" | "draft"
 >;
+
+const DRAFT_PROBLEMS: Record<DecisionCardDraftProblem["code"], string> = {
+  draft_empty: "is empty",
+  draft_too_long: "is too long",
+  draft_invalid_character: "has an invisible character that can't be sent (NUL). Remove it",
+};
+
+/** The person's version of the card's draft; null when they sent none or changed nothing. */
+function changedDraft(
+  original: DecisionCardContent["draft"],
+  { answer, draft }: DecisionCardAnswerGiven,
+): DecisionCardDraftVersion | null {
+  if (!draft) return null;
+  const refuse = (message: string) => new HTTPException(422, { message });
+  if (!original) throw refuse("The card has no draft to change");
+  if (answer === "no" || answer === "seen") {
+    throw refuse("A changed draft goes with a yes or with words");
+  }
+  for (const part of ["to", "subject"] as const) {
+    if ((original[part] === undefined) !== (draft[part] === undefined)) {
+      throw refuse("Send the draft with the parts it has on the card");
+    }
+  }
+  const checked = checkDecisionCardDraft(original, draft);
+  if (checked.ok) return checked.draft;
+  const { code, field } = checked.problem;
+  const part = { to: "recipient", subject: "subject", body: "message" }[field];
+  throw refuse(`The ${part} ${DRAFT_PROBLEMS[code]}`);
+}
 
 /**
  * The words the chat reads for an answer: the button the person pressed, in
  * its own label, then what the card's own controls say and anything they
- * added. Throws when the card has no such button.
+ * added. `text` has the draft they changed too, so the chat shows what they
+ * approved. Throws when the card has no such button.
  */
 export function decisionCardAnswerWords(
   card: { kind: PlacedDecisionCardRow["kind"]; content: Record<string, unknown> },
   given: DecisionCardAnswerGiven,
-): { said: string; how: string } {
+): { said: string; text: string; how: string; draft: DecisionCardDraftVersion | null } {
   const content = DecisionCardContent.parse(card.content);
   const refuse = (message: string) => new HTTPException(422, { message });
   if (given.fields && !content.html) throw refuse("The card has no controls of its own");
   const words = given.text?.trim() ?? "";
   const filled = (given.fields && given.fieldsSaid?.trim()) || "";
+  const draft = changedDraft(content.draft, given);
+  const version = draft ? [draft.to, draft.subject, draft.text] : [];
+  const paragraphs = (parts: readonly (string | undefined)[]) => parts.filter(Boolean).join("\n\n");
   const pressed = (label: string, how: string) => ({
-    said: [label, filled, words].filter(Boolean).join("\n\n"),
+    said: paragraphs([label, filled, words]),
+    text: paragraphs([label, ...version, filled, words]),
     how,
+    draft,
   });
   switch (given.answer) {
     case "words":
       return {
-        said: [words, filled].filter(Boolean).join("\n\n"),
+        said: paragraphs([words, filled]),
+        text: paragraphs([words, filled, ...version]),
         how: "in their own words, without pressing a button",
+        draft,
       };
     case "seen":
       if (card.kind !== "fyi") throw refuse("A decision needs an answer");
-      return { said: words, how: "after reading it" };
+      return { said: words, text: words, how: "after reading it", draft };
     case "choice": {
       const choice = content.choices.find((each) => each.id === given.choiceId);
       if (!choice) throw refuse("The card has no such choice");
@@ -210,13 +255,20 @@ export function decisionCardAnswerWords(
 export function decisionCardAnswerContext(
   card: Pick<PlacedDecisionCardRow, "title" | "key" | "assumed">,
   how: string,
-  given: Pick<DecisionCardAnswerGiven, "fields" | "fieldsSaid"> = {},
+  given: Partial<Pick<DecisionCardAnswerGiven, "answer" | "fields" | "fieldsSaid">> & {
+    draft?: DecisionCardDraftVersion | null | undefined;
+  } = {},
 ): string {
   const read = given.fieldsSaid?.trim();
   const controls = given.fields
     ? `${read ? ` Sent with the answer, as they read it: ${read}.` : ""} The controls' values: ${JSON.stringify(given.fields)}.`
     : "";
-  const answered = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.${controls}`;
+  const version = !given.draft
+    ? ""
+    : given.answer === "words"
+      ? ` They also changed the draft on the card, which isn't a yes by itself. Their version replaces yours: ${JSON.stringify(given.draft)}.`
+      : ` They changed the draft on the card first. This is the version they said yes to: use it exactly as it is, not yours: ${JSON.stringify(given.draft)}.`;
+  const answered = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.${version}${controls}`;
   if (!card.assumed) return answered;
   return `${answered} You had already gone on with this, without an answer: ${JSON.stringify(card.assumed.pick)}. Their answer replaces it.`;
 }
@@ -290,7 +342,7 @@ export async function answerDecisionCard(
     );
   }
   if (card.revision !== request.revision) throw new DecisionCardConflictError("changed", cardId);
-  const { said, how } = decisionCardAnswerWords(card, request);
+  const { said, text, how, draft } = decisionCardAnswerWords(card, request);
   if (said.length > ANSWER_SAID_MAX_CHARS) {
     throw new HTTPException(422, {
       message: "Your answer is too long to send together with what is on the card. Shorten it.",
@@ -307,6 +359,7 @@ export async function answerDecisionCard(
       answer: request.answer,
       choiceId: request.choiceId ?? null,
       said,
+      draft,
       turnId,
     });
   if (said === "") {
@@ -324,8 +377,8 @@ export async function answerDecisionCard(
   }
   try {
     await acceptSessionUserMessage(deps, grant, workspaceId, card.sessionId, {
-      text: said,
-      modelContext: decisionCardAnswerContext(card, how, request),
+      text,
+      modelContext: decisionCardAnswerContext(card, how, { ...request, draft }),
       clientEventId: `${DECISION_CARD_ANSWER_EVENT_PREFIX}${request.answerId}`,
       // A working agent reads it at its next step; an idle one wakes.
       delivery: "add_or_send",

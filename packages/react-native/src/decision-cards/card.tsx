@@ -7,11 +7,14 @@ import {
   DECISION_CARD_SWIPE_ANSWERS,
   DECISION_CARD_SWIPE_NAME_GONE,
   decisionCardSwipeAnswer,
+  finishDecisionCardDraft,
+  useDecisionCardDraftEditing,
   type DecisionCardFill,
   type DecisionCardFilled,
   type DecisionCardWay,
 } from "@opengeni/react/decision-cards-model";
 import { answeredOnCard, type RequestMove } from "@opengeni/react/decision-card-open-request";
+import { useOpenGeniText } from "@opengeni/react/messages";
 import type { DecisionCard } from "@opengeni/sdk";
 import {
   useCallback,
@@ -44,6 +47,8 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
+import { CardButton } from "../timeline/card-button";
+import { CaretScrollProvider, offsetShowingLine } from "../timeline/decisions/caret-in-view";
 import { Icon, type NativeIconName } from "../timeline/icon";
 import { MoreBelowLine, useMoreBelow } from "../timeline/more-below";
 import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
@@ -332,7 +337,9 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const heading = useSharedValue(0);
   const held = useSharedValue(0);
   const answers = useSharedValue(false);
-  const live = mode === "current" && props.swipes;
+  /** They write in its draft: a finger there moves the caret, not the card. */
+  const editing = useDecisionCardDraftEditing(mode === "current" ? card : null);
+  const live = mode === "current" && props.swipes && !editing;
   /** The controls in its own HTML that a finger works by moving, and where that HTML is. */
   const holds = useSharedValue<readonly DecisionCardHold[]>([]);
   const frame = useAnimatedRef<View>();
@@ -431,10 +438,33 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const asks = answeredOnCard(card);
   // While an answer is typed, its field and its own buttons need all the room there is.
   const { scrolled, writing, follow, onCaret } = useCaretInView(frame, choices.scroller, calm);
-  const typing = useKeyboardUp() && (asks || writing) && !props.panelOpen;
+  const keyboard = useKeyboardUp() && !props.panelOpen;
+  const typing = keyboard && (asks || writing);
+  /** The same for its draft, which is closed with a button in their place. */
+  const drafting = keyboard && editing && !typing;
+  const t = useOpenGeniText();
+  /** What the caret of a field in the card is measured from. */
+  const page = useRef<ComponentRef<typeof View>>(null);
+  const [shownHeight, setShownHeight] = useState(0);
+  const reveal = useCallback(
+    (node: ComponentRef<typeof View> | null, last: { height: number; below: number }) => {
+      if (!node || !page.current) return;
+      node.measureLayout(page.current, (_x, above, _width, height) => {
+        const bottom = TOP + above + height - last.below;
+        const to = offsetShowingLine({
+          top: bottom - last.height,
+          bottom,
+          offset: scrolled.current,
+          frame: shownHeight,
+        });
+        if (to !== null) choices.scroller.current?.scrollTo({ y: to, animated: !calm });
+      });
+    },
+    [calm, choices.scroller, scrolled, shownHeight],
+  );
 
   // What stands under the agent's own page has no place yet.
-  const tells = line && !typing && !(card.html && room !== card.revision);
+  const tells = line && !typing && !drafting && !(card.html && room !== card.revision);
 
   const hidden = mode !== "current";
   const top = (
@@ -514,6 +544,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                       const { height } = event.nativeEvent.layout;
                       // The tallest it has been: the keyboard shouldn't make pictures jump.
                       setViewHeight((before) => Math.max(before, height));
+                      setShownHeight(height);
                       choices.onView(height);
                       follow();
                     }}
@@ -527,25 +558,29 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                       choices.onOffset(event.nativeEvent.contentOffset.y);
                     }}
                   >
-                    <InPlace style={{ gap: 14 }}>
-                      <DecisionCardBody
-                        card={card}
-                        who={top}
-                        viewHeight={viewHeight}
-                        choiceId={props.choiceId}
-                        onPick={props.onPick}
-                        fill={props.fill}
-                        onFill={props.onFill}
-                        onRoom={setRoom}
-                        onHolds={(now) => {
-                          holds.value = now;
-                        }}
-                        onCaret={onCaret}
-                        frameRef={frame}
-                        onOpenPicture={props.onOpenPicture}
-                        laidOut={choices.laidOut}
-                        titleRef={props.titleRef}
-                      />
+                    <InPlace>
+                      <View ref={page} collapsable={false} style={{ gap: 14 }}>
+                        <CaretScrollProvider frame={shownHeight} reveal={reveal}>
+                          <DecisionCardBody
+                            card={card}
+                            who={top}
+                            viewHeight={viewHeight}
+                            choiceId={props.choiceId}
+                            onPick={props.onPick}
+                            fill={props.fill}
+                            onFill={props.onFill}
+                            onRoom={setRoom}
+                            onHolds={(now) => {
+                              holds.value = now;
+                            }}
+                            onCaret={onCaret}
+                            frameRef={frame}
+                            onOpenPicture={props.onOpenPicture}
+                            laidOut={choices.laidOut}
+                            titleRef={props.titleRef}
+                          />
+                        </CaretScrollProvider>
+                      </View>
                     </InPlace>
                   </ScrollView>
                   {tells ? (
@@ -573,7 +608,18 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                     borderTopColor: more && !tells && !asks ? c.border : "transparent",
                   }}
                 >
-                  {props.footer}
+                  {drafting ? (
+                    <CardButton
+                      label={t("toolActionReview.edit.done")}
+                      icon="check"
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        finishDecisionCardDraft(card);
+                      }}
+                    />
+                  ) : (
+                    props.footer
+                  )}
                 </InPlace>
               )}
             </Animated.View>

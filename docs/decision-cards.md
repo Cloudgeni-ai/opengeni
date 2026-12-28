@@ -69,6 +69,36 @@ The server keeps such a card as `wordsOnly`, with `yesLabel` still a string. An
 app from before this draws that button, and pressing it is refused with 422 and
 words that say to answer in words.
 
+## Changing the draft
+
+Where a card has a `draft` and can be answered, the person can change it first, in
+the editor that email approvals have. The recipient is plain text, since the agent
+may name a person, a channel or an address. The card says `draftEditable`; a client
+offers no Edit without it, so an older server is never sent a version it would
+refuse.
+
+- **Their version goes with a yes, a choice or their own words** as `draft`: every
+  part the agent's draft has, whole. A no takes none. Undo within the five seconds
+  brings the card back with their version still in it.
+- **The server checks it** with the answer: against the card's revision, the parts
+  it has, their lengths, and that the recipient and the message aren't empty. One
+  that says the same as the agent's is no change. What they wrote is stored on the
+  answer, beside the agent's own on the card.
+- **The agent gets it exactly.** The message in the chat shows the version after
+  the button. Its `modelContext` holds the same as JSON and says that they changed
+  it and that this version is to be used as it is. With only words it says that
+  their version replaces the agent's but isn't a yes. `list` tells which answers
+  changed the draft, and gives the version whole while the agent has yet to finish
+  the card.
+- **Looking back,** Earlier, "Answered for you" and a card that comes back show the
+  text that was approved.
+- **When something else came first,** nothing is lost. If the agent changed the
+  card, it waits again and offers their changes. If it was answered or withdrawn,
+  the person hears that their version wasn't sent and can copy it.
+
+What they write is kept while the app is open, also when they look at other cards.
+It isn't stored on the device until they answer.
+
 ## Going on without an answer
 
 An agent that can carry on says so on the card: `assume` holds what it goes with
@@ -578,7 +608,8 @@ asks when the agent makes it, and an approval that runs out of time is a no.
 The approval is the card. The agent makes the call and posts no card about it,
 so the person is asked once, about the exact content. Where they set the tool to
 Allow nothing asks: they chose that, and an agent that still wants a yes posts a
-card with the draft.
+card with the draft, which the person can change on the card (see "Changing the
+draft").
 
 - Only the person approves: with a button that says what happens ("Send"), never
   by swiping, by expiry or through another agent.

@@ -57,6 +57,20 @@ export const decisionCardsMessages = {
   "decisionCards.someOnly": "{on} of {count}. Only {names}",
   "decisionCards.textAsWritten": "{label}: as written above",
   "decisionCards.withYourChanges": "With your changes to the text",
+  "decisionCards.withChanges": "With changes to the text",
+  /** What was sent instead of the agent's draft, in a list of answers. */
+  "decisionCards.changedTo": "Changed to: {text}",
+  /** Above the fields while the person changes the agent's text, beside Done. */
+  "decisionCards.draftEditing": "Editing the text",
+  "decisionCards.draftChanged": "You changed this text. Your version is used when you say yes.",
+  "decisionCards.draftEarlier":
+    "The agent changed this after you did. Your changes haven't been sent.",
+  "decisionCards.draftNotSent": "Your version of this text wasn't sent",
+  "decisionCards.draftNoMessage": "Write something, or undo your changes.",
+  "decisionCards.draftNoRecipient": "Say who it goes to.",
+  "decisionCards.draftRecipientInvalidCharacter":
+    "The recipient has an invisible character that can't be sent. Delete the text you pasted and type it.",
+  "decisionCards.draftRecipientTooLong": "The recipient is too long.",
   /** {why} is one of the two lines below, or what the server said. */
   "decisionCards.couldnTBringItBack": "Couldn't bring it back. {why}",
   "decisionCards.whyConnection": "Check your connection and try again.",

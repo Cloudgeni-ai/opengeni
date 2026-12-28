@@ -99,7 +99,10 @@ function showFormStart(form: HTMLElement): void {
   if (above > 0) scroller.scrollTop -= above + 80;
 }
 
-/** The email's own fields, in the order a mail program has them. */
+/**
+ * The email's own fields, in the order a mail program has them; or those of a
+ * decision card's draft, which goes to whoever the agent named in its own words.
+ */
 export function EmailEditor({
   review,
   edit,
@@ -157,7 +160,7 @@ export function EmailEditor({
             className="min-h-32"
             onChange={(event) => edit.set(name, event.target.value)}
           />
-        ) : name === "subject" ? (
+        ) : name === "subject" || edit.plain ? (
           <input
             {...props}
             type="text"
@@ -202,8 +205,8 @@ export function EmailEditor({
           </p>
         </div>
       ))}
-      {row("to")}
-      {showCopies ? (
+      {edit.fields.includes("to") ? row("to") : null}
+      {!edit.fields.includes("cc") ? null : showCopies ? (
         <>
           {row("cc")}
           {row("bcc")}
@@ -221,7 +224,7 @@ export function EmailEditor({
           {t("toolActionReview.edit.addCcBcc")}
         </button>
       )}
-      {row("subject")}
+      {edit.fields.includes("subject") ? row("subject") : null}
       {row("body")}
     </div>
   );
@@ -244,7 +247,9 @@ export function EditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: 
         className="mb-3 rounded-og-md bg-og-fg/[0.035] px-3 py-2 text-og-sm text-og-fg"
         data-og-review-earlier=""
       >
-        <p className="m-0 leading-relaxed">{t("toolActionReview.edit.earlier")}</p>
+        <p className="m-0 leading-relaxed">
+          {t(edit.plain ? "decisionCards.draftEarlier" : "toolActionReview.edit.earlier")}
+        </p>
         <div className="flex flex-wrap gap-x-4 [@media(pointer:coarse)]:-mb-2">
           <button
             type="button"
@@ -274,7 +279,7 @@ export function EditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: 
       <div className="flex min-w-0 flex-wrap items-center gap-x-3">
         <span className="flex min-w-0 items-start gap-1.5 leading-relaxed">
           <PencilIcon aria-hidden="true" className="mt-[0.2em] size-3.5 shrink-0" />
-          {t("toolActionReview.edit.changed")}
+          {t(edit.plain ? "decisionCards.draftChanged" : "toolActionReview.edit.changed")}
         </span>
         <button type="button" className={quietButton} disabled={disabled} onClick={edit.undo}>
           {t("toolActionReview.edit.undo")}

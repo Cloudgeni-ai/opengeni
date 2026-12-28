@@ -55,6 +55,11 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "questions",
   "secret",
   "approval",
+  // A card whose draft the person can change: a short one, a very long one, and
+  // one the agent changes just before the answer.
+  "draft",
+  "draft-long",
+  "draft-changed",
   // An email somebody else sends, or whose text changes, while the person has it.
   "email-elsewhere",
   "email-edited-elsewhere",
@@ -228,6 +233,7 @@ function samples(): DecisionCard[] {
         subject: "Re: Offer for next year",
         text: "Hi Ida,\n\nThe new price works for us. Could you change the notice period from six months to three? Then we can sign this week.",
       },
+      draftEditable: true,
       suggestion: {
         pick: "Send it as it is.",
         downside: "If they say no to three months, we still have to decide on six.",
@@ -1091,6 +1097,31 @@ export const DECISION_CARDS_FIXTURE_CHANGE: Partial<DecisionCard> = {
   changed: "It also needs a restart now, which takes about 20 seconds.",
 };
 
+/** What the agent makes of the draft on a card while the person changes it. */
+export const DECISION_CARDS_FIXTURE_NEW_DRAFT: Partial<DecisionCard> = {
+  changed: "They wrote back: three months is fine, from March.",
+  draft: {
+    to: "Ida Berg, Nordlys Hosting",
+    subject: "Re: Offer for next year",
+    text: "Hi Ida,\n\nThree months from March works for us. Please send the contract and we'll sign it this week.",
+  },
+};
+
+/** The card with a draft on top; `endless` gives it more text than any screen shows at once. */
+function drafted(endless: boolean): DecisionCard[] {
+  const all = samples();
+  const email = all.find((card) => card.id === "email")!;
+  const points = Array.from(
+    { length: 24 },
+    (_, index) =>
+      `${index + 1}. The new servers take over one customer at a time, and each of them hears from us the day before. If something looks wrong, we move that customer back the same hour and tell you what we saw.`,
+  );
+  const draft = endless
+    ? { ...email.draft!, text: `${email.draft!.text}\n\n${points.join("\n\n")}` }
+    : email.draft;
+  return [{ ...email, draft }, ...all.slice(0, 1)];
+}
+
 /** A stack that answers, comes back and fails as the API's does. */
 export function createDecisionCardsFixture(options: {
   scenario?: DecisionCardsFixtureScenario | undefined;
@@ -1137,11 +1168,13 @@ export function createDecisionCardsFixture(options: {
                           ? [...changes(), ...samples().slice(0, 1)]
                           : scenario === "approvals"
                             ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
-                            : scenario.startsWith("email-")
-                              ? [requests.approval!(), ...samples().slice(0, 1)]
-                              : requests[scenario]
-                                ? [requests[scenario](), ...samples().slice(0, 1)]
-                                : samples();
+                            : scenario.startsWith("draft")
+                              ? drafted(scenario === "draft-long")
+                              : scenario.startsWith("email-")
+                                ? [requests.approval!(), ...samples().slice(0, 1)]
+                                : requests[scenario]
+                                  ? [requests[scenario](), ...samples().slice(0, 1)]
+                                  : samples();
   cards = cards.map((card) => ({
     ...card,
     answers: card.answers.map((answer) =>
@@ -1433,6 +1466,10 @@ export function createDecisionCardsFixture(options: {
         });
         throw new OpenGeniApiError(409, JSON.stringify({ reason: "answered", card: now }));
       }
+      if (scenario === "draft-changed" && card.id === "email" && card.revision === 1) {
+        const now = set(card.id, { revision: 2, ...DECISION_CARDS_FIXTURE_NEW_DRAFT });
+        throw new OpenGeniApiError(409, JSON.stringify({ reason: "changed", card: now }));
+      }
       answers.push(request);
       const choice = card.choices.find((each) => each.id === request.choiceId);
       const button =
@@ -1450,6 +1487,7 @@ export function createDecisionCardsFixture(options: {
             revision: card.revision,
             answer: request.answer,
             choiceId: request.choiceId ?? null,
+            ...(request.draft ? { draft: request.draft } : {}),
             createdAt: new Date().toISOString(),
           }),
         ],

@@ -181,6 +181,7 @@ function server(cards: DecisionCard[]) {
             answer: request.answer,
             choiceId: request.choiceId ?? null,
             said: request.text ?? "Yes",
+            ...(request.draft ? { draft: request.draft } : {}),
             createdAt: "2026-01-05T09:00:00.000Z",
           },
         ],

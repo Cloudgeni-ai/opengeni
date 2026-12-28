@@ -30,6 +30,8 @@ import {
   decisionCardsUnsentWords,
   decisionCardWay,
   decisionCardYes,
+  finishDecisionCardDraft,
+  useDecisionCardDraftEditing,
   toldWithDecisionCards,
   type DecisionCardMove,
   type DecisionCardWay,
@@ -243,6 +245,8 @@ export function DecisionDeck(props: DecisionDeckProps) {
         ? "write"
         : "none";
 
+  const editing = useDecisionCardDraftEditing(current);
+
   // The keyboard stays in the stack when the button it was on goes away.
   const refocus = useRef(false);
   const keepFocus = () => {
@@ -253,7 +257,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
     refocus.current = false;
     // An opened panel takes it itself.
     if (panel === "none") top.current?.focus({ preventScroll: true });
-  }, [currentId, panel]);
+  }, [currentId, editing, panel]);
   // The same for Undo and a message's button, also when they go away by
   // themselves, unless the person has moved on to something else.
   const barFocused = useRef(false);
@@ -468,7 +472,13 @@ export function DecisionDeck(props: DecisionDeckProps) {
     if (target !== document.body && !around && !page.current?.contains(target as Node)) return;
     if (layerOpen(page.current)) return;
     if (event.key === "Escape") {
-      if (panel === "none") return;
+      if (panel === "none") {
+        if (!current || !editing) return;
+        keepFocus();
+        finishDecisionCardDraft(current);
+        event.preventDefault();
+        return;
+      }
       // Words held on an approval are sent or thrown away with their own button.
       if (panel === "write" && held) return;
       if (panel === "speak") voice?.discard();
@@ -519,7 +529,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
   }, []);
   // Escape closes what is open on the card first, and only then the dialog around
   // it, which hears the key before anything in it does.
-  const inDialog = chat !== undefined && panel !== "none";
+  const inDialog = chat !== undefined && (panel !== "none" || editing);
   useEffect(() => {
     if (!inDialog) return;
     const first = (event: KeyboardEvent) => {
@@ -1026,7 +1036,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                         inPlace={inPlace}
                         way={way}
                         enter={entering?.id === card.id ? entering.way : null}
-                        swipes={swipes && panel === "none"}
+                        swipes={swipes && panel === "none" && !editing}
                         yes={right}
                         no={left}
                         choiceId={choiceId}
@@ -1075,7 +1085,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
                 <p
                   className={cn(
                     "hidden truncate pointer-coarse:block",
-                    panel !== "none" && "invisible",
+                    (panel !== "none" || editing) && "invisible",
                   )}
                 >
                   {swipeHint}
@@ -1083,7 +1093,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
               ) : null}
               {wide && current && !unsent && !paged && !(quiet && panel === "none") ? (
                 <p className="flex items-center justify-center gap-3.5 pointer-coarse:hidden">
-                  {panel === "none" ? (
+                  {panel === "none" && !editing ? (
                     <>
                       {voice && takesWords ? (
                         <Key keys={["M"]} does={t("decisionCards.hintSpeak")} />

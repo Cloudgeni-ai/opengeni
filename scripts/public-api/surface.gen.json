@@ -14391,6 +14391,7 @@
         "$.choiceId": "string?",
         "$.dictationRecordingIds": "array?",
         "$.dictationRecordingIds[]": "string",
+        "$.draft": "ref(DecisionCardDraftVersion)?",
         "$.fields": "object?",
         "$.fields{}": "union=[\"0\",\"1\"]",
         "$.fields{}|0": "string",
@@ -21266,6 +21267,7 @@
         "$.draft.subject": "string?",
         "$.draft.text": "string!",
         "$.draft.to": "string?",
+        "$.draftEditable": "boolean?",
         "$.eventSequence": "integer! null",
         "$.facts": "array?",
         "$.facts[]": "object",
@@ -21315,6 +21317,7 @@
         "$.by.subjectId": "string!",
         "$.choiceId": "string! null",
         "$.createdAt": "string!",
+        "$.draft": "ref(DecisionCardDraftVersion)? null",
         "$.id": "string!",
         "$.revision": "integer!",
         "$.said": "string!",
@@ -21352,6 +21355,17 @@
         "$.label": "string!",
         "$.note": "string?",
         "$.picture": "ref(DecisionCardPicture)?"
+      }
+    },
+    "DecisionCardDraftVersion": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.subject": "string?",
+        "$.text": "string!",
+        "$.to": "string?"
       }
     },
     "DecisionCardKind": {
@@ -43232,6 +43246,7 @@
       "DecisionCardAnswerKind": "type",
       "DecisionCardChoice": "type",
       "DecisionCardConflict": "type",
+      "DecisionCardDraftVersion": "type",
       "DecisionCardKind": "type",
       "DecisionCardPicture": "type",
       "DecisionCardPriority": "type",
@@ -48333,6 +48348,7 @@
       "decisionCardAwayOptions": "value",
       "decisionCardChoice": "value",
       "decisionCardCouldntWords": "value",
+      "DecisionCardDraftEdit": "type",
       "decisionCardEarlierAnswer": "value",
       "decisionCardEarlierWords": "value",
       "decisionCardFill": "value",
@@ -48381,10 +48397,13 @@
       "DecisionStackStore": "value",
       "entriesBesideCards": "value",
       "entriesInScope": "value",
+      "finishDecisionCardDraft": "value",
       "nextDecisionCard": "value",
       "readDecisionCardControls": "value",
       "toldWithDecisionCards": "value",
-      "UnsentDecisionCardMove": "type"
+      "UnsentDecisionCardMove": "type",
+      "useDecisionCardDraft": "value",
+      "useDecisionCardDraftEditing": "value"
     },
     "@opengeni/react/desktop": {
       "DesktopViewer": "value",
@@ -49627,6 +49646,7 @@
     "@opengeni/react/testing/decision-cards": {
       "createDecisionCardsFixture": "value",
       "DECISION_CARDS_FIXTURE_CHANGE": "value",
+      "DECISION_CARDS_FIXTURE_NEW_DRAFT": "value",
       "DECISION_CARDS_FIXTURE_SCENARIOS": "value",
       "DECISION_CARDS_FIXTURE_SUBJECT": "value",
       "DECISION_CARDS_FIXTURE_WORKSPACES": "value",

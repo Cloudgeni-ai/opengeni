@@ -3,6 +3,7 @@
 // scrolls when it is longer than the card; the buttons below stay in reach.
 import {
   decisionCardEarlierWords,
+  useDecisionCardDraft,
   decisionCardSuggestion,
   decisionCardWithoutAnswer,
   type DecisionCardFill,
@@ -47,6 +48,7 @@ import {
 import type { ChoicesLaidOut } from "./choices-seen";
 import { useOpenNativeLink } from "../links";
 import { textScale } from "../text-scale";
+import { NativeEditNotes, NativeEmailEditor } from "../timeline/decisions/review-content";
 import { Icon } from "../timeline/icon";
 import { LabelText } from "../timeline/label-text";
 import { pictureId, useKeptPicture } from "../timeline/picture-store";
@@ -384,8 +386,13 @@ function Rows({ rows, border }: { rows: { label: string; value: string }[]; bord
   );
 }
 
-function Draft({ draft }: { draft: NonNullable<DecisionCard["draft"]> }) {
+/** The text a yes sends: the person can change it first, where the server takes their version. */
+function Draft(props: { card: DecisionCard; draft: NonNullable<DecisionCard["draft"]> }) {
   const t = useOpenGeniText();
+  const own = useDecisionCardDraft(props.card);
+  const draft = own?.shown ?? props.draft;
+  const editing = own?.edit.editing ?? false;
+  const noted = own !== null && (own.edit.earlier !== null || own.edit.changed.length > 0);
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const text: TextStyle = { ...fontStyle(theme), fontSize: 14, lineHeight: 21, color: c.fg };
@@ -395,24 +402,83 @@ function Draft({ draft }: { draft: NonNullable<DecisionCard["draft"]> }) {
       <Text style={{ ...text, flex: 1 }}>{value}</Text>
     </View>
   );
+  const heads = !editing && (draft.to || draft.subject) && (
+    <>
+      {draft.to ? head(t("decisionCards.to"), draft.to) : null}
+      {draft.subject ? head(t("decisionCards.subject"), draft.subject) : null}
+    </>
+  );
   return (
     <View style={{ borderRadius: 12, borderWidth: 1, borderColor: c.border }}>
-      {draft.to || draft.subject ? (
+      {own || heads ? (
         <View
           style={{
-            paddingHorizontal: 14,
-            paddingVertical: 10,
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: 8,
+            paddingLeft: 14,
+            paddingRight: own ? 4 : 14,
             borderBottomWidth: 1,
             borderBottomColor: c.border,
           }}
         >
-          {draft.to ? head(t("decisionCards.to"), draft.to) : null}
-          {draft.subject ? head(t("decisionCards.subject"), draft.subject) : null}
+          <View style={{ flex: 1, paddingVertical: 10 }}>
+            {heads || (
+              <Text style={{ ...text, color: c["fg-muted"] }}>
+                {t(editing ? "decisionCards.draftEditing" : "toolActionReview.edit.body")}
+              </Text>
+            )}
+          </View>
+          {own ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: editing }}
+              testID="og-decision-draft-edit"
+              onPress={editing ? own.edit.finish : own.edit.start}
+              style={({ pressed }) => ({
+                minHeight: 44,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                marginVertical: -1,
+                paddingHorizontal: 10,
+                borderRadius: 10,
+                backgroundColor: pressed ? c["surface-2"] : "transparent",
+              })}
+            >
+              <Icon scaleWithText name={editing ? "check" : "pencil"} size={16} color={c.fg} />
+              <Text style={{ ...text, ...fontStyle(theme, 600) }}>
+                {t(editing ? "toolActionReview.edit.done" : "toolActionReview.edit")}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
-      <Text selectable style={{ ...text, paddingHorizontal: 14, paddingVertical: 12 }}>
-        {draft.text}
-      </Text>
+      {own && (editing || noted) ? (
+        <View
+          style={{
+            gap: 12,
+            paddingHorizontal: 14,
+            paddingTop: 12,
+            paddingBottom: editing ? 14 : 0,
+          }}
+        >
+          <NativeEditNotes edit={own.edit} disabled={false} />
+          {editing ? (
+            <NativeEmailEditor
+              key={own.review.revision}
+              review={own.review}
+              edit={own.edit}
+              disabled={false}
+            />
+          ) : null}
+        </View>
+      ) : null}
+      {editing ? null : (
+        <Text selectable style={{ ...text, paddingHorizontal: 14, paddingVertical: 12 }}>
+          {draft.text}
+        </Text>
+      )}
     </View>
   );
 }
@@ -716,7 +782,7 @@ export function DecisionCardBody(props: {
   };
   const below = (
     <>
-      {card.draft ? <Draft draft={card.draft} /> : null}
+      {card.draft ? <Draft card={card} draft={card.draft} /> : null}
       {card.pictures.length > 0 ? (
         <Columns>
           {card.pictures.map((picture) => (
