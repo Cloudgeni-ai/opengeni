@@ -13,6 +13,12 @@ import { readSessionHistoryFile, sessionHistoryPages } from "../domain/session-h
 /** The selected message's turn, then the rest of its history, and one more if a pass moved some. */
 const MAX_ROUNDS = 4;
 
+const unavailable = (cause?: unknown) =>
+  new HTTPException(503, {
+    message: "This chat's older history can't be read right now. Try again later.",
+    cause,
+  });
+
 /**
  * Fork a chat whose old model history may be in object storage
  * (docs/session-storage-lifecycle.md, "Old model history"). The database names
@@ -29,7 +35,8 @@ export async function forkWithStoredHistory<T>(
       return await fork();
     } catch (error) {
       const needed = sessionForkNeedsFiles(error);
-      if (!needed || round === MAX_ROUNDS) throw error;
+      if (!needed) throw error;
+      if (round === MAX_ROUNDS) throw unavailable(error);
       for (const file of await sessionHistoryFiles.list(deps.db, source)) {
         if (needed.has(file.id)) await putBack(deps, source, file);
       }
@@ -42,11 +49,6 @@ async function putBack(
   source: SessionArchiveScope,
   file: ChatFile,
 ): Promise<void> {
-  const unavailable = (cause?: unknown) =>
-    new HTTPException(503, {
-      message: "This chat's older history can't be read right now. Try again later.",
-      cause,
-    });
   if (!deps.objectStorage) throw unavailable();
   const spool = await downloadWorkspaceArchiveSpool(deps.objectStorage, file.objectKey, {
     bytes: file.bytes,

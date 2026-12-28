@@ -342,6 +342,14 @@ describe("old model history of live chats", () => {
     };
     await expect(fork(chat, down)).rejects.toMatchObject({ status: 503 });
     expect(await itemsOf(chat)).toEqual(moved);
+    // So it does when files are still needed after every round.
+    await expect(
+      forkWithStoredHistory(
+        { db: client.db, objectStorage: storage as unknown as ObjectStorage },
+        chat,
+        () => Promise.reject(Object.assign(new Error("files"), { code: "OGF04", detail: "gone" })),
+      ),
+    ).rejects.toMatchObject({ status: 503 });
 
     const copy = await fork(chat, storage);
     expect(await itemsOf(chat)).toEqual(before);
