@@ -3013,6 +3013,62 @@ describe("useSessionEvents", () => {
     });
   }
 
+  for (const pending of ["loadOlder", "loadNewer", "loadOldest"] as const) {
+    test(`jumpToLatest takes over from a pending ${pending} instead of being ignored`, async () => {
+      const store = Array.from({ length: 5_000 }, (_, index) => event(index + 1));
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let hold = false;
+      const { client } = scriptedClient({
+        store,
+        listEvents: async (options) => {
+          const page = listPage(store, options);
+          if (hold) {
+            hold = false;
+            await gate;
+          }
+          return page;
+        },
+      });
+      const hook = await renderHook(
+        () => useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID }),
+        undefined,
+      );
+      try {
+        await flush(20);
+        await actRun(() => hook.result.current.jumpToSequence(2_500));
+        hold = true;
+        let superseded!: PromiseLike<boolean>;
+        await actRun(() => {
+          superseded = hook.result.current[pending]();
+        });
+
+        await actRun(() => hook.result.current.jumpToLatest());
+        await flush(20);
+        expect(hook.result.current.events.at(-1)?.sequence).toBe(5_000);
+        expect(hook.result.current.hasNewer).toBe(false);
+        expect(hook.result.current.loadingOlder).toBe(false);
+        expect(hook.result.current.loadingNewer).toBe(false);
+        expect(hook.result.current.loadingOldest).toBe(false);
+        const atEnd = hook.result.current.events;
+
+        // The page it replaced lands late and must not touch the new window.
+        release();
+        await actRun(async () => expect(await superseded).toBe(false));
+        await flush(20);
+        expect(hook.result.current.events).toBe(atEnd);
+        await actRun(() => hook.result.current.loadOlder());
+        expect(hook.result.current.events.at(-1)?.sequence).toBe(5_000);
+        expect(hook.result.current.events.length).toBeGreaterThan(atEnd.length);
+      } finally {
+        release();
+        await hook.unmount();
+      }
+    });
+  }
+
   test("newer page rejection preserves history and publishes the original error until explicit recovery", async () => {
     const store = Array.from({ length: 2000 }, (_, index) => event(index + 1));
     const failure = new Error("Sign in again to read this session");
