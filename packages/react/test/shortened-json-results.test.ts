@@ -8,7 +8,11 @@ import { toolRowPresentation } from "../src/timeline-model";
 import { buildTimeline } from "../src/timeline/projection";
 import { presentsToolOutputPreview } from "../src/timeline/tool-presentation";
 import { PRESENTERS_BY_NAME } from "../src/timeline/tool-presentation/presenters";
-import { defaultToolRegistry, rendersToolOutputPreview } from "../src/timeline/tool-renderers";
+import {
+  BASE_ENTRIES,
+  defaultToolRegistry,
+  rendersToolOutputPreview,
+} from "../src/timeline/tool-renderers";
 import type { ToolCallItem } from "../src/timeline/types";
 
 const t = createOpenGeniText();
@@ -118,12 +122,9 @@ test("a worker that could not start still says why", () => {
   }
 });
 
-test("the server knows every tool whose closed row needs the whole result", async () => {
-  const source = await Bun.file(
-    new URL("../src/timeline/tool-renderers.tsx", import.meta.url),
-  ).text();
+test("the server knows every tool whose closed row needs the whole result", () => {
   const names = new Set([
-    ...[...source.matchAll(/\bname: "([a-z_]+)"/gu)].map(([, name]) => name!),
+    ...BASE_ENTRIES.flatMap((entry) => (entry.match === "name" ? [entry.name] : [])),
     ...Object.keys(PRESENTERS_BY_NAME),
     ...RESULT_DRAWING_TOOLS,
   ]);
