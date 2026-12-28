@@ -8,6 +8,7 @@ import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
 import {
   ChatComposer,
   ModelPolicyPicker,
+  OpenGeniMessagesProvider,
   type ComposerState,
   type FileAttachment,
   type UseFileAttachmentsResult,
@@ -34,6 +35,12 @@ const openGeniBranding = params.get("branding") === "opengeni";
 const deploymentModelsRequested = params.get("models") === "deployment";
 // `?speed=ultrafast` adds an Ultrafast tier, so the picker shows its Speed choice.
 const ultrafastRequested = params.get("speed") === "ultrafast";
+// `?basis=viewport` sizes the composer by the screen instead of its own width.
+const responsiveBasis = params.get("basis") === "viewport" ? "viewport" : "container";
+// `?menu=context` puts the voice options behind the button instead of an arrow.
+const voiceMenu = params.get("menu") === "context" ? "context" : "split";
+// `?endCall=Avslutt samtalen` shows the row with a translated "End call".
+const endCallLabel = params.get("endCall");
 // `?context=excel` adds a host context pill, as the Excel add-in's selection shows.
 const contextStore =
   params.get("context") === "excel"
@@ -48,7 +55,7 @@ const contextStore =
       ])
     : null;
 const contextHost = { messageContext: contextStore ?? undefined } as unknown as AppHost;
-const widths = [280, 320, 360, 390, 420, 640, 768] as const;
+const widths = [280, 320, 360, 390, 420, 430, 640, 768] as const;
 const client = new MockOpenGeniClient();
 
 const commands: readonly SlashCommand[] = [
@@ -203,8 +210,9 @@ function ResponsiveComposerHarness() {
   const [width, setWidth] = useState(
     widths.includes(initialWidth as (typeof widths)[number]) ? initialWidth : 320,
   );
+  // `?attachments=none` shows the attach button without a file.
   const [attachmentItems, setAttachmentItems] = useState<FileAttachment[]>(() =>
-    params.has("attachments")
+    params.has("attachments") && params.get("attachments") !== "none"
       ? ["e2e screenshot.png", "neighbor.png"].map((name) => ({
           id: name,
           name,
@@ -381,9 +389,10 @@ function ResponsiveComposerHarness() {
               header={contextStore ? <MessageContextPills /> : undefined}
               composer={composer}
               attachments={attachmentState}
-              responsiveBasis="container"
+              responsiveBasis={responsiveBasis}
               effectiveControl={paused ? pausedControl : activeControl}
               transcription={{}}
+              transcriptionSuppressed={voiceActive}
               controlsStart={
                 <ModelPolicyPicker
                   models={
@@ -456,7 +465,7 @@ function ResponsiveComposerHarness() {
                   snapshot={realtimeSnapshot}
                   canStart={!voiceActive}
                   modelAvailable
-                  modelMenu="split"
+                  modelMenu={voiceMenu}
                   showDiagnostics={false}
                   audioRef={audioRef}
                   selectedModel={realtimeModels[0]}
@@ -488,6 +497,12 @@ function ResponsiveComposerHarness() {
 
 createRoot(document.getElementById("root")!).render(
   <AppHostProvider host={contextHost}>
-    <ResponsiveComposerHarness />
+    <OpenGeniMessagesProvider
+      messages={
+        endCallLabel ? { "realtime.realtimeControl.endVoiceConversation": endCallLabel } : undefined
+      }
+    >
+      <ResponsiveComposerHarness />
+    </OpenGeniMessagesProvider>
   </AppHostProvider>,
 );
