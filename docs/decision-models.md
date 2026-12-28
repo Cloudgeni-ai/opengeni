@@ -167,8 +167,11 @@ while someone speaks over the voice, and at most ten words each.
 - The voice is heard again for the reply to something else, for an answer,
   question or approval once the old answer has been silent for three seconds, or
   when the connection is replaced.
-- It needs to read how loud the muted voice is, so it works where the browser has
-  `AudioContext`. Other clients, React Native included, behave as before.
+- It reads how loud the muted voice is, so it works where the browser has
+  `AudioContext`. Other clients, React Native included, behave as before. While
+  the level can't be read (Safari may refuse it without a recent click), time
+  decides: the voice is heard again half a second after other words, or for an
+  answer ten seconds after the mute, and some of the old answer may be heard.
 - Words are judged and forgotten. The metrics carry none:
   `opengeni_realtime_spoken_stop_checks_total`, `_check_seconds`,
   `_mutes_total` by what ended the mute (`button_quick` within five seconds is the

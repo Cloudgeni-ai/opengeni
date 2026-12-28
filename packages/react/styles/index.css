@@ -905,31 +905,13 @@
     display: none;
   }
 
-  /* A long "End call", or any beside the long words about a camera or a muted
-     voice, keeps its icon and accessible name. That goes for the whole call:
-     beside the mutes and the model's name a long one doesn't fit either. */
+  /* A long "End call", or any beside the long words about a camera, keeps its
+     icon and accessible name. That goes for the whole call: beside the mutes
+     and the model's name a long one doesn't fit either. */
   .og-composer-footer
-    .og-realtime-control:is(
-      [data-long-end-label],
-      [data-live-notice="camera"],
-      [data-live-notice="quiet"]
-    )
+    .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"])
     .og-realtime-end-label {
     display: none;
-  }
-
-  /* Why the voice is silent, and the button that brings it back, also take the
-     room of the voice menu's arrow, unless its menu is open. */
-  .og-composer-footer
-    .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open])
-    .og-realtime-model-trigger {
-    display: none;
-  }
-
-  .og-composer-footer
-    .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open])
-    .og-realtime-primary {
-    border-radius: var(--og-radius-full);
   }
 
   /* A call that says something has the microphone; idle dictation gives its

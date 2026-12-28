@@ -43,7 +43,10 @@ export type SpokenStop = {
   hear(): void;
   /** Their own mute of the voice changed; call it after that took effect. */
   ownMuteChanged(): void;
-  /** How long the muted voice has been silent; null while it isn't muted or is heard. */
+  /**
+   * How long the muted voice has been silent, by the clock alone while its level
+   * can't be read; null while it isn't muted or still speaks.
+   */
   silentForMs(): number | null;
   /** The connection is over. The old voice stays muted. */
   close(endedBy: "connection" | "call_ended"): void;
@@ -70,6 +73,28 @@ const ANSWER_SILENCE_MS = 3_000;
 /** The longest an answer is held. */
 const ANSWER_HOLD_MAX_MS = 120_000;
 
+// While the level can't be read, time decides instead: some of the old answer
+// may then be heard, which is better than a silence nobody asked for.
+
+/** Without a reading for this long, the level can't be read. */
+const UNREAD_MS = 500;
+/** Nothing more for this long, and what they said is complete. */
+const WORDS_COMPLETE_MS = 500;
+/** From the mute to a held answer: answers that went on lasted up to about 9 s more. */
+const UNREAD_ANSWER_MS = 10_000;
+
+type Quiet = {
+  since: number;
+  utterance: number;
+  /** They have said something else, so the next answer is for that. */
+  openWhenSilent: boolean;
+  silentSince: number | null;
+  /** The newest reading of the level, and when it came. */
+  level: number | null;
+  readAt: number;
+  timer: unknown;
+};
+
 export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
   const { voice, now } = options;
   let closed = false;
@@ -83,14 +108,7 @@ export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
   let saying = "";
   let sayingAt: number | null = null;
   let checking: AbortController | null = null;
-  let quiet: {
-    since: number;
-    utterance: number;
-    /** They have said something else, so the next answer is for that. */
-    openWhenSilent: boolean;
-    silentSince: number | null;
-    timer: unknown;
-  } | null = null;
+  let quiet: Quiet | null = null;
 
   const voiceSpeaks = (): boolean => {
     const at = now();
@@ -114,33 +132,51 @@ export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
     end(endedBy);
   };
 
-  let polling = false;
-  const poll = async (): Promise<void> => {
-    const current = quiet;
-    if (!current || polling) return;
-    const waitingSince = voice.answerWaitingSince();
-    if (waitingSince !== null && now() - waitingSince >= ANSWER_HOLD_MAX_MS) {
-      open("timeout");
-      return;
-    }
-    polling = true;
+  const unread = (current: Quiet): boolean => now() - current.readAt >= UNREAD_MS;
+
+  let reading = false;
+  const read = async (current: Quiet): Promise<void> => {
+    if (reading) return;
+    reading = true;
     let level: number | null;
     try {
       level = await voice.outputLevel();
     } catch {
       level = null;
     } finally {
-      polling = false;
+      reading = false;
     }
-    if (quiet !== current) return;
-    if (level === null || level > SILENCE_LEVEL) {
-      current.silentSince = null;
-      return;
+    if (quiet !== current || level === null) return;
+    // Sound is never exactly as loud twice: this reading has stopped.
+    if (level > SILENCE_LEVEL && level === current.level) return;
+    if (unread(current) || level > SILENCE_LEVEL) current.silentSince = null;
+    if (level <= SILENCE_LEVEL) current.silentSince ??= now();
+    current.level = level;
+    current.readAt = now();
+    openWhenDue(current);
+  };
+
+  const openWhenDue = (current: Quiet): void => {
+    const at = now();
+    const waitingSince = voice.answerWaitingSince();
+    if (waitingSince !== null && at - waitingSince >= ANSWER_HOLD_MAX_MS) {
+      open("timeout");
+    } else if (unread(current)) {
+      const complete = !checking && saidAt !== null && at - saidAt >= WORDS_COMPLETE_MS;
+      if (current.openWhenSilent && complete) open("new_words");
+      else if (waitingSince !== null && at - current.since >= UNREAD_ANSWER_MS) open("answer");
+    } else if (current.silentSince !== null) {
+      const silentFor = at - current.silentSince;
+      if (current.openWhenSilent && silentFor >= NEW_WORDS_SILENCE_MS) open("new_words");
+      else if (waitingSince !== null && silentFor >= ANSWER_SILENCE_MS) open("answer");
     }
-    current.silentSince ??= now();
-    const silentFor = now() - current.silentSince;
-    if (current.openWhenSilent && silentFor >= NEW_WORDS_SILENCE_MS) open("new_words");
-    else if (voice.answerWaitingSince() !== null && silentFor >= ANSWER_SILENCE_MS) open("answer");
+  };
+
+  const poll = (): void => {
+    if (!quiet) return;
+    void read(quiet);
+    // A reading that never comes back must not hold the voice.
+    if (unread(quiet)) openWhenDue(quiet);
   };
 
   /** `stop` is null when nothing could tell. */
@@ -157,7 +193,9 @@ export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
         utterance: of,
         openWhenSilent: false,
         silentSince: null,
-        timer: options.setInterval(() => void poll(), POLL_MS),
+        level: null,
+        readAt: now(),
+        timer: options.setInterval(poll, POLL_MS),
       };
       voice.setQuiet(true);
       options.onQuiet(true);
@@ -228,10 +266,11 @@ export function createSpokenStop(options: SpokenStopOptions): SpokenStop {
       // Theirs takes over. When they lift it, they want to hear the voice.
       if (options.ownMute()) open("own_mute");
     },
-    silentForMs: () =>
-      quiet?.silentSince === null || quiet?.silentSince === undefined
-        ? null
-        : now() - quiet.silentSince,
+    silentForMs: () => {
+      if (!quiet) return null;
+      if (unread(quiet)) return Math.max(0, now() - quiet.since - UNREAD_ANSWER_MS);
+      return quiet.silentSince === null ? null : now() - quiet.silentSince;
+    },
     close: (endedBy) => {
       if (closed) return;
       closed = true;

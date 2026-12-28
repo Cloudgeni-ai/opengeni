@@ -6771,13 +6771,6 @@
       }
     }
   }
-:where(.og-root).group-hover\/quiet\:no-underline,:where(.og-root) .group-hover\/quiet\:no-underline {
-    &:is(:where(.group\/quiet):hover *) {
-      @media (hover: hover) {
-        text-decoration-line: none;
-      }
-    }
-  }
 :where(.og-root).group-hover\/role\:opacity-100,:where(.og-root) .group-hover\/role\:opacity-100 {
     &:is(:where(.group\/role):hover *) {
       @media (hover: hover) {
@@ -15312,14 +15305,8 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   :where(.og-root).og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-mutes > div > :not(:first-child),:where(.og-root) .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-mutes > div > :not(:first-child) {
     display: none;
   }
-  :where(.og-root).og-composer-footer .og-realtime-control:is( [data-long-end-label], [data-live-notice="camera"], [data-live-notice="quiet"] ) .og-realtime-end-label,:where(.og-root) .og-composer-footer .og-realtime-control:is( [data-long-end-label], [data-live-notice="camera"], [data-live-notice="quiet"] ) .og-realtime-end-label {
+  :where(.og-root).og-composer-footer .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"]) .og-realtime-end-label,:where(.og-root) .og-composer-footer .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"]) .og-realtime-end-label {
     display: none;
-  }
-  :where(.og-root).og-composer-footer .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open]) .og-realtime-model-trigger,:where(.og-root) .og-composer-footer .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open]) .og-realtime-model-trigger {
-    display: none;
-  }
-  :where(.og-root).og-composer-footer .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open]) .og-realtime-primary,:where(.og-root) .og-composer-footer .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open]) .og-realtime-primary {
-    border-radius: var(--og-radius-full);
   }
   :where(.og-root).og-composer-footer[data-footer-realtime-busy] [data-transcription-status]:not( [data-transcription-capturing], [data-transcription-attention] ),:where(.og-root) .og-composer-footer[data-footer-realtime-busy] [data-transcription-status]:not( [data-transcription-capturing], [data-transcription-attention] ) {
     display: none;
@@ -15838,11 +15825,8 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
     flex-grow: 0;
     margin-left: auto;
   }
-  :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-mutes > div > :not(:first-child),:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-mutes > div > :not(:first-child),:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control:is( [data-long-end-label], [data-live-notice="camera"], [data-live-notice="quiet"] ) .og-realtime-end-label,:where(.og-root)  [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control:is( [data-long-end-label], [data-live-notice="camera"], [data-live-notice="quiet"] ) .og-realtime-end-label,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open]) .og-realtime-model-trigger,:where(.og-root)  [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open]) .og-realtime-model-trigger {
+  :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-mutes > div > :not(:first-child),:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice] .og-realtime-mutes > div > :not(:first-child),:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"]) .og-realtime-end-label,:where(.og-root)  [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"]) .og-realtime-end-label {
     display: none;
-  }
-  :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open]) .og-realtime-primary,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open]) .og-realtime-primary {
-    border-radius: var(--og-radius-full);
   }
   :where(.og-root)[data-og-responsive-basis="container"] .og-composer-footer .og-realtime-notice-text,:where(.og-root) [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-notice-text {
     -webkit-line-clamp: 3;

@@ -41,8 +41,11 @@ const responsiveBasis = params.get("basis") === "viewport" ? "viewport" : "conta
 const voiceMenu = params.get("menu") === "context" ? "context" : "split";
 // `?endCall=Avslutt samtalen` shows the row with a translated "End call".
 const endCallLabel = params.get("endCall");
-// `?quiet=1` shows a voice muted by a spoken stop.
-const initialVoiceQuiet = params.get("quiet") === "1";
+// `?quiet=1` shows a voice muted by a spoken stop, and `?quiet=<words>|<button>`
+// shows it with translated words.
+const quietParam = params.get("quiet");
+const initialVoiceQuiet = quietParam !== null;
+const [quietWords, quietButton] = quietParam?.split("|") ?? [];
 // `?context=excel` adds a host context pill, as the Excel add-in's selection shows.
 const contextStore =
   params.get("context") === "excel"
@@ -503,9 +506,17 @@ function ResponsiveComposerHarness() {
 createRoot(document.getElementById("root")!).render(
   <AppHostProvider host={contextHost}>
     <OpenGeniMessagesProvider
-      messages={
-        endCallLabel ? { "realtime.realtimeControl.endVoiceConversation": endCallLabel } : undefined
-      }
+      messages={{
+        ...(endCallLabel
+          ? { "realtime.realtimeControl.endVoiceConversation": endCallLabel }
+          : undefined),
+        ...(quietWords && quietButton
+          ? {
+              "realtime.realtimeControl.voiceQuiet": quietWords,
+              "realtime.realtimeControl.voiceQuietTurnOn": quietButton,
+            }
+          : undefined),
+      }}
     >
       <ResponsiveComposerHarness />
     </OpenGeniMessagesProvider>

@@ -228,7 +228,7 @@ export function call(...answers: Answer[]) {
     ended: [] as Array<{ durationMs: number; endedBy: string }>,
   };
   /** What replies are played through: one element for the whole call. */
-  const speaker = { muted: true, srcObject: null as unknown };
+  const speaker = { muted: true, srcObject: null as unknown, sinkId: "", volume: 1 };
   Object.assign(speaker, { play: async () => undefined, pause: () => undefined });
   const network: { api: "up" | "down" | "silent" } = { api: "up" };
   const reach = async (): Promise<void> => {
@@ -399,6 +399,7 @@ export function call(...answers: Answer[]) {
     hooks,
     network,
     spokenStop,
+    speaker,
     /** Whether the person hears this session. */
     hears: (index: number) =>
       !speaker.muted && speaker.srcObject === lives[index]!.stream && lives[index]!.track.enabled,

@@ -262,8 +262,7 @@
   }
 
   /* As on a small screen: a live call that says what is wrong keeps only the
-     microphone's mute, a long "End call" keeps only its icon in any call, and the
-     words about a muted voice take the room of the voice menu's arrow. */
+     microphone's mute, and a long "End call" keeps only its icon in any call. */
   [data-og-responsive-basis="container"]
     .og-composer-footer
     .og-realtime-control[data-live-notice]
@@ -272,24 +271,9 @@
     > :not(:first-child),
   [data-og-responsive-basis="container"]
     .og-composer-footer
-    .og-realtime-control:is(
-      [data-long-end-label],
-      [data-live-notice="camera"],
-      [data-live-notice="quiet"]
-    )
-    .og-realtime-end-label,
-  [data-og-responsive-basis="container"]
-    .og-composer-footer
-    .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open])
-    .og-realtime-model-trigger {
+    .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"])
+    .og-realtime-end-label {
     display: none;
-  }
-
-  [data-og-responsive-basis="container"]
-    .og-composer-footer
-    .og-realtime-control[data-live-notice="quiet"]:not([data-voice-menu-open])
-    .og-realtime-primary {
-    border-radius: var(--og-radius-full);
   }
 
   [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-notice-text {

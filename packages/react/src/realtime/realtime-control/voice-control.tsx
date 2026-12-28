@@ -380,7 +380,10 @@ export function RealtimeVoiceControl(props: {
       data-reconnecting={showReconnecting ? "" : undefined}
       data-live-notice={liveNotice}
       data-voice-menu-open={pickerOpen ? "" : undefined}
-      data-long-end-label={endsCall && shownLabel.length > LONG_END_LABEL ? "" : undefined}
+      // The words about a muted voice need the room as a long label does.
+      data-long-end-label={
+        endsCall && (voiceQuiet || shownLabel.length > LONG_END_LABEL) ? "" : undefined
+      }
       className={cn(
         "og-realtime-control inline-flex shrink-0 items-center",
         // The call's own controls (mutes and End call) sit together in one
@@ -581,13 +584,13 @@ export function RealtimeVoiceControl(props: {
           data-realtime-attention=""
           data-testid="realtime-voice-quiet"
           onClick={() => props.onHearVoiceAgain?.()}
-          className="og-realtime-voice-quiet group/quiet mr-1.5 inline-flex min-w-0 items-center gap-1.5 rounded-og-sm px-1 pointer-coarse:min-h-11 text-og-xs font-medium leading-tight text-og-fg-muted outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/45"
+          className="og-realtime-voice-quiet mr-1.5 inline-flex min-w-0 items-center rounded-og-sm px-1 pointer-coarse:min-h-11 text-left text-og-xs font-medium leading-tight text-og-fg-muted outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/45"
         >
-          <span className="og-realtime-notice-text line-clamp-2 max-w-40 text-right">
-            {t("realtime.realtimeControl.voiceQuiet")}
-          </span>{" "}
-          <span className="shrink-0 text-og-fg underline underline-offset-2 group-hover/quiet:no-underline">
-            {t("realtime.realtimeControl.voiceQuietTurnOn")}
+          <span className="og-realtime-notice-text line-clamp-2 max-w-72">
+            <span className="mr-0.5">{t("realtime.realtimeControl.voiceQuiet")}</span>{" "}
+            <span className="whitespace-nowrap text-og-fg underline underline-offset-2">
+              {t("realtime.realtimeControl.voiceQuietTurnOn")}
+            </span>
           </span>
         </button>
       ) : null}

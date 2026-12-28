@@ -6,6 +6,9 @@ import { MINUTE, type Live, call, pass, settle } from "./gpt-live-call";
 class FakeAudioContext {
   static open = 0;
   static running = true;
+  /** The level it goes on giving, whatever the voice does. */
+  static stuckAt: number | null = null;
+  static reads = 0;
   constructor() {
     FakeAudioContext.open += 1;
   }
@@ -17,7 +20,10 @@ class FakeAudioContext {
       fftSize: 0,
       live: null as Live | null,
       getFloatTimeDomainData(samples: Float32Array) {
-        samples.fill(this.live!.level);
+        // Sound is never exactly as loud twice.
+        FakeAudioContext.reads += 1;
+        const level = this.live!.level && this.live!.level + (FakeAudioContext.reads % 2) / 1000;
+        samples.fill(FakeAudioContext.stuckAt ?? level);
       },
     };
   }
@@ -35,6 +41,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   FakeAudioContext.open = 0;
   FakeAudioContext.running = true;
+  FakeAudioContext.stuckAt = null;
   (globalThis as { AudioContext?: unknown }).AudioContext = FakeAudioContext;
 });
 afterEach(() => {
@@ -230,8 +237,7 @@ describe("the voice is heard again", () => {
     await live.controller.stop();
   });
 
-  test("for an answer after two minutes, even when nothing tells how loud it is", async () => {
-    FakeAudioContext.running = false;
+  test("for an answer after two minutes, even when the old one never ends", async () => {
     const live = await speaking();
     live.session.hears("Stopp!");
     live.update("Done.", "speakable");
@@ -242,6 +248,72 @@ describe("the voice is heard again", () => {
     expect(live.endings()).toEqual(["timeout"]);
     await live.controller.stop();
   });
+});
+
+describe.each([
+  ["can't be read", () => (FakeAudioContext.running = false)],
+  ["is stuck", () => (FakeAudioContext.stuckAt = 0.1)],
+])("when the level %s, time decides", (_name, breaks) => {
+  test("for the reply, once their words are complete", async () => {
+    const live = await speaking();
+    live.session.hears("Stopp!");
+    // It could be read at first.
+    await pass(2_000);
+    breaks();
+    await pass(1_000);
+    expect(live.quiet()).toBe(true);
+    live.session.hears("When does ");
+    await pass(250);
+    live.session.hears("the crane come?");
+    await pass(250);
+    expect(live.quiet()).toBe(true);
+    await pass(750);
+    expect(live.hears(0)).toBe(true);
+    expect(live.endings()).toEqual(["new_words"]);
+    await live.controller.stop();
+  });
+
+  test("but not when they only repeat the stop", async () => {
+    breaks();
+    const live = await speaking();
+    live.session.hears("Stopp!");
+    await pass(2_000);
+    live.session.hears("Stopp.");
+    await pass(30_000);
+    expect(live.hears(0)).toBe(false);
+    await live.controller.stop();
+  });
+
+  test("for an answer ten seconds after the mute", async () => {
+    breaks();
+    const live = await speaking();
+    live.session.hears("Stopp!");
+    await settle();
+    live.update("Done.", "speakable");
+    await pass(9_500);
+    expect(live.hears(0)).toBe(false);
+    expect(live.session.told("session.commentary.append")).toEqual([]);
+    await pass(1_000);
+    expect(live.hears(0)).toBe(true);
+    expect(live.session.told("session.commentary.append")).toEqual(["Done."]);
+    expect(live.endings()).toEqual(["answer"]);
+    await live.controller.stop();
+  });
+});
+
+test("another loudspeaker while muted: still muted and saying so, then heard at the old volume", async () => {
+  const live = await speaking();
+  live.speaker.volume = 0.7;
+  live.session.hears("Stopp!");
+  await settle();
+  live.speaker.sinkId = "headphones";
+  await pass(3_000);
+  expect(live.quiet()).toBe(true);
+  expect(live.hears(0)).toBe(false);
+  live.controller.hearVoiceAgain!();
+  expect(live.hears(0)).toBe(true);
+  expect(live.speaker).toMatchObject({ sinkId: "headphones", volume: 0.7 });
+  await live.controller.stop();
 });
 
 describe("the person's own mute wins", () => {
