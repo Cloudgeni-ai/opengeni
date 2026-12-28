@@ -346,37 +346,23 @@ works but holds an exclusive lock for the duration.
 
 ## Model history stored once
 
-`session_history_items` kept each model history item twice: `item_ordered`
-(json, the exact bytes the model is sent, keys in their original order) and
-`item`, a jsonb mirror equal to `item_ordered::jsonb`. The mirror holds nothing
-of its own and is about half of the table's row bytes.
+`session_history_items.item_ordered` (json) holds each model history item as the
+exact bytes the model is sent, keys in their original order. Drizzle's
+`sessionHistoryItems.item` maps to it. Raw SQL that needs jsonb decodes
+`item_ordered::jsonb` once per row in a `LATERAL (SELECT … OFFSET 0)`, or uses
+json operators where they give the same as jsonb (top-level `->>`, including the
+last of duplicate keys).
 
-It goes away in three steps, each in its own release:
+Until migration 2291 a column `item` held the same item again as jsonb, about
+half of the table's row bytes. It went in three steps: every reader moved to
+`item_ordered` (2207), nothing stored the copy any more (2290), and the column
+was dropped (2291). A release from before 2207 can't run after 2290. The way back
+to one is to add the column again, fill it from `item_ordered`, which holds
+everything, and restore the triggers.
 
-1. **Every reader uses `item_ordered`** (migration 2207). Drizzle's
-   `sessionHistoryItems.item` already maps to `item_ordered`. Raw SQL that needs
-   jsonb decodes `item_ordered::jsonb` once per row in a
-   `LATERAL (SELECT … OFFSET 0)`, or uses json operators where they give the same
-   as jsonb (top-level `->>`, including the last of duplicate keys). Writes are
-   unchanged, so the way back is an ordinary rollback: the mirror is complete and
-   the previous release's readers find it as before.
-2. **Nothing writes the mirror** (migration 2290). `item` is nullable and the
-   last trigger that sees it clears it, so new rows hold only `item_ordered`. A
-   release without step 1 can't read such a row, so this step waits until no such
-   release is running and can't be rolled back past step 1. Until step 3, the way
-   back past step 1 is to fill the mirror again from `item_ordered`, which holds
-   everything.
-3. **The column is dropped.**
-
-Step 2 stops the growth but frees nothing: older rows keep their mirror, and a
-rewrite of the table copies it along. The space comes back when the table is
-rewritten after step 3 (see "Returning disk space" above).
-
-A new reader must not use `item`.
-`session-history-mirror-independence-postgres.test.ts` reads a chat's history in
-every mode with no mirror and with one that says something else and requires the
-same result, checks that no write stores a mirror, and fails when a routine,
-view, policy, index or constraint in the database reads the mirror.
+Dropping the column frees nothing by itself: rows written before 2290 keep the
+old copy on disk until the table is rewritten (see "Returning disk space"
+above).
 
 ## Idle-session archive
 

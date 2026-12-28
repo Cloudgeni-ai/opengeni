@@ -41,6 +41,12 @@ test("only an explicit iOS store build changes the native configuration", () => 
 });
 
 test("a store build requires an explicit team and build number", () => {
+  expect(
+    buildExpoConfig(app.expo, { OPENGENI_ANDROID_VERSION_CODE: "7" }).android?.versionCode,
+  ).toBe(7);
+  expect(() => buildExpoConfig(app.expo, { OPENGENI_ANDROID_VERSION_CODE: "0" })).toThrow(
+    "OPENGENI_ANDROID_VERSION_CODE",
+  );
   expect(() => buildExpoConfig(app.expo, { ...store, OPENGENI_IOS_APPLE_TEAM_ID: "" })).toThrow(
     "OPENGENI_IOS_APPLE_TEAM_ID",
   );

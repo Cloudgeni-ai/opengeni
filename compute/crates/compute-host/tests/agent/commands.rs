@@ -135,6 +135,7 @@ async fn quiet_commands_everywhere_are_shrunk_and_ended_never_put_to_sleep() {
         settle: Duration::from_millis(100),
         least: MIB,
         step: MIB,
+        ..Outgrowth::default()
     });
     let (lab, observer) = lab(&policy, |_| {}).await;
     let metrics = observer.metrics();
