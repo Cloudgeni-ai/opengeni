@@ -412,7 +412,7 @@ export function TurnSummary({
   const failure = outcome === "failed" ? failureText?.trim() || null : null;
   const lineRef = useRef<HTMLSpanElement>(null);
   const wholeFailureRef = useRef<HTMLParagraphElement>(null);
-  useWholeTextBelowCutLine(lineRef, wholeFailureRef, failure);
+  useWholeTextBelowCutLine(lineRef, wholeFailureRef, failure, expandable);
   // A failure shown elsewhere (the host's failed banner, or the step that
   // failed) keeps only this quiet status on the turn's row.
   const failedQuietly = outcome === "failed" && !failure && !bare;
@@ -698,13 +698,15 @@ const CUT_ROUNDING_PX = 0.1;
 /**
  * Whether a one-line element cuts its text off. `scrollWidth` and
  * `clientWidth` are whole pixels, and a line that is short by less than one
- * already loses letters to its ellipsis, so the text itself is measured.
+ * already loses letters to its ellipsis, so the text itself is measured
+ * (where it can be: jsdom, which products test with, has no such measure).
  */
 function cutsText(line: HTMLElement): boolean {
   const text = document.createRange();
   text.selectNodeContents(line);
+  const words = text.getBoundingClientRect?.().width ?? 0;
   return (
-    text.getBoundingClientRect().width - line.getBoundingClientRect().width > CUT_ROUNDING_PX ||
+    words - line.getBoundingClientRect().width > CUT_ROUNDING_PX ||
     line.scrollWidth > line.clientWidth + 1
   );
 }
@@ -715,11 +717,15 @@ function cutsText(line: HTMLElement): boolean {
  * state: the timeline measures its height and moves to the newest message in
  * the same commit, and text added in a second one would leave the reader short
  * of the end, taken for someone who scrolled away.
+ *
+ * `pressable` is part of which element the line is: a row that gains or loses
+ * something to open is drawn anew, and the new line is the one to watch.
  */
 function useWholeTextBelowCutLine(
   lineRef: RefObject<HTMLElement | null>,
   belowRef: RefObject<HTMLElement | null>,
   text: string | null,
+  pressable: boolean,
 ): void {
   const settle = useRef(() => {});
   settle.current = () => {
@@ -742,7 +748,7 @@ function useWholeTextBelowCutLine(
       observer?.disconnect();
       document.fonts?.removeEventListener?.("loadingdone", measure);
     };
-  }, [enabled, lineRef]);
+  }, [enabled, pressable, lineRef]);
 }
 
 /**
