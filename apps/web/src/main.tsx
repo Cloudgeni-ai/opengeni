@@ -2,7 +2,7 @@
 import "./lib/content-security-boot";
 import "./lib/crypto-random-uuid";
 // Must evaluate before ./App creates the router from the current URL.
-import { phoneAppContext } from "./lib/phone-app-context-boot";
+import { iosAppContext } from "./lib/ios-app-context-boot";
 import "./lib/signup-attribution-boot";
 import "./lib/checkout-return-boot";
 import "./lib/console-host-boot";
@@ -129,7 +129,7 @@ function renderApp() {
     },
   }).render(
     <React.StrictMode>
-      <PurchasePresentationProvider showPurchasePrompts={!phoneAppContext}>
+      <PurchasePresentationProvider showPurchasePrompts={!iosAppContext}>
         <SimplifiedInterfaceProvider>
           <AppearanceProvider loadFonts={loadAppearanceFonts}>
             <SimplifiedInterfaceChrome>

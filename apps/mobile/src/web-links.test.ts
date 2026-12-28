@@ -47,12 +47,9 @@ test("pages the iOS app opens on its deployment say client=ios, keeping their qu
   );
 });
 
-test("pages the Android app opens say client=android", () => {
+test("pages the Android app opens carry the same marker, which every deployment knows", () => {
   expect(hostedUrl("https://agents.example.com", webPaths.security(), "android")).toBe(
-    "https://agents.example.com/settings/security?client=android",
-  );
-  expect(markHostedUrl("https://agents.example.com/?client=ios", "android")).toBe(
-    "https://agents.example.com/?client=android",
+    "https://agents.example.com/settings/security?client=ios",
   );
 });
 

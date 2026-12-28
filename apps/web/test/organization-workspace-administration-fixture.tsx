@@ -15,7 +15,7 @@ import { Toaster } from "sonner";
 
 import { Button } from "@opengeni/react/ui/button";
 import { PurchasePresentationProvider } from "@opengeni/react/app/lib/purchase-presentation";
-import { phoneAppContext } from "../src/lib/phone-app-context-boot";
+import { iosAppContext } from "../src/lib/ios-app-context-boot";
 import { OrganizationDirectoryProvider } from "../src/components/organization/organization-directory";
 import { OrganizationPeoplePage } from "../src/components/organization/people-page";
 import { OrganizationWorkspacesPage } from "../src/components/organization/workspaces-page";
@@ -619,7 +619,7 @@ const router = createRouter({
 });
 
 createRoot(document.getElementById("root")!).render(
-  <PurchasePresentationProvider showPurchasePrompts={!phoneAppContext}>
+  <PurchasePresentationProvider showPurchasePrompts={!iosAppContext}>
     <RouterProvider router={router} />
   </PurchasePresentationProvider>,
 );

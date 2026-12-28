@@ -13,15 +13,21 @@ export function webUrl(baseUrl: string, path: string): string {
 export const HOSTED_CLIENT_PARAM = "client";
 
 /**
+ * Its value, on Android too. The app connects to deployments of any version,
+ * and `ios` is the one value they all know as "opened from the phone app".
+ */
+export const HOSTED_CLIENT = "ios";
+
+/**
  * A deployment page the app opens (in the browser or a web view). It says so
- * with `client=ios` or `client=android`, so the hosted pages show their in-app
- * context (no purchase prompts). The page's own query and hash are kept.
+ * with `client=ios`, so the hosted pages show their in-app context (no purchase
+ * prompts). The page's own query and hash are kept.
  */
 export function markHostedUrl(url: string, platform: string = Platform.OS): string {
   if (platform !== "ios" && platform !== "android") return url;
   try {
     const marked = new URL(url);
-    marked.searchParams.set(HOSTED_CLIENT_PARAM, platform);
+    marked.searchParams.set(HOSTED_CLIENT_PARAM, HOSTED_CLIENT);
     return marked.toString();
   } catch {
     return url;

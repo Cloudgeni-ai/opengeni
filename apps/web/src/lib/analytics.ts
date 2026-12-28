@@ -41,7 +41,7 @@ import {
   isChunkLoadError,
 } from "./client-error-reporting";
 import { installCaughtExceptionAnalytics } from "./caught-exception-analytics";
-import { phoneAppContext } from "./phone-app-context-boot";
+import { iosAppContext } from "./ios-app-context-boot";
 import {
   leadingException,
   scrubPosthogExceptionProperties,
@@ -123,13 +123,13 @@ function ambientAddressPrivate(): boolean {
 /**
  * Whether GA4 and Reo, the third-party providers, must stay off: on a private
  * address, on the phone apps' own pages, and for the whole tab once it was
- * entered from a phone app (the marker purchase prompts follow too), whose
- * privacy declarations say it does no tracking. Read at boot, before anything
+ * entered from the iOS app (the marker purchase prompts follow too), whose
+ * privacy declaration says it does no tracking. Read at boot, before anything
  * loads, so later queryless pages and reloads in that tab stay covered.
  * PostHog keeps running as it does on private addresses.
  */
 function thirdPartyTrackingExcluded(): boolean {
-  return phoneAppContext || NATIVE_APP_PATH.test(latestPathname ?? "") || ambientAddressPrivate();
+  return iosAppContext || NATIVE_APP_PATH.test(latestPathname ?? "") || ambientAddressPrivate();
 }
 
 export function syncAnalytics(config: AnalyticsConfig, pathname: string, search = ""): void {

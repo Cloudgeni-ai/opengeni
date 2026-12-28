@@ -3,10 +3,9 @@ import { CheckIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@opengeni/react/ui/button";
 import { ACCOUNT_DELETION_RECEIPT } from "@/lib/account-deletion-api";
-import { phoneAppClient } from "@/lib/phone-app-context";
 
 export function AccountDeletionRequested() {
-  const client = phoneAppClient(window.location.search);
+  const ios = new URLSearchParams(window.location.search).get("client") === "ios";
   const [receipt] = useState(() => {
     try {
       return sessionStorage.getItem(ACCOUNT_DELETION_RECEIPT);
@@ -32,7 +31,7 @@ export function AccountDeletionRequested() {
             : "If you requested deletion, you’ll be signed out. Deletion usually takes a few minutes and can take up to 30 days."}
         </p>
         <Button asChild variant="outline" className="w-fit">
-          <Link to="/" search={client ? { client } : {}}>
+          <Link to="/" search={ios ? { client: "ios" } : {}}>
             Back to Opengeni
           </Link>
         </Button>

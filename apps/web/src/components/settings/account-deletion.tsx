@@ -22,7 +22,6 @@ import { SettingRow } from "@opengeni/react/ui/setting-row";
 import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ACCOUNT_DELETION_RECEIPT, createAccountDeletionApi } from "@/lib/account-deletion-api";
-import { phoneAppClient } from "@/lib/phone-app-context";
 
 function deletionError(error: unknown, submitted: boolean) {
   if (error instanceof OpenGeniApiError) {
@@ -88,8 +87,8 @@ export function AccountDeletionSection({
     } catch {
       /* Storage may be blocked. */
     }
-    const client = phoneAppClient(window.location.search);
-    window.location.replace(`/account-deletion-requested${client ? `?client=${client}` : ""}`);
+    const ios = new URLSearchParams(window.location.search).get("client") === "ios";
+    window.location.replace(`/account-deletion-requested${ios ? "?client=ios" : ""}`);
   }
 
   async function submit() {
