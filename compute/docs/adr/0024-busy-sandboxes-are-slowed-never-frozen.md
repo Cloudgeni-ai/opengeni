@@ -332,10 +332,10 @@ samples once a second.
 - A neighbour can still grow too fast for the host to act (measured
   2026-12-28 with 1,120 MiB from the low watermark to the VMs'
   `memory.high` and 60 MiB more to the wall, and a borrower whose memory
-  does not compress): at up to 600 MiB a second the kernel ended nothing,
-  in two runs of each rate; at 700 and at 800 it ended a VM in one of
-  two. A host with less room, or with less of the processor to spare,
-  reaches that sooner.
+  does not compress): at 100 to 600 MiB a second the kernel ended nothing,
+  in one run each at 100 and 200 and two at each higher rate; at 700 and
+  at 800 it ended a VM in one of two. A host with less room, or with less
+  of the processor to spare, reaches that sooner.
 - Growth that comes within 128 MiB of the wall and then stops by itself
   costs the borrower a program or its VM for nothing.
 - Guests older than this release cannot shrink; on a short host they go
