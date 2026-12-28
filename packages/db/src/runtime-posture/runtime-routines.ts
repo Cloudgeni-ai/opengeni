@@ -311,6 +311,17 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
+ * Withheld routines that no shipped migration creates yet. A release names
+ * one here, and may ship its dormant caller, one release before the migration
+ * that creates it. The change that adds that migration removes the name: the
+ * check that every private function the source calls exists allows exactly
+ * these to be absent, and fails once one of them exists.
+ */
+export const RUNTIME_PRIVATE_ROUTINES_NOT_YET_CREATED = [
+  "prune_knowledge_search_windows_v1(integer)",
+] as const satisfies readonly (typeof DEFERRED_RUNTIME_PRIVATE_ROUTINES)[number][];
+
+/**
  * The tables each runtime definer reads or writes as its owner. Once they all
  * exist, the routine must exist too. Target-schema tables are named bare,
  * `opengeni_private` tables with their schema.

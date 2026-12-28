@@ -27,6 +27,7 @@ import {
 } from "../src";
 import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
+import { RUNTIME_PRIVATE_ROUTINES_NOT_YET_CREATED } from "../src/runtime-posture/runtime-routines";
 import { withPoolWakeServiceScopeInTransaction } from "../src/subscription-session-access";
 import {
   upsertSubscriptionCapacityWaiter,
@@ -433,7 +434,11 @@ describe("provider-neutral subscription runtime persistence", () => {
         where namespace.nspname = 'opengeni_private'
           and procedure.proname = any(${references}::text[])`;
       const available = new Set(procedures.map((procedure) => procedure.name));
-      expect(references.filter((name) => !available.has(name))).toEqual([]);
+      // Exactly the routines named one release before their migration may be
+      // absent. A listed one that exists fails too, so the list cannot go stale.
+      const nameOf = (signature: string) => signature.slice(0, signature.indexOf("("));
+      const notYetCreated = RUNTIME_PRIVATE_ROUTINES_NOT_YET_CREATED.map(nameOf).sort();
+      expect(references.filter((name) => !available.has(name))).toEqual(notYetCreated);
     },
     180_000,
   );
