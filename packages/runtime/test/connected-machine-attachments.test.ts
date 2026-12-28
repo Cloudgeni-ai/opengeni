@@ -20,7 +20,7 @@ import {
   type SandboxFileDownload,
 } from "../src/sandbox-setup/file-downloads";
 
-const WINDOWS_ROOT = "C:/Users/Test User/Prosjekt æøå";
+const WINDOWS_ROOT = "C:/Users/user/Prosjekt æøå";
 const LINUX_ROOT = "/home/user/project";
 
 function sessionOn(controlRpc: ControlRpc, workspaceRoot: string): SelfhostedSession {
