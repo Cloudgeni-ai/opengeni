@@ -19,6 +19,7 @@ import {
   submitHumanPromptInTransaction,
   unarchiveSession,
   withWorkspaceSessionActivityRls,
+  toPostgresLosslessJson,
 } from "@opengeni/db";
 import type { ObjectStorage } from "@opengeni/storage";
 import {
@@ -227,6 +228,11 @@ async function idleSessionWithSecret() {
           position: 1,
           item: { type: "function_call_output", call_id: "c1", output: `token=${FAKE_TOKEN}` },
         },
+        // A NUL in the same text, so PostgreSQL holds it encoded.
+        {
+          position: 2,
+          item: { type: "function_call_output", call_id: "c2", output: `\u0000${FAKE_TOKEN}` },
+        },
       ],
     }),
   ).toBe(true);
@@ -393,6 +399,13 @@ describe("secret history scrub of a session archive", () => {
       .trimEnd()
       .split("\n")
       .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const encoded = lines.find(
+      (line) =>
+        line.table === "session_history_items" && (line.row as { position: number }).position === 2,
+    )!.row as { item_ordered: { output: string } };
+    expect(encoded.item_ordered.output).toBe(
+      toPostgresLosslessJson("\u0000[redacted: secret:test/token]") as string,
+    );
     const blobs = new Map<string, unknown>();
     for (const line of lines) {
       if (line.table !== "session_content_blobs") continue;

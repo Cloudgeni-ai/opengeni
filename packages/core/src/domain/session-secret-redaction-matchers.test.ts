@@ -7,6 +7,8 @@ import {
   redactJsonText,
   redactSecretText,
   secretRedactionMarker,
+  sessionSecretRedactionEncodedColumns,
+  toPostgresLosslessJson,
 } from "@opengeni/db";
 import {
   maskInPatternWindows,
@@ -119,6 +121,7 @@ describe("secret history scrub matchers", () => {
     const row =
       `{"id":"r1","position":1.50000000000000000001,"prompt":${JSON.stringify(prompt)},` +
       `"prompt_codec_version":1,"payload":{"${VALUE}":"x ${VALUE}"},"payload_codec_version":null}`;
+    const encoded = sessionSecretRedactionEncodedColumns("session_turns");
     const members = jsonObjectMembers(row).map((member) => member.key);
     expect(members).toEqual([
       "id",
@@ -128,14 +131,47 @@ describe("secret history scrub matchers", () => {
       "payload",
       "payload_codec_version",
     ]);
-    const result = redactJsonRowText(row, new Set(["prompt"]), [matcher]);
+    const result = redactJsonRowText(row, encoded, [matcher]);
     expect(result.matches).toBe(2);
     expect(result.text).toContain('"position":1.50000000000000000001');
     // Keys are never rewritten.
     expect(result.text).toContain(`{"${VALUE}":"x ${matcher.marker}"}`);
     const parsed = JSON.parse(result.text) as { prompt: string };
     expect(parsed.prompt).toBe(`nul${nul}then ${matcher.marker}`);
-    expect(redactJsonRowText(result.text, new Set(["prompt"]), [matcher]).matches).toBe(0);
+    expect(redactJsonRowText(result.text, encoded, [matcher]).matches).toBe(0);
+  });
+
+  test("an archived row is decoded by the codec column its table names", () => {
+    // A NUL makes the lossless codec encode the whole JSON string around the secret.
+    const text = `nul \u0000 then ${VALUE}`;
+    const cases: [table: string, column: string, codec: string, form: "json" | "text"][] = [
+      ["session_attempt_codemode_calls", "result", "outcome_codec_version", "json"],
+      ["session_attempt_codemode_calls", "error_code", "outcome_codec_version", "text"],
+      ["session_attempt_codemode_calls", "error_message", "outcome_codec_version", "text"],
+      ["session_history_items", "item_ordered", "item_codec_version", "json"],
+      // Only in bundles stored before the column was dropped.
+      ["session_history_items", "item", "item_codec_version", "json"],
+      ["session_pending_tool_calls", "call_item_ordered", "call_item_codec_version", "json"],
+      ["session_pending_tool_calls", "result_item_ordered", "result_item_codec_version", "json"],
+      [
+        "session_pending_tool_calls",
+        "tied_reasoning_items_ordered",
+        "tied_reasoning_items_codec_version",
+        "json",
+      ],
+      ["session_events", "payload", "payload_codec_version", "json"],
+      ["session_turns", "prompt", "prompt_codec_version", "text"],
+    ];
+    for (const [table, column, codec, form] of cases) {
+      const stored = (value: string) =>
+        form === "text"
+          ? value.replace("\u0000", ` ${LOSSLESS_TEXT_PREFIX}0000; `)
+          : toPostgresLosslessJson({ text: value });
+      const row = JSON.stringify({ id: "r1", [column]: stored(text), [codec]: 1 });
+      const result = redactJsonRowText(row, sessionSecretRedactionEncodedColumns(table), [matcher]);
+      expect([table, column, result.matches]).toEqual([table, column, 1]);
+      expect(JSON.parse(result.text)[column]).toEqual(stored(`nul \u0000 then ${matcher.marker}`));
+    }
   });
 });
 
