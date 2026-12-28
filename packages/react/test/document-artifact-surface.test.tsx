@@ -1382,7 +1382,7 @@ describe("artifact document surface", () => {
       `[data-og-paragraph="${paragraph.id}"]`,
     )!;
     await actRun(() => editor.focus());
-    placeCaret(editor, 5);
+    await actRun(() => placeCaret(editor, 5));
     await actRun(() => dispatchEnter(editor));
     expect(paragraph.text).toBe("hello\n");
     expect(editor.querySelector("br[data-og-trailing-break]")).toBeTruthy();
@@ -1421,7 +1421,7 @@ describe("artifact document surface", () => {
       `[data-og-paragraph="${paragraph.id}"]`,
     )!;
     await actRun(() => editor.focus());
-    placeCaret(editor, 5);
+    await actRun(() => placeCaret(editor, 5));
 
     await actRun(() => {
       editor.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "二" }));
@@ -1485,7 +1485,7 @@ describe("artifact document surface", () => {
       `[data-og-paragraph="${formatted.id}"]`,
     )!;
     await actRun(() => formattedEditor.focus());
-    placeCaret(formattedEditor, 5);
+    await actRun(() => placeCaret(formattedEditor, 5));
     await actRun(() => dispatchEnter(formattedEditor));
     expect(formatted.text).toBe("Alpha\n beta");
     expect(formatted.runs[0]?.style.italic).toBe(true);
@@ -1502,7 +1502,7 @@ describe("artifact document surface", () => {
       `[data-og-paragraph="${readOnlyParagraph.id}"]`,
     )!;
     await actRun(() => readOnlyEditor.focus());
-    placeCaret(readOnlyEditor, 11);
+    await actRun(() => placeCaret(readOnlyEditor, 11));
     await actRun(() => dispatchEnter(readOnlyEditor));
     expect(readOnlyParagraph.text).toBe("Locked text");
     expect(readOnlyEditor.querySelector("br[data-og-trailing-break]")).toBeNull();
@@ -1518,7 +1518,7 @@ describe("artifact document surface", () => {
       `[data-og-paragraph="${undoParagraph.id}"]`,
     )!;
     await actRun(() => undoEditor.focus());
-    placeCaret(undoEditor, 5);
+    await actRun(() => placeCaret(undoEditor, 5));
     await actRun(() => dispatchEnter(undoEditor));
     expect(undoParagraph.text).toBe("hello\n");
     let nativeUndo = false;
