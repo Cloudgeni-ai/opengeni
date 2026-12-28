@@ -11,6 +11,7 @@ import {
 import { fromPostgresLosslessJson, LOSSLESS_CONTENT_CODEC_VERSION } from "./lossless-json";
 import { lockSessionEventWriteRows } from "./session-control/write-lock";
 import {
+  type EncodedColumn,
   redactJsonText,
   redactJsonValue,
   redactStoredText,
