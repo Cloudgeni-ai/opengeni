@@ -13,6 +13,7 @@ import { registerDom, renderComponent } from "../../react/test/render-hook";
 registerDom();
 
 const openedSettings: string[] = [];
+const announced: string[] = [];
 const host = (props: { children?: ReactNode; testID?: string }) =>
   createElement("div", { "data-testid": props.testID }, props.children);
 mock.module("react-native", () => ({
@@ -32,6 +33,7 @@ mock.module("react-native", () => ({
   Modal: (props: { visible: boolean; children?: ReactNode }) =>
     props.visible ? host(props) : null,
   Alert: { alert() {} },
+  AccessibilityInfo: { announceForAccessibility: (said: string) => void announced.push(said) },
   Linking: { openSettings: async () => void openedSettings.push("settings") },
   StyleSheet: { create: (value: unknown) => value, absoluteFill: {} },
   Platform: { OS: "ios" },
@@ -64,10 +66,14 @@ mock.module("@opengeni/react/session", () => ({
   useSession: () => ({ session: { title: "Test session", status: "idle" } }),
   useTurnQueue: () => ({ effectiveControl: { state: "active", settlement: null } }),
 }));
-type Voice = Pick<SessionRealtimeControllerSnapshot, "status" | "error" | "microphone">;
+type Voice = Pick<SessionRealtimeControllerSnapshot, "status" | "error" | "microphone"> & {
+  voiceQuiet?: boolean;
+};
 let setVoice: (voice: Voice) => void = () => {};
+let realtimeOptions: { canShowVoiceQuiet?: boolean } = {};
 mock.module("../src/realtime/use-native-session-realtime", () => ({
-  useNativeSessionRealtime: () => {
+  useNativeSessionRealtime: (options: { canShowVoiceQuiet?: boolean }) => {
+    realtimeOptions = options;
     // Voice starts connecting and stays there until a test fails it.
     const [voice, set] = useState<Voice>({ status: "idle", error: null, microphone: "inactive" });
     setVoice = set;
@@ -79,6 +85,7 @@ mock.module("../src/realtime/use-native-session-realtime", () => ({
       start: async () => set({ status: "starting", error: null, microphone: "acquiring" }),
       stop: async () => set({ status: "idle", error: null, microphone: "inactive" }),
       setInputMuted() {},
+      hearVoiceAgain: () => set((current) => ({ ...current, voiceQuiet: false })),
       snapshot: { ...voice, inputMuted: false, diagnostic: null },
     };
   },
@@ -109,8 +116,8 @@ const press = async (label: string) => {
 const labels = () =>
   [...document.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
 
+let calls!: ReturnType<typeof useNativeAgentCall>;
 async function startCall() {
-  let calls!: ReturnType<typeof useNativeAgentCall>;
   function Child() {
     calls = useNativeAgentCall();
     return null;
@@ -185,6 +192,49 @@ describe("a call whose microphone fails", () => {
     );
     expect(text()).toContain("Call failed · Test session");
     expect(text()).not.toContain("Connecting…");
+    await rendered.unmount();
+  });
+});
+
+describe("a voice muted because the person asked it to be quiet", () => {
+  const live = { status: "active", error: null, microphone: "active" } as const;
+  const line = "Voice muted, as you asked";
+
+  test("is explained on the call screen, with a button that turns it on", async () => {
+    const rendered = await startCall();
+    expect(realtimeOptions.canShowVoiceQuiet).toBe(true);
+    await act(async () => setVoice(live));
+    expect(text()).not.toContain(line);
+    announced.length = 0;
+    await act(async () => setVoice({ ...live, voiceQuiet: true }));
+    expect(text()).toContain(line);
+    expect(announced).toEqual([line]);
+    await press("Turn on");
+    expect(text()).not.toContain(line);
+    // A lost connection hears nothing they say, which matters more.
+    await act(async () => setVoice({ ...live, status: "recovering", voiceQuiet: true }));
+    expect(text()).toContain("Reconnecting");
+    expect(text()).not.toContain(line);
+    await rendered.unmount();
+  });
+
+  test("is explained beside the chat too, also where the chat hides the pill", async () => {
+    const rendered = await startCall();
+    await act(async () => setVoice(live));
+    await press("Back to chat");
+    let release!: () => void;
+    await act(async () => {
+      release = calls.hidePillFor("s");
+    });
+    expect(text()).not.toContain("Test session");
+    announced.length = 0;
+    await act(async () => setVoice({ ...live, voiceQuiet: true }));
+    expect(text()).toContain(line);
+    expect(announced).toEqual([line]);
+    await press("Turn on");
+    expect(text()).not.toContain(line);
+    await act(async () => release());
+    expect(text()).toContain("Test session");
     await rendered.unmount();
   });
 });

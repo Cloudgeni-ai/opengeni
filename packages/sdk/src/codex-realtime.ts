@@ -7,7 +7,6 @@ import type {
 import {
   createRealtimeOutputLevelMeter,
   type RealtimeOutputLevelMeter,
-  realtimeOutputLevelSupported,
 } from "./realtime-output-level";
 import type { SpokenStopVoice } from "./realtime-spoken-stop";
 import type { PreparedRealtimeWebrtc } from "./realtime-webrtc-preparation";
@@ -126,9 +125,9 @@ export type CodexRealtimeWebrtcSession = {
   activateRemoteAudio(): void;
   retryAudibleOutput(): Promise<boolean>;
   /**
-   * Silence the voice for the person while its loudness (0..1) can still be
-   * read, apart from their own mute. Only where the call has the spoken stop
-   * and the browser can do this.
+   * Silence the voice for the person, apart from their own mute. Its loudness
+   * (0..1) can still be read where the platform allows it, and is null
+   * elsewhere. Only where the call has the spoken stop.
    */
   quietOutput?: { set(quiet: boolean): void; level(): number | null };
   /** What a spoken stop needs of this connection; absent where it can't be had. */
@@ -446,7 +445,7 @@ export async function startCodexRealtimeWebrtc(
         if (remoteStream) void playRemoteAudio();
       },
       retryAudibleOutput: playRemoteAudio,
-      ...(answer.spokenStop === true && options.remoteAudio && realtimeOutputLevelSupported()
+      ...(answer.spokenStop === true && options.remoteAudio
         ? {
             quietOutput: {
               set: (quiet: boolean) => {

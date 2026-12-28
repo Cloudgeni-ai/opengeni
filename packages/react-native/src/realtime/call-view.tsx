@@ -50,6 +50,10 @@ export type OpenGeniNativeCallLabels = {
   switchCamera: string;
   /** Sharing the camera was refused; the call goes on by voice. */
   cameraNotAllowed: string;
+  /** The person asked the voice to be quiet, so it is muted. */
+  voiceQuiet: string;
+  /** Hears that voice again. */
+  voiceQuietTurnOn: string;
   end: string;
   minimize: string;
   /** Closes a failed call's screen. */
@@ -77,6 +81,8 @@ export const DEFAULT_OPENGENI_NATIVE_CALL_LABELS = (t: OpenGeniText): OpenGeniNa
   stopCamera: t("native.realtime.callView.stopCamera"),
   switchCamera: t("native.realtime.callView.switchCamera"),
   cameraNotAllowed: t("native.realtime.callView.cameraNotAllowed"),
+  voiceQuiet: t("realtime.realtimeControl.voiceQuiet"),
+  voiceQuietTurnOn: t("realtime.realtimeControl.voiceQuietTurnOn"),
   end: t("native.realtime.callView.end"),
   minimize: t("native.realtime.callView.backToChat"),
   close: t("native.realtime.callView.close"),
@@ -273,6 +279,11 @@ export function OpenGeniNativeCallView({
   useEffect(() => {
     if (busySpoken) AccessibilityInfo.announceForAccessibility(busySpoken);
   }, [busySpoken]);
+  const voiceQuiet = call.voiceQuiet === true;
+  // Silence must be explained to those who can't see the line, too.
+  useEffect(() => {
+    if (voiceQuiet) AccessibilityInfo.announceForAccessibility(labels.voiceQuiet);
+  }, [voiceQuiet, labels.voiceQuiet]);
   const status = busy
     ? busy.lines
     : failed
@@ -337,6 +348,26 @@ export function OpenGeniNativeCallView({
           ? `${status} · ${formatNativeCallDuration(duration)}`
           : status}
       </Text>
+      {voiceQuiet ? (
+        <View testID="opengeni-call-voice-quiet" style={styles.voiceQuiet}>
+          <Text style={[styles.voiceQuietText, fontStyle(theme, 500), { color: colors.fg }]}>
+            {labels.voiceQuiet}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={labels.voiceQuietTurnOn}
+            onPress={() => call.hearVoiceAgain?.()}
+            style={({ pressed }) => [
+              styles.voiceQuietButton,
+              { backgroundColor: colors.fg, opacity: pressed ? 0.85 : 1 },
+            ]}
+          >
+            <Text style={[styles.voiceQuietText, fontStyle(theme, 600), { color: colors.bg }]}>
+              {labels.voiceQuietTurnOn}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
       {call.recording && live ? (
         // Quiet while it records; said in the waiting colour when interrupted.
         <View
@@ -550,6 +581,15 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
   error: { fontSize: 15, lineHeight: 20, textAlign: "center", marginTop: 8 },
+  voiceQuiet: { alignItems: "center", gap: 10, marginTop: 8 },
+  voiceQuietText: { fontSize: 17, lineHeight: 22, textAlign: "center" },
+  voiceQuietButton: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 22,
+    paddingVertical: 8,
+    borderRadius: 22,
+  },
   recording: {
     flexDirection: "row",
     alignItems: "center",
