@@ -679,6 +679,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       toolDetails: props.toolDetails,
       renderMarkdown: props.renderMarkdown,
       onOpenSession: props.onOpenSession,
+      renderToolPictures: props.renderToolPictures,
       skillTitles,
     }),
     [
@@ -688,6 +689,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       props.toolDetails,
       props.renderMarkdown,
       props.onOpenSession,
+      props.renderToolPictures,
       skillTitles,
     ],
   );

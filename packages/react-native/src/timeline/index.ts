@@ -6,9 +6,12 @@ export type { NativeMarkdownRenderer, NativeMessageTimelineProps } from "./messa
 export { ActivityRow, PresentedToolRow } from "./activity";
 export type {
   NativeActivityOptions,
+  NativeToolPicturesRenderer,
   NativeToolRenderer,
   NativeToolRendererProps,
 } from "./activity";
+export { createToolPicturesRenderer } from "./tool-pictures";
+export type { NativeToolPictureSource } from "./tool-pictures";
 export { ActivityRail, PreparingState, RollingActivity, TurnRailFrame, TurnSummary } from "./turn";
 export type { NativeTurnStatus, PreparingProps } from "./turn";
 export {
