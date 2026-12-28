@@ -1,11 +1,13 @@
 import {
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
   UNATTRIBUTED_LEGACY_INITIATOR_SUBJECT_ID,
   readTurnExecutionPolicyV1,
+  type ScheduledTaskRunAcceptedExecution,
   type TurnInitiator,
   type TurnInitiatorContext,
 } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
-import type { Database } from "./database";
+import { type Database, withWorkspaceRls } from "./database";
 import { type PrivateSubjectId, privateSubjectFromRow, privateSubjectSql } from "./private-subject";
 import type { SessionCommandActor } from "./session-control/types";
 import * as schema from "./schema";
@@ -60,6 +62,89 @@ export function frozenCredentialRestriction(
     throw new Error("Malformed frozen credential restriction");
   }
   return "developer_setup";
+}
+
+/**
+ * Whether this work, or any work that led to it, was sent with a credential
+ * limited to selected workspaces ({@link LIMITED_CREDENTIAL_CONTEXT_KEY}).
+ * Only the key's presence counts, so an unexpected value still restricts.
+ */
+export function sentWithLimitedCredentialContext(
+  context: Readonly<Record<string, unknown>> | null | undefined,
+): boolean {
+  if (!context) return false;
+  return [context, ...validAgentHops(context.via).map((hop) => hop.context)].some(
+    (value) =>
+      typeof value === "object" &&
+      value !== null &&
+      Object.hasOwn(value, LIMITED_CREDENTIAL_CONTEXT_KEY),
+  );
+}
+
+/** Whether a run's schedule, or the caller who asked for this run, used a limited credential. */
+export function scheduledRunHasLimitedCredential(
+  accepted: ScheduledTaskRunAcceptedExecution,
+): boolean {
+  return (
+    accepted.triggerInitiator.limitedCredential === true ||
+    sentWithLimitedCredentialContext(accepted.task.createdByContext)
+  );
+}
+
+/** The context, marked when any of the sources was sent with a limited credential. */
+export function contextWithLimitedCredential(
+  context: TurnInitiatorContext,
+  sources: readonly (Readonly<Record<string, unknown>> | null | undefined)[],
+): TurnInitiatorContext {
+  return sources.some(sentWithLimitedCredentialContext)
+    ? { ...context, [LIMITED_CREDENTIAL_CONTEXT_KEY]: true }
+    : context;
+}
+
+/**
+ * The context of a queued message its own sender resubmits: it follows the
+ * credential they resubmit it with, so an edit neither drops nor keeps the
+ * limit of the one they used before.
+ */
+export function contextForResubmission(
+  context: TurnInitiatorContext,
+  actor: SessionCommandActor,
+): TurnInitiatorContext {
+  if (actor.type !== "human") return context;
+  const { [LIMITED_CREDENTIAL_CONTEXT_KEY]: _limited, ...own } = context;
+  return actor.limitedCredential ? { ...own, [LIMITED_CREDENTIAL_CONTEXT_KEY]: true } : own;
+}
+
+/**
+ * A goal's metadata after someone sets, changes or resumes it. A goal set with
+ * a limited credential continues with that limit until a caller without it
+ * sets or resumes the goal; undefined leaves it as it was.
+ */
+export function goalMetadataForCaller(
+  metadata: Record<string, unknown>,
+  limitedCredential: boolean | undefined,
+): Record<string, unknown> {
+  if (limitedCredential === undefined) return metadata;
+  const { [LIMITED_CREDENTIAL_CONTEXT_KEY]: _limited, ...own } = metadata;
+  return limitedCredential ? { ...own, [LIMITED_CREDENTIAL_CONTEXT_KEY]: true } : own;
+}
+
+/** Whether an exact turn was sent with, or follows from, a limited credential. */
+export async function turnHasLimitedCredential(
+  db: Database,
+  workspaceId: string,
+  turnId: string,
+): Promise<boolean> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [turn] = await scopedDb
+      .select({ context: schema.sessionTurns.initiatorContext })
+      .from(schema.sessionTurns)
+      .where(
+        and(eq(schema.sessionTurns.workspaceId, workspaceId), eq(schema.sessionTurns.id, turnId)),
+      )
+      .limit(1);
+    return sentWithLimitedCredentialContext(turn?.context);
+  });
 }
 
 /** Every coalesced causal source retains its ceiling, not only the first one. */
@@ -178,6 +263,7 @@ const MAX_USAGE_INITIATOR_CONTEXT_BYTES = 4096;
 const REQUIRED_USAGE_CONTEXT_KEYS: ReadonlySet<string> = new Set([
   "label",
   "credentialRestriction",
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
 ]);
 
 // What was charged. Opengeni's own values are small and always fit; an embedding
@@ -294,7 +380,7 @@ export function contextForCausalTurn(
   ];
   const clipped = clipAgentProvenanceHops(hops);
   return {
-    ...current,
+    ...contextWithLimitedCredential(current, [causal.context]),
     ...(frozenCredentialRestriction(causal.context)
       ? { credentialRestriction: "developer_setup" }
       : {}),
@@ -328,7 +414,7 @@ export async function frozenInitiatorForCommandActor(
         subjectId: actor.subjectId,
         ...(subjectLabel ? { label: subjectLabel } : {}),
       },
-      context: {},
+      context: actor.limitedCredential ? { [LIMITED_CREDENTIAL_CONTEXT_KEY]: true } : {},
       initiatingHumanSubjectId: actor.subjectId,
     };
   }
@@ -398,7 +484,7 @@ export async function frozenInitiatorForCommandActor(
   return {
     initiator: initiatorFromStorage(turn.initiatorKind, turn.initiatorSubjectId, storedContext),
     context: {
-      ...storedContext,
+      ...contextWithLimitedCredential(storedContext, [storedContext]),
       ...(inheritedRestriction ? { credentialRestriction: "developer_setup" } : {}),
       via: clipped,
       ...(hops.length > clipped.length ? { viaTruncated: true } : {}),

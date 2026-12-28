@@ -14,7 +14,7 @@ import {
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 
-import type { AccessGrantAuthorization } from "../access";
+import { type AccessGrantAuthorization, grantFromLimitedCredential } from "../access";
 import { resolveTurnAppActionGrant } from "../app-action-turn-grant";
 import { resolveTurnBillingOrigin } from "../billing-origin";
 import type { ApiRouteDeps } from "../dependencies";
@@ -116,6 +116,7 @@ export async function resolveRealtimeDelegationAdmission(
       selection,
       turnExecutionPolicy,
       billingOrigin,
+      ...(grantFromLimitedCredential(grant) ? { limitedCredential: true as const } : {}),
       captureTurnAuthority: async (tx, turnId) => {
         await input.captureTurnAuthority?.(tx, turnId);
         if (appActionGrant)

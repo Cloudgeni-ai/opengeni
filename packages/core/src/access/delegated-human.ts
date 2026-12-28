@@ -21,6 +21,7 @@ import {
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { limitedCredentialExemptProofs, withLimitedCredentialMetadata } from "./limited-credential";
 import {
   type AccessDeps,
   type AccessGrantAuthorization,
@@ -120,7 +121,10 @@ export function stampDelegatedHumanAuthorization(
   };
   Object.freeze(proof.permissions);
   if (options.outsideAgent) outsideAgentProofs.set(proof, frozenReach(options.outsideAgent));
-  if (options.personInChat) inChatPersonProofs.add(proof);
+  if (options.personInChat) {
+    inChatPersonProofs.add(proof);
+    limitedCredentialExemptProofs.add(proof);
+  }
   delegatedHumanRequests.set(request, Object.freeze(proof));
 }
 
@@ -172,6 +176,8 @@ export function stampWorkspacePersonAuthorization(
       },
       options,
     );
+    // One workspace because of where the person is, not a credential's limit.
+    limitedCredentialExemptProofs.add(delegatedHumanRequests.get(request)!);
     return;
   }
   if (delegatedHumanRequests.has(request) || accessResolvedRequests.has(request))
@@ -344,8 +350,10 @@ export async function verifiedPersonWorkspaceGrants(
 ): Promise<readonly AccessGrant[]> {
   const proof = delegatedHumanAuthorizationSchema.safeParse(input);
   if (!proof.success || deps.settings.productAccessMode === "local") return [];
-  return (await resolveDelegatedHumanAccessContext(deps, Object.freeze(proof.data)))
-    .workspaceGrants;
+  const verified = Object.freeze(proof.data);
+  // Its scope says which grants a chat's turn carries, not a credential's limit.
+  limitedCredentialExemptProofs.add(verified);
+  return (await resolveDelegatedHumanAccessContext(deps, verified)).workspaceGrants;
 }
 
 export async function resolveDelegatedHumanAccessContext(
@@ -496,7 +504,7 @@ export async function resolveDelegatedHumanAccessContext(
         delegatedHumanWorkspaceAllowed(proof, grant.workspaceId),
     )
     .map((grant) => ({
-      ...withOutsideAgentMetadata(grant, proof),
+      ...withLimitedCredentialMetadata(withOutsideAgentMetadata(grant, proof), proof),
       permissions: intersectWorkspacePermissions(grant.permissions),
       permissionMode: "explicit" as const,
     }));

@@ -489,6 +489,9 @@ export { isCodexBilledModel } from "@opengeni/codex";
 export {
   frozenInitiatorForCommandActor,
   sameTurnSender,
+  scheduledRunHasLimitedCredential,
+  sentWithLimitedCredentialContext,
+  turnHasLimitedCredential,
   type FrozenTurnInitiator,
 } from "./turn-initiator";
 export {

@@ -22,6 +22,7 @@ import {
   createRealtimeVoiceBilling,
   externalContinuationCommitAuthorizer,
   freezeSessionRealtimeConnectionAccounts,
+  grantFromLimitedCredential,
   prepareExternalLinkTurnAdmission,
   requireAccessGrant,
   requireAccessGrantAuthorization,
@@ -337,6 +338,7 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
           ownerSubjectId: grant.subjectId,
           ownerSubjectLabel: grant.subjectLabel ?? null,
           appActionGrant,
+          limitedCredential: grantFromLimitedCredential(grant),
           ...parsed,
         }),
       );

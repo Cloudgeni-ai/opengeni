@@ -245,6 +245,7 @@ export async function admitRealtimeDelegationInTransaction(
     actor: {
       type: "human",
       subjectId: input.ownerSubjectId,
+      ...(admission?.limitedCredential ? { limitedCredential: true as const } : {}),
     },
     operationKey: incoming.operationId,
     delivery: "steer",

@@ -27,6 +27,7 @@ import {
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { createHash } from "node:crypto";
+import { goalLimitedByCaller } from "../goal-caller";
 import { editableArtifactActorForGrant } from "../routes/editable-artifacts";
 import { mcpMutationReceipt } from "./receipts";
 import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
@@ -548,6 +549,7 @@ export function registerGoalTools(
           status: "active",
           beforeResume: (tx, session, causalTurn) =>
             assertGoalResumeAllowed({ ...deps, db: tx }, session, causalTurn),
+          limitedCredential: await goalLimitedByCaller(deps.db, grant),
           event: { type: "goal.resumed", actor: "agent" },
         },
       );

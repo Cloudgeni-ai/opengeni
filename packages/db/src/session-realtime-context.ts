@@ -17,6 +17,7 @@ import * as schema from "./schema";
 import { callConnectionAccounts } from "./sessions/own-messages";
 import { submitHumanPromptInTransaction } from "./session-queue-commands/submit-prompt";
 import { deterministicUuid } from "./deterministic-uuid";
+import { sentWithLimitedCredentialContext } from "./turn-initiator";
 
 export const SESSION_REALTIME_CONTEXT_MAX_BYTES = 65_536;
 export const SESSION_REALTIME_TAIL_SOURCE = "transcript_tail_flush";
@@ -216,17 +217,19 @@ function mapProjection(
 }
 
 /**
- * What the call's last accepted delegation may do through app actions. A
- * refused one has no turn, so it says nothing about the speaker's access.
+ * What the call's last accepted delegation may do through app actions, and
+ * whether it came from a limited credential. A refused one has no turn, so it
+ * says nothing about the speaker's access.
  */
-async function lastAcceptedDelegationGrant(
+async function lastAcceptedDelegationAccess(
   db: Database,
   input: { workspaceId: string; realtimeId: string; subjectId: string },
-): Promise<TurnAppActionGrant | null> {
+): Promise<{ appActionGrant: TurnAppActionGrant | null; limitedCredential: boolean }> {
   const entries = schema.sessionRealtimeEntries;
   const [accepted] = await db
-    .select({ turnId: entries.turnId })
+    .select({ turnId: entries.turnId, initiatorContext: schema.sessionTurns.initiatorContext })
     .from(entries)
+    .innerJoin(schema.sessionTurns, eq(schema.sessionTurns.id, entries.turnId))
     .where(
       and(
         eq(entries.realtimeId, input.realtimeId),
@@ -237,13 +240,15 @@ async function lastAcceptedDelegationGrant(
     )
     .orderBy(desc(entries.sequence))
     .limit(1);
-  return accepted?.turnId
-    ? await readTurnAppActionGrant(db, {
-        workspaceId: input.workspaceId,
-        turnId: accepted.turnId,
-        subjectId: input.subjectId,
-      })
-    : null;
+  if (!accepted?.turnId) return { appActionGrant: null, limitedCredential: false };
+  return {
+    appActionGrant: await readTurnAppActionGrant(db, {
+      workspaceId: input.workspaceId,
+      turnId: accepted.turnId,
+      subjectId: input.subjectId,
+    }),
+    limitedCredential: sentWithLimitedCredentialContext(accepted.initiatorContext),
+  };
 }
 
 /**
@@ -265,6 +270,8 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
      * when that request has none, which nothing earlier replaces.
      */
     appActionGrant?: TurnAppActionGrant | null | undefined;
+    /** That request came from a credential limited to selected workspaces. */
+    limitedCredential?: boolean | undefined;
     /**
      * Without a request (the call ran out), use what the owner's last accepted
      * delegation in this same call was accepted with.
@@ -391,14 +398,17 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
       connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
     },
   );
-  const appActionGrant =
+  const { appActionGrant, limitedCredential } =
     input.appActionGrant === undefined && input.inheritAppActionGrant
-      ? await lastAcceptedDelegationGrant(db, {
+      ? await lastAcceptedDelegationAccess(db, {
           workspaceId: input.workspaceId,
           realtimeId: mode.id,
           subjectId: input.ownerSubjectId,
         })
-      : (input.appActionGrant ?? null);
+      : {
+          appActionGrant: input.appActionGrant ?? null,
+          limitedCredential: input.limitedCredential === true,
+        };
   const admitted = await submitHumanPromptInTransaction(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -408,6 +418,7 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     actor: {
       type: "human",
       subjectId: input.ownerSubjectId,
+      ...(limitedCredential ? { limitedCredential: true as const } : {}),
     },
     operationKey: deterministicUuid(`opengeni:session-realtime-tail-flush:${mode.id}`),
     // Hanging up only ends the call. The rest of what was said steers work

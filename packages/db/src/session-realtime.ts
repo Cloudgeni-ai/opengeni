@@ -161,6 +161,8 @@ export type EndSessionRealtimeInput = Omit<RenewSessionRealtimeInput, "leaseMs" 
   ownerSubjectLabel?: string | null | undefined;
   /** What the ending person's request may do through app actions, for the flushed tail's turn. */
   appActionGrant?: TurnAppActionGrant | null | undefined;
+  /** The ending request came from a credential limited to selected workspaces. */
+  limitedCredential?: boolean | undefined;
 };
 
 export type AssertSessionRealtimeOwnerInput = Omit<
@@ -345,7 +347,10 @@ async function endWithEvent(
   row: RealtimeRow,
   reason: SessionRealtimeEndReason,
   now: Date,
-  owner: Pick<EndSessionRealtimeInput, "ownerSubjectLabel" | "appActionGrant"> & {
+  owner: Pick<
+    EndSessionRealtimeInput,
+    "ownerSubjectLabel" | "appActionGrant" | "limitedCredential"
+  > & {
     /** Without a request, whether the hand-off keeps the call's own access; default true. */
     inheritAppActionGrant?: boolean;
   } = {},
@@ -387,6 +392,7 @@ async function endWithEvent(
     ownerSubjectId: ended.ownerSubjectId,
     ownerSubjectLabel: owner.ownerSubjectLabel,
     appActionGrant: owner.appActionGrant,
+    limitedCredential: owner.limitedCredential,
     inheritAppActionGrant: owner.inheritAppActionGrant ?? true,
     now,
   });

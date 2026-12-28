@@ -33,6 +33,7 @@ import {
 } from "../steer-order";
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { subscriptionAuthorityCompatForCarriersInTransaction } from "../subscription-core-acceptance-authority";
+import { sentWithLimitedCredentialContext } from "../turn-initiator";
 import { namedSubjectLeftWorkspace } from "../workspaces/authority";
 import {
   agentSteerGivenAfter,
@@ -463,6 +464,8 @@ export async function planInboxBatch(
   updates: Array<typeof schema.sessionSystemUpdates.$inferSelect>;
   receiverContext: typeof schema.sessionTurns.$inferSelect | null;
   selectionNotes: Record<string, string>;
+  /** Some selected input comes from work sent with a limited credential. */
+  limitedCredential: boolean;
 }> {
   const loaded = await loadInboxExecutionContext(tx, {
     accountId: session.accountId,
@@ -483,7 +486,23 @@ export async function planInboxBatch(
   const compatOf = (key: string) => (compat.size === 0 ? undefined : (compat.get(key) ?? {}));
   const updateCompat = (update: typeof schema.sessionSystemUpdates.$inferSelect) =>
     compatOf(`session_system_update:${update.id}`);
+  const limited = (update: typeof schema.sessionSystemUpdates.$inferSelect) => {
+    const origin = inboxOrigin(update, session.id);
+    return (
+      sentWithLimitedCredentialContext(update.lineage) ||
+      sentWithLimitedCredentialContext(
+        origin ? loaded.origins.get(origin.turnId)?.initiatorContext : null,
+      )
+    );
+  };
+  // A turn already accepted can't take on a limited credential's limit, so
+  // input carrying one waits for the next turn, which does.
+  const joinsReceivingTurn = (update: typeof schema.sessionSystemUpdates.$inferSelect) =>
+    !receivingTurn ||
+    sentWithLimitedCredentialContext(loaded.context?.initiatorContext) ||
+    !limited(update);
   const compatible = (update: typeof schema.sessionSystemUpdates.$inferSelect) => {
+    if (!joinsReceivingTurn(update)) return false;
     if (loaded.eligibleIds.has(update.id)) return true;
     const context = loaded.context;
     if (
@@ -601,6 +620,7 @@ export async function planInboxBatch(
     updates: selected,
     receiverContext: receiver,
     selectionNotes: receiver ? agentSelectionNotes(selected, receiver, loaded.origins) : {},
+    limitedCredential: selected.some(limited),
   };
 }
 

@@ -1,5 +1,6 @@
 import {
   type AccessGrant,
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
   ServiceTurnInitiator,
   ServiceTurnInitiatorContext,
   type TurnInitiator,
@@ -7,6 +8,8 @@ import {
 } from "@opengeni/contracts";
 import type { FrozenTurnInitiator, SessionCommandActor } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
+
+import { grantFromLimitedCredential } from "../../access/limited-credential";
 
 export type FrozenCreationInitiator = {
   initiator?: TurnInitiator;
@@ -128,6 +131,6 @@ export function creationInitiatorForGrant(grant: AccessGrant): FrozenCreationIni
       subjectId: grant.subjectId,
       ...(grant.subjectLabel ? { label: grant.subjectLabel } : {}),
     },
-    context: {},
+    context: grantFromLimitedCredential(grant) ? { [LIMITED_CREDENTIAL_CONTEXT_KEY]: true } : {},
   };
 }

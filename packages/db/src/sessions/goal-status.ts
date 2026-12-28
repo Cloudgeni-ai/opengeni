@@ -30,6 +30,7 @@ import {
   SESSION_GOAL_SUPPRESSION_CLEARED,
 } from "../session-goal-pacing";
 import { type ReportArtifactActor, verifyGoalReportDeliveries } from "../session-goal-reports";
+import { goalMetadataForCaller } from "../turn-initiator";
 import { mapEvent } from "./event-rows";
 import { assertSessionGoalFieldBytes } from "./goal-snapshots";
 import { mapSessionGoal } from "./goals";
@@ -79,6 +80,8 @@ export async function setSessionGoalStatus(
     commandActor?: Extract<SessionCommandActor, { type: "agent_attempt" }>;
     /** Runs under the canonical control/session/goal locks, before a paused goal changes. */
     beforeResume?: SessionGoalResumeValidation;
+    /** On resume, whether the caller's credential is limited to selected workspaces; undefined keeps the goal's. */
+    limitedCredential?: boolean | undefined;
   },
 ): Promise<{
   goal: SessionGoal;
@@ -223,6 +226,7 @@ export async function setSessionGoalStatus(
           ? {
               rationale: null,
               pausedReason: null,
+              metadata: goalMetadataForCaller(existing.metadata, input.limitedCredential),
               // A re-armed goal starts a fresh continuation epoch; stale pointers to
               // a pre-pause continuation turn must not affect later lineage.
               ...SESSION_GOAL_CONTINUATION_EPOCH_RESET,
@@ -281,6 +285,7 @@ export async function setSessionGoalStatusWithEvent(
     reportArtifactActor?: ReportArtifactActor;
     commandActor?: Extract<SessionCommandActor, { type: "agent_attempt" }>;
     beforeResume?: SessionGoalResumeValidation;
+    limitedCredential?: boolean | undefined;
     event: SetSessionGoalStatusEvent;
   },
 ): Promise<{
@@ -315,6 +320,7 @@ export async function setSessionGoalStatusWithEvent(
         ...(input.reportArtifactActor ? { reportArtifactActor: input.reportArtifactActor } : {}),
         ...(input.commandActor ? { commandActor: input.commandActor } : {}),
         ...(input.beforeResume ? { beforeResume: input.beforeResume } : {}),
+        limitedCredential: input.limitedCredential,
         ...(input.evidence !== undefined ? { evidence: input.evidence } : {}),
         ...(input.rationale !== undefined ? { rationale: input.rationale } : {}),
         ...(input.pausedReason !== undefined ? { pausedReason: input.pausedReason } : {}),

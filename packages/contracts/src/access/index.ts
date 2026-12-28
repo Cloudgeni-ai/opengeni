@@ -49,6 +49,7 @@ export {
   UNATTRIBUTED_LEGACY_INITIATOR_SUBJECT_ID,
   ServiceTurnInitiator,
   TurnInitiatorContext,
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
   reservedServiceTurnInitiatorContextKeys,
   ServiceTurnInitiatorContext,
   DelegatedAccessPrincipalKind,

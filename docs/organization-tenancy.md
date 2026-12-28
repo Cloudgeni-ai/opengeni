@@ -1817,7 +1817,8 @@ identity key, and saving organization Skills and documents cover every
 workspace, so they need a credential for every workspace. A person signed in,
 and a change they confirm in their own chat, are not limited this way. A chat
 message sent with a limited credential passes on neither app-action changes nor
-organization administration.
+organization administration, nor the chat's full access, and neither does the
+work it leads to (see [MCP surfaces](mcp-surfaces.md)).
 
 Organization settings that aren't about which workspaces something reaches
 (name, retention, privacy, residency, single sign-on, model providers) follow

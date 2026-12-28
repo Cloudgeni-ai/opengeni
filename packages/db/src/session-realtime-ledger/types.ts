@@ -174,6 +174,8 @@ export type SessionRealtimeDelegationAdmission = {
   | ({
       turnExecutionPolicy: TurnExecutionPolicyV1;
       billingOrigin: BillingOrigin;
+      /** The call's owner syncs with a credential limited to selected workspaces. */
+      limitedCredential?: true;
     } & Pick<
       Parameters<typeof submitHumanPromptInTransaction>[1],
       "beforeFreshPromptCommit" | "captureTurnAuthority"

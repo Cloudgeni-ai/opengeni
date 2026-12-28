@@ -595,6 +595,7 @@ export type DispatchScheduledTaskRunInput = {
       agentRunUsageIdempotencyKey?: never;
       initiator?: never;
       credentialRestriction?: never;
+      limitedCredential?: never;
     }
   | {
       /** Events matched the automation's triggers; the run acts with its own authority. */
@@ -602,6 +603,7 @@ export type DispatchScheduledTaskRunInput = {
       agentRunUsageIdempotencyKey?: never;
       initiator?: never;
       credentialRestriction?: never;
+      limitedCredential?: never;
     }
   | {
       triggerType: Extract<
@@ -613,6 +615,8 @@ export type DispatchScheduledTaskRunInput = {
       initiator: TurnInitiator;
       /** Trusted API-side caller ceiling for this occurrence, not the schedule. */
       credentialRestriction?: "developer_setup";
+      /** The caller used a credential limited to selected workspaces; limits this run only. */
+      limitedCredential?: true;
     }
 );
 

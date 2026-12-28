@@ -240,7 +240,10 @@ export const ScheduledTaskRunAcceptedExecution = /* @__PURE__ */ /* @__PURE__ */
        * occurrence resolves this intent again instead of copying its accounts.
        */
       connectionAccountIntent: ConnectionAccountIntent.nullable().optional(),
-      triggerInitiator: TurnInitiator,
+      /** Kept inside this field so releases that don't know it still accept the snapshot. */
+      triggerInitiator: TurnInitiator.extend({
+        limitedCredential: z.literal(true).optional(),
+      }),
       agentRunUsageIdempotencyKey: z.string().min(1).max(512).nullable(),
       incidentPreflightRequired: primitives.boolean,
       alertOccurrenceLabels: z.record(primitives.string, primitives.string).nullable(),
