@@ -199,7 +199,10 @@ export type SessionEvent = {
   sessionId: string;
   /** Per-session sequence number: positive, contiguous, strictly increasing. */
   sequence: number;
-  /** Server-owned durable high-water mark for a synthetic compact event. */
+  /**
+   * Server-owned durable high-water mark of a compact read: the last sequence a
+   * merged event stands for, or the end of a gap where storage holds nothing.
+   */
   coveredThrough?: number | undefined;
   type: SessionEventType;
   payload: unknown;

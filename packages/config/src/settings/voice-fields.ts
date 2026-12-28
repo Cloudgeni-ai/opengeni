@@ -51,6 +51,14 @@ export const voiceFields = {
    */
   sessionArchiveMaxIdleDays: z.coerce.number().int().min(1).max(3650).optional(),
   /**
+   * What happens to old technical events of live chats
+   * (docs/session-storage-lifecycle.md, "Old technical events"): "off",
+   * "compare" and "move", as for the answers of code calls below.
+   */
+  technicalEventStorage: z.enum(["off", "compare", "move"]).default("off"),
+  /** Days before a technical event may be written. */
+  technicalEventAfterDays: z.coerce.number().int().min(1).max(3650).default(14),
+  /**
    * What happens to the answers of code calls once their turn has ended
    * (docs/session-storage-lifecycle.md, "Answers of finished code calls").
    * "off" leaves them in PostgreSQL, "compare" also writes them to object

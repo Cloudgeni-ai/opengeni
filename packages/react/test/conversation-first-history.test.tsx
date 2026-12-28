@@ -170,6 +170,17 @@ function keptBookkeeping(store: readonly SessionEvent[]): Set<string> {
   return kept;
 }
 
+/** A current server lets the event before a gap that holds no stored event cover it. */
+function coverStorageGaps(store: readonly SessionEvent[], page: readonly SessionEvent[]) {
+  return page.map((event, index) => {
+    const before = page[index + 1]?.sequence;
+    const next = store.find((row) => row.sequence > event.sequence)?.sequence;
+    return before !== undefined && next !== undefined && next > event.sequence + 1
+      ? { ...event, coveredThrough: next - 1 }
+      : event;
+  });
+}
+
 /** The server's filters: type include/exclude, presented calls, bounds, direction. */
 function serverRead(
   store: readonly SessionEvent[],
@@ -211,7 +222,7 @@ function serverRead(
       ? rows.slice(-limit)
       : rows.slice(0, limit);
   return {
-    events: page,
+    events: keptRows ? coverStorageGaps(store, page) : page,
     hasMore: rows.length > page.length,
     conversationFilter: server === "current" && presented ? 2 : null,
   };
@@ -2485,6 +2496,45 @@ describe("turn bookkeeping in conversation history", () => {
     },
     HEAVY_TEST_TIMEOUT_MS,
   );
+
+  test("turns whose old technical events left the database read as before", async () => {
+    const all = [
+      ...failedStartTurn(1, "T0"),
+      ...modelTurn({ start: 6, turnId: "T1", calls: 0 }),
+      ...modelTurn({ start: 17, turnId: "T2", calls: 2 }),
+    ];
+    // What the storage pass leaves: usage rows, and requests of a turn that got no answer.
+    const moved = all.filter(
+      (event) =>
+        !event.type.startsWith("turn.startup.phase.") &&
+        (event.type !== "agent.model.request" || event.turnId === "T0"),
+    );
+    expect(moved.length).toBeLessThan(all.length - 10);
+    const { client } = historyClient({ store: () => moved, withPages: true });
+    const hook = await renderHook(
+      () => useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    try {
+      await settle();
+      // Only the turn with a tool call offers steps.
+      expect(stepMarkers(hook.result.current.timeline).map((marker) => marker.turnId)).toEqual([
+        "T2",
+      ]);
+      const rendered = await renderComponent(
+        <MessageTimeline items={hook.result.current.timeline} />,
+      );
+      try {
+        const text = rendered.container.textContent ?? "";
+        expect(text).toContain("answer T1");
+        expect(text).toMatch(/Model didn.t respond30\.0s/);
+      } finally {
+        await rendered.unmount();
+      }
+    } finally {
+      await hook.unmount();
+    }
+  });
 
   test("live bookkeeping joins its turn's steps once the model responded", async () => {
     const history = modelTurn({ start: 1, turnId: "T0", calls: 0 });

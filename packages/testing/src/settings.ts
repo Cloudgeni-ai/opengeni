@@ -318,6 +318,8 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     sessionArchiveEnabled: false,
     sessionArchiveIdleDays: 30,
     sessionArchiveMaxIdleDays: undefined,
+    technicalEventStorage: "off",
+    technicalEventAfterDays: 14,
     codeCallAnswerStorage: "off",
     codeCallAnswerAfterHours: 24,
     codeCallAnswerRetentionDays: 60,

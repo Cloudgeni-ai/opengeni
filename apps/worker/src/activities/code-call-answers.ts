@@ -256,7 +256,8 @@ async function isGone(db: Database, chat: SessionArchiveScope): Promise<boolean>
   return !(await codemodeAnswerChatIsLive(db, chat).catch(() => true));
 }
 
-async function withStoredFile<T>(
+/** Downloads a file, checked against its size and digest, for as long as `read` runs. */
+export async function withStoredFile<T>(
   storage: ObjectStorage,
   file: Pick<CodemodeAnswerFile, "objectKey" | "bytes" | "sha256">,
   read: (path: string) => Promise<T>,

@@ -402,6 +402,38 @@ export async function readSessionEventStorageGapEnd(
 }
 
 /**
+ * As readSessionEventStorageGapEnd, for many gaps in one read: how far past
+ * each `after` storage holds nothing, at most up to the event at `before`. A
+ * gap that no stored event follows stays as it is, so nobody resumes past the
+ * newest event.
+ */
+export async function readSessionEventStorageGapEnds(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  gaps: readonly { after: number; before: number }[],
+): Promise<Map<number, number>> {
+  if (gaps.length === 0) return new Map();
+  const list = (side: "after" | "before") =>
+    `{${gaps.map((gap) => Math.min(POSTGRES_INT_MAX, Math.floor(gap[side]))).join(",")}}`;
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const rows = await rawRows<{ after: number; through: number }>(
+      scopedDb,
+      sql`select gap.after, least(next.sequence, gap.before) - 1 as through
+        from unnest(${list("after")}::int[], ${list("before")}::int[]) as gap(after, before)
+        cross join lateral (
+          select min(e.sequence) as sequence from session_events e
+          where e.workspace_id = ${workspaceId}::uuid
+            and e.session_id = ${sessionId}::uuid
+            and e.sequence > gap.after
+        ) next
+        where least(next.sequence, gap.before) - 1 > gap.after and next.sequence is not null`,
+    );
+    return new Map(rows.map((row) => [Number(row.after), Number(row.through)]));
+  });
+}
+
+/**
  * Read one direction-aware session-event page. Full mode selects the canonical
  * row exactly, allowing one oversized event alone so its cursor can progress.
  * The byte budget bounds page selection, never retained payloads. Summary/none modes derive

@@ -27,6 +27,7 @@ import {
   listSessionEventConversationBookkeeping,
   listSessionEventPage,
   listSessionTurns,
+  readSessionEventStorageGapEnds,
   withDatabaseQueryCancellation,
   withWorkspaceRls,
 } from "@opengeni/db";
@@ -195,7 +196,17 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
             payloadMode: dbPayloadMode,
           })
         : [];
-      return { dbPage, bookkeeping };
+      const events =
+        bookkeeping.length > 0 ? mergeBySequence(dbPage.events, bookkeeping) : dbPage.events;
+      const compacted = compact ? coalesceSessionEventDeltasWithCoverage(events) : null;
+      const compactProjection =
+        compacted && keepsBookkeeping
+          ? await coverStorageGaps(db, workspaceId, sessionId, compacted, {
+              // Where the events the reader already holds begin.
+              before: direction === "before" ? before : undefined,
+            })
+          : compacted;
+      return { dbPage, events, compactProjection };
     };
     // Once the caller has gone, nobody reads this page: cancel its PostgreSQL
     // statements (the driver joins the protocol cancel before the connection
@@ -211,9 +222,7 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
       throw error;
     }
     if (signal.aborted) return new Response(null, { status: 499 });
-    const { dbPage, bookkeeping } = read;
-    const events =
-      bookkeeping.length > 0 ? mergeBySequence(dbPage.events, bookkeeping) : dbPage.events;
+    const { dbPage, events, compactProjection } = read;
     if (resultMode === "compact") {
       const event = events[0];
       c.header("X-OpenGeni-Event-Result-Mode", "compact");
@@ -235,7 +244,6 @@ export function registerSessionEventReadRoutes(app: Hono, deps: SessionRouteDeps
       c.header("X-OpenGeni-Covered-Last", String(result.coveredSequence.last));
       return c.json(result);
     }
-    const compactProjection = compact ? coalesceSessionEventDeltasWithCoverage(events) : null;
     const projected = compactProjection?.events ?? events;
     const forensicExact =
       !compact && mode === "forensic" && payloadMode === "full" && dbPage.fullPayloadsExact;
@@ -520,6 +528,8 @@ type SessionEventDbPage = Awaited<ReturnType<typeof listSessionEventPage>>;
 
 type SessionHistoryEvent = SessionEventDbPage["events"][number];
 
+type CompactedPage = ReturnType<typeof coalesceSessionEventDeltasWithCoverage>;
+
 /**
  * The bookkeeping rows a conversation page keeps (see
  * listSessionEventConversationBookkeeping), limited to the sequences this page
@@ -555,6 +565,38 @@ async function conversationBookkeeping(
     before: last && page.hasMore && options.direction === "after" ? last.sequence : options.before,
     payloadMode: options.payloadMode,
   });
+}
+
+/**
+ * A conversation reader takes a missing sequence inside a turn for a step it
+ * can load. Where storage holds nothing (old technical events that were moved
+ * or archived), the event before the gap covers it instead, so no steps are
+ * offered that are not there.
+ */
+async function coverStorageGaps(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  page: CompactedPage,
+  options: { before: number | undefined },
+): Promise<CompactedPage> {
+  const through = (event: SessionHistoryEvent) =>
+    page.coveredThroughBySequence.get(event.sequence) ?? event.sequence;
+  const gaps = page.events.flatMap((event, index) => {
+    const after = through(event);
+    const next = page.events[index + 1]?.sequence ?? options.before;
+    return next !== undefined && next > after + 1 ? [{ after, before: next }] : [];
+  });
+  const ends = await readSessionEventStorageGapEnds(db, workspaceId, sessionId, gaps);
+  if (ends.size === 0) return page;
+  const coveredThroughBySequence = new Map(page.coveredThroughBySequence);
+  const events = page.events.map((event) => {
+    const coveredThrough = ends.get(through(event));
+    if (coveredThrough === undefined) return event;
+    coveredThroughBySequence.set(event.sequence, coveredThrough);
+    return { ...event, coveredThrough };
+  });
+  return { events, coveredThroughBySequence };
 }
 
 function mergeBySequence(
