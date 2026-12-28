@@ -303,9 +303,10 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             await notifyOwnerOfUnstartedRun(tx, run, {
               reason,
               // One text for both causes, so it never tells what became of
-              // someone else's chat.
+              // someone else's chat. When that chat is hidden from the owner,
+              // so is this automation, and only a new one helps.
               message:
-                "It can't run in its chat: the chat, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time.",
+                "It can't run in its chat: the chat, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time. If you can't open this automation, create a new one.",
               alreadyTold: (review) => review.state === "notified" && review.reason === reason,
             });
           },
