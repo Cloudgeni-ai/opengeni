@@ -617,6 +617,9 @@ const DISPOSABLE_BENCH_EVENT_WRITERS: Record<string, string> = {
   "scripts/operator/bench-tool-name-pages.ts": "tool-name-pages-benchmark",
 };
 
+/** An operator's script that puts moved events back at the sequences they had. */
+const EVENT_RESTORE_PATH = "scripts/operator/restore-technical-events.ts";
+
 /** Inert imports have no turns/attempts. Only these two activity-gated callers
  * may delegate a timeline write after owning the workspace/session/cursor prefix. */
 
@@ -642,6 +645,22 @@ function expectDisposableBenchEventGuards(source: string, harness: string): void
   expect(source).toContain("const client = createDb(shared.appUrl, { max: 1 });");
   expect(source).not.toContain("OPENGENI_DATABASE_URL");
   expect(source).not.toContain("process.env");
+}
+
+/** Old rows, not new events: no cursor moves, and no trigger may see them. */
+function expectEventRestoreGuards(source: string): void {
+  const guards = [
+    "await tx`set local session_replication_role = replica`;",
+    "s.content_archive_state is null\n      for share of s`;",
+    "moved_at is not null\n      for update`;",
+    "insert into session_events",
+    "where now.value::text is distinct from was.value::text)",
+    "if (events !== file.events || same !== events) {",
+  ];
+  const places = guards.map((guard) => source.indexOf(guard));
+  expect(places).not.toContain(-1);
+  expect(places).toEqual([...places].sort((a, b) => a - b));
+  expect(source).toContain("if (import.meta.main) await main();");
 }
 
 function productionTypeScriptFiles(): string[] {
@@ -1429,6 +1448,8 @@ describe("session_events writer inventory", () => {
             const outer = namedEnclosingFunction(node, true);
             if (`${file}#${outer?.name}` === DEV_SEED_CONVERSATION_WRITER) {
               // The DEV-only seed's pinned exception; see DEV_SEED_CONVERSATION_WRITER.
+            } else if (file === EVENT_RESTORE_PATH && outer?.name === "restoreFile") {
+              expectEventRestoreGuards(sourceFile.source);
             } else if (DISPOSABLE_BENCH_EVENT_WRITERS[file] && !outer) {
               // Top-level fixture seeding in the benchmark's own shared-harness
               // database; pin its guards and do not exempt any other writer.

@@ -864,6 +864,27 @@ deleting its chat or workspace, queues the object for deletion in the same
 transaction. The secret scrub rewrites a matching file under a new key and queues
 the old object; it reports them as `technical_event_files`.
 
+**Putting rows back.** Nothing reads the files in normal use, so moved events come
+back only by hand, one chat at a time:
+
+```sh
+bun run operator:restore-technical-events --session <id> [--file <id>] [--apply]
+```
+
+Without `--apply` it only downloads the files and reads them through. The API image
+ships it: run it from `/app` with the deployment's object storage settings and
+`OPENGENI_MIGRATIONS_DATABASE_URL` set to the database owner, which must be a
+superuser. Each file is one transaction: it inserts the rows with every column they
+had and compares each with its text in the file. If one differs, is there already, or
+belongs to a turn that is gone, nothing of that file changes. No trigger sees the
+rows, since an ordinary insert would give them new sequence numbers and export them
+again. The chat must not be archived.
+
+The file is then one that was only compared, so the next pass in `move` takes the rows
+out again. Set `OPENGENI_TECHNICAL_EVENT_STORAGE` to `compare` or `off` first to keep
+them. Don't restore a chat while a secret scrub is changing it, or scrub it once more
+afterwards: the scrub may already have passed the rows.
+
 ## Old model history
 
 A compaction or `/clear` replaces model history: the old items stay as rows with
