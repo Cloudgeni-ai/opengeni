@@ -190,6 +190,9 @@ every step.
   could start a turn with the access of another who never saw them.
 - **Only notes from the task's owners and askers are sent along** to an owner or an asker. Anyone
   who can see the task may write one, and theirs are read with `task_read`.
+- **A note by another person isn't sent along either if it was written after what decides whom the
+  turn runs for**: the text, the reopening or the handover. Otherwise words that person never saw
+  would be acted on with their access. It is read with `task_read` too.
 - The refusal of a settle says only which of these it was. A changed text isn't shown in it, because it
   may come from another person or a turn with other limits. It comes with the owner's
   next turn.
@@ -215,9 +218,8 @@ every step.
 > the task is shown to the person who asked.
 
 There is no list of cases for when to tell someone. The rule is worked out from the
-records each time, by one function. It runs when a chat stops or ends a turn, when a task
-changes, and in a regular check that repairs whatever a crash or a lost wake left behind.
-After a stop it reads only what lies under the chats that can hear of it. The check reads everything.
+records each time, by one function. It runs for one chat when its turn starts, and for a whole
+workspace in the search described under "The search".
 
 ### When a task stands still
 
@@ -497,9 +499,33 @@ only by its own work.
 - Pacing, limits, budgets, pause and failures work as for any goal. A chat they
   stop is a chat that can't go on, and the rule finds the next one.
 
-News is one new kind of system update, `task_news`, written when the turn starts.
-The check that finds chats with undelivered work today also asks whether a chat
-has task news. A lost wake is repaired the same way as for messages.
+News is one new kind of system update, `task_news`. The search adds an empty one to a chat that
+has news, and today's machinery for undelivered updates wakes the chat, also after a lost wake.
+What it says is worked out when the turn starts, and written down as told in the same transaction.
+If nothing is news any more by then, no turn is started for it.
+
+### The search
+
+A chat that stops writes nothing for tasks and waits for nothing. One search at a time in each
+workspace finds who must hear, a moment later:
+
+- **It asks what was written since the last search.** Every write to a chat already leaves its
+  transaction ID, and a write to the tasks does too. A search looks at everything from the first
+  transaction that was still open when the last one began, so one that commits late is not missed.
+- **It starts only if a task was written, or a chat that isn't running and has to do with tasks.**
+  A worker looks about once a second. It then reads the whole workspace, so 1,000 chats that stop
+  together cost about as much as one.
+- **It rests nineteen times as long as finding out took**, so that this uses at most a twentieth of
+  one connection however much happens. For sending the news it rests only as long as that took: each
+  piece of news is sent once however often it searches, and a long rest would keep others waiting.
+- **What was seen is written down last.** If a search fails or its worker dies, the next one finds the
+  same news, 30 seconds after the start of the one that died at the latest. One that is only slow
+  still writes its end, also when another has begun meanwhile. Sending can be repeated.
+- **Once a minute it looks without being asked**, for what is due only because time has passed. That
+  is counted from the last search and also happens when nothing was written. Archiving a chat is found
+  only then, since it leaves no transaction ID: that would move the chat in people's lists.
+
+It takes no lock that anything else waits for.
 
 ### After compaction
 
@@ -901,8 +927,11 @@ today's notice to a parent counts as told. Those tests come with steps 2 and 3.
 
 One chat that stops may own tasks in a graph of thousands, so this was measured before the
 rest is built. Reading all open tasks and working everything out in the program took 93 ms (p95) at
-10,000 open tasks. That is why the two counts are stored. After a stop, the news is worked out only
-for the chats that can hear of it, and nothing is written on any task.
+10,000 open tasks. That is why the two counts are stored, and nothing is written on any task after a stop.
+
+The table is from a narrower search that read only what one stop can change. It was left out again:
+when many chats stop together, one search of everything costs no more than reading each stop's part,
+and it can't miss a chat that stops because one above it is paused.
 
 Measured in the program and PostgreSQL together, as the app's own role, on a busy shared machine.
 Each chat had 20 finished turns with their events, and a goal. One in five tasks was already done, and
@@ -941,7 +970,7 @@ Other times at 10,000 tasks, as p95:
 
 - a turn starts in a chat that asked for all of them: up to 332 ms; an ordinary chat: under 40 ms,
   except in the deep chain;
-- the regular check of the whole workspace: 74 to 452 ms;
+- a search of the whole workspace: 74 to 452 ms;
 - a task is settled: under 25 ms.
 
 **With tasks off, nothing runs** except one lookup when a chat is deleted: 0.2 ms, the same as
