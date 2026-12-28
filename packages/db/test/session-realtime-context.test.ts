@@ -25,7 +25,7 @@ import {
   getOrCreateWorkspaceInstructionPolicySnapshot,
   getOrganizationPrivateSessionSettings,
   getSessionQueueSnapshot,
-  getSessionRealtimeContinuityEntries,
+  getSessionRealtimeContinuity,
   mutateSessionControlInTransaction,
   renderSessionRealtimeTail,
   resolveCompanyBrainContextSelection,
@@ -915,29 +915,97 @@ describe("session realtime transcript tail and continuity", () => {
     expect(mode.ended.mode.state).toBe("ended");
   });
 
-  test("returns bounded finalized continuity across ended and current modes without dedup", async () => {
+  const MINUTE = 60_000;
+  const said = (lines: { role: string; text: string }[]) =>
+    lines.map((line) => `${line.role}: ${line.text}`);
+  const continuityAt = (value: Fixture, at: number, maximumEntries?: number) =>
+    getSessionRealtimeContinuity(client.db, value.workspaceId, value.session.id, {
+      now: new Date(at),
+      ...(maximumEntries ? { maximumEntries } : {}),
+    });
+
+  test("a call keeps its own lines apart from those of a call just before it", async () => {
     const value = await fixture();
-    await runMode(value, [
-      transcript("user", "first voice"),
-      transcript("assistant", "first reply"),
-    ]);
+    const base = Date.now();
     await runMode(
       value,
-      [transcript("user", "second voice"), transcript("assistant", "second reply")],
-      { baseMs: Date.now() + 1_000 },
+      [transcript("user", "first voice"), transcript("assistant", "first reply")],
+      { baseMs: base },
     );
-    const continuity = await getSessionRealtimeContinuityEntries(
-      client.db,
-      value.workspaceId,
-      value.session.id,
-      3,
-    );
-    expect(continuity.map((entry) => [entry.role, entry.text])).toEqual([
-      ["assistant", "first reply"],
-      ["user", "second voice"],
-      ["assistant", "second reply"],
+    // A connection prepared before the new call exists reads the same lines.
+    expect(said((await continuityAt(value, base + MINUTE)).earlierCall)).toEqual([
+      "user: first voice",
+      "assistant: first reply",
     ]);
-    expect(new Set(continuity.map((entry) => entry.turnId)).size).toBe(3);
+    await openMode(
+      value,
+      [transcript("user", "second voice"), transcript("assistant", "second reply")],
+      { baseMs: base + MINUTE },
+    );
+    // Read an hour into the call, as when its connection is replaced: what
+    // counts is when the call started, and its own lines always do.
+    const later = await continuityAt(value, base + 60 * MINUTE);
+    expect(said(later.earlierCall)).toEqual(["user: first voice", "assistant: first reply"]);
+    expect(said(later.thisCall)).toEqual(["user: second voice", "assistant: second reply"]);
+    // The newest lines win when there are too many.
+    const bounded = await continuityAt(value, base + 60 * MINUTE, 3);
+    expect(said(bounded.earlierCall)).toEqual(["assistant: first reply"]);
+    expect(said(bounded.thisCall)).toEqual(["user: second voice", "assistant: second reply"]);
+  });
+
+  test("a call that ended more than five minutes ago gives a new call nothing", async () => {
+    const value = await fixture();
+    const base = Date.now();
+    await runMode(value, [transcript("user", "The test call.")], { baseMs: base });
+    expect((await continuityAt(value, base + 5 * MINUTE)).earlierCall).toHaveLength(1);
+    const nothing = { thisCall: [], earlierCall: [] };
+    expect(await continuityAt(value, base + 5 * MINUTE + 1_000)).toEqual(nothing);
+    await openMode(value, [], { baseMs: base + 8 * 24 * 60 * MINUTE });
+    expect(await continuityAt(value, base + 8 * 24 * 60 * MINUTE)).toEqual(nothing);
+  });
+
+  test("a turn added to the chat after the call leaves its lines out", async () => {
+    const value = await fixture();
+    const base = Date.now();
+    await runMode(value, [transcript("user", "Check the roof.")], { baseMs: base });
+    // The call's own hand-off is a turn too, and doesn't count.
+    expect((await continuityAt(value, base + MINUTE)).earlierCall).toHaveLength(1);
+    await transaction(value.workspaceId, (tx) =>
+      tx.insert(schema.sessionTurns).values({
+        accountId: value.accountId,
+        workspaceId: value.workspaceId,
+        sessionId: value.session.id,
+        triggerEventId: crypto.randomUUID(),
+        temporalWorkflowId: `session-${value.session.id}`,
+        status: "completed",
+        source: "user",
+        prompt: "Something else",
+        position: 99,
+        resources: [],
+        tools: [],
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+        createdAt: new Date(base + MINUTE / 2),
+      }),
+    );
+    expect((await continuityAt(value, base + MINUTE)).earlierCall).toEqual([]);
+  });
+
+  test("a lost call ended when it was last heard from, not when it was cleaned up", async () => {
+    const value = await fixture();
+    const base = Date.now();
+    const lost = await runMode(value, [transcript("user", "Hello?")], { baseMs: base });
+    await shared.admin`
+      update session_realtime_modes
+      set end_reason = 'lease_expired', last_heartbeat_at = ${new Date(base)},
+        ended_at = ${new Date(base + 10 * MINUTE)}
+      where id = ${lost.started.mode.id}`;
+    expect((await continuityAt(value, base + 11 * MINUTE)).earlierCall).toEqual([]);
+    expect(said((await continuityAt(value, base + 3 * MINUTE)).earlierCall)).toEqual([
+      "user: Hello?",
+    ]);
   });
 
   test("keeps tail state isolated by workspace and session", async () => {
