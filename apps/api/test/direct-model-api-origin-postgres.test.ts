@@ -20,6 +20,7 @@ import {
   synchronizeCanonicalHumanLoginBindings,
 } from "@opengeni/db/canonical-human-identities";
 import * as provider from "@opengeni/runtime/model-call";
+import { createObservability, type Observability } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -65,7 +66,7 @@ afterAll(async () => {
 
 const noop = async () => undefined;
 
-function runtime() {
+function runtime(observability?: Observability) {
   const settings = testSettings({
     databaseUrl: shared!.appUrl,
     productAccessMode: "managed",
@@ -91,6 +92,7 @@ function runtime() {
     managedAuth: auth,
     managedAuthSessionAdapter: adapter,
     bus: new MemoryEventBus(),
+    ...(observability ? { observability } : {}),
     workflowClient: {
       signalUserMessage: noop,
       wakeSessionWorkflow: noop,
@@ -478,11 +480,14 @@ test("streaming calls and the model list are API use for a person's own sign-in 
 
 test("an answer that says it failed is an API error, JSON or streamed, and is charged like any answer", async () => {
   if (!client || !shared) return;
-  const rt = runtime();
+  const observability = createObservability(testSettings(), { component: "api" });
+  const logged = spyOn(observability, "error");
+  const counted = spyOn(observability, "incrementCounter");
+  const rt = runtime(observability);
   const person = await freePerson(rt);
   await topUp(person, 3_000_000);
   const usage = { prompt_tokens: 100_000, completion_tokens: 10_000, total_tokens: 110_000 };
-  let finish = "stop";
+  let finish: string | undefined = "stop";
   // The real single call reads these answers; only the upstream is a stub.
   rt.dispatch.mockRestore();
   const create = async (body: { stream?: boolean }) =>
@@ -531,9 +536,23 @@ test("an answer that says it failed is an API error, JSON or streamed, and is ch
   expect(JSON.parse(last.slice("data: ".length))).toEqual({ error });
   expect(events).not.toContain('"finish_reason":"stop"');
   expect(events).not.toContain("[DONE]");
+  const failures = logged.mock.calls.filter(([message]) => message === "Model call failed");
+  expect(failures).toHaveLength(2);
 
   // Two answers and two failed answers: the same debit each, once.
   const debits = await usageDebits(person);
   expect(debits).toHaveLength(4);
   expect(new Set(debits.map((debit) => debit.amountMicros)).size).toBe(1);
+
+  // An answer without a finish reason is still an answer, and is counted.
+  const missing = () =>
+    counted.mock.calls
+      .map(([metric]) => metric)
+      .filter(({ name }) => name === "opengeni_model_call_missing_finish_reason_total");
+  expect(missing()).toEqual([]);
+  finish = undefined;
+  const unexplained = await ask(false);
+  expect(unexplained.status).toBe(200);
+  expect(await unexplained.json()).toMatchObject({ choices: [{ finish_reason: "stop" }] });
+  expect(missing()).toMatchObject([{ labels: { stream: "false", output: "text" } }]);
 }, 180_000);

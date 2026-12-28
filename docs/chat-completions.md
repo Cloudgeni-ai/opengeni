@@ -81,15 +81,17 @@ before the first output chunk is a normal JSON error response; a failure after
 output started is sent as an in-band `error` event, and the stream then ends
 without `[DONE]`. A client disconnect cancels the upstream request.
 
-A provider can also answer `200` and say inside the answer that it failed, for
-example with `finish_reason: "error"`. That is returned as an error too, never
-as a normal `stop` answer: `429 provider_rate_limited` or
-`400 provider_rejected_request` when the failure names that cause, otherwise
-`502 provider_error`. On a stream, discard the text already received. Usage
-the provider reported with a failed answer is billed like any other usage, and
-OpenAI clients retry `429` and `502` by default, so set the client's retry
-limit if a repeated call matters. An answer that gives no finish reason at all
-is still returned with `stop`.
+A provider can also answer `200` and say inside the answer that it failed or
+was aborted, for example with `finish_reason: "error"`. That is returned as an
+error too: `429 provider_rate_limited` or `400 provider_rejected_request` when
+the failure names that cause, otherwise `502 provider_error`. On a stream,
+discard the text already received. Usage the provider reported with such an
+answer is billed like any other usage, and OpenAI clients retry `429` and `502`
+by default, so set the client's retry limit if a repeated call matters. A
+failure the provider sends as a stream error event, or as a failed Responses
+answer, is returned as `502 provider_error` and its usage is not billed. An
+answer that gives no finish reason, or one Opengeni does not know, is still
+returned with `stop`.
 
 ## Execution
 

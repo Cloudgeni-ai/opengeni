@@ -121,14 +121,19 @@ export class SingleModelCallFailedAnswerError extends SingleModelCallProviderErr
 }
 
 function failedAnswerStatus(code: unknown, type: unknown, detail: string): number | undefined {
-  const closedCode = typeof code === "number" ? String(code) : code;
-  if (typeof closedCode === "string" && /^[45]\d\d$/.test(closedCode)) return Number(closedCode);
-  const category = streamErrorCategory({
-    code: typeof closedCode === "string" ? closedCode : undefined,
-    type: typeof type === "string" ? type : undefined,
-    detail,
-  });
-  return category === "rate_limit" ? 429 : category === "request" ? 400 : undefined;
+  const closedCode =
+    typeof code === "number" ? String(code) : typeof code === "string" ? code : undefined;
+  if (closedCode && /^[45]\d\d$/.test(closedCode)) return Number(closedCode);
+  const closedType = typeof type === "string" ? type : undefined;
+  const category = streamErrorCategory({ code: closedCode, type: closedType, detail });
+  if (category === "rate_limit") return 429;
+  if (category !== "request") return undefined;
+  // Callers see a rejected request's message. A credential failure can carry
+  // the same broad type, so a code beside it must itself name the request.
+  if (!closedCode) return 400;
+  return streamErrorCategory({ code: closedCode, type: undefined, detail }) === "request"
+    ? 400
+    : undefined;
 }
 
 export async function runSingleModelCall(
@@ -236,9 +241,21 @@ function namesAnError(error: unknown): boolean {
 }
 
 /**
+ * Finish reasons that say the provider gave up on the answer: OpenRouter's
+ * `error`, DeepSeek's `insufficient_system_resource`, and the `abort` and
+ * `aborted` of self-hosted servers. Any other unknown reason stays an answer.
+ */
+const FAILED_FINISH_REASONS = new Set<unknown>([
+  "error",
+  "insufficient_system_resource",
+  "abort",
+  "aborted",
+]);
+
+/**
  * Reads one finished Chat answer. Only what the provider says explicitly makes
- * it a failure: `finish_reason: "error"`, or an `error` beside an answer that
- * did not end normally with text.
+ * it a failure: a finish reason that names one, or an `error` beside an answer
+ * that did not end normally with text.
  */
 function chatResult(answer: {
   text: string;
@@ -250,7 +267,7 @@ function chatResult(answer: {
   const endedNormally =
     finishReason === "content_filter" ||
     ((finishReason === "stop" || finishReason === "length") && text.length > 0);
-  if (finishReason === "error" || (namesAnError(error) && !endedNormally)) {
+  if (FAILED_FINISH_REASONS.has(finishReason) || (namesAnError(error) && !endedNormally)) {
     throw new SingleModelCallFailedAnswerError(error, usage);
   }
   return {
@@ -335,12 +352,16 @@ async function runChatCall(
     if (namesAnError(choice?.error)) error = choice?.error;
     if (chunk.usage && typeof chunk.usage === "object") usageChunk = chunk;
   }
-  return chatResult({
+  const result = chatResult({
     text,
     finishReason,
     error,
     usage: usageChunk ? modelResponseUsageFromResponse(usageChunk) : null,
   });
+  // The client library ends an aborted stream quietly, so the caller's own
+  // disconnect is not the provider leaving the reason out.
+  if (request.signal?.aborted) delete result.finishReasonMissing;
+  return result;
 }
 
 // ---------------------------------------------------------------------------

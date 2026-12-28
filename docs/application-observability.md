@@ -769,8 +769,9 @@ Two related warnings do not mean a lost list: `mcp_tools_list_malformed_tools`
 ### Model answers without a finish reason
 
 `opengeni_model_call_missing_finish_reason_total{stream,output}` counts Chat
-Completions API answers whose provider never said why they ended. Such an answer
-is still returned with `finish_reason: "stop"`, so it may have been cut off.
+Completions API answers whose provider never said why they ended. Only
+providers that use the Chat Completions format are counted. Such an answer is
+still returned with `finish_reason: "stop"`, so it may have been cut off.
 `stream` is `true` or `false`; `output` is `text` or `empty`. The count names no
 model, provider or customer. Chat turns and titles are not counted.
 

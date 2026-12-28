@@ -126,6 +126,11 @@ describe("publicModelCallError", () => {
       undefined,
       "reset at 10.0.0.1",
       { code: 401, message: "invalid api key sk-secret" },
+      {
+        code: "invalid_api_key",
+        type: "invalid_request_error",
+        message: "Incorrect API key provided: sk-secret",
+      },
       { code: 502, message: "reset at 10.0.0.1" },
     ])
       expect(mapped(failure)).toMatchObject({

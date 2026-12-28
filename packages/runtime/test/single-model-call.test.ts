@@ -559,6 +559,41 @@ describe("a Chat answer that says it failed", () => {
           502,
         ],
         [
+          "a provider out of resources",
+          { text: "Partial", finish: "insufficient_system_resource" },
+          undefined,
+        ],
+        ["an aborted answer", { text: "Partial", finish: "aborted" }, undefined],
+        ["an answer that ended in abort", { finish: "abort" }, undefined],
+        ["an error sent as text", { text: "Partial", choiceError: "Upstream reset" }, undefined],
+        [
+          "only an error code beside an empty stop",
+          { finish: "stop", choiceError: { code: 503 } },
+          503,
+        ],
+        [
+          "only a rate-limit type",
+          { finish: "error", choiceError: { type: "rate_limit_error", message: "Slow down" } },
+          429,
+        ],
+        [
+          "only a request type",
+          { finish: "error", choiceError: { type: "invalid_request_error", message: "Bad input" } },
+          400,
+        ],
+        [
+          "a credential code with a request type",
+          {
+            finish: "error",
+            choiceError: {
+              code: "invalid_api_key",
+              type: "invalid_request_error",
+              message: "Incorrect API key",
+            },
+          },
+          undefined,
+        ],
+        [
           "an error beside an empty stop",
           { finish: "stop", choiceError: { message: "Upstream reset" } },
           undefined,
@@ -573,8 +608,10 @@ describe("a Chat answer that says it failed", () => {
           expect(failure.status).toBe(status);
           expect(failure.usage?.usage).toMatchObject({ inputTokens: 20, outputTokens: 5 });
           expect(failure.message).toBe(
-            (answer.choiceError as { message?: string } | undefined)?.message ??
-              "The model request failed",
+            typeof answer.choiceError === "string"
+              ? answer.choiceError
+              : ((answer.choiceError as { message?: string } | undefined)?.message ??
+                  "The model request failed"),
           );
           expect(deltas).toEqual(stream && answer.text ? [answer.text] : []);
         },
@@ -583,6 +620,7 @@ describe("a Chat answer that says it failed", () => {
       test.each([
         ["error: null", { text: "Hei", finish: "stop", choiceError: null }, "stop"],
         ["an empty error", { finish: "stop", choiceError: {} }, "stop"],
+        ["a blank error text", { finish: "stop", choiceError: " " }, "stop"],
         [
           "an error beside a complete answer",
           { text: "Hei", finish: "stop", choiceError: { message: "note" } },
@@ -635,6 +673,29 @@ describe("a Chat answer that says it failed", () => {
       status: 503,
       usage: null,
     });
+  });
+
+  test("an empty choice error does not hide the answer's own error", async () => {
+    const { outcome } = await ask(
+      { finish: "stop", choiceError: {}, error: { code: 503, message: "No capacity" } },
+      false,
+    );
+    expect(outcome).toMatchObject({ name: "SingleModelCallFailedAnswerError", status: 503 });
+  });
+
+  test("a caller that disconnects mid-stream is not a missing finish reason", async () => {
+    const abort = new AbortController();
+    // The client library ends its iterator quietly when the signal aborts.
+    const { client } = fakeClient({
+      chat: () => iterate([{ choices: [{ delta: { content: "Partial" } }] }]),
+    });
+    const result = await runSingleModelCall(
+      { client, provider: provider("chat"), modelId: "m" },
+      { ...HI, signal: abort.signal },
+      { onTextDelta: () => abort.abort() },
+    );
+    expect(result.text).toBe("Partial");
+    expect(result).not.toHaveProperty("finishReasonMissing");
   });
 });
 
@@ -692,18 +753,23 @@ describe("a Responses answer that says it failed", () => {
     }
   });
 
-  test("a compatible server that omits the status still answers", async () => {
-    const { client } = fakeClient({
-      responses: () => ({
-        error: null,
-        output: [
-          { type: "message", role: "assistant", content: [{ type: "output_text", text: "Hei" }] },
-        ],
-        usage: USAGE,
-      }),
-    });
+  const output = [
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: "Hei" }] },
+  ];
+  test.each([
+    ["no status", { error: null, output }, "Hei"],
+    ["no status and an error note", { error: { message: "note" }, output }, "Hei"],
+    [
+      "completed and an error note",
+      { status: "completed", error: { message: "note" }, output },
+      "Hei",
+    ],
+    ["neither status nor output, error null", { error: null }, ""],
+    ["neither status nor output, an empty error", { error: {} }, ""],
+  ])("a compatible server that sends %s still answers", async (_name, body, text) => {
+    const { client } = fakeClient({ responses: () => ({ ...body, usage: USAGE }) });
     expect(
       await runSingleModelCall({ client, provider: provider("responses"), modelId: "m" }, HI),
-    ).toMatchObject({ text: "Hei", finishReason: "stop" });
+    ).toMatchObject({ text, finishReason: "stop" });
   });
 });
