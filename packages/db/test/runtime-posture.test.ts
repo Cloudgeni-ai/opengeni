@@ -4578,6 +4578,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     // The plan routines' check looks for all of its tables once one is here.
     "organization_plans",
     "workspace_deletion_cleanup_outbox",
+    "agent_task_counters",
+    "agent_task_searches",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
@@ -4705,6 +4707,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_due_event_trigger_tasks_v2(integer)",
       "sync_decision_card_pushes_v1(uuid)",
       "list_due_decision_cards_v1(integer)",
+      "list_agent_task_searches_v1(integer)",
       "prune_event_intake_v1(integer, integer, integer)",
       "list_stalled_recording_work_v1(integer)",
       "list_due_mcp_event_subscriptions_v1(integer)",
@@ -4802,6 +4805,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_verifying_rig_changes_v1(uuid, integer)",
       "load_vault_passkeys_v1(jsonb, text, integer, text, bigint, integer)",
       "list_due_decision_cards_v1(integer)",
+      "list_agent_task_searches_v1(integer)",
       "delete_published_file_v1(uuid, uuid, uuid)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
