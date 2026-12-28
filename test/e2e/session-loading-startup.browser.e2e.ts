@@ -1376,6 +1376,14 @@ for (const width of [1280, 390]) {
       await page.getByText("Loading earlier activity…", { exact: true }).waitFor({
         state: "attached",
       });
+      // The wheel's own easing can still be on its way: a place counts once the
+      // scroll has rested at the top.
+      await scroller.evaluate(async (node) => {
+        for (let still = 0; still < 10; still += 1) {
+          await new Promise(requestAnimationFrame);
+          if (node.scrollTop !== 0) still = -1;
+        }
+      });
       const box = await button.boundingBox();
       assert.ok(box, "Jump to start stays while the older page loads");
       return box;
