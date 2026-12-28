@@ -46,6 +46,7 @@ import {
   hasWorkspaceManagedSkill,
   requireWorkspace,
   sessionsWithSearchableRarelyUsedTools,
+  agentTaskRoots,
   sessionsWithToolRouterHistory,
   type Database,
   ownPrivateSubject,
@@ -348,6 +349,8 @@ export type SessionEffectiveToolsContext = {
    * (sessionsWithSearchableRarelyUsedTools). Absent keeps them up front.
    */
   rarelyUsedToolsSearchableSessionIds?: ReadonlySet<string>;
+  /** The top-level chat of each, where that decides whether it has tasks (`agentTaskRoots`). */
+  agentTaskRoots?: ReadonlyMap<string, string>;
   /** Resolved once per distinct model in this response page, using its catalog settings. */
   modelProviders?: ReadonlyMap<string, ReturnType<typeof resolveModelProviderForTurn>>;
 };
@@ -422,8 +425,10 @@ export async function workspaceSessionEffectiveToolsContext(
       configured.map((session) => session.id),
     ),
   ]);
+  const taskRoots = await agentTaskRoots(deps.db, workspaceId, workspace.settings, configured);
   return {
     ...baseline,
+    agentTaskRoots: taskRoots,
     settings: euOnly ? { ...catalog.settings, requiredModelGeography: "eu" } : catalog.settings,
     workspaceSettings: workspace.settings,
     humanInputEnabled: resolveWorkspaceAgentHumanInputEnabled(workspace.settings),
@@ -588,6 +593,7 @@ export function sessionEffectiveToolProjectionInput(
         context.settings,
         resolveSessionFirstPartyMcpTools(context.settings, session, context.workspaceSettings),
         context.workspaceSettings,
+        context.agentTaskRoots?.get(session.id) ?? session.id,
       )
     : [];
   const firstPartyMcpTools =

@@ -954,6 +954,21 @@ the nearest on the way up, and is told of the task below.
   `goals` doesn't have them, since the owner of a task is kept going on it by a goal. No stored
   or default selection of tools holds them, so none has to change when tasks are turned on or
   off. The deployment's list of allowed tools still applies.
+- **For some chats first.** `agentTasksChats` lists top-level chats. With a list, only they and
+  every chat under them have the tools and get tasks by themselves. Without one, or with null,
+  every chat does. An empty list is no chat.
+- **A chat without the tools can't be given a task**, because it couldn't finish it. That holds
+  for one outside the list and for one without `goals`, also when a task would go `back` to it.
+  `task_set` says so, and to send it a message instead. The task a chat is started for is the
+  exception, since its final answer settles that without any tool.
+- **A chat that loses the tools** while it owns tasks, because it left the list or its `goals`
+  were turned off, hands them back at its next turn. Nobody owns them then, so they stand still
+  and the nearest asker is told, by the one rule. The task its final answer settles stays. This
+  goes by what the chat is set up with, so a turn where the tools are missing because something
+  is down costs it nothing. The price is that the asker hears at that turn and not at once, and a
+  chat that waits for other tasks may keep its own until it runs again.
+- **A limit on a chat holds for tasks too.** One without `session_queue_message`, such as a worker
+  with `subagents: false`, can only give tasks to itself, or `back` to whoever asked.
 - **Off means unchanged.** No tool, no parameter on `session_create`, no text, no
   event and no route. Tests hold that the tool list, every tool's schema and a chat's requests
   are the same as without the two tools, and that nothing is searched or sent.

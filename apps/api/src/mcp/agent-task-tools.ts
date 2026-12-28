@@ -2,13 +2,25 @@
 // (docs/design/agent-tasks.md, whose texts and schemas these are). Listed only
 // where the workspace has turned tasks on.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { AccessGrant } from "@opengeni/contracts";
+import {
+  allowedFirstPartyMcpToolsForSession,
+  resolveSessionFirstPartyMcpTools,
+  type Settings,
+  withAgentTaskTools,
+} from "@opengeni/config";
+import type { AccessGrant, FirstPartyMcpToolName } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
   requireSessionAuthorizations,
   SessionAuthorizationDeniedError,
 } from "@opengeni/core";
-import { type AgentTaskReach, callAgentTasks, readAgentTasks } from "@opengeni/db";
+import {
+  type AgentTaskReach,
+  agentTaskTakerFacts,
+  callAgentTasks,
+  type Database,
+  readAgentTasks,
+} from "@opengeni/db";
 import * as z from "zod/v4";
 import { ToolRefusal } from "./tool-refusal";
 import type { exactAgentCommandContext } from "./tool-support";
@@ -75,7 +87,25 @@ const TASK_SET = [
 const TASK_READ =
   "You are told when something needs you, so read only what you lack. Default: open tasks you own or asked for, one line each. `task` gives one in full with its notes.";
 
-/** Which chats the agent may read, and which it may send a message. */
+/** Those of these chats that have the tools of tasks in their own selection, as the worker gives them. */
+export async function chatsThatTakeTasks(
+  db: Database,
+  settings: Settings,
+  workspaceId: string,
+  chats: string[],
+): Promise<Set<string>> {
+  const { workspaceSettings, sessions } = await agentTaskTakerFacts(db, workspaceId, chats);
+  const takes = ({ rootSessionId, ...session }: (typeof sessions)[number]) =>
+    withAgentTaskTools(
+      settings,
+      resolveSessionFirstPartyMcpTools(settings, session, workspaceSettings),
+      workspaceSettings,
+      rootSessionId,
+    ).includes("task_set");
+  return new Set(sessions.filter(takes).map(({ id }) => id));
+}
+
+/** Which chats the agent may read, which it may send a message, and which can take a task. */
 export function agentTaskReach(deps: ApiRouteDeps, grant: AccessGrant): AgentTaskReach {
   const allowed = (operation: "session.read" | "session.append") => async (chats: string[]) => {
     const decisions = await requireSessionAuthorizations(deps, grant, {
@@ -93,7 +123,16 @@ export function agentTaskReach(deps: ApiRouteDeps, grant: AccessGrant): AgentTas
       }),
     );
   };
-  return { read: allowed("session.read"), message: allowed("session.append") };
+  // A limit somebody has set on a chat holds for tasks too.
+  const selected = grant.metadata?.["firstPartyMcpTools"] as FirstPartyMcpToolName[] | undefined;
+  const messages = allowedFirstPartyMcpToolsForSession(deps.settings, selected ?? []).includes(
+    "session_queue_message",
+  );
+  return {
+    read: allowed("session.read"),
+    message: messages ? allowed("session.append") : null,
+    take: (chats) => chatsThatTakeTasks(deps.db, deps.settings, grant.workspaceId, chats),
+  };
 }
 
 export function registerAgentTaskTools(input: {

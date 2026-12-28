@@ -27,6 +27,8 @@ import { tellAgentTaskNews } from "./news";
 import { AGENT_TASK_NEWS_ROOM, agentTaskNewsText } from "./news-text";
 import {
   type AgentTaskReach,
+  type CanTake,
+  chatCanTake,
   agentTaskNumber,
   askingWhoMayRead,
   given,
@@ -127,17 +129,24 @@ export async function callAgentTasks(
   const receivers = [
     ...new Set(input.items.flatMap(({ to }) => (to && UUID.test(to) ? [to.toLowerCase()] : []))),
   ].filter((id) => id !== input.actor.sessionId);
-  const mayMessage =
-    receivers.length > 0 ? await input.reach.message(receivers) : new Set<string>();
-  return await askingWhoMayRead(input.reach, (mayRead) =>
-    runIdempotentPersistenceTransaction({ stage: "agent_tasks.call", eventTypes: [] }, () =>
-      // Without a person: rights are checked here, and a hidden task would not be counted.
-      withWorkspaceRls(db, input.workspaceId, async (scoped) =>
-        scoped.transaction((tx) =>
-          answerOnce(tx as unknown as Database, input, receivers, mayMessage, mayRead),
+  const { message, take } = input.reach;
+  const none = new Set<string>();
+  const [mayMessage, takers] =
+    receivers.length > 0 && message
+      ? await Promise.all([message(receivers), take(receivers)])
+      : [message && none, none];
+  return await askingWhoMayRead(
+    input.reach,
+    (mayRead, canTake) =>
+      runIdempotentPersistenceTransaction({ stage: "agent_tasks.call", eventTypes: [] }, () =>
+        // Without a person: rights are checked here, and a hidden task would not be counted.
+        withWorkspaceRls(db, input.workspaceId, async (scoped) =>
+          scoped.transaction((tx) =>
+            answerOnce(tx as unknown as Database, input, receivers, mayMessage, mayRead, canTake),
+          ),
         ),
       ),
-    ),
+    new Map(receivers.map((id) => [id, takers.has(id)])),
   );
 }
 
@@ -145,8 +154,9 @@ async function answerOnce(
   tx: Database,
   input: AgentTaskCall,
   receivers: string[],
-  mayMessage: ReadonlySet<string>,
+  mayMessage: ReadonlySet<string> | null,
   mayRead: MayRead,
+  canTake: CanTake,
 ): Promise<AgentTaskCallAnswer | "replaced"> {
   const { accountId, workspaceId, actor, items } = input;
   const scope = { accountId, workspaceId };
@@ -182,7 +192,7 @@ async function answerOnce(
   let answer: AgentTaskCallAnswer;
   try {
     const text = await tx.transaction((inner) =>
-      new Call(inner as unknown as Database, scope, by, mayMessage, mayRead).make(items),
+      new Call(inner as unknown as Database, scope, by, mayMessage, mayRead, canTake).make(items),
     );
     answer = { ok: true, text };
   } catch (error) {
@@ -252,8 +262,10 @@ export class Call {
     private readonly tx: Database,
     private readonly scope: AgentTaskScope,
     private readonly by: AgentTaskActor & { sessionId: string; turnId: string },
-    private readonly mayMessage: ReadonlySet<string>,
+    /** Null when it may message no other chat. */
+    private readonly mayMessage: ReadonlySet<string> | null,
     private readonly mayRead: MayRead,
+    private readonly canTake: CanTake,
   ) {}
 
   async make(items: readonly AgentTaskItem[]): Promise<string> {
@@ -431,7 +443,7 @@ export class Call {
       throw new Refused(say.new_is_open(), place);
     }
     if (to === "back") throw new Refused(say.new_back(), place);
-    const owner = await this.receiver(place, to);
+    const owner = await this.receiver(place, to, null);
     const under = item.under === undefined ? null : await this.named(place, item.under);
     const needs: Named[] = [];
     for (const ref of item.needs ?? []) needs.push(await this.named(place, ref));
@@ -711,18 +723,23 @@ export class Call {
     return { names, more: (rows[0]?.total ?? 0) - rows.length };
   }
 
-  private async receiver(place: number, to: string): Promise<string> {
+  /** `task` is the one that is given, if it exists. */
+  private async receiver(place: number, to: string, task: string | null): Promise<string> {
     if (to === "me") return this.by.sessionId;
     const id = to.toLowerCase();
     if (id === this.by.sessionId) return id;
+    if (this.mayMessage === null) {
+      throw new Refused(task === null ? say.only_own() : say.only_back(task), place);
+    }
     if (!UUID.test(id) || !this.mayMessage.has(id)) throw new Refused(say.no_chat(to), place);
-    await this.mustBeOpen(place, id);
+    await this.mustTake(place, id);
     return id;
   }
 
   private readonly closed = new Map<string, boolean>();
 
-  private async mustBeOpen(place: number, chat: string): Promise<void> {
+  /** It is there to work on a task, and has the tools for it. */
+  private async mustTake(place: number, chat: string): Promise<void> {
     let closed = this.closed.get(chat);
     if (closed === undefined) {
       const rows = await rawRows<{ id: string }>(
@@ -736,15 +753,16 @@ export class Call {
       this.closed.set(chat, closed);
     }
     if (closed) throw new Refused(say.chat_closed(chat), place);
+    if (!chatCanTake(this.canTake, chat)) throw new Refused(say.no_tasks(chat), place);
   }
 
   /** Null when it goes back to a person. */
   private async newOwner(place: number, task: AgentTaskRow, to: string): Promise<string | null> {
-    if (to !== "back") return await this.receiver(place, to);
+    if (to !== "back") return await this.receiver(place, to, this.asGiven(task.number));
     if (task.asker === this.by.sessionId) {
       throw new Refused(say.nobody_to_give_back(this.asGiven(task.number)), place);
     }
-    if (task.asker !== null) await this.mustBeOpen(place, task.asker);
+    if (task.asker !== null) await this.mustTake(place, task.asker);
     return task.asker;
   }
 

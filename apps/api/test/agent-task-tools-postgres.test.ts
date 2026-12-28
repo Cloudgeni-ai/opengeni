@@ -14,6 +14,7 @@ import {
   end,
   lead,
   search,
+  shared,
   type Turn,
   useAgentTaskChats,
   worker,
@@ -26,7 +27,7 @@ setDefaultTimeout(120_000);
 useAgentTaskChats("api-agent-task-tools");
 
 /** The two tools as the turn's agent has them; `host` is an embedding product that decides. */
-function toolsOf(turn: Turn, host: SessionAuthorizationPort | null = null) {
+function toolsOf(turn: Turn, host: SessionAuthorizationPort | null = null, messages = true) {
   const actor = actorOf(turn);
   const server = buildOpenGeniMcpServer(
     {
@@ -39,7 +40,15 @@ function toolsOf(turn: Turn, host: SessionAuthorizationPort | null = null) {
       subjectId: "worker:first-party-mcp",
       permissions: [...Permission.options],
       principalKind: "agent_attempt",
-      metadata: { ...actor, firstPartyMcpTools: ["goal_set", "task_set", "task_read"] },
+      metadata: {
+        ...actor,
+        firstPartyMcpTools: [
+          "goal_set",
+          "task_set",
+          "task_read",
+          ...(messages ? ["session_queue_message"] : []),
+        ],
+      },
     } as unknown as AccessGrant,
     { agentTasks: true },
   );
@@ -136,4 +145,29 @@ test("an embedding product that can't answer now is no refusal, and the call can
   down = false;
   expect(await give()).toBe("Created #2.");
   expect(await read({ task: "1" })).toContain("Theirs");
+});
+
+test("a chat without goals can't take a task", async () => {
+  await shared!.admin`update sessions set first_party_mcp_tools = '["session_get"]',
+    tool_policy = '{"mode": "explicit", "inheritedFromSessionId": null}' where id = ${worker}`;
+  const { set } = toolsOf(await begin(lead));
+  expect(await refusal(set({ tasks: [{ title: "Look it up", to: worker }] }))).toContain(
+    "can't take tasks",
+  );
+});
+
+test("a chat that may not message others keeps its tasks, or gives them back", async () => {
+  await toolsOf(await begin(lead)).set({ tasks: [{ title: "Look it up", to: worker }] });
+  await search();
+  const its = toolsOf((await claim(worker))!, null, false);
+  const other = await chat();
+  expect(await refusal(its.set({ tasks: [{ title: "More", to: other }] }))).toBe(
+    "Nothing was changed. This chat can't give work to other chats. Leave out to, and it is your own.",
+  );
+  expect(await refusal(its.set({ tasks: [{ task: "1", to: other }] }))).toBe(
+    'Nothing was changed. This chat can\'t give work to other chats. Keep #1, or give it "back" to whoever asked.',
+  );
+  await its.set({ tasks: [{ title: "My own" }] });
+  await its.set({ tasks: [{ task: "1", to: "back" }] });
+  expect(await its.read({ task: "1" })).toContain(lead);
 });

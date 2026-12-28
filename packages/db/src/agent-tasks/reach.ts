@@ -2,15 +2,19 @@
 // those its person asked for. The API answers that for chats, with an embedding
 // host if there is one, so it is asked outside the transaction that needs it.
 
-/** Which of these chats the caller may read, and which it may send a message. */
-export type AgentTaskReach = Record<
-  "read" | "message",
-  (chats: string[]) => Promise<ReadonlySet<string>>
->;
+/** Which of these chats the caller may read, which it may send a message, and which can take a task. */
+export type AgentTaskReach = Record<"read" | "take", Ask> & {
+  /** Null for a chat that may message no other, and so may give none of them work. */
+  message: Ask | null;
+};
+type Ask = (chats: string[]) => Promise<ReadonlySet<string>>;
 
 /** Chats whose rights haven't been asked. The transaction is taken back, and made again with the answer. */
 class MustAsk extends Error {
-  constructor(readonly chats: string[]) {
+  constructor(
+    readonly question: "read" | "take",
+    readonly chats: string[],
+  ) {
     super("An agent task names chats whose access is not known yet");
   }
 }
@@ -23,19 +27,23 @@ export const unaskedIsNo = (mayRead: MayRead): MayRead => ({
   has: () => true,
 });
 
+export type CanTake = ReadonlyMap<string, boolean>;
+
 /** Runs `act` until it has met no chat it doesn't know the rights to. */
 export async function askingWhoMayRead<T>(
-  reach: Pick<AgentTaskReach, "read">,
-  act: (mayRead: MayRead) => Promise<T>,
+  reach: Pick<AgentTaskReach, "read"> & Partial<Pick<AgentTaskReach, "take">>,
+  act: (mayRead: MayRead, canTake: CanTake) => Promise<T>,
+  /** Asked already. */
+  canTake: CanTake = new Map(),
 ): Promise<T> {
-  const mayRead = new Map<string, boolean>();
+  const known = { read: new Map<string, boolean>(), take: new Map(canTake) };
   for (;;) {
     try {
-      return await act(mayRead);
+      return await act(known.read, known.take);
     } catch (error) {
       if (!(error instanceof MustAsk)) throw error;
-      const allowed = await reach.read(error.chats);
-      for (const id of error.chats) mayRead.set(id, allowed.has(id));
+      const allowed = await reach[error.question]!(error.chats);
+      for (const id of error.chats) known[error.question].set(id, allowed.has(id));
     }
   }
 }
@@ -57,7 +65,7 @@ export function seenAgentTasks<
     for (const id of chats) if (!mayRead.has(id)) unknown.add(id);
     return false;
   });
-  if (unknown.size > 0) throw new MustAsk([...unknown]);
+  if (unknown.size > 0) throw new MustAsk("read", [...unknown]);
   return seen;
 }
 
@@ -66,8 +74,15 @@ const NUMBER = /^#?0*([1-9]\d{0,8})$/;
 /** Whether the caller may read this chat. */
 export function mayReadChat(mayRead: MayRead, chat: string): boolean {
   const may = mayRead.get(chat);
-  if (may === undefined) throw new MustAsk([chat]);
+  if (may === undefined) throw new MustAsk("read", [chat]);
   return may;
+}
+
+/** Whether this chat has the tools of tasks, without which it can't take one. */
+export function chatCanTake(canTake: CanTake, chat: string): boolean {
+  const can = canTake.get(chat);
+  if (can === undefined) throw new MustAsk("take", [chat]);
+  return can;
 }
 
 /** What an agent gave, without NUL, which PostgreSQL can't store. Only spaces are nothing. */

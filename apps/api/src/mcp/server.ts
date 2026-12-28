@@ -162,9 +162,12 @@ export function buildOpenGeniMcpServer(
   const allowedTools = allowedFirstPartyMcpToolsForSession(deps.settings, signedSelection ?? []);
 
   // The tools of tasks need both the worker's word and the workspace's setting now.
-  const taskTools = withAgentTaskTools(deps.settings, allowedTools, {
-    agentTasksEnabled: options.agentTasks === true,
-  }).filter((tool) => signedSelection?.includes(tool));
+  const taskTools = withAgentTaskTools(
+    deps.settings,
+    allowedTools,
+    { agentTasksEnabled: options.agentTasks === true },
+    sessionId ?? "",
+  ).filter((tool) => signedSelection?.includes(tool));
 
   const selectedTools = sessionId !== null ? new Set([...allowedTools, ...taskTools]) : null;
 

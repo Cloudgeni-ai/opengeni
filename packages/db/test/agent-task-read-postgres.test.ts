@@ -26,7 +26,7 @@ async function set(turn: Turn, items: AgentTaskItem[]) {
     actor: actorOf(turn),
     operationKey: crypto.randomUUID(),
     items,
-    reach: { read: everything, message: everything },
+    reach: { read: everything, message: everything, take: everything },
   });
   expect(answer).toMatchObject({ ok: true });
 }
@@ -161,7 +161,7 @@ test("a task that was read may be handed on, until it changes", async () => {
       actor: actorOf(owner),
       operationKey: crypto.randomUUID(),
       items: [{ task: "1", to: lead }],
-      reach: { read: everything, message: everything },
+      reach: { read: everything, message: everything, take: everything },
     });
     if (answer === "replaced") throw new Error("The turn was replaced");
     return answer.text;

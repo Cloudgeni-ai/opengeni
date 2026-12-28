@@ -343,6 +343,18 @@ describe("server effectiveTools environment projection", () => {
       expect(new Set(tasks(row, on).map((tool) => tool.visibility))).toEqual(new Set(["upfront"]));
     }
     expect(tasks(session("all", { firstPartyMcpTools: ["session_get"] }), on)).toEqual([]);
+    // With a list, the top-level chat decides.
+    const root = "44444444-4444-4444-8444-444444444444";
+    const child = session("all", { parentSessionId: root });
+    for (const [agentTasksChats, has] of [
+      [[root], true],
+      [[child.id], false],
+    ] as const) {
+      const workspaceSettings = { ...on, agentTasksChats };
+      const env = context({ workspaceSettings, agentTaskRoots: new Map([[child.id, root]]) });
+      const { tools } = projected(child, env).effectiveTools!;
+      expect(tools.some(({ name }) => names.includes(name))).toBe(has);
+    }
   });
 
   test.each([true, false])("interaction entries stay upfront with lazy=%s", (lazy) => {

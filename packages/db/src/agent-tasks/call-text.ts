@@ -41,6 +41,11 @@ export const agentTaskRefusals = {
     `There is no chat ${to} that you can give a task to. Use a session ID from sessions_list, "me" or "back".`,
   chat_closed: (to: string) =>
     `Chat ${to} is archived or cancelled, so it can't take a task. Give it to another chat.`,
+  no_tasks: (to: string) =>
+    `Chat ${to} can't take tasks. Send it a message with session_queue_message instead.`,
+  only_own: () => "This chat can't give work to other chats. Leave out to, and it is your own.",
+  only_back: (task: Name) =>
+    `This chat can't give work to other chats. Keep ${task}, or give it "back" to whoever asked.`,
   new_back: () => 'A new task can\'t go "back". Leave out to for yourself, or give a session ID.',
   nobody_to_give_back: (task: Name) =>
     `You asked for ${task} yourself, so it can't go back to anyone. Settle it, or give it to another chat.`,

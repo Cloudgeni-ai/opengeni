@@ -182,6 +182,7 @@ export const WORKER_SOURCE_FILES = [
   "apps/worker/src/activities/agent-turn/subscription-serving-claim.ts",
   "apps/worker/src/activities/agent-turn/subscription-serving-providers.ts",
   "apps/worker/src/activities/agent-turn/tool-discovery.ts",
+  "apps/worker/src/activities/agent-turn/tool-environment/agent-tasks.ts",
   "apps/worker/src/activities/agent-turn/tool-environment/policy.ts",
   "apps/worker/src/activities/agent-turn/tool-environment/recording-context.ts",
   "apps/worker/src/activities/agent-turn/tool-environment/runtime.ts",

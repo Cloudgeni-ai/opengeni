@@ -43,7 +43,7 @@ export async function agentTaskToStart(
       scoped.transaction(async (raw) => {
         const tx = raw as unknown as Database;
         const by = { ...parent, subjectId: await personOf(tx, scope, parent.turnId) };
-        const call = new Call(tx, scope, { ...by, authority: null }, new Set(), mayRead);
+        const call = new Call(tx, scope, { ...by, authority: null }, new Set(), mayRead, new Map());
         try {
           return { ref, ...(await call.find(ref)), mayRead: unaskedIsNo(mayRead) };
         } catch (error) {
@@ -58,7 +58,8 @@ export async function agentTaskToStart(
 /**
  * Gives a chat that is being started its task, which its final answer settles. A
  * new one holds its first message, and it has heard of that by its first turn; one
- * that exists comes with that turn as news. A refusal changes nothing.
+ * that exists comes with that turn as news. A refusal changes nothing. That the chat
+ * can take a task is for the caller to know.
  */
 export async function giveStartedChatItsTask(
   tx: Database,
@@ -76,7 +77,8 @@ export async function giveStartedChatItsTask(
     return await tx.transaction(async (raw) => {
       const inner = raw as unknown as Database;
       const mayRead = exists ? its.mayRead : unaskedIsNo(new Map());
-      const call = new Call(inner, scope, by, new Set([child.sessionId]), mayRead);
+      const canTake = new Map([[child.sessionId, true]]);
+      const call = new Call(inner, scope, by, new Set([child.sessionId]), mayRead, canTake);
       await call.make([{ ...item, to: child.sessionId }]);
       const [task] = await rawRows<{ id: string; number: number }>(
         inner,

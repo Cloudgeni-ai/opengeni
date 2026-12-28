@@ -83,6 +83,9 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       // Whether agents may give each other tasks (docs/design/agent-tasks.md).
       // Absent is off.
       agentTasksEnabled: primitives.optionalBoolean,
+      // With tasks on, the top-level chats that have them, with every chat under
+      // them. Absent or null is every chat.
+      agentTasksChats: z.array(z.string().uuid()).max(500).nullable().optional(),
       // Whether agents get the Jev-backed `code_search` tool. Absent or null
       // follows the deployment default; the deployment can always keep it off.
       codeSearchEnabled: z.boolean().nullable().optional(),
@@ -215,10 +218,23 @@ export function resolveWorkspaceDecisionCardsEnabled(settings: unknown): boolean
   return parsed.success && parsed.data.decisionCardsEnabled === true;
 }
 
-/** Whether agents may give each other tasks in this workspace (off when unset). */
-export function resolveWorkspaceAgentTasksEnabled(settings: unknown): boolean {
+/**
+ * Which chats of this workspace may give each other tasks: every one, or those under
+ * these top-level chats. Off when unset: an empty list.
+ */
+export function resolveWorkspaceAgentTasksChats(settings: unknown): "all" | string[] {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
-  return parsed.success && parsed.data.agentTasksEnabled === true;
+  if (!parsed.success || parsed.data.agentTasksEnabled !== true) return [];
+  return parsed.data.agentTasksChats?.map((id) => id.toLowerCase()) ?? "all";
+}
+
+/** Whether the chats under this top-level chat, and it itself, may give each other tasks. */
+export function resolveWorkspaceAgentTasksEnabled(
+  settings: unknown,
+  rootSessionId: string,
+): boolean {
+  const chats = resolveWorkspaceAgentTasksChats(settings);
+  return chats === "all" || chats.includes(rootSessionId);
 }
 
 /**
@@ -318,6 +334,8 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       agentHumanInputEnabled: primitives.optionalBoolean,
       decisionCardsEnabled: primitives.optionalBoolean,
       agentTasksEnabled: primitives.optionalBoolean,
+      // null gives every chat tasks again.
+      agentTasksChats: z.array(z.string().uuid()).max(500).nullable().optional(),
       // null returns the workspace to the deployment default.
       codeSearchEnabled: z.boolean().nullable().optional(),
       slackReactionSummon: WorkspaceSlackReactionSummonSettings.optional(),

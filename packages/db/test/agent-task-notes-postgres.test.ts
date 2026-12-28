@@ -22,7 +22,7 @@ setDefaultTimeout(120_000);
 useAgentTaskChats("agent-task-notes");
 
 const everything = async (chats: string[]) => new Set(chats);
-const reach = { read: everything, message: everything };
+const reach = { read: everything, message: everything, take: everything };
 
 async function set(turn: Turn, ...items: AgentTaskItem[]) {
   const answer = await callAgentTasks(client.db, {

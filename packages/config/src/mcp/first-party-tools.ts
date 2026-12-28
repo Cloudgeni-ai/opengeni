@@ -142,17 +142,18 @@ export function resolveSessionFirstPartyMcpTools(
 }
 
 /**
- * The tools a chat has, with those of tasks where its workspace turned them on
- * and the chat has goals: a chat that owns a task is kept going on it like one.
+ * The tools a chat has, with those of tasks where its workspace turned them on for its
+ * top-level chat and it has goals: a chat that owns a task is kept going on it like one.
  * No selection holds them, so nothing changes while tasks are off.
  */
 export function withAgentTaskTools(
   settings: FirstPartyMcpToolPolicySettings,
   tools: readonly FirstPartyMcpToolNameType[],
   workspaceSettings: unknown,
+  rootSessionId: string,
 ): FirstPartyMcpToolNameType[] {
-  if (!tools.includes("goal_set") || !resolveWorkspaceAgentTasksEnabled(workspaceSettings))
-    return [...tools];
+  const on = resolveWorkspaceAgentTasksEnabled(workspaceSettings, rootSessionId);
+  if (!tools.includes("goal_set") || !on) return [...tools];
   const { allowed } = resolveFirstPartyMcpToolPolicy(settings);
   return [...tools, ...AGENT_TASK_TOOL_NAMES.filter((tool) => allowed.includes(tool))];
 }

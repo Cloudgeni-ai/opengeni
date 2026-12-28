@@ -611,6 +611,7 @@ export {
 } from "./agent-tasks/call";
 export { openAgentTasksItem } from "./agent-tasks/after-compaction";
 export type { AgentTaskReach } from "./agent-tasks/reach";
+export { agentTaskRoots, agentTaskTakerFacts, handBackAgentTasks } from "./agent-tasks/takers";
 export { type AgentTaskQuery, readAgentTasks } from "./agent-tasks/read";
 export {
   agentTaskToStart,

@@ -3,6 +3,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { type AccessGrant, Permission } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
+import { agentTaskRoots, handBackAgentTasks } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import {
@@ -21,6 +22,7 @@ import {
   worker,
   world,
 } from "../../../packages/db/test/fixtures/agent-task-chats";
+import { chatsThatTakeTasks } from "../src/mcp/agent-task-tools";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 
 setDefaultTimeout(120_000);
@@ -49,7 +51,13 @@ function toolsOf(turn: Turn, agentTasks = true) {
       principalKind: "agent_attempt",
       metadata: {
         ...actorOf(turn),
-        firstPartyMcpTools: ["goal_set", "session_create", "task_set", "task_read"],
+        firstPartyMcpTools: [
+          "goal_set",
+          "session_create",
+          "session_queue_message",
+          "task_set",
+          "task_read",
+        ],
       },
     } as unknown as AccessGrant,
     { agentTasks },
@@ -164,4 +172,43 @@ test("without tasks a chat is started as before", async () => {
   const { facts } = await toolsOf(await begin(lead), false).start({ initialMessage: "Look" });
   expect(facts).not.toHaveProperty("task");
   expect(await tasks()).toHaveLength(0);
+});
+
+test("a chat without goals keeps the task it was started for, and its answer settles it", async () => {
+  const agent = { capabilities: { from: "all", goals: false } };
+  const { id, facts } = await toolsOf(await begin(lead)).start({ initialMessage: "Look", agent });
+  expect(facts.task).toBe("#1");
+  const takers = await chatsThatTakeTasks(client.db, testSettings(), world.scope.workspaceId, [id]);
+  expect(takers.size).toBe(0);
+  await handBackAgentTasks(client.db, world.scope, id);
+  await answers((await claim(id))!, "It is 443.");
+  expect(await tasks()).toMatchObject([{ number: 1, owner: id, state: "done" }]);
+});
+
+test("with a list of top-level chats, only they and the chats under them take tasks", async () => {
+  const { workspaceId } = world.scope;
+  const only = (agentTasksChats: string[] | null) => shared!.admin`update workspaces
+    set settings = settings || ${shared!.admin.json({ agentTasksChats })} where id = ${workspaceId}`;
+  const its = toolsOf(await begin(lead));
+  await only([lead]);
+  const { id, facts } = await its.start({ initialMessage: "Look it up" });
+  expect(facts.task).toBe("#1");
+  const give = (to: string) => its.set({ tasks: [{ title: "More", to }] });
+  await give(id);
+  await expect(give(worker)).rejects.toThrow(
+    `Nothing was changed. Chat ${worker} can't take tasks. Send it a message with session_queue_message instead.`,
+  );
+  // A turn and the list of a chat's tools ask for its top-level chat, but only with a list.
+  const chats = [
+    { id, parentSessionId: lead },
+    { id: worker, parentSessionId: null },
+  ];
+  const roots = async (agentTasksChats: string[] | null) => {
+    const settings = { agentTasksEnabled: true, agentTasksChats };
+    return [...(await agentTaskRoots(client.db, workspaceId, settings, chats)).values()];
+  };
+  expect(await roots([lead])).toEqual([lead, worker]);
+  expect(await roots(null)).toEqual([id, worker]);
+  await only(null);
+  await give(worker);
 });

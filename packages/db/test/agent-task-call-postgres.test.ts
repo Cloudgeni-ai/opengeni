@@ -39,7 +39,7 @@ async function call(
     actor: actorOf(turn),
     operationKey: key,
     items,
-    reach: { read: everything, message: everything, ...reach },
+    reach: { read: everything, message: everything, take: everything, ...reach },
   });
   if (answer === "replaced") throw new Error("The turn was replaced");
   return answer;
@@ -184,7 +184,7 @@ test("a turn that has ended changes nothing", async () => {
     actor: actorOf(turn),
     operationKey: "late",
     items: [{ title: "Late" }],
-    reach: { read: everything, message: everything },
+    reach: { read: everything, message: everything, take: everything },
   });
   expect(await late).toBe("replaced");
   expect(await rows()).toHaveLength(0);
@@ -627,4 +627,23 @@ test("1,000 new tasks that need the same 50 don't hold others up", async () => {
   const took = Date.now() - from;
   console.log(`1,000 tasks that need the same 50: ${took} ms`);
   expect((await counts()).at(-1)).toEqual([50, 0]);
+});
+
+test("a chat without the tools of tasks isn't given one, also when it goes back to it", async () => {
+  const cant = (who: string) => ({
+    take: async (chats: string[]) => new Set(chats.filter((id) => id !== who)),
+  });
+  const text = (who: string) =>
+    `Chat ${who} can't take tasks. Send it a message with session_queue_message instead.`;
+  const asking = await begin(lead);
+  const give = [{ title: "Look it up", to: worker }];
+  expect(await refused(asking, give, { reach: cant(worker) })).toBe(text(worker));
+  await done(asking, give);
+  await end(asking);
+  await search();
+  const working = (await claim(worker))!;
+  const back = [{ task: "1", to: "back" }];
+  expect(await refused(working, back, { reach: cant(lead) })).toBe(text(lead));
+  await done(working, back);
+  expect((await rows())[0]!.owner).toBe(lead);
 });

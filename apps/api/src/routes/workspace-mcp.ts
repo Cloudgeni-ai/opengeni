@@ -312,7 +312,12 @@ export function registerWorkspaceMcpRoute(
           drain: serverDrainSignal(c),
           slackBotAvailable,
           setupChat,
-          agentTasks: resolveWorkspaceAgentTasksEnabled(sessionFacts?.workspaceSettings),
+          agentTasks:
+            sessionFacts?.rootSessionId != null &&
+            resolveWorkspaceAgentTasksEnabled(
+              sessionFacts.workspaceSettings,
+              sessionFacts.rootSessionId,
+            ),
           decisionCards: sessionFacts !== null && sessionListsDecisionCards(sessionFacts),
           organizationAuthority: authorization,
           nangoReplacedSocialProviders: nangoReplacedSocialProviders(

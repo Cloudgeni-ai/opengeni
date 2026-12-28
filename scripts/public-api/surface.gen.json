@@ -39902,6 +39902,8 @@
       "shape": {
         "$": "object",
         "$.agentHumanInputEnabled": "boolean?",
+        "$.agentTasksChats": "array? null",
+        "$.agentTasksChats[]": "string",
         "$.agentTasksEnabled": "boolean?",
         "$.allowCreditModels": "boolean?",
         "$.busySend": "ref(WorkspaceBusySend)?",

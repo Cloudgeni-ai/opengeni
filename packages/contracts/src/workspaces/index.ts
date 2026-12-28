@@ -46,6 +46,7 @@ export {
   resolveWorkspaceSessionToolDefaults,
   resolveWorkspaceCodexCompactionDefault,
   resolveWorkspaceAgentHumanInputEnabled,
+  resolveWorkspaceAgentTasksChats,
   resolveWorkspaceAgentTasksEnabled,
   resolveWorkspaceDecisionCardsEnabled,
   resolveWorkspaceVoiceInputEnabled,
