@@ -3,9 +3,11 @@ import type {
   BillingCreditNotificationKind,
 } from "@opengeni/contracts/billing-credit-notifications";
 import {
+  AUTO_TOP_UP_PAUSE_REASONS,
   claimBillingCreditNotification,
   settleBillingCreditNotification,
   withBillingCreditDeliveryAuthority,
+  type AutoTopUpPauseCause,
   type Database,
   type BillingCreditEmailMessage,
   type BillingCreditSpend,
@@ -84,15 +86,24 @@ export function billingCreditEmail(input: {
   /** Top spend groups in the notice's window, when its kind shows them. */
   spend?: BillingCreditSpend | null;
   workspaceUrl?: (workspaceId: string) => string | null;
+  /** On `topup_failed`: a refund or dispute turned automatic top-up off; no payment failed. */
+  pauseReason?: AutoTopUpPauseCause | null;
 }): BillingCreditEmailMessage {
-  const title = TITLES[input.kind](displayName(input.organizationName, 80) || "your organization");
+  const organization = displayName(input.organizationName, 80) || "your organization";
+  const title = input.pauseReason
+    ? `Automatic top-up is off in ${organization}`
+    : TITLES[input.kind](organization);
   const environment = displayName(input.environmentLabel, 80);
   const lines = [
     title + ".",
     ...(environment ? [`Sent from ${environment}.`] : []),
     `General credits available: ${dollars(input.details.availableBalanceMicros)}.`,
   ];
-  if (input.details.amountMicros !== undefined && input.kind !== "cap_reached")
+  if (
+    input.details.amountMicros !== undefined &&
+    input.kind !== "cap_reached" &&
+    !input.pauseReason
+  )
     lines.push(
       `${input.kind === "topup_success" ? "Credits added" : input.kind === "topup_failed" ? "Requested credits" : "Amount"}: ${dollars(input.details.amountMicros)}.`,
     );
@@ -112,7 +123,8 @@ export function billingCreditEmail(input: {
         ? "the last hour"
         : `the last ${hours} hours`;
   const notes: string[] = [];
-  if (input.kind === "topup_failed")
+  if (input.pauseReason) notes.push(AUTO_TOP_UP_PAUSE_REASONS[input.pauseReason]);
+  else if (input.kind === "topup_failed")
     notes.push(
       "Automatic top-ups are off. Review your card and settings before enabling them again.",
     );
@@ -187,6 +199,7 @@ export async function deliverBillingCreditNotification(input: {
         organizationName: context.organizationName,
         environmentLabel,
         spend: context.spend,
+        pauseReason: context.pauseReason,
         workspaceUrl: (workspaceId) => {
           const workspacePath = context.workspacePath(workspaceId);
           return workspacePath ? new URL(workspacePath, input.appUrl).href : null;

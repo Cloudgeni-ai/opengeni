@@ -251,6 +251,13 @@ export function billingInboxCopy(
             : `${dollars(details.amountMicros)} added to your credits.`,
       };
     case "topup_failed":
+      if (notice.pauseReason) {
+        const cause = `A payment was ${notice.pauseReason === "refund" ? "refunded" : "disputed"}.`;
+        return {
+          title: "Automatic top-up is off",
+          body: showPurchasePrompts ? `${cause} Turn it on again in billing settings.` : cause,
+        };
+      }
       return {
         title: "Credit top-up failed",
         body: showPurchasePrompts

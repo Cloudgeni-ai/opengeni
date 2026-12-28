@@ -231,6 +231,21 @@ test("failed payments and caps remain visible independently of the opt-in toggle
   expect(document.querySelector('[role="status"]')?.textContent).toContain("monthly limit");
 });
 
+test("top-up turned off by a refund shows why and offers no card update", async () => {
+  const reason = "Automatic top-up is off because a payment was refunded.";
+  const offView = settings({ failureReason: reason });
+  await mount(
+    <AutoTopUpForm
+      settings={offView}
+      canManage
+      onSave={async () => offView}
+      onSetupPaymentMethod={async () => {}}
+    />,
+  );
+  expect(document.querySelector('[role="status"]')?.textContent).toBe(reason);
+  expect(document.body.textContent).not.toContain("Update card");
+});
+
 test("a pending result for the previous organization cannot replace the new organization's form", async () => {
   let resolve!: (value: AutoTopUpView) => void;
   await mount(

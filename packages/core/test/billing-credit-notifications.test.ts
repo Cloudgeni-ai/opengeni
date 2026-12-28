@@ -125,6 +125,29 @@ test.each([
   expect(result.text).not.toContain("Top spending");
 });
 
+test("a top-up paused by a refund or dispute says why, not that a payment failed", () => {
+  const paused = (pauseReason: "refund" | "dispute") =>
+    billingCreditEmail({
+      kind: "topup_failed",
+      details: { availableBalanceMicros: 1_000_000, amountMicros: 25_000_000 },
+      sender: "sender@example.test",
+      email: "owner@example.test",
+      billingUrl: "https://app.test/billing",
+      pauseReason,
+    });
+  for (const [cause, word] of [
+    ["refund", "refunded"],
+    ["dispute", "disputed"],
+  ] as const) {
+    const result = paused(cause);
+    expect(result.subject).toBe("Automatic top-up is off in your organization");
+    expect(result.text).toContain(`because a payment was ${word}`);
+    expect(result.text).toContain("turn it on in your billing settings");
+    expect(result.text).not.toContain("Requested credits");
+    expect(result.text).not.toContain("Review your card");
+  }
+});
+
 test("a missing organization name falls back to generic copy", () => {
   const result = billingCreditEmail({
     kind: "exhausted",

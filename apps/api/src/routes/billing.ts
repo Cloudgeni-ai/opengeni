@@ -32,6 +32,8 @@ import {
   markBillingCreditNotificationRead,
   dismissBillingCreditNotification,
   applyCreditLedgerEntryOnce,
+  billingAutoTopUpStore,
+  enqueueBillingAutoTopUpNotification,
   getBillingBalance,
   readCreditPromotionPolicy,
   getBillingCustomer,
@@ -803,9 +805,8 @@ export async function handleStripeWebhookEvent(
       return;
     case "refund.created":
     case "refund.updated":
-      await handleRefundEvent(deps, stripe, event);
-      return;
     case "refund.failed":
+      await handleRefundEvent(deps, stripe, event);
       return;
     case "charge.dispute.created":
     case "charge.dispute.funds_withdrawn":
@@ -1099,15 +1100,28 @@ async function handleRefundEvent(
   stripe: Stripe,
   event: Stripe.Event,
 ): Promise<void> {
-  await applyRefundDebit(deps, stripe, event.data.object as Stripe.Refund);
+  await applyRefundDebit(
+    deps,
+    stripe,
+    event.data.object as Stripe.Refund,
+    event.type === "refund.failed",
+  );
 }
 
+/**
+ * Takes the refunded credits back once per refund, and returns them once if
+ * the refund fails or is canceled: Stripe can report `succeeded` first and
+ * `failed` up to weeks later, in any order and more than once. Both receipts
+ * are written together, so a late `succeeded` finds its debit already there.
+ */
 async function applyRefundDebit(
   deps: ApiRouteDeps,
   stripe: Stripe,
   refund: Stripe.Refund,
+  failed = false,
 ): Promise<void> {
-  if (refund.status && refund.status !== "succeeded") {
+  const returned = failed || refund.status === "failed" || refund.status === "canceled";
+  if (!returned && refund.status && refund.status !== "succeeded") {
     return;
   }
   const metadata = await metadataForRefund(stripe, refund);
@@ -1116,24 +1130,76 @@ async function applyRefundDebit(
     return;
   }
   const idempotencyKey = `stripe:refund:${refund.id}`;
-  if (await hasCreditLedgerEntry(deps.db, accountId, idempotencyKey)) {
+  const returnIdempotencyKey = `stripe:refund_return:${refund.id}`;
+  if (
+    await hasCreditLedgerEntry(deps.db, accountId, returned ? returnIdempotencyKey : idempotencyKey)
+  ) {
     return;
   }
   const debitMicros = await creditAdjustmentMicros(deps, metadata, refund.amount);
-  await applyCreditLedgerEntry(deps.db, {
-    accountId,
-    type: "credit_refund",
-    amountMicros: -debitMicros,
-    sourceType: "stripe_refund",
-    sourceId: refund.id,
-    idempotencyKey,
-    metadata: {
-      stripeRefundId: refund.id,
-      stripePaymentIntentId: paymentIntentId(refund.payment_intent),
-      stripeRefundAmountCents: refund.amount,
-    },
+  const paidCents = returned ? null : await settledPaymentCents(deps, accountId, metadata);
+  const stripePaymentIntentId = paymentIntentId(refund.payment_intent);
+  const debited = await autoTopUpStore(deps).locked(accountId, async (account) => {
+    const { inserted } = await applyCreditLedgerEntryOnce(account.tx, {
+      accountId,
+      type: "credit_refund",
+      amountMicros: -debitMicros,
+      sourceType: "stripe_refund",
+      sourceId: refund.id,
+      idempotencyKey,
+      metadata: {
+        stripeRefundId: refund.id,
+        stripePaymentIntentId,
+        stripeRefundAmountCents: refund.amount,
+      },
+    });
+    if (returned) {
+      // Return what this refund actually took, not a newly computed amount.
+      const debit = await getCreditLedgerEntry(account.tx, accountId, idempotencyKey);
+      if (!debit) throw new Error("Stripe refund debit is missing");
+      await applyCreditLedgerEntryOnce(account.tx, {
+        accountId,
+        type: "credit_dispute_release",
+        amountMicros: -debit.amountMicros,
+        sourceType: "stripe_refund",
+        sourceId: refund.id,
+        idempotencyKey: returnIdempotencyKey,
+        metadata: { stripeRefundId: refund.id, stripePaymentIntentId },
+      });
+      return false;
+    }
+    // Only the delivery that records the refund pauses, so a repeated one
+    // never switches top-up off again after the owner turned it back on.
+    if (
+      inserted &&
+      paidCents !== null &&
+      (await account.refundedCents(stripePaymentIntentId, refund.id)) >= paidCents
+    ) {
+      await account.pause("refund", refund.id);
+    }
+    return inserted;
   });
-  recordCreditMicrosMetric(deps, "refund", debitMicros);
+  if (debited) recordCreditMicrosMetric(deps, "refund", debitMicros);
+}
+
+function autoTopUpStore(deps: ApiRouteDeps) {
+  return billingAutoTopUpStore(deps.db, enqueueBillingAutoTopUpNotification);
+}
+
+/** What the customer paid for the credits these Stripe metadata name, null when unknown. */
+async function settledPaymentCents(
+  deps: ApiRouteDeps,
+  accountId: string,
+  metadata: Stripe.Metadata,
+): Promise<number | null> {
+  const creditKey = metadata.opengeni_credit_idempotency_key;
+  const receipt = creditKey ? await getCreditLedgerEntry(deps.db, accountId, creditKey) : null;
+  const paidCents =
+    receipt?.metadata.stripeAmountTotalCents ??
+    Number(metadata.opengeni_credit_micros ?? Number.NaN) / 10_000;
+  return typeof paidCents === "number" && Number.isFinite(paidCents) && paidCents > 0
+    ? paidCents
+    : null;
 }
 
 async function holdDisputedCredits(
@@ -1148,14 +1214,17 @@ async function holdDisputedCredits(
     return;
   }
   const debitMicros = await creditAdjustmentMicros(deps, metadata, dispute.amount);
-  await applyCreditLedgerEntry(deps.db, {
-    accountId,
-    type: "credit_dispute_hold",
-    amountMicros: -debitMicros,
-    sourceType: "stripe_dispute",
-    sourceId: dispute.id,
-    idempotencyKey: `stripe:dispute_hold:${dispute.id}`,
-    metadata: { stripeDisputeId: dispute.id, stripeEventType: event.type },
+  await autoTopUpStore(deps).locked(accountId, async (account) => {
+    const { inserted } = await applyCreditLedgerEntryOnce(account.tx, {
+      accountId,
+      type: "credit_dispute_hold",
+      amountMicros: -debitMicros,
+      sourceType: "stripe_dispute",
+      sourceId: dispute.id,
+      idempotencyKey: `stripe:dispute_hold:${dispute.id}`,
+      metadata: { stripeDisputeId: dispute.id, stripeEventType: event.type },
+    });
+    if (inserted) await account.pause("dispute", dispute.id);
   });
 }
 
@@ -1165,7 +1234,13 @@ async function releaseDisputedCredits(
   event: Stripe.Event,
 ): Promise<void> {
   const dispute = event.data.object as Stripe.Dispute;
-  if (event.type === "charge.dispute.closed" && dispute.status !== "won") {
+  // `warning_closed` ends an inquiry that never became a chargeback, and it no
+  // longer can. One that did escalates as the same dispute and closes won or lost.
+  if (
+    event.type === "charge.dispute.closed" &&
+    dispute.status !== "won" &&
+    dispute.status !== "warning_closed"
+  ) {
     return;
   }
   const metadata = await metadataForDispute(stripe, dispute);

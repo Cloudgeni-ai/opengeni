@@ -67,6 +67,27 @@ export type AutoTopUpNotificationPort = (
   event: AutoTopUpNotification,
 ) => Promise<void>;
 
+/** Why a reversed payment paused automatic top-up. */
+export type AutoTopUpPauseCause = "refund" | "dispute";
+/** Shown to the owner. Stored rows are recognised by this exact text: to
+ * reword one, keep the old text recognised as well. */
+export const AUTO_TOP_UP_PAUSE_REASONS: Record<AutoTopUpPauseCause, string> = {
+  refund:
+    "Automatic top-up is off because a payment was refunded. To use it again, turn it on in your billing settings.",
+  dispute:
+    "Automatic top-up is off because a payment was disputed. To use it again, turn it on in your billing settings.",
+};
+export function isAutoTopUpPauseReason(reason: string | null): boolean {
+  return reason !== null && Object.values(AUTO_TOP_UP_PAUSE_REASONS).includes(reason);
+}
+const pauseOperationKey = (cause: AutoTopUpPauseCause, sourceId: string) =>
+  `auto-top-up:paused:${cause}:${sourceId}`;
+/** The cause a pause notice was written for, null for every other notice. */
+export function autoTopUpPauseCause(operationKey: string): AutoTopUpPauseCause | null {
+  const cause = /^auto-top-up:paused:(refund|dispute):/.exec(operationKey)?.[1];
+  return cause === "refund" || cause === "dispute" ? cause : null;
+}
+
 export class AutoTopUpStoreError extends Error {
   constructor(
     public readonly status: 403 | 409 | 422,
@@ -290,9 +311,42 @@ export class AutoTopUpAccountStore {
     await this.deliver(operation.operation_key);
   }
   async disable(reason: string): Promise<void> {
+    // A payment still in flight at a pause ends after it; the pause stays the reason.
+    const current = await this.settings();
+    if (current && !current.enabled && isAutoTopUpPauseReason(current.failure_reason)) return;
     await this.tx.execute(
       sql`update billing_auto_top_up_settings set enabled = false, failure_reason = ${reason}, updated_at = clock_timestamp() where account_id = ${this.accountId}::uuid`,
     );
+  }
+  /** Off until the owner turns it on again, once per refund or dispute. */
+  async pause(cause: AutoTopUpPauseCause, sourceId: string): Promise<void> {
+    const settings = await this.settings();
+    if (!settings?.enabled) return;
+    const reason = AUTO_TOP_UP_PAUSE_REASONS[cause];
+    await this.disable(reason);
+    if (this.notify)
+      await this.notify(this.tx, {
+        accountId: this.accountId,
+        kind: "topup_failed",
+        operationKey: pauseOperationKey(cause, sourceId),
+        amountMicros: settings.amount_micros,
+        chargeMicros: 0,
+        failureReason: reason,
+      });
+  }
+  /** Cents refunded so far on this refund's payment, without refunds that
+   * failed. The literal types keep this on credit_ledger_receipt_rows_idx. */
+  async refundedCents(paymentIntentId: string | null, refundId: string): Promise<number> {
+    const [row] = await rawRows<{ cents: string }>(
+      this.tx,
+      sql`select coalesce(sum((r.metadata->>'stripeRefundAmountCents')::numeric), 0)::text as cents
+      from credit_ledger_entries r
+      where r.account_id = ${this.accountId}::uuid and r.type = 'credit_refund' and r.source_type = 'stripe_refund'
+        and (r.source_id = ${refundId} or r.metadata->>'stripePaymentIntentId' = ${paymentIntentId}::text)
+        and not exists (select 1 from credit_ledger_entries b
+          where b.idempotency_key = 'stripe:refund_return:' || r.source_id)`,
+    );
+    return Number(row!.cents);
   }
   async failBeforePayment(settings: AutoTopUpSettingsRow, reason: string): Promise<void> {
     await this.disable(reason);

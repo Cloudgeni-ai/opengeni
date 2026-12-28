@@ -26,7 +26,8 @@ The settings response is `{ accountId, enabled, thresholdMicros, amountMicros,
 monthlyCapMicros, spentThisMonthMicros, status, paymentMethod, failureReason }`.
 `status` is `off`, `ready`, `payment_method_required`, `payment_failed`,
 `cap_reached`, or `processing`. A pending operation remains `processing` even
-after the owner disables new charges. `paymentMethod` is `{ brand, last4 }` or
+after the owner disables new charges. When a refund or dispute turned top-up off,
+`status` is `off` and `failureReason` says why. `paymentMethod` is `{ brand, last4 }` or
 null; provider IDs and issuer error details are never returned.
 
 Only a directly authenticated managed-browser **organization owner** can mutate
@@ -129,6 +130,17 @@ continue to require that original receipt (an out-of-order refund is retryable),
 use existing adjustment keys, and preserve dispute hold/release replay semantics.
 Neither an adjustment nor a local error makes another PI chargeable for the same
 operation.
+
+A refund that Stripe reports as `failed` or `canceled` returns exactly the credits
+its debit took, once (`stripe:refund_return:<refund>`), for repeated and
+out-of-order events too. A dispute returns its hold when it closes `won` or
+`warning_closed` (an inquiry that never became a chargeback); a lost one keeps it.
+
+Automatic top-up turns off when a payment has been refunded in full (refunds that
+failed don't count) or disputed, whether that payment was automatic or manual. The
+pause commits with the ledger entry, tells the organization once, and lasts until
+the owner turns top-up on again: a won dispute, a failed refund or a repeated
+event never changes it. A partial refund leaves top-up on.
 
 ## Lifecycle and notifications
 

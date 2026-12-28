@@ -17,6 +17,7 @@ import {
 import { type SQL, sql } from "drizzle-orm";
 import { rawRows, withAccountRls, type Database } from "./database";
 import { getBillingBalance, generalAvailableCreditMicros } from "./credit-balances";
+import { autoTopUpPauseCause, type AutoTopUpPauseCause } from "./billing-auto-top-up";
 
 /** Exclude accounting movements, not only positive grants/refunds. */
 const NON_SPEND_TYPES = [
@@ -646,6 +647,7 @@ export async function listBillingCreditNotifications(
   return withAccountRls(db, input.accountId, async (tx) => {
     const rows = await rawRows<{
       id: string;
+      operation_key: string;
       kind: BillingCreditNotificationKind;
       details: BillingCreditNotificationDetails;
       created_at: string;
@@ -654,7 +656,7 @@ export async function listBillingCreditNotifications(
     }>(
       tx,
       sql`
-      select n.id,n.kind,n.details,n.created_at::text,d.read_at is not null as read,r.personal_workspace_id
+      select n.id,n.operation_key,n.kind,n.details,n.created_at::text,d.read_at is not null as read,r.personal_workspace_id
       from billing_credit_notifications n join billing_credit_notification_deliveries d on d.notification_id=n.id
       join billing_credit_notification_recipients r on r.account_id=d.account_id and r.subject_id=d.subject_id
       left join billing_credit_alert_settings s on s.account_id=n.account_id
@@ -671,16 +673,23 @@ export async function listBillingCreditNotifications(
           and e.eligible_model_ids is null and e.created_at>n.created_at))))
       order by n.created_at desc,n.id desc limit 100`,
     );
-    return rows.map((row) => ({
-      id: row.id,
-      accountId: input.accountId,
-      kind: row.kind,
-      eventType: `billing.credits.${row.kind}`,
-      details: row.details,
-      createdAt: new Date(row.created_at).toISOString(),
-      read: row.read,
-      action: { label: "Manage billing", path: billingCreditActionPath(row.personal_workspace_id) },
-    }));
+    return rows.map((row) => {
+      const pauseReason = autoTopUpPauseCause(row.operation_key);
+      return {
+        id: row.id,
+        accountId: input.accountId,
+        kind: row.kind,
+        eventType: `billing.credits.${row.kind}`,
+        details: row.details,
+        createdAt: new Date(row.created_at).toISOString(),
+        ...(pauseReason ? { pauseReason } : {}),
+        read: row.read,
+        action: {
+          label: "Manage billing",
+          path: billingCreditActionPath(row.personal_workspace_id),
+        },
+      };
+    });
   });
 }
 
@@ -756,6 +765,8 @@ export type BillingCreditMessageContext = {
   usagePath: string | null;
   /** Where the notice's window spend went, for kinds that show it. */
   spend: BillingCreditSpend | null;
+  /** Why automatic top-up was paused, null for every other notice. */
+  pauseReason: AutoTopUpPauseCause | null;
 };
 export type BillingCreditDeliveryClaim = {
   id: string;
@@ -790,6 +801,7 @@ export async function claimBillingCreditNotification(
     );
     const [row] = await rawRows<{
       id: string;
+      operation_key: string;
       subject_id: string;
       email: string | null;
       kind: BillingCreditNotificationKind;
@@ -804,7 +816,7 @@ export async function claimBillingCreditNotification(
     }>(
       tx,
       sql`
-      select d.*,n.kind,n.details,r.personal_workspace_id,case when u.email_verified and lower(u.email) not like '%@passkey.invalid' then u.email end as live_email,
+      select d.*,n.operation_key,n.kind,n.details,r.personal_workspace_id,case when u.email_verified and lower(u.email) not like '%@passkey.invalid' then u.email end as live_email,
         (select a.name from managed_accounts a where a.id=d.account_id) as organization_name,
         n.created_at::text as notification_created_at,
         to_char(n.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as notification_minute
@@ -855,6 +867,7 @@ export async function claimBillingCreditNotification(
                 windowHours,
               })
             : null,
+          pauseReason: autoTopUpPauseCause(row.operation_key),
         },
       );
     }

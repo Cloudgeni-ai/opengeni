@@ -625,5 +625,11 @@ describe("billing presentation", () => {
         details: { ...notice.details, lastHourSpendMicros: 12_500_000 },
       }).body,
     ).toContain("$12.50");
+    const paused = { ...notice, kind: "topup_failed", pauseReason: "dispute" } as const;
+    expect(billingInboxCopy(paused)).toEqual({
+      title: "Automatic top-up is off",
+      body: "A payment was disputed. Turn it on again in billing settings.",
+    });
+    expect(billingInboxCopy(paused, false).body).toBe("A payment was disputed.");
   });
 });

@@ -38,7 +38,8 @@ export type SessionRealtimeBillingFacts = {
  * The last instant the server itself observed the voice owner alive. An
  * explicit owner-proven end is observed at `endedAt`; an expired lease only up
  * to its last heartbeat (late lazy settlement never extends the bill); an
- * active mode up to `now`, bounded by its lease.
+ * active mode up to `now` while its lease runs, and once it has run out
+ * without a renewal up to that same last heartbeat.
  */
 export function sessionRealtimeObservedUntil(
   mode: {
@@ -55,7 +56,7 @@ export function sessionRealtimeObservedUntil(
     if (reason !== "lease_expired" && mode.endedAt) return mode.endedAt;
     return mode.lastHeartbeatAt;
   }
-  return new Date(Math.min(now.getTime(), mode.leaseExpiresAt.getTime()));
+  return now < mode.leaseExpiresAt ? now : mode.lastHeartbeatAt;
 }
 
 /**
