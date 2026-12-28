@@ -44,6 +44,7 @@ import {
   type ObjectStorage,
   type WorkspaceArchiveSpool,
 } from "@opengeni/storage";
+import { createMovedAnswerReader } from "./code-call-answers";
 import { withActivityLivenessHeartbeat, type ActivityLivenessOptions } from "./activity-liveness";
 import type { ControlActivityServices } from "./types";
 
@@ -107,11 +108,13 @@ function sessionArchiveIdlePolicy(
 /**
  * Write the full-fidelity bundle (header, every exported row as exact JSON,
  * footer), handing each exported row to `onRow` after it is written.
+ * `fillAnswer` puts back a code call's answer that was moved to a file.
  */
 async function writeBundle(
   db: Database,
   scope: SessionArchiveScope,
   path: string,
+  fillAnswer: (row: string) => Promise<string>,
   onRow: (table: string, row: string) => Promise<void>,
 ) {
   const rowCounts: Record<string, number> = {};
@@ -128,7 +131,9 @@ async function writeBundle(
       for await (const rows of readSessionArchiveTablePages(db, scope, spec, {
         pageRows: SESSION_ARCHIVE_EXPORT_PAGE_ROWS,
       })) {
-        for (const row of rows) {
+        for (const stored of rows) {
+          const row =
+            spec.table === "session_attempt_codemode_calls" ? await fillAnswer(stored) : stored;
           await write(`{"table":${JSON.stringify(spec.table)},"row":${row}}`);
           await onRow(spec.table, row);
         }
@@ -160,6 +165,7 @@ async function writeBundleAndTranscript(
   db: Database,
   scope: SessionArchiveScope,
   paths: { bundle: string; transcript: string },
+  fillAnswer: (row: string) => Promise<string>,
 ) {
   let events = 0;
   let bundle: Awaited<ReturnType<typeof writeBundle>> | undefined;
@@ -173,7 +179,7 @@ async function writeBundleAndTranscript(
       }),
     );
     let lastEventRow: string | undefined;
-    bundle = await writeBundle(db, scope, paths.bundle, async (table, row) => {
+    bundle = await writeBundle(db, scope, paths.bundle, fillAnswer, async (table, row) => {
       if (table !== "session_events") return;
       lastEventRow = row;
       const event = sessionArchiveTranscriptEvent(row);
@@ -323,11 +329,17 @@ export function createSessionArchiveActivities(
     });
     if (!begun) return "skipped";
     const directory = await mkdtemp(join(tmpdir(), "opengeni-session-archive-"));
+    const movedAnswers = createMovedAnswerReader(db, storage, scope, directory);
     try {
-      const { bundle, transcript } = await writeBundleAndTranscript(db, scope, {
-        bundle: join(directory, "bundle.jsonl.zst"),
-        transcript: join(directory, "transcript.jsonl.zst"),
-      });
+      const { bundle, transcript } = await writeBundleAndTranscript(
+        db,
+        scope,
+        {
+          bundle: join(directory, "bundle.jsonl.zst"),
+          transcript: join(directory, "transcript.jsonl.zst"),
+        },
+        movedAnswers.fill,
+      );
       await upload(storage, keys.bundle, bundle.spool);
       await upload(storage, keys.transcript, transcript.spool);
       const manifest: SessionArchiveManifest = {
@@ -355,6 +367,7 @@ export function createSessionArchiveActivities(
       );
       throw error;
     } finally {
+      await movedAnswers.dispose();
       await rm(directory, { recursive: true, force: true });
     }
   }

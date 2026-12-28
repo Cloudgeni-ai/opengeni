@@ -1,5 +1,5 @@
 import type { SessionEvent, SessionEventType } from "@opengeni/contracts";
-import { type SQL, and, asc, eq, gt, isNull, notInArray, sql } from "drizzle-orm";
+import { type SQL, and, asc, eq, gt, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, rawRows, withRlsContext, withSessionActivityRlsContext } from "../database";
 import { fromPostgresLosslessJson } from "../lossless-json";
@@ -463,7 +463,18 @@ export async function purgeArchivedSessionContent(
   await withSessionActivityRlsContext(
     db,
     { accountId: scope.accountId, workspaceId: scope.workspaceId },
-    async (scoped) =>
+    async (scoped) => {
+      // The bundle holds the moved answers now, and the rows that named their
+      // files are gone (codemode-answer-files.ts).
+      await scoped
+        .delete(schema.sessionCodemodeAnswerFiles)
+        .where(
+          and(
+            eq(schema.sessionCodemodeAnswerFiles.workspaceId, scope.workspaceId),
+            eq(schema.sessionCodemodeAnswerFiles.sessionId, scope.sessionId),
+            isNotNull(schema.sessionCodemodeAnswerFiles.comparedAt),
+          ),
+        );
       await scoped
         .update(schema.sessions)
         .set({ contentArchivePurgedAt: new Date() })
@@ -474,7 +485,8 @@ export async function purgeArchivedSessionContent(
             eq(schema.sessions.contentArchiveState, "archived"),
             isNull(schema.sessions.contentArchivePurgedAt),
           ),
-        ),
+        );
+    },
   );
   return { deleted, complete: true, nextTable: 0 };
 }

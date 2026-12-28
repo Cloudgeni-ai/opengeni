@@ -90,7 +90,11 @@ describe("workflows with a step that fails for good", () => {
         if (name === "maintainSessionStorage") throw new Error("storage unreachable");
       },
     });
-    expect(names(run)).toEqual(["maintainSessionStorage", "archiveIdleSessions"]);
+    expect(names(run)).toEqual([
+      "maintainSessionStorage",
+      "archiveIdleSessions",
+      "storeCodeCallAnswers",
+    ]);
     expect(run).toMatchObject({ status: "failed", error: "storage unreachable" });
     expect(run.warnings).toHaveLength(1);
   });

@@ -51,6 +51,17 @@ export const voiceFields = {
    */
   sessionArchiveMaxIdleDays: z.coerce.number().int().min(1).max(3650).optional(),
   /**
+   * What happens to the answers of code calls once their turn has ended
+   * (docs/session-storage-lifecycle.md, "Answers of finished code calls").
+   * "off" leaves them in PostgreSQL, "compare" also writes them to object
+   * storage and compares the two, and "move" then empties the rows.
+   */
+  codeCallAnswerStorage: z.enum(["off", "compare", "move"]).default("off"),
+  /** Hours after a turn has ended before its answers may be written. */
+  codeCallAnswerAfterHours: z.coerce.number().int().min(1).max(8760).default(24),
+  /** Days a file with answers is kept before it is deleted. */
+  codeCallAnswerRetentionDays: z.coerce.number().int().min(1).max(3650).default(60),
+  /**
    * Remove agents' browsers on Connected Machines that nobody has used for a
    * while (docs/connected-machines.md). Off by default.
    */

@@ -1184,6 +1184,9 @@ a Personal workspace, removes it with
   backups need their own [recovery procedure](backups.md#archived-chats-need-object-storage).
   During rollout, repeat any scrub handled by an older API after the recovery
   window migration: older APIs do not release copies of a now-live chat.
+- Answers of finished code calls that were
+  [moved to object storage](session-storage-lifecycle.md#answers-of-finished-code-calls)
+  are rewritten there, and counted as `code_call_answer_files`.
 - An audit event (`session.secret_history.redacted`, or
   `session.secret_history.counted` for a dry run) records the match label,
   sessions and totals, and is written even when the run stops part way

@@ -4,15 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelContextSnapshot } from "@opengeni/contracts";
 import {
+  codemodeAnswerObjectKey,
   encodeModelContextSnapshotContent,
   hydrateModelContextSnapshotFromValues,
   jsonObjectMembers,
+  listCodemodeAnswerFiles,
   listSessionsForSecretRedaction,
   modelContextSnapshotRefDigests,
   readSessionArchiveManifestForRedaction,
   redactJsonRowText,
   redactJsonText,
   redactJsonValue,
+  replaceCodemodeAnswerObject,
   replaceJsonMembers,
   sessionSecretRedactionTextColumns,
   type JsonObjectMember,
@@ -34,11 +37,13 @@ import {
   type ObjectStorage,
   type WorkspaceArchiveSpool,
 } from "@opengeni/storage";
+import { readCodemodeAnswerFile, writeCodemodeAnswerFile } from "./codemode-answer-file";
 
 /**
  * The secret history scrub with the session archive (docs/secrets.md,
- * "Removing secrets from stored history"): the database pass, then, for each
- * archived session, its bundle and transcript in object storage.
+ * "Removing secrets from stored history"): the database pass, then the files
+ * with answers of finished code calls and, for each archived session, its bundle
+ * and transcript in object storage.
  *
  * An archive object is rewritten line by line into a new object under a fresh
  * archive id (published keys are never overwritten), and the session's
@@ -49,6 +54,7 @@ import {
 
 export const ARCHIVE_BUNDLE_TABLE = "archive_bundle";
 export const ARCHIVE_TRANSCRIPT_TABLE = "archive_transcript";
+export const CODE_CALL_ANSWER_FILES_TABLE = "code_call_answer_files";
 
 type ArchiveObject = { key: string; bytes: number; sha256: string };
 
@@ -547,6 +553,69 @@ async function scrubSessionArchive(
 }
 
 /**
+ * Scrub the files with a chat's moved code call answers. Read after the rows: a
+ * file written from a row the scrub had not reached is then listed here, and one
+ * written later is compared with the scrubbed row before it counts.
+ */
+async function scrubCodemodeAnswerFiles(
+  db: Database,
+  storage: ObjectStorage | null,
+  scope: SessionSecretRedactionScope,
+  sessionId: string,
+  input: { matchers: readonly SecretRedactionMatcher[]; dryRun: boolean },
+  counts: SecretRedactionCounts,
+): Promise<void> {
+  const chat = { ...scope, sessionId };
+  const files = await listCodemodeAnswerFiles(db, chat);
+  if (files.length === 0) return;
+  if (!storage) {
+    throw Object.assign(new Error("no object storage"), { code: "object_storage_unavailable" });
+  }
+  for (const file of files) {
+    const directory = await mkdtemp(join(tmpdir(), "opengeni-secret-redaction-"));
+    let source: WorkspaceArchiveSpool | null = null;
+    try {
+      source = await downloadWorkspaceArchiveSpool(storage, file.objectKey, {
+        bytes: file.bytes,
+        sha256: file.sha256,
+      });
+      const path = source.path;
+      let changed = 0;
+      const scrubbed = async function* () {
+        for await (const stored of readCodemodeAnswerFile(path)) {
+          const result = redactJsonText(stored.answer, stored.codec, input.matchers);
+          if (result.matches > 0) {
+            changed += 1;
+            counts.rowsMatched += 1;
+            counts.matches += result.matches;
+          }
+          yield { ...stored, answer: result.text };
+        }
+      };
+      const spool = await writeCodemodeAnswerFile(join(directory, "answers.jsonl.zst"), scrubbed());
+      if (changed === 0 || input.dryRun) continue;
+      const objectKey = codemodeAnswerObjectKey(chat, randomUUID());
+      await uploadWorkspaceArchiveSpool(storage, objectKey, spool);
+      // Replacing the key queues the old object for deletion (2292). On an
+      // error the swap may have committed, so the new object is left alone.
+      const swapped = await replaceCodemodeAnswerObject(db, chat, file, {
+        objectKey,
+        bytes: spool.byteSize,
+        sha256: spool.sha256,
+      });
+      if (!swapped) {
+        await storage.deleteObject(objectKey).catch(() => undefined);
+        throw Object.assign(new Error("file changed"), { code: "answer_file_changed" });
+      }
+      counts.rowsChanged += changed;
+    } finally {
+      await source?.dispose().catch(() => undefined);
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+}
+
+/**
  * A session listed as live may have been moved to long-term storage while its
  * rows were being scrubbed; the archive then holds rows the scrub had not yet
  * reached. Read every live session's state again so a newly archived session's
@@ -609,7 +678,26 @@ export async function runSessionSecretRedaction(
   });
   report.tables[ARCHIVE_BUNDLE_TABLE] ??= { rowsMatched: 0, rowsChanged: 0, matches: 0 };
   report.tables[ARCHIVE_TRANSCRIPT_TABLE] ??= { rowsMatched: 0, rowsChanged: 0, matches: 0 };
+  report.tables[CODE_CALL_ANSWER_FILES_TABLE] ??= { rowsMatched: 0, rowsChanged: 0, matches: 0 };
   if (input.matchers.length === 0) return report;
+  for (const session of report.sessions) {
+    const counts = emptyCounts();
+    try {
+      await scrubCodemodeAnswerFiles(db, input.storage, scope, session.sessionId, input, counts);
+    } catch (error) {
+      report.failures.push({
+        sessionId: session.sessionId,
+        table: CODE_CALL_ANSWER_FILES_TABLE,
+        code: errorCode(error),
+      });
+    }
+    if (counts.rowsMatched === 0) continue;
+    session.tables[CODE_CALL_ANSWER_FILES_TABLE] = counts;
+    const total = report.tables[CODE_CALL_ANSWER_FILES_TABLE];
+    total.rowsMatched += counts.rowsMatched;
+    total.rowsChanged += counts.rowsChanged;
+    total.matches += counts.matches;
+  }
   await refreshArchiveStates(db, scope, report, input.dryRun);
   const archived = report.sessions.filter((session) => session.archived);
   if (archived.length === 0) return report;

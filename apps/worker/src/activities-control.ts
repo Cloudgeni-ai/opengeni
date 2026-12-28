@@ -21,6 +21,7 @@ import { createSandboxLeaseActivities } from "./activities/sandbox-lease";
 import { createScheduledTaskActivities } from "./activities/scheduled-tasks/activities";
 import { createSiteAuthMaintenanceActivities } from "./activities/site-auth-maintenance";
 import { createSessionStateActivities } from "./activities/session-state";
+import { createCodeCallAnswerActivities } from "./activities/code-call-answers";
 import { createSessionArchiveActivities } from "./activities/session-archive";
 import { createSessionStorageActivities } from "./activities/session-storage";
 import { createTurnTimingProfileActivities } from "./activities/turn-timing-profiles";
@@ -47,6 +48,7 @@ export function createControlActivitiesFromServices(
     ...createSessionStateActivities(services),
     ...createSessionStorageActivities(services),
     ...createSessionArchiveActivities(services),
+    ...createCodeCallAnswerActivities(services),
     ...createScheduledTaskActivities(services),
     ...createSiteAuthMaintenanceActivities(services),
     ...createGoalActivities(services),
