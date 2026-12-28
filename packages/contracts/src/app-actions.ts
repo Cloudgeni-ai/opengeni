@@ -546,6 +546,10 @@ export function appActionNeedsCard(args: unknown): boolean {
   const call = callArguments(args);
   const entry = typeof call?.id === "string" ? findAppAction(call.id) : undefined;
   if (!entry || appActionChangeKind(args) === "delete") return true;
+  // Asking before a tool runs, or blocking it, gives nothing away. Letting it
+  // run without asking answers every later question about it.
+  if (entry.id === "updateConnectorToolPermissions")
+    return !["ask", "block"].includes(String(record(call?.body)?.permission));
   return appActionChangesState(entry) && !APP_ACTIONS_APPROVABLE_UNSEEN.has(entry.id);
 }
 

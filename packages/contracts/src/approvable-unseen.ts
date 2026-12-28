@@ -120,7 +120,7 @@ export function toolKnownToReachNobody(toolName: string): boolean {
 
 /**
  * App actions that only arrange the person's own work, by their catalog ID.
- * Their question says what they do. Reads are allowed without being listed.
+ * `appActionNeedsCard` also allows reads, and asking before a tool runs.
  */
 export const APP_ACTIONS_APPROVABLE_UNSEEN: ReadonlySet<string> = new Set([
   // Chats.
@@ -158,7 +158,6 @@ export const APP_ACTIONS_APPROVABLE_UNSEEN: ReadonlySet<string> = new Set([
   "setOrganizationSuperGrokAccountAllocator",
   "setSessionModelAccount",
   "setSuperGrokAccountAllocator",
-  // Integrations. Signing in still takes the person; the question names the tools and their approval.
+  // Connecting an account still takes the person's own sign-in.
   "startConnectionOAuth",
-  "updateConnectorToolPermissions",
 ]);

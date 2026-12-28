@@ -123,7 +123,6 @@ test("only app actions that arrange the person's own work can be approved unseen
     "updateSessionPin",
     "updateSessionArchive",
     "updateGoal",
-    "updateConnectorToolPermissions",
     "setClaudeSubscriptionAccountAllocator",
     // Reads.
     "getSession",
@@ -154,6 +153,24 @@ test("only app actions that arrange the person's own work can be approved unseen
   ])
     expect([id, needsCard(id)]).toEqual([id, true]);
   expect(appActionNeedsCard(null)).toBe(true);
+});
+
+test("letting a tool run without asking opens the card; asking before it runs doesn't", () => {
+  const needsCard = (body?: object | string) =>
+    appActionNeedsCard({ id: "updateConnectorToolPermissions", body });
+  const change = (permission: unknown, target = { target: "tools", toolNames: ["send_message"] }) =>
+    needsCard({ connectionId: "c1", ...target, permission });
+  expect([change("ask"), change("block")]).toEqual([false, false]);
+  // Back to the default may be "without asking" too.
+  expect([change("allow"), change(null), change(undefined), change("Ask ")]).toEqual([
+    true,
+    true,
+    true,
+    true,
+  ]);
+  const everyTool = { target: "default", toolNames: [] };
+  expect([change("allow", everyTool), change("ask", everyTool)]).toEqual([true, false]);
+  expect([needsCard(), needsCard("ask")]).toEqual([true, true]);
 });
 
 test("every listed app action exists, and none removes, spends, shares or gives access", () => {
