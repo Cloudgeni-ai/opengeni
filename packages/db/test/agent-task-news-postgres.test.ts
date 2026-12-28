@@ -43,6 +43,7 @@ import {
   type Turn,
   useAgentTaskChats,
 } from "./fixtures/agent-task-chats";
+import { admitOccurrence, deliverOccurrence } from "./fixtures/scheduled-occurrence";
 
 setDefaultTimeout(120_000);
 useAgentTaskChats("agent-task-news");
@@ -364,6 +365,65 @@ test("a goal's continuation brings the tasks the chat lost", async () => {
   await dropIt(asking, task!);
   const { next } = await goOn();
   expect(next?.news).toEqual([LOST]);
+});
+
+/** A run of an automation that continues the chat, queued for its next turn. */
+async function queueRun(sessionId: string) {
+  const grant = { ...world.scope, subjectId: world.bea };
+  const occurrence = await admitOccurrence(client.db, grant, sessionId);
+  await deliverOccurrence(client.db, grant, sessionId, occurrence);
+  return occurrence.task;
+}
+
+test("runs of an automation follow each other, and the next other turn hears what the chat lost", async () => {
+  const asking = await begin(lead, world.bea);
+  const [task] = await give(asking, [{ title: "One", owner: worker }]);
+  await search();
+  await end((await claim(worker))!);
+  await dropIt(asking, task!);
+  await queueRun(worker);
+  for (const last of [false, true]) {
+    const its = (await claim(worker))!;
+    expect(its.kinds).toEqual(["scheduled_occurrence"]);
+    // It takes in no other message, so none is written with its accounts.
+    expect(await messages(worker)).toEqual(["delivered"]);
+    if (!last) await queueRun(worker);
+    await end(its);
+  }
+  expect(await claim(worker)).toBeNull();
+  expect((await begin(worker)).news).toEqual([LOST]);
+});
+
+test("a run refused at its start leaves no turn for the tasks the chat lost", async () => {
+  const asking = await begin(lead);
+  const [task] = await give(asking, [{ title: "One", owner: worker }]);
+  await search();
+  await end((await claim(worker))!);
+  await dropIt(asking, task!);
+  const automation = await queueRun(worker);
+  await shared!.admin`update scheduled_tasks set status = 'paused' where id = ${automation.id}`;
+  expect(await claim(worker)).toBeNull();
+  expect((await begin(worker)).news).toEqual([LOST]);
+});
+
+test("a goal's continuation that is out of date starts no turn for the tasks the chat lost", async () => {
+  const asking = await begin(lead);
+  const [task] = await give(asking, [
+    { title: "One", owner: worker },
+    { title: "Two", owner: worker },
+  ]);
+  await search();
+  await end((await claim(worker))!);
+  await idle(worker);
+  const { action, next } = await goOn(0, worker, async () => {
+    await dropIt(asking, task!);
+    await shared!
+      .admin`update session_goals set version = version + 1 where session_id = ${worker}`;
+  });
+  expect(action).toBe("continue");
+  expect(next).toBeNull();
+  expect(await claim(worker)).toBeNull();
+  expect((await begin(worker)).news).toEqual([LOST]);
 });
 
 test("a chat private to one person gets no task in another's words", async () => {

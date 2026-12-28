@@ -264,7 +264,7 @@ export const childOf = (parent: string, child: string, startedIn: string | null 
   });
 
 /** What the chat's worker does when it finds nothing else: `next` is the turn it starts. */
-export async function goOn(pauseMs = 0, sessionId = worker) {
+export async function goOn(pauseMs = 0, sessionId = worker, meanwhile = async () => {}) {
   const { action } = await materializeGoalContinuation(client.db, {
     ...world.scope,
     sessionId,
@@ -279,6 +279,7 @@ export async function goOn(pauseMs = 0, sessionId = worker) {
     },
     prompt: () => "Go on.",
   });
+  await meanwhile();
   return { action, next: action === "continue" ? await claim(sessionId) : null };
 }
 

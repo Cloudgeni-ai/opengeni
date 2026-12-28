@@ -547,7 +547,7 @@ A mark in it says that it is news of tasks:
 - **A chat that lost a task hears it once,** in its first turn that can take it in, whoever that turn runs
   for. It starts no turn. The line holds only the number and who has the task now, not the title, which
   somebody else may have changed. What the chat gave on or dropped itself is no news to it. A run of an
-  automation takes in no other messages, so there it waits for the next turn.
+  automation takes in no other messages, so the line waits for a turn that isn't an automation's.
 - **What has no room stays news.** A turn reads at most 32,000 characters of it, about 8,000 tokens,
   and at least one task. More tasks to work on come with a turn of their own. A result is cut after 2,000
   characters, and those left out are counted, with the call that reads them.

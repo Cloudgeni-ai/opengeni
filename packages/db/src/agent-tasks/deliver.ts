@@ -613,20 +613,24 @@ export async function refreshAgentTaskNews(
       : null;
   if (its && heard) its = unheardFirst(its, heard);
   const lead = waitEnds ? await readLead(tx, session, hold) : null;
-  const reader = into
-    ? { sessionId: session.id, turnId: into }
-    : lead &&
-      (inboxOrigin(lead, session.id) ??
-        (session.executionContextTurnId
-          ? { sessionId: session.id, turnId: session.executionContextTurnId }
-          : null));
+  const origin = lead && inboxOrigin(lead, session.id);
+  const contextTurnId = into ?? (lead && session.executionContextTurnId);
+  const reader =
+    origin ?? (contextTurnId ? { sessionId: session.id, turnId: contextTurnId } : null);
+  // An automation's run takes in no other messages, so the tasks it lost wait.
+  const hearsLoss = on && lead?.kind !== "scheduled_occurrence";
   // What the chat refuses stays news, and the next search takes the task back.
   let { messages } = await writeMessages(
     tx,
     session,
     facts,
     its ?? { assignments: [], groups: [] },
-    { tasks: on ? await lostAgentTasks(tx, scope, facts, session.id) : [], reader, lead },
+    {
+      tasks: hearsLoss ? await lostAgentTasks(tx, scope, facts, session.id) : [],
+      reader,
+      // The other input's accounts go only with that input's own person.
+      lead: origin ? lead : null,
+    },
   );
   let old = unread;
   let held = false;

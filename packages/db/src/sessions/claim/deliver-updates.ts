@@ -338,17 +338,26 @@ export async function deliverPendingUpdates(
     }
     validUpdates.push(update);
   }
+  // Tasks the chat lost never start a turn: they come right after what does,
+  // which may have been rejected above.
+  const onlyLoss = (update: DeliveredUpdateRow) => {
+    const told = options.receivingTurn ? undefined : options.taskNews?.get(update.id);
+    return told !== undefined && told.assignments.length + told.groups.length === 0;
+  };
+  const starting = validUpdates.filter((update) => !onlyLoss(update));
   // Command results alone start a turn only under a held wait, and an
   // idle-containment notice never does: when every input that opened
   // the claim was rejected above, the notice waits for the next turn.
   if (
-    validUpdates.every((update) => update.kind === "background_command_result") &&
+    starting.every((update) => update.kind === "background_command_result") &&
     (options.commandOnlyMayRun === false ||
-      (options.commandOnlyMayRun === true && validUpdates.every(isPassiveCommandNotice)))
+      (options.commandOnlyMayRun === true && starting.every(isPassiveCommandNotice)))
   ) {
-    validUpdates.length = 0;
+    starting.length = 0;
   }
-  const planned = await planInboxBatch(tx, session!, validUpdates, options.receivingTurn);
+  const [first, ...rest] = starting;
+  const admitted = first ? [first, ...validUpdates.filter(onlyLoss), ...rest] : [];
+  const planned = await planInboxBatch(tx, session!, admitted, options.receivingTurn);
   const deliverable = planned.updates;
   if (deliverable.length === 0) {
     let sequence = nextSequence - 1;
