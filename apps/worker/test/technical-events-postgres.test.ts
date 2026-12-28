@@ -11,6 +11,7 @@ import {
   initializeSessionStartAtomically,
   listSessionEventPage,
   readSessionEventStorageGapEnd,
+  toPostgresLosslessJson,
   unarchiveSession,
 } from "@opengeni/db";
 import type { ObjectStorage } from "@opengeni/storage";
@@ -149,12 +150,18 @@ async function chatWithEvents(events: [string, Payload][] = ANSWER, agedDays = 2
 }
 
 async function addEvents(chat: Chat, events: [string, Payload][]): Promise<void> {
-  const list = events.map(([type, payload]) => ({ type, payload }));
+  // PostgreSQL can't hold a NUL character, so such content is stored encoded.
+  const list = events.map(([type, payload]) =>
+    JSON.stringify(payload).includes("\\u0000")
+      ? { type, payload: toPostgresLosslessJson(payload), codec: 1 }
+      : { type, payload, codec: null },
+  );
   await shared.admin`insert into session_events
-      (account_id, workspace_id, session_id, turn_id, sequence, type, payload)
+      (account_id, workspace_id, session_id, turn_id, sequence, type, payload,
+        payload_codec_version)
     select ${chat.accountId}, ${chat.workspaceId}, ${chat.sessionId}, ${chat.turnId},
       (select max(sequence) from session_events where session_id = ${chat.sessionId}) + e.n,
-      e.event ->> 'type', e.event -> 'payload'
+      e.event ->> 'type', e.event -> 'payload', (e.event ->> 'codec')::integer
     from jsonb_array_elements(${shared.admin.json(list as never)}::jsonb) with ordinality as e(event, n)
     order by e.n`;
 }
@@ -507,7 +514,7 @@ describe("old technical events of live chats", () => {
   test("a secret scrub reaches moved and compared events", async () => {
     const secret: [string, Payload][] = [
       ["agent.model.request", { phase: "failed", error: `token ${TOKEN}` }],
-      ["agent.model.request", { phase: "failed", error: `token ${TOKEN}` }],
+      ["agent.model.request", { phase: "failed", error: `\u0000 token ${TOKEN}` }],
       ["agent.model.request", { phase: "completed" }],
     ];
     const { objects, storage } = memoryStorage();

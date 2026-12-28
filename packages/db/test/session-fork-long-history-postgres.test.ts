@@ -79,7 +79,7 @@ async function longChat() {
       from session_event_cursors where session_id = ${source.id}`;
     // A few pictures are sent as notes; the last row is the message to fork at.
     await tx`insert into session_history_items
-      (account_id, workspace_id, session_id, turn_id, position, item, image_note)
+      (account_id, workspace_id, session_id, turn_id, position, item_ordered, image_note)
       select ${accountId}, ${workspaceId}, ${source.id},
         case when n = ${HISTORY_ITEMS} then ${turnId}::uuid end, n,
         jsonb_build_object('type', 'message', 'role', case when n = ${HISTORY_ITEMS} then 'user'

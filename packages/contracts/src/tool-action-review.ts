@@ -535,6 +535,8 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
       /**
        * Changes whom something reaches, or names people its rows leave out:
        * only the full card offers Approve, never the inbox or a notification.
+       * On an app action, whose question is whole in the inbox, it holds back
+       * only a notification: the action isn't known to be safe to approve there.
        */
       approveOnCard: primitives.optionalBoolean,
     })

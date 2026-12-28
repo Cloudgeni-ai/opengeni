@@ -1545,7 +1545,7 @@ describe("retained screenshot lifecycle fences", () => {
             forked_by_organization_membership_id = ${crypto.randomUUID()}
         where id = ${fork.id}`;
     });
-    await admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item)
+    await admin`insert into session_history_items (account_id, workspace_id, session_id, turn_id, position, item_ordered)
       values (${parent.accountId}, ${parent.workspaceId}, ${fork.id}, null, 0, ${admin.json(item)})`;
 
     expect(

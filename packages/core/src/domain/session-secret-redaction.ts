@@ -20,7 +20,7 @@ import {
   replaceJsonMembers,
   replaceSessionEventObject,
   sessionEventFileObjectKey,
-  sessionSecretRedactionTextColumns,
+  sessionSecretRedactionEncodedColumns,
   type JsonObjectMember,
   replaceSessionArchiveManifestForRedaction,
   scrubSessionSecretHistory,
@@ -192,7 +192,7 @@ function redactBundleLine(
     const text = line.slice(member.start, member.end);
     const result =
       member === row
-        ? redactJsonRowText(text, sessionSecretRedactionTextColumns(tableName), matchers)
+        ? redactJsonRowText(text, sessionSecretRedactionEncodedColumns(tableName), matchers)
         : redactJsonText(text, null, matchers);
     if (result.matches === 0) continue;
     matches += result.matches;
@@ -607,7 +607,7 @@ const STORED_FILE_KINDS: readonly StoredFileKind[] = [
       await writeSessionEventFile(
         target,
         (async function* () {
-          const columns = sessionSecretRedactionTextColumns("session_events");
+          const columns = sessionSecretRedactionEncodedColumns("session_events");
           for await (const stored of readSessionEventFile(source)) {
             const result = redactJsonRowText(stored.row, columns, matchers);
             found(result.matches);
