@@ -10,11 +10,21 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { ApiHttpError } from "../../http/api-error";
 import { stripCreditUsageForRelayedBrowsers } from "../../http/credit-usage-audience";
+import { registeredMethods } from "../../http/unmatched-route";
 import {
   sessionAuthorizationHttpError,
   sessionAuthorizationOperationForHttp,
 } from "./http-responses";
 import type { SessionRouteDeps, SessionRouteHelpers } from "./route-context";
+
+/** Session resources that clients probe with HEAD, which none of them supports. */
+const HEAD_REFUSED_SUFFIXES: ReadonlySet<string> = new Set([
+  "",
+  "/events",
+  "/goal",
+  "/composer-draft",
+  "/queue",
+]);
 
 export function registerSessionAccessMiddleware(
   app: Hono,
@@ -39,16 +49,26 @@ export function registerSessionAccessMiddleware(
     if (!z.string().uuid().safeParse(sessionId).success) {
       throw new HTTPException(404, { message: "session not found" });
     }
-    const operation = sessionAuthorizationOperationForHttp(
-      c.req.method,
-      new URL(c.req.url).pathname,
-      sessionId,
-    );
+    const pathname = new URL(c.req.url).pathname;
+    const operation = sessionAuthorizationOperationForHttp(c.req.method, pathname, sessionId);
     if (operation === "session.stream.read") {
       await next();
       return;
     }
     if (!operation) {
+      // Hono routes HEAD to the GET handler, so the unmatched-route guard lets
+      // it through. The sign-in and workspace gates have already run. Decided
+      // from the path alone, before any session lookup, so the answer says
+      // nothing about whether the session exists.
+      const marker = `/sessions/${sessionId}`;
+      const suffix = pathname.slice(pathname.indexOf(marker) + marker.length);
+      if (c.req.method === "HEAD" && HEAD_REFUSED_SUFFIXES.has(suffix)) {
+        const allow = registeredMethods(app, pathname).join(", ");
+        c.header("allow", allow);
+        throw new HTTPException(405, {
+          message: `Method HEAD is not supported for this resource. Allowed: ${allow}.`,
+        });
+      }
       throw sessionAuthorizationHttpError(new SessionAuthorizationUnavailableError());
     }
     if (operation === "session.visibility.write" || operation === "session.fork.create") {
