@@ -446,11 +446,16 @@ async function performCapabilityActionUntracked(
   if (action.type === "reconnect_api_key") {
     if (action.connectionId) {
       // The existing row went inactive - rewrite its credential and
-      // reactivate it in place; the installation ref already points at it.
-      await client.updateConnection(workspaceId, action.connectionId, {
-        credential: { headers: action.headers },
-        status: "active",
-      });
+      // reactivate it in place; the installation ref already points at it. A
+      // personal account lives in the workspace it was added in.
+      await client.updateConnection(
+        action.connectionWorkspaceId ?? workspaceId,
+        action.connectionId,
+        {
+          credential: { headers: action.headers },
+          status: "active",
+        },
+      );
     } else {
       // The row was deleted - mint a fresh connection and re-enable the
       // installation against it (enable upserts the installation config). Domain

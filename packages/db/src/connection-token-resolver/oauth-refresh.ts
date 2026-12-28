@@ -601,6 +601,11 @@ export type ConnectionCredentialForBroker = {
   /** The connection's saved diagnostic, such as an MCP destination refusal. */
   lastError?: string | null;
   /**
+   * A person added it in a workspace of their own, so there is someone who can
+   * reconnect it here. Absent or false for one an embedding product set up.
+   */
+  addedByPerson?: boolean;
+  /**
    * The OAuth client its refresh authenticates with (connection-oauth-client.ts).
    * Null or absent on rows saved before it existed.
    */
