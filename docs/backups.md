@@ -379,10 +379,11 @@ point, explicitly quiesce writers and use the deployment's recovery procedure.
 With versioning on, a file that Opengeni deletes or replaces leaves an old
 version in the bucket. That is what lets a restored database find its files
 again. It also means the content of deleted files can still be recovered by
-storage administrators, and on Azure and Google Cloud by anyone holding the
-app's own storage credential, until the version and any soft-deleted copy of it
-are gone. Without versioning, and without the provider's soft delete, a deleted
-file is gone at once.
+storage administrators, and by anyone holding the app's own storage credential
+on Azure and Google Cloud, or on S3 and MinIO if that credential may read object
+versions, until the version and any soft-deleted copy of it are gone. Without
+versioning, and without the provider's soft delete, a deleted file is gone at
+once.
 
 The [AWS](../deploy/terraform/aws/README.md#old-file-versions),
 [Azure](../deploy/terraform/azure/README.md#old-file-versions) and
@@ -460,8 +461,13 @@ the copies harmless. Then remove every old version of the file:
   version by its version ID, then turn both settings back on. Accounts that
   allow permanent delete can remove soft-deleted versions directly instead.
 
+Then list the file's versions again, including soft-deleted ones, to confirm
+what is left.
+
 While soft delete is off, anything else that removes an old version removes it
-for good. Terraform puts the settings back at its next apply.
+for good. The Azure module puts both settings back at its next apply. On Google
+Cloud, and on storage you manage yourself, restore them by hand: the Google Cloud
+module doesn't manage soft delete, so its plan won't show that it is off.
 
 ### Archived chats need object storage
 
