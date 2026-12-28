@@ -1248,7 +1248,6 @@ export function registerOrganizationAgentRoutes(app: Hono, deps: ApiRouteDeps): 
         limit: query.limit ?? 500,
         direction: "after",
         payloadMode: "full",
-        toolOutputPreview: true,
         defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES,
       }),
     );
