@@ -1,5 +1,6 @@
 import {
   codexRealtimeFailureCode,
+  codexRealtimeRefusal,
   type CodexRealtimeFailureCode,
   type CodexRealtimeMicrophoneErrorCode,
   type SessionRealtimeControllerSnapshot,
@@ -114,6 +115,24 @@ export function realtimeFailureText(
   }
 }
 
+/**
+ * {@link realtimeFailureText}, but a used-up allowance keeps the server's text
+ * unless the host has its own words: it says whose limit it is and when it resets.
+ */
+function failureTextWithDetail(
+  t: OpenGeniText,
+  code: CodexRealtimeFailureCode,
+  surface: MicrophoneFailureSurface,
+  serverText: string | undefined,
+): string {
+  const text = realtimeFailureText(t, code, surface);
+  return code === "allowance_exhausted" &&
+    serverText &&
+    text === englishMessages["realtime.startFailure.usageLimitReached"]
+    ? serverText
+    : text;
+}
+
 const UNAVAILABLE_MESSAGE_KEYS = {
   insufficient_credits: "realtime.startFailure.insufficientCredits",
   allowance_exhausted: "realtime.startFailure.usageLimitReached",
@@ -208,7 +227,9 @@ export function realtimeErrorText(
   if (!snapshot.error) return null;
   const microphone = realtimeMicrophoneFailureCode(snapshot.microphone);
   if (microphone) return realtimeMicrophoneFailureText(t, microphone, surface);
-  if (snapshot.failureCode) return realtimeFailureText(t, snapshot.failureCode, surface);
+  if (snapshot.failureCode) {
+    return failureTextWithDetail(t, snapshot.failureCode, surface, snapshot.error);
+  }
   return snapshot.status === "error" && snapshot.failureCode === null
     ? t("realtime.startFailure.generic")
     : snapshot.error;
@@ -228,7 +249,7 @@ export function realtimeStartFailureText(
   const microphone = realtimeMicrophoneFailureCode(error);
   if (microphone) return realtimeMicrophoneFailureText(t, microphone, surface);
   const code = codexRealtimeFailureCode(error);
-  if (code) return realtimeFailureText(t, code, surface);
+  if (code) return failureTextWithDetail(t, code, surface, codexRealtimeRefusal(error)?.message);
   if (
     !(error instanceof Error) ||
     !error.message ||

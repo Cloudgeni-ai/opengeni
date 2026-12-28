@@ -212,24 +212,32 @@ describe("voice call start failures read in the host's words, never the server's
     expect(realtimeStartFailureText(en, "not an error", "app")).toBe(generic);
   });
 
-  test("a used-up allowance reads in the host's words", () => {
+  test("a used-up allowance reads in the host's words, otherwise with the server's detail", () => {
+    const message =
+      "The workspace usage allowance is exhausted. It resets at 2027-01-01 00:00 UTC.";
     const refused = new OpenGeniAllowanceExhaustedError(
       402,
       JSON.stringify({
         code: "allowance_exhausted",
-        message: "The member usage allowance is exhausted.",
-        scope: "member",
-        resetsAt: null,
+        message,
+        scope: "workspace",
+        resetsAt: "2027-01-01T00:00:00.000Z",
       }),
     );
     const nb = createOpenGeniText({
       locale: "nb",
       messages: { "realtime.startFailure.usageLimitReached": "Bruksgrensen er nådd." },
     });
+    const snapshot = {
+      error: message,
+      microphone: "inactive",
+      status: "error",
+      failureCode: "allowance_exhausted",
+    } as const;
     expect(realtimeStartFailureText(nb, refused, "browser")).toBe("Bruksgrensen er nådd.");
-    expect(realtimeStartFailureText(en, refused, "browser")).toBe(
-      "You've reached the usage limit for voice calls.",
-    );
+    expect(realtimeErrorText(nb, snapshot, "browser")).toBe("Bruksgrensen er nådd.");
+    expect(realtimeStartFailureText(en, refused, "browser")).toBe(message);
+    expect(realtimeErrorText(en, snapshot, "browser")).toBe(message);
   });
 
   test("an unavailable voice model reads in the host's words, otherwise the server's", () => {
