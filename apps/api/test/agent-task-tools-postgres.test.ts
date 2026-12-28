@@ -83,7 +83,7 @@ test("a chat gives a task, its owner finishes it, and the chat that asked hears"
   expect((await claim(lead))!.news.join("\n")).toContain("It is 443.");
 });
 
-test("a refusal and a turn that was replaced change nothing and say so", async () => {
+test("a refusal and a turn that has ended change nothing", async () => {
   const turn = await begin(lead);
   const { set, read } = toolsOf(turn);
   expect(
@@ -92,9 +92,9 @@ test("a refusal and a turn that was replaced change nothing and say so", async (
   expect(await read({})).not.toContain("Fine");
   await refusal(read({ task: "7" }));
   await end(turn);
-  expect(await refusal(set({ tasks: [{ title: "Too late" }] }))).toBe(
-    "The calling turn was replaced before the tasks were saved.",
-  );
+  // A turn that has ended is refused before the tool, like in every other tool.
+  await expect(set({ tasks: [{ title: "Too late" }] })).rejects.toThrow("access denied");
+  expect(await toolsOf(await begin(lead)).read({})).not.toContain("Too late");
 });
 
 test("an embedding product decides which chats a task may reach and be read from", async () => {
@@ -102,9 +102,11 @@ test("an embedding product decides which chats a task may reach and be read from
   await toolsOf(await begin(other, world.bea)).set({ tasks: [{ title: "Theirs" }] });
   const asked: string[] = [];
   const host: SessionAuthorizationPort = {
-    authorizeSession: async ({ operation, sessionId }) => {
+    authorizeSession: async ({ operation, target }) => {
       asked.push(operation);
-      return sessionId === lead ? { allowed: true } : { allowed: false, reason: "forbidden" };
+      return target.sessionId === lead
+        ? { allowed: true }
+        : { allowed: false, reason: "forbidden" };
     },
     resolveListScope: async () => ({ kind: "all" }),
   };
