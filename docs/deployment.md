@@ -2862,11 +2862,6 @@ process, a new request to it gets
 lookup. A signed-in verification resend still sends before answering and gets
 the coded delivery errors.
 
-Signing in with an unconfirmed email says to confirm it, so signing up with an
-address and then signing in reveals whether it already had an account. This is
-an accepted, low risk; reopen it only if production data shows it used to
-discover accounts at scale.
-
 Email sign-up works the same way when email verification is required (every
 managed deployment except local, unless `OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION`
 turns it off). After the refusals that don't depend on the address (allowed
@@ -2885,6 +2880,8 @@ creation fails for another reason, such as a database error, gets the same
 answer and no email, where it used to get an error.
 A reserved `.invalid` address, which reaches no one, is still refused in the
 request.
+Signing in with an unconfirmed email asks the person to confirm it, which can
+hint that an address has an account; that is an accepted, low risk.
 
 ### Durable invited-user email delivery (0351)
 

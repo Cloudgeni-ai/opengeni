@@ -406,12 +406,15 @@ exactly their access, and each change waits for them to confirm it in the chat.
   workspace list, API keys and service accounts (never their secret), organization
   settings and policies, connectors, webhooks, model providers, usage, and
   Console. Console covers every workspace, not only the chat's: its summary,
-  workspaces, audit log, API keys, member roles and settings, and its chats
-  with their events. Console never shows "Only me" chats. Workspace routes
+  workspaces, audit log, API keys, member roles and settings, and the chats of
+  managed workspaces with their events, as far as the organization's review
+  level allows. That includes the private chats of an embedding product's end
+  users, but never the "Only me" chats of Opengeni accounts. Workspace routes
   themselves (`/v1/workspaces/:workspaceId/…`) read only the chat's workspace.
-  - A message sent with a personal key or connected agent limited to selected
-    workspaces never passes on organization administration, so its turn
-    can't read Console or anything else that needs it.
+  - In a chat without full access, a message sent with a personal key or
+    connected agent limited to selected workspaces can't read Console,
+    webhooks, the credential provider or the organization's list of chats. It
+    can still read the rest.
   - A member's Console role counts only in the app itself, never in a chat.
   - An owner or admin turns all of this off with "Actions in chat" (below).
 - A change shows the person the ordinary in-chat approval card with a plain
@@ -656,8 +659,10 @@ The public OAuth authorization server is deliberately narrow: public dynamic
 client registration, authorization-code grant with mandatory PKCE S256, exact
 RFC 8707 resource binding to one workspace MCP/Docs/Files resource, scope
 `mcp:access`, opaque 15-minute access tokens, and rotating 30-day refresh
-tokens. A person approves or declines it, signed in to the app or through a
-product that embeds Opengeni; an API key, personal key or agent can't. OAuth
+tokens. A person approves or declines it, signed in to the app or as an
+external user of a product that embeds Opengeni (its organization key names
+them); an API key on its own, a personal key, an agent or a host-issued
+delegated token can't. OAuth
 tokens are accepted only by MCP routes and never become REST credentials.
 OAuth consent grants MCP access; it does not silently satisfy a tool's separate
 one-shot human-approval classification. HTTP/SDK approval capabilities bind a

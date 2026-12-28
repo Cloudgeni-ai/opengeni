@@ -1224,7 +1224,11 @@ describe("approving an outside client's sign-in to a workspace", () => {
   const callback = "https://client.example/callback";
   const refusal = "Only a signed-in person can approve or decline this sign-in";
   let clientId: string;
-  const page = async (headers: Record<string, string>, workspaceId = inside) => {
+  const page = async (
+    headers: Record<string, string>,
+    workspaceId = inside,
+    stamp?: (request: Request) => void,
+  ) => {
     const query = new URLSearchParams({
       response_type: "code",
       scope: MCP_OAUTH_SCOPE,
@@ -1235,7 +1239,9 @@ describe("approving an outside client's sign-in to a workspace", () => {
       resource: `${origin}/v1/workspaces/${workspaceId}/mcp`,
       state: "state",
     });
-    const response = await app.request(`/oauth/authorize?${query}`, { headers });
+    const request = new Request(`${origin}/oauth/authorize?${query}`, { headers });
+    stamp?.(request);
+    const response = await app.fetch(request);
     const text = await response.text();
     return { status: response.status, text, request: /ogmcp_req_[A-Za-z0-9_-]+/.exec(text)?.[0] };
   };
@@ -1320,6 +1326,22 @@ describe("approving an outside client's sign-in to a workspace", () => {
   }, 60_000);
 
   test("a signed-in person approves and declines", async () => {
+    // The same person's agent, connected or in their chat, doesn't.
+    for (const personInChat of [false, true]) {
+      const opened = await page({}, inside, (request) =>
+        stampDelegatedHumanAuthorization(
+          request,
+          {
+            organizationId,
+            subjectId: owner.subjectId,
+            permissions: [...FULL],
+            workspaceScope: { kind: "all" },
+          },
+          { personInChat },
+        ),
+      );
+      expect([opened.status, opened.text.includes(refusal)], opened.text).toEqual([403, true]);
+    }
     for (const [decision, answer] of [
       ["approve", "code="],
       ["deny", "error=access_denied"],
