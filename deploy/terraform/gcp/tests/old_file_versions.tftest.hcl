@@ -43,6 +43,12 @@ run "a_window_that_is_not_a_whole_number_is_refused" {
   expect_failures = [var.object_storage]
 }
 
+run "a_window_longer_than_a_year_is_refused" {
+  command = plan
+  variables { object_storage = { mode = "managed", old_version_retention_days = 366 } }
+  expect_failures = [var.object_storage]
+}
+
 run "a_window_without_versioning_is_refused" {
   command = plan
   variables { object_storage = { mode = "managed", versioning_enabled = false, old_version_retention_days = 14 } }

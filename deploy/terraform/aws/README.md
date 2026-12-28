@@ -89,8 +89,9 @@ object_storage = {
 Choose a window at least as long as the oldest database copy you may restore,
 because a restored database names files that existed then. The plan refuses a
 window shorter than the managed database's own backup retention. It can't see
-an external database, or copies the [backup runner](../../../docs/backups.md)
-keeps, so check those yourself.
+an external database, manual or final snapshots, or copies the
+[backup runner](../../../docs/backups.md) keeps, so check those yourself. Allow
+extra days for the recovery itself.
 
 S3 counts from when a version was deleted or replaced, and its removal is
 permanent. On the first run it also removes every version already older than

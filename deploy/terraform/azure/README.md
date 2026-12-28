@@ -728,8 +728,9 @@ object_storage = {
 Choose a window at least as long as the oldest database copy you may restore,
 because a restored database names files that existed then. The plan refuses a
 window shorter than the managed database's own backup retention. It can't see
-an external database, or copies the [backup runner](../../../docs/backups.md)
-keeps, so check those yourself.
+an external database, long-term backups or on-demand backups, or copies the
+[backup runner](../../../docs/backups.md) keeps, so check those yourself. Allow
+extra days for the recovery itself.
 
 Azure measures a version's age from when it was written, not from when it was
 deleted, so a rule set to the whole window could remove an old file a day after
@@ -750,9 +751,16 @@ holds a single management policy: if yours already has one, import it as
 `azurerm_storage_management_policy.old_versions[0]` and add its rules to this
 module, or the apply fails.
 
+A version keeps the soft-delete expiry it got when it was removed. To lengthen
+the window, raise it first, and raise database retention only once the added
+days have passed.
+
 Clearing the setting removes the policy and returns soft delete to
-`delete_retention_days`. Versions already in soft delete keep the expiry they
-were given.
+`delete_retention_days`. A policy run that has already started still finishes,
+and what it removes then gets only that shorter time. To keep the full window,
+clear the setting in two steps: set `delete_retention_days` to the old window
+in the same apply that clears `old_version_retention_days`, then lower it in a
+later apply, at least 24 hours after the policy is gone.
 
 See [recovering a file](../../../docs/backups.md#old-file-versions).
 

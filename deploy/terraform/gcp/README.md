@@ -81,8 +81,9 @@ object_storage = {
 Choose a window at least as long as the oldest database copy you may restore,
 because a restored database names files that existed then. The plan refuses a
 window shorter than the managed database's own backup retention. It can't see
-an external database, or copies the [backup runner](../../../docs/backups.md)
-keeps, so check those yourself.
+an external database, on-demand or final backups, or copies the
+[backup runner](../../../docs/backups.md) keeps, so check those yourself. Allow
+extra days for the recovery itself.
 
 Cloud Storage counts from when a version was deleted or replaced. A removed
 version then stays in the bucket's soft delete, seven days unless you changed

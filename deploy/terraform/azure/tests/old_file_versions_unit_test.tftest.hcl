@@ -120,6 +120,10 @@ run "a_window_moves_old_versions_into_soft_delete_for_that_long" {
     error_message = "The rule must be limited to the files container."
   }
   assert {
+    condition     = one(azurerm_storage_management_policy.old_versions[0].rule).enabled && one(one(azurerm_storage_management_policy.old_versions[0].rule).filters).blob_types == toset(["blockBlob"])
+    error_message = "The rule must be on and cover the block blobs Opengeni writes."
+  }
+  assert {
     condition     = one(one(one(azurerm_storage_management_policy.old_versions[0].rule).actions).version).delete_after_days_since_creation == 1 && length(one(one(azurerm_storage_management_policy.old_versions[0].rule).actions).base_blob) == 0 && length(one(one(azurerm_storage_management_policy.old_versions[0].rule).actions).snapshot) == 0
     error_message = "The rule must act on old versions only, never on current files."
   }
@@ -140,6 +144,12 @@ run "a_window_shorter_than_seven_days_is_refused" {
 run "a_window_that_is_not_a_whole_number_is_refused" {
   command = plan
   variables { object_storage = { mode = "managed", old_version_retention_days = 14.5 } }
+  expect_failures = [var.object_storage]
+}
+
+run "a_window_longer_than_a_year_is_refused" {
+  command = plan
+  variables { object_storage = { mode = "managed", old_version_retention_days = 366 } }
   expect_failures = [var.object_storage]
 }
 

@@ -50,6 +50,10 @@ run "a_window_expires_old_versions_only" {
     error_message = "The setting must expire old versions after the window."
   }
   assert {
+    condition     = length(aws_s3_bucket_lifecycle_configuration.files[0].rule[1].filter) == 1 && length(aws_s3_bucket_lifecycle_configuration.files[0].rule[1].filter[0].tag) == 0 && length(aws_s3_bucket_lifecycle_configuration.files[0].rule[1].filter[0].and) == 0
+    error_message = "The rule must not be limited to tagged files."
+  }
+  assert {
     condition     = one(aws_s3_bucket_lifecycle_configuration.files[0].rule[1].expiration).expired_object_delete_marker
     error_message = "The rule must also clear a delete marker that has no old version left."
   }
@@ -64,6 +68,12 @@ run "a_window_shorter_than_seven_days_is_refused" {
 run "a_window_that_is_not_a_whole_number_is_refused" {
   command = plan
   variables { object_storage = { mode = "managed", old_version_retention_days = 14.5 } }
+  expect_failures = [var.object_storage]
+}
+
+run "a_window_longer_than_a_year_is_refused" {
+  command = plan
+  variables { object_storage = { mode = "managed", old_version_retention_days = 366 } }
   expect_failures = [var.object_storage]
 }
 

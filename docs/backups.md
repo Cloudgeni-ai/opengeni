@@ -389,8 +389,10 @@ modules can remove old versions after a recovery window
 (`object_storage.old_version_retention_days`). It is unset by default, which
 keeps every version. For storage you manage yourself, set the rule on the
 bucket. Make the window at least as long as the oldest database copy you may
-restore, including the snapshots this backup runner keeps, plus the time a
-recovery takes. The first run removes every version that is already past it.
+restore, including manual database snapshots and those this backup runner keeps,
+plus the time a recovery takes. On S3, Google Cloud and MinIO the first run
+removes every version that is already past it; on Azure existing versions get
+the full window.
 
 | Storage | Rule |
 | --- | --- |
@@ -404,13 +406,21 @@ recovery takes. The first run removes every version that is already past it.
 existing rules, so start from the current ones. Limit the rule to Opengeni's
 files if the bucket or account holds anything else.
 
-To recover a file, copy its old version over the current name:
+To recover a file, make its old version the current one again:
 
 ```sh
-# Amazon S3 and MinIO (add --endpoint-url for MinIO)
+# Amazon S3 and MinIO (add --endpoint-url for MinIO). Lists versions and
+# delete markers.
 aws s3api list-object-versions --bucket "$BUCKET" --prefix "$KEY"
+# Deleted file: remove its latest delete marker. Check the ID: with a version's
+# ID, this command permanently deletes that version.
+aws s3api delete-object --bucket "$BUCKET" --key "$KEY" --version-id "$DELETE_MARKER_ID"
+# Replaced file, up to 5 GB. URL-encode special characters in --copy-source.
 aws s3api copy-object --bucket "$BUCKET" --key "$KEY" \
   --copy-source "$BUCKET/$KEY?versionId=$VERSION_ID"
+# Replaced file over 5 GB: download the version and upload it again.
+aws s3api get-object --bucket "$BUCKET" --key "$KEY" --version-id "$VERSION_ID" ./recovered
+aws s3 cp ./recovered "s3://$BUCKET/$KEY"
 
 # Google Cloud Storage. Once the rule has removed the version, find it with
 # `ls --soft-deleted` and bring it back with `gcloud storage restore`.
