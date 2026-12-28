@@ -56,41 +56,58 @@ CREATE TABLE session_event_storage (
 );
 COMMENT ON TABLE session_event_storage IS 'How far a chat''s old technical events have been written to files.';
 
+ALTER TABLE session_event_files ENABLE ROW LEVEL SECURITY;
+ALTER TABLE session_event_files FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON session_event_files
+  USING (opengeni_private.workspace_rls_visible(account_id, workspace_id))
+  WITH CHECK (opengeni_private.workspace_rls_visible(account_id, workspace_id));
+CREATE POLICY session_visibility_isolation ON session_event_files AS RESTRICTIVE
+  USING (session_reference_visible(account_id, workspace_id, session_id))
+  WITH CHECK (session_reference_visible(account_id, workspace_id, session_id));
+
+ALTER TABLE session_event_storage ENABLE ROW LEVEL SECURITY;
+ALTER TABLE session_event_storage FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON session_event_storage
+  USING (opengeni_private.workspace_rls_visible(account_id, workspace_id))
+  WITH CHECK (opengeni_private.workspace_rls_visible(account_id, workspace_id));
+CREATE POLICY session_visibility_isolation ON session_event_storage AS RESTRICTIVE
+  USING (session_reference_visible(account_id, workspace_id, session_id))
+  WITH CHECK (session_reference_visible(account_id, workspace_id, session_id));
+
+DO $grants$
+DECLARE
+  application_role text;
+BEGIN
+  REVOKE ALL ON TABLE session_event_files, session_event_storage FROM PUBLIC;
+  FOR application_role IN
+    SELECT r.rolname
+    FROM jsonb_array_elements_text(
+      coalesce(nullif(current_setting('opengeni.migration_application_roles', true), ''), '[]')::jsonb
+    ) configured(value)
+    JOIN pg_roles r ON r.rolname = configured.value
+    UNION SELECT 'opengeni_app' WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'opengeni_app')
+  LOOP
+    EXECUTE format('REVOKE ALL ON TABLE session_event_files, session_event_storage FROM %I', application_role);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE session_event_files, session_event_storage TO %I', application_role);
+  END LOOP;
+END
+$grants$;
+
 DO $migration$
 DECLARE
   owner_role name;
-  application_role text;
-  created text;
 BEGIN
   SELECT pg_catalog.pg_get_userbyid(routine.proowner) INTO STRICT owner_role
   FROM pg_catalog.pg_proc routine
   WHERE routine.oid = 'opengeni_private.maintenance_claim_active(text,text)'::regprocedure;
-
-  FOREACH created IN ARRAY ARRAY['session_event_files', 'session_event_storage'] LOOP
-    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', created);
-    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', created);
-    EXECUTE format('CREATE POLICY workspace_isolation ON %I '
-      'USING (opengeni_private.workspace_rls_visible(account_id, workspace_id)) '
-      'WITH CHECK (opengeni_private.workspace_rls_visible(account_id, workspace_id))', created);
-    EXECUTE format('CREATE POLICY session_visibility_isolation ON %I AS RESTRICTIVE '
-      'USING (session_reference_visible(account_id, workspace_id, session_id)) '
-      'WITH CHECK (session_reference_visible(account_id, workspace_id, session_id))', created);
-    EXECUTE format('CREATE POLICY zz_maintenance_claim_select ON %I FOR SELECT TO %I '
-      'USING ((SELECT opengeni_private.maintenance_claim_active((CURRENT_USER)::text, %L::text)))',
-      created, owner_role, format('select:%I.%I', current_schema(), created));
-    EXECUTE format('REVOKE ALL ON TABLE %I FROM PUBLIC', created);
-    FOR application_role IN
-      SELECT DISTINCT r.rolname::text
-      FROM jsonb_array_elements_text(
-        coalesce(nullif(current_setting('opengeni.migration_application_roles', true), ''), '[]')::jsonb
-      ) configured(value)
-      JOIN pg_roles r ON r.rolname = configured.value
-      UNION SELECT 'opengeni_app' WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'opengeni_app')
-    LOOP
-      EXECUTE format('REVOKE ALL ON TABLE %I FROM %I', created, application_role);
-      EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I TO %I', created, application_role);
-    END LOOP;
-  END LOOP;
+  EXECUTE pg_catalog.format(
+    'CREATE POLICY zz_maintenance_claim_select ON session_event_files FOR SELECT TO %I '
+    'USING ((SELECT opengeni_private.maintenance_claim_active((CURRENT_USER)::text, %L::text)))',
+    owner_role, pg_catalog.format('select:%I.session_event_files', current_schema()));
+  EXECUTE pg_catalog.format(
+    'CREATE POLICY zz_maintenance_claim_select ON session_event_storage FOR SELECT TO %I '
+    'USING ((SELECT opengeni_private.maintenance_claim_active((CURRENT_USER)::text, %L::text)))',
+    owner_role, pg_catalog.format('select:%I.session_event_storage', current_schema()));
 END
 $migration$;
 
