@@ -244,6 +244,7 @@ describe("chat switcher", () => {
     archived: false,
     parentId: null,
     parentTitle: null,
+    scheduledTaskId: null,
     row: null,
     readAt: 0,
     ...extra,
@@ -437,7 +438,7 @@ describe("sub-agent chats in the chat directory", () => {
     expect(listsAsTopLevel({ parentId: "lead", pinned: true })).toBe(true);
   });
 
-  test("an opened sub-agent chat keeps its parent across reloads", () => {
+  test("an opened chat keeps its parent, or its automation, across reloads", () => {
     const stored = new Map<string, string>();
     const storage = {
       getItem: (name: string) => stored.get(name) ?? null,
@@ -469,6 +470,19 @@ describe("sub-agent chats in the chat directory", () => {
       expect(record.parentId).toBe("lead");
       expect(listsAsTopLevel(record)).toBe(false);
       expect(chatParentTitle(readChatDirectory(reloaded, "w").rows, record)).toBe("Release lead");
+      // A run keeps its automation too, so Home still shows it as that one row.
+      recordChatVisit(
+        subject,
+        row("run", {
+          scheduledTaskId: "task",
+          createdBy: { kind: "service", subjectId: "scheduler" },
+        } as Partial<SessionListRow>),
+      );
+      const later = `subagent-${crypto.randomUUID()}`;
+      stored.set(`opengeni.recentChats.${later}`, stored.get(`opengeni.recentChats.${subject}`)!);
+      const rows = readChatDirectory(later, "w").rows;
+      expect(rows.get("run")!.scheduledTaskId).toBe("task");
+      expect(rows.get("worker")!.scheduledTaskId).toBeNull();
     } finally {
       scope.window = previous;
     }

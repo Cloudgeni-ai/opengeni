@@ -7,6 +7,7 @@ import {
   groupSessionsForRail,
   homeSessionSections,
   isEffectivelyRunning,
+  recentHomeEntryKey,
   recentSessionModelPresentation,
   recentSessionStatus,
   recentSessionsForHome,
@@ -196,6 +197,97 @@ describe("session-list-model", () => {
         (row) => row.id,
       ),
     ).toEqual(["r", "a"]);
+  });
+
+  const run = (id: string, overrides: Partial<Session> = {}) =>
+    session(id, {
+      scheduledTaskId: "task",
+      createdBy: { kind: "service", subjectId: "scheduler" },
+      ...overrides,
+    } as Partial<Session>);
+  const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString();
+
+  test("home shows one row per automation, so frequent runs never push out the person's chats", () => {
+    const runs = Array.from({ length: 20 }, (_, index) =>
+      run(`run-${index}`, { updatedAt: minutesAgo(index * 5) }),
+    );
+    const mine = ["a", "b", "c"].map((id, index) =>
+      session(id, { updatedAt: minutesAgo(300 + index) }),
+    );
+    const home = recentSessionsForHome(englishText, [...runs, ...mine], [], 6, now);
+    expect(home.map((row) => row.id)).toEqual(["run-0", "a", "b", "c"]);
+    // The server sent no count: the loaded runs are a minimum.
+    expect(home[0]!.scheduledRuns).toEqual({ count: 20, truncated: true });
+    expect(
+      homeSessionSections(englishText, [...runs, ...mine], [], 15, now).recent.map((row) => row.id),
+    ).toEqual(["run-0", "a", "b", "c"]);
+  });
+
+  test("an automation's row keeps the server's count, or says it is a minimum", () => {
+    const folded = run("new", {
+      updatedAt: minutesAgo(1),
+      scheduledRuns: { count: 40 },
+    } as Partial<Session>);
+    const older = run("old", { updatedAt: minutesAgo(6) });
+    const count = (rows: Session[]) =>
+      recentSessionsForHome(englishText, rows, [], 6, now)[0]!.scheduledRuns;
+    expect(count([folded])).toEqual({ count: 40 });
+    expect(count([folded, older])).toEqual({ count: 40 });
+    const undercounted = { ...folded, scheduledRuns: { count: 1 } } as Session;
+    expect(count([undercounted, older])).toEqual({ count: 2, truncated: true });
+    // One run is an ordinary row.
+    expect(recentSessionsForHome(englishText, [older], [], 6, now)).toEqual([older]);
+  });
+
+  test("a chat started by hand and a pinned run stay rows of their own", () => {
+    const pinnedRun = run("pinned", {
+      pinned: true,
+      scheduledRuns: { count: 9 },
+    } as Partial<Session>);
+    const rows = [
+      run("run-1", { updatedAt: minutesAgo(1) }),
+      run("run-2", { updatedAt: minutesAgo(2) }),
+      session("mine", { updatedAt: minutesAgo(3) }),
+      pinnedRun,
+    ];
+    const home = homeSessionSections(englishText, rows, [pinnedRun], 15, now);
+    // Its automation's count belongs to the automation's row.
+    expect(home.pinned.map((row) => [row.id, row.scheduledRuns])).toEqual([["pinned", undefined]]);
+    expect(home.recent.map((row) => [row.id, row.scheduledRuns?.count])).toEqual([
+      ["run-1", 2],
+      ["mine", undefined],
+    ]);
+  });
+
+  test("opened runs show as their automation's one row, where the person left it", () => {
+    const folded = run("new", {
+      updatedAt: minutesAgo(1),
+      scheduledRuns: { count: 40 },
+    } as Partial<Session>);
+    const mine = session("mine", { updatedAt: minutesAgo(3) });
+    const openedRun = (id: string, scheduledTaskId: string) => ({
+      id,
+      title: id,
+      openedAt: now.getTime(),
+      scheduledTaskId,
+    });
+    const entries = recentSessionsWithOpened(
+      englishText,
+      [folded, mine],
+      [],
+      [
+        { id: "mine", title: "mine", openedAt: now.getTime() },
+        openedRun("old-1", "task"),
+        openedRun("old-2", "task"),
+        openedRun("elsewhere", "other-task"),
+      ],
+      6,
+      now,
+    );
+    expect(
+      entries.map((entry) => (entry.kind === "session" ? entry.session.id : `~${entry.chat.id}`)),
+    ).toEqual(["mine", "new", "~elsewhere"]);
+    expect(new Set(entries.map(recentHomeEntryKey)).size).toBe(3);
   });
 
   test("status dot: background commands read as running", () => {
