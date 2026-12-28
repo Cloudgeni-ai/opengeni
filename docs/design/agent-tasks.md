@@ -1169,9 +1169,11 @@ work then meets every bar.
 
 ### Staged work
 
-About ten fixed pieces of work are done with tasks and without, in throwaway chats on one fixed
+Exactly ten fixed pieces of work are done with tasks and without, in throwaway chats on one fixed
 model, from the same files and the same first message. They include an owner that is stopped
-halfway, a compaction, a changed request and a "done" that is wrong. This is where the two ways meet
+halfway, a compaction, a changed request and a "done" that is wrong, and also ordinary pieces such as one small fix given to one
+worker. The pieces and their hidden checks are written down before the first of the 60 runs below, and none
+is swapped afterwards. This is where the two ways meet
 the same conditions, which real work never gives. Each piece has checks of its result that the chats
 don't see. A run passes when all its checks do, no work is lost, and none is done twice by two owners.
 
@@ -1185,14 +1187,16 @@ stops there. The eight runs are left out of the result, since they are seen firs
 Both of these must hold before a real chat gets tasks:
 
 1. **Tasks work.** Every piece passes in at least two of its three runs with tasks, and none fails because
-   of a fault in tasks. Such a fault is corrected, and all the runs of that piece are done again.
+   of a fault in tasks. Such a fault is corrected, and all the runs of that piece are done again, both ways.
+   The result says how many corrections were made, and that the other pieces ran before them.
 2. **There is a clear gain,** in one of two ways:
    - **Better:** at least 5 more of the 30 runs pass with tasks than without. If both ways fail equally often,
      one run in ten, luck gives that in 3% of comparisons, and in 7% at two in ten.
    - **Cheaper:** the total cost is at least 15% lower, and lower in at least 8 of the 10 pieces. No more than
      2 fewer runs pass with tasks than without.
 
-The cost of a run is that of every chat in it, at list price, with the tools' texts in it.
+The cost of a run is that of every chat in it, at list price, with the tools' texts in it. The cost per
+passing run is shown beside the total, since a run that fails early is cheap.
 
 ### Real work
 
@@ -1229,6 +1233,8 @@ how often chats turn to each other again. So contacts per handover are shown bes
 - and every token of a turn that no person started and that used only tools for chats, goals, tasks and
   the tracker, whatever started it.
 
+Each token counts once, also when a message starts such a turn.
+
 They are shown with and without the tracker, since using it less saves by itself. The saving is always
 shown as a share of all cost too, since a large part of a small number is still small.
 
@@ -1244,18 +1250,21 @@ the tools behind tool search in chats that have no tasks, and is compared with t
 | Total cost per finished handover, with the tools' texts | Lower |
 | Wakes per finished handover | At least 15% fewer |
 | Reads of a chat's own orders and history per compaction | At least 50% fewer |
-| Finished handovers sent back because something was wrong | Not more than 10% above today, relatively |
+| Finished handovers sent back because something was wrong | At most half as many again as before |
 | Median time from the first contact to the last answer | Not more than 10% longer |
 
 - **The 95% interval** is drawn over days, not over single handovers, since those in one group of chats
   depend on each other.
 - **Total cost per day** is shown beside the cost per handover.
 - **Lost work** is found by reading, at the end, every handover without an answer after two days and every
-  open task that stands still. Most handovers without an answer need none.
+  open task that stands still, and every dropped task, those dropped with the task above them too. Most
+  handovers without an answer need none.
 - **Work done twice** is found by reading both chats wherever work changed owner after it had begun, and in the
   sample below.
-- **Sent back** is judged by reading 50 finished handovers from each period, drawn at random. The questions
-  are written down first, and the same chat judges both periods.
+- **Sent back** is judged by reading 100 finished handovers from each period, drawn at random. The questions
+  are written down first, and the same chat judges both periods. The limit is wide because the sample is
+  small: if one in five is sent back today and nothing changes, it fails by luck in 8% of cases, and a
+  doubling still passes in 11%.
 - **The time from a failure** runs from when a chat with unanswered work fails until its next tool call, or until
   another chat takes over the work. That another chat writes to it isn't enough. Failures are few, so each is
   read. This bar only guards against tasks making things worse.
