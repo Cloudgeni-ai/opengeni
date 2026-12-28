@@ -173,3 +173,22 @@ test("whoever hears that a task stands still gets its latest note, and may hand 
   );
   await done(told, { task: "1", to: next });
 });
+
+test("the owner's own note holds up nothing that goes back to it, only a new owner", async () => {
+  const next = await chat();
+  const { asking, working } = await given();
+  await done(working, { task: "1", say: "Half converted." });
+  await done(asking, { task: "1", text: "All of 2022 and 2023." });
+  await end(working);
+  await search();
+  const again = (await claim(worker))!;
+  await done(again, { task: "1", state: "done", say: "Converted" });
+  await end(again);
+  await end(asking);
+  await search();
+  const told = (await claim(lead))!;
+  await done(told, { task: "1", state: "open", say: "2023 is missing" });
+  expect(await refused(told, { task: "1", to: next })).toContain("Read it with task_read");
+  await read(told, "1");
+  await done(told, { task: "1", to: next });
+});

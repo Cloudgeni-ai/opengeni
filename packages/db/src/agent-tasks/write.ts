@@ -313,7 +313,8 @@ export async function noteAgentTasksRead(
 
 /**
  * What this chat knows of a task it is about to change, or null if it hasn't read
- * it as it is, or a note that goes with it. A person sees it.
+ * it as it is, or a note that goes with it to `owner`. Nobody is sent their own
+ * notes. A person sees it.
  */
 async function had(
   tx: AgentTaskTx,
@@ -321,15 +322,17 @@ async function had(
   facts: AgentTaskChatFacts,
   by: AgentTaskActor,
   task: AgentTaskRow,
+  owner: string | null = task.owner,
 ): Promise<number | null> {
   if (by.sessionId === null) return task.needsRevision;
+  const isSent = owner === null ? sql`true` : sql`l.session_id is distinct from ${owner}::uuid`;
   const unread = unreadNoteSql(facts, sql`${task.id}::uuid`, by.sessionId);
   const [row] = await rawRows<{ name: string; missed: boolean }>(
     tx,
     sql`select case told.kind when 'read' then told.name
           else substr(told.name, strpos(told.name, '.') + 1) end as name,
         exists (select 1 from agent_task_log l
-          where l.workspace_id = ${scope.workspaceId} and ${unread}) as missed
+          where l.workspace_id = ${scope.workspaceId} and ${unread} and ${isSent}) as missed
       from agent_task_told told
       where told.workspace_id = ${scope.workspaceId} and told.task_id = ${task.id}
         and told.session_id = ${by.sessionId} and told.kind in ('read', 'assignment')
@@ -717,7 +720,7 @@ export async function giveAgentTask(
     if (!(await asksFor(tx, scope, task, by.sessionId))) return no("not_allowed");
   }
   if (task.state !== "open") return no("already_settled");
-  const known = await had(tx, scope, facts, by, task);
+  const known = await had(tx, scope, facts, by, task, input.owner);
   if (known === null) return no("changed");
   if (await privateToOthers(tx, scope, by, [input.owner])) return no("private");
   await tx.execute(sql`update agent_tasks set owner_session_id = ${input.owner},

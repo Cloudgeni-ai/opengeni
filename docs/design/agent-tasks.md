@@ -198,7 +198,8 @@ every step.
 - **Handing a task on, opening it again and changing part of its text are refused if the caller
   hasn't read what goes with it**: the text as it is now, what was said when it was last opened,
   and the notes that are sent along. It has read them when it was told them, read them with
-  `task_read` or wrote them. The answer says to read the task first. In a change of text, the part
+  `task_read` or wrote them. Notes the owner wrote itself aren't sent to it, so they don't count.
+  The answer says to read the task first. In a change of text, the part
   that isn't given counts as the caller's words too.
   A person's request carries what their page showed. Otherwise the words of one
   could start a turn with the access of another who never saw them.
@@ -210,6 +211,10 @@ every step.
 - **A note by another person isn't sent along either if it was written after what decides whom the
   turn runs for**: the text, the reopening or the handover. Otherwise words that person never saw
   would be acted on with their access. It is read with `task_read` too.
+- **How much is sent along:** a new owner gets the notes with the text, oldest first: the newest 20 of a
+  task, at most 2,000 characters of each and 8,000 in all. Whoever hears that a task stands still
+  gets the latest one. If any is left out or cut, the text says so and names `task_read`, and they count
+  as unread until the task is read there.
 - The refusal of a settle says only which of these it was. A changed text isn't shown in it, because it
   may come from another person or a turn with other limits. It comes with the owner's
   next turn.
@@ -614,8 +619,9 @@ Opus 5.6.
 | `task` on `session_create` | 36 | 62 | In every request, cached |
 | **All that is always there** | **633** | **979** | |
 | News: a task is yours (example 1) | 93 | 115 | Once per task |
+| The same, for its next owner: handover and notes as in example 1 | + 80 | + 103 | Once per new owner |
 | News: 1,000 tasks are finished (example 2) | 66 | 96 | Once per group |
-| News: something needs the asker early (example 3) | 139 | 187 | At the 1st, 2nd, 4th, 8th… problem |
+| News: something needs the asker early (example 3) | 154 | 209 | At the 1st, 2nd, 4th, 8th… problem |
 | After compaction (example 4) | 234 | 306 | Once per compaction |
 | Goal (example 5) | 32 | 43 | When the chat stops too early |
 | Goal, when its final answer settles the task | 36 | 44 | When the chat stops too early |
@@ -787,6 +793,14 @@ Review the parser change
 Review pull request 4821 at commit 9f2c1ab. Look first for input that makes it loop. Done when you have said whether it can be merged, with each fault and where it is.
 ```
 
+If it had another owner before, the notes follow, and what was said when it was handed on:
+
+```text
+Handed on: "Out of model capacity, so please take over."
+Note from chat 90b4d7e2-51c6-4f3a-8e07-b2a9c61f5d84: "The parser loops on an empty header. The rest isn't read yet."
+2 more notes. Read them with task_read {"task":"128"}.
+```
+
 ### Example 2: a group is finished
 
 What was dropped comes first. Results follow while there is room, and the last line says how to
@@ -803,7 +817,7 @@ The 1,000 tasks under #120 are settled: 998 done, 2 dropped.
 ```text
 2 of the tasks under #2400 need you. Of 1,000, 22 are settled.
 #2407 dropped: Convert the 1998 archive. "The new format has no field for the old checksum, so every file would lose it."
-#2411 stands still: Convert the 2002 archive. Its owner (chat 90b4d7e2-51c6-4f3a-8e07-b2a9c61f5d84) has no model capacity.
+#2411 stands still: Convert the 2002 archive. Its owner (chat 90b4d7e2-51c6-4f3a-8e07-b2a9c61f5d84) has no model capacity. Latest note: "Half converted, saved in out/2002.partial".
 Give #2411 to another chat, drop it, or call wait_for_input to let it wait. Otherwise it goes to whoever asked for #2400.
 ```
 
