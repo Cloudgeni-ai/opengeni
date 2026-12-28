@@ -150,12 +150,12 @@ export function useGroupPagination({
     () => new Map(),
   );
   // "Only mine" keeps the list on screen, so each group must be read again. The
-  // hint of one group says nothing about the others; while polling, the root
-  // page read under the new filter raises the revision of every group.
+  // hint of one group says nothing about the others, and the root page's
+  // revision stays 0 until it has been read under the new filter.
   const groupReadRevision = (group: SessionPaginationGroup) =>
-    listHintsAvailable
-      ? `hint:${sessionListGroupRevision(dirtyScopes, group)}${mineOnly ? ":mine" : ""}`
-      : `poll:${rootReadRevision}`;
+    (listHintsAvailable
+      ? `hint:${sessionListGroupRevision(dirtyScopes, group)}`
+      : `poll:${rootReadRevision}`) + (mineOnly ? ":mine" : "");
   const currentGroupReadRevision = useRef(groupReadRevision);
   currentGroupReadRevision.current = groupReadRevision;
   loadedSessionsRef.current = allSessions;

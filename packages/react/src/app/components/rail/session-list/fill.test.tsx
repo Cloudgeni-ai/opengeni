@@ -333,3 +333,18 @@ test("Only mine rereads a loaded project once, without waiting for a hint", asyn
   ]);
   await hook.unmount();
 });
+
+test("Only mine switched twice while polling rereads a project each time", async () => {
+  const client = projectClient();
+  const hook = await renderHook(projectHook(client).useProject, committed);
+  await actRun(() => hook.result.current.loadMoreInGroup(project));
+  client.requests.length = 0;
+  // The root page has no revision until it is read under the new filter.
+  await hook.rerender({ ...committed, rootReadRevision: 0, mineOnly: true });
+  await hook.rerender({ ...committed, rootReadRevision: 0 });
+  expect(client.requests).toEqual([
+    { cursor: undefined, limit: 4, mineOnly: true },
+    { cursor: undefined, limit: 4 },
+  ]);
+  await hook.unmount();
+});

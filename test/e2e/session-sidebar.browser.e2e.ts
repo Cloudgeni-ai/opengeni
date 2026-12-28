@@ -666,6 +666,13 @@ for (const hints of [false, true])
     await waitForRows("Website redesign", 4);
     await toggleOnlyMine();
     await waitForRows("Default", 4);
+    if (!hints) return;
+    // The switch read each project once; it did not replay the earlier hint.
+    const mineReads = (await listCalls()).filter(
+      ({ options }) => options.mineOnly && options.channelId !== undefined && !options.cursor,
+    );
+    expect(mineReads.filter(({ options }) => options.channelId === bugfixesId)).toHaveLength(1);
+    expect(mineReads.filter(({ options }) => options.channelId === null)).toHaveLength(1);
   }, 45_000);
 
 test("chats are counted here only while hints name the ones that change", async () => {
