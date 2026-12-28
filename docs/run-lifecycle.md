@@ -648,10 +648,15 @@ person speaks, and is then sent together with one request, however many answers
 wait. Only that response settles it: Eleven Realtime leaves client text unread
 in the responses it starts itself. A refused or failed request is made again,
 an interrupted one is settled by the reply to the person, and every wait has a
-limit in case an event never arrives. Until the answer is spoken the channel
+limit in case an event never arrives. A response still being played counts as
+running: Eleven Realtime sends half a minute of speech within seconds and ends
+the response when it has been played. Until the answer is spoken the channel
 reports `bufferedAmount` above zero, so the ledger does not record it as
 delivered and a replacement connection is sent it again. When the person
 interrupts, each output item is truncated at what was heard of that item.
+Eleven Realtime takes up to a second to cancel the response and sends audio
+until then: the rest of a response already heard is dropped, and one not heard
+yet waits to see whether it is cancelled.
 Canonical: `packages/sdk/src/realtime-response-requests.ts`.
 
 Eleven Realtime (`workspace-elevenlabs/eleven_realtime_v1_max`, the default,

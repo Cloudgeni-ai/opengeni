@@ -243,6 +243,13 @@ async function call() {
     },
   };
 }
+/** Lets the call go on for `seconds`, with the sound played meanwhile. */
+function listen(seconds: number) {
+  for (let second = 0; second < seconds; second += 1) {
+    FakeAudio.playTo(FakeAudio.now + 1);
+    jest.advanceTimersByTime(1_000);
+  }
+}
 const result = (text: string) => `<execution_result>\n${text}\n</execution_result>`;
 
 for (const protocol of ["openai", "ai-gateway"] as const) {
@@ -403,11 +410,41 @@ for (const protocol of ["openai", "ai-gateway"] as const) {
       await answer("A");
       jest.advanceTimersByTime(14_000);
       provider.audio(1);
-      jest.advanceTimersByTime(14_000);
+      listen(14);
       expect(provider.requests()).toBe(0);
       provider.active = null;
-      jest.advanceTimersByTime(1_100);
+      listen(2);
       expect(provider.asked).toEqual([[result("A")]]);
+      connection.stop();
+    });
+
+    test("a long response is not taken for ended while it is still played", async () => {
+      // The answer arrives while the reply is played, or just after its sound.
+      for (const seconds of [0, 35]) {
+        const { provider, answer, connection } = await call();
+        provider.start();
+        provider.audio(35);
+        listen(seconds);
+        await answer("A");
+        listen(35 - seconds);
+        expect(provider.requests()).toBe(0);
+        provider.end();
+        expect(provider.asked).toEqual([[result("A")]]);
+        expect(provider.refusals).toBe(0);
+        connection.stop();
+      }
+    });
+
+    test("a response whose end is missing is given up on once its sound has ended", async () => {
+      const { provider, answer, connection } = await call();
+      provider.start();
+      provider.audio(35);
+      await answer("A");
+      listen(49);
+      expect(provider.requests()).toBe(0);
+      provider.active = null;
+      listen(2);
+      expect(provider.requests()).toBe(1);
       connection.stop();
     });
 
@@ -415,7 +452,7 @@ for (const protocol of ["openai", "ai-gateway"] as const) {
       const { provider, answer, undelivered, connection } = await call();
       await answer("A");
       provider.audio(1);
-      jest.advanceTimersByTime(20_000);
+      listen(20);
       expect([provider.requests(), provider.refusals]).toEqual([2, 1]);
       provider.end();
       expect(undelivered()).toBe(false);
@@ -537,6 +574,62 @@ for (const protocol of ["openai", "ai-gateway"] as const) {
       await Promise.resolve();
       provider.speechStarted();
       expect(provider.truncations()).toHaveLength(1);
+      connection.stop();
+    });
+
+    test("audio that arrives after an interruption is not played", async () => {
+      const { provider, connection } = await call();
+      provider.start();
+      provider.audio(1);
+      provider.speechStarted();
+      await Promise.resolve();
+      FakeAudio.sources = [];
+      provider.audio(1);
+      provider.speechStopped();
+      provider.audio(1);
+      expect(connection.outputPlaying?.()).toBe(false);
+      provider.end("cancelled");
+      expect(FakeAudio.sources).toHaveLength(0);
+      provider.start();
+      provider.audio(1);
+      expect(FakeAudio.sources).toHaveLength(1);
+      connection.stop();
+    });
+
+    test("a response cancelled before it was heard is never played", async () => {
+      const { provider, connection } = await call();
+      provider.start();
+      provider.speechStarted();
+      provider.audio(1);
+      provider.end("cancelled");
+      provider.speechStopped();
+      expect(FakeAudio.sources).toHaveLength(0);
+      connection.stop();
+    });
+
+    test("a response the provider does not cancel is played when the person stops", async () => {
+      for (const endsFirst of [false, true]) {
+        FakeAudio.sources = [];
+        const { provider, connection } = await call();
+        provider.start();
+        provider.speechStarted();
+        provider.audio(1);
+        provider.audio(2);
+        expect(FakeAudio.sources).toHaveLength(0);
+        if (endsFirst) provider.end();
+        else provider.speechStopped();
+        expect(FakeAudio.sources.map((source) => source.buffer!.duration)).toEqual([1, 2]);
+        connection.stop();
+      }
+    });
+
+    test("speech that interrupts nothing leaves later responses alone", async () => {
+      const { provider, connection } = await call();
+      provider.speechStarted();
+      provider.speechStopped();
+      provider.start();
+      provider.audio(1);
+      expect(FakeAudio.sources).toHaveLength(1);
       connection.stop();
     });
   });
