@@ -276,7 +276,8 @@ export async function moveCodemodeAnswerFile(
           isNotNull(calls.result),
         ),
       );
-    const different = Math.max(answers, file.answers) - moved + left.length;
+    // A row that differs is both unmoved and left, so it counts once.
+    const different = Math.max(answers - moved, file.answers - moved, left.length);
     if (different !== 0) throw new CodemodeAnswerMismatchError(different);
     await tx
       .update(files)
