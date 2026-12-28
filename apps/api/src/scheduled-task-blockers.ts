@@ -203,6 +203,10 @@ const TURN_FAILURE_TEXT: Record<string, FailureText> = {
     cause: "the organization needs a verified card to use sandboxes",
     fix: "The organization's owner can verify one on the web, under Billing in the organization settings.",
   },
+  mcp_server_access_refused: {
+    cause: "a tool server it needs refused access",
+    fix: "Check the sign-in or permissions for that server.",
+  },
 };
 
 /** Plain words for a turn's failure, or null for one this release doesn't word. */

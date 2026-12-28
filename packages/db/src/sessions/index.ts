@@ -615,6 +615,7 @@ export {
 export type { CanonicalTurnStartupMilestoneReceipt } from "./turn-startup-milestones";
 export {
   type SessionTurnForExecution,
+  ScheduledTargetChatUnavailableError,
   getSessionTurn,
   getSessionTurnSurfaces,
   getLatestSessionMessageTimeZone,

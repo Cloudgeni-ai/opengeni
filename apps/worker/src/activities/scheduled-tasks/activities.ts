@@ -43,6 +43,7 @@ import {
 import {
   type Database,
   ObsoleteScheduledTaskFire,
+  ScheduledTargetChatUnavailableError,
   SessionSpawnDeniedDbError,
   addSessionSystemUpdateWithSourceMutation,
   type appendSessionEvents,
@@ -117,6 +118,7 @@ import {
 } from "./dispatch-outcomes";
 import { replayScheduledTaskDispatch, withPreparedEvents } from "./dispatch-recovery";
 import { recordScheduledTaskDispatchFailure } from "./dispatch-failure";
+import { notifyOwnerOfUnstartedRun } from "./owner-notice";
 import { reopenSlackThreadForOneTimeWake } from "./one-time-wake";
 import { paceScheduledTaskStart } from "./start-pacing";
 import {
@@ -295,6 +297,18 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           producerKey: stableProducerKey,
           reason,
           retryable,
+          onRecorded: async (tx, run) => {
+            if (reason !== "scheduled_target_chat_unavailable" || run.triggerType === "manual")
+              return;
+            await notifyOwnerOfUnstartedRun(tx, run, {
+              reason,
+              // One text for both causes, so it never tells what became of
+              // someone else's chat.
+              message:
+                "It can't run in its chat: the chat, or the sandbox environment that chat uses, isn't available to its owner. Choose another chat, or run it in a new chat each time.",
+              alreadyTold: (review) => review.state === "notified" && review.reason === reason,
+            });
+          },
         });
         if (!receipt.admissionRefusal) {
           // A concurrent delivery accepted this producer first. Follow the
@@ -328,14 +342,24 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       // Resolve this before the catalog so an existing session's retired
       // custom Gateway model remains executable without becoming selectable
       // for a new scheduled session.
-      const targetSessionExecutionBase = acceptedTargetSessionId
-        ? await getScheduledTargetSessionExecution(
+      let targetSessionExecutionBase: Awaited<
+        ReturnType<typeof getScheduledTargetSessionExecution>
+      > | null = null;
+      if (acceptedTargetSessionId) {
+        try {
+          targetSessionExecutionBase = await getScheduledTargetSessionExecution(
             db,
             task.workspaceId,
             acceptedTargetSessionId,
             taskAuthoritySubjectId,
-          )
-        : null;
+          );
+        } catch (error) {
+          // Without an owner there is nobody to tell; that run fails as before.
+          if (!(error instanceof ScheduledTargetChatUnavailableError && taskAuthoritySubjectId))
+            throw error;
+          return await refuseAdmission("scheduled_target_chat_unavailable", false, error.message);
+        }
+      }
       // A schedule made as the workspace never runs with more than its
       // person held. Its chat's permissions can be widened after it was
       // saved, so each run checks them again.

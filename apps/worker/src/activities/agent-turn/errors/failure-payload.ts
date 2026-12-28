@@ -42,6 +42,7 @@ import {
   classifyProviderQuotaError,
   findAnthropicRequestSizeError,
   findInferenceRegionRestrictedError,
+  isCustomerMcpAccessRefusal,
   isMcpTransportConnectivityError,
   isModalCommandStartOutcomeUnknownError,
   isModalTaskExecStartPreDispatchUnavailableError,
@@ -104,6 +105,7 @@ import {
 } from "./compaction";
 import {
   FILE_UNAVAILABLE_CODE,
+  MCP_SERVER_ACCESS_REFUSED_CODE,
   POST_COMPACTION_CONTINUATION_EMPTY_CODE,
   RETAINED_ATTACHMENT_UNAVAILABLE_CODE,
   RETAINED_ATTACHMENT_UNREADABLE_CODE,
@@ -1028,6 +1030,17 @@ export function baseAgentRunFailurePayload(
       error:
         "This model has no working provider right now. Choose another model, or try again later.",
       code: "provider_request_rejected",
+      retryable: false,
+      detail: message,
+    };
+  }
+  // A server the customer attached turned the chat away while it was set up.
+  // It was not retried before it had a code, and still isn't.
+  if (isCustomerMcpAccessRefusal(error)) {
+    return {
+      error:
+        "A tool server this chat needs refused access. Check the sign-in or permissions for that server, then try again.",
+      code: MCP_SERVER_ACCESS_REFUSED_CODE,
       retryable: false,
       detail: message,
     };

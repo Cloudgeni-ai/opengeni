@@ -139,6 +139,7 @@ const CAUSE_TEXT: Record<string, string> = {
     "the Slack access its owner saved it with has changed, so its owner needs to open it in Opengeni and save it again",
   scheduled_agent_unavailable: "its agent was deleted or is no longer shared",
   scheduled_target_session_unavailable: "the chat it runs in is no longer available",
+  scheduled_target_chat_unavailable: "the chat it runs in is no longer available",
   scheduled_generated_session_binding_missing: "the chat it runs in is no longer available",
   scheduled_generated_session_changed: "the chat it runs in is no longer available",
   scheduled_machine_unavailable: "the machine it runs on is no longer available",

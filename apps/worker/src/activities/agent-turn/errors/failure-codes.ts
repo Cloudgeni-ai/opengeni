@@ -22,4 +22,7 @@ export const SANDBOX_SERVICE_REFUSED_CODE = "sandbox_service_refused";
  * provided session (root, users, groups, mounts, existing entries). */
 export const PROVIDED_SESSION_MANIFEST_REFUSED = "provided_session_manifest_refused";
 
+/** A tool server the customer attached refused access (HTTP 401 or 403) while it was set up. */
+export const MCP_SERVER_ACCESS_REFUSED_CODE = "mcp_server_access_refused";
+
 export const TOOL_PROVIDER_REFUSED_CODE = "tool_provider_refused";

@@ -326,7 +326,9 @@ export type KnowledgeSourceSyncRunSummary = z.infer<typeof KnowledgeSourceSyncRu
  * means every occurrence is refused until the task or a resource it names
  * changes. Known reasons: `scheduled_authority_unavailable`,
  * `machine_target_unavailable`, `machine_enrollment_inactive`,
- * `rig_version_unavailable`, `scheduled_model_unavailable`
+ * `rig_version_unavailable`, `scheduled_model_unavailable`,
+ * `scheduled_target_chat_unavailable` (the chat it runs in, or that chat's
+ * sandbox environment, isn't available to the automation's owner)
  * (terminal) and
  * `insufficient_credits`, `allowance_exhausted`, `monthly_model_cost_limit`, `monthly_agent_run_limit`,
  * `session_usage_limit` (an existing-session task reached its per-task usage

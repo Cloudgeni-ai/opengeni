@@ -474,6 +474,42 @@ describe("decideScheduledTaskBlocker", () => {
     });
   });
 
+  test("a run a tool server refused says so and what to check, for a schedule and an event", () => {
+    const refused = (overrides: Partial<ScheduledTaskBlockerRun> = {}) =>
+      run("failed", {
+        error: "scheduled_turn_failed",
+        turnFailure: {
+          code: "mcp_server_access_refused",
+          recoveryHint: "user",
+          waitReason: null,
+          refusal: null,
+          model: null,
+        },
+        ...overrides,
+      });
+    // Told, never paused: the next run works once the server lets it in.
+    expect(
+      decideScheduledTaskBlocker(facts([refused()], { task: { schedule: daily } })),
+    ).toMatchObject({
+      kind: "block",
+      state: "notified",
+      message:
+        "The last scheduled run failed because a tool server it needs refused access. Check the sign-in or permissions for that server. The schedule keeps trying.",
+    });
+    expect(
+      decideScheduledTaskBlocker(
+        facts([refused({ event: true, sessionId: chatId })], {
+          task: { schedule: { type: "manual" }, events: { once: false, completed: false } },
+        }),
+      ),
+    ).toMatchObject({
+      kind: "block",
+      state: "notified",
+      message:
+        "The last run failed because a tool server it needs refused access. Check the sign-in or permissions for that server. It runs again when the next event arrives. The event that started it may not have been handled and isn't tried again.",
+    });
+  });
+
   test("a daily, weekly or one-time schedule tells the owner on its first failed run", () => {
     for (const schedule of [
       daily,
