@@ -1143,11 +1143,15 @@ describe("restoring an archived chat from long-term storage", () => {
     const bytes = new Uint8Array(zstdCompressSync(`${older.join("\n")}\n`));
     const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
     objects.set(manifest.bundle.key, bytes);
-    await shared.admin`update sessions set content_archive = ${shared.admin.json({
-      ...manifest,
-      sha256,
-      bundle: { ...manifest.bundle, bytes: bytes.byteLength, sha256 },
-    })} where id = ${scope.sessionId}`;
+    await shared.admin.begin(async (sql) => {
+      // The manifest of an archived chat is read-only.
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set content_archive = ${sql.json({
+        ...manifest,
+        sha256,
+        bundle: { ...manifest.bundle, bytes: bytes.byteLength, sha256 },
+      })} where id = ${scope.sessionId}`;
+    });
 
     expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
     expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });

@@ -77,6 +77,16 @@ describe("model history", () => {
     const set =
       /\bupdate\s+(?:only\s+)?(?:\w+\.)?session_history_items\b[^;]*?\bset\b(?:(?!\bwhere\b)[^;])*?\bitem\s*=/i;
     if (listed || set.test(text)) uses.push("(write)");
+    const selected = [
+      ...text.matchAll(
+        /\bselect\s((?:(?!\bselect\b|\bfrom\b)[^;])*)\bfrom\s+(?:only\s+)?(?:\w+\.)?session_history_items\b/gi,
+      ),
+    ].some((match) =>
+      match[1]!
+        .split(",")
+        .some((column) => /^(?:\w+\.)?item(?:\s+as\s+\w+)?$/i.test(column.trim())),
+    );
+    if (selected) uses.push("(select)");
     return uses;
   }
 
@@ -92,6 +102,12 @@ describe("model history", () => {
       "update session_history_items h set active = true, item = null where id = 1",
     ])
       expect(droppedColumnReads(write)).toEqual(["(write)"]);
+    expect(
+      droppedColumnReads("select position, item, active from session_history_items where true"),
+    ).toEqual(["(select)"]);
+    expect(
+      droppedColumnReads("select id, item_ordered as item from session_history_items"),
+    ).toEqual([]);
     expect(
       droppedColumnReads("insert into session_history_items (id, item_ordered) values (1, '{}')"),
     ).toEqual([]);
