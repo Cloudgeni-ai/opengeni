@@ -1183,6 +1183,20 @@ one fixed model. They include an owner that is stopped halfway, a compaction, a 
 request and a "done" that is wrong. This is where the two ways meet the same conditions, which
 real work never gives.
 
+**A pilot comes first:** a job split among three workers, and an owner that is stopped halfway,
+each run twice with tasks and twice without. If tasks neither cost less in those eight runs nor
+finish a piece correctly that fails without them, the comparison stops there.
+
+**A clear gain in the staged work** is, over all the pieces together:
+
+- no hidden check fails with tasks that passes without them,
+- and either the total cost is at least 15% lower, or tasks finish pieces correctly that fail
+  without them.
+
+Anything less, and tasks stay off for real chats. A piece has hidden checks of its result that the
+chats don't see. Work that is lost, or done twice by two owners, counts as a failed check. The
+cost is that of every chat in the run, at list price, with the tools' texts in it.
+
 **A finished handover** is that one chat turns to another and later hears back from it. To turn to
 a chat is to start it, or to send it a message or a steer. The handover ends with the last answer
 before the first chat turns to the other again. Between a chat and one it started, the asker is
@@ -1207,12 +1221,21 @@ the tools behind tool search in chats that have no tasks, and is compared with t
 | Keep it only if all hold | Bar |
 | --- | --- |
 | Work lost, or done twice by two owners | None |
+| Time from a stop until the work goes on | Median not above 15 minutes, and none over 60 |
 | Coordination tokens per finished handover | At least 25% lower, and the 95% interval entirely below zero |
 | Total cost with the standing cost counted | Lower |
 | Wakes per finished handover | At least 15% fewer |
 | Reads of a chat's own orders and history per compaction | At least 50% fewer |
 | Handovers opened again or corrected by a person | Not more than 10% above today, relatively |
 | Median time from handover to accepted result | Not more than 10% longer |
+
+**How lost work is counted in real work:** at the end, every handover without an answer for 6 hours
+is read, and so is every open task that stands still. Most handovers without an answer need none.
+
+**How the time from a stop is counted:** from when a chat with unanswered work fails, is stopped or
+runs out of capacity, until its next tool call or message, or until another chat writes to it. A
+chat that somebody stopped on purpose is left out. These two bars only guard against tasks making
+things worse. Stops are too few in five days to show that they make things better.
 
 **Also reported, without a bar:** how large a share of all handovers became tasks, how long changes waited for a
 running owner, and how long finished results lay unread while the asker was idle, waiting for the rest of the group. If
