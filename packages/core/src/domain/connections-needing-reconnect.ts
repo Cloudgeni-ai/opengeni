@@ -220,7 +220,10 @@ export function connectionProviderName(providerDomain: string): string {
     .replace(/^www\./u, "");
   const known = PROVIDER_NAMES[host];
   if (known) return known;
-  const first = host.split(".")[0] ?? host;
+  // "api.example.com" and "mcp.example.com" are Example's; "api.dev" is its own name.
+  const parts = host.split(".");
+  const first =
+    (parts.length > 2 && /^(?:api|mcp)$/u.test(parts[0]!) ? parts[1] : parts[0]) ?? host;
   return first ? first.charAt(0).toUpperCase() + first.slice(1) : providerDomain;
 }
 
@@ -299,12 +302,13 @@ export async function postConnectionNeedsReauthNotice(
             subjectId: connection.subjectId,
           }))));
     const account = connection && showAccount ? connectionAccountLabel(connection, "") : "";
+    const saved = connection?.kind === "api_key" ? "key" : "sign-in";
     const payload = SessionNotificationPostedPayload.parse({
       key,
       title: `${service} needs reconnecting`,
       ...(account ? { subtitle: clip(account, NOTIFICATION_SUBTITLE_MAX_CHARS) } : {}),
       body: `${service} stopped accepting ${
-        account ? `the sign-in for ${account}` : "its saved sign-in"
+        account ? `the ${saved} for ${account}` : `its saved ${saved}`
       }, so agents can't use it until it is reconnected. Reconnect it from Connections in settings, or from the card an agent shows when it needs it; reconnecting keeps the same connection and its settings.`,
       urgency: "normal",
       replaced: false,

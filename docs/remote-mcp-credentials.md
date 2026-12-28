@@ -507,13 +507,16 @@ same account rather than a fresh Connect, which the already-connected account
 would refuse. An account added in another workspace is reconnected there.
 
 A connector's own server can refuse the credential too, and nothing but a new
-one fixes that. When it does so while a turn connects or lists its tools, the
-account moves to `needs_reauth` in the same way: no later use sends the
-credential, and the person is told once. This counts as a refusal:
+one fixes that. One refusal can still be a passing fault, so the first, when a
+turn connects or lists its tools, is only saved as a setup diagnostic with its
+time. A second one at least ten minutes later, with no working setup in
+between, moves the account to `needs_reauth` in the same way: no later use
+sends the credential, and the person is told once
+(`packages/db/src/connections/credential-refusal.ts`). This counts as a refusal:
 
-- **401** for a key, after the one immediate retry, or for an OAuth token that
-  has no refresh token. An OAuth token with one is refreshed instead, and only
-  the refused refresh stops the account.
+- **401** for a key, or for an OAuth token that has no refresh token. An OAuth
+  token with one is refreshed instead, and only the refused refresh stops the
+  account.
 - **403 for a key, when the answer says the key isn't accepted**: an
   `invalid_token` challenge, or a short text that names the key or token
   (`packages/runtime/src/mcp/credential-refusal.ts`).
@@ -522,6 +525,11 @@ A 403 that says anything else (nothing at all, a firewall's HTML page, a limit,
 a blocked address, a missing scope) and every 5xx or timeout keep the account
 in use, as does any answer to one tool's call. So does a key read from a vault:
 it can be replaced there without this connection changing.
+
+This never stops a connection an embedding product set up, since its users have
+nowhere to reconnect it. Only one that a signed-in person added and last saved,
+in a workspace that isn't a product's, can stop. Credentials the host resolves
+itself, or sends with a session, never reach this code.
 
 Only the credential decides whether an account needs reconnecting. When this
 deployment refuses the connector's address or cannot find it (DNS answers that

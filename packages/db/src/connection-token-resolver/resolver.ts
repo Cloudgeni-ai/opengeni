@@ -296,13 +296,15 @@ export function buildConnectionTokenResolver(
             // Only a key this connection holds itself. An OAuth sign-in is
             // judged by its refresh, and a key read from a vault can be
             // replaced there without this connection changing.
-            ...(cred.kind !== "oauth2" && !isVaultCredentialConnection(cred.metadata)
+            ...(deps.recordCredentialRefusal &&
+            cred.addedByPerson &&
+            cred.kind !== "oauth2" &&
+            !isVaultCredentialConnection(cred.metadata)
               ? {
                   reportMcpCredentialRefused: (status: number) =>
-                    moveToNeedsReauth(
+                    recordRefusedCredential(
                       { ...cred, version: current.version },
                       status,
-                      credentialRefusedError(status),
                       use.accepted,
                     ),
                 }
@@ -489,20 +491,6 @@ export function buildConnectionTokenResolver(
         // Falls back to the generic transition.
       }
     }
-    return await moveToNeedsReauth(cred, error.httpStatus, lastError, use);
-  };
-
-  /**
-   * Moves the exact credential that was refused to needs_reauth, so nothing
-   * sends it again until it is reconnected, and tells the owner once. True
-   * when this call made the transition.
-   */
-  const moveToNeedsReauth = async (
-    cred: ConnectionCredentialForBroker,
-    httpStatus: number,
-    lastError: string,
-    use?: AcceptedConnectionUseContext,
-  ): Promise<boolean> => {
     const transitioned = await deps
       // A personal credential may originate outside the workspace
       // consuming it. Apply the CAS to the same row we refreshed.
@@ -513,7 +501,17 @@ export function buildConnectionTokenResolver(
       })
       .catch(() => false);
     if (!transitioned) return false;
-    if (!options.onConnectionNeedsReauth) return true;
+    await tellOwnerNeedsReauth(cred, error.httpStatus, use);
+    return true;
+  };
+
+  /** Tells the owner that this call moved the connection to needs_reauth. */
+  const tellOwnerNeedsReauth = async (
+    cred: ConnectionCredentialForBroker,
+    httpStatus: number,
+    use?: AcceptedConnectionUseContext,
+  ): Promise<void> => {
+    if (!options.onConnectionNeedsReauth) return;
     try {
       await options.onConnectionNeedsReauth({
         workspaceId: cred.workspaceId,
@@ -536,7 +534,29 @@ export function buildConnectionTokenResolver(
     } catch {
       // Telling the owner never changes the credential result.
     }
-    return true;
+  };
+
+  /**
+   * The connector's own server refused this exact credential. Stops the
+   * connection, and tells the owner once, when that confirms an earlier
+   * refusal. True when this call stopped it.
+   */
+  const recordRefusedCredential = async (
+    cred: ConnectionCredentialForBroker,
+    status: number,
+    use?: AcceptedConnectionUseContext,
+  ): Promise<boolean> => {
+    if (!deps.recordCredentialRefusal || !cred.addedByPerson) return false;
+    const stopped = await deps
+      .recordCredentialRefusal(
+        db,
+        cred.workspaceId,
+        { status, reauthError: credentialRefusedError(status), at: deps.now() },
+        { id: cred.id, version: cred.version, subjectId: cred.subjectId },
+      )
+      .catch(() => false);
+    if (stopped) await tellOwnerNeedsReauth(cred, status, use);
+    return stopped;
   };
 
   /**
@@ -742,12 +762,7 @@ export function buildConnectionTokenResolver(
           (input.toolName ?? input.toolId) === undefined &&
           !stringValue((cred.credential as { refresh_token?: unknown }).refresh_token)
         ) {
-          await moveToNeedsReauth(
-            cred,
-            401,
-            credentialRefusedError(401),
-            input.connectionUseContext,
-          );
+          await recordRefusedCredential(cred, 401, input.connectionUseContext);
         } else if (
           !(error instanceof ConnectionNotRefreshableError) &&
           // Another request is refreshing it, and this one didn't need to wait.

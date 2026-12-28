@@ -102,11 +102,13 @@ export type ResolveConnectionCredentialResult =
       clearMcpSetupFailure?: () => Promise<boolean>;
       /**
        * Record that the connector's server refused this exact credential while
-       * MCP setup used it: the connection moves to `needs_reauth`, nothing
-       * sends the credential again until it is reconnected, and the owner is
-       * told once, as after a refused refresh. Present for a key the
-       * connection holds itself. Resolves false, writing nothing, when the
-       * connection changed since.
+       * MCP setup used it. The first refusal is only saved as a setup
+       * diagnostic. A second one at least ten minutes later, with no working
+       * setup in between, moves the connection to `needs_reauth`: nothing sends
+       * the credential again until it is reconnected, and the owner is told
+       * once, as after a refused refresh. True only for that move. Present for
+       * a key the connection holds itself and a person added; never for one an
+       * embedding product set up.
        */
       reportMcpCredentialRefused?: (status: number) => Promise<boolean>;
       /** Actual provider grants; never inferred from requested connection scopes. */
@@ -217,6 +219,17 @@ export type ConnectionBrokerDeps = {
     lastError: string | null,
     guard: ConnectionStatusGuard,
     replacing?: string | null,
+  ) => Promise<boolean>;
+  /**
+   * Save that the server refused the credential of the exact active connection
+   * version, and stop it when that confirms an earlier refusal; true when it
+   * did. Absent: a refused credential stays in use.
+   */
+  recordCredentialRefusal?: (
+    db: Database,
+    workspaceId: string,
+    refusal: { status: number; reauthError: string; at: Date },
+    guard: ConnectionStatusGuard,
   ) => Promise<boolean>;
   refresh: typeof refreshOAuthConnectionCredential;
   /** Test/adapter seam; standalone defaults to the database-backed refresh lease. */

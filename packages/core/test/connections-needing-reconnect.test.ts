@@ -28,6 +28,9 @@ test("reconnect notices name the service, not its endpoint host", () => {
   expect(connectionProviderName("MCP.Atlassian.com")).toBe("Atlassian");
   expect(connectionProviderName("gmailmcp.googleapis.com")).toBe("Gmail");
   expect(connectionProviderName("github.com")).toBe("Github");
+  expect(connectionProviderName("api.example.com")).toBe("Example");
+  expect(connectionProviderName("mcp.example.co.uk")).toBe("Example");
+  expect(connectionProviderName("api.dev")).toBe("Api");
 });
 
 /* A connection that exists but stopped working is named to the agent (which
