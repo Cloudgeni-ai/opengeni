@@ -1,5 +1,6 @@
 import type { AccessGrant, SessionEvent } from "@opengeni/contracts";
 import {
+  callerHasLimitedCredential,
   workflowIdForSession,
   type AccessGrantAuthorization,
   type ApiRouteDeps,
@@ -61,6 +62,7 @@ export async function acceptApprovalDecision(
       accountId: grant.accountId,
       subjectId: grant.subjectId,
       respondedByKind: childRequiresActionRespondedByKindForGrant(grant),
+      limitedCredential: await callerHasLimitedCredential(db, grant),
       decidedBySignedInPerson: decidesAsSignedInPerson(settings, grant, authorization),
       saidBySignedInPerson: speaksAsSignedInPerson(settings, grant, authorization),
     });

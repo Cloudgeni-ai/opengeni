@@ -7,13 +7,19 @@ import {
   acquireOwnerMigratedTestDatabase,
   type OwnerMigratedTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { createDb, type DbClient } from "../src/index";
+import {
+  createDb,
+  createSession,
+  type DbClient,
+  initializeSessionStartAtomically,
+} from "../src/index";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
 // Contract: `limited_credential` records who changed a schedule, not what it
 // executes. Adding or setting it leaves every stored digest and authority
-// revision alone, so runs accepted before the upgrade still match.
+// revision alone, so runs accepted before the upgrade still match. A turn's
+// initiator stays immutable, except that the limit can be added to it.
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const SHIPPED = join(dirname(fileURLToPath(import.meta.url)), "../drizzle");
@@ -123,4 +129,81 @@ test("a stored task keeps its digest, and marking it doesn't change it", async (
       where id = ${old.taskId}::uuid`;
     expect(await execution()).toEqual(beforeTask!);
   }
+});
+
+test("a turn's context accepts the limit and no other change", async () => {
+  if (!owned || !client) return;
+  const guard = async () =>
+    (
+      await owned!.admin<{ definition: string }[]>`
+        select pg_catalog.pg_get_functiondef(
+          'opengeni_private.prevent_session_turn_initiator_mutation()'::regprocedure
+        ) as definition`
+    )[0]!.definition;
+  const installed = await guard();
+  await owned.admin.unsafe(await readFile(join(SHIPPED, ours), "utf8"));
+  expect(await guard()).toBe(installed);
+
+  await owned.admin`insert into workspace_inference_controls (workspace_id, account_id)
+    values (${old.workspaceId}, ${old.accountId}) on conflict do nothing`;
+  const session = await createSession(client.db, {
+    accountId: old.accountId,
+    workspaceId: old.workspaceId,
+    createdBy: { kind: "subject", subjectId: old.subjectId },
+    initialMessage: "start",
+    resources: [],
+    tools: [],
+    metadata: {},
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  await initializeSessionStartAtomically(client.db, {
+    accountId: old.accountId,
+    workspaceId: old.workspaceId,
+    sessionId: session.id,
+    clientEventId: `initial:${session.id}`,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+  });
+  const read = async () =>
+    (
+      await owned!.admin<Record<string, unknown>[]>`
+        select initiator_kind, initiator_subject_id, initiator_context
+        from session_turns where session_id = ${session.id}::uuid`
+    )[0]!;
+  const original = await read();
+  const change = (assignment: string) =>
+    owned!.admin
+      .unsafe(`update session_turns set ${assignment} where session_id = '${session.id}'`)
+      .then(
+        () => "accepted",
+        () => "refused",
+      );
+  const refused = [
+    "initiator_subject_id = 'user:someone-else'",
+    "initiator_kind = 'service'",
+    `initiator_context = coalesce(initiator_context, '{}') || '{"other": true}'`,
+    `initiator_context = coalesce(initiator_context, '{}') || '{"opengeniLimitedCredential": false}'`,
+    `initiator_context = coalesce(initiator_context, '{}') || '{"opengeniLimitedCredential": true, "other": 1}'`,
+  ];
+  for (const assignment of refused) expect(await change(assignment), assignment).toBe("refused");
+  expect(await read()).toEqual(original);
+  const limit = `initiator_context = coalesce(initiator_context, '{}') || '{"opengeniLimitedCredential": true}'`;
+  expect(await change(`${limit}, initiator_subject_id = 'user:someone-else'`)).toBe("refused");
+  expect(await change(limit)).toBe("accepted");
+  const limited = await read();
+  expect(limited).toEqual({
+    ...original,
+    initiator_context: {
+      ...(original.initiator_context as object | null),
+      opengeniLimitedCredential: true,
+    },
+  });
+  expect(await change(limit)).toBe("accepted");
+  expect(await change("initiator_context = initiator_context - 'opengeniLimitedCredential'")).toBe(
+    "refused",
+  );
+  expect(await read()).toEqual(limited);
 });

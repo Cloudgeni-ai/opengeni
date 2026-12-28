@@ -54,6 +54,7 @@ import {
   enqueueAppSyncRun,
   enqueueSessionWorkflowWakeIfRunnable,
   eventProducerOwnerOnly,
+  eventProducerLimited,
   getScheduledTargetSessionExecution,
   getScheduledTask,
   getScheduledTaskCreatorPolicy,
@@ -774,6 +775,9 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           workspaceId: task.workspaceId,
           taskId: task.id,
         });
+        const eventLimited =
+          input.triggerType === "event" &&
+          (await eventProducerLimited(dispatchDb, task.workspaceId, stableProducerKey));
         const acceptedExecution: ScheduledTaskRunAcceptedExecution = {
           version: 1,
           task,
@@ -822,7 +826,9 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           connectionAccountIntent: taskConnectionAccountIntent,
           triggerInitiator: {
             ...(input.initiator ?? { kind: "service", subjectId: "scheduler" }),
-            ...(input.limitedCredential || taskLimited ? { limitedCredential: true } : {}),
+            ...(input.limitedCredential || taskLimited || eventLimited
+              ? { limitedCredential: true }
+              : {}),
           },
           agentRunUsageIdempotencyKey: input.agentRunUsageIdempotencyKey ?? null,
           incidentPreflightRequired,

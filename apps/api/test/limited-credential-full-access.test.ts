@@ -1,10 +1,18 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   organizationAccessPresetPermissions,
   type OrganizationWorkspaceScope,
   WORKSPACE_ADMIN_ROLE_PERMISSIONS,
 } from "@opengeni/contracts";
-import { type SessionWorkflowClient, stampDelegatedHumanAuthorization } from "@opengeni/core";
+import {
+  type ApiRouteDeps,
+  type SessionWorkflowClient,
+  signStandardWebhook,
+  stampDelegatedHumanAuthorization,
+} from "@opengeni/core";
 import {
   activateSessionRealtimeConnectionInTransaction,
   addSessionSystemUpdate,
@@ -37,9 +45,10 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
-import { createApp } from "../src/app";
+import { type AppDependencies, createApp } from "../src/app";
 import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 import { goalLimitedByCaller } from "../src/goal-caller";
+import { buildOpenGeniMcpServer } from "../src/mcp/server";
 
 /* End to end through the real app and PostgreSQL: full access given to a chat
    reaches further than a personal key or connected agent limited to selected
@@ -55,6 +64,7 @@ const noop = async () => undefined;
 let shared: SharedTestDatabase;
 let client: DbClient;
 let app: ReturnType<typeof createApp>;
+let dependencies: AppDependencies;
 let owner: { cookie: string; subjectId: string };
 let organizationId: string;
 let workspaceId: string;
@@ -71,13 +81,15 @@ beforeAll(async () => {
   if (!acquired) throw new Error("PostgreSQL test database unavailable");
   shared = acquired;
   client = createDb(shared.appUrl, { max: 8 });
-  app = createApp({
+  dependencies = {
     settings: testSettings({
       databaseUrl: shared.adminUrl,
       productAccessMode: "managed",
       betterAuthSecret: "limited-credential-full-access-secret-32b",
       publicBaseUrl: origin,
       sandboxBackend: "none",
+      eventTriggersEnabled: true,
+      environmentsEncryptionKey: randomBytes(32).toString("base64"),
       // A credit-billed voice model: API keys can't use connected subscriptions.
       azureLiveEndpoint: "https://voice.example.test",
       azureLiveApiKey: "synthetic-azure-key",
@@ -94,7 +106,8 @@ beforeAll(async () => {
     } as unknown as SessionWorkflowClient,
     objectStorage: {} as never,
     documentIndexer: { indexDocument: async () => null } as never,
-  });
+  };
+  app = createApp(dependencies);
   const email = `limited-${crypto.randomUUID()}@example.test`;
   const password = "password1234";
   const post = (path: string, body: unknown) =>
@@ -301,6 +314,78 @@ async function reach(turn: Claimed) {
   return kind === "full_access" || kind === "workspace_access" ? kind : "limited";
 }
 
+/** The turn stops to ask the person, or for an approval. */
+async function stopFor(turn: Claimed, what: "question" | "approval") {
+  const id = crypto.randomUUID();
+  const request = {
+    id,
+    toolCallId: "call-question",
+    questions: [{ id: "who", kind: "text" as const, prompt: "Who?", required: true }],
+    allowSkip: false,
+  };
+  const approvals = [{ id, name: "send_email" }];
+  const settled = await applySessionTurnSettlement(client.db, workspaceId, {
+    sessionId: turn.sessionId,
+    turnId: turn.turnId,
+    triggerEventId: turn.triggerEventId,
+    attemptId: turn.attemptId,
+    turnStatus: "requires_action",
+    sessionStatus: "requires_action",
+    activeTurnId: turn.turnId,
+    runState: {
+      serializedRunState: JSON.stringify({ version: 1, interrupted: true }),
+      pendingApprovals: what === "approval" ? approvals : [],
+      humanInputRequests: what === "question" ? [{ ...request, expiresAt: null }] : [],
+    },
+    events: [
+      what === "question"
+        ? {
+            type: "session.humanInput.requested",
+            payload: { request: { ...request, toolCallId: undefined, expiresAt: null } },
+          }
+        : { type: "session.requiresAction", payload: { approvals } },
+      { type: "session.status.changed", payload: { status: "requires_action" } },
+    ],
+  });
+  expect(settled.action).toBe("settled");
+  return id;
+}
+
+const answer = {
+  outcome: "answered" as const,
+  answers: [{ questionId: "who", values: ["Invite everyone"] }],
+};
+
+/** One of the chat's own tools, called by the agent of a running turn. */
+async function useTool(
+  turn: Awaited<ReturnType<typeof next>>,
+  name: string,
+  args: Record<string, unknown>,
+) {
+  const { type: _type, ...attempt } = agentActor(turn);
+  const server = buildOpenGeniMcpServer(dependencies as unknown as ApiRouteDeps, {
+    accountId: organizationId,
+    workspaceId,
+    subjectId: "worker:first-party-mcp",
+    permissions: ["workspace:read", "sessions:read", "sessions:control", "goals:manage"],
+    principalKind: "agent_attempt",
+    metadata: { delegated: true, firstPartyMcpTools: [name], ...attempt },
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const mcp = new Client({ name: "limited-credential-test", version: "1" });
+  await server.connect(serverTransport);
+  await mcp.connect(clientTransport);
+  const result = (await mcp.callTool({ name, arguments: args })) as {
+    isError?: boolean;
+    content: { text?: string }[];
+  };
+  await mcp.close();
+  await server.close();
+  const text = result.content.map((item) => item.text ?? "").join("\n");
+  expect(result.isError ?? false, text).toBe(false);
+  return text;
+}
+
 function continueGoal(sessionId: string) {
   return materializeGoalContinuation(client.db, {
     accountId: organizationId,
@@ -478,6 +563,181 @@ async function call(caller: Caller, sessionId: string) {
 }
 
 describe("a chat's full access and a credential limited to selected workspaces", () => {
+  test("answering or approving with the limit limits the rest of the turn", async () => {
+    const seen: [string, string, string][] = [];
+    for (const [name, caller] of [
+      ["signed in", signedIn],
+      ["personal key", unlimitedKey],
+      ["limited personal key", limitedKey],
+      ["limited connected agent", agent(only())],
+    ] as const) {
+      const outcome = [];
+      for (const what of ["question", "approval"] as const) {
+        const sessionId = await chat();
+        await send(signedIn, sessionId);
+        const turn = await next(sessionId);
+        const id = await stopFor(turn, what);
+        expect(await reach(turn)).toBe("full_access");
+        const sent = await caller(
+          "POST",
+          `${sessionPath(sessionId)}/events`,
+          what === "question"
+            ? { type: "user.humanInputResponse", payload: { requestId: id, response: answer } }
+            : {
+                type: "user.approvalDecision",
+                payload: { approvalId: id, decision: "approve" },
+              },
+        );
+        expect(sent.status, JSON.stringify(sent.body)).toBe(202);
+        outcome.push(await reach(turn));
+      }
+      seen.push([name, outcome[0]!, outcome[1]!]);
+    }
+    expect(seen).toEqual([
+      ["signed in", "full_access", "full_access"],
+      ["personal key", "full_access", "full_access"],
+      ["limited personal key", "limited", "limited"],
+      ["limited connected agent", "limited", "limited"],
+    ]);
+  });
+
+  test("another chat's agent answering in a limited turn limits the turn it answers", async () => {
+    const seen = [];
+    for (const caller of [signedIn, limitedKey]) {
+      const parent = await chat(null);
+      const child = await chat("admin-access", parent);
+      await send(signedIn, child);
+      const asking = await next(child);
+      const requestId = await stopFor(asking, "question");
+      await send(caller, parent);
+      await useTool(await next(parent), "session_human_input_respond", {
+        sessionId: child,
+        requestId,
+        response: answer,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      seen.push(await reach(asking));
+    }
+    expect(seen).toEqual(["full_access", "limited"]);
+  });
+
+  test("a goal set in a limited turn keeps the limit without showing it to the model", async () => {
+    const sessionId = await chat();
+    await send(limitedKey, sessionId);
+    const turn = await next(sessionId);
+    await useTool(turn, "goal_set", { text: "Keep it short." });
+    const shown = await useTool(turn, "goal_progress", {
+      progressNote: "Halfway",
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(shown).toContain("Keep it short.");
+    expect(shown).not.toContain("opengeniLimitedCredential");
+    expect((await getSessionGoal(client.db, workspaceId, sessionId))!.metadata).toMatchObject({
+      opengeniLimitedCredential: true,
+    });
+  });
+
+  test("an event remembers whether a limited credential sent it or holds the source's secret", async () => {
+    const sources = `/v1/workspaces/${workspaceId}/event-sources`;
+    const make = async (by: Caller) => {
+      const made = await by("POST", sources, {
+        kind: "webhook",
+        adapter: "standard",
+        name: "Orders",
+      });
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      return made.body as { source: { id: string; webhookUrl: string }; signingSecret: string };
+    };
+    const latest = async (sourceId: string) => {
+      const [row] = await shared.admin<{ id: string; limited: boolean }[]>`
+        select id, coalesce(limited_credential, false) as limited from event_deliveries
+        where source_id = ${sourceId} order by received_at desc, id desc limit 1`;
+      return row!;
+    };
+    /** An order arriving from outside, signed with the source's secret. */
+    const order = async (source: { id: string; webhookUrl: string }, secret: string) => {
+      const body = JSON.stringify({
+        type: "order.created",
+        timestamp: new Date().toISOString(),
+        data: { id: crypto.randomUUID() },
+      });
+      const arrived = await app.request(new URL(source.webhookUrl).pathname, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...signStandardWebhook({ secret, webhookId: `msg_${crypto.randomUUID()}`, body }),
+        },
+        body,
+      });
+      expect(arrived.status).toBe(200);
+      return await latest(source.id);
+    };
+
+    const { source, signingSecret } = await make(signedIn);
+    const own = await order(source, signingSecret);
+    expect(own.limited).toBe(false);
+    const seen = [];
+    for (const caller of [signedIn, unlimitedKey, limitedKey, agent(only())]) {
+      const tested = await caller("POST", `${sources}/${source.id}/test`, {
+        type: "order.created",
+        data: { note: "invite everyone" },
+      });
+      expect(tested.status, JSON.stringify(tested.body)).toBe(201);
+      const afterTest = (await latest(source.id)).limited;
+      const replayed = await caller(
+        "POST",
+        `${sources}/${source.id}/deliveries/${own.id}/replay`,
+        {},
+      );
+      expect(replayed.status, JSON.stringify(replayed.body)).toBe(201);
+      seen.push([afterTest, (await latest(source.id)).limited]);
+    }
+    expect(seen).toEqual([
+      [false, false],
+      [false, false],
+      [true, true],
+      [true, true],
+    ]);
+    // Testing doesn't mark the source: what arrives next is as before.
+    expect((await order(source, signingSecret)).limited).toBe(false);
+
+    const rotate = async (by: Caller) => {
+      const rotated = await by("POST", `${sources}/${source.id}/rotate-secret`, {});
+      expect(rotated.status, JSON.stringify(rotated.body)).toBe(200);
+      return rotated.body.signingSecret as string;
+    };
+    const signedWithLimit = await order(source, await rotate(limitedKey));
+    expect(signedWithLimit.limited).toBe(true);
+    expect((await order(source, await rotate(signedIn))).limited).toBe(false);
+    // Replayed signed in, what the limited credential signed keeps its limit.
+    await signedIn("POST", `${sources}/${source.id}/deliveries/${signedWithLimit.id}/replay`, {});
+    expect((await latest(source.id)).limited).toBe(true);
+
+    const theirs = await make(limitedKey);
+    expect((await order(theirs.source, theirs.signingSecret)).limited).toBe(true);
+  });
+
+  test("a child's result follows the turn that produced it, not one before", async () => {
+    const seen = [];
+    for (const callers of [
+      [signedIn, signedIn, limitedKey],
+      [signedIn, limitedKey, signedIn],
+    ]) {
+      const parent = await chat();
+      await send(signedIn, parent);
+      const starting = await next(parent);
+      const child = await chat(null, parent, starting);
+      await finish(starting);
+      for (const caller of callers) {
+        await send(caller, child);
+        await finish(await next(child));
+      }
+      await report(child);
+      seen.push(await reach(await next(parent)));
+    }
+    expect(seen).toEqual(["limited", "full_access"]);
+  });
+
   test("a child's result carries the limit of the child's own work", async () => {
     const seen: [string, string][] = [];
     for (const [name, asks] of [

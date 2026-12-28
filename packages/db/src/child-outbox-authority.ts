@@ -152,7 +152,7 @@ export async function childTurnLimitTx(
         typeof turnId === "string" ? eq(turns.id, turnId) : isNotNull(turns.startedAt),
       ),
     )
-    .orderBy(desc(turns.position))
+    .orderBy(desc(turns.startedAt))
     .limit(1);
   return sentWithLimitedCredentialContext(turn?.context)
     ? { [LIMITED_CREDENTIAL_CONTEXT_KEY]: true }

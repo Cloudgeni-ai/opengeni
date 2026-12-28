@@ -22,7 +22,8 @@ type RenderableSessionSystemUpdate = Pick<
 
 /** The server reads this marker itself; the model has no use for it. */
 function modelLineage(lineage: SessionSystemUpdate["lineage"]): SessionSystemUpdate["lineage"] {
-  if (!Object.hasOwn(lineage, LIMITED_CREDENTIAL_CONTEXT_KEY)) return lineage;
+  // Stored updates from older releases can lack a lineage.
+  if (!lineage || !Object.hasOwn(lineage, LIMITED_CREDENTIAL_CONTEXT_KEY)) return lineage;
   const { [LIMITED_CREDENTIAL_CONTEXT_KEY]: _limited, ...shown } = lineage;
   return shown;
 }

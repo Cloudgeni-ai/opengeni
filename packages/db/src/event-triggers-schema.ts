@@ -50,6 +50,9 @@ export const eventSources = pgTable(
     // deliveries are then API use. Never turned back; null means only the
     // app has held it.
     secretBillingOrigin: text("secret_billing_origin"),
+    // Migration 2307: a credential limited to selected workspaces set or
+    // received the secret (or the format or URL); null means none did.
+    secretLimitedCredential: boolean("secret_limited_credential"),
     externalKey: text("external_key"),
     mcpServerId: text("mcp_server_id"),
     // Migration 1103: a workspace MCP source listens to this URL, signed in
@@ -116,6 +119,8 @@ export const eventDeliveries = pgTable(
     replayOfDeliveryId: uuid("replay_of_delivery_id"),
     // Migration 0932: the MCP subscription stream a delivery arrived on.
     streamKey: text("stream_key").notNull().default(""),
+    // Migration 2307: sent, replayed or signed with a limited credential.
+    limitedCredential: boolean("limited_credential"),
   },
   (table) => ({
     dedupe: uniqueIndex("event_deliveries_dedupe_uq")

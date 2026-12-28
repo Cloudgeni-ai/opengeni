@@ -147,6 +147,28 @@ export async function turnHasLimitedCredential(
   });
 }
 
+/**
+ * Limits the rest of a running turn after a limited credential answered it.
+ * The caller holds the turn's row lock; an already limited turn is unchanged.
+ */
+export async function markTurnLimitedInTransaction(
+  tx: Database,
+  turn: { id: string; workspaceId: string; initiatorContext: TurnInitiatorContext },
+): Promise<void> {
+  if (sentWithLimitedCredentialContext(turn.initiatorContext)) return;
+  await tx
+    .update(schema.sessionTurns)
+    .set({
+      initiatorContext: sql`coalesce(${schema.sessionTurns.initiatorContext}, '{}'::jsonb) || ${JSON.stringify({ [LIMITED_CREDENTIAL_CONTEXT_KEY]: true })}::jsonb`,
+    })
+    .where(
+      and(
+        eq(schema.sessionTurns.workspaceId, turn.workspaceId),
+        eq(schema.sessionTurns.id, turn.id),
+      ),
+    );
+}
+
 /** Every coalesced causal source retains its ceiling, not only the first one. */
 export function contextWithFrozenCredentialRestrictions(
   context: TurnInitiatorContext,

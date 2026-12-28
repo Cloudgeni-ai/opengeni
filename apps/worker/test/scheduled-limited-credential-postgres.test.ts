@@ -1,19 +1,30 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   type AccessGrant,
   CreateScheduledTaskRequest,
   UpdateScheduledTaskRequest,
 } from "@opengeni/contracts";
-import { createValidatedScheduledTask, updateScheduledTaskForApi } from "@opengeni/core";
+import {
+  createValidatedScheduledTask,
+  eventMatchesTrigger,
+  updateScheduledTaskForApi,
+} from "@opengeni/core";
 import {
   bootstrapWorkspace,
+  claimEventTriggerDispatch,
   claimSessionWorkForAttempt,
   createDb,
+  createEventSource,
   createSession,
+  eventOccurrenceProducerKey,
   grantSessionAdminAccess,
   listScheduledTaskRuns,
+  markEventOccurrenceStarted,
+  recordEventDelivery,
   resolveSessionAppActionAuthority,
   setOrganizationAgentAdminAccess,
+  setScheduledTaskEvents,
 } from "@opengeni/db";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -49,6 +60,7 @@ const settings = () =>
     databaseUrl: shared.appUrl,
     openaiModel: "scripted-model",
     sandboxBackend: "none",
+    eventTriggersEnabled: true,
   });
 
 /** A person who may run schedules and give full access in their organization. */
@@ -131,7 +143,7 @@ const grant = (limited: boolean): AccessGrant =>
 
 type Edit = [by: "signed in" | "limited", change: { prompt: string } | { status: string }];
 
-type Start = "on time" | "run now" | "run now with the limit";
+type Start = "on time" | "run now" | "run now with the limit" | { event: string };
 
 /** Runs the schedule and returns the chat it ran in. */
 async function run(taskId: string, start: Start) {
@@ -156,19 +168,91 @@ async function run(taskId: string, start: Start) {
   ).dispatchScheduledTaskRun({
     workspaceId: ctx.workspaceId,
     taskId,
-    producerKey: `scheduled-limited-credential:${crypto.randomUUID()}`,
-    ...(start === "on time"
-      ? { triggerType: "scheduled", clockRevision: clock?.revision ?? 0 }
-      : {
-          triggerType: "manual",
-          agentRunUsageIdempotencyKey: `scheduled-limited-credential:${crypto.randomUUID()}`,
-          initiator: { kind: "subject", subjectId: ctx.subjectId },
-          ...(start === "run now with the limit" ? { limitedCredential: true as const } : {}),
-        }),
+    producerKey:
+      typeof start === "object"
+        ? start.event
+        : `scheduled-limited-credential:${crypto.randomUUID()}`,
+    ...(typeof start === "object"
+      ? { triggerType: "event" }
+      : start === "on time"
+        ? { triggerType: "scheduled", clockRevision: clock?.revision ?? 0 }
+        : {
+            triggerType: "manual",
+            agentRunUsageIdempotencyKey: `scheduled-limited-credential:${crypto.randomUUID()}`,
+            initiator: { kind: "subject", subjectId: ctx.subjectId },
+            ...(start === "run now with the limit" ? { limitedCredential: true as const } : {}),
+          }),
   });
   const [latest] = await listScheduledTaskRuns(app.db, ctx.workspaceId, taskId);
   expect(latest).toMatchObject({ status: "dispatched", error: null });
   return latest!.sessionId!;
+}
+
+/** An event for the schedule, claimed so that `run` can start its run. */
+async function eventFor(
+  taskId: string,
+  kind: "webhook" | "workspace",
+  behind: { limitedCredential?: boolean; turnId?: string },
+): Promise<Start> {
+  const scope = { accountId: ctx.accountId, workspaceId: ctx.workspaceId };
+  const { source } = await createEventSource(app.db, {
+    ...scope,
+    createdBySubjectId: ctx.subjectId,
+    kind,
+    adapter: kind === "webhook" ? "standard" : null,
+    name: "Orders",
+    ownerSubjectId: ctx.subjectId,
+    visibility: kind === "webhook" ? "workspace" : "private",
+    ...(kind === "webhook" ? { secretEncrypted: "encrypted-secret" } : {}),
+  });
+  await setScheduledTaskEvents(app.db, {
+    ...scope,
+    taskId,
+    triggers: [
+      { sourceId: source.id, eventTypes: ["order.*"], conditions: [], includeOwnEvents: true },
+    ],
+  });
+  const body = new TextEncoder().encode("{}");
+  await recordEventDelivery(app.db, {
+    ...scope,
+    sourceId: source.id,
+    status: "accepted",
+    reason: null,
+    dedupeKey: crypto.randomUUID(),
+    body,
+    bodyBytes: body.byteLength,
+    bodySha256: createHash("sha256").update(body).digest("hex"),
+    headers: {},
+    events: [
+      {
+        externalId: crypto.randomUUID(),
+        streamKey: "",
+        type: "order.created",
+        occurredAt: new Date(),
+        subject: null,
+        summary: "Order created",
+        url: null,
+        actor: { kind: "opengeni", name: null },
+        data: { visibility: "workspace", ...(behind.turnId ? { turnId: behind.turnId } : {}) },
+        dataTruncated: false,
+        gapBefore: false,
+      },
+    ],
+    match: eventMatchesTrigger,
+    settleMs: 0,
+    ...(behind.limitedCredential ? { limitedCredential: true } : {}),
+  });
+  const dispatch = await claimEventTriggerDispatch(app.db, ctx.workspaceId, taskId);
+  expect(dispatch.start).toHaveLength(1);
+  const { id } = dispatch.start[0]!;
+  await markEventOccurrenceStarted(app.db, ctx.workspaceId, id);
+  return { event: eventOccurrenceProducerKey(id) };
+}
+
+/** A turn that earlier work ran in, with or without the limit. */
+async function earlierTurn(limited: boolean) {
+  const task = await schedule(limited, { goal: "Empty the queue" });
+  return (await claim(await run(task.id, "on time"))).id;
 }
 
 /** Starts the chat's next turn. */
@@ -271,6 +355,20 @@ describe("a schedule and a credential limited to selected workspaces", () => {
         UpdateScheduledTaskRequest.parse(change),
       );
     await run(task.id, "on time");
+    expect(await reach(sessionId)).toBe(expected);
+  });
+
+  test.each<[string, "webhook" | "workspace", boolean, string]>([
+    ["an event from outside", "webhook", false, "full_access"],
+    ["an event a limited credential sent", "webhook", true, "limited"],
+    ["an event from another turn", "workspace", false, "full_access"],
+    ["an event from a limited turn", "workspace", true, "limited"],
+  ])("in a chat with full access: %s", async (_name, kind, limited, expected) => {
+    const sessionId = await chatWithFullAccess();
+    const task = await schedule(false, { sessionId });
+    const behind =
+      kind === "webhook" ? { limitedCredential: limited } : { turnId: await earlierTurn(limited) };
+    await run(task.id, await eventFor(task.id, kind, behind));
     expect(await reach(sessionId)).toBe(expected);
   });
 });

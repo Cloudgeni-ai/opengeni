@@ -95,6 +95,7 @@ import {
   type Permission,
 } from "@opengeni/contracts";
 import {
+  callerHasLimitedCredential,
   acceptSessionUserMessage,
   accountScopedApiKeyWorkspaceAuthority,
   captureOrgAgentToolCatalog,
@@ -1292,6 +1293,7 @@ export function registerOrganizationAgentRoutes(app: Hono, deps: ApiRouteDeps): 
         sessionId: session.id,
         subjectId: grant.subjectId,
         respondedByKind: caller.apiKey ? "api" : "human",
+        limitedCredential: await callerHasLimitedCredential(deps.db, grant),
         // Never confirms an app-action change: that needs the app's own sign-in.
         decidedBySignedInPerson: false,
         payload: {

@@ -7,6 +7,7 @@ import {
   SubmitHumanInputResponseRequest,
 } from "@opengeni/contracts";
 import {
+  callerHasLimitedCredential,
   type ApiRouteDeps,
   acceptSessionUserMessageWithOutcome,
   controlAgentSessionWorkstream,
@@ -484,6 +485,7 @@ export function registerSessionControlTools(
                 : {}),
               respondedBy: `agent_attempt:${context.callerAttemptId}`,
               respondedByKind: "agent_attempt",
+              limitedCredential: await callerHasLimitedCredential(deps.db, grant),
               clientEventId: idempotencyKey,
             });
           } catch (error) {

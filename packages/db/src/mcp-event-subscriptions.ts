@@ -480,12 +480,13 @@ export async function recordMcpEventDelivery(
         streamKey: row.streamKey,
         gapBefore: event.gapBefore || (gap && index === 0),
       }));
-      const apiSource =
-        input.apiSourceBillingOrigin !== undefined &&
-        input.delivery.billingOrigin === undefined &&
+      const source =
         events.length > 0
           ? await tx
-              .select({ holder: schema.eventSources.secretBillingOrigin })
+              .select({
+                holder: schema.eventSources.secretBillingOrigin,
+                limited: schema.eventSources.secretLimitedCredential,
+              })
               .from(schema.eventSources)
               .where(
                 and(
@@ -497,9 +498,12 @@ export async function recordMcpEventDelivery(
           : [];
       const recorded = await recordEventDeliveryInTransaction(tx, {
         ...input.delivery,
-        ...(apiSource[0]?.holder === "api" && input.apiSourceBillingOrigin
+        ...(source[0]?.holder === "api" &&
+        input.apiSourceBillingOrigin &&
+        input.delivery.billingOrigin === undefined
           ? { billingOrigin: input.apiSourceBillingOrigin }
           : {}),
+        ...(source[0]?.limited ? { limitedCredential: true } : {}),
         accountId: row.accountId,
         workspaceId: row.workspaceId,
         sourceId: row.sourceId,

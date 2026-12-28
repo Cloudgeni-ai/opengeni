@@ -43,6 +43,11 @@ export type EventSourceRecord = {
    * with it, or arriving on its subscriptions, is API use. Never turned back.
    */
   secretBillingOrigin: "api" | null;
+  /**
+   * A credential limited to selected workspaces set or received the current
+   * secret, or last set the format or URL: deliveries it verifies are limited.
+   */
+  secretLimitedCredential: boolean;
   externalKey: string | null;
   mcpServerId: string | null;
   /** A workspace MCP source's server URL, signed in by the credential provider. */
@@ -83,6 +88,7 @@ function mapSource(row: SourceRow, routeId: string | null): EventSourceRecord {
     ...statusReasonFields(row),
     secretEncrypted: row.secretEncrypted,
     secretBillingOrigin: row.secretBillingOrigin === "api" ? "api" : null,
+    secretLimitedCredential: row.secretLimitedCredential === true,
     externalKey: row.externalKey,
     mcpServerId: row.mcpServerId,
     mcpServerUrl: row.mcpServerUrl,
@@ -137,6 +143,7 @@ export type CreateEventSourceInput = {
   secretEncrypted?: string | null;
   /** 'api' when an API caller sets or receives the secret at creation. */
   secretBillingOrigin?: "api" | null;
+  secretLimitedCredential?: boolean;
   /** Defaults to active; a pasted webhook waiting for its secret starts blocked. */
   status?: EventSourceStatus;
   statusReason?: EventStatusReason | null;
@@ -233,6 +240,7 @@ export async function createEventSource(
         visibility: input.visibility,
         secretEncrypted: input.secretEncrypted ?? null,
         secretBillingOrigin: input.secretBillingOrigin ?? null,
+        secretLimitedCredential: input.secretLimitedCredential ? true : null,
         ...(input.status
           ? { status: input.status, ...storedStatusReason(input.status, input.statusReason) }
           : {}),
@@ -527,6 +535,8 @@ export async function updateEventSource(
      * secret in one statement. There is no way to clear it.
      */
     secretBillingOrigin?: "api";
+    /** True with a secret or format a limited credential sets; false with a new secret from anyone else. */
+    secretLimitedCredential?: boolean;
     format?: WebhookFormat;
   },
 ): Promise<EventSourceRecord | null> {
@@ -541,6 +551,9 @@ export async function updateEventSource(
           : {}),
         ...(patch.secretEncrypted !== undefined ? { secretEncrypted: patch.secretEncrypted } : {}),
         ...(patch.secretBillingOrigin === "api" ? { secretBillingOrigin: "api" } : {}),
+        ...(patch.secretLimitedCredential !== undefined
+          ? { secretLimitedCredential: patch.secretLimitedCredential ? true : null }
+          : {}),
         // A format makes the source custom, including one stored as `linear` or `sentry`.
         ...(patch.format !== undefined ? { webhookFormat: patch.format, adapter: "custom" } : {}),
         updatedAt: sql`now()`,

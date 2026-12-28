@@ -207,6 +207,8 @@ export async function createEventSourceForViewer(
      * workspace MCP source's URL, makes its deliveries API use.
      */
     billingOrigin?: BillingOrigin;
+    /** The creator uses a limited credential, so what the source starts keeps its limit. */
+    limitedCredential?: boolean;
   } & McpEventSourceNetwork &
     GitHubEventSourceAccess,
 ): Promise<CreateEventSourceResponse & { replayed?: true }> {
@@ -221,6 +223,7 @@ export async function createEventSourceForViewer(
       url: request.url,
       name: request.name,
       billingOrigin: input.billingOrigin,
+      limitedCredential: input.limitedCredential,
     });
     return { source: eventSourceForClient(source, input.baseUrl) };
   }
@@ -291,7 +294,12 @@ export async function createEventSourceForViewer(
       ? { secretEncrypted: encryptEnvironmentValue(key, secret) }
       : { status: "blocked" as const, statusReason: awaitingSecretReason(format) }),
     // A secret, or the format that says how deliveries are verified and read.
-    ...(secret || format !== null ? secretHolder(input.billingOrigin) : {}),
+    ...(secret || format !== null
+      ? {
+          ...secretHolder(input.billingOrigin),
+          secretLimitedCredential: input.limitedCredential === true,
+        }
+      : {}),
     ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
   }).catch((error: unknown) => {
     if (error instanceof EventSourceIdempotencyConflictError) {
@@ -460,6 +468,7 @@ export async function addMcpEventSource(
      * listens to by URL makes the automations its events fire API use.
      */
     billingOrigin?: BillingOrigin | undefined;
+    limitedCredential?: boolean | undefined;
   } & McpEventSourceNetwork,
 ): Promise<EventSourceRecord> {
   const url = input.url ?? null;
@@ -518,7 +527,12 @@ export async function addMcpEventSource(
     connectionId: connection.connectionId,
     // Like a webhook's secret: whoever chose the URL controls what it sends.
     // Adding one that already exists changes nothing, so it marks nothing.
-    ...(url !== null ? secretHolder(input.billingOrigin) : {}),
+    ...(url !== null
+      ? {
+          ...secretHolder(input.billingOrigin),
+          secretLimitedCredential: input.limitedCredential === true,
+        }
+      : {}),
   });
   if (!created && url !== null && source.mcpServerUrl !== url) {
     throw new HTTPException(409, {
@@ -537,6 +551,11 @@ export async function updateEventSourceForViewer(input: {
   baseUrl: string;
   /** Who changes it: an API caller pasting a secret or a format makes its deliveries API use. */
   billingOrigin?: BillingOrigin;
+  /**
+   * A limited credential setting a secret or format limits what its deliveries
+   * start; a new secret from anyone else lifts that. Unset leaves it.
+   */
+  limitedCredential?: boolean;
 }): Promise<EventSource> {
   const { source, request } = input;
   if (request.visibility !== undefined && source.ownerSubjectId === null) {
@@ -622,6 +641,10 @@ export async function updateEventSourceForViewer(input: {
           ...secretHolder(input.billingOrigin),
         }
       : {}),
+    ...((input.limitedCredential && request.format !== undefined) ||
+    request.signingSecret !== undefined
+      ? { secretLimitedCredential: input.limitedCredential }
+      : {}),
   });
   if (!updated) throw new HTTPException(404, { message: "event source not found" });
   return eventSourceForClient(updated, input.baseUrl);
@@ -634,6 +657,8 @@ export async function rotateEventSourceSecret(input: {
   source: EventSourceRecord;
   /** Who rotates: an API caller receiving the new secret makes its deliveries API use. */
   billingOrigin?: BillingOrigin;
+  /** Whether a limited credential receives the new secret; its deliveries then keep that limit. */
+  limitedCredential?: boolean;
 }): Promise<{ signingSecret: string }> {
   if (input.source.kind !== "webhook" || input.source.adapter !== "standard") {
     throw new HTTPException(422, {
@@ -644,6 +669,9 @@ export async function rotateEventSourceSecret(input: {
   const updated = await updateEventSource(input.db, input.source.workspaceId, input.source.id, {
     secretEncrypted: encryptEnvironmentValue(requireEncryptionKey(input.settings), signingSecret),
     ...secretHolder(input.billingOrigin),
+    ...(input.limitedCredential !== undefined
+      ? { secretLimitedCredential: input.limitedCredential }
+      : {}),
   });
   if (!updated) throw new HTTPException(404, { message: "event source not found" });
   return { signingSecret };
@@ -773,6 +801,7 @@ export async function receiveEventWebhook(input: {
     ...(source.secretBillingOrigin === "api"
       ? { billingOrigin: fundedBillingOrigin(source.accountId, "api") }
       : {}),
+    limitedCredential: source.secretLimitedCredential,
   });
   return {
     outcome: "stored",
@@ -824,6 +853,7 @@ export async function replayEventDelivery(input: {
   deliveryId: string;
   /** Who replays: an API caller makes the automations it fires API use. */
   billingOrigin?: BillingOrigin;
+  limitedCredential?: boolean;
 }): Promise<EventDelivery> {
   const { source } = input;
   const stored = await getEventDeliveryForReplay(
@@ -887,6 +917,10 @@ export async function replayEventDelivery(input: {
     replayOfDeliveryId: stored.delivery.id,
     match: eventMatchesTrigger,
     ...(input.billingOrigin ? { billingOrigin: input.billingOrigin } : {}),
+    limitedCredential:
+      input.limitedCredential === true ||
+      stored.limitedCredential ||
+      source.secretLimitedCredential,
   });
   return recorded.delivery;
 }
@@ -902,6 +936,7 @@ export async function sendTestEvent(input: {
   request: ParsedSendTestEventRequest;
   /** Who sends it: an API caller makes the automations it fires API use. */
   billingOrigin?: BillingOrigin;
+  limitedCredential?: boolean;
 }): Promise<SendTestEventResponse> {
   const { source } = input;
   if (source.status !== "active") {
@@ -950,6 +985,7 @@ export async function sendTestEvent(input: {
     events: streamKeys.map((streamKey) => ({ ...bounded, streamKey })),
     match: eventMatchesTrigger,
     ...(input.billingOrigin ? { billingOrigin: input.billingOrigin } : {}),
+    limitedCredential: input.limitedCredential === true,
   });
   const [stored] = await getInboundEvents(input.db, source.workspaceId, recorded.eventIds);
   if (!stored) throw new Error("test event was not stored");
