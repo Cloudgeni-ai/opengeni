@@ -1,9 +1,11 @@
 import {
   codexRealtimeFailureCode,
+  codexRealtimeRefusal,
   type CodexRealtimeFailureCode,
   type CodexRealtimeMicrophoneErrorCode,
   type SessionRealtimeControllerSnapshot,
 } from "@opengeni/sdk/realtime";
+import { englishMessages } from "../messages/en";
 import { type OpenGeniText } from "../messages/runtime";
 
 /**
@@ -113,6 +115,60 @@ export function realtimeFailureText(
   }
 }
 
+/**
+ * {@link realtimeFailureText}, but a used-up allowance keeps the server's text
+ * unless the host has its own words: it says whose limit it is and when it resets.
+ */
+function failureTextWithDetail(
+  t: OpenGeniText,
+  code: CodexRealtimeFailureCode,
+  surface: MicrophoneFailureSurface,
+  serverText: string | undefined,
+): string {
+  const text = realtimeFailureText(t, code, surface);
+  return code === "allowance_exhausted" &&
+    serverText &&
+    text === englishMessages["realtime.startFailure.usageLimitReached"]
+    ? serverText
+    : text;
+}
+
+const UNAVAILABLE_MESSAGE_KEYS = {
+  insufficient_credits: "realtime.startFailure.insufficientCredits",
+  allowance_exhausted: "realtime.startFailure.usageLimitReached",
+  monthly_model_cost_limit: "realtime.startFailure.usageLimitReached",
+  credits_disabled: "realtime.startFailure.voiceUnavailable",
+  region_restricted: "realtime.startFailure.regionRestricted",
+} as const;
+
+/**
+ * Why a voice model in the list can't be used: the host's own words for its
+ * `unavailableCode`, otherwise the server's reason. Without purchase prompts,
+ * a reason about buying becomes a plain one.
+ */
+export function realtimeUnavailableText(
+  t: OpenGeniText,
+  model: {
+    unavailableReason: string | null;
+    unavailableCode?: string | null | undefined;
+  },
+  showPurchasePrompts: boolean,
+): string | null {
+  const { unavailableReason: reason, unavailableCode: code } = model;
+  if (!code) return reason;
+  if (
+    !showPurchasePrompts &&
+    (code === "insufficient_credits" || code === "subscription_plan_required")
+  ) {
+    return t("realtime.sessionRealtime.thisVoiceModelIsUnavailable");
+  }
+  if (reason === null || !Object.hasOwn(UNAVAILABLE_MESSAGE_KEYS, code)) return reason;
+  const key = UNAVAILABLE_MESSAGE_KEYS[code as keyof typeof UNAVAILABLE_MESSAGE_KEYS];
+  const text = t(key);
+  // The server's English says more than the built-in English, so only a host's words replace it.
+  return text === englishMessages[key] ? reason : text;
+}
+
 /** {@link realtimeBusyRetryText} as its two sentences: the reason, and what the call does. */
 export function realtimeBusyRetryParts(
   t: OpenGeniText,
@@ -171,7 +227,9 @@ export function realtimeErrorText(
   if (!snapshot.error) return null;
   const microphone = realtimeMicrophoneFailureCode(snapshot.microphone);
   if (microphone) return realtimeMicrophoneFailureText(t, microphone, surface);
-  if (snapshot.failureCode) return realtimeFailureText(t, snapshot.failureCode, surface);
+  if (snapshot.failureCode) {
+    return failureTextWithDetail(t, snapshot.failureCode, surface, snapshot.error);
+  }
   return snapshot.status === "error" && snapshot.failureCode === null
     ? t("realtime.startFailure.generic")
     : snapshot.error;
@@ -191,7 +249,7 @@ export function realtimeStartFailureText(
   const microphone = realtimeMicrophoneFailureCode(error);
   if (microphone) return realtimeMicrophoneFailureText(t, microphone, surface);
   const code = codexRealtimeFailureCode(error);
-  if (code) return realtimeFailureText(t, code, surface);
+  if (code) return failureTextWithDetail(t, code, surface, codexRealtimeRefusal(error)?.message);
   if (
     !(error instanceof Error) ||
     !error.message ||

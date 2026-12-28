@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { OpenGeniApiError } from "@opengeni/sdk";
+import { OpenGeniAllowanceExhaustedError, OpenGeniApiError } from "@opengeni/sdk";
 import { CodexRealtimeMicrophoneError } from "@opengeni/sdk/realtime";
 import { createOpenGeniText } from "../src/messages/runtime";
+import { realtimeUnavailableText } from "../src/realtime/microphone-failure-text";
 import {
   realtimeErrorText,
   realtimeFailureText,
@@ -209,6 +210,56 @@ describe("voice call start failures read in the host's words, never the server's
       generic,
     );
     expect(realtimeStartFailureText(en, "not an error", "app")).toBe(generic);
+  });
+
+  test("a used-up allowance reads in the host's words, otherwise with the server's detail", () => {
+    const message =
+      "The workspace usage allowance is exhausted. It resets at 2027-01-01 00:00 UTC.";
+    const refused = new OpenGeniAllowanceExhaustedError(
+      402,
+      JSON.stringify({
+        code: "allowance_exhausted",
+        message,
+        scope: "workspace",
+        resetsAt: "2027-01-01T00:00:00.000Z",
+      }),
+    );
+    const nb = createOpenGeniText({
+      locale: "nb",
+      messages: { "realtime.startFailure.usageLimitReached": "Bruksgrensen er nådd." },
+    });
+    const snapshot = {
+      error: message,
+      microphone: "inactive",
+      status: "error",
+      failureCode: "allowance_exhausted",
+    } as const;
+    expect(realtimeStartFailureText(nb, refused, "browser")).toBe("Bruksgrensen er nådd.");
+    expect(realtimeErrorText(nb, snapshot, "browser")).toBe("Bruksgrensen er nådd.");
+    expect(realtimeStartFailureText(en, refused, "browser")).toBe(message);
+    expect(realtimeErrorText(en, snapshot, "browser")).toBe(message);
+  });
+
+  test("an unavailable voice model reads in the host's words, otherwise the server's", () => {
+    const model = {
+      unavailableReason: "Voice needs credits. Add credits to continue.",
+      unavailableCode: "insufficient_credits",
+    };
+    const nb = createOpenGeniText({
+      locale: "nb",
+      messages: {
+        "realtime.startFailure.insufficientCredits": "Taleanrop krever kreditt.",
+        "realtime.sessionRealtime.thisVoiceModelIsUnavailable": "Kan ikke brukes nå.",
+      },
+    });
+    expect(realtimeUnavailableText(nb, model, true)).toBe("Taleanrop krever kreditt.");
+    expect(realtimeUnavailableText(nb, model, false)).toBe("Kan ikke brukes nå.");
+    expect(realtimeUnavailableText(en, model, true)).toBe(model.unavailableReason);
+    const unknown = { unavailableReason: "Something new.", unavailableCode: "new_code" };
+    expect(realtimeUnavailableText(nb, unknown, true)).toBe("Something new.");
+    expect(
+      realtimeUnavailableText(nb, { unavailableReason: null, unavailableCode: null }, true),
+    ).toBeNull();
   });
 
   test("a host translates the codes through its own messages", () => {
