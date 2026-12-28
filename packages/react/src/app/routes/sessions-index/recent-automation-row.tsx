@@ -91,7 +91,10 @@ export function RecentAutomationRow({
               { count: runs.count },
             )}
           />
-          <RunStatus node={node} relativeTime={relativeTimeLabel(t, session.updatedAt)} />
+          <RunStatus node={node} />
+          <span className="shrink-0 text-og-2xs tabular-nums text-og-fg-subtle">
+            {relativeTimeLabel(t, session.updatedAt)}
+          </span>
         </Link>
       </div>
       {expanded ? (
@@ -146,13 +149,7 @@ function RunRow({ workspaceId, node }: { workspaceId: string; node: SessionTreeN
 }
 
 /** The sidebar's status marks, said in words for screen readers. */
-function RunStatus({
-  node,
-  relativeTime,
-}: {
-  node: SessionTreeNode;
-  relativeTime?: string | undefined;
-}) {
+function RunStatus({ node }: { node: SessionTreeNode }) {
   const summary = summarizeRailRow(node);
   const wait = sessionAutomationWaitWords(t, node.session, { now: new Date() });
   return (
@@ -162,7 +159,6 @@ function RunStatus({
         summary={summary}
         automationWait={wait?.kind ?? null}
         automationWaitLabel={wait?.label}
-        relativeTime={relativeTime}
       />
     </>
   );

@@ -37,13 +37,13 @@ export function RecentRowText({
           />
           {runsLabel ? (
             // The count never gives way to a long model or repository name.
-            <span className="flex min-w-0 whitespace-pre">
+            <span className="flex min-w-0">
               {model.label ? <span className="truncate">{model.label}</span> : null}
-              <span className="shrink-0">
+              <span className="shrink-0 whitespace-pre">
                 {model.label ? " · " : ""}
                 {runsLabel}
               </span>
-              {repo ? <span className="truncate">{` · ${repo}`}</span> : null}
+              {repo ? <span className="truncate">{`\u00a0· ${repo}`}</span> : null}
             </span>
           ) : (
             <span className="truncate">{[model.label, repo].filter(Boolean).join(" · ")}</span>
