@@ -223,6 +223,7 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
           ownerSubjectId: grant.subjectId,
           ...parsed,
           ...accounts,
+          limitedCredential: grantFromLimitedCredential(grant),
         });
       });
       await publishRealtimeMutation(grant.accountId, workspaceId, sessionId, result);
@@ -1069,6 +1070,7 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
                 ownerSubjectId: grant.subjectId,
                 ownerSubjectLabel: grant.subjectLabel ?? null,
                 ...parsed,
+                limitedCredential: grantFromLimitedCredential(grant),
                 controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
               },
               { delegationAdmission },

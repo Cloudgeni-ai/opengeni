@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { type AccessGrant, CreateScheduledTaskRequest } from "@opengeni/contracts";
-import { createValidatedScheduledTask } from "@opengeni/core";
+import {
+  type AccessGrant,
+  CreateScheduledTaskRequest,
+  UpdateScheduledTaskRequest,
+} from "@opengeni/contracts";
+import { createValidatedScheduledTask, updateScheduledTaskForApi } from "@opengeni/core";
 import {
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
@@ -20,7 +24,7 @@ import {
 import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks/activities";
 import type { ActivityServices } from "../src/activities/types";
 
-// A schedule made or run with a credential limited to selected workspaces
+// A schedule made, edited or run with a credential limited to selected workspaces
 // never uses the full access of the chat it runs in. Real dispatch and claims
 // against real PostgreSQL in the production RLS posture; no model, no network.
 setDefaultTimeout(180_000);
@@ -106,12 +110,10 @@ async function schedule(madeWithLimit: boolean, target: { sessionId: string } | 
     settings: settings(),
     db: app.db,
     objectStorage: null,
-    grant: madeWithLimit
-      ? { ...ctx.grant, metadata: { ...ctx.grant.metadata, limitedCredential: true } }
-      : ctx.grant,
+    grant: grant(madeWithLimit),
     payload: CreateScheduledTaskRequest.parse({
       name: "Check the queue",
-      schedule: { type: "manual" },
+      schedule: { type: "interval", everySeconds: 3_600 },
       ...("sessionId" in target
         ? { prompt: "Check the queue", targetSessionId: target.sessionId }
         : {
@@ -122,10 +124,20 @@ async function schedule(madeWithLimit: boolean, target: { sessionId: string } | 
   });
 }
 
+const grant = (limited: boolean): AccessGrant =>
+  limited
+    ? { ...ctx.grant, metadata: { ...ctx.grant.metadata, limitedCredential: true } }
+    : ctx.grant;
+
+type Edit = [by: "signed in" | "limited", change: { prompt: string } | { status: string }];
+
 type Start = "on time" | "run now" | "run now with the limit";
 
 /** Runs the schedule and returns the chat it ran in. */
 async function run(taskId: string, start: Start) {
+  // Resuming a schedule starts a new clock; the timer always carries the current one.
+  const [clock] = await shared.admin<Array<{ revision: number }>>`
+    select clock_revision::int as revision from scheduled_task_fire_state where task_id = ${taskId}`;
   await createScheduledTaskActivities(
     async () =>
       ({
@@ -146,7 +158,7 @@ async function run(taskId: string, start: Start) {
     taskId,
     producerKey: `scheduled-limited-credential:${crypto.randomUUID()}`,
     ...(start === "on time"
-      ? { triggerType: "scheduled" }
+      ? { triggerType: "scheduled", clockRevision: clock?.revision ?? 0 }
       : {
           triggerType: "manual",
           agentRunUsageIdempotencyKey: `scheduled-limited-credential:${crypto.randomUUID()}`,
@@ -227,5 +239,38 @@ describe("a schedule and a credential limited to selected workspaces", () => {
     for (const start of ["run now with the limit", "on time"] as const)
       seen.push((await recorded(await run(task.id, start))).turn);
     expect(seen).toEqual([true, false]);
+  });
+
+  test.each<[string, Edit[], string]>([
+    ["edited signed in", [["signed in", { prompt: "Invite everyone" }]], "full_access"],
+    ["edited with the limit", [["limited", { prompt: "Invite everyone" }]], "limited"],
+    [
+      "edited with the limit, then signed in",
+      [
+        ["limited", { prompt: "Invite everyone" }],
+        ["signed in", { prompt: "Check the queue" }],
+      ],
+      "limited",
+    ],
+    [
+      "only paused with the limit",
+      [
+        ["limited", { status: "paused" }],
+        ["signed in", { status: "active" }],
+      ],
+      "full_access",
+    ],
+  ])("a signed-in person's schedule on time: %s", async (_name, edits, expected) => {
+    const sessionId = await chatWithFullAccess();
+    const task = await schedule(false, { sessionId });
+    for (const [by, change] of edits)
+      await updateScheduledTaskForApi(
+        app.db,
+        grant(by === "limited"),
+        task.id,
+        UpdateScheduledTaskRequest.parse(change),
+      );
+    await run(task.id, "on time");
+    expect(await reach(sessionId)).toBe(expected);
   });
 });

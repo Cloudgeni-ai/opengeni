@@ -51,6 +51,8 @@ beforeAll(async () => {
   // 2184's columns record. No fixture has a run.
   await owned.admin`alter table scheduled_tasks
     add column if not exists steers_any_turn boolean not null default false`;
+  await owned.admin`alter table scheduled_tasks add column if not exists limited_credential boolean`;
+  await owned.admin`alter table session_realtime_modes add column if not exists limited_credential boolean`;
   await owned.admin`alter table scheduled_task_runs add column if not exists steer_outcome text`;
   // It also stores history rows, whose image_note 2208 adds.
   await owned.admin`alter table session_history_items add column if not exists image_note text`;

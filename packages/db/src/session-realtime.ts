@@ -89,6 +89,8 @@ export type BeginSessionRealtimeInput = {
   mcpAccountBindings?: McpConnectionAccountBinding[] | null;
   /** The voice owner's account intent, carried by the turns this lease admits. */
   connectionAccountIntent?: ConnectionAccountIntent | null;
+  /** The caller uses a credential limited to selected workspaces. */
+  limitedCredential?: boolean | undefined;
   now?: Date;
   leaseMs?: number;
 };
@@ -551,6 +553,7 @@ export async function beginSessionRealtimeInTransaction(
           lastHeartbeatAt: now,
           leaseExpiresAt: leaseExpiry(now, input.leaseMs),
           updatedAt: now,
+          ...(input.limitedCredential ? { limitedCredential: true } : {}),
         })
         .where(eq(schema.sessionRealtimeModes.id, operation.id))
         .returning();
@@ -620,6 +623,7 @@ export async function beginSessionRealtimeInTransaction(
       ),
       mcpAccountBindings: parseAcceptedMcpAccountBindings(input.mcpAccountBindings),
       connectionAccountIntent: parseConnectionAccountIntent(input.connectionAccountIntent),
+      ...(input.limitedCredential ? { limitedCredential: true } : {}),
       model: input.model,
       state: incomingCall ? "preparing" : "active",
       incomingCallId: input.incomingCall?.callId,

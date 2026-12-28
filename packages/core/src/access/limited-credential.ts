@@ -1,3 +1,5 @@
+import type { AccessGrant } from "@opengeni/contracts";
+import { type Database, turnHasLimitedCredential } from "@opengeni/db";
 import type { DelegatedHumanAuthorization } from "./access-context";
 
 /**
@@ -19,6 +21,22 @@ export function grantFromLimitedCredential(
 ): boolean {
   return Boolean(
     grant?.metadata && Object.hasOwn(grant.metadata, LIMITED_CREDENTIAL_GRANT_METADATA_KEY),
+  );
+}
+
+/**
+ * Whether the caller is a limited credential, or a chat's agent acting in a
+ * turn that was sent with one or follows from one.
+ */
+export async function callerHasLimitedCredential(
+  db: Database,
+  grant: AccessGrant,
+): Promise<boolean> {
+  if (grantFromLimitedCredential(grant)) return true;
+  if (grant.principalKind !== "agent_attempt") return false;
+  const turnId = grant.metadata?.["turnId"];
+  return (
+    typeof turnId === "string" && (await turnHasLimitedCredential(db, grant.workspaceId, turnId))
   );
 }
 

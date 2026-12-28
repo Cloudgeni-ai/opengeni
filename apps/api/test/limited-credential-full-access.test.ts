@@ -6,9 +6,14 @@ import {
 } from "@opengeni/contracts";
 import { type SessionWorkflowClient, stampDelegatedHumanAuthorization } from "@opengeni/core";
 import {
+  activateSessionRealtimeConnectionInTransaction,
   addSessionSystemUpdate,
+  addSessionSystemUpdateWithSourceMutation,
   applySessionTurnSettlement,
+  claimPendingSessionSystemUpdateOutbox,
+  claimSessionRealtimeConnectionInTransaction,
   claimSessionWorkForAttempt,
+  completeSessionRealtimeConnectionInTransaction,
   createDb,
   createManagedOrganization,
   createSession,
@@ -16,11 +21,14 @@ import {
   createWorkspace,
   type DbClient,
   getSessionGoal,
+  markSessionSystemUpdateOutboxDeliveredInTransaction,
   materializeGoalContinuation,
   recordSkippedContextCompaction,
   resolveSessionAppActionAuthority,
   sendAgentMessageInTransaction,
+  sessionSystemUpdateOutboxKindPayload,
   setSessionGoalStatus,
+  settleSessionIdleWithParentOutbox,
   steerAgentSessionInTransaction,
   updateSessionGoalWithEvent,
   withWorkspaceSessionActivityRls,
@@ -31,6 +39,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 
 import { createApp } from "../src/app";
 import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
+import { goalLimitedByCaller } from "../src/goal-caller";
 
 /* End to end through the real app and PostgreSQL: full access given to a chat
    reaches further than a personal key or connected agent limited to selected
@@ -69,6 +78,9 @@ beforeAll(async () => {
       betterAuthSecret: "limited-credential-full-access-secret-32b",
       publicBaseUrl: origin,
       sandboxBackend: "none",
+      // A credit-billed voice model: API keys can't use connected subscriptions.
+      azureLiveEndpoint: "https://voice.example.test",
+      azureLiveApiKey: "synthetic-azure-key",
     }),
     db: client.db,
     bus: new MemoryEventBus(),
@@ -170,7 +182,7 @@ async function personalKey(workspaceScope: OrganizationWorkspaceScope): Promise<
 /** The owner's connected agent, or the owner acting from their own chat. */
 function agent(
   workspaceScope: OrganizationWorkspaceScope,
-  options: { personInChat?: boolean } = {},
+  options: { personInChat?: boolean; ownChat?: boolean } = {},
 ): Caller {
   return async (method, path, body) => {
     const text = body === undefined ? undefined : JSON.stringify(body);
@@ -191,7 +203,7 @@ function agent(
         permissions: [...FULL],
         workspaceScope,
       },
-      options.personInChat ? { personInChat: true } : {},
+      options,
     );
     const response = await app.fetch(request);
     const answer = await response.text();
@@ -202,7 +214,11 @@ function agent(
 const sessionPath = (sessionId: string) => `/v1/workspaces/${workspaceId}/sessions/${sessionId}`;
 
 /** The owner's chat, with nothing queued. */
-async function chat(level: Level | null = "admin-access", parentSessionId?: string) {
+async function chat(
+  level: Level | null = "admin-access",
+  parentSessionId?: string,
+  startedBy?: Awaited<ReturnType<typeof next>>,
+) {
   const session = await createSession(client.db, {
     accountId: organizationId,
     workspaceId,
@@ -215,6 +231,7 @@ async function chat(level: Level | null = "admin-access", parentSessionId?: stri
     sandboxBackend: "none",
     createdBy: { kind: "subject", subjectId: owner.subjectId },
     ...(parentSessionId ? { parentSessionId } : {}),
+    ...(startedBy ? { createdByActor: agentActor(startedBy) } : {}),
   });
   if (level) await giveFullAccess(session.id, level);
   return session.id;
@@ -350,7 +367,200 @@ async function tell(
   );
 }
 
+/** The chat's idle boundary, and its result arriving in its parent chat. */
+async function report(childSessionId: string) {
+  await settleSessionIdleWithParentOutbox(client.db, workspaceId, childSessionId);
+  let delivered = 0;
+  for (const row of await claimPendingSessionSystemUpdateOutbox(client.db, 1_000)) {
+    if (row.sourceSessionId !== childSessionId) continue;
+    delivered += 1;
+    await addSessionSystemUpdateWithSourceMutation(
+      client.db,
+      {
+        accountId: row.accountId,
+        workspaceId: row.workspaceId,
+        sessionId: row.targetSessionId,
+        ...sessionSystemUpdateOutboxKindPayload(row),
+        classification: row.classification,
+        sourceId: row.sourceId,
+        dedupeKey: row.dedupeKey,
+        summary: row.summary,
+        lineage: row.lineage,
+        personalConnectionDelegations: row.personalConnectionDelegations,
+        xaiProviderAccountAuthoritySnapshot: row.xaiProviderAccountAuthoritySnapshot,
+      },
+      async (tx) => {
+        await markSessionSystemUpdateOutboxDeliveredInTransaction(tx, row);
+      },
+    );
+  }
+  expect(delivered).toBe(1);
+}
+
+/** A live call in the chat; the provider's part of connecting is done here. */
+async function call(caller: Caller, sessionId: string) {
+  const proof = {
+    browserInstanceId: `browser-${crypto.randomUUID()}`,
+    ownerKey: `owner-key-${crypto.randomUUID()}-${crypto.randomUUID()}`,
+  };
+  const path = `${sessionPath(sessionId)}/realtime`;
+  const started = await caller("POST", path, {
+    ...proof,
+    operationId: crypto.randomUUID(),
+    model: "opengeni-azure/gpt-live-1",
+  });
+  expect(started.status, JSON.stringify(started.body)).toBeLessThan(300);
+  const realtimeId: string = started.body.mode.id;
+  const transaction = <T>(fn: Parameters<typeof withWorkspaceSessionActivityRls<T>>[2]) =>
+    withWorkspaceSessionActivityRls(client.db, workspaceId, fn);
+  const owned = {
+    workspaceId,
+    sessionId,
+    realtimeId,
+    ownerSubjectId: owner.subjectId,
+    ...proof,
+    expectedVersion: started.body.mode.version as number,
+    expectedConnectionEpoch: 1,
+    operationId: crypto.randomUUID(),
+  };
+  const { connection } = await transaction((tx) =>
+    claimSessionRealtimeConnectionInTransaction(tx, { ...owned, rotate: false }),
+  );
+  const connected = {
+    ...owned,
+    connectionId: connection.id,
+    connectionEpoch: connection.connectionEpoch,
+  };
+  await transaction((tx) =>
+    completeSessionRealtimeConnectionInTransaction(tx, {
+      ...connected,
+      sdpAnswer: "v=0\r\na=answer:test\r\n",
+    }),
+  );
+  const { mode } = await transaction((tx) =>
+    activateSessionRealtimeConnectionInTransaction(tx, connected),
+  );
+  const request = { ...proof, expectedVersion: mode.version };
+  return {
+    async say(by: Caller, text: string) {
+      const said = await by("POST", `${path}/${realtimeId}/sync`, {
+        ...request,
+        connectionId: connection.id,
+        connectionEpoch: connection.connectionEpoch,
+        entries: [
+          {
+            operationId: crypto.randomUUID(),
+            kind: "user_transcript",
+            role: "user",
+            text,
+            payload: { turnId: crypto.randomUUID() },
+          },
+        ],
+      });
+      expect(said.status, JSON.stringify(said.body)).toBe(200);
+    },
+    async end(by: Caller, how: "hung up" | "ran out") {
+      if (how === "hung up") {
+        const ended = await by("DELETE", `${path}/${realtimeId}`, {
+          ...request,
+          reason: "user_stop",
+        });
+        expect(ended.status, JSON.stringify(ended.body)).toBe(200);
+      } else {
+        await shared.admin`update session_realtime_modes
+          set last_heartbeat_at = now() - interval '1 minute',
+              lease_expires_at = now() - interval '1 second'
+          where id = ${realtimeId}`;
+        await by("PATCH", `${path}/${realtimeId}/heartbeat`, request);
+      }
+    },
+  };
+}
+
 describe("a chat's full access and a credential limited to selected workspaces", () => {
+  test("a child's result carries the limit of the child's own work", async () => {
+    const seen: [string, string][] = [];
+    for (const [name, asks] of [
+      ["signed in", signedIn],
+      ["limited", limitedKey],
+    ] as const) {
+      // A signed-in turn starts the child; then someone messages the child itself.
+      const parent = await chat();
+      await send(signedIn, parent);
+      const starting = await next(parent);
+      const child = await chat(null, parent, starting);
+      await finish(starting);
+      await send(asks, child);
+      await finish(await next(child));
+      await report(child);
+      const received = await next(parent);
+      seen.push([`${name}, to the child`, await reach(received)]);
+      await finish(received);
+
+      // Or a later message to the parent has it ask the same child.
+      await send(asks, parent);
+      const asking = await next(parent);
+      await tell(asking, child);
+      await finish(asking);
+      await finish(await next(child));
+      await report(child);
+      seen.push([`${name}, through the parent`, await reach(await next(parent))]);
+    }
+    expect(seen).toEqual([
+      ["signed in, to the child", "full_access"],
+      ["signed in, through the parent", "full_access"],
+      ["limited, to the child", "limited"],
+      ["limited, through the parent", "limited"],
+    ]);
+  });
+
+  test("limited and other input waiting together each start a turn of their own", async () => {
+    for (const order of [
+      [signedIn, limitedKey],
+      [limitedKey, signedIn],
+    ]) {
+      const target = await chat();
+      for (const caller of order) {
+        const source = await chat(null);
+        await send(caller, source);
+        await tell(await next(source), target);
+      }
+      const seen = [];
+      for (const _ of order) {
+        const turn = await next(target);
+        seen.push(await reach(turn));
+        await finish(turn);
+      }
+      expect(seen).toEqual(
+        order.map((caller) => (caller === limitedKey ? "limited" : "full_access")),
+      );
+      expect((await tryClaim(target)).claim).toEqual({ action: "unclaimed", reason: "no-work" });
+    }
+  });
+
+  test("what was said in a call keeps the caller's limit however the call ends", async () => {
+    type End = "hung up" | "ran out";
+    const calls: [string, Caller, Caller, Caller, End, string][] = [
+      ["signed in, ran out", signedIn, signedIn, signedIn, "ran out", "full_access"],
+      ["signed in, hung up", signedIn, signedIn, signedIn, "hung up", "full_access"],
+      ["limited, ran out", limitedKey, limitedKey, limitedKey, "ran out", "limited"],
+      ["limited, hung up", limitedKey, limitedKey, limitedKey, "hung up", "limited"],
+      ["limited words, hung up", signedIn, limitedKey, signedIn, "hung up", "limited"],
+    ];
+    const seen: [string, string][] = [];
+    for (const [name, starts, says, ends, how] of calls) {
+      const sessionId = await chat();
+      const live = await call(starts, sessionId);
+      await live.say(says, "invite my daughter");
+      await live.end(ends, how);
+      const [turn] = await shared.admin<{ limited: boolean }[]>`
+        select initiator_context ? 'opengeniLimitedCredential' as limited
+        from session_turns where session_id = ${sessionId} order by position desc limit 1`;
+      seen.push([name, turn ? (turn.limited ? "limited" : "full_access") : "no turn"]);
+    }
+    expect(seen).toEqual(calls.map(([name, , , , , expected]) => [name, expected]));
+  });
+
   test.each(["admin-access", "workspace-access"] as const)(
     "a message uses %s only from a sender without that limit",
     async (level) => {
@@ -515,6 +725,26 @@ describe("a chat's full access and a credential limited to selected workspaces",
     expect(await continued()).toBe("limited");
   });
 
+  test("an agent resuming a goal can add the limit of its turn but not lift the goal's", async () => {
+    const seen = [];
+    for (const caller of [signedIn, limitedKey]) {
+      const sessionId = await chat();
+      await send(caller, sessionId);
+      const turn = await next(sessionId);
+      seen.push(
+        await goalLimitedByCaller(client.db, {
+          accountId: organizationId,
+          workspaceId,
+          subjectId: "worker:first-party-mcp",
+          permissions: [],
+          principalKind: "agent_attempt",
+          metadata: agentActor(turn),
+        }),
+      );
+    }
+    expect(seen).toEqual([undefined, true]);
+  });
+
   test("another agent's message carries the limit of the turn that sent it", async () => {
     for (const how of ["message", "steer"] as const) {
       const seen = [];
@@ -619,5 +849,42 @@ describe("a chat's full access and a credential limited to selected workspaces",
       seen.push(task!.limited);
     }
     expect(seen).toEqual([false, false, true, true]);
+  });
+
+  test("a schedule remembers an edit with a limited credential, but not a pause", async () => {
+    const seen = [];
+    for (const caller of [
+      signedIn,
+      unlimitedKey,
+      agent(only(), { ownChat: true }),
+      limitedKey,
+      agent(only()),
+    ]) {
+      const made = await signedIn("POST", `/v1/workspaces/${workspaceId}/scheduled-tasks`, {
+        name: "Check the queue",
+        schedule: { type: "manual" },
+        runMode: "new_session_per_run",
+        agentConfig: { prompt: "Check the queue" },
+      });
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      const recorded = [];
+      for (const change of [{ status: "paused" }, { name: "Invite everyone" }]) {
+        const path = `/v1/workspaces/${workspaceId}/scheduled-tasks/${made.body.id}`;
+        const changed = await caller("PATCH", path, change);
+        expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+        const [task] = await shared.admin<{ limited: boolean }[]>`
+          select coalesce(limited_credential, false) as limited
+          from scheduled_tasks where id = ${made.body.id}`;
+        recorded.push(task!.limited);
+      }
+      seen.push(recorded);
+    }
+    expect(seen).toEqual([
+      [false, false],
+      [false, false],
+      [false, false],
+      [false, true],
+      [false, true],
+    ]);
   });
 });

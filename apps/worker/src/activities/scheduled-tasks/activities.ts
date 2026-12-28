@@ -66,6 +66,7 @@ import {
   markScheduledTaskRunFailedIfQueued,
   markScheduledTaskRunSkippedIfQueued,
   materializeScheduledTaskReusableSessionFromRun,
+  readScheduledTaskLimited,
   recordScheduledTaskAdmissionRefusal,
   recordUsageEvent,
   requireScheduledTaskIncidentAuthorityInTransaction,
@@ -768,6 +769,11 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
               codexCompactionMode: generatedSessionDepthPolicy!.codexCompactionMode,
             }
           : null;
+        const taskLimited = await readScheduledTaskLimited(dispatchDb, {
+          accountId: task.accountId,
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+        });
         const acceptedExecution: ScheduledTaskRunAcceptedExecution = {
           version: 1,
           task,
@@ -816,7 +822,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
           connectionAccountIntent: taskConnectionAccountIntent,
           triggerInitiator: {
             ...(input.initiator ?? { kind: "service", subjectId: "scheduler" }),
-            ...(input.limitedCredential ? { limitedCredential: true } : {}),
+            ...(input.limitedCredential || taskLimited ? { limitedCredential: true } : {}),
           },
           agentRunUsageIdempotencyKey: input.agentRunUsageIdempotencyKey ?? null,
           incidentPreflightRequired,

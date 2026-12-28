@@ -12,6 +12,7 @@ import {
 } from "../child-lifecycle-notices";
 import {
   type ChildRequiresActionRoute,
+  childTurnLimitTx,
   childRequiresActionRouteTx,
   parentOutboxAuthorityTx,
   recordedChildNoticeTargetTx,
@@ -170,6 +171,12 @@ async function insertChildOutboxRowInTransaction(
   });
   const routeLineage =
     targetSessionId !== parentSessionId ? { childSessionId: input.childSession.id } : {};
+  const limit = await childTurnLimitTx(
+    db,
+    input.workspaceId,
+    input.childSession,
+    input.lineage?.turnId,
+  );
   const inserted = await db
     .insert(schema.sessionSystemUpdateOutbox)
     .values(
@@ -187,7 +194,12 @@ async function insertChildOutboxRowInTransaction(
             summary: input.summary,
             payload: input.payload,
             ...authority,
-            lineage: { ...authority.lineage, ...routeLineage, ...(input.lineage ?? {}) },
+            lineage: {
+              ...authority.lineage,
+              ...routeLineage,
+              ...(input.lineage ?? {}),
+              ...limit,
+            },
           },
           "summary",
           "summaryCodecVersion",

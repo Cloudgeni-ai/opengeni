@@ -91,6 +91,13 @@ export type OrganizationActionContext = {
    */
   personInChat?: boolean;
   /**
+   * The caller is a person whose chat has full access. Its workspace limit is
+   * where the chat is, not a limit on a credential, so what they make here isn't
+   * marked as sent with one. Unlike `personInChat` it allows nothing more.
+   * Trusted server state only.
+   */
+  ownChat?: boolean;
+  /**
    * The person is there for this very action: they confirmed it in the chat,
    * or sent the message themselves in a chat they gave full access. Absent for
    * schedules, goals and other turns nobody sent.

@@ -145,6 +145,8 @@ export type SyncSessionRealtimeLedgerInput = AssertSessionRealtimeOwnerInput & {
   controlLockTimeoutMs?: number;
   /** The owner's own label (their email), so a voice request names its sender. */
   ownerSubjectLabel?: string | null | undefined;
+  /** The caller uses a credential limited to selected workspaces. */
+  limitedCredential?: boolean | undefined;
   connectionId: string;
   connectionEpoch: number;
   entries?: SessionRealtimeInboundEntryInput[] | undefined;
@@ -174,8 +176,6 @@ export type SessionRealtimeDelegationAdmission = {
   | ({
       turnExecutionPolicy: TurnExecutionPolicyV1;
       billingOrigin: BillingOrigin;
-      /** The call's owner syncs with a credential limited to selected workspaces. */
-      limitedCredential?: true;
     } & Pick<
       Parameters<typeof submitHumanPromptInTransaction>[1],
       "beforeFreshPromptCommit" | "captureTurnAuthority"

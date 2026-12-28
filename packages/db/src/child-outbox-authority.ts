@@ -1,8 +1,13 @@
-import { McpPersonalConnectionDelegations, McpConnectionAccountBinding } from "@opengeni/contracts";
-import { and, eq } from "drizzle-orm";
+import {
+  LIMITED_CREDENTIAL_CONTEXT_KEY,
+  McpConnectionAccountBinding,
+  McpPersonalConnectionDelegations,
+} from "@opengeni/contracts";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 import type { Database } from "./database";
 import { subscriptionExecutionAuthorityFromTurn } from "./accepted-subscription-authority";
 import * as schema from "./schema";
+import { sentWithLimitedCredentialContext } from "./turn-initiator";
 
 type RouteSession = Pick<
   typeof schema.sessions.$inferSelect,
@@ -121,6 +126,37 @@ export async function recordedChildNoticeTargetTx(
     )
     .limit(1);
   return row?.targetSessionId ?? null;
+}
+
+/**
+ * Lineage saying that the child's turn behind a notice was sent with, or
+ * follows from, a limited credential. The parent turn that started the child
+ * may not have been, so its own lineage can't say so. Without a turn, the
+ * child's latest one counts.
+ */
+export async function childTurnLimitTx(
+  tx: Database,
+  workspaceId: string,
+  child: { id: string; accountId: string },
+  turnId?: unknown,
+): Promise<Record<string, true>> {
+  const turns = schema.sessionTurns;
+  const [turn] = await tx
+    .select({ context: turns.initiatorContext })
+    .from(turns)
+    .where(
+      and(
+        eq(turns.accountId, child.accountId),
+        eq(turns.workspaceId, workspaceId),
+        eq(turns.sessionId, child.id),
+        typeof turnId === "string" ? eq(turns.id, turnId) : isNotNull(turns.startedAt),
+      ),
+    )
+    .orderBy(desc(turns.position))
+    .limit(1);
+  return sentWithLimitedCredentialContext(turn?.context)
+    ? { [LIMITED_CREDENTIAL_CONTEXT_KEY]: true }
+    : {};
 }
 
 /** Preserve the accepted producer evidence identically for every notice kind. */

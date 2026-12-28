@@ -311,6 +311,10 @@ covered by `OpenGeni-Signature`; `verifyCredentialProviderRequest` returns its
 typed value unchanged. It is optional in SDK types only for older senders;
 upgraded workers always send it on provision and renewal.
 
+When the turn was sent with, or follows from, a credential limited to selected
+workspaces, `context` also holds `opengeniLimitedCredential: true`. Opengeni
+sets it; a host can't.
+
 Agent-created children inherit their calling turn's service identity and
 `context.via` records the exact calling session, turn, attempt, and execution
 generation. Internal continuations and child lifecycle inputs keep their
@@ -325,9 +329,9 @@ service provenance is reconstructed from current session state.
 Usage records (`usage_events`) copy the accepted context of the session or turn
 they name, in at most 4096 bytes. A larger context stays whole on the session or
 turn; its usage record keeps the initiator, its label, the credential
-restriction, the first hop and as many of the newest hops as fit, without the
-hops' own contexts or `updateIds`, and is marked `contextTruncated: true` (and
-`viaTruncated: true` when hops are missing).
+restriction, `opengeniLimitedCredential`, the first hop and as many of the newest
+hops as fit, without the hops' own contexts or `updateIds`, and is marked
+`contextTruncated: true` (and `viaTruncated: true` when hops are missing).
 
 These fields grant **nothing** and do not replace `initiatingHuman`, the delegated
 grant subject, permissions, or Opengeni's existing authorization checks. A host

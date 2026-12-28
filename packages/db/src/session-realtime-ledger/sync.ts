@@ -248,6 +248,12 @@ export async function syncSessionRealtimeLedgerInTransaction(
     .where(eq(schema.sessionRealtimeModes.id, input.realtimeId))
     .limit(1);
   if (!modeRow) throw new Error("Realtime mode disappeared while syncing ledger");
+  // What this call hands to the chat, now or when it ends, keeps the limit.
+  if (input.limitedCredential)
+    await db
+      .update(schema.sessionRealtimeModes)
+      .set({ limitedCredential: true })
+      .where(eq(schema.sessionRealtimeModes.id, input.realtimeId));
 
   let nextSequence = await nextLedgerSequence(db, input.realtimeId);
   let providerStartedAt = connection.startupAcknowledgedAt

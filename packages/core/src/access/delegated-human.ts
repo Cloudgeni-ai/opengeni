@@ -92,12 +92,13 @@ export const verifiedDelegatedHumanAuthorizations = new WeakMap<
  * transplanted. This proof never becomes managed-cookie/person-present proof.
  *
  * `personInChat` marks an action the person takes from their own chat, whose
- * changes they confirm one by one.
+ * changes they confirm one by one. `ownChat` marks one a chat with full access
+ * takes for them: its workspace scope isn't a credential's limit.
  */
 export function stampDelegatedHumanAuthorization(
   request: Request,
   input: DelegatedHumanAuthorization,
-  options: { outsideAgent?: OutsideAgentReach; personInChat?: boolean } = {},
+  options: { outsideAgent?: OutsideAgentReach; personInChat?: boolean; ownChat?: boolean } = {},
 ): void {
   if (delegatedHumanRequests.has(request) || accessResolvedRequests.has(request)) {
     throw new HTTPException(403, { message: "request access authorization already resolved" });
@@ -125,6 +126,7 @@ export function stampDelegatedHumanAuthorization(
     inChatPersonProofs.add(proof);
     limitedCredentialExemptProofs.add(proof);
   }
+  if (options.ownChat) limitedCredentialExemptProofs.add(proof);
   delegatedHumanRequests.set(request, Object.freeze(proof));
 }
 

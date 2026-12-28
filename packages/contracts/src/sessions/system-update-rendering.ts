@@ -1,3 +1,4 @@
+import { LIMITED_CREDENTIAL_CONTEXT_KEY } from "../access/principals";
 import type { ScheduledOccurrenceEvents } from "../event-triggers";
 import type { SessionGoalSnapshot } from "../goals/goal-values";
 import { NO_REPLY_SENTINEL } from "../no-reply";
@@ -18,6 +19,13 @@ type RenderableSessionSystemUpdate = Pick<
   "id" | "kind" | "classification" | "sourceId" | "summary" | "payload" | "lineage"
 > &
   Partial<Pick<SessionSystemUpdate, "createdAt">>;
+
+/** The server reads this marker itself; the model has no use for it. */
+function modelLineage(lineage: SessionSystemUpdate["lineage"]): SessionSystemUpdate["lineage"] {
+  if (!Object.hasOwn(lineage, LIMITED_CREDENTIAL_CONTEXT_KEY)) return lineage;
+  const { [LIMITED_CREDENTIAL_CONTEXT_KEY]: _limited, ...shown } = lineage;
+  return shown;
+}
 
 /**
  * Durable delivery time of one claimed batch: the `deliveredAt` written to
@@ -66,7 +74,7 @@ export function renderSessionSystemUpdateBatch(
         ...(update.createdAt ? { createdAt: formatModelContextTimestamp(update.createdAt) } : {}),
         summary: update.summary,
         payload: update.payload,
-        lineage: update.lineage,
+        lineage: modelLineage(update.lineage),
         ...(options.selectionNotes?.[update.id]
           ? { selectionNote: options.selectionNotes[update.id] }
           : {}),

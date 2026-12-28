@@ -17,7 +17,6 @@ import * as schema from "./schema";
 import { callConnectionAccounts } from "./sessions/own-messages";
 import { submitHumanPromptInTransaction } from "./session-queue-commands/submit-prompt";
 import { deterministicUuid } from "./deterministic-uuid";
-import { sentWithLimitedCredentialContext } from "./turn-initiator";
 
 export const SESSION_REALTIME_CONTEXT_MAX_BYTES = 65_536;
 export const SESSION_REALTIME_TAIL_SOURCE = "transcript_tail_flush";
@@ -217,19 +216,17 @@ function mapProjection(
 }
 
 /**
- * What the call's last accepted delegation may do through app actions, and
- * whether it came from a limited credential. A refused one has no turn, so it
- * says nothing about the speaker's access.
+ * What the call's last accepted delegation may do through app actions. A
+ * refused one has no turn, so it says nothing about the speaker's access.
  */
-async function lastAcceptedDelegationAccess(
+async function lastAcceptedDelegationGrant(
   db: Database,
   input: { workspaceId: string; realtimeId: string; subjectId: string },
-): Promise<{ appActionGrant: TurnAppActionGrant | null; limitedCredential: boolean }> {
+): Promise<TurnAppActionGrant | null> {
   const entries = schema.sessionRealtimeEntries;
   const [accepted] = await db
-    .select({ turnId: entries.turnId, initiatorContext: schema.sessionTurns.initiatorContext })
+    .select({ turnId: entries.turnId })
     .from(entries)
-    .innerJoin(schema.sessionTurns, eq(schema.sessionTurns.id, entries.turnId))
     .where(
       and(
         eq(entries.realtimeId, input.realtimeId),
@@ -240,15 +237,13 @@ async function lastAcceptedDelegationAccess(
     )
     .orderBy(desc(entries.sequence))
     .limit(1);
-  if (!accepted?.turnId) return { appActionGrant: null, limitedCredential: false };
-  return {
-    appActionGrant: await readTurnAppActionGrant(db, {
-      workspaceId: input.workspaceId,
-      turnId: accepted.turnId,
-      subjectId: input.subjectId,
-    }),
-    limitedCredential: sentWithLimitedCredentialContext(accepted.initiatorContext),
-  };
+  return accepted?.turnId
+    ? await readTurnAppActionGrant(db, {
+        workspaceId: input.workspaceId,
+        turnId: accepted.turnId,
+        subjectId: input.subjectId,
+      })
+    : null;
 }
 
 /**
@@ -398,17 +393,15 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
       connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
     },
   );
-  const { appActionGrant, limitedCredential } =
+  const appActionGrant =
     input.appActionGrant === undefined && input.inheritAppActionGrant
-      ? await lastAcceptedDelegationAccess(db, {
+      ? await lastAcceptedDelegationGrant(db, {
           workspaceId: input.workspaceId,
           realtimeId: mode.id,
           subjectId: input.ownerSubjectId,
         })
-      : {
-          appActionGrant: input.appActionGrant ?? null,
-          limitedCredential: input.limitedCredential === true,
-        };
+      : (input.appActionGrant ?? null);
+  const limitedCredential = mode.limitedCredential === true || input.limitedCredential === true;
   const admitted = await submitHumanPromptInTransaction(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,

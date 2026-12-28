@@ -604,7 +604,10 @@ export async function planInboxBatch(
   const selected = selectBoundedSystemUpdateBatch(
     candidates,
     (prior, candidate) =>
-      receiverOwned
+      // Input with a limited credential starts a turn of its own, so it doesn't
+      // limit input sent without one.
+      (Boolean(receivingTurn) || limited(candidate) === limited(prior[0]!)) &&
+      (receiverOwned
         ? compatible(candidate)
         : systemUpdatesCanCoalesceForExecution(
             prior,
@@ -612,7 +615,7 @@ export async function planInboxBatch(
             loaded.causalKeys,
             session.id,
             updateCompat,
-          ),
+          )),
     true,
   );
   const receiver = receiverOwned ? loaded.context : null;

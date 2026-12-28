@@ -495,6 +495,10 @@ export {
   type FrozenTurnInitiator,
 } from "./turn-initiator";
 export {
+  markScheduledTaskLimited,
+  readScheduledTaskLimited,
+} from "./scheduled-tasks/limited-credential";
+export {
   isStoredVerbatimAsLosslessJsonString,
   LOSSLESS_TEXT_PREFIX,
   toPostgresLosslessJson,

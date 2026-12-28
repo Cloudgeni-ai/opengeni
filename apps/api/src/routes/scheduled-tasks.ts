@@ -550,6 +550,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       payload.agentLearning
         ? { authorization, request: payload.agentLearning, restoreState: previous }
         : undefined,
+      payload,
     );
     await syncUpdatedScheduledTask({ db, workflowClient, previous, task });
     const [updated] = await withEventsAndBlockers([task]);
