@@ -463,6 +463,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/sessions/session-reads.ts",
   "packages/db/src/sessions/session-rows.ts",
   "packages/db/src/sessions/spawn-depth.ts",
+  "packages/db/src/sessions/stored-payload.ts",
   "packages/db/src/sessions/system-update-batches.ts",
   "packages/db/src/sessions/system-update-outbox.ts",
   "packages/db/src/sessions/system-updates.ts",

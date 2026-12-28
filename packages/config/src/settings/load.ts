@@ -298,6 +298,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     technicalEventAfterDays: optional("OPENGENI_TECHNICAL_EVENT_AFTER_DAYS"),
     modelHistoryStorage: optional("OPENGENI_MODEL_HISTORY_STORAGE"),
     modelHistoryAfterDays: optional("OPENGENI_MODEL_HISTORY_AFTER_DAYS"),
+    toolCallStorage: optional("OPENGENI_TOOL_CALL_STORAGE"),
+    toolCallAfterDays: optional("OPENGENI_TOOL_CALL_AFTER_DAYS"),
     codeCallAnswerStorage: optional("OPENGENI_CODE_CALL_ANSWER_STORAGE"),
     codeCallAnswerAfterHours: optional("OPENGENI_CODE_CALL_ANSWER_AFTER_HOURS"),
     codeCallAnswerRetentionDays: optional("OPENGENI_CODE_CALL_ANSWER_RETENTION_DAYS"),

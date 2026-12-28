@@ -322,6 +322,8 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     technicalEventAfterDays: 14,
     modelHistoryStorage: "off",
     modelHistoryAfterDays: 14,
+    toolCallStorage: "off",
+    toolCallAfterDays: 14,
     codeCallAnswerStorage: "off",
     codeCallAnswerAfterHours: 24,
     codeCallAnswerRetentionDays: 60,

@@ -177,6 +177,7 @@ export function typecheckProjects(graph = createWorkspaceGraph()): string[] {
     "scripts/release",
     "scripts/agent-behavior-eval",
     "scripts/integration-eval",
+    "scripts/evals",
     "scripts/verify",
   ].filter((directory) => existsSync(join(directory, "tsconfig.json")));
   for (const pkg of graph.packages) {

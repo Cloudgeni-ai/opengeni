@@ -1,11 +1,16 @@
 import { createHash } from "node:crypto";
-import { runSessionSecretRedaction, type secretRedactionMatcherForValue } from "@opengeni/core";
+import {
+  forkWithStoredHistory,
+  runSessionSecretRedaction,
+  type secretRedactionMatcherForValue,
+} from "@opengeni/core";
 import {
   applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   type createDb,
   createSession,
+  forkSessionContent,
   initializeSessionStartAtomically,
 } from "@opengeni/db";
 import type { ObjectStorage } from "@opengeni/storage";
@@ -113,6 +118,15 @@ export function oldChats(shared: SharedTestDatabase, client: ReturnType<typeof c
     return new Map(rows.map((row) => [row.key, row.due]));
   }
 
+  /** Every chat, and what deleting them queued. */
+  async function clear() {
+    await direct(async (sql) => {
+      await sql`delete from organization_memberships where subject_id like 'user:colleague-%'`;
+    });
+    await shared.admin`delete from workspaces`;
+    await shared.admin`delete from opengeni_private.session_archive_object_deletions`;
+  }
+
   /** A scrub of the chat's stored history for one secret. */
   const scrub = (
     storage: object,
@@ -131,7 +145,48 @@ export function oldChats(shared: SharedTestDatabase, client: ReturnType<typeof c
       },
     );
 
-  return { agedChat, direct, queuedObjects, scrub };
+  /** Somebody in the workspace who may fork the chat. */
+  async function colleague(chat: OldChat): Promise<string> {
+    const subjectId = `user:colleague-${crypto.randomUUID()}`;
+    await shared.admin.begin(async (tx) => {
+      const personal = crypto.randomUUID();
+      await tx`insert into workspaces (id, account_id, name)
+        values (${personal}, ${chat.accountId}, 'Colleague')`;
+      await tx`insert into organization_memberships
+          (account_id, subject_id, role, status, personal_workspace_id)
+        values (${chat.accountId}, ${subjectId}, 'member', 'active', ${personal})`;
+      await tx`insert into workspace_memberships (account_id, workspace_id, subject_id, role)
+        values (${chat.accountId}, ${chat.workspaceId}, ${subjectId}, 'admin')`;
+    });
+    return subjectId;
+  }
+
+  const fork = async (
+    chat: OldChat,
+    storage: object | null,
+    sourceEventId?: string,
+    actor?: string,
+  ) => {
+    const actorSubjectId = actor ?? (await colleague(chat));
+    const operationKey = `fork-${crypto.randomUUID()}`;
+    return await forkWithStoredHistory(
+      { db: client.db, objectStorage: storage as ObjectStorage | null },
+      chat,
+      () =>
+        forkSessionContent(client.db, {
+          sourceWorkspaceId: chat.workspaceId,
+          sourceSessionId: chat.sessionId,
+          actorSubjectId,
+          destinationWorkspaceId: chat.workspaceId,
+          destinationVisibility: "workspace_shared",
+          workspaceSharedAcknowledged: true,
+          operationKey,
+          ...(sourceEventId ? { sourceEventId } : {}),
+        }),
+    );
+  };
+
+  return { agedChat, clear, colleague, direct, fork, queuedObjects, scrub };
 }
 
 export function memoryStorage() {

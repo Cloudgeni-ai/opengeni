@@ -45,6 +45,7 @@ import type {
   DocumentLayoutMode,
   DocumentSelection,
 } from "./types";
+import { useDarkSurroundings } from "./use-dark-surroundings";
 import {
   type DocumentViewChange,
   type DocumentViewComment,
@@ -107,6 +108,13 @@ export function DocumentEditorCore({
   const commandScopeRef = useRef(0);
   const commandVersionsRef = useRef(new Map<string, number>());
   const layout = controlledLayout ?? uncontrolledLayout;
+  // Authors choose their colors for white paper, so the page stays white in a
+  // dark theme, and what sits on it takes the light tokens. A continuous page
+  // fills the viewport, so there all of it is paper. `.og-light` rather than
+  // `data-og-theme`: diffs and terminals read the document's first
+  // `data-og-theme` as the theme of the whole app.
+  const dark = useDarkSurroundings(viewportRef);
+  const whitePage = layout === "paginated" || dark;
   const documentRevision = revisionToken ?? document.revision;
   const pageGap = layout === "paginated" ? PAGINATED_GAP : CONTINUOUS_GAP;
 
@@ -586,8 +594,12 @@ export function DocumentEditorCore({
           // fitted table can't switch back and forth between fitting and scrolling.
           "relative min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain outline-hidden [overflow-anchor:none] [scrollbar-gutter:stable]",
           layout === "paginated" ? "bg-og-surface-3" : "bg-og-surface-1",
+          dark && layout === "continuous" && "og-light",
         )}
-        style={{ height: Math.max(1, viewportHeight) }}
+        style={{
+          height: Math.max(1, viewportHeight),
+          backgroundColor: dark && layout === "continuous" ? "#fff" : undefined,
+        }}
       >
         {commandFailure ? (
           <div
@@ -659,6 +671,7 @@ export function DocumentEditorCore({
                     layout === "paginated"
                       ? "border shadow-og-sm"
                       : "left-0 right-0 border-b border-og-border bg-og-surface-1 text-og-fg",
+                    dark && layout === "paginated" && "og-light",
                   )}
                   style={{
                     top,
@@ -668,8 +681,8 @@ export function DocumentEditorCore({
                       layout === "paginated"
                         ? Math.max(16, (measuredViewport.width - pageWidth) / 2)
                         : undefined,
-                    color: layout === "paginated" ? "#171717" : undefined,
-                    backgroundColor: layout === "paginated" ? "#fff" : undefined,
+                    color: whitePage ? "#171717" : undefined,
+                    backgroundColor: whitePage ? "#fff" : undefined,
                     borderColor: layout === "paginated" ? "#0000001a" : undefined,
                     width: layout === "paginated" ? pageWidth : undefined,
                     height: page.height,
