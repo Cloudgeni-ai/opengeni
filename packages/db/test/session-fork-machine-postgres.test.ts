@@ -185,7 +185,7 @@ async function completedExchange(f: Fixture, sessionId: string) {
     ) values (${eventId}, ${f.accountId}, ${f.workspaceId}, ${sessionId}, ${turnId},
       ${next.sequence}, 'user.message', '{"text":"Build it"}')`;
     await tx`insert into session_history_items (
-      account_id, workspace_id, session_id, turn_id, position, item
+      account_id, workspace_id, session_id, turn_id, position, item_ordered
     ) values (${f.accountId}, ${f.workspaceId}, ${sessionId}, ${turnId}, ${next.position},
       ${tx.json({ type: "message", role: "user", content: "Build it" })})`;
   });

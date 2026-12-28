@@ -310,6 +310,37 @@ test("a paired read's workspace settings show to the person they were read as", 
   expect(unseen?.fields.map((field) => field.preview)).toEqual(["Changed"]);
 }, 180_000);
 
+test("an app action says whether it may be approved from a notification", async () => {
+  if (!shared) return;
+  for (const [id, body, unseen] of [
+    ["createSession", { initialMessage: "Hi", visibility: "workspace" }, true],
+    ["createSession", { initialMessage: "Hi", mcpServers: [{ id: "x" }] }, false],
+    ["forkSession", { visibility: "private" }, true],
+    ["forkSession", { visibility: "workspace", workspaceSharedAcknowledged: true }, false],
+    ["updateWorkspaceSettings", {}, false],
+    ["cancelBillingSubscription", {}, false],
+    ["deleteSession", {}, false],
+  ] as const) {
+    const { alice, review } = await waitingApproval({
+      serverId: "opengeni",
+      toolName: "admin_action_call",
+      connectionId: "session-mcp:opengeni:synthetic",
+      approvalMode: "session_mcp",
+      arguments: { id, body },
+      reviewContext: () => ({ kind: "generic", title: "Make this change in the app?" }),
+    });
+    const asked = (await review(alice))!;
+    expect([id, body, approvableUnseen(asked), asked.approveOnCard ?? false]).toEqual([
+      id,
+      body,
+      unseen,
+      !unseen,
+    ]);
+    // Its question is whole in the inbox, which offers Approve either way.
+    expect(toolReviewReach(asked).complete).toBe(true);
+  }
+}, 180_000);
+
 test("a paired read of a chat's draft stays with the person it was read as, though others see the chat", async () => {
   if (!shared) return;
   for (const source of ["paired_read", undefined] as const) {

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { zstdDecompressSync } from "node:zlib";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { DecisionCardDraft } from "@opengeni/contracts";
 import { secretRedactionMatcherForValue } from "@opengeni/core";
 import {
@@ -115,7 +115,7 @@ async function idleSession(into?: { accountId: string; workspaceId: string; subj
   );
   const turnId = await completeNextTurn(scope);
   await shared.admin`insert into session_history_items
-    (id, account_id, workspace_id, session_id, turn_id, position, item, created_at, active)
+    (id, account_id, workspace_id, session_id, turn_id, position, item_ordered, created_at, active)
     values (${crypto.randomUUID()}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId},
       ${turnId}, 1, ${shared.admin.json({ type: "message", role: "assistant", content: "Report written." })}, now(), true)`;
   await ageSession(scope);
@@ -1117,6 +1117,47 @@ describe("restoring an archived chat from long-term storage", () => {
     for (const key of keys) expect(objects.has(key)).toBe(false);
   }, 180_000);
 
+  test("a bundle stored while model history had its jsonb copy restores without it", async () => {
+    const objects = new Map<string, Uint8Array>();
+    const activities = inMemoryArchive(objects);
+    const scope = await idleSession();
+    const before = (await restorableRows(scope)).session_history_items!;
+    expect(before.length).toBeGreaterThan(0);
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect((await restorableRows(scope)).session_history_items).toEqual([]);
+
+    // Until 2291 every stored history row also had the column item.
+    const [stored] = await shared.admin<
+      { manifest: { bundle: { key: string; bytes: number; sha256: string }; sha256: string } }[]
+    >`select content_archive as manifest from sessions where id = ${scope.sessionId}`;
+    const manifest = stored!.manifest;
+    let copies = 0;
+    const older = lines(objects.get(manifest.bundle.key)!).map((line) => {
+      if (line.table !== "session_history_items") return JSON.stringify(line);
+      const row = line.row as Record<string, unknown>;
+      expect(row).not.toHaveProperty("item");
+      copies += 1;
+      return JSON.stringify({ ...line, row: { ...row, item: row.item_ordered } });
+    });
+    expect(copies).toBe(before.length);
+    const bytes = new Uint8Array(zstdCompressSync(`${older.join("\n")}\n`));
+    const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    objects.set(manifest.bundle.key, bytes);
+    await shared.admin.begin(async (sql) => {
+      // The manifest of an archived chat is read-only.
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set content_archive = ${sql.json({
+        ...manifest,
+        sha256,
+        bundle: { ...manifest.bundle, bytes: bytes.byteLength, sha256 },
+      })} where id = ${scope.sessionId}`;
+    });
+
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    expect((await restorableRows(scope)).session_history_items).toEqual(before);
+  }, 180_000);
+
   test("a stored chat's waiting card returns to the person's stack when it is restored", async () => {
     const scope = await idleSession();
     const { cardId } = await postCard(scope);
@@ -1390,7 +1431,7 @@ describe("restoring an archived chat from long-term storage", () => {
     const activities = inMemoryArchive(new Map<string, Uint8Array>());
     const scope = await idleSession();
     await shared.admin`update session_history_items
-      set item = ${shared.admin.json({ type: "message", role: "assistant", content: "One\u2028two\u2029three" })}
+      set item_ordered = ${shared.admin.json({ type: "message", role: "assistant", content: "One\u2028two\u2029three" })}
       where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId} and position = 1`;
     const before = await restorableRows(scope);
     expect(JSON.stringify(before.session_history_items)).toContain("One\u2028two\u2029three");

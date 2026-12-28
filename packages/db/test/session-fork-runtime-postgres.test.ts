@@ -74,7 +74,7 @@ test("a fork with a new runtime numbers its events without a gap; a replay write
   );
   for (const [position, note] of ["older", null].entries())
     await shared.admin`insert into session_history_items
-      (account_id, workspace_id, session_id, position, item, image_note)
+      (account_id, workspace_id, session_id, position, item_ordered, image_note)
       values (${accountId}, ${workspaceId}, ${source.id}, ${position + 1},
         ${shared.admin.json({ type: "message", role: "user", content: "Look" })}, ${note})`;
   const fork = () =>

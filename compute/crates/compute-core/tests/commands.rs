@@ -99,6 +99,7 @@ impl Rig {
             stall: 0,
             high: None,
             bringing_down: false,
+            incompressible: false,
         }));
         actions
     }
