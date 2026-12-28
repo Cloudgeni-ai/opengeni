@@ -9,20 +9,19 @@ export function webUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/u, "")}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
-/** The query the iOS app adds to the deployment's pages it opens. */
+/** The query the phone app adds to the deployment's pages it opens. */
 export const HOSTED_CLIENT_PARAM = "client";
-export const HOSTED_CLIENT_IOS = "ios";
 
 /**
- * A deployment page the app opens (in the browser or a web view). On iOS it
- * says so with `client=ios`, so the hosted pages show their in-app context
- * (no purchase prompts). The page's own query and hash are kept.
+ * A deployment page the app opens (in the browser or a web view). It says so
+ * with `client=ios` or `client=android`, so the hosted pages show their in-app
+ * context (no purchase prompts). The page's own query and hash are kept.
  */
 export function markHostedUrl(url: string, platform: string = Platform.OS): string {
-  if (platform !== "ios") return url;
+  if (platform !== "ios" && platform !== "android") return url;
   try {
     const marked = new URL(url);
-    marked.searchParams.set(HOSTED_CLIENT_PARAM, HOSTED_CLIENT_IOS);
+    marked.searchParams.set(HOSTED_CLIENT_PARAM, platform);
     return marked.toString();
   } catch {
     return url;

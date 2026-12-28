@@ -47,8 +47,17 @@ test("pages the iOS app opens on its deployment say client=ios, keeping their qu
   );
 });
 
-test("the marker is iOS only and never touches the shared or API address", () => {
+test("pages the Android app opens say client=android", () => {
   expect(hostedUrl("https://agents.example.com", webPaths.security(), "android")).toBe(
+    "https://agents.example.com/settings/security?client=android",
+  );
+  expect(markHostedUrl("https://agents.example.com/?client=ios", "android")).toBe(
+    "https://agents.example.com/?client=android",
+  );
+});
+
+test("the marker is for the phone apps only and never touches the shared or API address", () => {
+  expect(hostedUrl("https://agents.example.com", webPaths.security(), "web")).toBe(
     "https://agents.example.com/settings/security",
   );
   // The plain builder stays plain: copied links and the app's own API calls use it.

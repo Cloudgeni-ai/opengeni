@@ -359,7 +359,7 @@ describe("analytics providers", () => {
     const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
     // The marker the app stamps on its entry (`client=ios`), read once at boot
     // and kept for the tab, exactly as purchase prompts read it.
-    mock.module("./ios-app-context-boot", () => ({ iosAppContext: true }));
+    mock.module("./phone-app-context-boot", () => ({ phoneAppContext: true }));
     try {
       const tab = trackedBrowser();
       // Queryless pages after the marked entry: an app's Site and a document
@@ -370,7 +370,7 @@ describe("analytics providers", () => {
       expect(tab.thirdParty()).toEqual({ scripts: [], reoInits: 0, gtag: false });
       tab.close();
     } finally {
-      mock.module("./ios-app-context-boot", () => ({ iosAppContext: false }));
+      mock.module("./phone-app-context-boot", () => ({ phoneAppContext: false }));
       restoreGlobal("window", originalWindow);
       restoreGlobal("document", originalDocument);
     }

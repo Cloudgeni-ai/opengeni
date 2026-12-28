@@ -20,7 +20,7 @@ import { groupBillingNotices } from "@opengeni/react/app/lib/inbox-billing";
 import { BillingInboxSection } from "../src/components/billing-inbox";
 import { OrganizationDirectoryProvider } from "../src/components/organization/organization-directory";
 import { previewPlan, previewPlans, previewReceipts } from "../src/dev/subscription-plans-preview";
-import { iosAppContext } from "../src/lib/ios-app-context-boot";
+import { phoneAppContext } from "../src/lib/phone-app-context-boot";
 import "../src/styles.css";
 
 const params = new URLSearchParams(location.search);
@@ -267,7 +267,7 @@ const rootRoute = createRootRoute({
   ),
 });
 createRoot(document.getElementById("root")!).render(
-  <PurchasePresentationProvider showPurchasePrompts={!iosAppContext}>
+  <PurchasePresentationProvider showPurchasePrompts={!phoneAppContext}>
     <RouterProvider router={createRouter({ routeTree: rootRoute })} />
   </PurchasePresentationProvider>,
 );
