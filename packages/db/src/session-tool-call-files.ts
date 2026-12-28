@@ -91,7 +91,6 @@ export const sessionToolCallFiles = chatFiles<StoredToolCall>({
   chars: "call_chars",
   prefix: "session-tool-calls",
   archivedToo: true,
-  rests: true,
   textOf: (call) => call.payload,
   countSame: async (tx, scope, page) => {
     const [found] = await rawRows<{ same: number }>(

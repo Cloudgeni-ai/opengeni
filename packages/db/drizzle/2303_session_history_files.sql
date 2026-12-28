@@ -30,6 +30,8 @@ CREATE TABLE session_history_files (
   compared_at timestamptz,
   -- From then on the items are only here.
   moved_at timestamptz,
+  -- When a fork last had the items put back in their rows, where they then stay a while.
+  put_back_at timestamptz,
   CONSTRAINT session_history_files_pkey PRIMARY KEY (id),
   CONSTRAINT session_history_files_session_id_id_key UNIQUE (session_id, id),
   CONSTRAINT session_history_files_session_fk FOREIGN KEY (session_id)
@@ -236,7 +238,8 @@ BEGIN
           JOIN sessions S ON S.id = F.session_id
           WHERE F.moved_at IS NULL AND F.session_id <> ALL (coalesce(p_skip, '{}'))
             AND ((F.compared_at IS NULL AND F.created_at < clock_timestamp() - interval '2 hours')
-              OR (p_move AND F.compared_at IS NOT NULL AND S.content_archive_state IS NULL))
+              OR (p_move AND F.compared_at IS NOT NULL AND S.content_archive_state IS NULL
+                AND (F.put_back_at IS NULL OR F.put_back_at < p_before)))
       )
       SELECT W.account_id, W.workspace_id, W.session_id
       FROM waiting W

@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useChannels } from "../../../../hooks/use-channels";
@@ -206,6 +207,10 @@ export function useRailPages({
     },
     [listReader, refresh, refreshGlobalPins, refreshChannels, setDirtyScopes, knownListSessions],
   );
+  // A changed filter reads its own pages. It must not take the last event for a
+  // new one, which would read every page and project a second time.
+  const refreshForEvent = useRef(refreshSessionPages);
+  refreshForEvent.current = refreshSessionPages;
   // Opening a Site moves its row: only the grouped root page carries Site rows.
   const refreshSiteRows = useCallback(
     (siteId: string) => {
@@ -232,16 +237,16 @@ export function useRailPages({
     // A Site conversation the rail has not loaded sits in a collapsed Site
     // row, whose summary arrives with the root page this always re-reads.
     // Only loaded ones dirty their own branch; none forces a full reload.
-    if (sessionIds === null) void refreshSessionPages();
+    if (sessionIds === null) void refreshForEvent.current();
     else
-      void refreshSessionPages(
+      void refreshForEvent.current(
         [...sessionIds, ...siteSessionIds.filter((id) => knownListSessions.current.has(id))],
         [...sessionIds, ...siteSessionIds],
       );
-  }, [workspaceSessionListEvent, rail.workspaceId, refreshSessionPages, knownListSessions]);
+  }, [workspaceSessionListEvent, rail.workspaceId, knownListSessions]);
   useEffect(() => {
-    if (workspaceControlEvent) void refreshSessionPages();
-  }, [workspaceControlEvent, refreshSessionPages]);
+    if (workspaceControlEvent) void refreshForEvent.current();
+  }, [workspaceControlEvent]);
   // Ordinary rows page independently of the complete pinned section. The
   // polled hook owns the shared discovery page. Projects share a workspace
   // continuation; filtered browsing and Archived retain their own cursors.

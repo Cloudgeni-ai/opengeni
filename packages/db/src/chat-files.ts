@@ -29,7 +29,7 @@ export type ChatFile = {
   bytes: number;
   sha256: string;
   movedAt: Date | null;
-  /** When a reader last had its rows put back, for kinds that wait after that. */
+  /** When its content was last put back in the rows. */
   putBackAt: Date | null;
 };
 
@@ -112,7 +112,10 @@ type ChatFilesKind<Row> = {
     fileId: string,
     page: readonly Row[],
   ) => Promise<number>;
-  /** Put the content of those rows back; how many had left with this file. */
+  /**
+   * Put the content of those rows back; how many had left with this file. Its
+   * files have `put_back_at`: rows put back stay as long as new ones.
+   */
   putIn?: (
     tx: Database,
     scope: SessionArchiveScope,
@@ -121,8 +124,6 @@ type ChatFilesKind<Row> = {
   ) => Promise<number>;
   /** An archived chat keeps these rows, so they move there too. */
   archivedToo?: boolean;
-  /** Its files have `put_back_at`: rows put back stay as long as new ones. */
-  rests?: boolean;
 };
 
 export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
@@ -286,7 +287,7 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
           tx,
           sql`select id::text as id, object_key as "objectKey", ${rowCount} as rows,
               ${chars}::float8 as chars, bytes::float8 as bytes, sha256, moved_at as "movedAt",
-              ${kind.rests ? sql`put_back_at` : sql`null`} as "putBackAt"
+              ${kind.putIn ? sql`put_back_at` : sql`null`} as "putBackAt"
             from ${files} where ${own(scope)} and compared_at is not null
             order by ${first}, id`,
         );
@@ -377,7 +378,7 @@ export function chatFiles<Row>(kind: ChatFilesKind<Row>) {
         const different = Math.max(rows, file.rows) - restored;
         if (different !== 0) throw new StoredFileMismatchError(different);
         await tx.execute(sql`update ${files}
-          set moved_at = null${kind.rests ? sql`, put_back_at = clock_timestamp()` : sql``}
+          set moved_at = null, put_back_at = clock_timestamp()
           where ${own(scope)} and id = ${file.id}::uuid`);
         return true;
       });

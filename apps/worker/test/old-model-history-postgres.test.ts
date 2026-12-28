@@ -48,6 +48,13 @@ afterAll(async () => {
 
 beforeEach(() => old.clear());
 
+/** As if the items that forks put back had been in their rows long enough. */
+const rested = (chat: OldChat) =>
+  old.direct(async (sql) => {
+    await sql`update session_history_files set put_back_at = null
+      where session_id = ${chat.sessionId}`;
+  });
+
 type Item = Record<string, unknown>;
 
 /** Text that PostgreSQL can't compress away. */
@@ -316,8 +323,12 @@ describe("old model history of live chats", () => {
     expect(
       (await itemsOf({ ...chat, sessionId: copy.sessionId })).map((row) => [row.item, row.file]),
     ).toEqual(before.map((row) => [row.item, null]));
-    // The copy in storage stays, and the next pass compares it and uses it again.
+    // The copy in storage stays. The items rest in their rows as long as new ones wait,
+    // and then a pass compares the copy and uses it again.
     expect(await filesOf(chat)).toEqual([{ ...file!, moved: false }]);
+    expect(await worker("move", storage).pass()).toMatchObject({ chats: 0, movedRows: 0 });
+    expect(await itemsOf(chat)).toEqual(before);
+    await rested(chat);
     expect(await worker("move", storage).pass()).toMatchObject({
       movedRows: LARGE,
       comparedFiles: 0,
@@ -385,6 +396,7 @@ describe("old model history of live chats", () => {
     const { pass } = worker("move", storage, 4);
     const people = [await colleague(chat), await colleague(chat)];
     for (let round = 0; round < 6; round += 1) {
+      await rested(chat);
       const [, ...copies] = await Promise.all([
         pass(),
         ...people.map((person) => fork(chat, storage, undefined, person)),
@@ -529,6 +541,7 @@ describe("old model history of live chats", () => {
       expect(JSON.stringify(await itemsOf(chat)).includes(TOKEN)).toBe(down);
       expect((await scrub(storage, chat, false)).failures).toEqual([]);
       expect(JSON.stringify(await itemsOf(chat))).not.toContain(TOKEN);
+      await rested(chat);
       expect(await pass()).toMatchObject({ movedRows: 1, differentRows: 0 });
       expect((await scrub(storage, chat, true)).tables.model_history_files!.rowsMatched).toBe(0);
     },

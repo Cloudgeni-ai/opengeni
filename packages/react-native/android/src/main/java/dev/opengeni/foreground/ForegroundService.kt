@@ -13,6 +13,7 @@ import android.os.Build
  * Starts and stops one foreground service class so that no timing or failure
  * can make Android kill the app (see [ForegroundStarts]). The service calls
  * [handle] from onStartCommand() and returns START_NOT_STICKY.
+ * JavaScript timers go on in the background until [stop] ([BackgroundTimers]).
  */
 class ForegroundService(private val service: Class<out Service>) {
   companion object {
@@ -28,6 +29,7 @@ class ForegroundService(private val service: Class<out Service>) {
    * and later, or the app does not declare the service).
    */
   fun start(context: Context, extras: Intent): Boolean {
+    BackgroundTimers.hold(service.name)
     val intent = Intent(extras).setClass(context, service)
     val owing =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && maySettleOwedStart(context)) {
@@ -38,6 +40,7 @@ class ForegroundService(private val service: Class<out Service>) {
 
   /** Stop the service now, or as soon as stopping it is safe. */
   fun stop(context: Context) {
+    BackgroundTimers.release(service.name)
     starts.stop { context.stopService(Intent(context, service)) }
   }
 
