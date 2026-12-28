@@ -223,12 +223,6 @@ describe("active session history footprint", () => {
     // An idempotent replay inserts nothing and adds nothing.
     expect(await append(items)).toBe(true);
     expect(deltas[1]).toEqual({ jsonBytes: 0, rows: 0, jsonNodes: 0, jsonProperties: 0 });
-
-    // No jsonb mirror is stored beside the ordered item.
-    const [mirror] = await shared.admin<{ stored: number }[]>`
-      select count(item)::int as stored from session_history_items
-      where session_id = ${session.id}`;
-    expect(mirror!.stored).toBe(0);
   });
 
   test("throw mode is unchanged: an over-limit history is rejected before decoding", async () => {

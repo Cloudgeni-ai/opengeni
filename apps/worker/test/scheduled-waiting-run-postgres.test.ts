@@ -733,7 +733,7 @@ describe("a schedule that continues one chat", () => {
     expect(await promptsInHistory(sessionId)).toBe(1);
     // Compaction keeps its summary under the turn that ran it.
     await shared.admin`insert into session_history_items
-      (account_id, workspace_id, session_id, turn_id, position, item, active)
+      (account_id, workspace_id, session_id, turn_id, position, item_ordered, active)
       values (${ctx.accountId}, ${ctx.workspaceId}, ${sessionId}, ${turnId}, 1000,
         ${shared.admin.json({ type: "message", role: "user", content: "Summary of the chat" })}, true)`;
     await fire(ctx, task.id);

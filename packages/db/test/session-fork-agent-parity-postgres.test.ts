@@ -467,7 +467,7 @@ async function completedExchange(org: Org, sessionId: string) {
   ) values (${eventId}, ${org.accountId}, ${org.workspaceId}, ${sessionId}, ${turnId},
     ${sequence}, 'user.message', '{"text":"Next step?"}')`;
   await shared.admin`insert into session_history_items (
-    account_id, workspace_id, session_id, turn_id, position, item
+    account_id, workspace_id, session_id, turn_id, position, item_ordered
   ) values (${org.accountId}, ${org.workspaceId}, ${sessionId}, ${turnId}, ${position},
     ${shared.admin.json({ type: "message", role: "user", content: "Next step?" })})`;
   return eventId;

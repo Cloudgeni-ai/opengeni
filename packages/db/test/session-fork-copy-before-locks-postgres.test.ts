@@ -96,7 +96,7 @@ async function chat(client: DbClient) {
       last_sequence + 1, 'user.message', '{"text":"Here"}'
       from session_event_cursors where session_id = ${source.id}`;
     await tx`insert into session_history_items
-      (account_id, workspace_id, session_id, turn_id, position, item)
+      (account_id, workspace_id, session_id, turn_id, position, item_ordered)
       select ${accountId}, ${workspaceId}, ${source.id},
         case when n = ${MESSAGE_AT} then ${turnId}::uuid end, n,
         jsonb_build_object('type', 'message', 'role', case when n = ${MESSAGE_AT} then 'user'
@@ -195,7 +195,7 @@ const changeItem = (at: Chat, position: number, content: string) =>
     set item_ordered = json_build_object('type', 'message', 'role', 'assistant', 'content', ${content}::text)
     where session_id = ${at.sourceId} and position = ${position}`;
 const appendItem = (at: Chat, position: number) =>
-  database.admin`insert into session_history_items (account_id, workspace_id, session_id, position, item)
+  database.admin`insert into session_history_items (account_id, workspace_id, session_id, position, item_ordered)
     values (${at.accountId}, ${at.workspaceId}, ${at.sourceId}, ${position},
       '{"type":"message","role":"assistant","content":"Later"}')`;
 
@@ -483,7 +483,7 @@ test("only a transaction that asks for it checks the history's keys late", async
     const source = await chat(client);
     let checked = false;
     const insertion = database.admin.begin(async (tx) => {
-      await tx`insert into session_history_items (account_id, workspace_id, session_id, position, item)
+      await tx`insert into session_history_items (account_id, workspace_id, session_id, position, item_ordered)
         values (${source.accountId}, ${source.workspaceId}, ${crypto.randomUUID()}, 2, '{}')`.catch(
         (error: unknown) => {
           checked = true;
@@ -508,7 +508,7 @@ test("the runtime role can neither write history without a chat nor call the cop
       );
     expect(
       await attempt(sql`insert into session_history_items
-        (account_id, workspace_id, session_id, position, item)
+        (account_id, workspace_id, session_id, position, item_ordered)
         values (${source.accountId}::uuid, ${source.workspaceId}::uuid, gen_random_uuid(), 2, '{}')`),
     ).toBe("42501");
     expect(

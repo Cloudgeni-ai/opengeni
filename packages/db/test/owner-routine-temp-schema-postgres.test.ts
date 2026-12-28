@@ -43,10 +43,16 @@ function catalogOnlyRoutines(schema: string): string[] {
   ].map((match) => match[1]!.replaceAll("{{schema}}.", `${schema}.`));
 }
 
-// The signatures the migration lists, with this install's schema.
+// Listed by the migration, and dropped since (2291).
+const DROPPED = "{{schema}}.sync_session_history_items_ordered()";
+
+// The signatures the migration lists.
+const LISTED = [...MIGRATION.matchAll(/^ {4}'([^']+)',?$/gm)].map((match) => match[1]!);
+
+// Those that still exist, with this install's schema.
 function listedRoutines(schema: string): string[] {
-  return [...MIGRATION.matchAll(/^ {4}'([^']+)',?$/gm)].map((match) =>
-    match[1]!.replaceAll("{{schema}}.", `${schema}.`),
+  return LISTED.filter((routine) => routine !== DROPPED).map((routine) =>
+    routine.replaceAll("{{schema}}.", `${schema}.`),
   );
 }
 
@@ -180,7 +186,8 @@ for (const schema of ["og_data", "public"]) {
       "each listed routine keeps its path with pg_temp appended, and a rerun changes nothing",
       async () => {
         const routines = listedRoutines(schema);
-        expect(routines.length).toBe(501);
+        expect(LISTED.length).toBe(501);
+        expect(routines.length).toBe(500);
         expect(CATALOG_SCHEMA.size).toBe(20);
         const settings = async () => [
           ...(await database!.admin<{ routine: string; path: string | null }[]>`
@@ -251,6 +258,7 @@ for (const schema of ["og_data", "public"]) {
           expect(await pathOf()).toBe(`pg_temp, ${path}`);
           expect(warnings.filter((message) => message.includes("left alone"))).toEqual([
             expect.stringContaining("lists pg_temp other than once and last"),
+            `owner routine ${DROPPED.replace("{{schema}}", schema)} is missing; left alone`,
           ]);
         } finally {
           await warned.end();
