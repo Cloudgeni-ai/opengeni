@@ -118,9 +118,7 @@ test("a send whose name is one word or names only the provider isn't approved un
 });
 
 test("an action that reaches nobody is still approved from its notification", async () => {
-  const { seen } = await notifying(async () =>
-    review("run_migration", [field("name", "add_index")]),
-  );
+  const { seen } = await notifying(async () => review("create_label", [field("name", "Receipts")]));
   expect(labels()).toEqual([["Approve", "Deny"]]);
   FakeNotification.shown[0]!.press("Approve");
   await Bun.sleep(5);
@@ -128,9 +126,17 @@ test("an action that reaches nobody is still approved from its notification", as
   expect(seen.opened).toEqual([]);
 });
 
+test("a tool nobody knows opens the app instead of being approved", async () => {
+  for (const toolName of ["launch_campaign", "transfer_funds", "delete_customer"]) {
+    FakeNotification.shown = [];
+    await notifying(async () => review(toolName, [field("id", "1")]));
+    expect([toolName, labels()]).toEqual([toolName, [["Open session", "Deny"]]]);
+  }
+});
+
 test("an email the person may have changed on its card is never approved from its notification", async () => {
   // Saving a draft nobody is named in yet reaches nobody.
-  const draft = review("gmail_create_draft", [
+  const draft = review("create_draft", [
     { ...field("textBody", "Hi"), path: "/$email/textBody", label: "Message" },
   ]);
   const editable = { kind: "email", to: [], cc: [], bcc: [], subject: [], body: [{ text: "Hi" }] };
@@ -143,7 +149,7 @@ test("an email the person may have changed on its card is never approved from it
 });
 
 test("an old notification doesn't approve an email that can be changed by now", async () => {
-  const draft = review("gmail_create_draft", []);
+  const draft = review("create_draft", []);
   let now: object = draft;
   const { seen } = await notifying(async () => now);
   expect(labels()).toEqual([["Approve", "Deny"]]);

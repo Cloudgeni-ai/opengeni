@@ -2,6 +2,7 @@
 // approve without the full card reads it here: the web and phone inbox, and
 // the desktop's and phone's notifications, so none of them approves an action
 // another would hold back. Pure: no wording, no DOM.
+import { toolKnownToReachNobody } from "./approvable-unseen";
 import type { ToolActionReview } from "./tool-action-review";
 
 /** The tool a settings-through-chat action calls; its card asks a plain question. */
@@ -701,9 +702,26 @@ export function splitRecipients(text: string): string[] {
   return people;
 }
 
+/** Mail tools that add labels, where "TRASH" and "SPAM" are labels like any other. */
+const LABELS_MAIL =
+  /^(label_message|label_thread|modify_message|modify_thread|batch_modify_messages)$/;
+/** Whether labels put mail in Trash or Spam, which are emptied later, or may: a long list isn't shown. */
+function movesMailToTrash(review: ToolActionReview): boolean {
+  return (
+    LABELS_MAIL.test(review.toolName ?? "") &&
+    (review.moreFields > 0 ||
+      review.fields.some(
+        (field) =>
+          /^(add)?label/.test(fieldName(field)) &&
+          (field.truncated || /\b(trash|spam)\b/i.test(field.preview)),
+      ))
+  );
+}
+
 /**
  * Whether an action may be approved where nothing says who it reaches, such as
- * a notification: it waits, can be approved as it is, and reaches nobody.
+ * a notification: it waits, can be approved as it is, and is known to reach
+ * nobody, spend nothing and remove nothing. A tool nobody here knows is not.
  */
 export function approvableUnseen(review: ToolActionReview): boolean {
   if (
@@ -714,17 +732,29 @@ export function approvableUnseen(review: ToolActionReview): boolean {
     review.editable ||
     // Nothing says what it does.
     !review.toolName ||
-    review.consequenceKind === "external"
+    review.consequenceKind === "external" ||
+    // For an app action, the server decides from the action itself.
+    review.approveOnCard ||
+    review.changeKind === "delete"
   )
     return false;
   // Its question may name the person it invites, and a notification can cut that off.
-  if (
-    review.toolName === APP_ACTION_TOOL_NAME &&
-    [review.title, ...review.fields.map((field) => field.preview)].some((text) =>
+  if (review.toolName === APP_ACTION_TOOL_NAME)
+    return ![review.title, ...review.fields.map((field) => field.preview)].some((text) =>
       text.includes("@"),
-    )
-  )
-    return false;
+    );
+  return (
+    toolKnownToReachNobody(review.toolName) &&
+    !movesMailToTrash(review) &&
+    readsAsReachingNobody(review)
+  );
+}
+
+/**
+ * Whether nothing in a tool's name or fields says that it reaches someone. It
+ * never vouches for a tool: a name nobody here knows can do anything.
+ */
+export function readsAsReachingNobody(review: ToolActionReview): boolean {
   // Its guests see the change in their calendar, emailed or not.
   if (review.fields.some((field) => field.path === GUEST_EMAILS)) return false;
   // The person may be named only by an ID, which says nothing to a reader.

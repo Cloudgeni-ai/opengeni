@@ -256,11 +256,18 @@ describe("Approve on the lock screen", () => {
   });
 
   test("an action that reaches nobody is approved in place", async () => {
-    const run = async () => review("run_migration", [field("/name", "Name", "add_index")]);
+    const run = async () => review("create_label", [field("/name", "Name", "Receipts")]);
     expect(await press("og.approve", run)).toEqual({
       settled: true,
       decisions: [{ approvalId: "a1", decision: "approve" }],
     });
+  });
+
+  test("a tool nobody knows opens the chat, which shows what it does", async () => {
+    for (const toolName of ["launch_campaign", "transfer_funds", "delete_customer"]) {
+      const run = async () => review(toolName, [field("/id", "ID", "1")]);
+      expect(await press("og.approve", run)).toEqual({ settled: false, decisions: [] });
+    }
   });
 
   test("Deny always works in place", async () => {
