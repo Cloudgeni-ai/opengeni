@@ -27,6 +27,8 @@ export type AgentTaskNewsItem = {
   name: string;
   /** Dropped, or standing still. */
   problem: boolean;
+  /** With this told, the chat has read every note that goes with the task, up to this one. */
+  note?: number;
 };
 
 /** What one chat is told of one group, and where it stands above that group. */
@@ -39,7 +41,7 @@ export type AgentTaskGroupNews = {
 
 export type AgentTaskNews = {
   /** Tasks the chat can work on and hasn't been told of as they are now. */
-  assignments: { taskId: string; name: string }[];
+  assignments: { taskId: string; name: string; note?: number }[];
   groups: AgentTaskGroupNews[];
   /** Tasks it had heard were its own, and that somebody else gave on or dropped. */
   lost?: { taskId: string; name: string }[];
@@ -642,7 +644,11 @@ export async function tellAgentTaskNews(
   now: Date,
 ): Promise<void> {
   const line = { ...scope, ...turn, toldAt: now };
+  const notes = [...news.assignments, ...news.groups.flatMap(({ items }) => items)];
   const rows: (typeof agentTaskTold.$inferInsert)[] = [
+    ...notes.flatMap(({ taskId, note }) =>
+      note === undefined ? [] : [{ ...line, taskId, kind: "note" as const, name: String(note) }],
+    ),
     ...(news.lost ?? []).map((item) => ({ ...line, ...item, kind: "lost" as const })),
     ...news.assignments.map((item) => ({ ...line, ...item, kind: "assignment" as const })),
     ...news.groups.flatMap(({ items, ...place }) =>

@@ -198,7 +198,13 @@ async function answerOnce(
     const unread = faults.flatMap((fault) => fault.unread);
     if (unread.length > 0) {
       const news = { assignments: [], groups: unread };
-      const words = await agentTaskNewsText(tx, scope, person, news, AGENT_TASK_NEWS_ROOM);
+      const words = await agentTaskNewsText(
+        tx,
+        scope,
+        { chat: sessionId, person, facts: AGENT_TASK_CHAT_FACTS },
+        news,
+        AGENT_TASK_NEWS_ROOM,
+      );
       if (!words)
         throw new Error("Unread results of an agent task have no words", { cause: error });
       // Said by this answer, though the call itself was taken back.

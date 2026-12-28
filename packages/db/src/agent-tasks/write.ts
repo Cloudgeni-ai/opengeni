@@ -32,6 +32,7 @@ import {
   readNameSql,
   toldCounts,
 } from "./facts";
+import { unreadNoteSql } from "./notes";
 import { type AgentTaskGroupNews, tellAgentTaskNews, untoldResultsUnder } from "./news";
 import { assignmentName, knowsOf, readName, resultName } from "./rules";
 
@@ -299,10 +300,21 @@ export async function noteAgentTasksRead(
     select t.account_id, t.workspace_id, t.id, ${chat.sessionId}::uuid, ${chat.turnId}::uuid,
       'read', ${readNameSql}
     from agent_tasks t
-    where t.workspace_id = ${scope.workspaceId} and t.id = any(${uuids(taskIds)})`);
+    where t.workspace_id = ${scope.workspaceId} and t.id = any(${uuids(taskIds)})
+    union all
+    select t.account_id, t.workspace_id, t.id, ${chat.sessionId}::uuid, ${chat.turnId}::uuid,
+      'note', max(l.id)::text
+    from agent_tasks t
+    join agent_task_log l
+      on l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'note'
+    where t.workspace_id = ${scope.workspaceId} and t.id = any(${uuids(taskIds)})
+    group by t.account_id, t.workspace_id, t.id`);
 }
 
-/** What this chat knows of a task it is about to change. A person sees it. */
+/**
+ * What this chat knows of a task it is about to change, or null if it hasn't read
+ * it as it is, or a note that goes with it. A person sees it.
+ */
 async function had(
   tx: AgentTaskTx,
   scope: AgentTaskScope,
@@ -311,17 +323,20 @@ async function had(
   task: AgentTaskRow,
 ): Promise<number | null> {
   if (by.sessionId === null) return task.needsRevision;
-  const [row] = await rawRows<{ name: string }>(
+  const unread = unreadNoteSql(facts, sql`${task.id}::uuid`, by.sessionId);
+  const [row] = await rawRows<{ name: string; missed: boolean }>(
     tx,
     sql`select case told.kind when 'read' then told.name
-          else substr(told.name, strpos(told.name, '.') + 1) end as name
+          else substr(told.name, strpos(told.name, '.') + 1) end as name,
+        exists (select 1 from agent_task_log l
+          where l.workspace_id = ${scope.workspaceId} and ${unread}) as missed
       from agent_task_told told
       where told.workspace_id = ${scope.workspaceId} and told.task_id = ${task.id}
         and told.session_id = ${by.sessionId} and told.kind in ('read', 'assignment')
         and ${toldCounts(facts)}
       order by told.id desc limit 1`,
   );
-  return knowsOf(row?.name ?? null, task);
+  return row && !row.missed ? knowsOf(row.name, task) : null;
 }
 
 /** What this chat was last told as the owner of a task, by name, or null. */

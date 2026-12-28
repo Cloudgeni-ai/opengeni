@@ -231,7 +231,7 @@ async function writeMessages(
     const words = await agentTaskNewsText(
       tx,
       scope,
-      person,
+      { chat: session.id, person, facts },
       part,
       room,
       part === withLoss ? loss.tasks : [],
