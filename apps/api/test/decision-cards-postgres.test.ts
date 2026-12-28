@@ -2059,6 +2059,26 @@ describe("a card that says what its agent goes on with", () => {
       modelContext: `This message answers your decision card "Send it?" (key "words"). They answered in their own words, without pressing a button. They also changed the draft on the card, which isn't a yes by itself. Their version replaces yours: ${JSON.stringify(theirs)}.`,
     });
 
+    // A choice may be not to send: only what it says is approved.
+    const choices = [
+      { id: "now", label: "Send it" },
+      { id: "no", label: "Don't send it" },
+    ];
+    const buttons = { yesLabel: undefined, noLabel: undefined, choices };
+    const which = await mail.tool({
+      action: "post",
+      key: "which",
+      card: card("Send it?", { draft, ...buttons }),
+    });
+    const changed = { ...draft, text: "It is red." };
+    const chosen = { answer: "choice", choiceId: "no", draft: changed };
+    expect((await answer(mail, which.cardId, chosen)).status).toBe(200);
+    const { modelContext, text } = (await mail.messages()).at(-1)!.payload;
+    expect(text).toBe("Don't send it\n\nBea\n\nThe boat\n\nIt is red.");
+    expect(modelContext).toBe(
+      `This message answers your decision card "Send it?" (key "which"). They answered by picking the choice "no". They changed the draft on the card first. It isn't a yes to sending by itself: do what their choice says. Where that uses the draft, use their version exactly as it is, not yours: ${JSON.stringify(changed)}.`,
+    );
+
     const none = await mail.tool({ action: "post", key: "none", card: card("Ship it?") });
     expect((await stack()).find((each) => each.id === none.cardId)).toMatchObject({
       draftEditable: false,

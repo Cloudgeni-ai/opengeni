@@ -2154,6 +2154,22 @@ describe("the draft on a card, changed on a phone", () => {
     ]);
   });
 
+  test("on a card with choices it goes with the choice, also one not to send", async () => {
+    await changeDraft("draft-choices");
+    await tap("Done");
+    expect(topCard().textContent).toContain(
+      "You changed this text. Your version goes with your answer.",
+    );
+    expect(topCard().textContent).not.toContain("when you say yes");
+    await tap("Don't send it");
+    // Picked, then sent with the button that names it.
+    await tap("Don't send it");
+    await flush(6_000);
+    expect(fixture.answers).toMatchObject([
+      { answer: "choice", choiceId: "no", draft: { text: OWN } },
+    ]);
+  });
+
   test("unchanged, a yes goes as before", async () => {
     await open("draft");
     await tap("Edit");

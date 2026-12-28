@@ -48398,6 +48398,7 @@
       "entriesBesideCards": "value",
       "entriesInScope": "value",
       "finishDecisionCardDraft": "value",
+      "forgetDecisionCardDrafts": "value",
       "nextDecisionCard": "value",
       "readDecisionCardControls": "value",
       "toldWithDecisionCards": "value",

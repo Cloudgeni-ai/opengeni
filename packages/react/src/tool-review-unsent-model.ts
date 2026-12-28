@@ -5,6 +5,7 @@ import type { ToolActionReview } from "@opengeni/sdk";
 import { editableEmailToolSends } from "@opengeni/contracts/tool-review-text";
 import { useMemo, useSyncExternalStore } from "react";
 import type { OpenGeniText } from "./messages/runtime";
+import { forgetOnSignOut } from "./sign-out-memory";
 
 /** What happened to the email instead of the person's version of it. */
 export type ToolReviewUnsentOutcome =
@@ -24,8 +25,11 @@ export type ToolReviewUnsent = {
   outcome: ToolReviewUnsentOutcome;
   /** The action as it stands now, when it could be read. */
   review: ToolActionReview | null;
-  /** The draft of a decision card, not an email that waited for approval. */
-  card?: boolean | undefined;
+  /**
+   * The draft of a decision card, not an email that waited for approval: whose version
+   * it was. Only their own cards tell of it, since an app can hold several accounts.
+   */
+  cardOf?: string | undefined;
   /** What the person wrote, field by field as they changed it, for them to copy. */
   mine?: readonly ToolReviewUnsentField[] | undefined;
 };
@@ -58,21 +62,31 @@ export function dismissUnsentToolReview(id: string): void {
   if (unsent.some((entry) => entry.id === id)) replace(unsent.filter((entry) => entry.id !== id));
 }
 
-/** For tests: forget everything. */
+/** This person signs out: what they wrote on a card's draft goes with them. */
+export function forgetUnsentToolReviews(cardOf: string): void {
+  if (unsent.some((entry) => entry.cardOf === cardOf))
+    replace(unsent.filter((entry) => entry.cardOf !== cardOf));
+}
+
+/** Forget everything, as when the person signs out on the web. */
 export function clearUnsentToolReviews(): void {
   replace([]);
 }
+forgetOnSignOut(clearUnsentToolReviews);
 
 /**
  * The versions that weren't sent, oldest first: those told in the chat
  * `scope`, or every one without it. While the action still waits on its card
  * (`waiting`) and nobody knows what became of it, the card itself says so.
+ * What was written on a card is told where that person's cards are (`cardsOf`).
  */
 export function useUnsentToolReviews({
   scope,
   waiting,
+  cardsOf,
 }: {
   scope?: string | undefined;
+  cardsOf?: string | undefined;
   waiting?: readonly string[] | undefined;
 } = {}): readonly ToolReviewUnsent[] {
   const all = useSyncExternalStore(subscribe, snapshot, snapshot);
@@ -81,16 +95,17 @@ export function useUnsentToolReviews({
       all.filter(
         (entry) =>
           (scope === undefined || entry.scope === scope) &&
+          (entry.cardOf === undefined || entry.cardOf === cardsOf) &&
           (entry.review !== null || !waiting?.includes(entry.id)),
       ),
-    [all, scope, waiting],
+    [all, cardsOf, scope, waiting],
   );
 }
 
 /** What the notice says, in the card's words. */
 export function unsentToolReviewText(
   t: OpenGeniText,
-  { card, outcome, review }: Pick<ToolReviewUnsent, "card" | "outcome" | "review">,
+  { cardOf, outcome, review }: Pick<ToolReviewUnsent, "cardOf" | "outcome" | "review">,
 ): { title: string; line: string } {
   const line = (() => {
     switch (outcome) {
@@ -105,7 +120,7 @@ export function unsentToolReviewText(
     }
   })();
   return {
-    title: card
+    title: cardOf
       ? t("decisionCards.draftNotSent")
       : review?.toolName !== undefined && !editableEmailToolSends(review.toolName)
         ? t("toolActionReview.unsent.notSaved")

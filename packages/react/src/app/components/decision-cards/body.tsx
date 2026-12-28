@@ -249,7 +249,8 @@ function Rows(props: {
 /** The text a yes sends: the person can change it first, where the server takes their version. */
 function Draft(props: { card: DecisionCard; draft: NonNullable<DecisionCard["draft"]> }) {
   const t = useOpenGeniText();
-  const own = useDecisionCardDraft(props.card);
+  const { subjectId } = useDecisionDeckHost();
+  const own = useDecisionCardDraft(props.card, subjectId);
   const draft = own?.shown ?? props.draft;
   const editing = own?.edit.editing ?? false;
   const head = (label: string, value: string) => (
@@ -292,8 +293,8 @@ function Draft(props: { card: DecisionCard; draft: NonNullable<DecisionCard["dra
         heads
       )}
       {own && (editing || own.edit.earlier || own.edit.changed.length > 0) ? (
-        <div className="px-3.5 pt-3">
-          <EditNotes edit={own.edit} disabled={false} />
+        <div className={cn("px-3.5 pt-3", editing && "pb-3.5")}>
+          <EditNotes edit={own.edit} disabled={false} choices={props.card.choices.length > 0} />
           {editing ? (
             <EmailEditor
               key={own.review.revision}

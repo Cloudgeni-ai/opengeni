@@ -63,6 +63,7 @@ export const decisionCardsMessages = {
   /** Above the fields while the person changes the agent's text, beside Done. */
   "decisionCards.draftEditing": "Editing the text",
   "decisionCards.draftChanged": "You changed this text. Your version is used when you say yes.",
+  "decisionCards.draftChangedChoices": "You changed this text. Your version goes with your answer.",
   "decisionCards.draftEarlier":
     "The agent changed this after you did. Your changes haven't been sent.",
   "decisionCards.draftNotSent": "Your version of this text wasn't sent",

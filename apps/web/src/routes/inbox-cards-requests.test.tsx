@@ -41,10 +41,12 @@ beforeEach(() => {
   };
 });
 let close: (() => Promise<void>) | null = null;
+const bring = HTMLElement.prototype.scrollIntoView;
 afterEach(async () => {
   await close?.();
   close = null;
   Element.prototype.animate = animate;
+  HTMLElement.prototype.scrollIntoView = bring;
 });
 
 const pass = (ms = 0) => actRun(() => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -720,6 +722,20 @@ test("a card's draft goes out as the person wrote it, after the time to undo", a
   expect(document.body.textContent).toContain("Three months, please.");
 });
 
+test("a changed draft on a card with choices goes with the choice, also one not to send", async () => {
+  const { answers } = await open("draft-choices");
+  await changeDraft(OWN);
+  await press("Done");
+  const line = "You changed this text. Your version goes with your answer.";
+  await until(() => card().textContent!.includes(line));
+  expect(card().textContent).not.toContain("when you say yes");
+  await pick("Don't send it");
+  // Picked, then sent with the button that names it.
+  await press("Don't send it");
+  await until(() => answers.length === 1);
+  expect(answers[0]).toMatchObject({ answer: "choice", choiceId: "no", draft: { text: OWN } });
+});
+
 test("a card's draft that isn't changed goes with a yes as before", async () => {
   const { answers } = await open("draft");
   await until(() => offers("Edit"));
@@ -765,6 +781,10 @@ test("another card, a read and Escape leave a changed draft alone", async () => 
 });
 
 test("a very long draft is changed and sent whole, and an empty one isn't sent", async () => {
+  const shown: (string | null)[] = [];
+  HTMLElement.prototype.scrollIntoView = function (this: Element) {
+    shown.push(this.textContent);
+  };
   const { answers } = await open("draft-long");
   await until(() => offers("Edit"));
   await press("Edit");
@@ -774,6 +794,8 @@ test("a very long draft is changed and sent whole, and an empty one isn't sent",
   await rewrite("  \n ");
   await press(SEND);
   await until(() => card().textContent!.includes("Write something, or undo your changes."));
+  // The field alone may show: the reason is brought into view under it.
+  expect(shown).toContain("Write something, or undo your changes.");
   expect(answers).toEqual([]);
   await rewrite(`${before}\n\nIngrid`);
   await press(SEND);

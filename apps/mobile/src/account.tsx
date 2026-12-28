@@ -656,7 +656,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
           if (__DEV__) console.warn("Native sign-out: account storage did not stop", caught);
         });
       }
-      await forgetAccountUnsentMessages(AsyncStorage, id);
+      await forgetAccountUnsentMessages(AsyncStorage, target);
       // Also when signing out an inactive account with no live adapter.
       await AsyncStorage.removeItem(`opengeni:native:${id}:${RECENT_CHATS_KEY}`).catch(
         () => undefined,

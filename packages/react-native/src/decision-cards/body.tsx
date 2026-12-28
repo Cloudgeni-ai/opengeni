@@ -389,7 +389,8 @@ function Rows({ rows, border }: { rows: { label: string; value: string }[]; bord
 /** The text a yes sends: the person can change it first, where the server takes their version. */
 function Draft(props: { card: DecisionCard; draft: NonNullable<DecisionCard["draft"]> }) {
   const t = useOpenGeniText();
-  const own = useDecisionCardDraft(props.card);
+  const { subjectId } = useDecisionCardHost();
+  const own = useDecisionCardDraft(props.card, subjectId);
   const draft = own?.shown ?? props.draft;
   const editing = own?.edit.editing ?? false;
   const noted = own !== null && (own.edit.earlier !== null || own.edit.changed.length > 0);
@@ -463,7 +464,11 @@ function Draft(props: { card: DecisionCard; draft: NonNullable<DecisionCard["dra
             paddingBottom: editing ? 14 : 0,
           }}
         >
-          <NativeEditNotes edit={own.edit} disabled={false} />
+          <NativeEditNotes
+            edit={own.edit}
+            disabled={false}
+            choices={props.card.choices.length > 0}
+          />
           {editing ? (
             <NativeEmailEditor
               key={own.review.revision}

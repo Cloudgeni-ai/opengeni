@@ -267,7 +267,10 @@ export function decisionCardAnswerContext(
     ? ""
     : given.answer === "words"
       ? ` They also changed the draft on the card, which isn't a yes by itself. Their version replaces yours: ${JSON.stringify(given.draft)}.`
-      : ` They changed the draft on the card first. This is the version they said yes to: use it exactly as it is, not yours: ${JSON.stringify(given.draft)}.`;
+      : given.answer === "choice"
+        ? // "Don't send" is a choice too.
+          ` They changed the draft on the card first. It isn't a yes to sending by itself: do what their choice says. Where that uses the draft, use their version exactly as it is, not yours: ${JSON.stringify(given.draft)}.`
+        : ` They changed the draft on the card first. This is the version they said yes to: use it exactly as it is, not yours: ${JSON.stringify(given.draft)}.`;
   const answered = `This message answers your decision card ${JSON.stringify(card.title)} (key ${JSON.stringify(card.key)}). They answered ${how}.${version}${controls}`;
   if (!card.assumed) return answered;
   return `${answered} You had already gone on with this, without an answer: ${JSON.stringify(card.assumed.pick)}. Their answer replaces it.`;

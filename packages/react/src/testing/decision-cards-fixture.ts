@@ -55,11 +55,12 @@ export const DECISION_CARDS_FIXTURE_SCENARIOS = [
   "questions",
   "secret",
   "approval",
-  // A card whose draft the person can change: a short one, a very long one, and
-  // one the agent changes just before the answer.
+  // A card whose draft the person can change: a short one, a very long one, one
+  // the agent changes just before the answer, and one answered by a choice.
   "draft",
   "draft-long",
   "draft-changed",
+  "draft-choices",
   // An email somebody else sends, or whose text changes, while the person has it.
   "email-elsewhere",
   "email-edited-elsewhere",
@@ -1108,7 +1109,7 @@ export const DECISION_CARDS_FIXTURE_NEW_DRAFT: Partial<DecisionCard> = {
 };
 
 /** The card with a draft on top; `endless` gives it more text than any screen shows at once. */
-function drafted(endless: boolean): DecisionCard[] {
+function drafted(scenario: DecisionCardsFixtureScenario): DecisionCard[] {
   const all = samples();
   const email = all.find((card) => card.id === "email")!;
   const points = Array.from(
@@ -1116,9 +1117,18 @@ function drafted(endless: boolean): DecisionCard[] {
     (_, index) =>
       `${index + 1}. The new servers take over one customer at a time, and each of them hears from us the day before. If something looks wrong, we move that customer back the same hour and tell you what we saw.`,
   );
-  const draft = endless
-    ? { ...email.draft!, text: `${email.draft!.text}\n\n${points.join("\n\n")}` }
-    : email.draft;
+  if (scenario === "draft-choices") {
+    const choices = [
+      { id: "now", label: "Send it now" },
+      { id: "monday", label: "Send it on Monday" },
+      { id: "no", label: "Don't send it" },
+    ];
+    return [{ ...email, choices, suggestedChoiceId: "now", suggestion: null }, ...all.slice(0, 1)];
+  }
+  const draft =
+    scenario === "draft-long"
+      ? { ...email.draft!, text: `${email.draft!.text}\n\n${points.join("\n\n")}` }
+      : email.draft;
   return [{ ...email, draft }, ...all.slice(0, 1)];
 }
 
@@ -1169,7 +1179,7 @@ export function createDecisionCardsFixture(options: {
                           : scenario === "approvals"
                             ? [requests.approval!(), secondApproval(), ...samples().slice(0, 1)]
                             : scenario.startsWith("draft")
-                              ? drafted(scenario === "draft-long")
+                              ? drafted(scenario)
                               : scenario.startsWith("email-")
                                 ? [requests.approval!(), ...samples().slice(0, 1)]
                                 : requests[scenario]

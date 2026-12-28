@@ -24,6 +24,7 @@ import {
 } from "@opengeni/contracts/tool-review-text";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { OpenGeniText } from "./messages/runtime";
+import { forgetOnSignOut } from "./sign-out-memory";
 import { toolActionFieldLabel } from "./tool-action-wording";
 import { dismissUnsentToolReview, type ToolReviewUnsentField } from "./tool-review-unsent-model";
 
@@ -297,10 +298,11 @@ export function showToolReviewProblem(reviewId: string, problem: ToolReviewEditP
   });
 }
 
-/** For tests: forget everything. */
+/** Forget everything, as when the person signs out on the web. */
 export function clearToolReviewDrafts(): void {
   update((next) => next.clear());
 }
+forgetOnSignOut(clearToolReviewDrafts);
 
 const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 

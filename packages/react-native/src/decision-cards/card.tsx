@@ -58,6 +58,7 @@ import {
   DecisionCardWho,
   type DecisionCardHold,
   type OpenDecisionCardPicture,
+  useDecisionCardHost,
 } from "./body";
 import { useCaretInView } from "./caret";
 import { useChoicesSeen } from "./choices-seen";
@@ -338,7 +339,8 @@ export function DecisionCardView(props: DecisionCardViewProps) {
   const held = useSharedValue(0);
   const answers = useSharedValue(false);
   /** They write in its draft: a finger there moves the caret, not the card. */
-  const editing = useDecisionCardDraftEditing(mode === "current" ? card : null);
+  const { subjectId } = useDecisionCardHost();
+  const editing = useDecisionCardDraftEditing(mode === "current" ? card : null, subjectId);
   const live = mode === "current" && props.swipes && !editing;
   /** The controls in its own HTML that a finger works by moving, and where that HTML is. */
   const holds = useSharedValue<readonly DecisionCardHold[]>([]);
@@ -614,7 +616,7 @@ export function DecisionCardView(props: DecisionCardViewProps) {
                       icon="check"
                       onPress={() => {
                         Keyboard.dismiss();
-                        finishDecisionCardDraft(card);
+                        finishDecisionCardDraft(card, subjectId);
                       }}
                     />
                   ) : (

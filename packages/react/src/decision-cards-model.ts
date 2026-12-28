@@ -60,6 +60,7 @@ import { addUnsentToolReview, dismissUnsentToolReview } from "./tool-review-unse
 export { readDecisionCardControls, type DecisionCardFilled } from "./decision-card-controls";
 export {
   finishDecisionCardDraft,
+  forgetDecisionCardDrafts,
   useDecisionCardDraft,
   useDecisionCardDraftEditing,
   type DecisionCardDraftEdit,
@@ -321,6 +322,15 @@ const sameVersion = (a: DecisionCard, b: DecisionCard): boolean =>
   a.request?.round === b.request?.round &&
   a.request?.skill?.expectedRevisionId === b.request?.skill?.expectedRevisionId &&
   a.request?.skill?.expectedScopeVersion === b.request?.skill?.expectedScopeVersion;
+
+/**
+ * While a server is updated, one that doesn't know drafts can be changed may answer
+ * the next read. A card that hasn't changed is still what it was.
+ */
+const withDraftAsKnown = (card: DecisionCard, known: DecisionCard | undefined): DecisionCard =>
+  card.draftEditable === undefined && known?.draftEditable && known.revision === card.revision
+    ? { ...card, draftEditable: true }
+    : card;
 
 /** The levels a card can stand at, the most pressing first. */
 export const DECISION_CARD_PRIORITIES = [5, 4, 3, 2, 1] as const satisfies DecisionCardPriority[];
@@ -1018,9 +1028,12 @@ export class DecisionStackStore {
       if (this.outdated(read)) return;
       const shown = this.getSnapshot().current;
       const before = this.loaded;
+      const known = new Map(before?.cards.map((card) => [card.id, card]));
       this.loaded = {
         enabled: enabled === true,
-        cards: Array.isArray(cards) ? cards : [],
+        cards: (Array.isArray(cards) ? cards : []).map((card) =>
+          withDraftAsKnown(card, known.get(card.id)),
+        ),
         answered: answered ?? [],
         // A chat never moves. One whose last card has left is still to be placed, for
         // what became of that card.
@@ -1368,7 +1381,7 @@ export class DecisionStackStore {
         if (Object.keys(fields).length > 0) move = { ...move, fields, fieldsSaid: said };
       }
       if (yes || move.answer === "words") {
-        const draft = decisionCardDraftVersion(card);
+        const draft = decisionCardDraftVersion(card, this.options.subjectId);
         if (draft === undefined) return null;
         if (draft) move = { ...move, draft };
       }
@@ -1408,7 +1421,7 @@ export class DecisionStackStore {
     this.latestId = unsent.id;
     this.moved.set(unsent.id, card);
     this.setAccessGiven(unsent, Infinity);
-    closeDecisionCardDraft(card.id);
+    closeDecisionCardDraft(card.id, this.options.subjectId);
     // Put away, the card keeps them.
     if (wordsOf(move)) this.setDraft(card.id, "");
     if (this.currentId === card.id) this.currentId = next?.id ?? null;
@@ -1551,7 +1564,7 @@ export class DecisionStackStore {
   /** On how many cards the person has answered or written something that hasn't been sent. */
   unsentCount = (): number => {
     const delayed = this.moves.filter((move) => move.delayed).map((move) => move.cardId);
-    const changed = changedDecisionCardDrafts().map(({ cardId }) => cardId);
+    const changed = changedDecisionCardDrafts(this.options.subjectId).map(({ cardId }) => cardId);
     return new Set([...delayed, ...this.drafts.keys(), ...changed]).size;
   };
 
@@ -1606,20 +1619,21 @@ export class DecisionStackStore {
   private tellUnsentVersions(before: readonly DecisionCard[]): void {
     if (!this.loaded?.enabled) return;
     const { cards } = this.loaded;
-    for (const { cardId, mine, reviewId } of changedDecisionCardDrafts()) {
+    const { subjectId } = this.options;
+    for (const { cardId, mine, reviewId } of changedDecisionCardDrafts(subjectId)) {
       const now = cards.find((card) => card.id === cardId);
       const open = now?.state === "waiting" || now?.state === "away";
       if (open && now.draftEditable) continue;
       // Its own answer is still on its way, and says what becomes of it.
       if (this.moves.some((move) => move.cardId === cardId)) continue;
       const card = now ?? before.find((each) => each.id === cardId);
-      dropDecisionCardDraft(cardId);
+      dropDecisionCardDraft(cardId, subjectId);
       addUnsentToolReview({
         id: reviewId,
         scope: card?.sessionId,
         outcome: "changed",
         review: null,
-        card: true,
+        cardOf: subjectId,
         mine,
       });
     }
@@ -1674,7 +1688,7 @@ export class DecisionStackStore {
     this.loaded = {
       ...this.loaded,
       cards: cards.some((each) => each.id === card.id)
-        ? cards.map((each) => (each.id === card.id ? card : each))
+        ? cards.map((each) => (each.id === card.id ? withDraftAsKnown(card, each) : each))
         : [...cards, card],
     };
   }
@@ -1729,7 +1743,7 @@ export class DecisionStackStore {
               ...(unsent.timeZone ? { timeZone: unsent.timeZone } : {}),
             });
       if (entry) this.forget(entry, true);
-      if (move.kind === "answer") dropDecisionCardDraft(unsent.cardId);
+      if (move.kind === "answer") dropDecisionCardDraft(unsent.cardId, this.options.subjectId);
       this.replace(card);
       this.changed();
     } catch (error) {
@@ -1750,7 +1764,7 @@ export class DecisionStackStore {
         }
         // Told with it, where the card won't be asked again.
         if (instead.kind === "answered" || instead.kind === "withdrawn") {
-          dropDecisionCardDraft(unsent.cardId);
+          dropDecisionCardDraft(unsent.cardId, this.options.subjectId);
         }
       } else if (card) this.tell(card, conflict, refused);
       if (entry) this.forget(entry);

@@ -86,8 +86,10 @@ refuse.
   answer, beside the agent's own on the card.
 - **The agent gets it exactly.** The message in the chat shows the version after
   the button. Its `modelContext` holds the same as JSON and says that they changed
-  it and that this version is to be used as it is. With only words it says that
-  their version replaces the agent's but isn't a yes. `list` tells which answers
+  it and that this version is to be used as it is. With a choice, which may be not
+  to send, it says to do what the choice says and to use their version where that
+  uses the draft. With only words it says that their version replaces the agent's
+  but isn't a yes. `list` tells which answers
   changed the draft, and gives the version whole while the agent has yet to finish
   the card.
 - **Looking back,** Earlier, "Answered for you" and a card that comes back show the
@@ -97,7 +99,8 @@ refuse.
   the person hears that their version wasn't sent and can copy it.
 
 What they write is kept while the app is open, also when they look at other cards.
-It isn't stored on the device until they answer.
+It isn't stored on the device until they answer. In an app that holds several
+accounts, each has its own version, and signing out forgets it.
 
 ## Going on without an answer
 

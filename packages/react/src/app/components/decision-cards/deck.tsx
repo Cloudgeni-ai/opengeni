@@ -245,7 +245,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
         ? "write"
         : "none";
 
-  const editing = useDecisionCardDraftEditing(current);
+  const editing = useDecisionCardDraftEditing(current, subjectId);
 
   // The keyboard stays in the stack when the button it was on goes away.
   const refocus = useRef(false);
@@ -475,7 +475,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
       if (panel === "none") {
         if (!current || !editing) return;
         keepFocus();
-        finishDecisionCardDraft(current);
+        finishDecisionCardDraft(current, subjectId);
         event.preventDefault();
         return;
       }
@@ -617,7 +617,7 @@ export function DecisionDeck(props: DecisionDeckProps) {
     () => waiting.flatMap(({ request }) => (request ? [request.sourceKey] : [])),
     [waiting],
   );
-  const emails = useUnsentToolReviews({ waiting: asking });
+  const emails = useUnsentToolReviews({ waiting: asking, cardsOf: subjectId });
   const email =
     roomy && !lost ? emails.find((each) => toldWithDecisionCards(stack, each.scope)) : undefined;
   const above = lost?.id ?? email?.id;

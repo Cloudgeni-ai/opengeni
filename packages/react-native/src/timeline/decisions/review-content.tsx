@@ -192,7 +192,16 @@ export function NativeEmailEditor({
 }
 
 /** What the person's version means for what goes out, and the way back. */
-export function NativeEditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: boolean }) {
+export function NativeEditNotes({
+  edit,
+  disabled,
+  choices = false,
+}: {
+  edit: ToolReviewEdit;
+  disabled: boolean;
+  /** The draft of a card that is answered by a choice, which may not be to send it. */
+  choices?: boolean | undefined;
+}) {
   const t = useOpenGeniText();
   const { theme, c, small, body } = useReviewText();
   if (edit.earlier)
@@ -235,7 +244,13 @@ export function NativeEditNotes({ edit, disabled }: { edit: ToolReviewEdit; disa
   return (
     <View testID="og-review-edited" style={{ gap: 4 }}>
       <Text style={{ ...small, color: c["fg-muted"] }}>
-        {t(edit.plain ? "decisionCards.draftChanged" : "toolActionReview.edit.changed")}
+        {t(
+          !edit.plain
+            ? "toolActionReview.edit.changed"
+            : choices
+              ? "decisionCards.draftChangedChoices"
+              : "decisionCards.draftChanged",
+        )}
       </Text>
       {edit.losesFormatting ? warning(t("toolActionReview.edit.losesFormatting")) : null}
       {edit.plainReference ? warning(t("toolActionReview.edit.plainReference")) : null}

@@ -115,6 +115,7 @@ export function EmailEditor({
   const t = useOpenGeniText();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
+  const problem = useRef<HTMLParagraphElement>(null);
   const [copies, setCopies] = useState(
     () => edit.draft.cc.trim() !== "" || edit.draft.bcc.trim() !== "",
   );
@@ -134,7 +135,10 @@ export function EmailEditor({
     body?.setSelectionRange(body.value.length, body.value.length);
   }, []);
   useEffect(() => {
-    if (problemField) field(problemField)?.focus();
+    if (!problemField) return;
+    field(problemField)?.focus();
+    // The field alone may show, with the reason under the card's edge.
+    problem.current?.scrollIntoView?.({ block: "nearest" });
   }, [edit.problem, problemField]);
   const row = (name: ToolReviewEmailField): ReactNode => {
     const invalid = problemField === name;
@@ -185,6 +189,7 @@ export function EmailEditor({
         )}
         {invalid && edit.problem ? (
           <p
+            ref={problem}
             id={`${id}-problem`}
             role="alert"
             className="m-0 mt-1 text-og-xs leading-relaxed text-og-status-failed"
@@ -231,7 +236,16 @@ export function EmailEditor({
 }
 
 /** What the person's version means for what goes out, and the way back. */
-export function EditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: boolean }) {
+export function EditNotes({
+  edit,
+  disabled,
+  choices = false,
+}: {
+  edit: ToolReviewEdit;
+  disabled: boolean;
+  /** The draft of a card that is answered by a choice, which may not be to send it. */
+  choices?: boolean | undefined;
+}) {
   const t = useOpenGeniText();
   const warning = "m-0 flex min-w-0 items-start gap-1.5 leading-relaxed text-og-fg";
   const warningIcon = (
@@ -279,7 +293,13 @@ export function EditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: 
       <div className="flex min-w-0 flex-wrap items-center gap-x-3">
         <span className="flex min-w-0 items-start gap-1.5 leading-relaxed">
           <PencilIcon aria-hidden="true" className="mt-[0.2em] size-3.5 shrink-0" />
-          {t(edit.plain ? "decisionCards.draftChanged" : "toolActionReview.edit.changed")}
+          {t(
+            !edit.plain
+              ? "toolActionReview.edit.changed"
+              : choices
+                ? "decisionCards.draftChangedChoices"
+                : "decisionCards.draftChanged",
+          )}
         </span>
         <button type="button" className={quietButton} disabled={disabled} onClick={edit.undo}>
           {t("toolActionReview.edit.undo")}
