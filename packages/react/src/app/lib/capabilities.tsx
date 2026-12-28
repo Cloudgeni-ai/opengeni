@@ -825,6 +825,8 @@ export type ReconnectPlan =
       kind: "api_key";
       connectionId: string | null;
       ownership: ConnectionOwnership;
+      /** As above: the new key is saved where the account is. */
+      connectionWorkspaceId?: string;
     };
 
 export function capabilityReconnectPlan(
@@ -851,6 +853,7 @@ export function capabilityReconnectPlan(
         kind: "api_key",
         connectionId,
         ownership: ref.subjectScope === "subject" ? "personal" : "workspace",
+        ...(connectionWorkspaceId ? { connectionWorkspaceId } : {}),
       };
 }
 

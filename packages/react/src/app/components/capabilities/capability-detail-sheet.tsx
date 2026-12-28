@@ -166,6 +166,8 @@ export type ConnectAction =
       item: CapabilityCatalogItem;
       connectionId: string | null;
       ownership: ConnectionOwnership;
+      /** The account's own workspace when it was connected in another one. */
+      connectionWorkspaceId?: string | undefined;
       headers: Record<string, string>;
     }
   | { type: "disconnect"; item: CapabilityCatalogItem }
@@ -602,6 +604,9 @@ export function DetailBody({
                         item,
                         connectionId: reconnect.connectionId,
                         ownership: reconnect.ownership,
+                        ...(reconnect.connectionWorkspaceId
+                          ? { connectionWorkspaceId: reconnect.connectionWorkspaceId }
+                          : {}),
                         headers: next,
                       })
                     }

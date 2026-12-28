@@ -48,13 +48,15 @@ const inboxOf = (items: unknown[]) =>
     needsYouCount: items.length,
     unreadCount: 0,
   }) as unknown as ListInboxResponse;
-const review = (toolName: string, fields: unknown[]) => ({
+/** The server says which tools it knows (`knownHarmless`). */
+const review = (toolName: string, fields: unknown[], knownHarmless = true) => ({
   status: "pending",
   availableActions: ["approve", "reject"],
   toolName,
   title: "",
   fields,
   moreFields: 0,
+  ...(knownHarmless ? { knownHarmless } : {}),
 });
 const field = (key: string, preview: string) => ({
   path: `/${key}`,
@@ -131,10 +133,10 @@ test("a known tool that names a person opens the app", async () => {
   expect(labels()).toEqual([["Open session", "Deny"]]);
 });
 
-test("a tool nobody knows opens the app instead of being approved", async () => {
-  for (const toolName of ["launch_campaign", "transfer_funds", "delete_customer"]) {
+test("a tool the server doesn't know opens the app instead of being approved", async () => {
+  for (const toolName of ["launch_campaign", "transfer_funds", "create_label"]) {
     FakeNotification.shown = [];
-    await notifying(async () => review(toolName, [field("id", "1")]));
+    await notifying(async () => review(toolName, [field("id", "1")], false));
     expect([toolName, labels()]).toEqual([toolName, [["Open session", "Deny"]]]);
   }
 });

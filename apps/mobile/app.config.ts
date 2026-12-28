@@ -39,11 +39,15 @@ export function buildExpoConfig(
   const appStore = env.OPENGENI_IOS_APP_STORE === "1";
   const appleTeamId = env.OPENGENI_IOS_APPLE_TEAM_ID;
   const buildNumber = env.OPENGENI_IOS_BUILD_NUMBER;
+  const versionCode = env.OPENGENI_ANDROID_VERSION_CODE;
   if (appStore && !/^[A-Z0-9]{10}$/.test(appleTeamId ?? "")) {
     throw new Error("Set OPENGENI_IOS_APPLE_TEAM_ID to the distribution team's Apple Team ID.");
   }
   if (appStore && !/^[1-9]\d*$/.test(buildNumber ?? "")) {
     throw new Error("Set OPENGENI_IOS_BUILD_NUMBER to an unused positive App Store build number.");
+  }
+  if (versionCode && !/^[1-9]\d*$/.test(versionCode)) {
+    throw new Error("Set OPENGENI_ANDROID_VERSION_CODE to an unused positive Play version code.");
   }
 
   return {
@@ -85,6 +89,7 @@ export function buildExpoConfig(
     android: {
       ...config.android,
       ...(googleServicesFile ? { googleServicesFile } : {}),
+      ...(versionCode ? { versionCode: Number(versionCode) } : {}),
     },
   };
 }

@@ -640,6 +640,9 @@ export function CatalogItemPage({
                     item,
                     connectionId: reconnect.connectionId,
                     ownership: reconnect.ownership,
+                    ...(reconnect.connectionWorkspaceId
+                      ? { connectionWorkspaceId: reconnect.connectionWorkspaceId }
+                      : {}),
                     headers,
                   })
                 }

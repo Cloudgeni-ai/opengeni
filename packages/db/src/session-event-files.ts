@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import type { SessionArchiveScope } from "./session-archive";
 
 /**
- * Old technical events of live chats in object storage (migration 2297,
+ * Old technical events of live chats in object storage (migration 2302,
  * docs/session-storage-lifecycle.md, "Old technical events").
  *
  * The worker walks a chat's events in order, writes the technical ones to
@@ -79,7 +79,7 @@ const chatIsLive = (scope: SessionArchiveScope) => sql`exists (
   select 1 from sessions s where s.workspace_id = ${scope.workspaceId}::uuid
     and s.id = ${scope.sessionId}::uuid and s.content_archive_state is null)`;
 
-/** False until the runtime may call the list (2297 withholds it). */
+/** False until the runtime may call the list (2302 withholds it). */
 export async function sessionEventFileWorkAvailable(db: Database): Promise<boolean> {
   const [routine] = await rawRows<{ granted: boolean | null }>(
     db,

@@ -37535,6 +37535,7 @@
         "$.fields": "array!",
         "$.fields[]": "ref(ToolReviewField)",
         "$.id": "string!",
+        "$.knownHarmless": "boolean?",
         "$.moreFields": "integer!",
         "$.otherFields": "array?",
         "$.otherFields[]": "string",

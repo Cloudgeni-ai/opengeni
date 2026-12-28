@@ -353,6 +353,33 @@ describe("shared capability connection lifecycle", () => {
   });
 });
 
+test("a new key is saved in the workspace that owns the account", async () => {
+  for (const [connectionWorkspaceId, savedIn] of [
+    ["personal-workspace", "personal-workspace"],
+    [undefined, "current"],
+  ] as const) {
+    const updateConnection = mock(
+      async (_workspaceId: string, _connectionId: string, _request: object) => ({}),
+    );
+    const h = harness({ updateConnection });
+    await performCapabilityAction(h.options, {
+      type: "reconnect_api_key",
+      item: h.options.item,
+      connectionId: "account-2",
+      ownership: "personal",
+      ...(connectionWorkspaceId ? { connectionWorkspaceId } : {}),
+      headers: { Authorization: "Bearer new" },
+    });
+    expect(updateConnection.mock.calls).toEqual([
+      [
+        savedIn === "current" ? h.options.workspaceId : savedIn,
+        "account-2",
+        { credential: { headers: { Authorization: "Bearer new" } }, status: "active" },
+      ],
+    ]);
+  }
+});
+
 test("Drive actions use the dedicated Connect attempt and never generic OAuth or early enable", async () => {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const saved = new Map<string, string>();
