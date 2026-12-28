@@ -140,15 +140,38 @@ describe("GPT-5.6 Sol", () => {
         reasoningEffort: "medium",
         reasoningSource: "explicit",
       });
-    const current = accept(openai);
-    const olderLimit = accept({ ...openai, modelToolOutputTruncationTokens: 10_000 });
-    const older = { ...current, definitionVersion: olderLimit.definitionVersion };
-    expect(older.definitionVersion).not.toBe(current.definitionVersion);
-    expect(() => assertTurnExecutionPolicyMatchesConfigV1(openai, older, expected)).not.toThrow();
+    const older = (settings: Settings) => ({
+      ...accept(settings),
+      definitionVersion: accept({ ...settings, modelToolOutputTruncationTokens: 10_000 })
+        .definitionVersion,
+    });
+    // A provider may know the model by another name.
+    const renamed: Settings = {
+      ...base,
+      openaiModel: "gpt-6-sol",
+      openaiAllowedModels: "gpt-6-sol",
+      modelProvidersJson: JSON.stringify([
+        {
+          id: "proxy",
+          label: "Proxy",
+          kind: "api-key",
+          api: "responses",
+          baseUrl: "https://proxy.example.test/v1",
+          apiKey: "key",
+          models: [{ id, upstreamModelId: `openai/${id}` }],
+        },
+      ]),
+    };
+    for (const settings of [openai, renamed]) {
+      expect(older(settings).definitionVersion).not.toBe(accept(settings).definitionVersion);
+      expect(() =>
+        assertTurnExecutionPolicyMatchesConfigV1(settings, older(settings), expected),
+      ).not.toThrow();
+    }
 
     // An operator's equal price is that operator's own declaration.
     const own = { ...openai, modelPricingJson: JSON.stringify({ [id]: openaiSchedule.default }) };
-    expect(() => assertTurnExecutionPolicyMatchesConfigV1(own, older, expected)).toThrow(
+    expect(() => assertTurnExecutionPolicyMatchesConfigV1(own, older(openai), expected)).toThrow(
       TurnExecutionPolicyDefinitionMismatchError,
     );
   });

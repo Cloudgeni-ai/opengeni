@@ -380,7 +380,7 @@ export function resolveModelProvider(
   // price stays the same object: that is how `definitionPricing` tells it from
   // an operator's equal price when an older definition is recomputed.
   const shared = new Map<object, unknown>();
-  if (model.pricing && model.pricing === defaultModelPricing[model.upstreamModelId])
+  if (model.pricing && Object.values(defaultModelPricing).includes(model.pricing))
     shared.set(model.pricing, model.pricing);
   return { provider, model: copyPlainData(model, shared, false) as ConfiguredModel };
 }
