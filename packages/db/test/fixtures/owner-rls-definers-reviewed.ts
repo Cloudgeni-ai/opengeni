@@ -152,6 +152,8 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "opengeni_private.enqueue_native_push_for_session_event_v1()": TENANT_WRITE,
   "opengeni_private.enqueue_native_push_v2(uuid,text,text,text,text,text,jsonb)": TENANT_WRITE,
   "opengeni_private.enqueue_native_push_v3(uuid,text,text,text,text,text,jsonb,text,boolean)": TENANT_WRITE,
+  "opengeni_private.enqueue_session_archive_object_deletion()":
+    "Names its tables only as the trigger's own table (TG_TABLE_NAME). It reads the row it is given and writes only the deletion queue, which has no row security.",
   "opengeni_private.ensure_editable_artifact_scope_authorization_head(uuid,uuid,name)": DYNAMIC_NAMED,
   "opengeni_private.expire_refunded_plan_credit()": TENANT_WRITE,
   "opengeni_private.external_workspace_service_permissions(uuid,text)": TENANT,
