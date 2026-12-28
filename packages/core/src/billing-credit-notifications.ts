@@ -123,7 +123,10 @@ export function billingCreditEmail(input: {
         ? "the last hour"
         : `the last ${hours} hours`;
   const notes: string[] = [];
-  if (input.pauseReason) notes.push(AUTO_TOP_UP_PAUSE_REASONS[input.pauseReason]);
+  if (input.pauseReason)
+    notes.push(
+      `${AUTO_TOP_UP_PAUSE_REASONS[input.pauseReason]} An organization owner can turn it on again.`,
+    );
   else if (input.kind === "topup_failed")
     notes.push(
       "Automatic top-ups are off. Review your card and settings before enabling them again.",

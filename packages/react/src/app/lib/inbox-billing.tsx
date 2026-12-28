@@ -65,14 +65,21 @@ export const BILLING_NOTICE_SHOWN_FOR_MS: Partial<
   cap_reached: 7 * 24 * HOUR_MS,
 };
 
+/** A top-up paused by a refund or dispute stays paused after a purchase; the server ends it. */
+function resolversOf(
+  notice: BillingCreditNotification,
+): readonly BillingCreditNotification["kind"][] {
+  return notice.pauseReason ? [] : (RESOLVED_BY[notice.kind] ?? []);
+}
+
 /** Whether a newer notice for the same organization shows `notice`'s state is over. */
 function isResolved(
   notice: BillingCreditNotification,
   notices: BillingCreditNotification[],
 ): boolean {
-  const resolvers = RESOLVED_BY[notice.kind];
+  const resolvers = resolversOf(notice);
   return (
-    resolvers !== undefined &&
+    resolvers.length > 0 &&
     notices.some(
       (other) =>
         other.accountId === notice.accountId &&
@@ -110,7 +117,7 @@ export function billingNoticesDismissedWith(
   return notices.filter(
     (notice) =>
       notice.accountId === target.accountId &&
-      (notice.kind === target.kind || (RESOLVED_BY[notice.kind] ?? []).includes(target.kind)) &&
+      (notice.kind === target.kind || resolversOf(notice).includes(target.kind)) &&
       (notice.createdAt.localeCompare(target.createdAt) || notice.id.localeCompare(target.id)) <= 0,
   );
 }
@@ -255,7 +262,7 @@ export function billingInboxCopy(
         const cause = `A payment was ${notice.pauseReason === "refund" ? "refunded" : "disputed"}.`;
         return {
           title: "Automatic top-up is off",
-          body: showPurchasePrompts ? `${cause} Turn it on again in billing settings.` : cause,
+          body: showPurchasePrompts ? `${cause} An owner can turn it on again.` : cause,
         };
       }
       return {

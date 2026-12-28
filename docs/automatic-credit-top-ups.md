@@ -140,7 +140,8 @@ Automatic top-up turns off when a payment has been refunded in full (refunds tha
 failed don't count) or disputed, whether that payment was automatic or manual. The
 pause commits with the ledger entry, tells the organization once, and lasts until
 the owner turns top-up on again: a won dispute, a failed refund or a repeated
-event never changes it. A partial refund leaves top-up on.
+event never changes it. A partial refund leaves top-up on. A payment still in
+flight at the pause sends no failure notice of its own.
 
 ## Lifecycle and notifications
 

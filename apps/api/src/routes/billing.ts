@@ -1250,10 +1250,10 @@ async function releaseDisputedCredits(
   }
   const holdIdempotencyKey = `stripe:dispute_hold:${dispute.id}`;
   const debitMicros = await creditAdjustmentMicros(deps, metadata, dispute.amount);
-  await withRlsContext(deps.db, { accountId }, async (tx) => {
+  await autoTopUpStore(deps).locked(accountId, async (account) => {
     // Stripe can deliver the resolution before the hold. Materialize both
     // receipts atomically so a late hold cannot withhold restored credits.
-    await applyCreditLedgerEntry(tx, {
+    const { inserted } = await applyCreditLedgerEntryOnce(account.tx, {
       accountId,
       type: "credit_dispute_hold",
       amountMicros: -debitMicros,
@@ -1262,15 +1262,19 @@ async function releaseDisputedCredits(
       idempotencyKey: holdIdempotencyKey,
       metadata: { stripeDisputeId: dispute.id, stripeEventType: event.type },
     });
-    await applyCreditLedgerEntry(tx, {
+    // Return what the hold took: this event may report another amount.
+    const hold = await getCreditLedgerEntry(account.tx, accountId, holdIdempotencyKey);
+    if (!hold) throw new Error("Stripe dispute hold is missing");
+    await applyCreditLedgerEntry(account.tx, {
       accountId,
       type: "credit_dispute_release",
-      amountMicros: debitMicros,
+      amountMicros: -hold.amountMicros,
       sourceType: "stripe_dispute",
       sourceId: dispute.id,
       idempotencyKey: `stripe:dispute_release:${dispute.id}`,
       metadata: { stripeDisputeId: dispute.id, stripeEventType: event.type },
     });
+    if (inserted) await account.pause("dispute", dispute.id);
   });
 }
 

@@ -628,8 +628,26 @@ describe("billing presentation", () => {
     const paused = { ...notice, kind: "topup_failed", pauseReason: "dispute" } as const;
     expect(billingInboxCopy(paused)).toEqual({
       title: "Automatic top-up is off",
-      body: "A payment was disputed. Turn it on again in billing settings.",
+      body: "A payment was disputed. An owner can turn it on again.",
     });
     expect(billingInboxCopy(paused, false).body).toBe("A payment was disputed.");
+  });
+
+  test("a later purchase neither hides nor dismisses a top-up paused by a refund", () => {
+    const paused = {
+      ...notice,
+      kind: "topup_failed",
+      pauseReason: "refund",
+      createdAt: "2026-12-01T10:00:00.000Z",
+    } as const;
+    const added = {
+      ...notice,
+      id: "00000000-0000-4000-8000-0000000000ff",
+      kind: "topup_success",
+      createdAt: "2026-12-01T11:00:00.000Z",
+    } as const;
+    const now = Date.parse("2026-12-01T12:00:00.000Z");
+    expect(currentBillingNotices([paused, added], now)).toEqual([paused, added]);
+    expect(billingNoticesDismissedWith(added, [paused, added])).toEqual([added]);
   });
 });

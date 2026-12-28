@@ -75,7 +75,7 @@ let topUp = {
     scenario === "failed"
       ? "Update your saved card, then turn on automatic top-ups again."
       : scenario === "paused"
-        ? "Automatic top-up is off because a payment was refunded. To use it again, turn it on in your billing settings."
+        ? "A payment was refunded, so automatic top-up is off."
         : null,
 };
 const client = new OpenGeniBrowserClient({

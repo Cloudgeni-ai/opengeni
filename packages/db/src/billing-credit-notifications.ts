@@ -17,7 +17,11 @@ import {
 import { type SQL, sql } from "drizzle-orm";
 import { rawRows, withAccountRls, type Database } from "./database";
 import { getBillingBalance, generalAvailableCreditMicros } from "./credit-balances";
-import { autoTopUpPauseCause, type AutoTopUpPauseCause } from "./billing-auto-top-up";
+import {
+  AUTO_TOP_UP_PAUSE_OPERATION_PREFIX,
+  autoTopUpPauseCause,
+  type AutoTopUpPauseCause,
+} from "./billing-auto-top-up";
 
 /** Exclude accounting movements, not only positive grants/refunds. */
 const NON_SPEND_TYPES = [
@@ -625,6 +629,8 @@ export async function evaluateBillingCreditAlerts(
   });
 }
 
+const pauseNotices = `${AUTO_TOP_UP_PAUSE_OPERATION_PREFIX}%`;
+
 export async function listBillingCreditNotifications(
   db: Database,
   input: {
@@ -637,8 +643,9 @@ export async function listBillingCreditNotifications(
      * notice of its own), and only the newest crossing, unless a later notice
      * ended it (credits added after low ones; used-up credits after low ones,
      * a low balance after used-up ones). A failed top-up stops showing once a
-     * later credit purchase went through. The inbox reads this; the billing
-     * listing reads every undismissed notice.
+     * later credit purchase went through; a top-up paused by a refund or
+     * dispute once an owner has saved the top-up settings again. The inbox reads
+     * this; the billing listing reads every undismissed notice.
      */
     currentOnly?: boolean;
   },
@@ -668,9 +675,12 @@ export async function listBillingCreditNotifications(
         and not (n.kind='low_balance' and (s.low_active is false
           or exists(select 1 from billing_credit_notifications l where l.account_id=n.account_id
             and l.kind in ('low_balance','exhausted','topup_success') and (l.created_at,l.id)>(n.created_at,n.id))))
-        and not (n.kind='topup_failed' and exists(select 1 from credit_ledger_entries e
-          where e.account_id=n.account_id and e.type='credit_topup' and e.amount_micros>0
-          and e.eligible_model_ids is null and e.created_at>n.created_at))))
+        and not (n.kind='topup_failed' and case when n.operation_key like ${pauseNotices}
+          then exists(select 1 from billing_auto_top_up_settings t
+            where t.account_id=n.account_id and t.consent_at>n.created_at)
+          else exists(select 1 from credit_ledger_entries e
+            where e.account_id=n.account_id and e.type='credit_topup' and e.amount_micros>0
+            and e.eligible_model_ids is null and e.created_at>n.created_at) end)))
       order by n.created_at desc,n.id desc limit 100`,
     );
     return rows.map((row) => {
@@ -708,7 +718,7 @@ export async function markBillingCreditNotificationRead(
  * Dismisses a notice for its recipient, with every earlier notice of the same
  * kind: the inbox shows repeats as one row, so dismissing the row clears the
  * repeats it stood for. Dismissing a notice that resolves earlier ones
- * (credits added after a failed top-up or low credits; a low, non-zero
+ * (credits added after a failed, not paused, top-up or low credits; a low, non-zero
  * balance after used-up credits; used-up credits after low credits)
  * also dismisses the earlier notices it resolved, so they never return; this
  * mirrors RESOLVED_BY in @opengeni/react's inbox-billing. A later repeat still
@@ -727,7 +737,8 @@ export async function dismissBillingCreditNotification(
         where t.account_id=target.account_id and t.notification_id=target.id and t.subject_id=${input.subjectId})
       and n.account_id=target.account_id and (n.created_at,n.id)<=(target.created_at,target.id)
       and (n.kind=target.kind
-        or (target.kind='topup_success' and n.kind in ('topup_failed','low_balance'))
+        or (target.kind='topup_success' and n.kind in ('topup_failed','low_balance')
+          and n.operation_key not like ${pauseNotices})
         or (target.kind='low_balance' and n.kind='exhausted')
         or (target.kind='exhausted' and n.kind='low_balance'))
       and d.account_id=n.account_id and d.notification_id=n.id and d.subject_id=${input.subjectId} and d.dismissed_at is null

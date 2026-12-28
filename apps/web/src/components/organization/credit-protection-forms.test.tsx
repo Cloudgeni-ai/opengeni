@@ -232,7 +232,7 @@ test("failed payments and caps remain visible independently of the opt-in toggle
 });
 
 test("top-up turned off by a refund shows why and offers no card update", async () => {
-  const reason = "Automatic top-up is off because a payment was refunded.";
+  const reason = "A payment was refunded, so automatic top-up is off.";
   const offView = settings({ failureReason: reason });
   await mount(
     <AutoTopUpForm

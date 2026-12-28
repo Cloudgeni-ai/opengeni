@@ -247,7 +247,8 @@ new notices.
 A `topup_failed` notice carries `pauseReason` (`refund` or `dispute`) when no
 payment failed and a refund or dispute turned automatic top-up off. It is read
 from the operation key, so stored details keep their shape; clients that don't
-know it show the ordinary failed top-up text.
+know it show the ordinary failed top-up text. The inbox shows it until an owner
+saves the top-up settings again; a later purchase doesn't hide it.
 
 Events have names `billing.credits.<kind>` and the same stable ID/details as the
 notification. They are retained and exposed through the billing-authorized

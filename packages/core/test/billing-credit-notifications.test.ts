@@ -141,8 +141,9 @@ test("a top-up paused by a refund or dispute says why, not that a payment failed
   ] as const) {
     const result = paused(cause);
     expect(result.subject).toBe("Automatic top-up is off in your organization");
-    expect(result.text).toContain(`because a payment was ${word}`);
-    expect(result.text).toContain("turn it on in your billing settings");
+    expect(result.text).toContain(
+      `A payment was ${word}, so automatic top-up is off. An organization owner can turn it on again.`,
+    );
     expect(result.text).not.toContain("Requested credits");
     expect(result.text).not.toContain("Review your card");
   }

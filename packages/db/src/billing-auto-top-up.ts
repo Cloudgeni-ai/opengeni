@@ -72,16 +72,15 @@ export type AutoTopUpPauseCause = "refund" | "dispute";
 /** Shown to the owner. Stored rows are recognised by this exact text: to
  * reword one, keep the old text recognised as well. */
 export const AUTO_TOP_UP_PAUSE_REASONS: Record<AutoTopUpPauseCause, string> = {
-  refund:
-    "Automatic top-up is off because a payment was refunded. To use it again, turn it on in your billing settings.",
-  dispute:
-    "Automatic top-up is off because a payment was disputed. To use it again, turn it on in your billing settings.",
+  refund: "A payment was refunded, so automatic top-up is off.",
+  dispute: "A payment was disputed, so automatic top-up is off.",
 };
 export function isAutoTopUpPauseReason(reason: string | null): boolean {
   return reason !== null && Object.values(AUTO_TOP_UP_PAUSE_REASONS).includes(reason);
 }
+export const AUTO_TOP_UP_PAUSE_OPERATION_PREFIX = "auto-top-up:paused:";
 const pauseOperationKey = (cause: AutoTopUpPauseCause, sourceId: string) =>
-  `auto-top-up:paused:${cause}:${sourceId}`;
+  `${AUTO_TOP_UP_PAUSE_OPERATION_PREFIX}${cause}:${sourceId}`;
 /** The cause a pause notice was written for, null for every other notice. */
 export function autoTopUpPauseCause(operationKey: string): AutoTopUpPauseCause | null {
   const cause = /^auto-top-up:paused:(refund|dispute):/.exec(operationKey)?.[1];
@@ -307,13 +306,23 @@ export class AutoTopUpAccountStore {
     await this.tx
       .execute(sql`update billing_auto_top_up_operations set state = 'failed', failure_reason = ${reason}, completed_at = clock_timestamp()
       where account_id = ${this.accountId}::uuid and operation_key = ${operation.operation_key}::uuid and state = 'pending'`);
+    if (await this.paused()) {
+      // The pause notice already said why top-up is off; no card needs a review.
+      await this.markDelivered(operation.operation_key);
+      return;
+    }
     await this.disable(reason);
     await this.deliver(operation.operation_key);
   }
+  private async paused(): Promise<boolean> {
+    const settings = await this.settings();
+    return (
+      settings !== null && !settings.enabled && isAutoTopUpPauseReason(settings.failure_reason)
+    );
+  }
   async disable(reason: string): Promise<void> {
     // A payment still in flight at a pause ends after it; the pause stays the reason.
-    const current = await this.settings();
-    if (current && !current.enabled && isAutoTopUpPauseReason(current.failure_reason)) return;
+    if (await this.paused()) return;
     await this.tx.execute(
       sql`update billing_auto_top_up_settings set enabled = false, failure_reason = ${reason}, updated_at = clock_timestamp() where account_id = ${this.accountId}::uuid`,
     );
@@ -402,6 +411,9 @@ export class AutoTopUpAccountStore {
       chargeMicros: operation.charge_micros,
       ...(operation.failure_reason ? { failureReason: operation.failure_reason } : {}),
     });
+    await this.markDelivered(key);
+  }
+  private async markDelivered(key: string): Promise<void> {
     await this.tx
       .execute(sql`update billing_auto_top_up_operations set notification_delivered_at = clock_timestamp()
       where account_id = ${this.accountId}::uuid and operation_key = ${key}::uuid`);
