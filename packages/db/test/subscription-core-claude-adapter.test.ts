@@ -7,9 +7,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   CLAUDE_OAUTH_PROFILE_URL,
   CLAUDE_OAUTH_TOKEN_URL,
-  claudeSubscriptionCapacity,
-  emptyClaudeUsage,
-  mergeClaudeUsage,
   parseClaudeUsageHeaders,
   parseClaudeUsageResponse,
 } from "@opengeni/config";
@@ -36,6 +33,11 @@ import {
   decodeSubscriptionCoreClaudeQuota,
   type SubscriptionCoreClaudeCredential,
 } from "../src/subscription-core-claude-quota";
+import {
+  claudeSubscriptionCapacity,
+  emptyClaudeUsage,
+  mergeClaudeUsage,
+} from "./helpers/claude-capacity-reference";
 
 const realFetch = globalThis.fetch;
 const denied: string[] = [];

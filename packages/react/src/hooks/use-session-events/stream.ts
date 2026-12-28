@@ -59,7 +59,6 @@ export function useEventStream({
   workspaceId,
   reconcileSession,
   enabled,
-  pageLive,
   streamEnabled,
   after,
   fullReplay,
@@ -76,7 +75,6 @@ export function useEventStream({
     options?: { initialOpen?: boolean | undefined } | undefined,
   ) => Promise<void>;
   enabled: boolean;
-  pageLive: boolean;
   streamEnabled: boolean;
   after: number;
   fullReplay: boolean;
@@ -201,16 +199,14 @@ export function useEventStream({
       // A suspended stream starts a fresh transient streak when it resumes: a
       // failure right after a wake must not count the hidden time.
       streamTransientStreakRef.current = null;
-      // A page that stayed hidden beyond the live-activity grace deliberately
-      // closed its SSE connection. Replaying from the old cursor on return can
-      // drip a large background backlog through React in many fast batches and
-      // leave the pinned camera catching up long after the user is foregrounded.
-      // Remember that suspension so the next live effect replaces the browser
-      // window with one compact durable tail instead.
+      // A page hidden beyond the live-activity grace, or a host pausing with
+      // `enabled` (the native app in the background), closed its live
+      // connection. Replaying from the old cursor on return can drip a large
+      // backlog through React in many fast batches and leave the pinned camera
+      // catching up long after the user is back. Remember that suspension so
+      // the next live effect rejoins at the durable tip instead.
       if (
         sessionId &&
-        enabled &&
-        !pageLive &&
         !fullReplay &&
         viewModeRef.current === "live" &&
         initialWindowLoadedRef.current
@@ -842,7 +838,6 @@ export function useEventStream({
     sessionId,
     after,
     enabled,
-    pageLive,
     streamEnabled,
     fullReplay,
     streamKey,

@@ -278,8 +278,10 @@ export const modelServingFields = {
     .default("deployment_identity"), // OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH
   /**
    * The Azure OpenAI resources organizations may connect as this
-   * deployment's own identity, by resource name. Unset allows any resource
-   * the identity can reach. Checked when an organization saves the
+   * deployment's own identity, by resource name, or `*` for any resource the
+   * identity can reach. Startup requires one of the two where more than one
+   * organization can connect (every product access mode but `local`); in
+   * `local`, unset means `*`. Checked when an organization saves the
    * connection and again on every model request.
    */
   azureOpenaiDeploymentIdentityAllowedResources: EnvAzureOpenAIResourceNames, // OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES

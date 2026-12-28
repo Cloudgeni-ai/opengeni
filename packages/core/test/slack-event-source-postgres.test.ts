@@ -182,4 +182,48 @@ test("a callback reaches the home and live-shared Slack sources, never the other
     [sources[left.workspaceId]!]: 1,
   });
   expect(await status(target)).toEqual({ status: "active", statusReason: null });
+
+  // A brief database failure: Slack is asked to send the home workspace's
+  // callback again, and a shared workspace's is retried here. A failure that
+  // stays asks for nothing.
+  await shared.admin`create sequence public.test_delivery_failures`;
+  await shared.admin`grant usage on sequence public.test_delivery_failures to public`;
+  const failDeliveries = async (sourceId: string, sqlState: string, times: number) => {
+    await shared!.admin`alter sequence public.test_delivery_failures restart`;
+    // A sequence keeps counting through the rollbacks the failures cause.
+    await shared!.admin.unsafe(`
+      create or replace function public.test_fail_delivery() returns trigger language plpgsql as $$
+      begin
+        if new.source_id = '${sourceId}' and nextval('public.test_delivery_failures') <= ${times} then
+          raise exception 'test failure' using errcode = '${sqlState}';
+        end if;
+        return new;
+      end $$;
+      create or replace trigger test_fail_delivery before insert on event_deliveries
+        for each row execute function public.test_fail_delivery();`);
+  };
+  const homeSource = sources[home.workspaceId]!;
+  const targetSource = sources[target.workspaceId]!;
+  try {
+    await failDeliveries(targetSource, "57P01", 1);
+    const retried = await record();
+    expect(retried.resend).toBe(false);
+    await retried.shared;
+    expect(await deliveries()).toMatchObject({ [homeSource]: 4, [targetSource]: 3 });
+
+    await failDeliveries(homeSource, "57P01", 1_000);
+    const lost = await record();
+    expect(lost.resend).toBe(true);
+    await lost.shared;
+
+    await failDeliveries(homeSource, "23514", 1_000);
+    const refused = await record();
+    expect(refused.resend).toBe(false);
+    await refused.shared;
+    expect(await deliveries()).toMatchObject({ [homeSource]: 4, [targetSource]: 5 });
+  } finally {
+    await shared.admin`drop trigger if exists test_fail_delivery on event_deliveries`;
+    await shared.admin`drop function if exists public.test_fail_delivery()`;
+    await shared.admin`drop sequence public.test_delivery_failures`;
+  }
 }, 120_000);

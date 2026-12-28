@@ -69,6 +69,183 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
+## People suspended or offboarded before 2121
+
+Only for an installation whose database owner does not have `BYPASSRLS`. There,
+suspending or offboarding a member skipped the member's private chats and the
+chats they had started from an app. Since `2121` the commands reach them, but
+what was skipped before is still there.
+
+Check once after upgrading. Before `2142`, also check **before giving that owner
+`BYPASSRLS`**: until then a waiting message in such a chat fails to start only
+because the owner can't see the chat, so it would start with that right. Since
+`2142` it is refused whoever owns the database, and so is a goal in such a chat;
+only a result that arrives later, such as a child chat's, still starts a turn.
+Run the check as a superuser or a separate role with `BYPASSRLS`, never by giving
+the right to the owner. Nothing is written, and the result has only ids and
+numbers:
+
+```sql
+begin transaction read only;
+set local row_security = off;
+with chat as (
+  select member.account_id, member.id as membership_id, member.status, session.id
+  from organization_memberships member
+  join sessions session on session.account_id = member.account_id
+    and session.owner_organization_membership_id = member.id
+  where member.status in ('suspended', 'revoked')
+    and (session.visibility = 'user_private' or session.site_access_root_id is not null)
+), still_open as (
+  select turn.session_id, 'turns' as kind from session_turns turn
+  where turn.status in ('queued', 'running', 'requires_action', 'recovering', 'waiting_capacity')
+    -- A turn that is being stopped right now.
+    and not exists (
+      select 1 from session_attempt_interruptions stop
+      where stop.attempt_id = turn.active_attempt_id
+        and stop.kind = 'organization_membership_revoked'
+    )
+  union all
+  select call.session_id, 'calls' from session_realtime_modes call
+  where call.state = 'active'
+  union all
+  select waiting.session_id, 'updates' from session_system_updates waiting
+  where waiting.state = 'pending'
+  union all
+  select goal.session_id, 'goals' from session_goals goal
+  where goal.status = 'active'
+  union all
+  select task.reusable_session_id, 'schedules' from scheduled_tasks task
+  where task.status = 'active' and task.deleted_at is null
+)
+select account_id, membership_id, status, jsonb_object_agg(kind, amount) as still_open
+from (
+  select chat.account_id, chat.membership_id, chat.status, still_open.kind, count(*) as amount
+  from chat join still_open on still_open.session_id = chat.id
+  group by chat.account_id, chat.membership_id, chat.status, still_open.kind
+) counted
+group by account_id, membership_id, status
+order by account_id, membership_id;
+rollback;
+```
+
+No rows means there is nothing to do. Otherwise, by `status`:
+
+- `suspended`, and the person is not coming back: offboard them. That stops
+  everything in one step.
+- `suspended`, and the person may come back: reactivate them and suspend them
+  again. Stop the turn workers first and start them again afterwards. Between the
+  two commands a queued turn in the person's Personal workspace could start
+  otherwise; the second command would interrupt it. Suspending ends access to
+  shared workspaces, so no turn can start there.
+- `revoked`: no command reaches these chats. Since `2142` their messages and
+  goals can't start. Before it, don't give the owner `BYPASSRLS`. Report the
+  result to the maintainers either way: calls and schedules may still be open.
+
+## Deletion after the retention period (2124, 2125, 2171)
+
+The migrations are rolling and need no configuration. `2124` builds an index
+concurrently; `2125` and `2171` replace the retention routines. The previous
+release can run the sweep on the new schema.
+
+Before 2125, `bun run db:sweep-organization-retention` could report a deletion
+as completed and leave rows and stored files behind, mainly when the database
+owner does not have `BYPASSRLS`. If you have run it without `--dry-run`, check
+once after upgrading, as a superuser or a role with `BYPASSRLS`. Without that
+right the query stops instead of showing too little. Nothing is written:
+
+```sql
+begin transaction read only;
+set local row_security = off;
+select member.account_id, member.id as membership_id, workspace.id as personal_workspace_id,
+  (select jsonb_object_agg(kind, amount) from (
+     select resource_kind as kind, count(*) as amount
+     from opengeni_private.retention_owned_resources_v1(
+       member.account_id, member.id, member.subject_id)
+     group by resource_kind
+     union all
+     select 'personalWorkspaces', count(*) from workspaces
+     where workspaces.id = workspace.id having count(*) > 0
+     union all
+     select 'files', count(*) from files
+     where files.workspace_id = workspace.id
+       and (files.private_owner_subject_ids is null
+         or files.private_owner_subject_ids <@ array[member.subject_id])
+     having count(*) > 0
+     union all
+     select 'onlyMeFilesElsewhere', count(*) from files
+     where files.account_id = member.account_id
+       and files.workspace_id is distinct from workspace.id
+       and files.private_owner_subject_ids = array[member.subject_id]
+     having count(*) > 0
+   ) counted) as left_behind
+from organization_user_retention_deletions deletion
+join organization_memberships member
+  on member.account_id = deletion.account_id and member.id = deletion.membership_id
+left join lateral (
+  select (event.result ->> 'personalWorkspaceId')::uuid as id
+  from organization_user_retention_deletion_events event
+  where event.membership_id = member.id and event.kind = 'claimed'
+    and event.result ->> 'personalWorkspaceId' is not null
+  order by event.created_at desc limit 1
+) workspace on true
+where deletion.state = 'completed';
+rollback;
+```
+
+`left_behind` is empty when no rows are left. A deletion completed before 2171
+left `knowledge`, `skills`, `instructions` and `learningSettings`: what only the
+member could read, which nobody else can open. `onlyMeFilesElsewhere` are the
+member's Only me files outside their Personal workspace. Later deletions keep
+only those that a chat or something else still uses. For stored files, list these
+prefixes in the configured bucket for each `personal_workspace_id`; all of them
+should be empty:
+
+- `workspaces/<personal_workspace_id>/`
+- `workspace-captures/<personal_workspace_id>/`
+- `session-archives/<personal_workspace_id>/`
+- `feedback/<account_id>/<personal_workspace_id>/`
+
+A file whose row is also still there, such as another member's private file, was
+kept on purpose. If the query or the listing shows anything else, keep both
+results and contact the maintainers; there is no repair command yet.
+
+## Stored files of deleted workspaces (2172)
+
+The migration is rolling and needs no configuration. Deleting a workspace now
+also removes its uploaded and generated files, recordings, app pages, captures,
+browser state and feedback screenshots from object storage. Until now only app
+package files and Site Data files went. It works from the moment the migration
+has run, also for a workspace the previous release deletes.
+
+The API removes the files after the deletion, at most 64 a second per replica.
+A workspace with 100,000 files therefore takes about half an hour or more, and
+its deletion takes a few seconds longer. Rows in
+`workspace_deletion_cleanup_outbox` show what is left, and `last_error` why
+something failed. A person's private files are not the workspace's and stay.
+
+Files of workspaces deleted earlier are still in the bucket, and no row names
+them any more. To find them, list the workspace ids under `workspaces/`,
+`workspace-captures/` and `feedback/<account_id>/`, and compare them with the
+`workspaces` table. Keep any object that `files.object_key` or
+`editable_artifact_blob_refs.object_reference` still names. There is no command
+for this yet.
+
+## Deleting a published file (2218)
+
+The migration is rolling and needs no configuration. It adds
+`delete_published_file_v1`, which deletes a file a person published to Artifacts,
+and withholds it: the previous release rejects a runtime grant on a routine it
+doesn't know. **Delete…** on files therefore appears once a later migration
+grants it. Until then nothing can delete such a file, as before.
+
+It also replaces `retention_files_named_v1` from 2125, which finds the files that
+chats, turns and schedules name, with a version that gives the same answer without
+collecting every text first. Deleting a member's data uses the same function, in
+the previous release too, and gets the same result sooner. The stored object
+is removed after the commit through `workspace_deletion_cleanup_outbox`, like
+the files of a deleted workspace, so a row there can now belong to a workspace
+that still exists.
+
 ## Azure AI Foundry connections and endpoint request options (2080)
 
 The migration is rolling: it adds two nullable columns (`compatible_auth_header`,
@@ -95,9 +272,12 @@ the API and both workers must reach Azure's instance metadata endpoint
 (`169.254.169.254`); sandboxes must not, because a process that reaches it gets
 tokens for every role the host's identity holds. Block it on every network
 attached to Docker sandbox containers (verify from a sandbox) or use a remote
-sandbox backend, keep the identity's roles minimal,
-and on an install serving more than one organization set
-`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES`
+sandbox backend, and keep the identity's roles minimal. A Docker sandbox that
+can reach the endpoint is refused with the firewall rule to add. With
+`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true`, whichever identity it
+uses, the API and workers start only when
+`OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` names the
+resources or is `*`, except in local access mode
 ([Sign in without keys](azure-foundry.md#sign-in-without-keys-managed-identity)).
 
 ## Organization instructions (2077)
@@ -113,19 +293,20 @@ later. Reading stays available while it is off, and turning it off later stops
 new changes without removing text already saved. See
 [workspace instruction policies](workspace-instruction-policies.md#organization-instructions).
 
-## Workspace list pages (1893, 1917)
+## Workspace list pages (1893, 1917, 2149)
 
-Both migrations are rolling. `1893_workspaces_account_created_idx.sql` builds
-`workspaces_account_created_idx` on `(account_id, created_at, id)`
+All three migrations are rolling. `1893_workspaces_account_created_idx.sql`
+builds `workspaces_account_created_idx` on `(account_id, created_at, id)`
 concurrently, so it takes no write lock. `1917_organization_workspace_page.sql`
 creates `opengeni_private.list_organization_workspace_page_v1`, which selects
-one page of an organization's shared workspaces on that index, and grants it
-to nobody: the previous release refuses a runtime grant on a definer it does
-not know. Until a later migration grants it, an organization key's
-`GET /v1/workspaces?view=page` reads the organization's workspace inventory
-for each page, as the complete list always has. Grant it in a rolling
-migration once a release containing 1917 is the pinned previous release
-([expand/contract](migrations-expand-contract.md)). No configuration is needed.
+one page of an organization's shared workspaces on that index, withheld from
+the runtime. `2149_grant_organization_workspace_page.sql` grants it, and from
+that release readiness requires the grant: an organization key's
+`GET /v1/workspaces?view=page` reads only its page. The release before it
+accepts the grant and uses it as soon as it exists, so both run side by side
+and rolling back needs no database change. A release older than 1917 refuses
+the grant; to go back that far, first revoke it from the runtime role. No
+configuration is needed.
 
 ## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931, 1968, 1989)
 
@@ -221,10 +402,38 @@ it. `session_events_meaningful_attention_idx` is the 0503 attention index that
 only API processes older than 0527 probed. Each `DROP INDEX` takes its table's
 exclusive lock briefly, under the migrator's 5 s lock timeout.
 
-The other `updated_at` indexes on `sessions` grow when sessions are deleted in
-bulk and their empty pages are only reused, never returned. If
-`pg_stat_user_indexes` shows them far larger than the table needs, rebuild them
-with `REINDEX INDEX CONCURRENTLY`; it takes no exclusive lock.
+The other `updated_at` indexes on `sessions` went with 2210 to 2212 (below).
+
+## Session updates in place (2145 and 2209 to 2212)
+
+A turn updates its `sessions` row many times. PostgreSQL can write such an
+update beside the old version of the row and leave every index alone (a HOT
+update), but only if no index contains a column that changed and the page has
+room. Three indexes contained `updated_at` or `activity_xid`, which change with
+every update that counts as activity, so each of those updates wrote to every
+index of the table. Lists take their order from `session_event_cursors` (1878),
+so nothing reads the three in order any more.
+
+- 2145 sets the table's fill factor to 75: pages written from now on keep a
+  quarter free for updates. Full pages change only as their rows are updated,
+  so the share of HOT updates in `pg_stat_user_tables` rises over days on an
+  installation with a long history. Do not run `VACUUM FULL` for it; that
+  blocks the table.
+- 2209 builds `sessions_workspace_creator_idx`, which finds the chats somebody
+  created, the one use that was left.
+- 2210 to 2212 drop `sessions_workspace_activity_xid_idx`,
+  `sessions_workspace_creator_updated_id_idx` and
+  `sessions_workspace_updated_id_idx`, each on its own and without blocking
+  reads or writes.
+
+All five are rolling. Like every concurrent index migration, the last four wait
+for transactions that are already open, so a long backup or a forgotten open
+transaction delays the migrator, not the traffic. The rollout waits too if they
+run before it, which they do when a later migration in the same release has to
+run before the rollout. The previous release's queries work with either set of
+indexes. An index that `pg_stat_user_indexes` still shows as used is not always
+read by a query: the planner looks up the smallest and largest `workspace_id`
+through one of the indexes that start with it.
 
 ## Removing content masking (1259)
 
@@ -945,8 +1154,8 @@ names its flow (`<flow>_oauth_reference`); MCP's is the `mcp_oauth_reference`
 older releases already read. Callbacks still accept a full signed state, so
 grants started before an upgrade finish normally.
 The former `OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED` switch is retired:
-the API ignores it with a one-time startup warning, so remove it from deployment
-configuration. An API older than migration 0507 cannot read a short reference;
+the API ignores it, so remove it from deployment configuration.
+An API older than migration 0507 cannot read a short reference;
 when upgrading straight from one, a connect started on a new replica whose
 callback lands on an old replica during the rollout fails and the user retries.
 Likewise, an API from before the other flows sent references cannot read
@@ -988,9 +1197,12 @@ artifacts pass through `OPENGENI_GITHUB_PERSONAL_OAUTH_ENABLED`,
 `OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID`,
 `OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET`, and (when set)
 `OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES` (default `repo workflow`; only `repo`
-and `workflow` are allowed) and
+and `workflow` are allowed),
 `OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED`, which offers "All my
-repositories" once every API and worker runs a release that supports it;
+repositories", and `OPENGENI_GITHUB_PERSONAL_PARTIAL_ACCESS_ENABLED`, which
+lets a turn use Your GitHub when the person's access covers only some of the
+chat's repositories. Turn on each of the last two only once every API and
+worker runs a release that supports it;
 enabling the feature also
 requires integrations state signing and environment encryption. See
 [`personal-github.md`](personal-github.md) for the authority and rollout
@@ -1108,7 +1320,32 @@ replicas in the load balancer while Postgres answers. Watch the API pool for tha
 saturation instead: `opengeni_database_pool_transaction_admission_seconds{pool="api"}`
 is how long an API transaction waited for a runtime connection, and
 `opengeni_database_pool_transactions_waiting{pool="api"}` is how many are
-waiting now, which keeps reporting a pool that admits nothing at all.
+waiting now. `/metrics` never waits for that pool, so both stay readable.
+
+A readiness connection can also stop answering without closing, when a firewall
+drops its flow or a proxy freezes. The API and the workers replace it: the
+probe that times out fails, and the next one checks Postgres on a new
+connection. The first replacement is immediate. Later ones are at least 30
+seconds apart, doubling to 5 minutes until the stuck check passes, so a slow
+Postgres is not given ever more connections and queries. A pod has one
+readiness connection, and for a few seconds around a replacement up to three
+(the old one, its cancel request and the new one).
+
+The API's runtime connections may have died the same way. After a replacement
+an API pod is therefore ready again only once its runtime pool has started a
+transaction or answered `select 1`, or once the replaced connection answers
+after all. Until then a probe may ask it again after 8 seconds, then after twice
+as long each time; after one answer it asks nothing more. The pod keeps the
+replaced connection until then, so it can have up to four. A pod whose runtime
+pool is full and entirely silent stays out of the load balancer, unless the
+replaced readiness connection ends first, and needs a restart if it stays
+silent: liveness doesn't check Postgres, so nothing restarts it.
+
+One answer is enough, so a pod comes back if some runtime connections still work
+or the pool has room to open a new one. Requests that reach a silent connection
+hang. If the working connections can't carry the load, requests queue while the
+pod stays ready: `opengeni_database_pool_transactions_waiting{pool="api"}`
+keeps climbing. Restart a pod that stays ready like that.
 
 After the machine reboots, every service starts at once, and the API and
 workers listen only once Postgres, NATS and Temporal answer. The chart gives
@@ -1579,7 +1816,7 @@ and a turn worker, steady state):
 | Item | Measured |
 | --- | --- |
 | Orchestrator work per turn | About 17 statements, 6.4 KB of WAL and 175 shared blocks per turn, including the message's signal and the NOTIFY hint statements; no `Lock:object` waits (hints are sent after commit). The application's own turn statements (events, messages) come on top. |
-| Database connections per process, `OPENGENI_ORCHESTRATOR=postgres` | API 3, control worker 10, turn worker 5 established after startup, including the one LISTEN connection each process with the Postgres engine holds and the API's readiness connection (open from its first readiness probe); one more per API process where the GitHub App's webhooks reach event sources (its webhook processor). Pools open lazily up to their maxima (API `OPENGENI_API_DATABASE_POOL_MAX`, default 32; workers 10 per pool), so size for the maxima plus one LISTEN connection per worker and API process, one readiness connection and up to 5 GitHub webhook connections per API process, and the Postgres engine's own pool of at most 10 per control worker and 3 per turn worker. |
+| Database connections per process, `OPENGENI_ORCHESTRATOR=postgres` | API 3, control worker 10, turn worker 5 established after startup, including the one LISTEN connection each process with the Postgres engine holds and the API's readiness connection (open from its first readiness probe); one more per API process where the GitHub App's webhooks reach event sources (its webhook processor). Pools open lazily up to their maxima (API `OPENGENI_API_DATABASE_POOL_MAX`, default 32; workers `OPENGENI_WORKER_DATABASE_POOL_MAX`, default 10), so size for the maxima plus one LISTEN connection per worker and API process, one readiness connection and up to 5 GitHub webhook connections per API process, and the Postgres engine's own pool of at most 10 per control worker and 3 per turn worker. |
 | Database connections per process, default (Temporal) mode | API 4, control worker 10, turn worker 4 (with the Postgres drain engine started by the marker: API 4, control 7, turn 5), counting the API's readiness connection; one more per API process where the GitHub App's webhooks reach event sources. |
 | Parked and idle sessions | Cost nothing: no lease, no renewal and no read until their timer is due or a signal arrives. |
 | Autovacuum | Default settings kept up at 500 active sessions: `orchestrator_sessions` was vacuumed about every 2 minutes and each `orchestrator_turn_dispatches` vacuum touched about 1.3% of its pages. No per-table overrides are needed at that scale. |
@@ -1588,10 +1825,64 @@ and a turn worker, steady state):
 Set server parameters through `postgres.parameters` for the chart's Postgres
 or your provider's server parameters for managed Postgres.
 
+#### Parallel upgrades
+
+Only one upgrade of a database runs at a time. A second one prints
+`[migrate] Waiting for another upgrade of this database to finish.` and starts
+when the first ends. After 30 minutes it fails without changing anything, and
+the migration Job's retries try again. A wait does not block the running
+application.
+
+Helm usually times out before that. The Job keeps waiting and may still upgrade
+the database later, even after `--atomic` has rolled the release back. Check
+`kubectl logs job/<release>-migrate` (`job/<release>-opengeni-migrate` when the
+release name does not contain `opengeni`), or run `helm upgrade` again to
+replace the Job.
+
+An upgrade from a release without this message can still deadlock while it waits
+behind a newer one, and one of the two fails with `deadlock detected` (40P01).
+When upgrading an existing database that is usually the older release's job; on
+a fresh install it is usually the newer one. Run the failed one again: it
+continues where it stopped and rebuilds an index left invalid.
+
+`db:provision-roles` takes the same lock, because two overlapping permission
+changes can fail with `tuple concurrently updated`. It waits the same way and
+prints `[provision-roles] Waiting for another upgrade of this database to
+finish.` Releases without this message do not take the lock. If an upgrade or
+role provisioning fails while one of them provisions roles, run the failed one
+again.
+
+Point `OPENGENI_MIGRATIONS_DATABASE_URL` directly at PostgreSQL, not at a
+transaction-mode pooler such as PgBouncer. Such a pooler can move the upgrade to
+a server session without the lock, which stops it, and can keep the lock on a
+pooled session after the upgrade has ended. `db:provision-roles` also needs a
+direct connection, whichever setting it uses: `OPENGENI_MIGRATIONS_DATABASE_URL`,
+`OPENGENI_DATABASE_ADMIN_URL` or `OPENGENI_DATABASE_URL`.
+
+If the upgrade fails with `CONNECTION_ENDED` or `CONNECTION_CLOSED`, it lost its
+database connection. Check the database, then run the upgrade again.
+
+If an upgrade waits while no other one is running, find the session that holds
+the lock with this query, run in that database:
+
+```sql
+SELECT a.pid, a.usename, a.application_name, a.client_addr, a.state, a.query_start, a.query
+FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+WHERE l.locktype = 'advisory' AND l.classid = 0 AND l.objid = 727458
+  AND l.objsubid = 1 AND l.granted
+  AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database());
+```
+
+A Job that was killed keeps the lock until its last statement ends. If the
+session is left over, end it with `SELECT pg_terminate_backend(<pid>);`.
+Ending another role's session may need a database administrator.
+
 ### Database identities and runtime posture
 
 On managed PostgreSQL where only a provider administrator can install pgvector,
 install it in the target database's `public` schema before the first migration.
+An installation with a [schema of its own](embedding.md#persistence) needs it in
+that schema instead, without the setting below.
 Set `OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR=true` for the migration Job (or
 `MigrationRuntimeOptions.preinstalledVector` for a programmatic invocation).
 The runner verifies the extension-owned `public.vector` type and omits only the
@@ -1814,6 +2105,103 @@ service part, never from the suffix. Releases before 2028 connect as
 accepts, so both run side by side during a rolling deploy. The suffix is a
 protocol version, not a credential.
 
+### Connection pooler
+
+Every api and worker process keeps its own spare PostgreSQL connections, and
+each connection holds its own copy of the plans it has used (tens to hundreds
+of megabytes). `pgbouncer.enabled=true` puts one PgBouncer in transaction mode
+between them and PostgreSQL. All of them then share `pgbouncer.poolSize`
+connections, so the number follows the transactions running at once instead of
+the number of processes. It pays off when PostgreSQL's memory is mostly
+connections: `opengeni_database_pool_*` and `pg_stat_activity` show many open
+connections and few in a transaction.
+
+**What goes through it.** The application pools of the api, worker-control and
+worker-turns pods, and managed auth. Those pods keep `OPENGENI_DATABASE_URL`
+and get `OPENGENI_DATABASE_POOLER_URL` beside it: the same login, password and
+database at another address. `LISTEN` keeps the direct URL, and so do
+migrations, other jobs and the dedicated services. Named prepared statements
+stay on, unlike for an unknown pooler on port 6432, because this one carries
+them (`pgbouncer.maxPreparedStatements`). A dedicated schema
+(`OPENGENI_DB_SCHEMA`) is refused together with the pooler: it is a
+`search_path` set once per connection.
+
+**Sizing.** Set `poolSize` above the peak of connections in use at once, summed
+over all pods. A transaction that finds none free waits, which
+`opengeni_database_pooler_clients_waiting` and
+`opengeni_database_pooler_wait_seconds_total` show. A client that has waited 3 s
+gets one of a small reserve, an eighth of `poolSize` on top of it: some
+transactions need a second connection before they end, and the reserve lets them
+finish when they hold the whole pool. When they hold the reserve as well (108 at
+the same moment by default), they wait for each other until PgBouncer ends the
+waiting ones after 2 minutes. During a rollout the
+old and the new pooler both hold connections, so `max_connections` needs room
+for twice `poolSize` and its reserve, plus the direct connections (Temporal
+alone holds about 45). Without it the new pooler gets none and transactions fail
+until the old one has gone. The chart checks this only for its own PostgreSQL.
+Keep `maxClientConnections` above the sum of all application pools. PgBouncer
+has one thread: watch its container CPU, and don't enable the pooler where it
+would come near one core (a statement costs it roughly 50 to 100 us). Keep its CPU
+request (`pgbouncer.resources`, 500m by default): it uses less on average, but
+every transaction waits for it when the node has no CPU to spare.
+
+**Access rules.** Row security depends on settings that every transaction sets
+for itself (`SET LOCAL`), so nothing carries over to the next transaction on
+the same connection. Runtime code must keep no state on a session;
+`packages/db/test/pooler-agent.test.ts` guards that.
+
+**Password rotation.** Use the password files of the next section. The agent
+beside PgBouncer reads the same files, finds the password PostgreSQL accepts
+and hands it to PgBouncer. Clients whose login is refused meanwhile switch and
+retry as they do on a direct connection.
+
+**Restarts.** A stopping pod first waits until another one serves, then closes
+its clients' connections between transactions, starts no further ones and lets
+those that run finish. A transaction that had not begun opens again elsewhere,
+unless it has already waited more than 5 seconds for a connection (a full pool):
+then it fails with `CONNECTION_CLOSED`.
+A single statement outside a transaction can meet the closing connection and
+fail with `CONNECTION_CLOSED`: 2 of about 5,460 did in one measured rollout.
+Nobody can tell whether such a statement ran, so it is not repeated.
+
+- **Rollout:** the next pod is ready before the old one stops.
+- **Eviction** (a node drain or upgrade): the replacement starts only when the
+  old pod has been told to stop. Until it serves, the old pod keeps serving, new
+  connections included, for up to `terminationGracePeriodSeconds` minus 30 s (60 s
+  by default). If scheduling, pulling the images and starting take longer, no
+  pooled transaction can start from then until the replacement serves. Raise the
+  setting, or run two pods.
+- **Lost pod or node:** the transactions it carried fail, as when PostgreSQL
+  closes a connection. With one pod, no pooled transaction can start until its
+  replacement runs.
+
+The last 30 s of `terminationGracePeriodSeconds` are for the move itself: closing
+idle clients takes up to 10 s, and the pooler gets its final stop signal 10 s
+before the end. So when the replacement serves only at the end of the wait, a
+transaction still running after the clients have moved has about 5 to 10 s left.
+One that runs longer fails.
+
+**Two pods.** `pgbouncer.replicas=2` keeps one pooler serving through an eviction
+and the loss of a node. Each has its own pool: up to twice `poolSize` and its
+reserve in normal running, and three times during a rollout. With the default
+`poolSize` of 96 that is 216 and 324 connections instead of 108 and 216. Clients
+spread over the pods by chance, so half the `poolSize` each is only enough when
+the peak is well below it.
+
+**TLS.** The pooler uses the `sslmode` of `OPENGENI_DATABASE_URL` towards
+PostgreSQL. For `verify-ca` and `verify-full`, name a Secret with the CA in
+`pgbouncer.serverCaSecret`. `pgbouncer.clientTlsSecret` makes TLS mandatory
+between the pods and the pooler.
+
+**Turning it off** takes two upgrades, because replaced turn workers finish the
+turns they run and still need the pooler for that. First set
+`pgbouncer.connect=false`: with that rollout every new pod connects directly,
+and the pooler stays for the old ones. When those are gone, set
+`pgbouncer.enabled=false`. `helm upgrade` refuses the second step while a pod
+still connects through the pooler and names it. Offline renders (`helm template`,
+Argo CD) and `helm rollback` to a release without the pooler can't check this, so
+keep to the order there. Nothing is stored in the pooler.
+
 ### Rotating the runtime database password
 
 PostgreSQL keeps one password per role, and every runtime pool keeps opening
@@ -1923,6 +2311,12 @@ new password, current = the old one), confirm every pod sees them, then
 restore the role's old password. A change in the files starts the order over
 at the first candidate, which is then the password the server still has, so
 nothing is refused until the role changes back, and each pool switches once.
+
+A rotation needs no connection to close. PostgreSQL checks a password only at
+login, so connections that are already open keep working with the old one until
+their lifetime ends. To end them earlier, for example because the old password
+leaked, restart the pods or end the role's sessions with `pg_terminate_backend`. For the same reason a change made with `ALTER ROLE ...
+SET` reaches a pool only as its connections are replaced.
 
 Change the role only after the files show both passwords. If the role changes
 first, new connections fail until the files catch up. Outside Kubernetes,
@@ -2462,10 +2856,30 @@ or not the account exists and however long the provider takes. The lookup and
 the send then run in the API process after the answer. A rolling restart waits
 for them with what is left of its HTTP drain budget; a crash, or sends still
 running when that budget ends, lose those emails, and the person asks again.
-With 1,000 such sends already running in one API process, a new request gets
+With 1,000 such sends for the same endpoint already running in one API
+process, a new request to it gets
 503 `EMAIL_REQUESTS_BUSY` with `Retry-After: 5` instead, decided before the
 lookup. A signed-in verification resend still sends before answering and gets
 the coded delivery errors.
+
+Email sign-up works the same way when email verification is required (every
+managed deployment except local, unless `OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION`
+turns it off). After the refusals that don't depend on the address (allowed
+addresses, paused sign-ups, the signup challenge, the setup code, a breached
+password, an invalid address or password, and Heedeo scoring, which now covers
+every such sign-up; docs/signup-abuse-protection.md),
+every sign-up gets Better Auth's "check your email" answer for the address it
+names, before the address is looked up. Creating the account, replacing an
+unverified account's password, and sending the verification email then run in
+the API process after the answer, under the same restart behaviour and its own
+1,000-send limit. So the account exists a moment after the answer rather than
+at it. Two sign-ups for one new address at the same moment both get their
+link (the one that loses the race to create the account goes again as a
+repeated sign-up, so the newest password wins); a sign-up whose account
+creation fails for another reason, such as a database error, gets the same
+answer and no email, where it used to get an error.
+A reserved `.invalid` address, which reaches no one, is still refused in the
+request.
 
 ### Durable invited-user email delivery (0351)
 
@@ -2662,8 +3076,8 @@ still turn them off. Activation receipts keep only their legacy-lane meaning
 History: the `db:activate-session-tenancy` command (single and
 `--all-organizations`), the 0586 fleet marker procedure, and
 `OPENGENI_ORGANIZATION_TENANCY_CANONICAL_ACTIVATION_ENABLED` with its startup
-interlock are retired; the variable is accepted and ignored with a warning, so
-remove it from Helm values and environments at your convenience.
+interlock are retired; the variable is ignored, so remove it from Helm values
+and environments at your convenience.
 
 Connection-backed MCP servers use ordinary native connections. Host-provenance
 connection refs and the former host credential callback are retired. Integrating
@@ -4315,8 +4729,18 @@ config-only upgrade keeps the chain, and a `helm upgrade` to an older image
 keeps the newer build's assets. `helm rollback` does not render again: it
 re-applies the earlier revision's stored manifest, including that revision's
 chain, so tabs already on the newer build lose its assets and rely on the
-reload described below. When asset continuity matters, prefer `helm upgrade`
-with the older tag over `helm rollback`.
+reload described below.
+
+Still roll back with `helm rollback`, not with a `helm upgrade` to the older
+tag. The chart's database job is a `post-install,pre-upgrade` hook, so
+`helm rollback` doesn't run it, while the upgrade runs the older release's
+migrations and role provisioning against the newer database. That can leave
+both releases failing their startup permission checks. A deployment tool that
+applies the older tag as an upgrade does the same. `helm rollback` doesn't
+undo database changes either: use it only to return to the release just
+before, and only when the notes for the newer release don't rule it out.
+Otherwise fix forward or restore the backup from before the upgrade
+([self-hosting guide](self-hosting.md#roll-back)).
 
 Offline renders (`helm template`, client dry runs) cannot look up, so they
 carry nothing and render the web Deployment exactly as before unless
@@ -4568,8 +4992,8 @@ Budget PostgreSQL connections across processes, not just current activity:
 each API has a runtime pool (`OPENGENI_API_DATABASE_POOL_MAX`, default 32), a
 separate managed-auth pool (maximum 10), one readiness connection and up to 5
 connections that keep and record GitHub App webhook deliveries in the
-background; each worker has the default runtime pool (10) plus one readiness
-connection. Web and relay do not open SQL pools.
+background; each worker has a runtime pool (`OPENGENI_WORKER_DATABASE_POOL_MAX`,
+default 10) plus one readiness connection. Web and relay do not open SQL pools.
 Include each deployment's independent surge, old terminating pods that are
 still draining, Temporal's per-service default and visibility pools, one-shot
 migration/provisioning jobs, catalog import (default pool 10), and operator
@@ -4599,6 +5023,28 @@ operating system: a 32 GiB server with 8 GiB of `shared_buffers` has roughly
 estimate per-backend memory for your own workload, divide the server's used
 memory minus its idle baseline by the connection count.
 
+A turn runs the same statements every time, so a turn worker's backends grow
+fast and then level off. How fast depends on the work. In a run of 760 similar
+turns on one worker, whose connections were never replaced, the worker prepared
+290 different statements in the first 30 turns and four more after that. Its ten
+busiest backends grew like this (at 100 turns an hour):
+
+| Connection age                       | 10 min | 30 min | 1 h | 2 h | 4 h | 7 h |
+| ------------------------------------ | -----: | -----: | --: | --: | --: | --: |
+| Memory per backend, mean MB          |     60 |     78 |  94 | 102 | 106 | 110 |
+| Planning per turn, ms of its queries |    480 |    225 | 160 |  95 | 115 |  50 |
+
+A busy deployment with mixed work gets there much sooner: turn worker connections
+older than four minutes held 104 to 108 MB on average, and API connections 109 to
+116 MB within 90 seconds of a start. Budget at least 140 MB for each connection
+that stays open, and use the 223 MB above as the bound.
+
+A rollout needs the most. Old and new pods run side by side until the old turn
+workers have finished their turns, so two sets of connections are open at once.
+In one rollout of that deployment PostgreSQL's private memory reached 16.6 GB
+with 275 connections, and the available memory of the server, which also runs the
+pods, fell by about 11 GB. Leave room for that before you raise the lifetime.
+
 The application pools (API runtime, worker, readiness and editable-artifact
 service pools) bound how long a backend can accumulate. The API's managed-auth
 pool keeps its own fixed settings.
@@ -4609,14 +5055,30 @@ pool keeps its own fixed settings.
   idle backend's memory: at five minutes, staging's backends averaged about
   65 MB and its 32 GiB server ran out of memory at about 340 connections.
 - `OPENGENI_DATABASE_POOL_MAX_LIFETIME_SECONDS` (default 600) bounds each
-  connection's age. Each connection slot draws its lifetime once from the top
-  quarter below the bound (450-600 s by default) and keeps it for the life of
-  the process, so pools opened together do not reconnect together. A pool reuses its most recently idle connection first, so
+  connection's age in every application pool. Each connection slot draws its
+  lifetime once from the top quarter below the bound (450-600 s by default) and
+  keeps it for the life of the process, so pools opened together do not
+  reconnect together. A pool reuses its most recently idle connection first, so
   a busy one never reaches the idle timeout; the lifetime stops it collecting
-  new statements, generic plans and every arity of statements whose text varies
-  with a list's length. A replacement backend spends well under a second of
-  extra query time re-warming. An expiring connection finishes its current
-  query or transaction first.
+  new statements and generic plans. A replacement plans every statement again,
+  up to six times each before PostgreSQL keeps the plan. For a turn worker that
+  is the larger part of a turn's database time: with four hours (14400) a turn
+  reached its first model request in 771 ms instead of 980 at the median, with
+  30% less PostgreSQL CPU. Raise it only if the server has the memory above to
+  spare during a rollout. An expiring connection finishes its current query or
+  transaction first.
+- `OPENGENI_WORKER_DATABASE_POOL_MAX` (default 10) is the size of each worker
+  process's pool, control and turn. Few connections kept for long cost less
+  than many replaced often: each one serves more work, so its plans are made
+  once and used more. In a load test of 20 chats on two turn workers, 4
+  connections per worker, 8 per API pod, an idle timeout of 600 seconds and a
+  lifetime of 3600 used 8% less CPU per model call on the whole host than the
+  defaults (10, 32, 30 and 600), and PostgreSQL held 3.2 GB of private memory
+  instead of 6.1. Do not go below 4 on turn workers: one turn's claim reads on
+  four connections at once, and on up to six when the server is busy. With a
+  pool of 4 a claim can therefore wait for one of its own connections; the turn
+  still finishes. A pool that is too small makes transactions wait, which
+  `opengeni_database_pool_transaction_admission_seconds` shows.
 - `0` turns either timer off; use it rather than a very large number. Values
   above 2,147,483 s (about 24.8 days, the longest timer the runtime can arm)
   are rejected.
@@ -4624,21 +5086,21 @@ pool keeps its own fixed settings.
   0 on the control worker) keeps at least that many worker connections open
   between turns by pinging idle ones before the idle timeout. It is a floor,
   not extra connections: connections in use count toward it, so each worker
-  pool holds max(its peak concurrent use, the floor), never more than the pool
-  maximum of 10. With an idle timeout of 0 or 1 second there is nothing to
+  pool holds max(its peak concurrent use, the floor), never more than
+  `OPENGENI_WORKER_DATABASE_POOL_MAX`. With an idle timeout of 0 or 1 second there is nothing to
   ping ahead of, so only the first ping runs. A new backend plans every
   statement against a cold catalog cache, which made a session read about ten
   times slower (61 ms instead of 5 ms locally) and turns usually arrive less
   often than the idle timeout. The lifetime still recycles these connections.
-  The default is the number of connections one turn's claim uses at once:
-  after the claim commits, its reads start together on seven connections, and
-  a Codex subscription turn's entitlement read takes an eighth. A read that
-  finds no idle connection waits for a new one before its first statement (TLS
-  and login, 50 to 100 ms in production), and with a floor of 4 the reads that
-  waited included the one the turn's `turn.started` depends on. Each turn
-  worker therefore holds 8 idle backends between turns instead of 4; count
-  their memory as above. A lower value saves that memory and gives the wait
-  back.
+  The default covers one turn's claim with room for turns that start together:
+  after the claim commits, its reads start together on four connections. On a
+  busy server one claim used up to six at once in our measurements, because its
+  session read was still open when the admission reads started. A Codex
+  subscription turn's entitlement read adds one more (not measured under load).
+  A read that finds no idle connection waits for a new one before its first
+  statement (TLS and login, 50 to 100 ms in production). Each turn
+  worker therefore holds 8 idle backends between turns; count their memory as
+  above. A lower value saves that memory and gives the wait back.
   `opengeni_database_pool_connections_opened_total`,
   `opengeni_database_pool_connection_open_seconds` and
   `opengeni_database_pool_transaction_admission_seconds` show how often the
@@ -4712,7 +5174,16 @@ The runtime secret must provide values such as:
   a transaction-pooling proxy on a port other than 6432. Opengeni uses named
   prepared statements on direct connections, which saves a round trip and a
   re-plan per query, and turns them off by itself on port 6432 (PgBouncer,
-  including Azure Flexible Server's built-in pooler).
+  including Azure Flexible Server's built-in pooler). A pooler that carries
+  prepared statements in transaction mode (PgBouncer 1.21 or newer with
+  `max_prepared_statements` above 0) can keep them: set the value to `true`
+  explicitly. Statements the pooler's server connections prepared before a
+  migration are replaced on first use, so such a pooler needs no `RECONNECT`
+  after a migration.
+- Optional `OPENGENI_DATABASE_POOLER_URL`: the address (host, port, `sslmode`) of
+  a transaction pooler that carries named prepared statements, for the
+  application pools only. The chart sets it with `pgbouncer.enabled=true`; see
+  [Connection pooler](#connection-pooler).
 - `OPENGENI_RUNTIME_DATABASE_ROLE=opengeni_app` for standalone FORCE-RLS deployments (the default)
 - Optional `OPENGENI_DATABASE_NOTIFICATION_URL`: a direct or session-pooled connection
   to the **same database and runtime role**, for committed sidebar invalidations.
@@ -4885,6 +5356,7 @@ checkout.session.expired
 payment_intent.succeeded
 payment_intent.payment_failed
 payment_intent.canceled
+setup_intent.setup_failed
 charge.refunded
 refund.created
 refund.updated
@@ -5684,6 +6156,21 @@ dropped. Roll out the API before, or together with, the relay: a relay that
 enforces `mode` drops keystrokes from terminal tokens an older API minted as
 `view` until the viewer refreshes its token.
 
+### Connection lifetime on the relay
+
+The relay ends a connection when its token expires, unless the token was renewed
+on the open connection. This covers every agent, and every viewer whose token says
+its client renews. An agent presents each replaced credential, and a current web
+client renews about halfway to the expiry through the API, which runs the same
+access check as opening a stream. Any rollout order works. An agent without
+in-connection renewal is disconnected after expiry and connects again. A machine's
+renewal can wait behind output that a slow viewer holds up, so the relay first reads
+what the machine sent earlier: it ends the connection once the machine's socket has had
+nothing to read for a second, and at the latest five minutes after the expiry. A viewer
+whose client or API predates renewal keeps its connection beyond the expiry.
+`opengeni_relay_expired_disconnects_total` counts the connections that ended this
+way.
+
 ### Runtime-secret keys
 
 Set these in the runtime secret (never a committed values file) when enabling
@@ -5825,9 +6312,30 @@ plus the callout account/user names. The relay process itself listens on
 `OPENGENI_RELAY_BIND`, and serves `GET /metrics` only on
 `OPENGENI_RELAY_METRICS_BIND` when that is set (see Service endpoints below).
 The relay's non-secret tuning
-knobs are `OPENGENI_RELAY_RING_FRAMES`, `OPENGENI_RELAY_SPLICE_BUFFER`,
+knobs are `OPENGENI_RELAY_RING_FRAMES`, `OPENGENI_RELAY_RING_BYTES`,
+`OPENGENI_RELAY_SPLICE_BUFFER`, `OPENGENI_RELAY_SPLICE_BUFFER_BYTES`,
+`OPENGENI_RELAY_STALL_TIMEOUT_SECS`,
 `OPENGENI_RELAY_RATE_BURST_BYTES`, `OPENGENI_RELAY_RATE_BYTES_PER_SEC`, and
-`OPENGENI_RELAY_PAIR_TIMEOUT_SECS`. A missing token secret makes the relay reject
+`OPENGENI_RELAY_PAIR_TIMEOUT_SECS`. The two ring settings bound what each channel
+direction keeps for replay after a reconnect: the most recent 1024 frames or
+16 MiB of frame data, whichever is reached first. A desktop, browser or computer
+view keeps only its newest picture. A terminal that has been both quiet and
+unwatched for the pair timeout (120 seconds) is always cut to its last 64 KiB. When
+all channels together keep more than 256 MiB, terminals that still print but have
+been unwatched for that long are cut the same way, in the workspace that keeps the
+most first; at this step a workspace that keeps no more than an equal share gives up
+nothing. Above 320 MiB shares no longer count and any terminal nobody is watching
+can be cut. Watched terminals and all connections stay as they are.
+`opengeni_relay_replay_bytes` reports the total. The two splice settings bound
+what waits to be written to one connection (256 messages or 4 MiB). At that bound
+a picture stream drops its oldest waiting frames and keeps the newest; terminal
+output and all input are never dropped, and the relay stops reading from the
+sender until there is room. A connection that takes nothing for the stall timeout
+(10 seconds) while terminal data or input waits is disconnected, so its sender
+continues, and resumes from the replay buffer when it reconnects. A slow connection
+that keeps reading stays connected: the relay sends it regular WebSocket pings, and
+each answer counts as taking data. A proxy in front of the relay must pass pings and
+their answers through, or answer them itself. A missing token secret makes the relay reject
 every connection (fail-closed).
 
 ### Agent binary distribution
@@ -5872,14 +6380,16 @@ Explicit `/agent/v<version>/<asset>` binary and signature requests always use
 that immutable archive release; a baked canary cannot override a version pin.
 Linux canary builds use `scripts/bake-agent.sh`, whose build identity
 (`OPENGENI_RUNTIME_BUILD_ID`) is the digest of the agent's own inputs: the
-tracked source paths `scripts/bake-agent.sh inputs --paths` lists, by content,
-plus the rustc, Cargo and Bun that compile them and any compile-affecting
-environment. A bake refuses uncommitted changes to those paths. When CI has an
+Rust workspace, scripts and pins by content, browserd as Bun bundles it (so a
+change to a shared package or dependency counts only when browserd uses it),
+the rustc, Cargo and Bun that compile them and any compile-affecting
+environment. `scripts/bake-agent.sh inputs --paths` lists the tracked paths
+involved, and a bake refuses uncommitted changes to them. When CI has an
 earlier bake of the same digest that the release key signed (kept in the
 Actions cache), it stages that bake's exact bytes instead of compiling, and the
 API image keeps the agents and their checksums in a layer of their own, so a
 commit that changes nothing the agent is built from ships the same layer
-rather than about 124 MB of new agents. Signatures stay in the closure layer and
+rather than about 185 MB of new agents. Signatures stay in the closure layer and
 are rewritten by every signing step. The release jobs install the build and signing
 tools at the exact versions pinned in `scripts/install-agent-build-tools.sh`,
 run `scripts/bake-agent.sh build` without the signing key, and give
@@ -6443,7 +6953,7 @@ that the rules are healthy in a live deployment.
 
 Minimum production dashboards should cover:
 
-- API traffic: request rate, error rate, and p50/p95/p99 latency by `route` and `method`, scoped to one environment/deployment. Request counts carry exact `status`; duration histograms carry bounded `status_class` (`1xx` through `5xx`, or `unknown`) and `component`. The API Latency dashboard separates successful latency, request volume, the exact ≤500 ms fraction, and failures; successful history begins at the status-class rollout, while all-status historical queries remain continuous. `route` is a bounded template, never a raw path: an explicit established label, or else the registered path template of the Hono handler that answers the request (for example `/v1/organizations/:organizationId/members`). Better Auth endpoints behind the `/v1/auth/*` registration keep a closed set of labels (`/v1/auth/sign-up/email`, `/v1/auth/callback/google`, and so on). `/v1/unknown` and `/unknown` now mean that no registered handler matched, so a sustained rise indicates 404 probing or a client/server route mismatch rather than unlabeled product traffic.
+- API traffic: request rate, error rate, and p50/p95/p99 latency by `route` and `method`, scoped to one environment/deployment. Request counts carry exact `status`; duration histograms carry bounded `status_class` (`1xx` through `5xx`, or `unknown`) and `component`. A request refused with a 4xx in under a second has `route="rejected"` in the duration histogram only, so a signed-out sweep over every route cannot fill Prometheus with buckets; `opengeni_http_requests_total` and `opengeni_http_request_rejections_total` keep its real route. The API Latency dashboard separates successful latency, request volume, the exact ≤500 ms fraction, and failures; successful history begins at the status-class rollout, while all-status historical queries remain continuous. `route` is a bounded template, never a raw path: an explicit established label, or else the registered path template of the Hono handler that answers the request (for example `/v1/organizations/:organizationId/members`). Better Auth endpoints behind the `/v1/auth/*` registration keep a closed set of labels (`/v1/auth/sign-up/email`, `/v1/auth/callback/google`, and so on). `/v1/unknown` and `/unknown` now mean that no registered handler matched, so a sustained rise indicates 404 probing or a client/server route mismatch rather than unlabeled product traffic.
 - Sign-up funnel (managed access mode): `opengeni_auth_events_total{event="sign_up"|"email_verified"|"sign_in",method="email"|"google"|"github"|"other"}`, `opengeni_organization_setup_total{outcome="created"|"failed"|"rate_limited"}` for the self-service post-sign-in organization setup (`rate_limited` is a refusal by the signup network rate limit), and `opengeni_signup_acquisition_total{source="producthunt"|"website"|"direct"|"other"}` for new accounts. Every series initializes at zero. `sign_up` counts Better Auth user creation (a duplicate sign-up for an existing address is not counted); `sign_in` counts non-discarded provider sessions, including the first session of a new social account and, in the default `legacy` session-set mode, the session that the first successful email-verification click creates (a reused link creates none). A new email user's first `sign_in` is therefore normally that click, the session they continue into organization setup with, not a later password sign-in; read the funnel as `sign_up` -> `email_verified` -> `sign_in` -> organization setup `created`. `sign_in` is a session count that includes returning sign-ins, not a unique-user count. A mail link scanner that follows the verification link first takes that automatic sign-in, so the person's later password sign-in is a second `sign_in` and `sign_in` can exceed one per new email user. Invited-user account setup is not a sign-up. The acquisition source is normalized server-side from first-touch `utm_*`/`ref` parameters the web app forwards with the sign-up request or OAuth state (including the session-set social start in `dual`/`broker` mode); no per-user acquisition data is stored. The acquisition counter increments when the account is created, before email verification, so it includes accounts that never verify (and bot sign-ups); `email_verified` carries no source label, so compare the two only in aggregate. A Product Hunt listing adds `?ref=producthunt` to its link, and a `producthunt` `ref` wins over any `utm_source`: point the listing at `https://app.opengeni.ai/?mode=signup&ref=producthunt`, or at the marketing site only while it forwards the inbound `ref` onto its app links, otherwise those visitors count as `website`. An idempotent replay of a committed organization setup request counts `created` again. These counters are process-local; aggregate them with `sum` across API replicas and use `increase()` over the reporting window.
 - Product usage (server-side, consent-independent): `opengeni_sessions_created_total{surface,created_by_kind,root}` counts newly created sessions (`surface` is the fixed turn-surface list plus `unknown`; `created_by_kind` is `subject` or `service`; `root` is `true` for a session without a parent and `false` for a child), and `opengeni_user_messages_total{surface}` counts accepted user messages: the initial message of a created session unless its first turn is deferred, every accepted Send/Steer (web, API key, Slack, MCP, embedded), and each accepted scheduled occurrence (`surface="scheduled"`). Idempotent replays are not counted. Both are process-local counters that initialize at zero: aggregate with `sum` across API and control-worker replicas. `opengeni_active_users{window="5m"|"15m"|"1h"|"24h"|"7d"|"30d"}` is the number of distinct managed people active inside the window: a canonical managed browser request that the web console marks with `x-opengeni-user-activity: active`, which it sends only while the tab is visible and the person interacted with it in the last 5 minutes. Idle open tabs, background polling, and event streams never count. API processes record presence throttled to once per person per minute and batched off the request path; API keys, services, agents, embedded-host and local subjects are never counted. Every control worker publishes the same global database value, so aggregate it with `max`, never `sum`. `opengeni_credit_grants_total{grant_class="signup_trial"|"coupon"|"manual"|"other"}` and `opengeni_credit_granted_micros_total{grant_class}` are cumulative totals of positive credit grants observed by a ledger trigger since migration 0565, so they include the verified-signup trial grant (written by a database trigger) and operator grants that no application process writes; they are global gauges, so take `max` across control workers first and then subtract the same expression `offset` by the window. Do not apply `increase()` per pod series: every control-worker restart starts a new series, so a per-pod `increase()` sees only that pod's lifetime and undercounts. `opengeni_credit_micros_total{kind="grant"}` remains the process-local counter for grants written in application code. Per-person history for the same activity is the `user.active`, `credits.granted`, and `connection.revoked` lifecycle facts; see [`embedding.md`](embedding.md#product-lifecycle-facts).
 - Analytics consent: `opengeni_analytics_consent_total{decision="granted"|"denied"}` counts answers to the web console's optional-analytics banner, and `opengeni_analytics_consent_reports_rejected_total{reason}` counts refused reports; both initialize at zero. Only a changed answer is counted, so it is a count of decisions, not of people. Use the `denied` share to state how much of the consenting audience PostHog cannot see; people who never answer the banner are not counted at all, so also compare PostHog's consented sign-ins with the server `sign_in` counter. See [`application-observability.md`](application-observability.md#analytics-consent).
@@ -6453,10 +6963,10 @@ Minimum production dashboards should cover:
 - Worker execution: activity run rate, failure rate, and p50/p95/p99 `runAgentTurn` duration by `activity`, `status`, `environment`, and `component`.
 - Turn lifecycle: `opengeni_turns_total{outcome}`, `opengeni_turn_duration_seconds`, `opengeni_turns_inflight`, `opengeni_turn_oldest_inflight_age_seconds`, and `opengeni_turn_oldest_no_progress_age_seconds`. Durable recovery is a separate control-worker projection: `opengeni_session_recovery_backlog{state}` counts recovering sessions with no active attempt (including ones in recorded backoff), `opengeni_session_recovery_scheduled{state}` counts those still inside their recorded Retry-After/connectivity backoff, and `opengeni_session_recovery_oldest_overdue_seconds{state}` drives `OpenGeniSessionRecoveryBacklogStale`; see [`run-lifecycle.md`](run-lifecycle.md). In-flight and progress gauges are worker-local and exact-attempt-qualified: recoverable replacement attempts coexist without overwriting one another, and physical activity finalization always removes its own attempt even when durable outcome classification is unavailable.
 - Turn startup: the canonical `Opengeni · Turn Startup` dashboard exposes 7-day and 30-day views of `opengeni_turn_worker_preparation_duration_seconds`, every bounded `opengeni_turn_startup_phase_duration_seconds` phase, and real cumulative `opengeni_turn_startup_milestone_duration_seconds{milestone="queue"|"provider_dispatch"|"first_byte"}` p50/p95/p99. The same dispatch and first-byte milestones are also recorded from the start of the attempt that reached them as `opengeni_turn_startup_since_attempt_start_seconds`, which excludes time behind an earlier turn, capacity waits and recovery gaps; the latency alerts use it, and runnable waiting alerts on `opengeni_turns_queued_oldest_age_seconds{hold="ready"}`. Phase observations can overlap or nest: never sum them as elapsed critical-path time. `runtime_stream_initialization` replaces the misleading phase name `provider_dispatch`; the actual wire-dispatch milestone is unchanged. Nonblocking MCP preparation is recorded separately as `opengeni_tool_background_preparation_duration_seconds`, not as startup, even when it overlaps startup. The production observability example retains 30 days; environment overlays must preserve equivalent local or remote-write retention if they promise the 30-day view.
-- Model, MCP, Codex, and sandbox SLIs: `opengeni_model_calls_total{provider,outcome}`, `opengeni_model_call_duration_seconds{provider}`, `opengeni_model_invalid_requests_total{provider,path,code}` (a provider 400 by the request path it names with indices collapsed, such as `input[].tools[].name`; monitoring only, never the message), `opengeni_context_compaction_starts_total{trigger}`, `opengeni_context_compactions_total{trigger}`, `opengeni_context_compaction_pending`, `opengeni_context_compaction_oldest_pending_age_seconds`, `opengeni_context_compaction_monitor_fresh`, `opengeni_mcp_tool_calls_total{outcome,tool,origin}`, `opengeni_mcp_tool_call_duration_seconds{outcome,tool,origin}` (`tool` is a first-party catalog name or `external`; `origin` is `customer` for a server a customer attached, else `platform`), `opengeni_codex_credential_selections_total{strategy,reason}`, `opengeni_subscription_account_changes_total{provider,reason,cache}` (model calls another subscription account served than the previous call; see [context-compaction.md](context-compaction.md)), `opengeni_codex_credential_failures_total{kind,outcome}`, `opengeni_codex_pool_observations_total{depth}`, `opengeni_codex_pool_low_total{depth}`, the shared subscription core shadow (`opengeni_subscription_core_shadow_comparisons_total{provider,parity,placement}`, `..._parity_failures_total{provider,reason}`, `..._violations_total{provider,requirement}`, `..._inputs_total{provider,input}`, `..._skips_total{provider,reason}`, `..._duration_seconds{provider}`; see [subscription-accounts.md](subscription-accounts.md#shadow-comparison)), `opengeni_sandbox_creates_total{backend,image_source,outcome}`, `opengeni_sandbox_create_duration_seconds{backend,image_source}`, logical `opengeni_sandbox_provisions_total{backend,stage,category,outcome,expected}` plus `opengeni_sandbox_provision_duration_seconds` and `opengeni_sandbox_provision_internal_attempts`, internal `opengeni_sandbox_provision_attempts_total{backend,stage,category,outcome}` plus its duration histogram, `opengeni_sandbox_operations_total{backend,op,outcome}` (`ok`, expected path `not_found`, `rejected` for a caller-supplied path the SDK refused before any provider work, or actual `failed`; the failure-ratio alert counts only `ok` and `failed`), `opengeni_sandbox_operation_duration_seconds{backend,op}`, `opengeni_sandbox_inventory_refresh_timestamp_seconds{domain}`, the chart's freshness-filtered `opengeni:*:fresh_max` inventory recording rules, `opengeni_sandbox_warming_timeouts_total{backend,stage}`, `opengeni_sandbox_orphans_terminated_total`, and the Modal orphan sweep's provider inventory `opengeni_modal_sandbox_inventory{state=running|unleased|lease_missing_instance}` (inventory domain `modal_provider`, published only after a complete app listing). `opengeni_sandbox_leases_interaction_only{idle_bucket}` (inventory domain `interaction_idle`) counts warm leases held only by Browser/Computer sessions by time since their last interaction activity: interaction holders never expire by timestamp; once every Browser/Computer session on a box has been unused for the sandbox idle grace they are saved or released and the box drains (`opengeni_sandbox_idle_interaction_release_total{outcome}`, see [run-lifecycle.md](run-lifecycle.md)). `opengeni_sandbox_compute_bounds_drains_total{reason,mode}` counts boxes of unpaid organizations the reaper drained under the free compute bounds (`compute_closed`, `compute_daily_budget`, `compute_idle`, `compute_turnless`; `mode` `drained` or `stop_requested`). `opengeni_sandbox_viewer_only_drains_total{reason}` counts warm boxes held only by viewers that the reaper drained because nobody used the page for the viewer idle window (`viewer_idle`) or its workspace or organization was over its viewer-only box limit (`viewer_workspace_limit`, `viewer_organization_limit`); see [run-lifecycle.md](run-lifecycle.md). Logical provision metrics deliberately classify expected lifecycle transitions separately from actual failures; correlation/provider/session identities and error text are not labels.
+- Model, MCP, Codex, and sandbox SLIs: `opengeni_model_calls_total{provider,outcome}`, `opengeni_model_call_duration_seconds{provider}`, `opengeni_model_invalid_requests_total{provider,path,code}` (a provider 400 by the request path it names with indices collapsed, such as `input[].tools[].name`; monitoring only, never the message), `opengeni_context_compaction_starts_total{trigger}`, `opengeni_context_compactions_total{trigger}`, `opengeni_context_compaction_pending`, `opengeni_context_compaction_oldest_pending_age_seconds`, `opengeni_context_compaction_monitor_fresh`, `opengeni_mcp_tool_calls_total{outcome,tool,origin}`, `opengeni_mcp_tool_call_duration_seconds{outcome,tool,origin}` (`tool` is a first-party catalog name or `external`; `origin` is `customer` for a server a customer attached, else `platform`), `opengeni_mcp_tool_calls_by_group_total{server_group,chat_group,result}` (fixed hashed groups for the tool failure alerts; see [application-observability.md](application-observability.md#one-looping-chat-or-a-tool-server-outage)), `opengeni_codex_credential_selections_total{strategy,reason}`, `opengeni_subscription_account_changes_total{provider,reason,cache}` (model calls another subscription account served than the previous call; see [context-compaction.md](context-compaction.md)), `opengeni_codex_credential_failures_total{kind,outcome}`, `opengeni_codex_pool_observations_total{depth}`, `opengeni_codex_pool_low_total{depth}`, the shared subscription core shadow (`opengeni_subscription_core_shadow_comparisons_total{provider,parity,placement}`, `..._parity_failures_total{provider,reason}`, `..._violations_total{provider,requirement}`, `..._inputs_total{provider,input}`, `..._skips_total{provider,reason}`, `..._duration_seconds{provider}`; see [subscription-accounts.md](subscription-accounts.md#shadow-comparison)), `opengeni_sandbox_creates_total{backend,image_source,outcome}`, `opengeni_sandbox_create_duration_seconds{backend,image_source}`, logical `opengeni_sandbox_provisions_total{backend,stage,category,outcome,expected}` plus `opengeni_sandbox_provision_duration_seconds` and `opengeni_sandbox_provision_internal_attempts`, internal `opengeni_sandbox_provision_attempts_total{backend,stage,category,outcome}` plus its duration histogram, `opengeni_sandbox_operations_total{backend,op,outcome}` (`ok`, expected path `not_found`, `rejected` for a request the caller got wrong, see [application-observability.md](application-observability.md), or actual `failed`; the failure-ratio alert counts only `ok` and `failed`), `opengeni_sandbox_operation_duration_seconds{backend,op}`, `opengeni_sandbox_inventory_refresh_timestamp_seconds{domain}`, the chart's freshness-filtered `opengeni:*:fresh_max` inventory recording rules, `opengeni_sandbox_warming_timeouts_total{backend,stage}`, `opengeni_sandbox_orphans_terminated_total`, and the Modal orphan sweep's provider inventory `opengeni_modal_sandbox_inventory{state=running|unleased|lease_missing_instance}` (inventory domain `modal_provider`, published only after a complete app listing). `opengeni_sandbox_leases_interaction_only{idle_bucket}` (inventory domain `interaction_idle`) counts warm leases held only by Browser/Computer sessions by time since their last interaction activity: interaction holders never expire by timestamp; once every Browser/Computer session on a box has been unused for the sandbox idle grace they are saved or released and the box drains (`opengeni_sandbox_idle_interaction_release_total{outcome}`, see [run-lifecycle.md](run-lifecycle.md)). `opengeni_sandbox_compute_bounds_drains_total{reason,mode}` counts boxes of unpaid organizations the reaper drained under the free compute bounds (`compute_closed`, `compute_daily_budget`, `compute_idle`, `compute_turnless`; `mode` `drained` or `stop_requested`). `opengeni_sandbox_viewer_only_drains_total{reason}` counts warm boxes held only by viewers that the reaper drained because nobody used the page for the viewer idle window (`viewer_idle`) or its workspace or organization was over its viewer-only box limit (`viewer_workspace_limit`, `viewer_organization_limit`); see [run-lifecycle.md](run-lifecycle.md). Logical provision metrics deliberately classify expected lifecycle transitions separately from actual failures; correlation/provider/session identities and error text are not labels.
 - Product failures users hit (all labels are closed sets; no account, workspace, user, session, provider URL, or tool name is ever a label):
   - `opengeni_http_request_rejections_total{method,route,status,code,reason,component}` counts every API response with status >= 400. `code` is the public `ErrorEnvelope.code`; `reason` is `permission:<catalog permission>` when the refusal names a missing permission, else the typed `details.code`, else `control:<code>` for a Connected Machine control failure, else a route's own UPPER_SNAKE code. A body that names none of these is classified without changing what the client receives: a reason the route declared for that request, else the typed reason of the error it threw or that error's `cause` (a `ClassifiedRefusal`'s `rejectionReason` such as `workspace_grant_missing` or `organization_key_workspace_out_of_scope`, a domain error's own `code` such as `workspace_membership_required`, or for a 4xx the domain error's class name in snake_case), else a code-authored snake_case message our own code threw, else what the status alone says (`method_not_allowed`, `payload_too_large`, `unsupported_media_type`, `rate_limited`), else `unclassified`. A route that rethrows a domain refusal as an `HTTPException` passes it as `cause`. The API `HTTP request completed` log line carries the same `rejectionCode`/`rejectionReason` plus a one-way `rejectionFingerprint` (`m_<10 hex>`) of the message with identifiers, quoted values, and numbers normalized away; `bun run scripts/resolve-rejection-fingerprint.ts m_...` maps it back to the source literal. A refusal with a closed sub-reason also logs `rejectionDetail`: for `site_gateway_signature_invalid` it is the failed gateway check (`missing_headers` means unsigned traffic that did not come through the app gateway; `bad_signature` or `skew` point at a gateway/API secret or clock mismatch). A refused request also names its caller without publishing an identifier or credential: `callerCorrelationId` is, for a signed agent-attempt bearer (also an expired one), the hashed attempt key the worker logs as `correlationId` (`turnExecutionTelemetryKey`, see `docs/run-lifecycle.md`), so a process that outlived its turn leads to that turn; any other bearer gets `callerCredentialKey` (`cred_<32 hex>`, a domain-separated hash that groups requests sent with one credential); `callerAgent` is the first User-Agent product token (`opengeni-agent/1.2.3`). The refused target is logged the same way: `rejectionTargetKey` (`tgt_<32 hex>`) is a domain-separated hash of the request path and `rejectionWorkspaceKey` (`wsk_<32 hex>`) of its workspace id, so many keys from one caller mean a bulk script and one repeated key a retry loop; `bun run scripts/rejection-target-key.ts <path|workspace id>` computes the key for a known target. Message text never reaches logs or metrics.
-  - `opengeni_interaction_operations_total{resource,operation,mode,outcome,reason}` covers Browser/Computer control routes (observe, state, DOM read, screenshot, tab list/open/select/close, attach, plus failures of act/create/lifecycle/auth routes); `outcome="denied"` is a 401/403 refusal. The reason is the controller's operator-only classification, receipt error code or HTTP-derived refusal. `locator_condition_unmet` means a visible/hidden wait expired with the browser answering. Like other `locator_*` outcomes it remains counted but is excluded from the platform alert. A probe that itself times out, a document that never loads, or an older controller reporting only `timeout` still counts toward the alert.
+  - `opengeni_interaction_operations_total{resource,operation,mode,outcome,reason}` covers Browser/Computer control routes (observe, state, DOM read, screenshot, tab list/open/select/close, attach, plus failures of act/create/lifecycle/auth routes); `outcome="denied"` is a 401/403 refusal. Attaching to a live view counts under `mode="human"` for a person and `mode="automated"` for a program (an agent, a service or an API key acting for no person); a refusal because the browser or computer moved to a new controller is `outcome="stale"`. The reason is the controller's operator-only classification, receipt error code or HTTP-derived refusal. Operations refused because the machine is offline are also counted by a hashed group of the machine in `opengeni_interaction_offline_operations_total{resource,operation,machine_group}`, which the failure alert reads instead (see [application-observability.md](application-observability.md#failed-browser-and-computer-operations)). `locator_condition_unmet` means a visible/hidden wait expired with the browser answering. Like other `locator_*` outcomes it remains counted but is excluded from the platform alert. A probe that itself times out, a document that never loads, or an older controller reporting only `timeout` still counts toward the alert.
   - Filter API `HTTP request completed` logs by `op` (for example `browser.act`), `outcome` and `interactionReason`, including on HTTP 200. An exception escaping the error handler logs `Interaction request failed` instead. Group by `interactionWorkspaceKey` and, when known, `interactionTargetKey` (browser or computer session). For signed agent attempts, `callerSessionKey` identifies the calling chat and `callerCorrelationId` joins the worker attempt. Use `bun run scripts/rejection-target-key.ts` with a known workspace id or the session path `/v1/workspaces/<workspace id>/<browser-sessions|computer-sessions|sessions>/<session id>` without the action suffix. Match its `wsk_` or `tgt_` value; these hashes are never metric labels.
   - `opengeni_interaction_interventions_total{kind,outcome}` now includes agent-opened handoffs (`opened`, counted by the turn worker when the interruption settles) and timer expiry (`expired`, counted by the worker expiry activity).
   - `opengeni_connect_attempts_total{provider,state,error}` counts every committed Connect attempt transition (`state="started"` for a new attempt); `provider` is the reviewed Connect catalog or `other`.
@@ -6466,7 +6976,7 @@ Minimum production dashboards should cover:
   - Alerts: `OpenGeniApiRouteRejectionsAbnormal`, `OpenGeniApiMissingPermissionSpike`, `OpenGeniHandoffAttachRefused`, `OpenGeniHandoffsExpiringUnanswered`, `OpenGeniInteractionOperationFailureRatio`, `OpenGeniConnectFailureRatio`, `OpenGeniIntegrationOAuthCallbackFailures`, `OpenGeniAgentToolErrorRatio`, `OpenGeniMachineConnectRejected`, `OpenGeniAttachedBrowserUnavailable` (see `docs/launch-monitoring.md`).
 - Queue, admission, and billing: `opengeni_turns_queued` (every durable queued prompt), `opengeni_turns_queued_by_hold{hold}` and `opengeni_turns_queued_oldest_age_seconds{hold}` (that total split into `ready`, `behind_active_turn`, `paused`, `failed`, `requires_action`, `waiting_capacity` and `cancelled`; only `ready` waits for dispatch, before or after its turn reaches the turn queue; `waiting_capacity` is only further prompts queued behind a parked turn), `opengeni_turns_waiting_capacity{provider}` and `opengeni_turns_waiting_capacity_oldest_age_seconds{provider}` (turns parked right now waiting for subscription capacity that run as soon as it returns, by the provider they wait on, and seconds since the oldest of them parked; waits in paused or stopped chats are not counted; a parked turn is its session's active turn, never a queued prompt, so the queued split does not count it; see "Turns waiting for subscription capacity" in [launch monitoring](launch-monitoring.md)), `opengeni_turn_eligible_backlog`, `opengeni_turn_eligible_backlog_oldest_age_seconds`, `opengeni_turn_slot_saturation_ratio`, `opengeni_credit_balance_micros{account_id}`, `opengeni_credit_micros_total{kind}`, `opengeni_verified_signup_trial_credits_runtime_enabled`, `opengeni_verified_signup_trial_credits_deployment_enabled`, and `opengeni_build_info{version,revision}`.
 - Model usage and money (turn worker, process-local counters: aggregate with `sum` and use `increase()`/`rate()`): `opengeni_model_responses_total{provider,model,priced}` counts authoritative model responses that reported usage (`priced="false"` when no provider cost estimate exists); `opengeni_model_tokens_total{provider,model,type}` counts their tokens, where `type` is `input` (every prompt token, including cached and cache-write tokens), `cached_input` and `cache_write` (subsets of `input`), `output`, or `reasoning` (a subset of `output`), so the cache hit rate is `cached_input / input`; `opengeni_model_provider_cost_micros_total{provider,model,payer,pricing_source}` is the estimated upstream provider cost in USD micros at the provider rate of the configured model pricing (`OPENGENI_MODEL_PRICING_JSON`, keyed by catalog product id) or the AI Gateway's reported cost (`pricing_source="gateway_reported"`), where `payer="external"` marks a customer-paid subscription or key whose cost Opengeni does not pay; `opengeni_model_web_search_requests_total{provider,model,payer}` counts provider-run web searches the provider reports billing with a response (Claude's server-side search; each search is billed per request by the provider, separately from tokens); and `opengeni_model_credits_charged_micros_total{provider,model,funding}` is the credit actually debited for model usage, split by `funding="promotional"` (scoped promotional grants: the verified-signup trial and scoped coupon offers) and `funding="general"` (general credit: purchased credit plus any unscoped grant; the ledger does not track which dollar of the general pool was purchased). Usage and cost are recorded behind the same durable usage-event fence as the Insights model-call fact, so a duplicate or late response is not counted; charged credits are recorded once when the debit ledger row is inserted. `model` is the deployment catalog product id, `custom` for a workspace gateway or customer-key model and for any id the deployment catalog does not list, and `other` after 64 distinct values in one process; account, workspace, user and session ids are never labels. Sandbox, voice, web-search and knowledge debits are not split by funding here; `opengeni_credit_micros_total{kind="usage"}` remains the worker's total of model and sandbox debits. Paid credit purchases (Stripe checkout top-ups, API) are `opengeni_credit_purchases_total{mode}`, `opengeni_credit_purchased_micros_total{mode}` (credits added) and `opengeni_credit_purchase_paid_usd_micros_total{mode}` (USD paid after discounts), with `mode` `live` or `test`; each is counted once by the request that inserted the ledger row. A fully discounted coupon checkout is a grant (`grant_class="coupon"`), not a purchase.
-- Automations: `opengeni_automation_runs_total{trigger_kind,outcome}` counts the first terminal outcome of each persisted run. Trigger kinds are `clock`, `once`, `event`, `manual`, `initial`, `retry` and `repair`, and `other` for a run whose trigger type is none of these; outcomes are `ok`, `failed` and `skipped`. Multiple events delivered in one run count once. The counter starts at migration, survives API/worker restarts, and is identical on every API replica: use `max` across replicas before taking an increase, never sum their copies. The chart records `opengeni:automation_runs:increase1h`, `opengeni:automation_runs:increase24h` (both a `delta` of the replica-deduplicated total, so an API rollout is not read as a counter reset) and `opengeni:automation_provider_cost_usd:increase1h` for non-paging run-rate and spend alerts at your own thresholds. The latter uses the additional `source` label on `opengeni_model_provider_cost_micros_total` and `opengeni_model_tokens_total`: `web`, `api`, `slack`, `schedule`, `agent` or `other`, matching Insights. Use `source="schedule",payer="deployment"` for estimated deployment-paid automation spend. No automation, workspace, tenant or chat IDs are added to metric labels; use Organization Insights for individual automations and run counts. `opengeni_automations{trigger_kind,status}` (control worker, refreshed every reaper period) counts the automations that exist right now by trigger kind (`clock`, `event`, `manual`, `once`) and status (`active`, `paused`); deleted automations are not counted. Its database summary (migration 1746) is granted to the runtime one release later, so the gauge appears only from that release; use `max` across control replicas. The chart's non-paging `OpenGeniAutomationRunsRamp` and `OpenGeniAutomationCostRamp` warnings fire when the last hour exceeds `observability.prometheusRule.automationRampRatio` (3) times the respective baseline and meets its floor (`automationRunsRampMinPerHour`, 20 runs, or `automationCostRampMinUsdPerHour`, 5 USD). The run baseline is the deployment's trailing 24h hourly average. The cost baseline is the larger of that hourly average for cost and the cost in the same hour one week ago, summed across all payers. If the week-old sample is missing, the cost alert uses the daily average alone. The Opengeni · Automations dashboard charts all of these. These metrics, recording rules and alerts do not enforce any limits.
+- Automations: `opengeni_automation_runs_total{trigger_kind,outcome}` counts the first terminal outcome of each persisted run. Trigger kinds are `clock`, `once`, `event`, `manual`, `initial`, `retry` and `repair`, and `other` for a run whose trigger type is none of these; outcomes are `ok`, `failed` and `skipped`. Multiple events delivered in one run count once. The counter starts at migration, survives API/worker restarts, and is identical on every API replica: use `max` across replicas before taking an increase, never sum their copies. A scrape never waits for the database: it returns the counts the previous scrape read and starts the next read, so values lag by one scrape interval, the first scrape after a start has none, and a failed read keeps the last ones. If a read gets no answer for a minute, the next scrape starts another, up to a third of `OPENGENI_API_DATABASE_POOL_MAX` and at most three at once; if all of them hit connections that stopped answering, the counts stay as they are until one of those connections ends or the pod restarts. `opengeni_automation_runs_refreshed_timestamp_seconds` is when that replica last read them; the chart's recording rules leave out a replica whose counts are more than 10 minutes old, so keep the scrape interval well below that. The critical `OpenGeniApiDatabaseReadsStalled` fires when, for 5 minutes, requests wait for a database connection on every API pod and none gets one within 10 seconds. The chart records `opengeni:automation_runs:increase1h`, `opengeni:automation_runs:increase24h` (both a `delta` of the replica-deduplicated total, so an API rollout is not read as a counter reset) and `opengeni:automation_provider_cost_usd:increase1h` for non-paging run-rate and spend alerts at your own thresholds. The latter uses the additional `source` label on `opengeni_model_provider_cost_micros_total` and `opengeni_model_tokens_total`: `web`, `api`, `slack`, `schedule`, `agent` or `other`, matching Insights. Use `source="schedule",payer="deployment"` for estimated deployment-paid automation spend. No automation, workspace, tenant or chat IDs are added to metric labels; use Organization Insights for individual automations and run counts. `opengeni_automations{trigger_kind,status}` (control worker, refreshed every reaper period) counts the automations that exist right now by trigger kind (`clock`, `event`, `manual`, `once`) and status (`active`, `paused`); deleted automations are not counted. Its database summary (migration 1746) is granted to the runtime one release later, so the gauge appears only from that release; use `max` across control replicas. The chart's non-paging `OpenGeniAutomationRunsRamp` and `OpenGeniAutomationCostRamp` warnings fire when the last hour exceeds `observability.prometheusRule.automationRampRatio` (3) times the respective baseline and meets its floor (`automationRunsRampMinPerHour`, 20 runs, or `automationCostRampMinUsdPerHour`, 5 USD). The run baseline is the deployment's trailing 24h hourly average. The cost baseline is the larger of that hourly average for cost and the cost in the same hour one week ago, summed across all payers. If the week-old sample is missing, the cost alert uses the daily average alone. The Opengeni · Automations dashboard charts all of these. These metrics, recording rules and alerts do not enforce any limits.
   Run writers insert independent receipts in their transaction. Control-worker maintenance compacts them without delaying settlement; scrapes sum both pending and compacted counts, so compaction cannot reset the counter.
 - Sandbox rollout state: `opengeni_sandbox_rollout_config{feature,state}` across API, control-worker, and turn-worker revisions; alert on disagreement before advancing a staged rollout.
 - Dependency health: Postgres connection health, Temporal worker poll health, NATS connectivity, object-storage write/read conformance, and sandbox backend readiness.

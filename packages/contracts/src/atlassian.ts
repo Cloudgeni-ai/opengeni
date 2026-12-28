@@ -87,13 +87,6 @@ export const AtlassianConnectionMetadata = /* @__PURE__ */ defineSchema(() =>
 );
 export type AtlassianConnectionMetadata = z.infer<typeof AtlassianConnectionMetadata>;
 
-export const AtlassianOAuthStartRequest = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    connectionId: primitives.optionalUuid,
-  }),
-);
-export type AtlassianOAuthStartRequest = z.infer<typeof AtlassianOAuthStartRequest>;
-
 export const AtlassianOAuthStartResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     authorizationUrl: z.string().url(),

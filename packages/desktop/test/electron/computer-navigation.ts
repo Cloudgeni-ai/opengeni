@@ -34,7 +34,6 @@ async function main() {
     window = new MainWindow(config, directory, {
       connectComputer: (url) => received.push(url),
       navigated() {},
-      crashed() {},
       loadFailed() {},
       loaded() {},
       closed() {},

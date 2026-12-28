@@ -1,6 +1,6 @@
 import { ReasoningEffort } from "@opengeni/contracts";
 import type { z } from "zod";
-import { splitCsv, uniqueValues } from "./env-values";
+import { namingSetting, splitCsv, uniqueValues } from "./env-values";
 import type { Settings } from "./schema";
 
 export function configuredAllowedReasoningEfforts(
@@ -9,7 +9,9 @@ export function configuredAllowedReasoningEfforts(
   return uniqueValues([
     settings.openaiReasoningEffort,
     ...splitCsv(settings.openaiAllowedReasoningEfforts),
-  ]).map((value) => ReasoningEffort.parse(value));
+  ]).map((value) =>
+    namingSetting("OPENGENI_OPENAI_ALLOWED_REASONING_EFFORTS", () => ReasoningEffort.parse(value)),
+  );
 }
 
 /**

@@ -26,6 +26,7 @@ import {
 import { CheckboxField } from "../../ui/field";
 import { SelectMenu } from "../../ui/select-menu";
 import { useAppContext } from "../app-context";
+import { CONFIRM_ARM_MS } from "./confirm-arm";
 import { usePage } from "./navigation";
 
 // The confirmation and connect card for Site tool calls. Loaded only when a
@@ -62,6 +63,7 @@ export function siteToolConsentSummary(
     rows.push({ label: "To", value: email.to.trim() || "No recipients" });
     if (email.cc.trim()) rows.push({ label: "Cc", value: email.cc.trim() });
     if (email.bcc.trim()) rows.push({ label: "Bcc", value: email.bcc.trim() });
+    if (email.replyTo?.trim()) rows.push({ label: "Reply to", value: email.replyTo.trim() });
     rows.push({ label: "Subject", value: email.subject.trim() || "(No subject)" });
     if (email.attachments > 0)
       rows.push({
@@ -74,6 +76,7 @@ export function siteToolConsentSummary(
       ["cc", "Cc"],
       ["bcc", "Bcc"],
       ["recipients", "To"],
+      ["replyTo", "Reply to"],
     ] as const) {
       const value = listText(prompt.arguments[key]);
       if (value) rows.push({ label, value });
@@ -214,9 +217,6 @@ export function SiteToolConsentDialog({
     </ConfirmDialog>
   );
 }
-
-/** How long the confirmation is on screen before it can be answered. */
-export const CONFIRM_ARM_MS = 500;
 
 export type ConnectRequest = SiteToolConnectPrompt & { workspaceId: string };
 

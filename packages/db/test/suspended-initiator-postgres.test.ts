@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { readFile } from "node:fs/promises";
 import {
   OPEN_SUFFIX_RUN_STATE_BLOB,
   type McpPersonalConnectionDelegation,
@@ -23,6 +24,7 @@ import {
   materializeGoalContinuation,
   refusedSystemUpdate,
   registerPendingSessionToolCall,
+  removeWorkspaceMember,
   sendAgentMessageInTransaction,
   steerAgentSessionInTransaction,
   submitHumanPromptInTransaction,
@@ -43,8 +45,6 @@ beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("suspended-initiator");
   if (!acquired) throw new Error("Real PostgreSQL is required");
   shared = acquired;
-  // Accepting a person's connection resolves its digest in the product schema.
-  await shared.admin.unsafe(`alter extension pgcrypto set schema ${shared.schema}`);
   client = createDb(shared.appUrl, { searchPath: shared.schema });
 }, 600_000);
 afterAll(async () => {
@@ -78,7 +78,7 @@ async function addMember({ accountId, workspaceId }: Scope, role: "owner" | "mem
   await shared.admin`insert into workspace_memberships
       (account_id, workspace_id, subject_id, role, permissions)
     values (${accountId}, ${workspaceId}, ${subjectId}, ${role},
-      '["sessions:read","sessions:control"]'::jsonb)`;
+      '["sessions:read","sessions:control","workspace:admin"]'::jsonb)`;
   return { subjectId, membershipId: membership!.id };
 }
 
@@ -401,6 +401,15 @@ async function idleChat(
         },
       }),
     ).toMatchObject({ status: "suspended" });
+  const remove = async () =>
+    expect(
+      await removeWorkspaceMember(client.db, {
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        actorSubjectId: owner.subjectId,
+        targetSubjectId: person.subjectId,
+      }),
+    ).toBe(true);
   const blocked = async () =>
     (await listSessionEvents(client.db, scope.workspaceId, chat.sessionId)).filter(
       (event) =>
@@ -449,6 +458,7 @@ async function idleChat(
     colleagueTurnWaits,
     dropped,
     suspend,
+    remove,
     blocked,
     updates,
     settle,
@@ -576,6 +586,20 @@ describe("machine input for a person who is then suspended", () => {
   }
 });
 
+test.each(["message", "Steer"] as const)(
+  "an agent's %s for a person removed from only the workspace is refused, and the chat goes on",
+  async (kind) => {
+    const chat = await idleChat("a colleague's", "without");
+    const id = await chat.direct(kind);
+    await chat.remove();
+    const error = await failureOf(chat.claim());
+    expect(refusedSystemUpdate(error)?.id).toBe(id);
+    expect(await chat.settle(error)).toMatchObject({ action: "refused" });
+    await chat.childResult();
+    expect((await chat.claim()).turn.source).toBe("system");
+  },
+);
+
 describe("an agent's message for a suspended person reaches a colleague's turn", () => {
   const refusal = (id: string) => ({
     payload: {
@@ -694,5 +718,50 @@ test.each([
     const error = await failureOf(chat.claim());
     expect(String((error as Error).message)).toContain("does not match the session owner");
     expect(refusedSystemUpdate(error)).toBeNull();
+  },
+);
+
+// A migration with a later number may have changed the function first.
+test.each(["as it is", "with another rule"] as const)(
+  "migration 2136 only adds its own rule to the claim's function, %s",
+  async (before) => {
+    const migration = await readFile(
+      new URL("../drizzle/2136_removed_person_work_goes_on.sql", import.meta.url),
+      "utf8",
+    );
+    const rolledBack = new Error("rolled back");
+    await shared.admin
+      .begin(async (tx) => {
+        const definition = async () => {
+          const [row] = await tx<Array<{ definition: string }>>`select pg_get_functiondef(
+            'prepare_session_attempt_personal_document_reads(uuid,uuid,uuid,uuid)'::regprocedure
+          ) as definition`;
+          return row!.definition;
+        };
+        const once = (text: string, part: string | RegExp, by: string) => {
+          expect(text.split(part)).toHaveLength(2);
+          return text.replace(part, () => by);
+        };
+        let expected = await definition();
+        if (before === "with another rule") {
+          const place =
+            "      IF member_row.personal_workspace_id IS DISTINCT FROM p_workspace_id THEN\n";
+          expected = once(expected, place, `      -- Another rule.\n${place}`);
+        }
+        const without = once(
+          expected,
+          / {10}-- Work that was left goes on[^]*?\n {10}END IF;\n/,
+          "",
+        );
+        expect(without).not.toContain("'compaction'");
+        await tx.unsafe(without);
+        expect(await definition()).toBe(without);
+        await tx.unsafe(migration);
+        expect(await definition()).toBe(expected);
+        throw rolledBack;
+      })
+      .catch((error: unknown) => {
+        if (error !== rolledBack) throw error;
+      });
   },
 );

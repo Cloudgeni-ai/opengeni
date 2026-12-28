@@ -5,6 +5,7 @@ import {
 } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import type { PrivateSubjectId } from "../private-subject";
 import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
 import { getInboundEvents } from "./inbound-events";
@@ -17,6 +18,18 @@ export function eventDuplicateAgentRunProducerKey(deliveryId: string, taskId: st
   return `scheduled-task-event-duplicate:${deliveryId}:${taskId}`;
 }
 
+export type SkippedEventRunInput = {
+  accountId: string;
+  workspaceId: string;
+  taskId: string;
+  authorityRevision: number;
+  executionDigest: string | null;
+  producerKey: string;
+  reason: string;
+  /** Not when the automation's latest run is already this skip. */
+  oncePerStreak?: boolean;
+};
+
 /**
  * A run history record of events an automation did not run on: a skipped
  * run with a retryable admission refusal, never started. Reasons:
@@ -27,17 +40,7 @@ export function eventDuplicateAgentRunProducerKey(deliveryId: string, taskId: st
  */
 export async function recordSkippedEventRun(
   tx: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    taskId: string;
-    authorityRevision: number;
-    executionDigest: string | null;
-    producerKey: string;
-    reason: string;
-    /** Not when the automation's latest run is already this skip. */
-    oncePerStreak?: boolean;
-  },
+  input: SkippedEventRunInput,
 ): Promise<boolean> {
   const refusal = JSON.stringify({ version: 1, reason: input.reason, retryable: true });
   if (input.oncePerStreak) {
@@ -198,7 +201,7 @@ export async function scheduledTaskRunOwnerOnly(
  */
 export function eventSummariesForReader(
   events: readonly InboundEventSummary[],
-  reader: { ownerSubjectId: string | null; readerSubjectId: string | null },
+  reader: { ownerSubjectId: string | null; readerSubjectId: PrivateSubjectId | null },
 ): InboundEventSummary[] {
   const owner = reader.ownerSubjectId !== null && reader.readerSubjectId === reader.ownerSubjectId;
   if (owner) return [...events];

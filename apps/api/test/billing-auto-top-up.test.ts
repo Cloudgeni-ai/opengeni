@@ -485,6 +485,17 @@ test("disable after an unknown create cancels instead of confirming", async () =
   expect(h.confirmCalls).toBe(0);
   expect([...h.payments.values()][0]!.status).toBe("canceled");
 });
+test("a reached cap is announced only when the balance needs a top-up", async () => {
+  const h = harness();
+  h.spent = h.settings.monthly_cap_micros;
+  h.balance = h.settings.threshold_micros;
+  await h.service().process(accountId);
+  expect(h.capEvents).toBe(0);
+  h.balance = h.settings.threshold_micros - 1;
+  await h.service().process(accountId);
+  expect(h.capEvents).toBe(1);
+  expect(h.createCalls).toBe(0);
+});
 test("tax cannot bypass the cap, high balance and revoked owner cause no provider payment", async () => {
   const h = harness();
   h.spent = 75_000_000;

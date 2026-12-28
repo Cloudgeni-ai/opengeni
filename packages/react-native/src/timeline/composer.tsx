@@ -5,25 +5,20 @@ import {
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { GlassView } from "expo-glass-effect";
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type ComponentRef,
   type ReactNode,
   type Ref,
 } from "react";
 import {
   ActivityIndicator,
-  Keyboard,
   Platform,
   Pressable,
-  StatusBar,
   Text,
   TextInput,
-  TurboModuleRegistry,
   useWindowDimensions,
   View,
   type ViewProps,
@@ -34,6 +29,7 @@ import Animated, {
   useAnimatedKeyboard,
   useAnimatedStyle,
 } from "react-native-reanimated";
+import { useAndroidKeyboardOverlap, useKeyboardMetrics } from "./android-keyboard";
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
@@ -105,6 +101,13 @@ export interface SessionComposerProps {
   onAttach?: (() => void) | undefined;
   /** Content between leading actions and the trailing action (model/options pill). */
   options?: ReactNode;
+  /**
+   * `options` will show, but what it says is not known yet (the chat's model is
+   * still loading). The composer keeps the options' room from its first paint,
+   * so it does not grow, and push up what sits above it, when they arrive.
+   * Without it, no `options` means none, and the composer is one row.
+   */
+  optionsPending?: boolean | undefined;
   /** Rendered inside the surface above the field (attachment chips, annotations). */
   header?: ReactNode;
   /**
@@ -114,6 +117,13 @@ export interface SessionComposerProps {
    * the keyboard), and a child styled `flexShrink: 1` gives up height first.
    */
   above?: ReactNode;
+  /**
+   * `above` shows something now (a waiting approval). The composer then keeps
+   * the room over its surface from the paint that shows it. Without it, a
+   * floating composer learns this by measuring `above`, and on a busy device
+   * the content can paint once before it moves up to make that room.
+   */
+  aboveVisible?: boolean | undefined;
   bottomInset?: number | undefined;
   /** Distance from the composer's container bottom to the window bottom (tab bars). */
   keyboardBottomOffset?: number | undefined;
@@ -299,13 +309,25 @@ export function SessionComposer(props: SessionComposerProps) {
   // squeezed by the keyboard can't flip it back and forth.
   const [aboveEmpty, setAboveEmpty] = useState(true);
   // Without an `above` at all (the home screen), the dock keeps its padding.
-  const roomless = props.above != null && aboveEmpty;
+  const roomless = props.above != null && aboveEmpty && !props.aboveVisible;
+  const aboveView = useRef<ComponentRef<typeof View>>(null);
+  const settleAbove = (height: number) =>
+    setAboveEmpty((wasEmpty) => composerAboveEmpty(wasEmpty, height));
+  // `onLayout` comes after a paint: content would show without the dock's room
+  // and then move. The size is known as soon as React commits, so read it
+  // there. The room is still a second commit, which a slow JS thread can leave
+  // a paint behind; a host that knows better says so with `aboveVisible`.
+  useLayoutEffect(() => {
+    if (!roomless) return;
+    aboveView.current?.measure((_x, _y, _width, height) => settleAbove(height));
+  });
   const restingBottom = composerRestingBottom({ floating, ios, bottomInset: props.bottomInset });
   const Dock = Platform.OS === "android" ? AndroidComposerDock : AnimatedComposerDock;
   const t = useOpenGeniText();
   const messages = { ...defaultChatComposerMessages(t), ...props.messages };
   const fieldSize = ios ? 17 : 16;
-  const compact = !props.options;
+  const options = props.options || (props.optionsPending ? <PendingOptions /> : null);
+  const compact = !options;
   const voice = props.voice?.available ? props.voice : undefined;
   const capturing =
     voice !== undefined &&
@@ -427,7 +449,7 @@ export function SessionComposer(props: SessionComposerProps) {
       ) : null}
     </View>
   );
-  return (
+  const dock = (
     <Dock
       restingBottom={restingBottom}
       keyboardBottomOffset={props.keyboardBottomOffset ?? 0}
@@ -442,19 +464,15 @@ export function SessionComposer(props: SessionComposerProps) {
           ...composerDockRoom(roomless),
           backgroundColor: seeThrough ? "transparent" : c.bg,
         },
-        // Never taller than the room under the chat header: the keyboard's
-        // padding comes out of it, and `above` gives up height to fit.
-        floating ? { position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "100%" } : null,
+        floating ? { flexShrink: 1, minHeight: 0 } : null,
       ]}
     >
       {seeThrough ? <ScrollEdgeFade color={c.bg} band={props.scrollEdge ?? true} /> : null}
       {props.above ? (
         <View
+          ref={aboveView}
           pointerEvents="box-none"
-          onLayout={(event) => {
-            const height = event.nativeEvent.layout.height;
-            setAboveEmpty((wasEmpty) => composerAboveEmpty(wasEmpty, height));
-          }}
+          onLayout={(event) => settleAbove(event.nativeEvent.layout.height)}
           style={{ flexShrink: 1, minHeight: 0 }}
         >
           {props.above}
@@ -523,7 +541,7 @@ export function SessionComposer(props: SessionComposerProps) {
         ) : (
           <>
             {field(false)}
-            {props.options && fontScale >= ACCESSIBILITY_FONT_SCALE ? (
+            {options && fontScale >= ACCESSIBILITY_FONT_SCALE ? (
               // At accessibility text sizes the options (the model pill) get
               // their own line above the toolbar, so the model's whole name
               // shows instead of a few letters beside the buttons.
@@ -531,7 +549,7 @@ export function SessionComposer(props: SessionComposerProps) {
                 testID="composer-options-line"
                 style={{ flexDirection: "row", paddingHorizontal: 6, minWidth: 0 }}
               >
-                {props.options}
+                {options}
               </View>
             ) : null}
             <View
@@ -550,7 +568,7 @@ export function SessionComposer(props: SessionComposerProps) {
             >
               {leading ? <ToolbarRow>{leading}</ToolbarRow> : null}
               <View style={{ flex: 1, flexDirection: "row", alignItems: "center", minWidth: 0 }}>
-                {fontScale >= ACCESSIBILITY_FONT_SCALE ? null : props.options}
+                {fontScale >= ACCESSIBILITY_FONT_SCALE ? null : options}
               </View>
               <AlternateSendAction {...props} messages={messages} />
               <TrailingAction {...props} messages={messages} />
@@ -559,6 +577,47 @@ export function SessionComposer(props: SessionComposerProps) {
         )}
       </ComposerSurface>
     </Dock>
+  );
+  if (!floating) return dock;
+  // Never taller than the room under the chat header: the keyboard's padding
+  // comes out of it, and `above` gives up height to fit. The dock shrinks in a
+  // box as tall as the room. As a `maxHeight: "100%"` of its own, a room that
+  // shrank with the keyboard on the UI thread left it at its old height, its
+  // top under the header, until something in it rendered again: Yoga reuses a
+  // measured height without checking what a percentage was a percentage of.
+  return (
+    <View
+      pointerEvents="box-none"
+      style={{
+        position: "absolute",
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        justifyContent: "flex-end",
+      }}
+    >
+      {dock}
+    </View>
+  );
+}
+
+/**
+ * The room of options that are still loading: the model pill itself, unseen,
+ * so it is as tall as the real one at every text size.
+ */
+function PendingOptions() {
+  return (
+    <View
+      testID="composer-options-pending"
+      aria-hidden
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      pointerEvents="none"
+      style={{ opacity: 0 }}
+    >
+      <ComposerPill label=" " />
+    </View>
   );
 }
 
@@ -654,48 +713,23 @@ function AndroidComposerDock({
   onLayout,
   ...viewProps
 }: ComposerDockProps) {
-  // The activity's Reanimated observer can keep an OPEN height after its last
-  // subscriber unmounts. React Native's Keyboard keeps observing the root view.
-  const visible = liftWithKeyboard && keyboardTop !== undefined;
-  const view = useRef<ComponentRef<typeof View>>(null);
-  const [measuredBottom, setMeasuredBottom] = useState<number>();
-  const measure = useCallback(() => {
-    view.current?.measureInWindow((_x, y, width, height) => {
-      if (width > 0 && height > 0) setMeasuredBottom(y + height);
-    });
-  }, []);
-  useLayoutEffect(() => {
-    if (visible) measure();
-  }, [measure, visible, keyboardTop, windowHeight]);
-  // If the host has already resized its container above the keyboard, there
-  // is no overlap to pad. A host can also reserve space below the composer.
-  const expectedBottom = windowHeight - keyboardBottomOffset;
-  const bottom = Math.min(expectedBottom, measuredBottom ?? expectedBottom);
-  const overlap = visible ? bottom - (keyboardTop - androidKeyboardCoordinateOffset()) : 0;
+  const { ref, measure, overlap } = useAndroidKeyboardOverlap({
+    enabled: liftWithKeyboard,
+    keyboardTop,
+    windowHeight,
+    keyboardBottomOffset,
+  });
   return (
     <View
       {...viewProps}
-      ref={view}
+      ref={ref}
       onLayout={(event) => {
-        if (liftWithKeyboard) measure();
+        measure();
         onLayout?.(event);
       }}
       style={[style, { paddingBottom: overlap > 0 ? overlap + 8 : restingBottom }]}
     />
   );
-}
-
-function androidKeyboardCoordinateOffset(): number {
-  // Keyboard.screenY is screen-relative. On RN 0.86+ measureInWindow uses
-  // the same origin in edge-to-edge activities; earlier RN versions and
-  // non-edge-to-edge activities subtract the top system inset.
-  const version = Platform.constants.reactNativeVersion;
-  const deviceInfo = TurboModuleRegistry.get("DeviceInfo");
-  const constants = deviceInfo?.getConstants?.() as { readonly isEdgeToEdge?: boolean } | undefined;
-  if ((version.major > 0 || version.minor >= 86) && constants?.isEdgeToEdge) {
-    return 0;
-  }
-  return StatusBar.currentHeight ?? 0;
 }
 
 /**
@@ -1328,21 +1362,4 @@ function CallAction({ call, messages }: { call: ComposerCall; messages: NativeTi
       )}
     </Pressable>
   );
-}
-
-function subscribeToKeyboardMetrics(onChange: () => void) {
-  const shown = Keyboard.addListener("keyboardDidShow", onChange);
-  const hidden = Keyboard.addListener("keyboardDidHide", onChange);
-  return () => {
-    shown.remove();
-    hidden.remove();
-  };
-}
-
-const getKeyboardMetrics = () => Keyboard.metrics();
-
-function useKeyboardMetrics() {
-  // Read the same snapshot before and after subscribing so a keyboard hide
-  // between rendering and subscription cannot leave the composer lifted.
-  return useSyncExternalStore(subscribeToKeyboardMetrics, getKeyboardMetrics);
 }

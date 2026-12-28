@@ -41,6 +41,8 @@ describe("real Docker rig verification e2e", () => {
     settings = testSettings({
       databaseUrl: services.databaseUrl,
       sandboxBackend: "docker",
+      sandboxOwnershipEnabled: true,
+      rigVerificationLeaseOwnershipEnabled: true,
       dockerImage: "opengeni-sandbox:local",
       dockerNetwork: services.dockerNetwork,
       sandboxPreparationProfiles: [],

@@ -30,7 +30,7 @@ function visibleColumns(widths: number[], viewport: number) {
 }
 
 test("a wide table of short cells wraps them to their longest word before scrolling", () => {
-  const columns = tableColumns(PLANS);
+  const columns = tableColumns(PLANS, 13);
   const { widths, scrolls } = tableLayout(columns, 358);
   expect(scrolls).toBe(true);
   // Each column is as narrow as its longest word ("business", "Negotiated").
@@ -52,7 +52,7 @@ test("a column of sentences keeps reading as lines on a phone", () => {
       "6,000–9,000 NOK, two nights",
     ],
   ];
-  const columns = tableColumns(rows);
+  const columns = tableColumns(rows, 13);
   const { widths, scrolls } = tableLayout(columns, 358);
   // Squeezing all three into 358 pt would leave the description a few words a
   // line; it keeps a readable measure and the table scrolls instead.
@@ -65,7 +65,7 @@ test("a column of sentences keeps reading as lines on a phone", () => {
 
 test("a table that fits when wrapped doesn't scroll and fills the width", () => {
   const rows = PLANS.map((row) => row.slice(0, 4));
-  const { widths, scrolls } = tableLayout(tableColumns(rows), 358);
+  const { widths, scrolls } = tableLayout(tableColumns(rows, 13), 358);
   expect(scrolls).toBe(false);
   expect(Math.round(widths.reduce((sum, width) => sum + width, 0))).toBe(358);
 });
@@ -75,7 +75,7 @@ test("a narrow table keeps every cell on one line and shares the spare room", ()
     ["Plan", "Seats"],
     ["Team", "10"],
   ];
-  const columns = tableColumns(rows);
+  const columns = tableColumns(rows, 13);
   const { widths, scrolls } = tableLayout(columns, 358);
   expect(scrolls).toBe(false);
   widths.forEach((width, index) => expect(width).toBeGreaterThanOrEqual(columns[index]!.max));
@@ -83,10 +83,31 @@ test("a narrow table keeps every cell on one line and shares the spare room", ()
 });
 
 test("one long word never makes a column wider than the cap", () => {
-  const columns = tableColumns([
-    ["Link"],
-    ["https://example.com/a/very/long/path/that/keeps/going/on"],
-  ]);
+  const columns = tableColumns(
+    [["Link"], ["https://example.com/a/very/long/path/that/keeps/going/on"]],
+    13,
+  );
   expect(columns[0]!.min).toBeLessThanOrEqual(280);
   expect(columns[0]!.max).toBe(280);
 });
+
+// Widths in Inter Medium, the table header's font, in font sizes.
+const HEADER_WORDS: [word: string, width: number][] = [
+  ["Owner", 3.18],
+  ["Region", 3.32],
+  ["Revenue", 4.19],
+  ["Community", 5.49],
+  ["99.99%", 3.82],
+  ["WWW", 3.01],
+  ["MMMM", 3.65],
+  ["illicit", 2.18],
+];
+
+for (const [word, width] of HEADER_WORDS) {
+  test(`a column is wide enough for "${word}" on one line`, () => {
+    const padding = 21;
+    expect(tableColumns([[word]], 13)[0]!.min).toBeGreaterThanOrEqual(13 * width + padding);
+    // The phone's text size makes the words wider, and the column with them.
+    expect(tableColumns([[word]], 26)[0]!.min).toBeGreaterThanOrEqual(26 * width + padding);
+  });
+}

@@ -15,8 +15,10 @@ import {
 import { isAuxiliaryProviderDispatch } from "../../auxiliary-provider-dispatch";
 import { AgentStepTiming } from "../agent-step-timing";
 import { type ResponseItemBundle, createModelCallAdmission } from "../model-call-admission";
+import type { TurnEventPublisher } from "../model-usage/events";
 import type { ModelCallContextSummaryDraft } from "../model-usage/identity";
 import { settleRecordedModelUsage } from "../model-usage/settlement";
+import { admitWithSubscriptionCredential } from "../subscription-core-placed";
 import { type EagerOwnedSandboxSetup, createEagerOwnedSandboxSetup } from "../owned-sandbox-setup";
 import { ownedTurnSandboxForAgent } from "../turn-sandbox-access";
 import { revalidateModelCallAdmission } from "./call-admission";
@@ -183,6 +185,9 @@ export class StreamAttempt {
   // When the latest request's first event arrived (diagnostics only).
   fallbackProviderFirstByteAt: number | null = null;
   fallbackProviderRequestIsStartup = true;
+  // The start receipt of a follow-up request, published once the request is
+  // on its way (publishFallbackProviderRequestStart).
+  fallbackProviderRequestStart: Parameters<TurnEventPublisher>[0] = [];
   readonly ownedEstablished: ReturnType<typeof ownedTurnSandboxForAgent>;
   readonly eagerOwnedSandboxSetup: EagerOwnedSandboxSetup;
   streamBootstrapRecorded = false;
@@ -197,7 +202,10 @@ export class StreamAttempt {
     this.run = run;
     this.modelCallAdmission = createModelCallAdmission({
       signal: runtimeCancellationSignal,
-      admit: () => revalidateModelCallAdmission(run, { yieldToSteer: true }),
+      admit: () =>
+        admitWithSubscriptionCredential(run.deps.providerTurn, () =>
+          revalidateModelCallAdmission(run, { yieldToSteer: true }),
+        ),
       observe: (phase, durationSeconds) => {
         recordModelStepPhase(observability, {
           provider: resolvedModel?.provider.id ?? settings.openaiProvider ?? "openai",

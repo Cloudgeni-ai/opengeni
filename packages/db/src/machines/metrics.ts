@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, gte } from "drizzle-orm";
+import { and, asc, eq, gte, sql, type SQL } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withRlsContext, withWorkspaceRls } from "../database";
+import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
 
 // ---- per-machine metrics (§10.7) ------------------------------------------
 
@@ -45,6 +45,60 @@ function metricColumns(sample: MachineMetricsSample) {
 // appended only when >= this much time has elapsed since the last one.
 export const MACHINE_METRICS_SERIES_INTERVAL_MS = 60_000;
 
+type MetricColumn = keyof ReturnType<typeof metricColumns>;
+
+/** The sample as column names and typed values, for both metrics tables. */
+function metricLists(sample: MachineMetricsSample) {
+  const table = schema.machineMetricsLatest;
+  const entries = Object.entries(metricColumns(sample)) as [MetricColumn, Date | number | null][];
+  const names = entries.map(([key]) => sql.identifier(table[key].name));
+  return {
+    names: sql.join(names, sql`, `),
+    values: sql.join(
+      entries.map(
+        ([key, value]) =>
+          sql`${value instanceof Date ? value.toISOString() : value}::${sql.raw(table[key].getSQLType())}`,
+      ),
+      sql`, `,
+    ),
+    fromExcluded: sql.join(
+      names.map((name) => sql`${name} = excluded.${name}`),
+      sql`, `,
+    ),
+  };
+}
+
+/** UPSERT the "now" row of the machine `source` yields as id, account_id and
+ * workspace_id. A source without a row writes nothing. */
+export function latestMetricsWrite(source: SQL, sample: MachineMetricsSample): SQL {
+  const { names, values, fromExcluded } = metricLists(sample);
+  return sql`insert into ${schema.machineMetricsLatest}
+      (enrollment_id, account_id, workspace_id, ${names}, updated_at)
+    select id, account_id, workspace_id, ${values}, clock_timestamp() from ${source} machine
+    on conflict (enrollment_id) do update set ${fromExcluded}, updated_at = excluded.updated_at
+    returning enrollment_id`;
+}
+
+/** APPEND the sample to the machine's history unless a row less than the
+ * interval older than it, or a newer one, is there already. */
+export function seriesMetricsWrite(
+  source: SQL,
+  sample: MachineMetricsSample,
+  intervalMs = MACHINE_METRICS_SERIES_INTERVAL_MS,
+): SQL {
+  const { names, values } = metricLists(sample);
+  const spacedSince = new Date(sample.sampledAt.getTime() - intervalMs).toISOString();
+  return sql`insert into ${schema.machineMetricsSeries}
+      (enrollment_id, account_id, workspace_id, ${names})
+    select id, account_id, workspace_id, ${values} from ${source} machine
+    where not exists (
+      select 1 from ${schema.machineMetricsSeries} prior
+      where prior.enrollment_id = machine.id
+        and prior.sampled_at > ${spacedSince}::timestamptz
+    )
+    returning enrollment_id`;
+}
+
 /**
  * Ingest ONE sampled metrics point for an enrollment (the M10 ingestion seam):
  *   1. UPSERT machine_metrics_latest (the "now" row, one per enrollment) — always.
@@ -71,43 +125,15 @@ export async function ingestMachineMetricsSample(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => {
-      const cols = metricColumns(input.sample);
-      // 1. Latest upsert — always.
-      await scopedDb
-        .insert(schema.machineMetricsLatest)
-        .values({
-          enrollmentId: input.enrollmentId,
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          ...cols,
-        })
-        .onConflictDoUpdate({
-          target: schema.machineMetricsLatest.enrollmentId,
-          set: { ...cols, updatedAt: new Date() },
-        });
-
-      // 2. Series append — downsampled. Read the most recent series sampled_at and
-      // only append when the new sample is >= the interval newer (or there is no
-      // prior row). Done in-context so RLS scopes the read to this workspace.
-      const intervalMs = input.seriesIntervalMs ?? MACHINE_METRICS_SERIES_INTERVAL_MS;
-      const [prior] = await scopedDb
-        .select({ sampledAt: schema.machineMetricsSeries.sampledAt })
-        .from(schema.machineMetricsSeries)
-        .where(eq(schema.machineMetricsSeries.enrollmentId, input.enrollmentId))
-        .orderBy(desc(schema.machineMetricsSeries.sampledAt))
-        .limit(1);
-      const priorMs = prior?.sampledAt ? prior.sampledAt.getTime() : null;
-      const sampleMs = input.sample.sampledAt.getTime();
-      const seriesAppended = priorMs === null || sampleMs - priorMs >= intervalMs;
-      if (seriesAppended) {
-        await scopedDb.insert(schema.machineMetricsSeries).values({
-          enrollmentId: input.enrollmentId,
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          ...cols,
-        });
-      }
-      return { latestUpserted: true, seriesAppended };
+      const source = sql`(select ${input.enrollmentId}::uuid as id,
+        ${input.accountId}::uuid as account_id, ${input.workspaceId}::uuid as workspace_id)`;
+      const [stored] = await rawRows<{ appended: boolean }>(
+        scopedDb,
+        sql`with latest as (${latestMetricsWrite(source, input.sample)}),
+          series as (${seriesMetricsWrite(source, input.sample, input.seriesIntervalMs)})
+          select exists (select 1 from series) as appended from latest`,
+      );
+      return { latestUpserted: true, seriesAppended: stored?.appended === true };
     },
   );
 }

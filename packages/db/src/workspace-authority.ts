@@ -1,6 +1,6 @@
 import { OrganizationMember } from "@opengeni/contracts";
-import { sql } from "drizzle-orm";
-import { rawRows, type Database } from "./database";
+import { sql, type SQL } from "drizzle-orm";
+import { isTransactionHandle, rawRows, type Database } from "./database";
 import { rawMembershipOutsidePersonalWorkspace } from "./personal-workspace-membership";
 
 /**
@@ -64,20 +64,6 @@ export async function subjectHasLiveWorkspaceAuthorityInScope(
   scopedDb: Database,
   input: { accountId: string; workspaceId: string; subjectId: string },
 ): Promise<boolean> {
-  return (await subjectWorkspaceAuthorityInScope(scopedDb, input)) === "live";
-}
-
-/**
- * The same rule, telling two kinds of "no" apart. `ended`: the organization
- * knows this person and gives them no access here (removed from the workspace,
- * suspended or revoked). `unknown`: there is no record of them at all, as for
- * someone known only from a host's signed token, so nothing says they left.
- * Neither is live authority.
- */
-export async function subjectWorkspaceAuthorityInScope(
-  scopedDb: Database,
-  input: { accountId: string; workspaceId: string; subjectId: string },
-): Promise<"live" | "ended" | "unknown"> {
   // CONSISTENCY CHECK, NOT AN AUTHORIZATION. This function deliberately does not
   // set `opengeni.subject_id`, so it cannot be handed a scope of its own — that
   // makes the oracle shape unrepresentable here. But the scope it inherits was
@@ -100,7 +86,7 @@ export async function subjectWorkspaceAuthorityInScope(
       limit 1`,
   );
   if (!input.subjectId.startsWith("user:") && !input.subjectId.startsWith("external_user:")) {
-    return membershipRow ? "live" : "unknown";
+    return Boolean(membershipRow);
   }
   const [organizationMembershipResult] = await rawRows<{ result: unknown }>(
     scopedDb,
@@ -117,15 +103,12 @@ export async function subjectWorkspaceAuthorityInScope(
     // membership row is dead while its organization membership is
     // suspended/revoked. A subject with no organization membership at all
     // (legacy/standalone) keeps its persisted row's authority.
-    return !selfOrganizationMembership || selfOrganizationMembership.status === "active"
-      ? "live"
-      : "ended";
+    return !selfOrganizationMembership || selfOrganizationMembership.status === "active";
   }
-  if (!selfOrganizationMembership) return "unknown";
-  return selfOrganizationMembership.status === "active" &&
+  return (
+    selfOrganizationMembership?.status === "active" &&
     selfOrganizationMembership.personalWorkspaceId === input.workspaceId
-    ? "live"
-    : "ended";
+  );
 }
 
 /**
@@ -142,6 +125,47 @@ export async function rlsSubjectIdOrEmpty(scopedDb: Database): Promise<string> {
     sql`select current_setting('opengeni.subject_id', true) as "subjectId"`,
   );
   return row?.subjectId ?? "";
+}
+
+/**
+ * Settings that open rows of other tenants to one lookup and last until the
+ * transaction ends: every organization's memberships of the subject
+ * (`list_self_organization_memberships`) and the hostname named by a label.
+ */
+const LOOKUP_SETTINGS = [
+  "opengeni.organization_tenancy_lifecycle",
+  "opengeni.site_hostname_label",
+] as const;
+
+/**
+ * Run lookups on a caller's transaction and put the lookup settings back
+ * afterwards, so nothing they opened stays open for the rest of it. On a pool
+ * there is nothing to put back: `fn` opens its own transactions.
+ */
+export async function withLookupSettingsRestored<T>(
+  db: Database,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!isTransactionHandle(db)) return await fn();
+  const each = (value: (name: string, index: number) => SQL) =>
+    sql.join(LOOKUP_SETTINGS.map(value), sql`, `);
+  const [prior] = await rawRows<{ values: string[] }>(
+    db,
+    sql`select array[${each((name) => sql`coalesce(current_setting(${name}, true), '')`)}] as values`,
+  );
+  let completed = false;
+  try {
+    const result = await fn();
+    completed = true;
+    return result;
+  } finally {
+    const restore = db.execute(
+      sql`select ${each((name, index) => sql`set_config(${name}, ${prior!.values[index]!}, true)`)}`,
+    );
+    if (completed) await restore;
+    // A failed statement aborted the transaction, which takes the settings along.
+    else await restore.catch(() => undefined);
+  }
 }
 
 /**

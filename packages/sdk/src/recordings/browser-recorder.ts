@@ -70,6 +70,8 @@ type TrackCapture = {
   stopped?: Promise<void>;
   /** When its recorder last handed over audio, or started (performance.now()). */
   lastDataAt?: number;
+  /** A chunk couldn't be saved: later ones are dropped, so the track has no gap. */
+  unsaved?: true;
   /** What feeds the level meter and the live transcript from `stream`. */
   taps?: MediaStreamAudioSourceNode[];
   recorder: MediaRecorder;
@@ -174,6 +176,13 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
   let pausedTotal = 0;
   let ticker: ReturnType<typeof setInterval> | null = null;
   const timeslice = options.timesliceMilliseconds ?? DEFAULT_TIMESLICE_MILLISECONDS;
+  // Without a timeslice the last chunk is the whole recording, which takes longer.
+  const stopWait =
+    timeslice > 0 ? RECORDER_STOP_WAIT_MILLISECONDS : RECORDER_STOP_WAIT_WHOLE_MILLISECONDS;
+  /** Goes up with every start and discard, so a start that was discarded meanwhile gives up. */
+  let attempt = 0;
+  // Set while, and after, a recording this device couldn't save ends by itself.
+  let selfEnding: Promise<"saved" | "slow" | "discarded"> | null = null;
   const elapsed = () => Math.max(0, (pausedAt ?? performance.now()) - startedAt - pausedTotal);
   const onHidden = () => {
     if (globalThis.document?.visibilityState === "hidden") {
@@ -427,10 +436,18 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     const recorder = capture.recorder;
     recorder.ondataavailable = (event) => {
       if (event.data.size > 0) capture.lastDataAt = performance.now();
+      const start = capture.chunkStartedAt;
+      const end = elapsed();
+      capture.chunkStartedAt = end;
       // Chain writes so chunks of a track are stored in order.
       capture.writes = capture.writes
-        .then(() => saveChunk(capture, event.data, recordingId))
-        .catch((error: unknown) => fail("capture_failed", errorMessage(error)));
+        .then(async () => {
+          if (!capture.unsaved) await saveChunk(capture, event.data, recordingId, start, end);
+        })
+        .catch((error: unknown) => {
+          capture.unsaved = true;
+          saveFailed(recordingId, errorMessage(error));
+        });
     };
     // A recorder that fails stops for good while its device may still be
     // there: the track is lost like one whose device went away.
@@ -492,28 +509,7 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     emit({ tracks: trackList() });
     const recorder = capture.recorder;
     if (recorder.state !== "inactive") {
-      // Its last chunk is saved before it reports stopped. A stalled recorder
-      // may never report it: after a bound it is given up on, and anything it
-      // hands over later is dropped rather than saved out of order.
-      capture.stopped = new Promise<void>((done) => {
-        const timer = setTimeout(() => {
-          recorder.ondataavailable = null;
-          done();
-        }, RECORDER_STOP_WAIT_MILLISECONDS);
-        recorder.addEventListener(
-          "stop",
-          () => {
-            clearTimeout(timer);
-            done();
-          },
-          { once: true },
-        );
-        try {
-          recorder.stop();
-        } catch {
-          // Already stopped by its failure; the bound settles it.
-        }
-      });
+      capture.stopped = stopRecorder(recorder, stopWait);
       await capture.stopped;
     }
     if (letGo) {
@@ -585,10 +581,13 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     emit({ tracks: trackList() });
   };
 
-  const saveChunk = async (capture: TrackCapture, data: Blob, recordingId: string) => {
-    const now = elapsed();
-    const start = capture.chunkStartedAt;
-    capture.chunkStartedAt = now;
+  const saveChunk = async (
+    capture: TrackCapture,
+    data: Blob,
+    recordingId: string,
+    start: number,
+    end: number,
+  ) => {
     if (data.size === 0) return;
     const chunkNumber = capture.nextChunk++;
     const bytes = new Uint8Array(await data.arrayBuffer());
@@ -599,9 +598,87 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       bytes,
       sha256: await sha256Hex(bytes),
       startMilliseconds: start,
-      durationMilliseconds: Math.max(0, now - start),
+      durationMilliseconds: Math.max(0, end - start),
     });
   };
+
+  /**
+   * End the capture: its last chunks are handed over, the microphone is let go
+   * and what was captured is saved. "slow" when saving takes too long: it goes
+   * on by itself, and the recording is finished once it is done. "discarded"
+   * when the recording was thrown away meanwhile, so whatever is open now
+   * belongs to a later one.
+   */
+  const endCapture = async (
+    recordingId: string,
+    stoppedAtMs: number,
+  ): Promise<{ result: "saved" | "slow" | "discarded"; liveClosed: Promise<unknown> }> => {
+    const ended = attempt;
+    const ending = [...captures];
+    const endedAt = new Date();
+    await Promise.all(
+      ending.map((capture) =>
+        // A recorder its lost device stopped may still be handing over its last chunk.
+        capture.recorder.state === "inactive"
+          ? capture.stopped
+          : stopRecorder(capture.recorder, stopWait),
+      ),
+    );
+    if (ended !== attempt) return { result: "discarded", liveClosed: Promise.resolve() };
+    // The live transcript finishes its last words while the upload completes.
+    stopLiveTaps();
+    const liveClosed = Promise.all(ending.map((capture) => capture.live?.close())).catch(
+      () => undefined,
+    );
+    cleanupMedia();
+    // Held until everything is saved, so no other tab finishes the recording short.
+    const held = lock;
+    lock = null;
+    const saved = Promise.all(ending.map((capture) => capture.writes)).then(() => held?.release());
+    if (await settledWithin(saved, STORAGE_WAIT_MILLISECONDS)) {
+      return { result: ended === attempt ? "saved" : "discarded", liveClosed };
+    }
+    void saved
+      .then(() => uploader.finish(recordingId, { endedAt, stoppedAtMs }))
+      .catch(() => undefined);
+    return { result: ended === attempt ? "slow" : "discarded", liveClosed };
+  };
+
+  // A save that fails while its recording is being discarded changes nothing.
+  let discardedId: string | null = null;
+  /**
+   * This device couldn't save a chunk. Going on would record nothing more, so
+   * the microphone is let go, what was saved is uploaded, and the recorder
+   * shows why it ended.
+   */
+  const saveFailed = (recordingId: string, message: string) => {
+    if (snapshot.recordingId !== recordingId || discardedId === recordingId) return;
+    const error = { code: "capture_failed" as const, message };
+    // Being stopped already: that goes on with what was saved.
+    if (snapshot.state === "stopping") emit({ error });
+    if (!recording(recordingId)) return;
+    const stoppedAtMs = performance.now();
+    let ended!: (result: "saved" | "slow" | "discarded") => void;
+    selfEnding = new Promise((done) => (ended = done));
+    emit({ state: "stopping", elapsedMilliseconds: elapsed(), error });
+    void endCapture(recordingId, stoppedAtMs).then(({ result }) => {
+      if (result === "saved") {
+        void uploader.finish(recordingId, { stoppedAtMs }).catch(() => undefined);
+      }
+      if (result !== "discarded") emit({ state: "failed", error });
+      ended(result);
+    });
+  };
+
+  const emitIdle = () =>
+    emit({
+      state: "idle",
+      recordingId: null,
+      elapsedMilliseconds: 0,
+      tracks: [],
+      upload: null,
+      live: null,
+    });
 
   return {
     get snapshot() {
@@ -623,79 +700,125 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       }
       emit({
         state: "starting",
+        // Discarding while this one starts must not reach the previous recording.
+        recordingId: null,
+        tracks: [],
         error: null,
         upload: null,
         elapsedMilliseconds: 0,
         live: null,
       });
+      const started = ++attempt;
+      selfEnding = null;
       let streams: Awaited<ReturnType<typeof openStreams>>;
       try {
         streams = await openStreams();
       } catch (error) {
+        if (started !== attempt) return;
         if (error instanceof RecorderCaptureError) fail(error.code, error.message, error.reason);
         else fail("capture_failed", errorMessage(error));
         return;
       }
-      const recordingId = crypto.randomUUID();
-      const AudioContextClass =
-        (globalThis as { AudioContext?: typeof AudioContext }).AudioContext ??
-        (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      audioContext = AudioContextClass ? new AudioContextClass() : null;
-      captures.length = 0;
-      for (const item of streams) {
-        const recorder = new MediaRecorder(item.stream, {
-          ...(mimeType ? { mimeType } : {}),
-          audioBitsPerSecond: 32_000,
-        });
-        let analyser: AnalyserNode | null = null;
-        if (audioContext) {
-          analyser = audioContext.createAnalyser();
-          analyser.fftSize = 512;
-        }
-        const capture: TrackCapture = {
-          ...item,
-          recorder,
-          analyser,
-          nextChunk: 0,
-          chunkStartedAt: 0,
-          writes: Promise.resolve(),
-        };
-        tapStream(capture);
-        captures.push(capture);
+      if (started !== attempt) {
+        for (const item of streams) closeSource(item);
+        return;
       }
-      const recordedType = captures[0]!.recorder.mimeType || mimeType || "audio/webm";
-      watchUploads();
-      emit({ recordingId, title: options.title ?? null });
-      await uploader.begin({
-        workspaceId: options.workspaceId,
-        ...(options.ownerId ? { ownerId: options.ownerId } : {}),
-        recordingId,
-        create: {
+      const recordingId = crypto.randomUUID();
+      captures.length = 0;
+      let begun: Promise<void> = Promise.resolve();
+      /** Nothing was recorded, so nothing is kept, also when it is stored late. */
+      const discardUnrecorded = () =>
+        void begun
+          .catch(() => undefined)
+          .then(() => uploader.discard(recordingId))
+          .catch(() => undefined);
+      try {
+        const AudioContextClass =
+          (globalThis as { AudioContext?: typeof AudioContext }).AudioContext ??
+          (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        audioContext = AudioContextClass ? new AudioContextClass() : null;
+        for (const item of streams) {
+          const recorder = new MediaRecorder(item.stream, {
+            ...(mimeType ? { mimeType } : {}),
+            audioBitsPerSecond: 32_000,
+          });
+          let analyser: AnalyserNode | null = null;
+          if (audioContext) {
+            analyser = audioContext.createAnalyser();
+            analyser.fftSize = 512;
+          }
+          const capture: TrackCapture = {
+            ...item,
+            recorder,
+            analyser,
+            nextChunk: 0,
+            chunkStartedAt: 0,
+            writes: Promise.resolve(),
+          };
+          tapStream(capture);
+          captures.push(capture);
+        }
+        const recordedType = captures[0]!.recorder.mimeType || mimeType || "audio/webm";
+        watchUploads();
+        emit({ recordingId, title: options.title ?? null });
+        begun = uploader.begin({
+          workspaceId: options.workspaceId,
+          ...(options.ownerId ? { ownerId: options.ownerId } : {}),
           recordingId,
-          ...(options.purpose ? { purpose: options.purpose } : {}),
-          ...(options.title ? { title: options.title } : {}),
-          ...(options.title && options.titleSource ? { titleSource: options.titleSource } : {}),
-          ...(options.visibility ? { visibility: options.visibility } : {}),
-          startedAt: new Date().toISOString(),
-          ...(options.externalRef ? { externalRef: options.externalRef } : {}),
-          ...(options.metadata ? { metadata: options.metadata } : {}),
-          ...(options.calendarEvent ? { calendarEvent: options.calendarEvent } : {}),
-          ...(options.callApp ? { callApp: options.callApp } : {}),
-          ...(options.transcription ? { transcription: options.transcription } : {}),
-          ...ownerNameField(options.ownerName, captures),
-          tracks: captures.map((capture) => ({
-            trackNumber: capture.trackNumber,
-            source: capture.source,
-            mimeType: capture.recorder.mimeType || recordedType,
-          })),
-        },
-      });
-      lock = holdRecordingLock(recordingId);
-      startedAt = performance.now();
-      pausedAt = null;
-      pausedTotal = 0;
-      silentReopensLeft = SILENT_MICROPHONE_REOPENS;
-      for (const capture of captures) record(capture, recordingId);
+          create: {
+            recordingId,
+            ...(options.purpose ? { purpose: options.purpose } : {}),
+            ...(options.title ? { title: options.title } : {}),
+            ...(options.title && options.titleSource ? { titleSource: options.titleSource } : {}),
+            ...(options.visibility ? { visibility: options.visibility } : {}),
+            startedAt: new Date().toISOString(),
+            ...(options.externalRef ? { externalRef: options.externalRef } : {}),
+            ...(options.metadata ? { metadata: options.metadata } : {}),
+            ...(options.calendarEvent ? { calendarEvent: options.calendarEvent } : {}),
+            ...(options.callApp ? { callApp: options.callApp } : {}),
+            ...(options.transcription ? { transcription: options.transcription } : {}),
+            ...ownerNameField(options.ownerName, captures),
+            tracks: captures.map((capture) => ({
+              trackNumber: capture.trackNumber,
+              source: capture.source,
+              mimeType: capture.recorder.mimeType || recordedType,
+            })),
+          },
+        });
+        const stored = await settledWithin(begun, STORAGE_WAIT_MILLISECONDS);
+        // Discarded meanwhile, which closed its media: it must not record.
+        if (started !== attempt) {
+          discardUnrecorded();
+          return;
+        }
+        if (!stored) throw new Error(STORAGE_SLOW_MESSAGE);
+        lock = holdRecordingLock(recordingId);
+        startedAt = performance.now();
+        pausedAt = null;
+        pausedTotal = 0;
+        silentReopensLeft = SILENT_MICROPHONE_REOPENS;
+        for (const capture of captures) record(capture, recordingId);
+      } catch (error) {
+        // Discarded meanwhile: that already closed what was open.
+        if (started !== attempt) {
+          discardUnrecorded();
+          return;
+        }
+        for (const capture of captures) {
+          capture.recorder.ondataavailable = null;
+          if (capture.recorder.state !== "inactive") capture.recorder.stop();
+        }
+        cleanupMedia();
+        // Those that got no recorder yet are closed here.
+        for (const item of streams.slice(captures.length)) closeSource(item);
+        captures.length = 0;
+        lock?.release();
+        lock = null;
+        discardUnrecorded();
+        emit({ recordingId: null });
+        fail("capture_failed", errorMessage(error));
+        return;
+      }
       globalThis.document?.addEventListener("visibilitychange", onHidden);
       if (options.keepAwake !== false) {
         const wake = (
@@ -766,40 +889,49 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
 
     async stop(stopOptions = {}) {
       const recordingId = snapshot.recordingId;
+      if (
+        recordingId &&
+        selfEnding &&
+        (snapshot.state === "stopping" || snapshot.state === "failed")
+      ) {
+        // It ends by itself; the caller still gets what was saved.
+        const stopped = attempt;
+        const result = await selfEnding;
+        if (stopped !== attempt) return null;
+        return result === "saved"
+          ? await uploader.finish(recordingId, stopOptions)
+          : snapshot.upload;
+      }
       if (!recordingId || (snapshot.state !== "recording" && snapshot.state !== "paused")) {
         return snapshot.upload;
       }
+      const stopped = attempt;
       const stoppedAtMs = performance.now();
       emit({ state: "stopping", elapsedMilliseconds: elapsed() });
-      await Promise.all(
-        captures.map(
-          (capture) =>
-            new Promise<void>((done) => {
-              // A recorder its lost device stopped may still be handing over its last chunk.
-              if (capture.recorder.state === "inactive") {
-                void (capture.stopped ?? Promise.resolve()).then(done);
-                return;
-              }
-              capture.recorder.addEventListener("stop", () => done(), {
-                once: true,
-              });
-              capture.recorder.stop();
-            }),
-        ),
-      );
-      await Promise.all(captures.map((capture) => capture.writes));
-      // The live transcript finishes its last words while the upload completes.
-      stopLiveTaps();
-      const liveClosed = Promise.all(captures.map((capture) => capture.live?.close()));
-      cleanupMedia();
-      lock?.release();
-      lock = null;
-      const status = await uploader.finish(recordingId, {
-        ...stopOptions,
-        endedAt: new Date(),
-        stoppedAtMs,
-      });
-      await liveClosed.catch(() => undefined);
+      const { result, liveClosed } = await endCapture(recordingId, stoppedAtMs);
+      if (result === "discarded") return null;
+      if (result === "slow") {
+        fail("capture_failed", STORAGE_SLOW_MESSAGE);
+        return snapshot.upload;
+      }
+      let status: Awaited<ReturnType<typeof uploader.finish>>;
+      try {
+        status = await uploader.finish(recordingId, {
+          ...stopOptions,
+          endedAt: new Date(),
+          stoppedAtMs,
+        });
+      } catch (error) {
+        // What was recorded stays stored here either way. A caller that only
+        // stopped waiting leaves the upload running.
+        if (stopped === attempt) {
+          if (stopOptions.signal?.aborted) emit({ state: "stopped" });
+          else fail("upload_failed", errorMessage(error));
+        }
+        throw error;
+      }
+      await liveClosed;
+      if (stopped !== attempt) return status;
       emit({
         state: status.failed ? "failed" : "stopped",
         upload: status,
@@ -816,7 +948,10 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     },
 
     async discard() {
-      const recordingId = snapshot.recordingId;
+      const { recordingId, state } = snapshot;
+      const discarded = ++attempt;
+      discardedId = recordingId;
+      selfEnding = null;
       for (const capture of captures) {
         capture.recorder.ondataavailable = null;
         if (capture.recorder.state !== "inactive") capture.recorder.stop();
@@ -825,15 +960,18 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       cleanupMedia();
       lock?.release();
       lock = null;
-      if (recordingId) await uploader.discard(recordingId);
-      emit({
-        state: "idle",
-        recordingId: null,
-        elapsedMilliseconds: 0,
-        tracks: [],
-        upload: null,
-        live: null,
-      });
+      try {
+        if (recordingId) await uploader.discard(recordingId);
+      } catch (error) {
+        // Nothing records any more, so the recorder must not stay busy.
+        if (discarded === attempt) {
+          if (state === "starting") emitIdle();
+          else if (state !== "failed") emit({ state: "stopped" });
+        }
+        throw error;
+      }
+      // A recording started meanwhile goes on.
+      if (discarded === attempt) emitIdle();
     },
 
     async rename(title: string) {
@@ -882,6 +1020,55 @@ const STALLED_RECORDER_TIMESLICES = 6;
 
 /** How long a recorder that is let go may take to report that it stopped. */
 const RECORDER_STOP_WAIT_MILLISECONDS = 5_000;
+
+/** The same for a recorder that hands over the whole recording only when it stops. */
+const RECORDER_STOP_WAIT_WHOLE_MILLISECONDS = 30_000;
+
+/** How long this device's storage may take before the recorder stops waiting on it. */
+const STORAGE_WAIT_MILLISECONDS = 15_000;
+
+const STORAGE_SLOW_MESSAGE = "This device's storage is not responding.";
+
+/** Wait for `work`: false when it takes longer than `milliseconds`. Rejects when it does. */
+async function settledWithin(work: Promise<unknown>, milliseconds: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<boolean>((done) => {
+    timer = setTimeout(() => done(false), milliseconds);
+  });
+  try {
+    return await Promise.race([work.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Stop a recorder and wait for its last chunk, which it hands over before it
+ * reports stopped. A stalled one may never report it: after `wait` it is given
+ * up on, and anything it hands over later is dropped rather than saved out of
+ * order.
+ */
+function stopRecorder(recorder: MediaRecorder, wait: number): Promise<void> {
+  return new Promise((done) => {
+    const timer = setTimeout(() => {
+      recorder.ondataavailable = null;
+      done();
+    }, wait);
+    recorder.addEventListener(
+      "stop",
+      () => {
+        clearTimeout(timer);
+        done();
+      },
+      { once: true },
+    );
+    try {
+      recorder.stop();
+    } catch {
+      // Already stopped by its failure; the bound settles it.
+    }
+  });
+}
 
 /** Wait until the devices change (one was plugged in) or `milliseconds` pass. */
 function deviceChangeOr(milliseconds: number): Promise<void> {

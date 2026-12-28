@@ -523,11 +523,11 @@ function unresponsiveAgentFields(error: SelfhostedControlError, compute: boolean
       return {
         headline:
           "this chat's workspace machine is being moved or saved by its host and can't run commands until that finishes",
-        happened: `the workspace machine did not answer for ${waited} because its host is busy moving or saving it, which takes at most a couple of minutes before it can run again; it is not broken, so it was not restarted`,
+        happened: `the workspace machine did not answer for ${waited} because its host is busy moving or saving it, which usually takes a couple of minutes and can take up to ten; it is not broken, so it was not restarted`,
         layer: "the workspace machine's host — not your command",
         preserved: `files on the workspace machine are kept. ${command}`,
         tryNext:
-          "wait a couple of minutes, then re-run the command; if it changes state, first check whether it already took effect.",
+          "wait a couple of minutes, then re-run the command; if it is still being moved, wait again, up to about ten minutes in all. If the command changes state, first check whether it already took effect.",
       };
     case "host_unavailable":
       return {

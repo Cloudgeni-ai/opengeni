@@ -38,8 +38,10 @@ code.
 
 ## Verification
 
+Run in `compute/`, where rustup reads the pinned Rust version:
+
 ```sh
-cargo fmt --manifest-path compute/Cargo.toml -p compute-storage --check
-cargo test --manifest-path compute/Cargo.toml -p compute-storage
-cargo clippy --manifest-path compute/Cargo.toml -p compute-storage --all-targets -- -D warnings
+cargo fmt -p compute-storage --check
+cargo test -p compute-storage
+cargo clippy -p compute-storage --all-targets -- -D warnings
 ```

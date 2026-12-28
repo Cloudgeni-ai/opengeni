@@ -56,8 +56,9 @@ export async function readSessionHistoryToolIdentities(
         )
       ) as item
     from session_history_items history
+    cross join lateral (select history.item_ordered::jsonb as item offset 0) decoded
     cross join lateral jsonb_to_record(
-      case when jsonb_typeof(history.item) in ('object', 'null') then history.item else '{}'::jsonb end
+      case when jsonb_typeof(decoded.item) in ('object', 'null') then decoded.item else '{}'::jsonb end
     ) as identity(type jsonb, "callId" jsonb, call_id jsonb, id jsonb, "providerData" jsonb)
     where history.workspace_id = ${scope.workspaceId}::uuid
       and history.session_id = ${scope.sessionId}::uuid
@@ -66,7 +67,6 @@ export async function readSessionHistoryToolIdentities(
     order by history.position desc
   `,
   );
-  // The synchronized JSONB mirror has the same field values as item_ordered.
   // Decode only these fields with the original row's codec, then use the same
   // identity precedence/type checks as the full-history reader. jsonb_to_record
   // extracts them in one pass rather than detoasting a large output per field.

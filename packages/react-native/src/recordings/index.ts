@@ -11,6 +11,7 @@
 // `useRecorder` and the reading hooks come from `@opengeni/react/recordings`.
 import { useMemo } from "react";
 import { PermissionsAndroid, Platform } from "react-native";
+import { keepTimersInBackground } from "../background-timers";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { Directory, File, Paths } from "expo-file-system";
 import * as Crypto from "expo-crypto";
@@ -18,6 +19,7 @@ import { requestRecordingPermissionsAsync } from "expo-audio";
 import { fetch as expoFetch } from "expo/fetch";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { RecorderPlatform } from "@opengeni/sdk/recordings";
+import { writeFileNow } from "../write-file";
 import {
   createFileRecordingChunkStore,
   type FileRecordingChunkStore,
@@ -26,6 +28,7 @@ import {
 import { createNativeRecorder, type NativeAudioCapture } from "./native-recorder";
 import { forgetMeetingPhotos } from "../meetings/meeting-photos";
 
+export { unsentMeetingPhotos } from "../meetings/meeting-photos";
 export { readAdtsFrame, wholeAdtsFrames } from "./adts";
 export { useNativeDictation, type UseNativeDictationOptions } from "./dictation";
 export {
@@ -48,7 +51,9 @@ export {
 
 /** The native capture module, or null in a build without it (Expo Go, web). */
 export function nativeAudioCapture(): NativeAudioCapture | null {
-  return requireOptionalNativeModule<NativeAudioCapture>("OpenGeniAudioCapture");
+  const native = requireOptionalNativeModule<NativeAudioCapture>("OpenGeniAudioCapture");
+  if (native) keepTimersInBackground();
+  return native;
 }
 
 /** {@link RecordingFileSystem} on expo-file-system. */
@@ -95,7 +100,7 @@ function replaceFile(path: string, content: string | Uint8Array): void {
   const temporary = new File(`${path}.tmp`);
   if (temporary.exists) temporary.delete();
   temporary.create({ intermediates: true });
-  temporary.write(content);
+  writeFileNow(temporary, content);
   temporary.moveSync(new File(path), { overwrite: true });
 }
 

@@ -92,25 +92,26 @@ spec:
               mountPath: /opengeni-postgres-old
               readOnly: true
             {{- end }}
+            {{- /* pg_upgrade must reach every tablespace the server uses. */}}
+            {{- with .Values.postgres.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       containers:
         - name: postgres
           image: {{ $image | quote }}
           imagePullPolicy: {{ .Values.postgres.image.pullPolicy }}
+          {{- $parameters := .Values.postgres.parameters }}
           {{- with .Values.postgres.args }}
           args:
             {{- toYaml . | nindent 12 }}
+            {{- /* Last, so a parameter wins over the same flag in args. */}}
+            {{- include "opengeni.postgresParameterArgs" $parameters }}
           {{- end }}
           securityContext:
             {{- toYaml .Values.postgres.securityContext | nindent 12 }}
-          {{- with .Values.postgres.parameters }}
+          {{- if and $parameters (not .Values.postgres.args) }}
           args:
-            {{- range $name, $value := . }}
-            {{- if not (regexMatch "^[A-Za-z_][A-Za-z0-9_.]*$" $name) }}
-            {{- fail (printf "postgres.parameters key %q is not a valid PostgreSQL setting name" $name) }}
-            {{- end }}
-            - "-c"
-            - {{ printf "%s=%v" $name $value | quote }}
-            {{- end }}
+            {{- include "opengeni.postgresParameterArgs" $parameters }}
           {{- end }}
           ports:
             - name: postgres
@@ -150,6 +151,9 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            {{- with .Values.postgres.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: postgres-upgrade-script
           configMap:
@@ -161,6 +165,9 @@ spec:
         {{- if not .Values.postgres.persistence.enabled }}
         - name: data
           emptyDir: {}
+        {{- end }}
+        {{- with .Values.postgres.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
   {{- if .Values.postgres.persistence.enabled }}
   volumeClaimTemplates:

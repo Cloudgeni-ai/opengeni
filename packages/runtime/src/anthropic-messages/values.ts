@@ -15,3 +15,12 @@ export function text(value: unknown, field: string): string {
   if (typeof value !== "string") throw new AnthropicProtocolError(`Missing Claude ${field}`);
   return value;
 }
+
+/** The object a tool call's arguments hold, or null when they are not one JSON object. */
+export function toolArgumentsObject(source: string): Json | null {
+  try {
+    return object(JSON.parse(source));
+  } catch {
+    return null;
+  }
+}

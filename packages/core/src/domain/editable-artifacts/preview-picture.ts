@@ -306,8 +306,6 @@ export function documentPreviewSvg(
 
 /** Slide coordinates are EMU; the picture uses CSS pixels (9525 EMU each). */
 const EMU_PER_PIXEL = 9_525;
-/** Points to CSS pixels. */
-const PIXELS_PER_POINT = 4 / 3;
 
 function richText(
   text: PresentationArtifactRichText,
@@ -328,10 +326,9 @@ function richText(
   let total = 0;
   for (const paragraph of text.paragraphs) {
     const style = paragraph.runs.find((run) => run.text.trim())?.style ?? paragraph.runs[0]?.style;
-    const size = Math.max(
-      6,
-      Math.min(160, ((style?.fontSizeCentipoints ?? 1800) / 100) * PIXELS_PER_POINT),
-    );
+    // Despite its name the field counts hundredths of a CSS pixel, the unit the
+    // slide editor and the PowerPoint export read it in.
+    const size = Math.max(6, Math.min(160, (style?.fontSizeCentipoints ?? 1800) / 100));
     const value = paragraph.runs.map((run) => run.text).join("");
     const color = style ? rgba(style.color) : { hex: "#1f1f1f", opacity: 1 };
     const anchor =
@@ -561,7 +558,11 @@ export function presentationPreviewSvg(
   const draw = (node: PresentationArtifactEditorSceneNode) => {
     if (drawn.has(node.id) || out.length >= MAX_TEXT_ELEMENTS) return;
     drawn.add(node.id);
-    presentationNode(node, slideBox(node, byId), out);
+    // An inherited placeholder is a prompt for slide content. PowerPoint
+    // doesn't paint it on a slide, and neither does the PowerPoint export.
+    const prompt =
+      node.inherited && node.content.kind === "shape" && node.content.placeholder !== null;
+    if (!prompt) presentationNode(node, slideBox(node, byId), out);
     for (const child of ordered(node.id)) draw(child);
   };
   for (const node of ordered(null)) draw(node);

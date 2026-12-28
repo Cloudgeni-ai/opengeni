@@ -5,9 +5,11 @@
  */
 import {
   formatSecretReference,
+  PASSKEY_WHY_HERE_FIELD,
   secretNameKey,
   weakerArchiveKind,
   VaultProviderOperations,
+  type AccessGrant,
   type VaultItem,
   type VaultItemField,
   type VaultItemReferences,
@@ -21,15 +23,33 @@ import {
   type VaultItemRow,
   type VaultRow,
 } from "@opengeni/db";
+import { hasPermission } from "../../access/index";
 import { providerVaultFreshness } from "./provider-sync";
 
 /** What the caller may do beyond reading; decided by the route's grant. */
 export type VaultCallerAuthority = {
   /** `secrets:write` */
   write: boolean;
+  /** `secrets:personal`, which `secrets:write` includes: the caller's own vaults. */
+  own: boolean;
   /** Organization administration (owner or admin) on the organization */
   accountAdmin: boolean;
 };
+
+/** What a set of permissions lets its holder change in the vaults they reach. */
+export function vaultWriteAuthority(
+  grant: Pick<AccessGrant, "permissions" | "permissionMode">,
+): Pick<VaultCallerAuthority, "write" | "own"> {
+  return {
+    write: hasPermission(grant.permissions, "secrets:write", grant.permissionMode),
+    own: hasPermission(grant.permissions, "secrets:personal", grant.permissionMode),
+  };
+}
+
+/** A private vault of the caller's own: what `secrets:personal` covers. */
+export function isOwnVault(vault: Pick<VaultRow, "ownerKind" | "ownedByCaller">): boolean {
+  return vault.ownerKind === "user" && vault.ownedByCaller;
+}
 
 /** No writes at all: what a read-only link or a read-only provider vault allows. */
 export function withoutProviderWrites(
@@ -109,7 +129,8 @@ function providerAllowsAnyWrite(operations: VaultProviderOperations | null): boo
 
 export function vaultCanWrite(row: VaultRow, authority: VaultCallerAuthority): boolean {
   // Read-write connected vaults are edited through their provider (W5, OP-3).
-  if (row.mode !== "read_write" || !authority.write) return false;
+  if (row.mode !== "read_write") return false;
+  if (!authority.write && !(authority.own && isOwnVault(row))) return false;
   // A provider that reported no item writes for this vault makes it read-only here too.
   if (!providerAllowsAnyWrite(storedProviderOperations(row))) return false;
   if (row.ownerKind === "user") return row.ownedByCaller;
@@ -123,7 +144,7 @@ export function vaultCanManage(row: VaultRow, authority: VaultCallerAuthority): 
     case "organization":
       return authority.accountAdmin;
     case "user":
-      return row.ownedByCaller && authority.write;
+      return row.ownedByCaller && (authority.write || authority.own);
     case "workspace":
       return authority.write;
   }
@@ -158,6 +179,7 @@ export function toVaultSummary(
     ...(freshness ? { freshness } : {}),
     availability: row.availability,
     isDefault: row.isDefault,
+    ...(row.takesNewSecrets ? { takesNewSecrets: true } : {}),
     itemCount: Number(row.itemCount),
     canWrite: vaultCanWrite(row, authority),
     canManage: vaultCanManage(row, authority),
@@ -264,6 +286,7 @@ export function toVaultItem(row: VaultItemRow, key: Uint8Array | null): VaultIte
     const field = row.fields.find((candidate) => secretNameKey(candidate.name) === name);
     return field ? decryptOrNull(key, field.valueEncrypted) : null;
   };
+  const whyHere = textField(secretNameKey(PASSKEY_WHY_HERE_FIELD));
   const credentialId = row.type === "passkey" ? (textField("credentialid") ?? "") : "";
   const providerPasskey = row.type === "passkey" ? null : (row.providerPasskeys?.[0] ?? null);
   return {
@@ -278,6 +301,7 @@ export function toVaultItem(row: VaultItemRow, key: Uint8Array | null): VaultIte
             signCount: Number(row.passkeySignCount ?? 0),
             leasedUntil: row.passkeyLeasedUntil,
             lastUsedAt: row.lastUsedAt,
+            ...(whyHere ? { whyHere } : {}),
           }
         : providerPasskey
           ? {

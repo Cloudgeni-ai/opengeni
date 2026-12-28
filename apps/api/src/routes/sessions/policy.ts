@@ -395,6 +395,15 @@ export function registerSessionPolicyRoutes(
           outcomeUnknown: false,
           details: { code: "session_delete_active_sessions" },
         });
+      case "unfinished_automation_run":
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message:
+            "An automation's run in this chat hasn't finished. Stop the chat or wait for the run to finish, then delete it.",
+          retryable: true,
+          outcomeUnknown: false,
+          details: { code: "session_delete_unfinished_automation_run" },
+        });
       case "active_video_generations":
         throw new ApiHttpError(409, {
           code: "conflict",

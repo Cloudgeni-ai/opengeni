@@ -29,7 +29,7 @@ export const ModelLatencyModeV1 = z.enum(["standard", "priority", "fast", "ultra
 
 export const ModelCapabilitiesV1Schema = z
   .object({
-    reasoning: CapabilityStateV1Schema.extend({
+    reasoning: CapabilityStateV1Schema.safeExtend({
       efforts: z.array(ReasoningEffort),
       defaultEffort: ReasoningEffort.nullable(),
       required: z.boolean(),
@@ -54,7 +54,7 @@ export const ModelCapabilitiesV1Schema = z
       responsesWebSocket: CapabilityStateV1Schema,
       realtimeAudio: CapabilityStateV1Schema,
     }),
-    promptCaching: CapabilityStateV1Schema.extend({
+    promptCaching: CapabilityStateV1Schema.safeExtend({
       mode: z.enum(["implicit", "automatic", "none"]),
     }).optional(),
     latencyModes: z

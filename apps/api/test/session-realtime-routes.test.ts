@@ -48,6 +48,8 @@ const settings = testSettings({
   vercelAiGatewayApiKey: "gateway-test-key",
   azureLiveEndpoint: "https://voice.example.test",
   azureLiveApiKey: "synthetic-azure-key",
+  azureLiveDeployment: "live-1",
+  azureLive12Deployment: "live-12",
 });
 
 let shared: SharedTestDatabase;
@@ -56,6 +58,8 @@ let app: Hono;
 let bus: MemoryEventBus;
 const wakes: Array<{ sessionId: string; wakeRevision: number }> = [];
 let providerCalls = 0;
+/** Azure Live refuses starts with 429 while set; null leaves `Retry-After` out. */
+let azureRetryAfter: string | null | undefined;
 let providerConfigReads = 0;
 const elevenLabsMints: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
 
@@ -129,6 +133,12 @@ beforeAll(async () => {
       }
       if (request.url === "https://voice.example.test/openai/v1/live/sessions") {
         expect(request.headers.get("api-key")).toBe("synthetic-azure-key");
+        if (azureRetryAfter !== undefined) {
+          return new Response("Requests to this deployment have exceeded its limit.", {
+            status: 429,
+            headers: azureRetryAfter === null ? {} : { "retry-after": azureRetryAfter },
+          });
+        }
         return Response.json({
           transport: {
             sdp: "v=0\r\na=answer:provider-fixture\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
@@ -716,24 +726,26 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
     expect(await replay.text()).toContain("rotate with a new operation");
   });
 
-  test.each(["gpt-live-1-boulder-alpha", "opengeni-azure/gpt-live-1"])(
-    "durably completes %s and replays without a second provider call",
-    async (model) => {
-      const value = await fixture();
-      const base = `http://x/v1/workspaces/${value.workspaceId}/sessions/${value.sessionId}/realtime`;
-      const proof = {
-        operationId: crypto.randomUUID(),
-        browserInstanceId: `browser-${crypto.randomUUID()}`,
-        ownerKey: `owner-key-${crypto.randomUUID()}-${crypto.randomUUID()}`,
-        model,
-      };
-      const startedResponse = await app.request(base, {
-        method: "POST",
-        headers: value.headers,
-        body: JSON.stringify(proof),
-      });
-      const started = (await startedResponse.json()) as { mode: { id: string; version: number } };
-      const request = {
+  test.each([
+    ["59", 59],
+    [null, undefined],
+  ])("a busy provider's Retry-After (%p) reaches the client", async (header, seconds) => {
+    const value = await fixture();
+    const base = `http://x/v1/workspaces/${value.workspaceId}/sessions/${value.sessionId}/realtime`;
+    const proof = {
+      operationId: crypto.randomUUID(),
+      browserInstanceId: `browser-${crypto.randomUUID()}`,
+      ownerKey: `owner-key-${crypto.randomUUID()}-${crypto.randomUUID()}`,
+      model: "opengeni-azure/gpt-live-1.2",
+    };
+    const post = (url: string, body: unknown) =>
+      app.request(url, { method: "POST", headers: value.headers, body: JSON.stringify(body) });
+    const started = (await (await post(base, proof)).json()) as {
+      mode: { id: string; version: number };
+    };
+    azureRetryAfter = header;
+    try {
+      const refused = await post(`${base}/webrtc`, {
         realtimeId: started.mode.id,
         operationId: crypto.randomUUID(),
         browserInstanceId: proof.browserInstanceId,
@@ -741,67 +753,106 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
         expectedVersion: started.mode.version,
         expectedConnectionEpoch: 1,
         rotate: false,
-        browserActivation: "required",
         sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
         version: "v3",
-      };
-      const callsBefore = providerCalls;
-      const first = await app.request(`${base}/webrtc`, {
+      });
+      expect(refused.status).toBe(429);
+      const { error } = (await refused.json()) as { error: { details: Record<string, unknown> } };
+      expect(error.details.reason).toBe("rate_limited");
+      expect(error.details.retryAfterSeconds).toBe(seconds);
+    } finally {
+      azureRetryAfter = undefined;
+    }
+  });
+
+  test.each([
+    "gpt-live-1-boulder-alpha",
+    "opengeni-azure/gpt-live-1",
+    "opengeni-azure/gpt-live-1.2",
+  ])("durably completes %s and replays without a second provider call", async (model) => {
+    const value = await fixture();
+    const base = `http://x/v1/workspaces/${value.workspaceId}/sessions/${value.sessionId}/realtime`;
+    const proof = {
+      operationId: crypto.randomUUID(),
+      browserInstanceId: `browser-${crypto.randomUUID()}`,
+      ownerKey: `owner-key-${crypto.randomUUID()}-${crypto.randomUUID()}`,
+      model,
+    };
+    const startedResponse = await app.request(base, {
+      method: "POST",
+      headers: value.headers,
+      body: JSON.stringify(proof),
+    });
+    const started = (await startedResponse.json()) as { mode: { id: string; version: number } };
+    const request = {
+      realtimeId: started.mode.id,
+      operationId: crypto.randomUUID(),
+      browserInstanceId: proof.browserInstanceId,
+      ownerKey: proof.ownerKey,
+      expectedVersion: started.mode.version,
+      expectedConnectionEpoch: 1,
+      rotate: false,
+      browserActivation: "required",
+      sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+      version: "v3",
+    };
+    const callsBefore = providerCalls;
+    const first = await app.request(`${base}/webrtc`, {
+      method: "POST",
+      headers: value.headers,
+      body: JSON.stringify(request),
+    });
+    expect(first.status).toBe(200);
+    const answer = (await first.json()) as {
+      sdp: string;
+      connectionId: string;
+      connectionEpoch: number;
+      modeVersion: number;
+      replay: boolean;
+    };
+    expect(answer).toMatchObject({
+      sdp: "v=0\r\na=answer:provider-fixture\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+      model,
+      connectionEpoch: 1,
+      modeVersion: started.mode.version,
+      replay: false,
+    });
+    expect(providerCalls).toBe(callsBefore + 1);
+
+    const replay = await app.request(`${base}/webrtc`, {
+      method: "POST",
+      headers: value.headers,
+      body: JSON.stringify(request),
+    });
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({
+      sdp: answer.sdp,
+      connectionId: answer.connectionId,
+      replay: true,
+    });
+    expect(providerCalls).toBe(callsBefore + 1);
+
+    const activated = await app.request(
+      `${base}/${started.mode.id}/connections/${answer.connectionId}/activate`,
+      {
         method: "POST",
         headers: value.headers,
-        body: JSON.stringify(request),
-      });
-      expect(first.status).toBe(200);
-      const answer = (await first.json()) as {
-        sdp: string;
-        connectionId: string;
-        connectionEpoch: number;
-        modeVersion: number;
-        replay: boolean;
-      };
-      expect(answer).toMatchObject({
-        sdp: "v=0\r\na=answer:provider-fixture\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
-        connectionEpoch: 1,
-        modeVersion: started.mode.version,
-        replay: false,
-      });
-      expect(providerCalls).toBe(callsBefore + 1);
-
-      const replay = await app.request(`${base}/webrtc`, {
-        method: "POST",
-        headers: value.headers,
-        body: JSON.stringify(request),
-      });
-      expect(replay.status).toBe(200);
-      expect(await replay.json()).toMatchObject({
-        sdp: answer.sdp,
-        connectionId: answer.connectionId,
-        replay: true,
-      });
-      expect(providerCalls).toBe(callsBefore + 1);
-
-      const activated = await app.request(
-        `${base}/${started.mode.id}/connections/${answer.connectionId}/activate`,
-        {
-          method: "POST",
-          headers: value.headers,
-          body: JSON.stringify({
-            browserInstanceId: proof.browserInstanceId,
-            ownerKey: proof.ownerKey,
-            operationId: request.operationId,
-            expectedVersion: started.mode.version,
-            expectedConnectionEpoch: 1,
-            connectionEpoch: answer.connectionEpoch,
-          }),
-        },
-      );
-      expect(activated.status).toBe(200);
-      expect(await activated.json()).toMatchObject({
-        mode: { version: started.mode.version, connectionEpoch: 1 },
-        replay: false,
-      });
-    },
-  );
+        body: JSON.stringify({
+          browserInstanceId: proof.browserInstanceId,
+          ownerKey: proof.ownerKey,
+          operationId: request.operationId,
+          expectedVersion: started.mode.version,
+          expectedConnectionEpoch: 1,
+          connectionEpoch: answer.connectionEpoch,
+        }),
+      },
+    );
+    expect(activated.status).toBe(200);
+    expect(await activated.json()).toMatchObject({
+      mode: { version: started.mode.version, connectionEpoch: 1 },
+      replay: false,
+    });
+  });
 
   test("mints one single-use Gateway token behind the same owner and activation fences", async () => {
     const value = await fixture();
@@ -1011,7 +1062,7 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
         workspace_id: value.workspaceId,
         session_id: value.sessionId,
         position: position + 1,
-        item: shared.admin.json(item),
+        item_ordered: shared.admin.json(item),
       })}`;
     }
 

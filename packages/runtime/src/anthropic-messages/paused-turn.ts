@@ -11,11 +11,13 @@ import type { Json } from "./values";
  */
 export const ANTHROPIC_PAUSE_TURN_MAX_REQUESTS = 8;
 
-/** What a stream had received when a Steer cut it short. */
+/** What the request in progress had received when it was cut short. */
 export type AnthropicPartialMessage = {
   message?: Json | undefined;
-  blocks?: Map<number, { block: Json; stopped: boolean; item: number }> | undefined;
+  blocks?: Map<number, { block: Json; json: string; stopped: boolean; item: number }> | undefined;
   requestId?: string | undefined;
+  /** Claude reported this request's final usage. */
+  final?: boolean;
 };
 
 /**

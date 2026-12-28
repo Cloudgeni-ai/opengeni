@@ -213,6 +213,7 @@ export function useRouteSession({
     humanInput,
     sessionSeed,
     session,
+    restoredSessionId,
   };
 }
 

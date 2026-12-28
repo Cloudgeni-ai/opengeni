@@ -75,6 +75,14 @@ export async function streamText(
   bus.append("agent.message.completed", { text }, turnId);
 }
 
+/**
+ * `?opening=hold` stops the narrative after its first reply, so a test can look at a chat
+ * that no longer changes.
+ */
+function holdsOpening(): boolean {
+  return new URLSearchParams(globalThis.location?.search ?? "").get("opening") === "hold";
+}
+
 /** The hero narrative: a manager session orchestrating a worker. */
 export async function runOpsChannelScript(bus: SessionBus): Promise<void> {
   bus.setStatus("idle");
@@ -133,6 +141,7 @@ export async function runOpsChannelScript(bus: SessionBus): Promise<void> {
     turn,
     "Nothing conflicting is running. I'll spawn a worker to stand up staging for the api service — it gets the workspace environment with your cloud credentials; I'll keep narrating its progress here.",
   );
+  if (holdsOpening()) await new Promise<never>(() => {});
   await sleep(500);
 
   bus.append(

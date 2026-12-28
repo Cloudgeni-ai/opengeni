@@ -79,6 +79,20 @@ export function agentConfigDeploymentPolicy(
 }
 
 /**
+ * The longest idle time before archiving a workspace may choose: the
+ * configured maximum, never below the deployment's own standard, which is also
+ * the default, so an install that sets no maximum keeps chats no longer.
+ */
+export function sessionArchiveMaxIdleDays(
+  settings: Pick<Settings, "sessionArchiveIdleDays" | "sessionArchiveMaxIdleDays">,
+): number {
+  return Math.max(
+    settings.sessionArchiveIdleDays,
+    settings.sessionArchiveMaxIdleDays ?? settings.sessionArchiveIdleDays,
+  );
+}
+
+/**
  * Deployment half of the `code_search` decision. `available` is false when
  * the mode is off or no usable decision model is configured; workspaces then cannot
  * turn it on. `workspaceDefault` applies to workspaces without their own

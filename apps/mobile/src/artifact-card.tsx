@@ -1,5 +1,12 @@
 import type { OpenGeniText } from "@opengeni/react/messages";
-import { fontStyle, Icon, useNativeTimelineTheme } from "@opengeni/react-native/timeline";
+import {
+  fontStyle,
+  Icon,
+  pictureId,
+  SessionAvatar,
+  useKeptPicture,
+  useNativeTimelineTheme,
+} from "@opengeni/react-native/timeline";
 import type {
   ArtifactCatalogItem,
   ChatClient,
@@ -382,6 +389,10 @@ export const ArtifactThumbnail = memo(function ArtifactThumbnail({
   const imageUrl = useLoaded(imageKey, () =>
     cachedLink(imageKey!, () => client.createRetainedArtifactDownloadUrl(workspaceId, file!)),
   );
+  const image = useKeptPicture(
+    file ? pictureId(client, workspaceId, file.artifactId) : "",
+    imageUrl ?? undefined,
+  );
   const pictureKey = isEditableKind(item.kind)
     ? `${clientKey(client)}:${workspaceId}:${item.id}:${item.updatedAt}`
     : null;
@@ -439,14 +450,15 @@ export const ArtifactThumbnail = memo(function ArtifactThumbnail({
         onLive={onLive}
       />
     );
-  } else if (imageUrl) {
-    stillKey = imageUrl;
+  } else if (item.kind === "image" && image.url) {
+    stillKey = image.url;
     still = (
       <Image
-        source={{ uri: imageUrl }}
+        source={{ uri: image.url }}
         resizeMode="cover"
         onLoad={markPainted}
-        style={{ flex: 1, opacity: paintedKey === imageUrl ? 1 : 0 }}
+        onError={image.onError}
+        style={{ flex: 1, opacity: paintedKey === image.url ? 1 : 0 }}
       />
     );
   } else if (
@@ -561,7 +573,17 @@ export const ArtifactCard = memo(function ArtifactCard({
           {item.title}
         </Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-          <Icon name={ARTIFACT_KIND_ICON[item.kind]} size={13} color={c["fg-subtle"]} />
+          {item.avatar ? (
+            <SessionAvatar
+              avatar={item.avatar}
+              name={item.title}
+              workspaceId={workspaceId}
+              seed={item.id}
+              size="xs"
+            />
+          ) : (
+            <Icon name={ARTIFACT_KIND_ICON[item.kind]} size={13} color={c["fg-subtle"]} />
+          )}
           <Text
             numberOfLines={1}
             style={{ ...fontStyle(theme), flexShrink: 1, fontSize: 13, color: c["fg-muted"] }}

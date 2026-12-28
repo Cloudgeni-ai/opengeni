@@ -46,9 +46,7 @@ import {
   organizationWorkspaceInScope,
 } from "./api-key";
 import {
-  type VerifiedDelegatedHumanContext,
   delegatedHumanContexts,
-  delegatedHumanProfiles,
   delegatedHumanWorkspaceAllowed,
   resolveDelegatedHumanAccessContext,
   verifiedDelegatedHumanAuthorizationForRequest,
@@ -82,6 +80,7 @@ import {
 } from "./permission-checks";
 import { AuthenticationRequiredRefusal, ClassifiedRefusal } from "./permission-refusal";
 import { serviceInitiatorFromHeaders } from "./service-initiator";
+import { carryTurnPersonLimit } from "./turn-person";
 
 const accessContextByRequest = new WeakMap<Request, Promise<AccessContext | null>>();
 
@@ -114,32 +113,6 @@ function markAppCredentialGrants(context: AccessContext): void {
 }
 
 const canonicalLocalHumanContexts = new WeakSet<AccessContext>();
-
-/**
- * Resolve the exact verified OAuth-dispatch person and constrained live native
- * access for this raw Request. Unstamped requests (even browser cookies) fail
- * closed; callers must not fall back to a service or subject-shaped identity.
- * Uses the same request-local native resolution as requireAccessContext.
- *
- * No session, session id or managed-cookie proof is created. emailVerified is
- * forwarded only when the native profile lookup supplies it; missing is not
- * verified and must never be filled from OAuth claims, headers or metadata.
- */
-export async function requireVerifiedDelegatedHumanContext(
-  c: Context,
-  deps: AccessDeps,
-): Promise<VerifiedDelegatedHumanContext> {
-  const authorization = verifiedDelegatedHumanAuthorizationForRequest(c.req.raw);
-  if (!authorization) {
-    throw new HTTPException(401, { message: "verified delegated human authorization required" });
-  }
-  const context = await requireAccessContext(c, deps);
-  const user = delegatedHumanProfiles.get(context);
-  if (delegatedHumanContexts.get(context) !== authorization || !user) {
-    throw new HTTPException(403, { message: "delegated native person authority is unavailable" });
-  }
-  return Object.freeze({ user, subjectId: context.subjectId, authorization, context });
-}
 
 export async function requireAccessContext(c: Context, deps: AccessDeps): Promise<AccessContext> {
   let pending = accessContextByRequest.get(c.req.raw);
@@ -229,6 +202,15 @@ export async function requireFreshAccessGrant(
   const context = await resolveAccessContext(c, deps);
   if (!context) {
     throw await authenticationRequired(c, deps);
+  }
+  const inWorkspace = (candidate: AccessGrant) => candidate.workspaceId === workspaceId;
+  const agent = context.workspaceGrants.find(
+    (candidate) => inWorkspace(candidate) && candidate.principalKind === "agent_attempt",
+  );
+  if (agent) {
+    // A fresh copy of an agent's token knows nothing of its turn's person.
+    const entered = await accessContextByRequest.get(c.req.raw);
+    carryTurnPersonLimit(entered?.workspaceGrants.find(inWorkspace), agent);
   }
   return (await accessGrantAuthorization(context, deps, workspaceId, permission)).grant;
 }

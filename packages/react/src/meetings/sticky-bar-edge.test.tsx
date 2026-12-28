@@ -7,70 +7,23 @@ if (ownsDom) GlobalRegistrator.register();
   true;
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { StickyBarEdge, pinnedToTop, scrollContainerOf } = await import("./sticky-bar-edge");
+const { StickyBarColumn, StickyBarEdge } = await import("./sticky-bar-edge");
 
 afterAll(() => {
   if (ownsDom) GlobalRegistrator.unregister();
 });
 
-function rect(top: number): DOMRect {
-  return {
-    top,
-    bottom: top + 40,
-    left: 0,
-    right: 400,
-    height: 40,
-    width: 400,
-    x: 0,
-    y: top,
-  } as DOMRect;
-}
-
-/** A host scroller with 12 px of top padding, holding `bar` at `barTop` px. */
-function hostScroller(barTop: number) {
-  const scroller = document.createElement("div");
-  scroller.style.overflowY = "auto";
-  scroller.style.paddingTop = "12px";
-  const column = document.createElement("div");
-  const bar = document.createElement("div");
-  column.append(bar);
-  scroller.append(column);
-  document.body.append(scroller);
-  scroller.getBoundingClientRect = () => rect(100);
-  bar.getBoundingClientRect = () => rect(barTop);
-  return { scroller, bar };
-}
-
 describe("sticky bars that reach the window's edge", () => {
-  test("a bar finds the host's scroller, and none when the page itself scrolls", () => {
-    const { scroller, bar } = hostScroller(112);
-    expect(scrollContainerOf(bar)).toBe(scroller);
-    const loose = document.createElement("div");
-    document.body.append(loose);
-    expect(scrollContainerOf(loose)).toBeNull();
-    scroller.remove();
-    loose.remove();
-  });
-
-  test("the player's bar is pinned on the scroller's content edge, not lower in its own place", () => {
-    const pinned = hostScroller(112);
-    expect(pinnedToTop(pinned.bar, pinned.scroller)).toBe(true);
-    const inPlace = hostScroller(260);
-    expect(pinnedToTop(inPlace.bar, inPlace.scroller)).toBe(false);
-    pinned.scroller.remove();
-    inPlace.scroller.remove();
-  });
-
   test("the cover paints the page background outward from the bar, clipped to its width", async () => {
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
     await act(async () => {
       root.render(
-        <>
+        <StickyBarColumn className="flex">
           <StickyBarEdge edge="bottom" />
           <StickyBarEdge edge="top" />
-        </>,
+        </StickyBarColumn>,
       );
     });
     const bottom = host.querySelector<HTMLElement>('[data-og-sticky-edge="bottom"]');
@@ -80,6 +33,10 @@ describe("sticky bars that reach the window's edge", () => {
     expect(bottom?.style.clipPath).toBe("inset(0 0 -100vh 0)");
     expect(top?.style.clipPath).toBe("inset(-100vh 0 0 0)");
     expect(bottom?.className).toContain("pointer-events-none");
+    // The column ends the cover, and doesn't scroll itself. What is really
+    // painted is checked in test/e2e/meeting-sticky-bars.browser.e2e.ts.
+    const column = host.querySelector<HTMLElement>("[data-og-sticky-column]");
+    expect(column?.className.split(" ")).toEqual(["min-w-0", "overflow-y-clip", "flex"]);
     await act(async () => root.unmount());
     host.remove();
   });

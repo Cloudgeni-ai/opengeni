@@ -7,6 +7,7 @@ import {
 } from "@opengeni/contracts";
 import { isRecord } from "@opengeni/contracts/values";
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { BrowserControlSessionClient } from "./browser-control-client/browser-session";
 import {
   boundedBytes,
@@ -404,6 +405,45 @@ export class BrowserControlClient extends BrowserControlRequests {
       );
     }
     return data.held;
+  }
+
+  /** Browser sessions with files on the controller's machine and no browser
+   * held there. Null when the controller predates this. */
+  async storedBrowserSessions(): Promise<string[] | null> {
+    let data: unknown;
+    try {
+      data = await this.requestJson({
+        method: "GET",
+        path: "/v1/stored-browser-sessions",
+        token: this.adminToken,
+      });
+    } catch (error) {
+      if (isLegacyRouteMiss(error)) return null;
+      throw error;
+    }
+    if (!isRecord(data) || !isUuidList(data.browserSessionIds)) {
+      throw new BrowserControlProtocolError(
+        "browser controller returned malformed stored sessions",
+      );
+    }
+    return data.browserSessionIds;
+  }
+
+  /** Remove the files of browser sessions that can never be used again.
+   * Returns the ones that are gone; the rest are in use or could not go now. */
+  async removeStoredBrowserSessions(browserSessionIds: readonly string[]): Promise<string[]> {
+    const data = await this.requestJson({
+      method: "POST",
+      path: "/v1/stored-browser-sessions/remove",
+      token: this.adminToken,
+      body: { browserSessionIds },
+    });
+    if (!isRecord(data) || !isUuidList(data.removed)) {
+      throw new BrowserControlProtocolError(
+        "browser controller returned a malformed removal receipt",
+      );
+    }
+    return data.removed;
   }
 
   async endComputerSession(
@@ -843,4 +883,8 @@ export class BrowserControlClient extends BrowserControlRequests {
       ),
     });
   }
+}
+
+function isUuidList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((id) => z.uuid().safeParse(id).success);
 }

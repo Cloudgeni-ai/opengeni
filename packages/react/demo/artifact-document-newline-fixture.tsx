@@ -1,5 +1,5 @@
 import { Document } from "@opengeni/artifact-tool/reference";
-import { DocumentEditor } from "@opengeni/react/artifacts/document";
+import { DocumentEditor, DocumentProjectionEditor } from "@opengeni/react/artifacts/document";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -50,4 +50,38 @@ export function remountDocumentNewlineEditor(): void {
     }),
   );
   host.root = root;
+}
+
+/** Browser-only acceptance fixture for fitting a wide table to its pane. */
+export function mountDocumentTable(
+  target: HTMLElement,
+  { rows, columnWidthsPt }: { rows: string[][][]; columnWidthsPt: number[] },
+): void {
+  const widthPt = columnWidthsPt.reduce((sum, width) => sum + width, 0);
+  createRoot(target).render(
+    createElement(DocumentProjectionEditor, {
+      layout: "continuous",
+      projection: {
+        revision: 1,
+        page: {
+          widthPt: 612,
+          heightPt: 792,
+          marginTopPt: 72,
+          marginRightPt: 72,
+          marginBottomPt: 72,
+          marginLeftPt: 72,
+        },
+        blocks: [
+          {
+            kind: "table",
+            id: "table",
+            rows: rows.map((row) =>
+              row.map((runs) => runs.map((text) => ({ text, style: { fontSizePt: 11 } }))),
+            ),
+            style: { columnWidthsPt, widthPt },
+          },
+        ],
+      },
+    }),
+  );
 }

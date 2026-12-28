@@ -157,6 +157,12 @@ describe("one live connection per owner and verified account", () => {
     await reconnect({ grantedScopes: ["read"], accountIdentityKey: KEY });
     await reconnect({ grantedScopes: ["read", "write"], accountIdentityKey: KEY });
     expect(await generation()).toBe(start);
+    // A token refresh stores the provider's own list, which names "openid"; a
+    // sign-in leaves it out. More access must not read as a narrower grant.
+    await shared.admin`
+      update connections set granted_scopes = '["read", "openid"]'::jsonb where id = ${created.id}`;
+    await reconnect({ grantedScopes: ["read", "write"], accountIdentityKey: KEY });
+    expect(await generation()).toBe(start);
     // Fewer scopes, an unverified writer and another account are authority changes.
     await reconnect({ grantedScopes: ["write"], accountIdentityKey: KEY });
     expect(await generation()).toBe(start + 1);

@@ -1,5 +1,16 @@
-import { AnthropicStreamInterruptedError } from "./errors";
+import { AnthropicProtocolError, AnthropicStreamInterruptedError } from "./errors";
 import { type Json, object } from "./values";
+
+function parsedEvent(data: string[]): Json {
+  let value: unknown;
+  try {
+    value = JSON.parse(data.join("\n"));
+  } catch {
+    // The parser's own message can quote the provider's text.
+    throw new AnthropicProtocolError("Claude sent a stream event that was not valid JSON");
+  }
+  return object(value);
+}
 
 /** UTF-8 and SSE boundaries are independent of network chunks. */
 export async function* anthropicSse(
@@ -32,7 +43,9 @@ export async function* anthropicSse(
           timer = setTimeout(
             () =>
               reject(
-                new AnthropicStreamInterruptedError("Claude stream timed out waiting for data"),
+                new AnthropicStreamInterruptedError("Claude stream timed out waiting for data", {
+                  idleTimeoutMs,
+                }),
               ),
             idleTimeoutMs,
           );
@@ -47,11 +60,27 @@ export async function* anthropicSse(
         const line = buffer.slice(0, newline).replace(/\r$/, "");
         buffer = buffer.slice(newline + 1);
         if (line === "") {
-          if (data.length) yield object(JSON.parse(data.join("\n")));
+          if (data.length) yield parsedEvent(data);
           data = [];
         } else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
       }
-      if (chunk.done) break;
+      if (chunk.done) {
+        // The connection can close right after the last event, without the
+        // blank line that ends it. A whole event still counts; one cut off
+        // midway is a dropped connection, which the caller reports.
+        const line = buffer.replace(/\r$/, "");
+        if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+        if (data.length) {
+          let last: Json | undefined;
+          try {
+            last = parsedEvent(data);
+          } catch {
+            /* Cut off midway. */
+          }
+          if (last) yield last;
+        }
+        break;
+      }
     }
   } finally {
     // A terminal rejection must not wait on untrusted transport cleanup.

@@ -235,6 +235,22 @@ export function resolveModelProviderForTurn(
 }
 
 /**
+ * True for a provider whose requests carry only the reasoning its model
+ * declares: a workspace's or organization's own OpenAI-compatible endpoint, and
+ * Bedrock's Chat Completions route. An effort such a model does not offer is
+ * fitted when the request is built instead of failing.
+ */
+export function providerSendsDeclaredReasoning(
+  provider: Pick<ResolvedModelProvider, "kind" | "api" | "bedrock">,
+): boolean {
+  return (
+    provider.kind === "direct-compatible-workspace" ||
+    provider.kind === "direct-compatible-organization" ||
+    (Boolean(provider.bedrock) && provider.api === "chat")
+  );
+}
+
+/**
  * The requested model cannot start new work: it is retired from new selection
  * or absent from the configured catalog. Callers that own a durable refusal
  * (for example a scheduled occurrence) record it instead of failing blindly.

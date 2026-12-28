@@ -48,6 +48,29 @@ for (const initialLoad of [true, false]) {
   });
 }
 
+test("an edit made just before the page closes is saved in a request that outlives it", async () => {
+  const base = fakeClient({});
+  const saves: { text: string; keepalive: boolean }[] = [];
+  const client = fakeClient({
+    saveComposerDraft: async (workspaceId, sessionId, request, options) => {
+      saves.push({ text: request.text, keepalive: options?.keepalive === true });
+      return await base.saveComposerDraft(workspaceId, sessionId, request);
+    },
+  });
+  const hook = await renderHook(
+    () => useComposer(SESSION_ID, { client, workspaceId: WORKSPACE_ID }),
+    undefined,
+  );
+  try {
+    await actRun(() => hook.result.current.setValue("Just typed"));
+    await actRun(() => void window.dispatchEvent(new Event("pagehide")));
+    expect(saves).toEqual([{ text: "Just typed", keepalive: true }]);
+  } finally {
+    await hook.unmount();
+  }
+  expect(saves).toHaveLength(1);
+});
+
 test("draft recovery preserves a concurrent control error", async () => {
   let failRead = true;
   const base = fakeClient({});

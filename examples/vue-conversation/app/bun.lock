@@ -5,7 +5,7 @@
     "": {
       "name": "@opengeni/example-vue-conversation",
       "dependencies": {
-        "@opengeni/sdk": "1.1.0",
+        "@opengeni/sdk": "6.48.0",
         "vue": "3.5.43",
       },
       "devDependencies": {
@@ -41,11 +41,11 @@
 
     "@noble/hashes": ["@noble/hashes@1.8.0", "", {}, "sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A=="],
 
-    "@opengeni/connect": ["@opengeni/connect@1.1.0", "", {}, "sha512-W7aIKiB4ZKaGTj3PlRoV9sE424d33o4OwsXvuVj2mRozxF7Nqj1ZOEUqg8B0N6tBw6I6sStJGP0PGlQkPWtRSA=="],
+    "@opengeni/connect": ["@opengeni/connect@6.48.0", "", {}, "sha512-Y9++9vquGbVmdilPW6xAcWotqTRtwoBsbZLDik/1fg+aalJLl/b52nT7HhRnf0yby4fmmDaqHBaXf16cq1d6nA=="],
 
-    "@opengeni/contracts": ["@opengeni/contracts@1.1.0", "", { "dependencies": { "@noble/hashes": "^1.8.0", "yaml": "2.9.0", "zod": "^4.2.1" } }, "sha512-5LpQkVaxYrRiou9+g2Xb6TtzwbjfOOulZ6pLpWxCpOiJ9A3m6k1xal42rOqeNcSwUpUZT3Reo6GqsUPR7e/wqg=="],
+    "@opengeni/contracts": ["@opengeni/contracts@6.48.0", "", { "dependencies": { "@noble/hashes": "^1.8.0", "entities": "^7.0.1", "yaml": "2.9.0", "zod": "^4.2.1" } }, "sha512-teR/bEFDu8XJ3FdAH7oO0EYOH+pUqDy4fb0ZPMasfUnilmlSV/awMpGfSVWOwBzfVk3Gvn5U99ZK/nqY+Qb6jQ=="],
 
-    "@opengeni/sdk": ["@opengeni/sdk@1.1.0", "", { "dependencies": { "@opengeni/connect": "1.1.0", "@opengeni/contracts": "1.1.0" } }, "sha512-u5w8DvORuFqmNuYQMONNET8Uu9IkLNqKKqMpv/VlOvmZfS+L5TBDlMCF+jmrqkq2mfXkixltGQdXOzITc+PuWQ=="],
+    "@opengeni/sdk": ["@opengeni/sdk@6.48.0", "", { "dependencies": { "@opengeni/connect": "6.48.0", "@opengeni/contracts": "6.48.0" } }, "sha512-WSormamsUQluGbJxYoWtrVIsU/lPvco6MS6cxYh0QJNjkS9l7fH7sDI/s3qqGCkZkvXHhtJsXlKuA09iXX5WQQ=="],
 
     "@oxc-project/types": ["@oxc-project/types@0.156.0", "", {}, "sha512-1Duyg48TdJNdyhEB8Xn1L36bT9Pv6GUtlKjHxOys8xkaF/rQq3XJE+bAurSK/AgIz5mGFsb77cn9Pb20+WCScw=="],
 

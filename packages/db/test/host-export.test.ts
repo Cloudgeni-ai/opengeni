@@ -20,6 +20,7 @@ import {
   submitHumanPromptInTransaction,
   withWorkspaceSubjectSessionActivityRls,
   resumeHostExportConsumer,
+  rewindHostExportConsumer,
   type HostExportKind,
 } from "../src/index";
 import postgres from "postgres";
@@ -758,5 +759,70 @@ describe("durable host export (real PostgreSQL)", () => {
         limit: 10_000,
       }),
     ).toBeGreaterThan(0);
+  });
+
+  test("an operator can rewind a consumer to any cursor that is still retained", async () => {
+    const consumer = { kind: "session_event", consumerId: "host-test-rewind" } as const;
+    await registerHostExportConsumer(exporter.db, consumer);
+    const { grant, session } = await createStartedSession("rewind");
+    const drain = async (consumerId: string) => {
+      const events: HostEventExportBatch["events"] = [];
+      for (;;) {
+        const batch = await claim("session_event", consumerId);
+        if (!batch) return events;
+        events.push(...batch.events);
+        const { leaseToken } = batch;
+        await acknowledgeHostExportBatch(exporter.db, { ...consumer, consumerId, leaseToken });
+      }
+    };
+    const checkpoint = async () =>
+      (await getHostExportConsumerStatus(exporter.db, consumer))!.checkpoint;
+    const append = async (text: string) =>
+      (
+        await appendSessionEvents(app.db, grant.workspaceId!, session.id, [
+          { type: "agent.message.completed", payload: { text } },
+        ])
+      )[0]!.id;
+
+    await drain(consumer.consumerId);
+    const sent = [await append("first"), await append("second"), await append("third")];
+    const delivered = await drain(consumer.consumerId);
+    expect(delivered.map(({ event }) => event.id)).toEqual(sent);
+
+    // Back to just after the first event: the two later ones are sent again.
+    await rewindHostExportConsumer(exporter.db, {
+      ...consumer,
+      checkpoint: delivered[0]!.cursor,
+    });
+    expect(await checkpoint()).toBe(delivered[0]!.cursor);
+    expect((await drain(consumer.consumerId)).map(({ event }) => event.id)).toEqual(sent.slice(1));
+
+    // A cursor the outbox never handed out is refused, and nothing moves.
+    const latest = await checkpoint();
+    expect(latest).toBe(delivered[2]!.cursor);
+    await expect(
+      rewindHostExportConsumer(exporter.db, {
+        ...consumer,
+        checkpoint: String(BigInt(latest) + 1n),
+      }),
+    ).rejects.toMatchObject({
+      cause: { message: "requested host export cursor has not been allocated" },
+    });
+
+    // So is one whose rows are gone. Every consumer has to be past them first.
+    await drain("host-test-events");
+    await pruneHostExportOutbox(exporter.db, { ...consumer, graceSeconds: 0, limit: 10_000 });
+    const pruned = (await getHostExportConsumerStatus(exporter.db, consumer))!.prunedThrough;
+    expect(pruned).toBe(latest);
+    await expect(
+      rewindHostExportConsumer(exporter.db, {
+        ...consumer,
+        checkpoint: delivered[0]!.cursor,
+      }),
+    ).rejects.toMatchObject({
+      cause: { message: "requested host export cursor is no longer retained" },
+    });
+    expect(await checkpoint()).toBe(latest);
+    await retireHostExportConsumer(exporter.db, consumer);
   });
 });

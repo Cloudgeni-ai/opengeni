@@ -40,9 +40,22 @@ stored.
 
 Install Bun (the repository's `.bun-version`), PostgreSQL clients compatible with
 your server, restic 0.17 or newer, and `flock`. The independent container image
-includes them; build `docker/backup.Dockerfile` or pin a digest from the **Backup
-image** workflow's `backup-image-receipt`. Published images currently target Linux
-amd64 and PostgreSQL 18 clients, which also dump and restore PostgreSQL 17 and
+includes them. It is published as `ghcr.io/cloudgeni-ai/opengeni-backup`, tagged
+`sha-<commit>` with the commit it was built from; pick the newest tag on its
+[package page](https://github.com/Cloudgeni-ai/opengeni/pkgs/container/opengeni-backup).
+Pin the digest that this prints on its `Digest:` line:
+
+```bash
+docker buildx imagetools inspect ghcr.io/cloudgeni-ai/opengeni-backup:sha-<commit>
+```
+
+The images built from commits `43f408a3ac`, `de5f3ce075`, `b547b72658` and
+`6a6751197e` (20 to 24 December 2026) cannot start, so an installation that uses one
+makes no backups. Replace it with a newer image, then check that a `run` and a
+`verify` succeed.
+
+You can also build `docker/backup.Dockerfile` yourself. Published images currently
+target Linux amd64 and PostgreSQL 18 clients, which also dump and restore PostgreSQL 17 and
 older servers; a newer server major requires a compatible build using
 `--build-arg POSTGRES_MAJOR=<major>`. Do not guess a tag from the application chart
 version: the operator image publishes independently.
@@ -136,15 +149,19 @@ snapshots; give each installation its own value if several share one repository.
 {
   "name": "opengeni",
   "service": "application",
+  "streams": 6,
   "orderedTables": [
     {
       "table": "public.session_content_blobs",
       "key": ["workspace_id", "session_id", "created_at", "digest"]
     },
-    { "table": "public.session_events", "key": ["workspace_id", "session_id", "sequence"] },
+    {
+      "table": "public.session_events",
+      "key": ["workspace_id", "session_id", "sequence"]
+    },
     {
       "table": "public.session_history_items",
-      "key": ["workspace_id", "session_id", "position"]
+      "key": ["workspace_id", "session_id", "position", "id"]
     }
   ]
 }
@@ -155,9 +172,36 @@ and deleted a whole session at a time when its content is archived. Order a tabl
 only by a key that leads with the columns of an existing btree index and identifies
 each row: the rows then stream from the index, sorting at most the rows that share
 the index's leading columns. Without such an index PostgreSQL has to sort the
-whole table, which spills it to the database server's temporary disk. Names are
+whole table, which spills it to the database server's temporary disk. A key that
+does not identify each row lets rows with equal keys come out in a different order
+from run to run, so their chunks look new; end such a key with a unique column (the
+run says when no unique index lies within the key). Names are
 `schema.table` in lower-case identifiers. Reading in index order costs the
 database more random reads than a sequential dump, so a run can take longer.
+
+A large table read in index order is limited by the latency of those random reads,
+not by the disk's throughput. The database's `streams` (1 to 32, default 1) splits
+each ordered table's key range at sampled key values into many ranges and reads up
+to `streams` ranges at once, across all its ordered tables, each in its own
+connection inside the same exported snapshot, and joins them back in key order.
+The stored file is byte for byte what one stream would store, so it changes neither
+what a night adds nor how a restore works. Each waiting range holds at most 64 MiB
+in the runner before its read is paused. Splitting needs every key column to be
+`NOT NULL` (a row with a NULL key would fall outside every range); a table with a
+nullable key column is read in one stream, and the run says so. So is a table whose
+sampled boundaries would take more than its share of the 64 MiB plan (very long key
+values). Key values and column names travel as their bytes in the database's
+encoding, through psql's input rather than files, so no sampled value is written to
+disk.
+
+The run holds `ACCESS SHARE` on its ordered tables from the snapshot to the end, as
+`pg_dump` holds it on every table it dumps. DDL that needs `ACCESS EXCLUSIVE` (most
+`ALTER TABLE`s) on an ordered table waits for that, and every later query on the
+table queues behind the DDL, so give migrations a `lock_timeout`. A range read that
+finds such DDL queued fails the run at once instead of queueing behind it (the DDL
+would otherwise wait on the run forever), which ends the held transaction and lets
+the DDL proceed; the next run stores the night. The archive's `pg_dump` waits at
+most 60 seconds for each table lock for the same reason.
 
 Changing `orderedTables` needs no migration: each run records what it stored. Runs
 stored before a table was ordered keep their full archive and stay restorable.
@@ -184,9 +228,10 @@ command/Job failures; the runner does not add a notification receiver or public 
 endpoint. `list` works even when a backup is stale. None of these commands require
 the application to be up.
 
-Tool error output can contain connection details, so the runner reports only the
-failing tool and its exit status. Set `OPENGENI_BACKUP_DIAGNOSTICS=1` to see the
-tools' own error output while investigating.
+When restic fails, the runner reports its message with passwords and storage keys
+removed. Other tools' error output can contain connection details, so for them it
+reports only the tool and its exit status. Set `OPENGENI_BACKUP_DIAGNOSTICS=1` to see
+the tools' own unredacted error output while investigating.
 
 ## Retention and safety
 

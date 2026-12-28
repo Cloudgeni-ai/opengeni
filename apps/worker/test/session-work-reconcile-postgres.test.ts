@@ -201,19 +201,18 @@ async function appendCompactionFailure(sessionId: string) {
   await shared.admin`
     with target as (
       select session.account_id, session.workspace_id, session.id as session_id,
-        session.last_sequence + 1 as sequence,
+        cursor.last_sequence + 1 as sequence,
         (select turn.id from session_turns turn
           where turn.session_id = session.id and turn.finished_at is not null
           order by turn.finished_at desc, turn.position desc, turn.created_at desc limit 1) as turn_id
-      from sessions session where session.id = ${sessionId}
-    ), appended as (
-      insert into session_events (account_id, workspace_id, session_id, turn_id, sequence, type, payload)
-      select account_id, workspace_id, session_id, turn_id, sequence, 'turn.failed',
-        '{"code":"context_compaction_failed","retryable":false}'::jsonb
-      from target returning session_id, sequence
+      from sessions session
+      join session_event_cursors cursor on cursor.session_id = session.id
+      where session.id = ${sessionId}
     )
-    update sessions set last_sequence = appended.sequence
-    from appended where sessions.id = appended.session_id`;
+    insert into session_events (account_id, workspace_id, session_id, turn_id, sequence, type, payload)
+    select account_id, workspace_id, session_id, turn_id, sequence, 'turn.failed',
+      '{"code":"context_compaction_failed","retryable":false}'::jsonb
+    from target`;
 }
 
 function services(

@@ -18,6 +18,7 @@ import {
   type Database,
 } from "./database";
 import { listSelfOrganizationMemberships } from "./organization-membership-lifecycle";
+import { othersPrivateSlackChatIds } from "./sessions/private-slack";
 
 type Scope = {
   accountId: string;
@@ -30,6 +31,8 @@ type Scope = {
   automationWorkspaceIds?: readonly string[];
   automationSharedWorkspaces?: boolean;
 };
+
+const UNTITLED_CHAT = "Untitled chat";
 
 async function personalAutomationWorkspaceId(
   db: Database,
@@ -263,7 +266,7 @@ function grouping(groupBy: InsightsUsageQuery["groupBy"]) {
     payer: sql`payload->>'payer'`,
     workspace: sql`payload->>'workspaceName'`,
     project: sql`coalesce(payload->>'projectName','Unfiled chats')`,
-    rootSession: sql`coalesce(payload->>'rootTitle','Untitled chat')`,
+    rootSession: sql`coalesce(payload->>'rootTitle',${UNTITLED_CHAT}::text)`,
     person: sql`coalesce(payload->>'personName','Service')`,
     schedule: sql`coalesce(payload->>'scheduleName',case when payload->>'scheduleId' is null then 'Interactive' else 'Unavailable schedule' end)`,
     // agentName is set only for agents the caller may see (migration 1564).
@@ -541,6 +544,17 @@ export async function readInsightsUsage(
   numericTree(payload);
   const series = payload.series as Array<{ start: string }>;
   for (const point of series) point.start = new Date(point.start).toISOString();
+  if (query.groupBy === "rootSession") {
+    const chats = (
+      payload.groups as Array<{ key: string; kind: string; label: string; workspaceId?: string }>
+    ).flatMap((row) =>
+      row.kind === "item" && row.workspaceId
+        ? [{ row, workspaceId: row.workspaceId, sessionId: row.key.replace(/^item:/, "") }]
+        : [],
+    );
+    const hidden = await othersPrivateSlackChatIds(db, input.accountId, chats);
+    for (const chat of chats) if (hidden.has(chat.sessionId)) chat.row.label = UNTITLED_CHAT;
+  }
   return {
     ...payload,
     scope:
@@ -820,7 +834,15 @@ export async function readInsightsCalls(
           "base64url",
         )
       : null;
+  const hidden = await othersPrivateSlackChatIds(
+    db,
+    input.accountId,
+    selected.flatMap(({ workspaceId, sessionId, sessionTitle }) =>
+      sessionId !== null && sessionTitle !== null ? [{ workspaceId, sessionId }] : [],
+    ),
+  );
   for (const call of selected) {
+    if (call.sessionId !== null && hidden.has(call.sessionId)) call.sessionTitle = null;
     call.occurredAt = new Date(call.occurredAt).toISOString();
     call.processingGeography ??= null;
   }

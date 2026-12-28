@@ -1,5 +1,6 @@
 import { errorMessage } from "@opengeni/contracts/values";
 import { z } from "zod";
+import { namingSetting } from "../settings/env-values";
 import { memoizedSettingsJson } from "../settings/json-cache";
 import type { Settings } from "../settings/schema";
 import { ModelCostClass, ModelNote } from "./cost-classes";
@@ -22,7 +23,9 @@ function parseModelCostPolicyJsonOnce(raw: string): Record<string, ModelCostClas
       cause: error,
     });
   }
-  return z.record(z.string().min(1), ModelCostClass).parse(parsed);
+  return namingSetting("OPENGENI_MODEL_COST_POLICY_JSON", () =>
+    z.record(z.string().min(1), ModelCostClass).parse(parsed),
+  );
 }
 
 export function parseModelNotesJson(raw: string): Record<string, string> {
@@ -34,7 +37,9 @@ export function parseModelNotesJson(raw: string): Record<string, string> {
       cause: error,
     });
   }
-  return z.record(z.string().min(1), ModelNote).parse(parsed);
+  return namingSetting("OPENGENI_MODEL_NOTES_JSON", () =>
+    z.record(z.string().min(1), ModelNote).parse(parsed),
+  );
 }
 
 /** Alias → canonical id per effective OpenRouter catalog, keyed by its source text. */

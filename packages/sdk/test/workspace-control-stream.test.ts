@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { OpenGeniStreamError } from "../src/errors";
 import { streamWorkspaceControlEvents } from "../src/workspace-control-stream";
 import type { WorkspaceControlEvent } from "../src/types";
 
@@ -71,6 +72,85 @@ describe("streamWorkspaceControlEvents", () => {
     release();
     expect((await pending).value?.sequence).toBe(2);
     expect(states).toEqual(["connecting", "live"]);
+  });
+
+  test("a failed reconciliation closes its connection before the stream reconnects", async () => {
+    const cancelled: number[] = [];
+    let opens = 0;
+    let opened = 0;
+    let reconciliations = 0;
+    for await (const value of streamWorkspaceControlEvents(
+      {
+        openStream: async () => {
+          const attempt = ++opens;
+          if (attempt === 2) return streamOf(event(2));
+          return new ReadableStream<Uint8Array>({ cancel: () => void cancelled.push(attempt) });
+        },
+      },
+      {
+        reconnectDelayMs: 1,
+        reconnectJitterRatio: 0,
+        onOpen: () => {
+          opened += 1;
+        },
+        beforeLive: () => {
+          reconciliations += 1;
+          if (reconciliations === 1) throw new TypeError("fetch failed");
+        },
+      },
+    )) {
+      expect(value.sequence).toBe(2);
+      break;
+    }
+    expect(opens).toBe(2);
+    expect(cancelled).toEqual([1]);
+    expect(opened).toBe(2);
+  });
+
+  test("a reconciliation that always fails waits longer each time, then gives up", async () => {
+    let opens = 0;
+    const reconciledAt: number[] = [];
+    const generator = streamWorkspaceControlEvents(
+      { openStream: async () => (++opens, streamOf(event(2))) },
+      {
+        reconnectDelayMs: 20,
+        maxReconnectDelayMs: 80,
+        reconnectJitterRatio: 0,
+        maxReconnectAttempts: 3,
+        beforeLive: () => {
+          reconciledAt.push(performance.now());
+          throw opens > 6 ? new Error("retried forever") : new TypeError("fetch failed");
+        },
+      },
+    );
+    const failure = await generator.next().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(OpenGeniStreamError);
+    expect(opens).toBe(4);
+    // Lower bounds only: a slow machine can lengthen a wait, never shorten it.
+    expect(reconciledAt[2]! - reconciledAt[1]!).toBeGreaterThan(35);
+    expect(reconciledAt[3]! - reconciledAt[2]!).toBeGreaterThan(70);
+  });
+
+  test("going live restores the full reconnect budget", async () => {
+    // Every other connection fails to reconcile, each time after a live one.
+    let opens = 0;
+    const seen: number[] = [];
+    for await (const value of streamWorkspaceControlEvents(
+      { openStream: async () => streamOf(event(Math.ceil(++opens / 2))) },
+      {
+        reconnectDelayMs: 1,
+        maxReconnectDelayMs: 2,
+        maxReconnectAttempts: 1,
+        beforeLive: () => {
+          if (opens % 2 === 1) throw new TypeError("fetch failed");
+        },
+      },
+    )) {
+      seen.push(value.sequence);
+      if (seen.length === 3) break;
+    }
+    expect(seen).toEqual([1, 2, 3]);
+    expect(opens).toBe(6);
   });
 
   test("a cursor-only frame moves the cursor past events this reader cannot see", async () => {

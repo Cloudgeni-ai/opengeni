@@ -1,4 +1,4 @@
-import { isGitHubGatewayApprovalId, listTurnGitHubGatewayApprovals } from "@opengeni/db";
+import { isGitHubGatewayApprovalId } from "@opengeni/db";
 import { CodemodeAttemptDispatcher } from "../../codemode-dispatcher";
 import {
   githubGatewayApproval,
@@ -13,6 +13,7 @@ import {
 } from "../../programmatic-approvals";
 import type { RunAgentTurnResult } from "../../types";
 import { interactionInterventionRequestsForPause } from "../interaction-pause";
+import { handOverWaitToSteer } from "../waiting-steer";
 import {
   attachPendingUpdatesBeforePreparingModelInput,
   prepareHistoryWithStartupPhase,
@@ -26,6 +27,7 @@ export async function resumeStoredWork(run: TurnStream): Promise<RunAgentTurnRes
   const {
     input,
     db,
+    bus,
     control,
     attempt,
     eventing,
@@ -34,6 +36,7 @@ export async function resumeStoredWork(run: TurnStream): Promise<RunAgentTurnRes
     humanInputResume,
     attachPendingUpdatesAfterOpenSuffix,
     agent,
+    storedWorkReads,
   } = run.deps;
   // Recover committed waits/results before any model dispatch, including crash replacement.
   // A new attempt uses its own signed caller; origin provenance never changes.
@@ -52,18 +55,14 @@ export async function resumeStoredWork(run: TurnStream): Promise<RunAgentTurnRes
     trigger.type === "user.approvalDecision"
       ? (trigger.payload as { approvalId: string }).approvalId
       : undefined,
+    () => storedWorkReads.codemodeApprovals.take(),
     async () => {
       eventing.preparedTools?.startDeferredPreparation?.();
       await eventing.toolPreparationReady;
       return eventing.codemodeDispatcher;
     },
   );
-  const gatewayRequests = await listTurnGitHubGatewayApprovals(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: run.activeTurnId,
-  });
+  const gatewayRequests = await storedWorkReads.gatewayApprovals.take();
   run.codemodeContinuationNote =
     [
       programmaticContinuationNote(codemodeOperations),
@@ -119,9 +118,22 @@ export async function resumeStoredWork(run: TurnStream): Promise<RunAgentTurnRes
     },
   });
   if (openSuffixResume.action === "cancelled") {
-    return claimedResult({ status: "cancelled" });
+    return claimedResult({ status: "cancelled", exitReason: "open_calls_resume_refused" });
   }
   if (openSuffixResume.action === "requires_action") {
+    // One of several answers arrived: its call ran and the turn waits again. A
+    // waiting Steer replaces that wait, as it does for a new one.
+    const steered = await handOverWaitToSteer(db, bus, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: run.activeTurnId,
+    });
+    if (steered) {
+      control.turnMetricOutcome = "cancelled";
+      control.activityStatus = "idle";
+      return claimedResult({ status: "idle" });
+    }
     control.activityStatus = "requires_action";
     return claimedResult({ status: "requires_action" });
   }
@@ -137,7 +149,7 @@ export async function resumeStoredWork(run: TurnStream): Promise<RunAgentTurnRes
         }),
     }))
   ) {
-    return claimedResult({ status: "cancelled" });
+    return claimedResult({ status: "cancelled", exitReason: "pending_updates_refused" });
   }
   return undefined;
 }

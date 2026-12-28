@@ -14,10 +14,14 @@ import {
 } from "./object-storage-fixture";
 import { errorMessage } from "@opengeni/contracts/values";
 
-// Pinned by digest so the test stack does not change under CI with each
-// PostgreSQL minor or pgvector release.
+// Pinned by digest so the test stack does not change under CI with each new
+// release, and so that every image may come from the mirror (test-image.ts).
 const TEST_POSTGRES_IMAGE =
   "pgvector/pgvector:0.8.6-pg18-bookworm@sha256:2ba9ca5f2e7daa0f0e7723cba1ee9167bab54efd3640516a44ac1a928dd67e7a";
+const TEST_NATS_IMAGE =
+  "nats:2-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523";
+const TEST_TEMPORAL_IMAGE =
+  "temporalio/auto-setup:1.28@sha256:d4cdc015d667ab5ccc3c6d1221a8792f4603c62378313db9391e47f0cb367305";
 
 export type TestServices = {
   projectName: string;
@@ -418,8 +422,8 @@ function testServiceImages(options: {
 }): Record<string, string> {
   return {
     postgres: TEST_POSTGRES_IMAGE,
-    nats: "nats:2-alpine",
-    ...((options.temporal ?? true) ? { temporal: "temporalio/auto-setup:1.28" } : {}),
+    nats: TEST_NATS_IMAGE,
+    ...((options.temporal ?? true) ? { temporal: TEST_TEMPORAL_IMAGE } : {}),
     ...((options.objectStorage ?? false) ? { garage: GARAGE_FIXTURE_IMAGE } : {}),
   };
 }
@@ -736,7 +740,7 @@ function composeYaml(
       retries: 40
 
   nats:
-    image: nats:2-alpine
+    image: ${TEST_NATS_IMAGE}
     pull_policy: never
     command: ["-m", "8222"]
     ports:
@@ -746,7 +750,7 @@ function composeYaml(
 ${
   options.temporal
     ? `  temporal:
-    image: temporalio/auto-setup:1.28
+    image: ${TEST_TEMPORAL_IMAGE}
     pull_policy: never
     # pg_isready can briefly report healthy during the official Postgres
     # image's temporary initialization server, immediately before that server

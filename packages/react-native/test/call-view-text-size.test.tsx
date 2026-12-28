@@ -16,6 +16,7 @@ import { registerDom, renderComponent } from "../../react/test/render-hook";
  */
 let fontScale = 1;
 const openedSettings: string[] = [];
+const announced: string[] = [];
 type Style = { fontSize?: number };
 function flatten(style: unknown): Style {
   if (Array.isArray(style)) return Object.assign({}, ...style.map(flatten));
@@ -78,6 +79,9 @@ mock.module("react-native", () => ({
       { "aria-label": props.accessibilityLabel, disabled: props.disabled, onClick: props.onPress },
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
     ),
+  AccessibilityInfo: {
+    announceForAccessibility: (words: string) => void announced.push(words),
+  },
   Linking: {
     openSettings: async () => void openedSettings.push("settings"),
   },
@@ -277,6 +281,43 @@ describe("call screen at accessibility text sizes", () => {
     for (const label of [labels.mute, labels.speaker, labels.end]) {
       expect(wordsFit(textOf(root, label), COLUMN_LABEL)).toBe(true);
     }
+    await unmount();
+  });
+});
+
+describe("a call a busy voice service makes wait", () => {
+  test("says so in place of the status, once, and End cancels it", async () => {
+    announced.length = 0;
+    let ended = 0;
+    let retryAt: number | null = Date.now() + 58_000;
+    const waiting = () =>
+      call({ busy: { retryAt }, end: async () => void (ended += 1), speaker: ended === 0 });
+    const view = (value: NativeRealtimeCall) =>
+      createElement(OpenGeniNativeCallView, { call: value, title: "Ny samtale", labels });
+    const { container, rerender, unmount } = await renderComponent(view(waiting()));
+    const root = container as HTMLElement;
+    const status = () =>
+      root
+        .querySelector('[data-testid="opengeni-call-status"]')
+        ?.textContent?.replaceAll("\u00a0", " ");
+    expect(status()).toBe("Voice calls are busy.\nTrying again in about 60 s");
+    // A new time, or none, changes what is shown but isn't read out again.
+    retryAt = Date.now() + 31_000;
+    await rerender(view(waiting()));
+    expect(status()).toBe("Voice calls are busy.\nTrying again in about 35 s");
+    retryAt = null;
+    await rerender(view(waiting()));
+    expect(status()).toBe("Voice calls are busy.\nTrying again…");
+    expect(announced).toEqual(["Voice calls are busy. Trying again…"]);
+    await act(async () =>
+      root.querySelector<HTMLButtonElement>(`button[aria-label="${labels.end}"]`)!.click(),
+    );
+    expect(ended).toBe(1);
+    await rerender(view(call({ busy: { retryAt: null }, phase: "reconnecting" })));
+    expect(status()).toBe("Voice calls are busy.\nReconnecting…");
+    await rerender(view(call({ phase: "active" })));
+    expect(root.textContent).not.toContain("busy");
+    expect(announced).toHaveLength(2);
     await unmount();
   });
 });

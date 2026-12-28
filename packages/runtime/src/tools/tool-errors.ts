@@ -18,6 +18,7 @@ import {
   renderRoutingMutationOutcomeUnknownToolResult,
 } from "../sandbox";
 import { SynchronousCommandOutcomeUnknownError } from "../sandbox/errors";
+import { isUncertainConnectorActionError } from "./connector-action-hooks";
 import {
   createToolFailureLoopGuard,
   installToolFailureLoopGuard,
@@ -60,7 +61,7 @@ export function mcpToolErrorOutput(error: unknown): {
     (isRoutingMutationOutcomeUnknownError(error)
       ? renderRoutingMutationOutcomeUnknownToolResult(error)
       : null) ??
-    (isIntegrationInvocationOutcomeUnknownError(error)
+    (isIntegrationInvocationOutcomeUnknownError(error) || isUncertainConnectorActionError(error)
       ? `The tool outcome is uncertain. Do not retry automatically; check the provider before a new attempt. Error: ${exactErrorMessage(error)}`
       : null) ??
     `An error occurred while running the tool. Please try again. Error: ${exactErrorMessage(error)}`;

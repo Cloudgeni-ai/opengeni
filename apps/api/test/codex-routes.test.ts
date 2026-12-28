@@ -440,6 +440,23 @@ describe("codex connect routes", () => {
     });
   }
 
+  test("a JSON null body is a 400, not a crash", async () => {
+    for (const [method, path] of [
+      ["POST", "connect/poll"],
+      ["PATCH", "accounts/00000000-0000-4000-8000-000000000001"],
+    ] as const) {
+      const res = await app().request(`/v1/workspaces/${WS_A}/codex/${path}`, {
+        method,
+        headers: {
+          authorization: await bearer(WS_A, ["connections:write"]),
+          "content-type": "application/json",
+        },
+        body: "null",
+      });
+      expect([path, res.status]).toEqual([path, 400]);
+    }
+  });
+
   test("connect/poll rejects a state minted for a different workspace", async () => {
     mockDevice({
       usercode: () => json({ device_auth_id: "dev_1", user_code: "ABCD-1234", interval: "5" }),

@@ -23,6 +23,13 @@ export function slackInstallFeedback(reason: string | null): {
       description: "Allow Opengeni in Slack to finish connecting your workspace.",
       retryable: true,
     };
+  if (reason === "browser_mismatch")
+    return {
+      title: "This Slack setup was started by someone else",
+      description:
+        "It was started in another browser, or this browser is signed in to Opengeni as a different person, so nothing was connected. Sign in as yourself and connect again.",
+      retryable: true,
+    };
   return {
     title: "Slack setup did not finish",
     description:

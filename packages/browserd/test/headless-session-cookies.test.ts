@@ -168,11 +168,14 @@ describe("private headless session-cookie state", () => {
         expect(String(error)).not.toContain(secret);
       }
     }
+    let malformed: unknown;
     try {
       decodeHeadlessSessionCookies(Buffer.from(`{"value":"${secret}"`));
     } catch (error) {
-      expect(String(error)).not.toContain(secret);
+      malformed = error;
     }
+    expect(malformed).toBeInstanceOf(Error);
+    expect(String(malformed)).not.toContain(secret);
   });
   test("checks restored host/path/partition attributes instead of accepting silent cookie conversion", async () => {
     await expect(

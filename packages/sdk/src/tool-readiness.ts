@@ -33,7 +33,12 @@ export class OpenGeniToolCallError extends Error {
   }
 }
 
-/** A catalog refresh invalidated the single-use approval capability for this call. */
+/**
+ * The person has to approve again: a catalog refresh invalidated the
+ * single-use approval capability for this call, or (`reason`
+ * `"account_changed"`) a different account was connected after the call was
+ * shown, and nothing was approved.
+ */
 export class OpenGeniToolReapprovalRequiredError extends Error {
   readonly code = "tool_reapproval_required" as const;
   readonly retryable = false;
@@ -43,9 +48,12 @@ export class OpenGeniToolReapprovalRequiredError extends Error {
     readonly previousCatalogDigest: string,
     readonly catalogDigest: string,
     readonly identity: ToolGatewayIdentity,
+    readonly reason: "catalog_changed" | "account_changed" = "catalog_changed",
   ) {
     super(
-      "The workspace tool catalog changed after approval. Request a new approval for the refreshed tool identity and retry with the same operation ID.",
+      reason === "account_changed"
+        ? "The account connected to this tool changed after it was shown, so nothing was approved. Show the tool with its current account and ask for approval again."
+        : "The workspace tool catalog changed after approval. Request a new approval for the refreshed tool identity and retry with the same operation ID.",
     );
     this.name = "OpenGeniToolReapprovalRequiredError";
   }

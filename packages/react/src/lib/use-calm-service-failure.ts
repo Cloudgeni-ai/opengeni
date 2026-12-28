@@ -5,6 +5,7 @@ import {
   isTransientServiceFailure,
   SERVICE_UPDATING_CALM_WINDOW_MS,
 } from "./transient-retry";
+import { listenToPage } from "./page-listener";
 
 /**
  * Whether `error` is currently calm. The window starts when a transient error
@@ -156,11 +157,11 @@ function subscribe(onChange: () => void): () => void {
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
     return () => undefined;
   }
-  window.addEventListener("online", onChange);
-  window.addEventListener("offline", onChange);
+  const stopOnline = listenToPage(window, "online", onChange);
+  const stopOffline = listenToPage(window, "offline", onChange);
   return () => {
-    window.removeEventListener("online", onChange);
-    window.removeEventListener("offline", onChange);
+    stopOnline();
+    stopOffline();
   };
 }
 

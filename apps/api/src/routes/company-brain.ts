@@ -5,7 +5,7 @@ import {
   COMPANY_BRAIN_INSPECTOR_DEFAULT_LIMIT,
   COMPANY_BRAIN_INSPECTOR_MAX_LIMIT,
   CompanyBrainContextReceiptPage,
-  CompanyBrainKnowledgeProposalPage,
+  type CompanyBrainKnowledgeProposalPage,
   CompanyBrainOkfPackage,
   WORKSPACE_STATE_KNOWLEDGE_SAMPLE_LIMIT,
   type WorkspaceInstructionPolicyRevision,
@@ -24,7 +24,6 @@ import {
   getWorkspaceInstructionPolicyRevision,
   inspectCompanyBrainContextReceipts,
   listActivatedCompanyBrainPolicyRevisionIds,
-  listCompanyBrainKnowledgeProposals,
   listCompanyBrainPreferenceGuidance,
   listCompanyProfile,
   listWorkspaceInstructionPolicyRevisions,
@@ -54,6 +53,14 @@ const inspectorQuery = z
   .refine((value) => !(value.attemptId && value.cursor), {
     message: "attemptId cannot be combined with cursor",
   });
+
+const NO_KNOWLEDGE_PROPOSALS: CompanyBrainKnowledgeProposalPage = {
+  proposals: [],
+  truncatedForCount: false,
+  truncatedForResponseBytes: false,
+  // The size of this answer itself.
+  responseBytes: 95,
+};
 
 type ReceiptCursor = { createdAt: string; id: string };
 
@@ -284,10 +291,12 @@ export function registerCompanyBrainRoutes(app: Hono, deps: ApiRouteDeps): void 
     return context.json(response);
   });
 
+  // A public SDK call that hosts may still make. Change proposals belonged to
+  // the first Knowledge store, whose tables go; nothing makes them any more.
   app.get(`${base}/knowledge-proposals`, async (context) => {
     const workspaceId = context.req.param("workspaceId");
-    const grant = await requireAccessGrant(context, deps, workspaceId, "documents:search");
-    const parsed = parseRequestQuery(
+    await requireAccessGrant(context, deps, workspaceId, "documents:search");
+    parseRequestQuery(
       z.coerce
         .number()
         .int()
@@ -297,12 +306,7 @@ export function registerCompanyBrainRoutes(app: Hono, deps: ApiRouteDeps): void 
       context.req.query("limit"),
       { status: 400, message: "invalid proposal limit" },
     );
-    const response = await listCompanyBrainKnowledgeProposals(deps.db, {
-      workspaceId,
-      subjectId: grant.subjectId,
-      limit: parsed,
-    });
     context.header("cache-control", "private, no-store");
-    return context.json(CompanyBrainKnowledgeProposalPage.parse(response));
+    return context.json(NO_KNOWLEDGE_PROPOSALS);
   });
 }

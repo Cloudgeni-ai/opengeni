@@ -38,6 +38,7 @@ import {
   KnowledgeSourceSyncZeroInteger,
   ScheduledTaskActionKind,
   ScheduledTaskRunStatus,
+  ScheduledTaskRunSteerOutcome,
   ScheduledTaskTriggerType,
 } from "./schedule";
 import {
@@ -438,6 +439,8 @@ export const ScheduledTaskRun = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() 
     scheduledAt: primitives.nullableString,
     firedAt: primitives.string,
     sessionId: primitives.nullableUuid,
+    /** The run worked in a chat that has since been deleted. Absent otherwise. */
+    sessionDeleted: z.literal(true).optional(),
     triggerEventId: primitives.nullableUuid,
     actionKind: ScheduledTaskActionKind.default("agent_turn"),
     knowledgeSyncRunId: KnowledgeSourceSyncUuid.nullable().default(null),
@@ -457,6 +460,8 @@ export const ScheduledTaskRun = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() 
     admissionRefusal: ScheduledTaskAdmissionRefusal.nullable().optional(),
     /** Event runs only: the trigger and events that caused the run. */
     eventOccurrence: ScheduledTaskRunEventOccurrence.nullable().optional(),
+    /** Only for an automation that interrupts its chat: what this run did there. */
+    steerOutcome: ScheduledTaskRunSteerOutcome.optional(),
     /**
      * Read-time: this dispatched run's own turn is waiting on a person (a tool
      * approval or structured question) since `since`; `expiresAt` is when the

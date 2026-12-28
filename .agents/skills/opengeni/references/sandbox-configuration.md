@@ -55,19 +55,18 @@ Verify exact backend names and options in current code before documenting them.
 
 ## Docker Sandbox Setup
 
-Current local development expects the Docker sandbox image to be built before real sandbox runs:
-
-```bash
-docker build -f docker/sandbox.Dockerfile -t opengeni-sandbox:local .
-```
-
-The Docker backend is usually configured by:
+Local development uses the `local` backend by default. To run local sandboxes in Docker, set this in `.env` and start with `bun run dev`:
 
 ```bash
 OPENGENI_SANDBOX_BACKEND=docker
-OPENGENI_DOCKER_IMAGE=opengeni-sandbox:local
 # OPENGENI_DOCKER_EXPOSED_PORTS=3000,8080
 ```
+
+`bun run dev` builds the sandbox image, sets `OPENGENI_DOCKER_IMAGE`, and connects sandboxes to the Compose network that object storage is on. On Linux Docker Engine it also publishes the route sandboxes use to reach the API. The manual startup steps in `docs/local-development.md` do none of this, so use them only with the `local` backend.
+
+If `OPENGENI_SANDBOX_BACKEND` is unset, `bun run dev` uses `local`, but a process started on its own falls back to `docker`.
+
+Docker sandboxes need a running Docker daemon. Without one, `bun run dev` on Linux or WSL2 switches to native infrastructure and the `local` backend, where agent commands run directly on the machine. Set `OPENGENI_DEV_BACKEND=docker` to make it stop instead.
 
 Inspect `docker/sandbox.Dockerfile` for what the agent can use. The current image is infrastructure-oriented: Terraform, Checkov, Azure CLI, GitHub CLI, git, jq, curl, shell utilities, rclone/FUSE support, and an askpass helper for GitHub credentials. Do not promise these tools unless the Dockerfile still installs them.
 
@@ -153,17 +152,19 @@ Always trace resource flow end to end:
 
 ## Object Storage For File Mounts
 
-Opengeni uses object storage for uploaded bytes. The API and browser use the host-visible endpoint. Sandboxes often need a different endpoint because `127.0.0.1` inside a container points at the container, not the host. Local/self-contained modes usually use `s3-compatible` MinIO. Production modes should use `azure-blob`, `aws-s3`, or `gcs`.
+Opengeni uses object storage for uploaded bytes. The API and browser use the host-visible endpoint. Sandboxes often need a different endpoint because `127.0.0.1` inside a container points at the container, not the host. Fresh local setups use `s3-compatible` Garage. Existing native MinIO data keeps MinIO; with Docker, MinIO is used only when `OPENGENI_OBJECT_STORAGE_FIXTURE=minio` is set, and Docker sandboxes then reach it at `http://minio:9000`. Production modes should use `azure-blob`, `aws-s3`, or `gcs`.
 
-Typical local shape:
+Typical local shape for Docker sandboxes:
 
 ```bash
-OPENGENI_OBJECT_STORAGE_ENDPOINT=http://127.0.0.1:9000
-OPENGENI_OBJECT_STORAGE_SANDBOX_ENDPOINT=http://host.docker.internal:9000
+OPENGENI_OBJECT_STORAGE_ENDPOINT=http://127.0.0.1:3900
+OPENGENI_OBJECT_STORAGE_SANDBOX_ENDPOINT=http://garage:3900
 OPENGENI_OBJECT_STORAGE_BUCKET=opengeni-files
 OPENGENI_OBJECT_STORAGE_ACCESS_KEY_ID=...
 OPENGENI_OBJECT_STORAGE_SECRET_ACCESS_KEY=...
 ```
+
+`garage` resolves only on the Compose network, which `bun run dev` sets through `OPENGENI_DOCKER_NETWORK`. With the `local` backend, `bun run dev` gives sandboxes the host endpoint instead. Do not use `host.docker.internal` here: it does not resolve in sandboxes on Linux Docker Engine.
 
 When debugging file mounts, verify:
 

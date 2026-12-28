@@ -1,5 +1,5 @@
 import type { SessionEvent, SessionEventType } from "@opengeni/contracts";
-import { type SQL, and, asc, eq, gt, isNull, notInArray, sql } from "drizzle-orm";
+import { type SQL, and, asc, eq, gt, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, rawRows, withRlsContext, withSessionActivityRlsContext } from "../database";
 import { fromPostgresLosslessJson } from "../lossless-json";
@@ -463,7 +463,29 @@ export async function purgeArchivedSessionContent(
   await withSessionActivityRlsContext(
     db,
     { accountId: scope.accountId, workspaceId: scope.workspaceId },
-    async (scoped) =>
+    async (scoped) => {
+      // The bundle holds the moved answers now, and the rows that named their
+      // files are gone (codemode-answer-files.ts). A database restored to before
+      // that still names the objects, so they keep the 35 days a replaced
+      // archive has (1999), but never longer than their own time.
+      const files = schema.sessionCodemodeAnswerFiles;
+      const compared = and(
+        eq(files.workspaceId, scope.workspaceId),
+        eq(files.sessionId, scope.sessionId),
+        isNotNull(files.comparedAt),
+      );
+      await scoped
+        .update(files)
+        .set({
+          keepObjectUntil: sql`least(${files.expiresAt}, clock_timestamp() + interval '840 hours')`,
+        })
+        .where(compared);
+      await scoped.delete(files).where(compared);
+      // Technical events that were only compared are in the bundle, and a
+      // restore never brings their rows back. Moved ones stay in their files.
+      await scoped.execute(sql`delete from session_event_files
+        where workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid
+          and compared_at is not null and moved_at is null`);
       await scoped
         .update(schema.sessions)
         .set({ contentArchivePurgedAt: new Date() })
@@ -474,7 +496,8 @@ export async function purgeArchivedSessionContent(
             eq(schema.sessions.contentArchiveState, "archived"),
             isNull(schema.sessions.contentArchivePurgedAt),
           ),
-        ),
+        );
+    },
   );
   return { deleted, complete: true, nextTable: 0 };
 }

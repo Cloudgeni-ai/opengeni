@@ -142,6 +142,8 @@ function safeReturnPath(value: string | undefined): string {
   try {
     const url = new URL(value, "https://opengeni.invalid");
     if (url.origin !== "https://opengeni.invalid") return "/";
+    // Normalizing can change where a path starts, so check the result too.
+    if (url.pathname.startsWith("//")) return "/";
     url.searchParams.delete(ENTRA_SSO_RETURN_PARAMETER);
     return `${url.pathname}${url.search}`;
   } catch {

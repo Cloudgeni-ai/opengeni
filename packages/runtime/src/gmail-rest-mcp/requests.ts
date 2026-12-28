@@ -1,4 +1,5 @@
 import { boundedPageSize, optionalString } from "./arguments";
+import { GmailRestProviderError } from "./errors";
 
 export function addPagination(
   url: URL,
@@ -34,4 +35,14 @@ export async function boundedMap<T, R>(
     }),
   );
   return output;
+}
+
+/** A listed item's details, or null when it was deleted after the list was read. */
+export async function unlessDeleted<T>(read: Promise<T>): Promise<T | null> {
+  try {
+    return await read;
+  } catch (error) {
+    if (error instanceof GmailRestProviderError && error.status === 404) return null;
+    throw error;
+  }
 }

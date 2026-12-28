@@ -434,9 +434,24 @@ export function databaseUrlUser(databaseUrl: string): string | null {
   return databaseUrlCredentials(databaseUrl)?.user || null;
 }
 
-/** True for a PostgreSQL authentication failure, including under nested causes. */
+/**
+ * How PgBouncer refuses a login's SCRAM password: a protocol violation with
+ * this text, where PostgreSQL answers `invalid_password`.
+ */
+const POOLER_AUTHENTICATION_FAILURE = {
+  code: "08P01",
+  message: "SASL authentication failed",
+} as const;
+
+/** True for a refused login password, including under nested causes. */
 export function isDatabaseAuthenticationFailure(error: unknown): boolean {
   for (const record of errorChain(error)) {
+    if (
+      record.code === POOLER_AUTHENTICATION_FAILURE.code &&
+      record.message === POOLER_AUTHENTICATION_FAILURE.message
+    ) {
+      return true;
+    }
     for (const key of ["code", "sqlState", "sqlstate"] as const) {
       if (record[key] === DATABASE_AUTHENTICATION_FAILURE_SQLSTATE) return true;
     }

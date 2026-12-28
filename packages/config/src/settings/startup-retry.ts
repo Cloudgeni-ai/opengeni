@@ -1,4 +1,5 @@
 import { delay } from "./env-values";
+import { isInvalidConnectionSetting } from "../connection-url";
 import type { Settings } from "./schema";
 
 export type StartupRetryOptions = {
@@ -13,11 +14,18 @@ export type StartupRetryOptions = {
     delayMs: number;
     error: unknown;
   }) => void;
+  /**
+   * Called every `waitingReportMs` while one attempt is still pending. A client
+   * that keeps connecting on its own (NATS does) never fails an attempt, so
+   * `onRetry` alone would leave the operator without a word.
+   */
+  onWaiting?: (event: { label: string; waitedMs: number }) => void;
+  waitingReportMs?: number;
 };
 
 export function startupRetryOptions(
   settings: Settings,
-): Required<Omit<StartupRetryOptions, "onRetry" | "shouldRetry">> {
+): Required<Pick<StartupRetryOptions, "attempts" | "initialDelayMs" | "maxDelayMs">> {
   return {
     attempts: settings.startupDependencyRetryAttempts,
     initialDelayMs: settings.startupDependencyRetryInitialDelayMs,
@@ -35,9 +43,13 @@ export async function retryStartupDependency<T>(
   const maxDelayMs = Math.max(initialDelayMs, Math.floor(options.maxDelayMs ?? 5000));
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      return await operation();
+      return await reportWhilePending(label, operation, options);
     } catch (error) {
-      if (attempt >= attempts || options.shouldRetry?.(error) === false) {
+      if (
+        attempt >= attempts ||
+        isInvalidConnectionSetting(error) ||
+        options.shouldRetry?.(error) === false
+      ) {
         throw error;
       }
       const delayMs = Math.min(maxDelayMs, initialDelayMs * 2 ** (attempt - 1));
@@ -46,4 +58,27 @@ export async function retryStartupDependency<T>(
     }
   }
   throw new Error(`unreachable startup retry state for ${label}`);
+}
+
+const DEFAULT_WAITING_REPORT_MS = 15_000;
+
+async function reportWhilePending<T>(
+  label: string,
+  operation: () => Promise<T>,
+  options: StartupRetryOptions,
+): Promise<T> {
+  const { onWaiting } = options;
+  if (!onWaiting) return await operation();
+  const startedAt = performance.now();
+  const timer = setInterval(
+    () => onWaiting({ label, waitedMs: Math.round(performance.now() - startedAt) }),
+    Math.max(1, options.waitingReportMs ?? DEFAULT_WAITING_REPORT_MS),
+  );
+  // Reporting must not keep a process alive that would otherwise exit.
+  timer.unref?.();
+  try {
+    return await operation();
+  } finally {
+    clearInterval(timer);
+  }
 }

@@ -82,6 +82,14 @@ export async function setActiveSandbox(
       if (Number(session.active_epoch) !== input.expectedEpoch) {
         return { swapped: false, pointer: null, refusal: "epoch_changed" };
       }
+      // Then the event cursor, which the session update below writes. An agent
+      // moving its own turn locks that turn and attempt first, and a stream-delta
+      // append holds the cursor while it waits for them.
+      await scopedDb.execute(sql`
+        select 1 from session_event_cursors
+        where workspace_id = ${input.workspaceId} and session_id = ${input.sessionId}
+        for update
+      `);
       if (input.targetSandboxId !== null) {
         if (input.subjectId) {
           await setSubjectRlsContext(scopedDb, input.subjectId);

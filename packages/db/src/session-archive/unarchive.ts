@@ -1,5 +1,6 @@
 import { SESSION_ARCHIVE_STOP_REASON } from "@opengeni/contracts";
 import { type SQL, and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { setDecisionCardsArchivedInTransaction } from "../decision-cards/write";
 import * as schema from "../schema";
 import {
   type Database,
@@ -130,6 +131,11 @@ export async function unarchiveSession(
                 isNull(schema.sessions.contentArchiveState),
               ),
             );
+          await setDecisionCardsArchivedInTransaction(tx, {
+            workspaceId: scope.workspaceId,
+            sessionIds: live,
+            archived: false,
+          });
         }
         if (stored.length > 0) {
           await tx

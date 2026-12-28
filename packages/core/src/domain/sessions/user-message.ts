@@ -32,7 +32,6 @@ import {
   type UpdateSessionMcpServerCredentialsInput,
   WorkspaceControlBusyError,
   getSessionModelGate,
-  getSessionTurn,
   getWorkspaceControlEvent,
   runIdempotentPersistenceTransaction,
   submitHumanPromptInTransaction,
@@ -55,24 +54,6 @@ import {
   canonicalConfiguredModel,
 } from "./model-policy";
 import { type MessageDelivery, repositoryRemovedHttpError } from "./request-values";
-
-export async function requireQueuedTurnForApi(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  turnId: string,
-): Promise<SessionTurn> {
-  const turn = await getSessionTurn(db, workspaceId, turnId);
-  if (!turn || turn.sessionId !== sessionId) {
-    throw new HTTPException(404, { message: "session turn not found" });
-  }
-  if (turn.status !== "queued") {
-    throw new HTTPException(409, {
-      message: `turn is ${turn.status}; only queued turns can be changed`,
-    });
-  }
-  return turn;
-}
 
 /**
  * Appends a `user.message` to an existing session and enqueues the resulting

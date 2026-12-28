@@ -4,6 +4,7 @@ import { z } from "zod";
 import { knowledgeOriginalFileAsset } from "./knowledge-entries";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 import { toPostgresLosslessJson, toPostgresLosslessText } from "./lossless-json";
+import { nestedPostgresMessage, nestedPostgresSqlState } from "./persistence-errors";
 
 const Identity = z.object({
   accountId: z.uuid(),
@@ -38,6 +39,34 @@ async function prepare(
     );
     return row?.result;
   });
+}
+
+/** Another run of the same document has claimed its preparation since. */
+export function isKnowledgeDocumentPreparationSuperseded(error: unknown): boolean {
+  return (
+    nestedPostgresSqlState(error) === "40001" &&
+    nestedPostgresMessage(error) === "Document preparation lease changed"
+  );
+}
+
+const ORIGINAL_UNAVAILABLE = new Set([
+  "Document original changed or is unavailable",
+  "Document original unavailable",
+  "Document original is no longer authorized",
+  "Document source was withdrawn during processing",
+]);
+
+/** What to tell a person when the database refused or lost a preparation; null for other errors. */
+export function knowledgeDocumentPreparationFailure(error: unknown): string | null {
+  const reason = nestedPostgresMessage(error);
+  if (reason === "Document preparation lease expired")
+    return "Reading this file took too long. Try again.";
+  if (reason && ORIGINAL_UNAVAILABLE.has(reason))
+    return "The original file is no longer available, or access to it was removed.";
+  // The database's own words, and the query itself, say nothing to a person.
+  return reason || (error instanceof Error && error.message.startsWith("Failed query:"))
+    ? "The file's text could not be saved. Try again."
+    : null;
 }
 
 /** Internal adapter for an existing, authorized Document indexing obligation.

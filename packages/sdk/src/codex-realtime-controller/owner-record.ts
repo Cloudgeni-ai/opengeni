@@ -39,7 +39,7 @@ export type CodexRealtimeOwnerStorage = Pick<Storage, "getItem" | "setItem" | "r
 
 /** Canonical browser-owner storage namespace for a public realtime model. */
 export function sessionRealtimeOwnerStorageNamespace(model: SessionRealtimeModel): string {
-  if (model === "opengeni-azure/gpt-live-1") return "azure-live-owner";
+  if (model.startsWith("opengeni-azure/")) return "azure-live-owner";
   if (model.startsWith("opengeni-openai/") || model.startsWith("workspace-openai/")) {
     return "gpt-live-owner";
   }

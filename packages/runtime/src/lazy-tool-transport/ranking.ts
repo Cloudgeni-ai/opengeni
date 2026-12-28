@@ -23,6 +23,7 @@ import {
 import { FUSION_DEPTH } from "./constants";
 import { LazyToolLookup } from "./lookup";
 import { type GenericSearchMarker, type SearchDecision, isFunctionTool } from "./markers";
+import { namedAccountCopies, namedFirst } from "./named-account";
 import { STRONGEST_PER_REQUEST, interleave, searchClauses, searchUnits } from "./names";
 
 /** Ranks the searchable tools for a query, by name, words, meaning and the decision model. @internal */
@@ -81,10 +82,18 @@ export abstract class LazyToolRanking extends LazyToolLookup {
       .strongMatches(query)
       .filter(isFunctionTool)
       .map((t) => t.name);
-    const strongest = index
-      .strongestMatches(query, STRONGEST_PER_REQUEST)
-      .filter(isFunctionTool)
-      .map((t) => t.name);
+    const ofNamedAccounts = this.namedAccountCopies(query, pool.filter(isFunctionTool));
+    const strongest = [
+      ...new Set(
+        index
+          .strongestMatches(query, STRONGEST_PER_REQUEST)
+          .filter(isFunctionTool)
+          .flatMap((t) => {
+            const copies = ofNamedAccounts(t.name);
+            return copies.length ? copies : [t.name];
+          }),
+      ),
+    ];
     // Either integration setup tool brings the other. A search that names an
     // integration the person can connect also loads the Connect card tool and
     // names that integration plainly, so the card is the next call. Tools that
@@ -124,7 +133,18 @@ export abstract class LazyToolRanking extends LazyToolLookup {
       : await this.meaningRankings(pool.filter(isFunctionTool), query, signal);
     const ranked = await this.rankedSearch(
       rawArguments,
-      { catalog, index, query, limit, named, near, onlyNames, strongest, meaning },
+      {
+        catalog,
+        index,
+        query,
+        limit,
+        named,
+        near,
+        onlyNames,
+        strongest,
+        meaning: meaning?.map((ranking) => namedFirst(ranking, ofNamedAccounts)),
+        ofNamedAccounts,
+      },
       setupFor,
       signal,
     );
@@ -145,18 +165,32 @@ export abstract class LazyToolRanking extends LazyToolLookup {
     };
   }
 
+  /** The same tool on the accounts a search names, when it names some of a connector's several. */
+  private namedAccountCopies(query: string, pool: readonly { name: string }[]) {
+    const references = this.mcpToolReferences();
+    return namedAccountCopies(
+      query,
+      this.connectedAccounts?.() ?? new Map(),
+      pool.map((tool) => tool.name),
+      (name) => references.get(name)?.toolName ?? name.slice(name.lastIndexOf("__") + 2),
+    );
+  }
+
   /**
    * Finish a decided search when its call is accepted: name the person's
-   * other connected accounts (once per turn), note tools every request
+   * other connected accounts (once per turn), say which of its tools their
+   * account may not use yet, note tools every request
    * already carries, and record what it loaded and showed for later searches.
    * Loading one account's tools by exact name (after browsing a group, say)
    * names the other accounts too, as a ranked search reaching that account does.
    */
   private commitSearch({ result, query, names }: SearchDecision): GenericSearchMarker {
     const accounts = this.connectedAccountsNotice(result);
+    const missing = this.missingAccessNotice(result);
+    const noted = accounts ? this.withNotice(result, "connectedAccounts", accounts) : result;
     return this.remembered(
       this.withAlreadyAvailable(
-        accounts ? this.withNotice(result, "connectedAccounts", accounts) : result,
+        missing ? this.withNotice(noted, "missingAccess", missing) : noted,
         query,
         names,
       ),
@@ -222,6 +256,7 @@ export abstract class LazyToolRanking extends LazyToolLookup {
       strongest: readonly string[];
       /** Each unit's meaning ranking, when one answered in time. */
       meaning: readonly (readonly string[])[] | undefined;
+      ofNamedAccounts: (name: string) => readonly string[];
     },
     setupFor: (chosen: readonly string[]) => Promise<string[]>,
     signal?: AbortSignal,
@@ -230,10 +265,13 @@ export abstract class LazyToolRanking extends LazyToolLookup {
     const clauses = searchClauses(query);
     const units = searchUnits(query);
     const keywordRanking = (clause: string, depth: number) =>
-      index
-        .rank(clause, depth)
-        .filter(isFunctionTool)
-        .map((t) => t.name);
+      namedFirst(
+        index
+          .rank(clause, depth)
+          .filter(isFunctionTool)
+          .map((t) => t.name),
+        search.ofNamedAccounts,
+      ).slice(0, depth);
     // Each request's keyword ranking fused with its sentences' meaning
     // rankings, when meaning answered: what is loaded without a selector.
     const fused = meaning

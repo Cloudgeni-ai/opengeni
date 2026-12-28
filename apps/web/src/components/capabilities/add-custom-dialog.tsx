@@ -21,8 +21,6 @@ import {
   type CapabilityFormState,
 } from "@opengeni/react/app/lib/capabilities";
 
-export const ADD_CUSTOM_CATALOG_KINDS = ["mcp"] as const;
-
 /**
  * Legacy catalog creation is now MCP-only. Skills, Plugins, OpenAPI, and
  * GraphQL sources have dedicated immutable preview-before-install flows.

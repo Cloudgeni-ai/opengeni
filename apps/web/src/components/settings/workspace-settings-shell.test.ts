@@ -76,7 +76,9 @@ mock.module("@opengeni/react/app/app-context", () => ({
   }),
 }));
 
+const { defaultParseSearch } = await import("@tanstack/react-router");
 mock.module("@tanstack/react-router", () => ({
+  defaultParseSearch,
   Link: ({
     children,
     to,
@@ -126,6 +128,7 @@ const {
   workspaceSettingsSectionFromSearch,
 } = await import("./workspace-settings-shell");
 const { useSettingsPlaceLabel, useSettingsPlaceTabs } = await import("./settings-places");
+const { rememberPageBeforeSettings } = await import("@/lib/settings-return");
 const { forgetLastSessionId, lastSessionMemoryId } =
   await import("@opengeni/react/app/lib/last-session-memory");
 
@@ -398,6 +401,43 @@ describe("settings rail", () => {
     } finally {
       await view.unmount();
     }
+  });
+
+  test("the back link returns to the page settings were opened from", async () => {
+    // The last chat in the tab is another one than the page left for settings.
+    window.sessionStorage.setItem(lastSessionMemoryId("user:alex", workspaceId), "older-chat");
+    const backLink = async (from: string) => {
+      rememberPageBeforeSettings(
+        "user:alex",
+        { pathname: from, searchStr: "" },
+        { pathname: `${base}/settings`, searchStr: "" },
+      );
+      const view = await renderShell({ kind: "organization", section: "people" });
+      try {
+        const link = Array.from(view.rail().querySelectorAll("a")).find((each) =>
+          each.textContent?.startsWith("Back"),
+        );
+        return [
+          link?.textContent,
+          link?.getAttribute("href"),
+          link?.getAttribute("data-restored-session") ?? null,
+        ];
+      } finally {
+        await view.unmount();
+      }
+    };
+    expect(await backLink(`${base}/sessions/newer-chat`)).toEqual([
+      "Back to sessions",
+      `${base}/sessions/newer-chat`,
+      "newer-chat",
+    ]);
+    expect(await backLink(`${base}/inbox`)).toEqual(["Back", `${base}/inbox`, null]);
+    // After switching workspace in settings, back goes to the chosen workspace's sessions.
+    expect(await backLink(`/workspaces/${northwindWorkspaceId}/inbox`)).toEqual([
+      "Back to sessions",
+      `${base}/sessions/older-chat`,
+      "older-chat",
+    ]);
   });
 
   test("Back to sessions reopens the session last open in this workspace", async () => {

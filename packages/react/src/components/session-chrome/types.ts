@@ -6,6 +6,7 @@ import type { ComposerQueuedRecall } from "../../hooks/use-queued-prompt-recall"
 import type { UseTurnQueueResult } from "../../hooks/use-turn-queue";
 
 export type SessionChromeSignalId =
+  | "cards"
   | "needs"
   | "wait"
   | "incoming"
@@ -34,6 +35,13 @@ export type SessionChromeNeedsYou = {
   onOpen: () => void;
 };
 
+/** What waits for the person in the chat and the chats below it, for a host that has decision cards. */
+export type SessionChromeWaitingCards = {
+  count: number;
+  /** Shows them. */
+  onOpen: () => void;
+};
+
 export type SessionChromeAgentsSignal = {
   count: number;
   detail?: string | undefined;
@@ -43,6 +51,11 @@ export type SessionChromeAgentsSignal = {
 export type SessionChromeProps = {
   /** Authoritative execution status; omitted by older embedding hosts. */
   sessionStatus?: SessionStatus | undefined;
+  /**
+   * The person's decision cards from this chat and the chats below it. A chip
+   * leads the row; tapping it calls `onOpen`. Nothing shows while `count` is 0.
+   */
+  waitingCards?: SessionChromeWaitingCards | null | undefined;
   /**
    * The open approval or question the chat waits on, from its card. It leads
    * the row; tapping it calls `onOpen`. Omit when nothing waits on the person.
@@ -85,7 +98,7 @@ export type SessionChromeProps = {
   readOnly?: boolean | undefined;
   className?: string | undefined;
   /**
-   * Phone layout: the Goal and Activity chips float as their own pills over
+   * Phone layout: the cards, Goal and Activity chips float as their own pills over
    * the conversation's bottom edge instead of taking a row; the wait, queue
    * and panels stay in the row. The chips sit just above the nearest
    * positioned ancestor, so the host makes its whole status row `relative`

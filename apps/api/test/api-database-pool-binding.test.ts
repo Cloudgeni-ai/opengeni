@@ -66,9 +66,11 @@ test("API binds the configured application pool, dedicated readiness and webhook
   const poolObserver = options.properties.find(
     (property: any) => property.key?.name === "poolObserver",
   );
-  expect(text.slice(poolObserver.value.start, poolObserver.value.end)).toBe(
-    'observeDatabasePool(observability, "api")',
-  );
+  // The pool's metrics, and word to readiness that the pool still answers.
+  expect(text).toContain('const observePool = observeDatabasePool(observability, "api");');
+  const observer = text.slice(poolObserver.value.start, poolObserver.value.end);
+  expect(observer).toContain("observePool(observation);");
+  expect(observer).toContain("readinessPool?.sharedAnswered();");
 });
 
 test("managed auth retains its independent ten-connection pool", () => {

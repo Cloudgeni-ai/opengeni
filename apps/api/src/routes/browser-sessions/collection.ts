@@ -40,7 +40,10 @@ import {
 } from "@opengeni/runtime/sandbox";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { attachedBrowserViewer } from "../../attached-browser-viewer";
+import {
+  attachedBrowserViewer,
+  explainMachineAsAttachedBrowser,
+} from "../../attached-browser-viewer";
 import {
   deriveBrowserControllerAdminToken,
   deriveBrowserSessionControllerTokens,
@@ -87,6 +90,7 @@ import {
   requireUuidParam,
   sameInteractionPlacement,
 } from "./requests";
+import { createStoredBrowserCleanup } from "./stored-browsers";
 import { prepareBrowserStateRestore, resolveBrowserNetworkRouteLaunch } from "./restore";
 import type { BrowserSuspension } from "./suspension";
 import { withInitialView } from "./targets";
@@ -103,6 +107,7 @@ export function registerBrowserCollectionRoutes(
 ): void {
   const { withBrowserPlacement, cacheBrowserControllerPlacement } = placements;
   const { suspendLeastRecentlyUsedBrowser } = suspension;
+  const cleanUpAfterOpening = createStoredBrowserCleanup(deps, placements);
   app.get("/v1/workspaces/:workspaceId/attached-browsers", async (context) => {
     const workspaceId = context.req.param("workspaceId") ?? "";
     const grant = await requireAccessGrant(context, deps, workspaceId, "sessions:read");
@@ -509,6 +514,8 @@ export function registerBrowserCollectionRoutes(
       const parsed = BrowserSessionMutationResponse.parse(withInitialView(response, launch.result));
       observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
       reportInteractionRouteStages(context, deps.observability, stages);
+      if (parsed.operation.state === "completed" && !parsed.operation.replayed)
+        void cleanUpAfterOpening(grant, sourceSession, parsed.session);
       return context.json(
         parsed,
         parsed.operation.state === "completed" && !parsed.operation.replayed ? 201 : 200,
@@ -526,7 +533,10 @@ export function registerBrowserCollectionRoutes(
           error: interactionFailure(error),
         }).catch(() => undefined);
       }
-      throw browserRouteError(error, "open");
+      throw browserRouteError(
+        await explainMachineAsAttachedBrowser(deps, grant, workspaceId, error),
+        "open",
+      );
     }
   });
 }

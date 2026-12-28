@@ -1,5 +1,5 @@
 import type { AccessGrant, CreateSessionRequest } from "@opengeni/contracts";
-import { type Database, saveAgentLearningSettings } from "@opengeni/db";
+import { applySessionAccessDefault, type Database, saveAgentLearningSettings } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import type { AccessGrantAuthorization } from "../../../access";
 import type { externalContinuationCommitAuthorizer } from "../../../application/external-continuation";
@@ -98,6 +98,7 @@ export async function prepareCreateCommitHook({
   effectiveVisibility,
   sessionScope,
   deps,
+  accessDefaultPerson,
 }: {
   unresolvedDeps: ApiRouteDeps;
   grant: AccessGrant;
@@ -110,6 +111,8 @@ export async function prepareCreateCommitHook({
   effectiveVisibility: "user_private" | "workspace_shared";
   sessionScope: SessionCreateScope;
   deps: ApiRouteDeps;
+  /** Whose choice for new sessions this one starts with, if anyone's. */
+  accessDefaultPerson: string | null;
 }) {
   const initialLearning =
     payload.agentLearning && Object.keys(payload.agentLearning).length
@@ -175,5 +178,16 @@ export async function prepareCreateCommitHook({
             await applyInitialUsageLimit(tx, sessionId);
           }
         : externalBeforeCreateCommit;
-  return { beforeCreateCommit };
+  if (accessDefaultPerson === null) return { beforeCreateCommit };
+  return {
+    beforeCreateCommit: async (tx: Database, sessionId: string) => {
+      await beforeCreateCommit?.(tx, sessionId);
+      await applySessionAccessDefault(tx, {
+        accountId: grant.accountId,
+        workspaceId,
+        sessionId,
+        subjectId: accessDefaultPerson,
+      });
+    },
+  };
 }

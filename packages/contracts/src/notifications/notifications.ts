@@ -2,6 +2,7 @@ import { z } from "zod";
 import * as primitives from "../primitives";
 import { defineSchema } from "../define-schema";
 import { NotificationOrigin } from "../notification-origin-schema";
+import { NOTIFICATION_SUBTITLE_MAX_CHARS } from "./limits";
 
 /* ----------------------------------------------------------------------------
    Notifications and the inbox
@@ -18,7 +19,7 @@ export const NOTIFICATION_KEY_MAX_CHARS = 120;
 
 export const NOTIFICATION_TITLE_MAX_CHARS = 80;
 
-export const NOTIFICATION_SUBTITLE_MAX_CHARS = 80;
+export { NOTIFICATION_SUBTITLE_MAX_CHARS };
 
 /** The message: short paragraphs and "- " bullets, with **bold**, `code` and [links](https://…). */
 export const NOTIFICATION_BODY_MAX_CHARS = 1000;

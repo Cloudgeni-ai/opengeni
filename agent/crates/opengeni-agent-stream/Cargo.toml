@@ -24,6 +24,7 @@ test-support = []
 [dependencies]
 opengeni-agent-proto = { path = "../opengeni-agent-proto" }
 opengeni-agent-platform = { path = "../opengeni-agent-platform" }
+opengeni-agent-tls = { path = "../opengeni-agent-tls" }
 
 thiserror = { workspace = true }
 async-trait = { workspace = true }
@@ -47,4 +48,5 @@ rand = { workspace = true }
 tokio-tungstenite = { workspace = true }
 
 [dev-dependencies]
+opengeni-agent-tls = { path = "../opengeni-agent-tls", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros", "time"] }

@@ -505,6 +505,7 @@ export type ChromeScenarioId =
   | "agents-many"
   | "agents-only"
   | "agents-none"
+  | "cards-waiting"
   | "composer-only";
 
 export type ChromeScenario = {
@@ -515,6 +516,8 @@ export type ChromeScenario = {
   queue: UseTurnQueueResult;
   goal: UseGoalResult;
   agentNodes: LineageNode[];
+  /** How many decision cards wait in the chat and below it. */
+  waitingCards?: number;
   commands?: SessionBackgroundCommand[];
   commandState?: "loading" | "error" | "stop-error";
   readOnly?: boolean;
@@ -778,6 +781,17 @@ export function chromeScenarios(): ChromeScenario[] {
       }),
       agentNodes: fifteenIdleAgents,
       defaultActive: "queue",
+    },
+    {
+      id: "cards-waiting",
+      title: "Cards waiting",
+      description: "Decision cards wait: their chip comes first, before everything else.",
+      session,
+      queue: galleryQueue({ queue: [galleryTurn(0, "Then update the runbook too.")] }),
+      goal: galleryGoal({}),
+      agentNodes: fifteenIdleAgents,
+      waitingCards: 3,
+      defaultActive: null,
     },
     {
       id: "screenshot",

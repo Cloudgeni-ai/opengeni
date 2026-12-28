@@ -40,9 +40,13 @@ export const EnvGoalIdleBackoffMs = z.preprocess((value) => {
   });
 }, z.array(z.number().int().nonnegative()).min(1, "OPENGENI_GOAL_IDLE_BACKOFF_MS must list at least one delay in milliseconds").readonly());
 
+/** The one entry of an Azure OpenAI resource list that allows every resource. */
+export const EVERY_AZURE_OPENAI_RESOURCE = "*";
+
 /**
  * Comma-separated Azure OpenAI resource names (the NAME in
- * `NAME.openai.azure.com`). Blank or unset leaves the list unset.
+ * `NAME.openai.azure.com`), or `*` alone for every resource. Blank or unset
+ * leaves the list unset.
  */
 export const EnvAzureOpenAIResourceNames = z.preprocess(
   (value) => {
@@ -56,11 +60,15 @@ export const EnvAzureOpenAIResourceNames = z.preprocess(
       z
         .string()
         .regex(
-          /^[a-z0-9][a-z0-9-]{0,62}$/u,
-          "Azure OpenAI resource names are letters, digits and dashes, like contoso-ai",
+          /^(?:\*|[a-z0-9][a-z0-9-]{0,62})$/u,
+          "Azure OpenAI resource names are letters, digits and dashes, like contoso-ai, or * alone for every resource",
         ),
     )
     .min(1)
+    .refine(
+      (names) => names.length === 1 || !names.includes(EVERY_AZURE_OPENAI_RESOURCE),
+      "use either * or a list of Azure OpenAI resource names, not both",
+    )
     .readonly()
     .optional(),
 );
@@ -145,11 +153,25 @@ export const EnvFirstPartyMcpTools = z.preprocess(
     .optional(),
 );
 
+const variablesRead = new Map<string, boolean>();
+
+/** Environment variables read so far, and whether each held a value. */
+export function environmentVariablesRead(): ReadonlyMap<string, boolean> {
+  return variablesRead;
+}
+
+/** A variable exactly as set, for settings where set-but-empty has a meaning. */
+export function environmentValue(name: string, source: NodeJS.ProcessEnv): string | undefined {
+  const value = source[name];
+  variablesRead.set(name, Boolean(value?.trim()));
+  return value;
+}
+
 export function optionalEnvironmentValue(
   name: string,
   source: NodeJS.ProcessEnv,
 ): string | undefined {
-  const value = source[name];
+  const value = environmentValue(name, source);
   return value && value.trim().length > 0 ? value : undefined;
 }
 
@@ -187,6 +209,15 @@ export function parseGcsCredentialsJson(raw: string): unknown {
     throw new Error(`OPENGENI_OBJECT_STORAGE_GCS_CREDENTIALS_JSON must be valid JSON: ${message}`, {
       cause: error,
     });
+  }
+}
+
+/** Runs a parser whose own error does not say which variable it read. */
+export function namingSetting<T>(variable: string, parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    throw new Error(`${variable} is not valid: ${errorMessage(error)}`, { cause: error });
   }
 }
 

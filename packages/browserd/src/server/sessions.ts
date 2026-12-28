@@ -20,6 +20,8 @@ import { ControlServerSockets } from "./sockets";
 import { parseStateCapture } from "./state-parsing";
 
 const MAX_VIEW_GRANTS_PER_SESSION = 64;
+/** One request stays short; the control plane sends the rest in further ones. */
+const MAX_STORED_SESSION_REMOVALS = 16;
 
 /** Creating and ending sessions, handing over working copies and issuing view grants. @internal */
 export abstract class ControlServerSessions extends ControlServerSockets {
@@ -434,6 +436,34 @@ export abstract class ControlServerSessions extends ControlServerSockets {
       }
       return success({ ended: true });
     });
+  }
+
+  /** Remove the files of finished browser sessions the control plane names.
+   * One that cannot be removed now is left out of the receipt, and a later
+   * pass names it again. */
+  protected async removeStoredSessions(request: Request): Promise<Response> {
+    const body = await readJsonObject(request);
+    assertOnlyKeys(body, ["browserSessionIds"]);
+    const ids = body.browserSessionIds;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_STORED_SESSION_REMOVALS)
+      throw new ProtocolError("invalid_action", "browserSessionIds is invalid", 400);
+    const usesProfile = await this.supervisor.profileUse();
+    const removed: string[] = [];
+    for (const id of new Set(ids.map((value) => requireUuid(value, "browser session id")))) {
+      try {
+        const gone = await this.withLifecycleLock(
+          id,
+          async () => await this.supervisor.removeStoredSession(id, usesProfile),
+        );
+        if (gone) removed.push(id);
+      } catch (error) {
+        console.warn("browserd.stored_session_removal_failed", {
+          browserSessionId: id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return success({ removed });
   }
 
   protected async endComputerSession(

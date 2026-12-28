@@ -122,6 +122,17 @@ export type SessionWorkflowClient = {
     objectKeys: string[];
     deleteAfter: Date;
   }) => Promise<void>;
+  /**
+   * Durably reads one file's text in the worker (domain/knowledge-file-reads.ts).
+   * Repeating one read is a no-op. Optional for embedded clients; without it the
+   * caller reads the file itself.
+   */
+  startKnowledgeFileRead?: (input: {
+    workspaceId: string;
+    fileId: string;
+    readId: string;
+    parserVersion: string;
+  }) => Promise<void>;
   startAccountDeletion?: (requestId: string) => Promise<void>;
   /**
    * Durably runs the step after an Archive's undo window (stopping the chat's
@@ -332,6 +343,11 @@ export type AppDependencies = {
    * Unset → probes use `db`, as before.
    */
   readinessDb?: Database;
+  /**
+   * Takes the place of `readinessDb` with a connection that is replaced when
+   * it stops answering (`createReadinessPool`). The host closes it.
+   */
+  readinessPool?: import("@opengeni/db").ReadinessPool;
   /**
    * Acknowledges the GitHub App's webhooks fast under load and records the
    * rest in the background (createGitHubWebhookIntake). Without it every

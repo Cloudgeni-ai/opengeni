@@ -12,6 +12,7 @@ import {
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import type { PromptEpochBinding } from "./prompt-epoch";
+import type { TurnStartReads } from "./turn-start-reads";
 import {
   appendSessionInstructions,
   appendWorkspaceMemory,
@@ -206,6 +207,7 @@ export type PostAgentCompactionDeps = CompactionPrepDeps & {
   agent: ReturnType<ActivityServices["runtime"]["buildAgent"]>;
   /** The session's prompt epoch, whose system prompt a summarizer request repeats. */
   promptEpoch?: PromptEpochBinding;
+  compactionRequest: TurnStartReads["compactionRequest"];
 };
 
 export type PostAgentCompactionOk = {
@@ -637,7 +639,7 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     // Withdrawn between the read and the locked settlement: keep working.
     if (settled === "pending_steer_withdrawn") return null;
     if (!settled) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "steer_handover_refused" });
     }
     // Metrics currently group user-directed supersession with cancellation;
     // the durable turn outcome remains the precise `superseded` truth.
@@ -773,7 +775,12 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
             ...(landmark.requestConsumed ? {} : { consumeRequestedCompactionFailure: true }),
           }))
         ) {
-          return { exit: claimedResult({ status: "cancelled" }) };
+          return {
+            exit: claimedResult({
+              status: "cancelled",
+              exitReason: "compaction_failure_settlement_refused",
+            }),
+          };
         }
         control.turnMetricOutcome = "failed";
         control.activityStatus = "idle";
@@ -804,7 +811,9 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "compaction_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -854,6 +863,7 @@ export async function runPostAgentCompaction(
     media,
     agent,
     promptEpoch,
+    compactionRequest,
   } = deps;
 
   // A summarizer request that sends the system prompt itself repeats the
@@ -878,11 +888,7 @@ export async function runPostAgentCompaction(
   }
 
   if (compactionOnlyTurn) {
-    const requestTrigger = await sessionCompactionRequestTrigger(
-      db,
-      input.workspaceId,
-      input.sessionId,
-    );
+    const requestTrigger = await compactionRequest.take();
     const requested = requestTrigger !== null;
     let outcome: Awaited<ReturnType<typeof maybeCompactContext>> | null = null;
     if (
@@ -991,7 +997,12 @@ export async function runPostAgentCompaction(
             ...(landmark.requestConsumed ? {} : { consumeRequestedCompactionFailure: true }),
           }))
         ) {
-          return { exit: claimedResult({ status: "cancelled" }) };
+          return {
+            exit: claimedResult({
+              status: "cancelled",
+              exitReason: "compaction_failure_settlement_refused",
+            }),
+          };
         }
         control.turnMetricOutcome = "failed";
         control.activityStatus = "idle";
@@ -1022,7 +1033,9 @@ export async function runPostAgentCompaction(
         activeTurnId: null,
       }))
     ) {
-      return { exit: claimedResult({ status: "cancelled" }) };
+      return {
+        exit: claimedResult({ status: "cancelled", exitReason: "compaction_settlement_refused" }),
+      };
     }
     control.turnMetricOutcome = "completed";
     control.activityStatus = "idle";
@@ -1033,8 +1046,7 @@ export async function runPostAgentCompaction(
     preparedPortable ||
     (remoteCompactionRequester && session.codexCompactionMode === "remote_v2")
   ) {
-    const forced =
-      (await sessionCompactionRequestTrigger(db, input.workspaceId, input.sessionId)) !== null;
+    const forced = (await compactionRequest.take()) !== null;
     const thresholdTokens = compactionThresholdTokens(eventing.modelRunSettings);
     if (
       forced ||
@@ -1060,8 +1072,8 @@ export async function runPostAgentCompaction(
   // history as [user messages..., summary] BEFORE the model input is read.
   // Summarizer context overflows drop one oldest summarizer-input item and
   // retry, exactly like Codex. Other failures end this turn honestly.
-  // Run before every fresh inference. Approval resumes replay their frozen
-  // RunState verbatim and recovering attempts already compacted, if needed,
+  // Run before every fresh inference. Approval resumes continue the
+  // turn they paused and recovering attempts already compacted, if needed,
   // before the first attempt's model boundary. A chat moving off Codex remote
   // compaction rebuilds Codex's checkpoint here whatever triggered the turn,
   // since no other model can read it.
@@ -1075,7 +1087,7 @@ export async function runPostAgentCompaction(
       // Operator /compact (the slash command) sets a durable request flag;
       // observe it without consuming it so a failed/stale attempt cannot
       // lose the request. The replacement transaction clears it on success.
-      forcedTrigger = await sessionCompactionRequestTrigger(db, input.workspaceId, input.sessionId);
+      forcedTrigger = await compactionRequest.take();
       const outcome = await waitForTurnOperation(
         maybeCompactContext(
           db,
@@ -1193,7 +1205,12 @@ export async function runPostAgentCompaction(
             : {}),
         }))
       ) {
-        return { exit: claimedResult({ status: "cancelled" }) };
+        return {
+          exit: claimedResult({
+            status: "cancelled",
+            exitReason: "compaction_failure_settlement_refused",
+          }),
+        };
       }
       control.turnMetricOutcome = "failed";
       control.activityStatus = "idle";

@@ -40,8 +40,42 @@ export const voiceFields = {
    * On by default; without object storage the worker skips archiving.
    */
   sessionArchiveEnabled: EnvBoolean.default(true),
-  /** Days without a new turn before a session becomes eligible for the archive. */
+  /**
+   * Days without a new turn before a session becomes eligible for the archive,
+   * for every workspace that has not chosen its own time.
+   */
   sessionArchiveIdleDays: z.coerce.number().int().min(1).max(3650).default(30),
+  /**
+   * The longest idle time a workspace may choose. Unset: sessionArchiveIdleDays,
+   * so workspaces can only shorten it. Read it through sessionArchiveMaxIdleDays().
+   */
+  sessionArchiveMaxIdleDays: z.coerce.number().int().min(1).max(3650).optional(),
+  /**
+   * What happens to old technical events of live chats
+   * (docs/session-storage-lifecycle.md, "Old technical events"): "off",
+   * "compare" and "move", as for the answers of code calls below.
+   */
+  technicalEventStorage: z.enum(["off", "compare", "move"]).default("off"),
+  /** Days before a technical event may be written. */
+  technicalEventAfterDays: z.coerce.number().int().min(1).max(3650).default(14),
+  /**
+   * What happens to the answers of code calls once their turn has ended
+   * (docs/session-storage-lifecycle.md, "Answers of finished code calls").
+   * "off" leaves them in PostgreSQL, "compare" also writes them to object
+   * storage and compares the two, and "move" then empties the rows.
+   */
+  codeCallAnswerStorage: z.enum(["off", "compare", "move"]).default("off"),
+  /** Hours after a turn has ended before its answers may be written. */
+  codeCallAnswerAfterHours: z.coerce.number().int().min(1).max(8760).default(24),
+  /** Days a file with answers is kept before it is deleted. */
+  codeCallAnswerRetentionDays: z.coerce.number().int().min(1).max(3650).default(60),
+  /**
+   * Remove agents' browsers on Connected Machines that nobody has used for a
+   * while (docs/connected-machines.md). Off by default.
+   */
+  browserCleanupEnabled: EnvBoolean.default(false),
+  /** Days without use before such a browser may be removed. */
+  browserCleanupIdleDays: z.coerce.number().int().min(1).max(3650).default(30),
   voiceInputFfmpegPath: z.string().trim().min(1).max(1024).default("ffmpeg"),
   /**
    * Our own CPU speaker models for meeting recordings (apps/worker/speakers):
@@ -88,6 +122,7 @@ export const voiceFields = {
     .trim()
     .url()
     .refine((value) => {
+      if (!URL.canParse(value)) return false;
       const url = new URL(value);
       return url.protocol === "https:" && (url.pathname === "/" || url.pathname === "");
     }, "OPENGENI_RECORDING_AZURE_SPEECH_ENDPOINT must be the HTTPS origin of an Azure Speech account")
@@ -189,10 +224,15 @@ export const voiceFields = {
   voiceInputAzureApiVersion: z.string().optional(),
   voiceInputAzureApiKey: z.string().optional(),
   voiceInputAzureAdToken: z.string().optional(),
-  // Hosted realtime voice is configured independently of dictation.
+  // Hosted realtime voice is configured independently of dictation. Without an
+  // API key it signs in as the deployment's own Microsoft Entra identity (see
+  // azureLiveAuth), and azureLiveDeployment is left unset here because the
+  // model list depends on whether the operator named it (see azure-live.ts).
   azureLiveEndpoint: z.string().url().optional(),
   azureLiveApiKey: z.string().optional(),
-  azureLiveDeployment: z.string().default("gpt-live-1"),
+  azureLiveDeployment: z.string().optional(),
+  // The Azure deployment that serves GPT Live 1.2; unset does not offer it.
+  azureLive12Deployment: z.string().optional(),
   azureLiveVoice: z.string().default("marin"),
   // Credit price of deployment-funded live voice (RealtimeVoicePricing JSON).
   // Required while credit billing is active, otherwise the model is withheld.

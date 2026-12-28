@@ -1,4 +1,5 @@
 import type { SessionMcpApprovalPolicy } from "@opengeni/contracts";
+import type { ProviderRefusal } from "@opengeni/contracts/provider-refusal";
 import { and, eq, sql } from "drizzle-orm";
 import { isDeepStrictEqual } from "node:util";
 import * as schema from "../schema";
@@ -185,6 +186,7 @@ export async function closeSessionTurnAttemptInTransaction(
     executionGeneration: number;
     outcome: SessionTurnAttemptOutcome;
     closedAt?: Date;
+    providerRefusal?: ProviderRefusal;
   },
 ): Promise<{ action: "closed" | "already_closed" }> {
   const [attempt] = await db
@@ -233,6 +235,7 @@ export async function closeSessionTurnAttemptInTransaction(
       leaseExpiresAt: null,
       closedAt: now,
       updatedAt: now,
+      ...(input.providerRefusal ? { providerRefusal: input.providerRefusal } : {}),
     })
     .where(
       and(

@@ -21,6 +21,7 @@ import {
 } from "../src";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
+import { dropAgentTaskStandIns, standInAgentTasks } from "./fixtures/before-agent-tasks";
 
 // The database stops before the settlement: the column, its trigger and its
 // index exist (the application writes history with them), and the turn's
@@ -45,10 +46,21 @@ beforeAll(async () => {
   await migrate(owned.ownerUrl, undefined, { migrationsDirectory: prefix });
   // Today's claim stamps pasted_text_projection, which 2040 adds (idempotently).
   await owned.admin`alter table session_history_items add column if not exists pasted_text_projection jsonb`;
+  await owned.admin`alter table session_history_items add column if not exists image_note text`;
   // It also reads realtime owners, whose video_intervals 2053 adds.
   await owned.admin`alter table session_realtime_modes add column if not exists video_intervals jsonb`;
   // And it counts visible background commands, which 2075's purpose marks.
   await owned.admin`alter table session_background_commands add column if not exists purpose text`;
+  // Today's claim asks whether an automation run interrupts the chat, which
+  // 2184's columns record. No fixture has a run.
+  await owned.admin`alter table scheduled_tasks
+    add column if not exists steers_any_turn boolean not null default false`;
+  await owned.admin`alter table scheduled_task_runs add column if not exists steer_outcome text`;
+  // And it writes the attempt, whose provider_refusal 2278 adds.
+  await owned.admin`alter table session_turn_attempts add column if not exists provider_refusal jsonb`;
+  // And it registers pending calls, whose resume_started_at 2154 adds.
+  await owned.admin`alter table session_pending_tool_calls add column if not exists resume_started_at timestamptz`;
+  await standInAgentTasks(owned.admin);
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";
@@ -124,7 +136,7 @@ async function claimedTurn(label: string) {
       if (legacy)
         await tx`alter table session_history_items disable trigger session_history_items_tool_call_id`;
       for (const item of items)
-        await tx`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item)
+        await tx`insert into session_history_items(account_id,workspace_id,session_id,turn_id,position,item_ordered)
           values (${scope.accountId},${scope.workspaceId},${scope.sessionId},${scope.turnId},${position++},${tx.json(item as never)})`;
       if (legacy)
         await tx`alter table session_history_items enable trigger session_history_items_tool_call_id`;
@@ -209,6 +221,7 @@ describe.skipIf(!realDatabase)("1981 settles durable pending tool receipts", () 
       ).map((row) => `${row.turn_id === first.scope.turnId ? "first" : "second"}:${row.call_id}`);
     expect(await receipts()).toHaveLength(7);
 
+    await dropAgentTaskStandIns(owned!.admin);
     await migrate(owned!.ownerUrl);
 
     expect(await receipts()).toEqual(

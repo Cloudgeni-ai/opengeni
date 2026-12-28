@@ -184,6 +184,7 @@ describe("failure presentation", () => {
       "pre_claim_failure",
       "interrupted_turn_retired",
       "worker_death_redispatch_exhausted",
+      "attempt_returned_exhausted",
       "sandbox_command_observation_unavailable",
       "sandbox_command_start_outcome_unknown",
       "sandbox_materialization_verification_failed",

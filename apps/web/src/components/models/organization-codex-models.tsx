@@ -45,6 +45,7 @@ import { Switch } from "@opengeni/react/ui/switch";
 import { CODEX_EXTRA_CREDITS_DESCRIPTION, OrganizationCodexUsage } from "./codex-account-usage";
 import { EnableAccountRow } from "@/components/models/subscription-account-ui";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 
 /* ----------------------------------------------------------------------------
    The organization's Codex accounts on the one Models page: each account's
@@ -343,11 +344,7 @@ function OrgCodexResets({
             )
           }
           control={
-            query.error ? (
-              <RowButton variant="ghost" onClick={() => void query.refresh()}>
-                Try again
-              </RowButton>
-            ) : null
+            query.error ? <RetryButton variant="ghost" onRetry={() => query.refresh()} /> : null
           }
         />
       ) : !hasResetInventory(overview, attempts) ? (

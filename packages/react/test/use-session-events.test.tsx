@@ -1013,6 +1013,38 @@ describe("useSessionEvents", () => {
     await hook.unmount();
   });
 
+  test("cancelling a jump whose request never answers returns to live at once", async () => {
+    const store = Array.from({ length: 3000 }, (_, i) => event(i + 1));
+    const { client, streamCalls } = scriptedClient({
+      store,
+      listEvents: async (options) => {
+        if (options.before === 101 || options.after === 100) await new Promise(() => undefined);
+        return listPage(store, options);
+      },
+    });
+    const hook = await renderHook(
+      () => useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    await flush(20);
+    const controller = new AbortController();
+    let pending!: Promise<boolean>;
+    await actRun(async () => {
+      pending = hook.result.current.jumpToSequence(100, { signal: controller.signal });
+    });
+    expect(hook.result.current.loadingTarget).toBe(true);
+    const streams = streamCalls.length;
+    controller.abort();
+    await actRun(async () => expect(await pending).toBe(false));
+    await flush(20);
+    // The live feed is read again, from the newest message already here.
+    expect(streamCalls.length).toBeGreaterThan(streams);
+    expect(streamCalls.at(-1)).toBe(3000);
+    expect(hook.result.current.loadingTarget).toBe(false);
+    expect(hook.result.current.events.at(-1)?.sequence).toBe(3000);
+    await hook.unmount();
+  });
+
   test("an aborted target does not disturb a newer navigation that superseded it", async () => {
     const store = Array.from({ length: 5000 }, (_, i) => event(i + 1));
     let releaseFirst!: () => void;
@@ -2923,6 +2955,119 @@ describe("useSessionEvents", () => {
 
     await hook.unmount();
   });
+
+  for (const pending of ["loadOlder", "loadNewer"] as const) {
+    test(`loadOldest takes over from a pending ${pending} instead of being ignored`, async () => {
+      const store = Array.from({ length: 5_000 }, (_, index) => event(index + 1));
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let hold = false;
+      const { client } = scriptedClient({
+        store,
+        listEvents: async (options) => {
+          const page = listPage(store, options);
+          if (hold) {
+            hold = false;
+            await gate;
+          }
+          return page;
+        },
+      });
+      const hook = await renderHook(
+        () => useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID }),
+        undefined,
+      );
+      try {
+        await flush(20);
+        await actRun(() => hook.result.current.jumpToSequence(2_500));
+        hold = true;
+        let adjacent!: PromiseLike<boolean>;
+        await actRun(() => {
+          adjacent = hook.result.current[pending]();
+        });
+        expect(hook.result.current.loadingOlder).toBe(pending === "loadOlder");
+        expect(hook.result.current.loadingNewer).toBe(pending === "loadNewer");
+
+        await actRun(() => hook.result.current.loadOldest());
+        expect(hook.result.current.events[0]?.sequence).toBe(1);
+        expect(hook.result.current.hasOlder).toBe(false);
+        expect(hook.result.current.loadingOlder).toBe(false);
+        expect(hook.result.current.loadingNewer).toBe(false);
+        expect(hook.result.current.loadingOldest).toBe(false);
+        const atStart = hook.result.current.events;
+
+        // The page it replaced lands late and must not touch the new window.
+        release();
+        await actRun(async () => expect(await adjacent).toBe(false));
+        await flush(20);
+        expect(hook.result.current.events).toBe(atStart);
+        await actRun(() => hook.result.current.loadNewer());
+        expect(hook.result.current.events[0]?.sequence).toBe(1);
+        expect(hook.result.current.events.length).toBeGreaterThan(atStart.length);
+      } finally {
+        release();
+        await hook.unmount();
+      }
+    });
+  }
+
+  for (const pending of ["loadOlder", "loadNewer", "loadOldest"] as const) {
+    test(`jumpToLatest takes over from a pending ${pending} instead of being ignored`, async () => {
+      const store = Array.from({ length: 5_000 }, (_, index) => event(index + 1));
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let hold = false;
+      const { client } = scriptedClient({
+        store,
+        listEvents: async (options) => {
+          const page = listPage(store, options);
+          if (hold) {
+            hold = false;
+            await gate;
+          }
+          return page;
+        },
+      });
+      const hook = await renderHook(
+        () => useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID }),
+        undefined,
+      );
+      try {
+        await flush(20);
+        await actRun(() => hook.result.current.jumpToSequence(2_500));
+        hold = true;
+        let superseded!: PromiseLike<boolean>;
+        await actRun(() => {
+          superseded = hook.result.current[pending]();
+        });
+
+        await actRun(() => hook.result.current.jumpToLatest());
+        await flush(20);
+        expect(hook.result.current.events.at(-1)?.sequence).toBe(5_000);
+        expect(hook.result.current.hasNewer).toBe(false);
+        expect(hook.result.current.loadingOlder).toBe(false);
+        expect(hook.result.current.loadingNewer).toBe(false);
+        expect(hook.result.current.loadingOldest).toBe(false);
+        const atEnd = hook.result.current.events;
+
+        // The page it replaced lands late and must not touch the new window.
+        release();
+        await actRun(async () => expect(await superseded).toBe(false));
+        await flush(20);
+        expect(hook.result.current.events).toBe(atEnd);
+        await actRun(() => hook.result.current.loadOlder());
+        expect(hook.result.current.events.at(-1)?.sequence).toBe(5_000);
+        expect(hook.result.current.events.length).toBeGreaterThan(atEnd.length);
+      } finally {
+        release();
+        await hook.unmount();
+      }
+    });
+  }
 
   test("newer page rejection preserves history and publishes the original error until explicit recovery", async () => {
     const store = Array.from({ length: 2000 }, (_, index) => event(index + 1));

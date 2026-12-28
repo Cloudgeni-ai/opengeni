@@ -257,9 +257,10 @@ export function ChatComposer({
                     >
                       {controlsLeading}
                       <AttachButton className={attachButtonClassName} />
+                      {/* `layout` alone would also animate the width, by stretching the names inside. */}
                       {models ? (
                         <motion.span
-                          layout
+                          layout="position"
                           transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
                           className="inline-flex min-w-0"
                         >
@@ -272,7 +273,7 @@ export function ChatComposer({
                       ) : null}
                       {controlsStart ? (
                         <motion.span
-                          layout
+                          layout="position"
                           transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
                           className="inline-flex min-w-0 flex-1 items-center gap-1.5"
                         >

@@ -12,10 +12,23 @@ import {
   childTerminalResultFinalAnswerWithGoalContinuations,
   isChildLifecycleSystemUpdateKind,
 } from "@opengeni/contracts";
+import {
+  CLAUDE_REFUSAL_MESSAGE,
+  PROVIDER_SAFETY_REFUSAL_CODE,
+} from "@opengeni/contracts/provider-refusal";
 import { type SQL, and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
+import { agentTaskAnswerText, settleAgentTasksWithAnswer } from "../agent-tasks/answer";
+import {
+  agentTaskDuties,
+  endAgentTasksGoal,
+  isAgentTasksGoal,
+  startAgentTasksGoal,
+} from "../agent-tasks/goal";
 import {
   boundedChildProgressNote,
+  childAdmissionBlockedDedupeKey,
+  childAdmissionBlockedSummary,
   buildChildRequiresActionPayload,
   childLifecycleNoticesEnabled,
   childProgressDedupeKey,
@@ -38,6 +51,7 @@ import { boundedChildLifecycleEvidence, logicalChildReadEvent } from "../child-r
 import { type Database, rawRows, retrySessionActivityRls, withWorkspaceRls } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { runnableQueuedTurnExists } from "../machine-owner-wait";
+import type { StoredSessionAdmissionBlock } from "../session-admission-block";
 import { SessionControlInvariantError } from "../session-control/errors";
 import { evaluateSessionControl } from "../session-control/effective-control";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
@@ -135,6 +149,19 @@ export async function lockChildLifecycleOutboxWriteRowsTx(
 }
 
 const FAILED_CHILD_SUMMARY = "Child session failed; inspect the durable child timeline.";
+
+// Claude judges the whole conversation, so a refused request left in it is
+// often refused again.
+const CLAUDE_REFUSED_CHILD_SUMMARY =
+  "Claude refused this worker's request. Its finished work is still in its chat. Another try there is often refused too: narrow the task, or give what remains to a new worker.";
+
+/** `failure` is the payload of the child's `turn.failed`, when a turn failed. */
+function failedChildSummary(failure: unknown): string {
+  const recorded = (failure ?? {}) as { code?: unknown; error?: unknown };
+  return recorded.code === PROVIDER_SAFETY_REFUSAL_CODE && recorded.error === CLAUDE_REFUSAL_MESSAGE
+    ? CLAUDE_REFUSED_CHILD_SUMMARY
+    : FAILED_CHILD_SUMMARY;
+}
 
 /**
  * Commit the workflow's terminal-for-now idle decision and its parent delivery
@@ -239,6 +266,33 @@ export async function settleSessionIdleWithParentOutbox(
       if (pendingSteer || pendingImmediate) {
         return { action: "stale", episodeKey: null, events: [] } as const;
       }
+      let sequence = session.lastSequence;
+      const events: SessionEvent[] = [];
+      let [goal] = await tx
+        .select({
+          id: schema.sessionGoals.id,
+          status: schema.sessionGoals.status,
+          metadata: schema.sessionGoals.metadata,
+        })
+        .from(schema.sessionGoals)
+        .where(
+          and(
+            eq(schema.sessionGoals.workspaceId, workspaceId),
+            eq(schema.sessionGoals.sessionId, sessionId),
+          ),
+        )
+        .limit(1);
+      if (goal?.status === "paused" && isAgentTasksGoal(goal)) {
+        const paused = goal;
+        const ended = await keepResultReportedTx(tx as unknown as Database, session, () =>
+          endAgentTasksGoal(tx as unknown as Database, session, paused, sequence + 1),
+        );
+        if (ended) {
+          sequence += 1;
+          events.push(ended);
+          goal = undefined;
+        }
+      }
       const [last] = await tx
         .select({ sequence: schema.sessionEvents.sequence, type: schema.sessionEvents.type })
         .from(schema.sessionEvents)
@@ -253,8 +307,6 @@ export async function settleSessionIdleWithParentOutbox(
         .limit(1);
       const episodeSequence = last?.sequence ?? 0;
       const now = new Date();
-      let sequence = session.lastSequence;
-      const events: SessionEvent[] = [];
       if (session.status === "queued" || session.status === "running") {
         const [event] = await tx
           .insert(schema.sessionEvents)
@@ -294,21 +346,27 @@ export async function settleSessionIdleWithParentOutbox(
       // due timeout not yet materialized) and active goals retain obligations
       // even while their workflow run truthfully parks the session as idle.
       const waitState = await sessionInputWaitStateTx(tx, workspaceId, sessionId, session);
-      const [goal] = await tx
-        .select({ status: schema.sessionGoals.status })
-        .from(schema.sessionGoals)
-        .where(
-          and(
-            eq(schema.sessionGoals.workspaceId, workspaceId),
-            eq(schema.sessionGoals.sessionId, sessionId),
-          ),
-        )
-        .limit(1);
-      const ongoingWork =
+      let ongoingWork =
         waitState.disposition === "held" ||
         waitState.disposition === "timeout" ||
         goal?.status === "active";
-      if (!session.parentSessionId || ongoingWork) {
+      const duties = ongoingWork ? null : await agentTaskDuties(tx as unknown as Database, session);
+      const startGoal = (answered: boolean) =>
+        startAgentTasksGoal(tx as unknown as Database, session, sequence + 1, { answered });
+      const isStarted = (event: SessionEvent | null) => {
+        if (event) {
+          sequence += 1;
+          events.push(event);
+        }
+        return event !== null;
+      };
+      // A chat with a task left to work on goes on, and its parent hears later.
+      if (duties?.ready)
+        ongoingWork = isStarted(
+          await keepResultReportedTx(tx as unknown as Database, session, () => startGoal(false)),
+        );
+      const answersTask = duties?.answers === true && !ongoingWork;
+      if (ongoingWork || (!session.parentSessionId && !answersTask)) {
         return {
           action: "settled",
           changed: events.length > 0,
@@ -333,10 +391,20 @@ export async function settleSessionIdleWithParentOutbox(
         const ended = reported
           ? null
           : await endedOnRefusedUpdateTx(tx as unknown as Database, session);
-        const finalAnswer =
+        const frozen =
           !ended || (ended.refused && !ended.unreported)
             ? null
             : await childFinalAnswerTx(tx as unknown as Database, workspaceId, session.id);
+        const finalAnswer = frozen?.answer ?? null;
+        const text = answersTask && frozen ? agentTaskAnswerText(session.id, frozen.all) : "";
+        const { toldWithGroup } =
+          text && frozen?.turnId
+            ? await settleAgentTasksWithAnswer(tx as unknown as Database, session, {
+                turnId: frozen.turnId,
+                text,
+                finished: !ended?.refused && goal?.status !== "paused",
+              })
+            : { toldWithGroup: false };
         const refused = ended?.refused === true && !finalAnswer;
         await enqueueChildLifecycleNoticeOutboxTx(tx as unknown as Database, workspaceId, session, {
           dedupeKey: `child-completion:${session.id}:${episodeKey}`,
@@ -348,6 +416,7 @@ export async function settleSessionIdleWithParentOutbox(
               ? FAILED_CHILD_SUMMARY
               : "Child session reached a terminal idle boundary.",
           ...(reported ? { duplicateOfIdleEpisode: reported.original } : {}),
+          toldWithGroup,
           payload: {
             type: "child_terminal_result",
             childSessionId: session.id,
@@ -356,11 +425,17 @@ export async function settleSessionIdleWithParentOutbox(
           },
         });
       }
+      // The answer didn't settle the task: its parent has it, and the chat goes on.
+      if (duties?.readyToAnswer)
+        isStarted(
+          await keepResultReportedTx(tx as unknown as Database, session, () => startGoal(true)),
+        );
       return {
         action: "settled",
         changed: events.length > 0,
         episodeKey: reported?.original ?? episodeKey,
-        notifyParent: true,
+        // An answer told with its group is written down as delivered.
+        notifyParent: session.parentSessionId !== null,
         events,
       } as const;
     });
@@ -394,6 +469,30 @@ async function reportedChildIdleEpisodeTx(tx: Database, session: IdleEpisodeSess
         latest: String(row.latest),
       }
     : null;
+}
+
+/**
+ * The server makes and ends its goal for tasks without a turn in between. That is
+ * no new work: what the parent has been told stays told, now with the event's key.
+ */
+export async function keepResultReportedTx(
+  tx: Database,
+  session: ChildOutboxSession & { workspaceId: string },
+  change: () => Promise<SessionEvent | null>,
+): Promise<SessionEvent | null> {
+  const reported = session.parentSessionId ? await reportedChildIdleEpisodeTx(tx, session) : null;
+  const event = await change();
+  if (event && reported) {
+    await enqueueChildLifecycleNoticeOutboxTx(tx, session.workspaceId, session, {
+      dedupeKey: `child-completion:${session.id}:${event.sequence}`,
+      kind: "child_terminal_result",
+      classification: "success",
+      summary: "The goal for its tasks changed without a turn.",
+      duplicateOfIdleEpisode: reported.original,
+      payload: { type: "child_terminal_result", childSessionId: session.id, status: "idle" },
+    });
+  }
+  return event;
 }
 
 // The session event fence is held. Keep the legacy newest-non-status key
@@ -532,9 +631,15 @@ async function childFinalAnswerTx(
   tx: Database,
   workspaceId: string,
   childSessionId: string,
-): Promise<ChildTerminalResultFinalAnswer | null> {
+): Promise<{
+  answer: ChildTerminalResultFinalAnswer;
+  /** The answer uncut, and the event it comes after. */
+  all: { text: string; after: number };
+  turnId: string | null;
+} | null> {
   const outcomes = await rawRows<{
     sequence: number;
+    turnId: string | null;
     type: string;
     payload: unknown;
     payloadCodecVersion: number | null;
@@ -553,6 +658,11 @@ async function childFinalAnswerTx(
   const [newest] = outcomes;
   const newestOutput = newest ? readable(newest) : null;
   if (!newest || newestOutput === null) return null;
+  const { turnId } = newest;
+  const uncut = (its: readonly { sequence: number; output: string }[]) => ({
+    text: its.map((part) => part.output).join("\n\n"),
+    after: its[0]!.sequence - 1,
+  });
   const goalActivatedAt = Number(newest.goalActivatedAt);
   // Newest first; reversed into oldest-first parts below.
   const parts: { sequence: number; output: string }[] = [];
@@ -577,21 +687,29 @@ async function childFinalAnswerTx(
     // Only goal continuations in the window: the run's first answer is not
     // proven here, so report the newest answer alone.
     return newestOutput.length > 0
-      ? childTerminalResultFinalAnswer({
-          childSessionId,
-          sequence: Number(newest.sequence),
-          output: newestOutput,
-        })
+      ? {
+          turnId,
+          all: uncut([{ sequence: Number(newest.sequence), output: newestOutput }]),
+          answer: childTerminalResultFinalAnswer({
+            childSessionId,
+            sequence: Number(newest.sequence),
+            output: newestOutput,
+          }),
+        }
       : null;
   }
   const [answer, ...goalContinuations] = parts.reverse();
   if (!answer) return null;
-  return childTerminalResultFinalAnswerWithGoalContinuations({
-    childSessionId,
-    sequence: answer.sequence,
-    output: answer.output,
-    goalContinuations,
-  });
+  return {
+    turnId,
+    all: uncut(parts),
+    answer: childTerminalResultFinalAnswerWithGoalContinuations({
+      childSessionId,
+      sequence: answer.sequence,
+      output: answer.output,
+      goalContinuations,
+    }),
+  };
 }
 
 /** The whole answer a `turn.completed` carries ("" when it has none), or null
@@ -634,6 +752,8 @@ type ChildLifecycleNoticeInput = {
   lineage?: Record<string, unknown>;
   /** Compatibility receipt for a legacy idle boundary, never a new delivery. */
   duplicateOfIdleEpisode?: string;
+  /** The parent hears this result with the other tasks of the child's group. */
+  toldWithGroup?: boolean;
   /** A child's question routed past a parent that cannot act (childRequiresActionRouteTx). */
   route?: ChildRequiresActionRoute;
 };
@@ -717,7 +837,7 @@ async function enqueueChildLifecycleNoticeOutboxTx(
                 ? { duplicateOfIdleEpisode: input.duplicateOfIdleEpisode }
                 : {}),
             },
-            ...(input.duplicateOfIdleEpisode
+            ...(input.duplicateOfIdleEpisode || input.toldWithGroup
               ? { status: "delivered", deliveredAt: new Date() }
               : {}),
             personalConnectionDelegations: authority.personalConnectionDelegations,
@@ -756,14 +876,14 @@ async function enqueueFailedChildOutboxTx(
   tx: Database,
   workspaceId: string,
   session: ChildOutboxSession,
-  input: { turnId: string | null; dedupeKey: string },
+  input: { turnId: string | null; dedupeKey: string; failure?: unknown },
 ): Promise<void> {
   if (!session.parentSessionId) return;
   await enqueueChildLifecycleNoticeOutboxTx(tx, workspaceId, session, {
     dedupeKey: input.dedupeKey,
     kind: "child_terminal_result",
     classification: "failure",
-    summary: FAILED_CHILD_SUMMARY,
+    summary: failedChildSummary(input.failure),
     payload: {
       type: "child_terminal_result",
       childSessionId: session.id,
@@ -849,6 +969,52 @@ export async function enqueueChildRequiresActionOutboxTx(
       );
   }
   return enqueued;
+}
+
+/**
+ * A child whose next message can't start (`admission-blocks.ts`) has no turn
+ * that could report, so its parent would wait for a result that never comes.
+ * It is the same kind of notice as an open question, with nothing to answer: a
+ * person removes the cause, and the message then starts by itself. Returns the
+ * key of a new notice, so that the caller can deliver it at once.
+ */
+export async function enqueueChildAdmissionBlockedOutboxTx(
+  tx: Database,
+  workspaceId: string,
+  session: ChildOutboxSession,
+  input: {
+    turnId: string;
+    turnGeneration: number;
+    reason: StoredSessionAdmissionBlock["reason"];
+  },
+): Promise<string | null> {
+  if (!session.parentSessionId || !childLifecycleNoticesEnabled()) return null;
+  const route = await childRequiresActionRouteTx(tx, workspaceId, {
+    ...session,
+    parentSessionId: session.parentSessionId,
+  });
+  const summary = childAdmissionBlockedSummary(session.id, input.reason);
+  const dedupeKey = childAdmissionBlockedDedupeKey({ childSessionId: session.id, ...input });
+  const enqueued = await enqueueChildLifecycleNoticeOutboxTx(tx, workspaceId, session, {
+    dedupeKey,
+    kind: "child_requires_action",
+    classification: "action_required",
+    summary: route.escalatedFromSessionId
+      ? `${summary}\nIts parent session ${route.escalatedFromSessionId} can't act on it, so it came to you.`
+      : summary,
+    payload: {
+      type: "child_requires_action",
+      childSessionId: session.id,
+      childTurnId: input.turnId,
+      // A message that never started has no generation yet; the notice needs one.
+      childTurnGeneration: Math.max(1, input.turnGeneration),
+      requests: [],
+      truncated: false,
+    },
+    lineage: { turnId: input.turnId },
+    route,
+  });
+  return enqueued ? dedupeKey : null;
 }
 
 export async function enqueueChildRequiresActionResolvedOutboxTx(
@@ -1022,6 +1188,8 @@ export async function enqueueFailedChildOutboxForTurnTx(
     "id" | "accountId" | "parentSessionId" | "parentTurnId"
   >,
   turn: Pick<typeof schema.sessionTurns.$inferSelect, "id" | "accountId" | "sessionId">,
+  /** The payload of the turn's `turn.failed`, for what the notice says. */
+  failure?: unknown,
 ): Promise<void> {
   if (turn.accountId !== session.accountId || turn.sessionId !== session.id) {
     throw new SessionControlInvariantError(
@@ -1031,6 +1199,7 @@ export async function enqueueFailedChildOutboxForTurnTx(
   await enqueueFailedChildOutboxTx(tx, workspaceId, session, {
     turnId: turn.id,
     dedupeKey: childFailedTurnDedupeKey(turn.sessionId, turn.id),
+    failure,
   });
 }
 

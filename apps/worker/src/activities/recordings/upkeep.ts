@@ -14,6 +14,7 @@ import {
   markRecordingDeleting,
   purgeDeletingRecording,
 } from "@opengeni/db";
+import { classifyObjectStorageFailure, type ObjectStorage } from "@opengeni/storage";
 import { ApplicationFailure } from "@temporalio/activity";
 import { inBackground } from "../recording-priority";
 import type { ControlActivityServices } from "../types";
@@ -37,6 +38,47 @@ export function createRecordingUpkeep({
   cancellation: RecordingProviders["cancellation"];
   preparedTrackAudio: KeptTrackAudio["preparedTrackAudio"];
 }) {
+  /**
+   * Delete what is still stored under a deleted recording's prefix: an object
+   * whose key was dropped from the rows before its own deletion went through.
+   * The rows go next, and with them the last trace of where the audio is.
+   */
+  async function deleteUnlistedObjects(
+    objectStorage: ObjectStorage,
+    input: RecordingWorkInput,
+    prefix: string,
+  ): Promise<number> {
+    if (!objectStorage.listObjects) return 0;
+    let deleted = 0;
+    let continuationToken: string | undefined;
+    do {
+      let page: Awaited<ReturnType<NonNullable<ObjectStorage["listObjects"]>>>;
+      try {
+        page = await objectStorage.listObjects({
+          prefix,
+          ...(continuationToken ? { continuationToken } : {}),
+        });
+      } catch (error) {
+        if (classifyObjectStorageFailure(error) !== "refused") throw error;
+        // Storage that may not be listed must not keep the recording undeletable.
+        const { observability } = await services();
+        observability.warn("deleted recording's storage could not be listed", {
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+        });
+        return deleted;
+      }
+      for (const { key } of page.objects) {
+        if (!key.startsWith(prefix)) continue;
+        await objectStorage.deleteObject(key);
+        deleted += 1;
+        if (deleted % 50 === 0) heartbeat({ deleted });
+      }
+      continuationToken = page.nextContinuationToken;
+    } while (continuationToken);
+    return deleted;
+  }
+
   /**
    * Remove a deleted recording's audio, then its rows. Deleting a missing
    * object succeeds, so repeating this is harmless.
@@ -62,6 +104,7 @@ export function createRecordingUpkeep({
       deleted += 1;
       if (deleted % 50 === 0) heartbeat({ deleted });
     }
+    deleted += await deleteUnlistedObjects(objectStorage, input, prefix);
     return { deleted, purged: await purgeDeletingRecording(db, actor) };
   }
 

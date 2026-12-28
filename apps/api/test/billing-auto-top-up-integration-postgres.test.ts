@@ -17,6 +17,7 @@ import {
   ensureManagedAccessForUser,
   getCreditLedgerEntry,
   listBillingCreditAlertAccounts,
+  listDueAutoTopUpAccounts,
   upsertBillingCustomer,
   withAccountRls,
   type AutoTopUpIntent,
@@ -339,3 +340,205 @@ test("repeated cap notification preserves the committed balance snapshot and ref
   );
   expect(foreign).toHaveLength(0);
 }, 180_000);
+
+/** A Stripe that remembers its payments, shared by every replica in a test. */
+function statefulStripe() {
+  const payments = new Map<string, Stripe.PaymentIntent>();
+  const byRequestKey = new Map<string, string>();
+  const charges: string[] = [];
+  const soon = () => Bun.sleep(Math.random() * 5);
+  const stripe = {
+    customers: {
+      retrieve: async (id: string) => {
+        await soon();
+        const [customer] = await fixture!
+          .admin`select account_id from billing_customers where provider_customer_id=${id}`;
+        return {
+          id,
+          livemode: false,
+          currency: "usd",
+          email: "owner@example.test",
+          metadata: { opengeni_account_id: customer!.account_id },
+        };
+      },
+    },
+    paymentMethods: {
+      retrieve: async (id: string) => ({
+        id,
+        type: "card",
+        livemode: false,
+        customer: id.replace("pm_", "cus_"),
+      }),
+    },
+    tax: {
+      calculations: {
+        create: async (params: { customer: string }) => {
+          await soon();
+          return {
+            id: `taxcalc_${crypto.randomUUID()}`,
+            currency: "usd",
+            livemode: false,
+            customer: params.customer,
+            amount_total: 2750,
+            expires_at: Math.floor(Date.now() / 1000) + 86_400,
+          };
+        },
+      },
+    },
+    paymentIntents: {
+      list: (params: { customer: string }) =>
+        (async function* () {
+          for (const value of payments.values())
+            if (value.customer === params.customer) yield structuredClone(value);
+        })(),
+      create: async (
+        params: Stripe.PaymentIntentCreateParams,
+        options: { idempotencyKey: string },
+      ) => {
+        await soon();
+        const existing = byRequestKey.get(options.idempotencyKey);
+        if (existing) return structuredClone(payments.get(existing)!);
+        const value = {
+          ...params,
+          id: `pi_${crypto.randomUUID()}`,
+          status: "requires_confirmation",
+          livemode: false,
+          amount_received: 0,
+          created: Math.floor(Date.now() / 1000),
+          latest_charge: null,
+          last_payment_error: null,
+        } as unknown as Stripe.PaymentIntent;
+        payments.set(value.id, value);
+        byRequestKey.set(options.idempotencyKey, value.id);
+        return structuredClone(value);
+      },
+      retrieve: async (id: string) => structuredClone(payments.get(id)!),
+      confirm: async (id: string) => {
+        await soon();
+        const value = payments.get(id)!;
+        if (value.status !== "succeeded") {
+          charges.push(value.metadata.opengeni_account_id!);
+          Object.assign(value, {
+            status: "succeeded",
+            amount_received: value.amount,
+            latest_charge: {
+              id: `ch_${id}`,
+              paid: true,
+              payment_intent: id,
+              livemode: false,
+              created: Math.floor(Date.now() / 1000),
+            },
+          });
+        }
+        return structuredClone(value);
+      },
+      cancel: async (id: string) => structuredClone(payments.get(id)!),
+    },
+  } as unknown as Stripe;
+  return { stripe, charges };
+}
+
+const listRoutine = "opengeni_private.due_auto_top_up_accounts_v1(boolean, uuid, integer)";
+/** One API process: its own connections and cursors, against the same Stripe. */
+function replica(stripe: Stripe, kind: "list" | "every organization") {
+  const own = createDb(fixture!.appUrl, { searchPath: fixture!.schema, max: 2 });
+  const service = createBillingAutoTopUpService(
+    {
+      db: own.db,
+      settings: testSettings({
+        billingMode: "stripe",
+        stripeSecretKey: "sk_test_fixture",
+        billingAutoTopUpEnabled: true,
+      }),
+    } as ApiRouteDeps,
+    stripe,
+  );
+  const errors: unknown[] = [];
+  const list = (unfinished: boolean) => (after: string | null, limit: number) =>
+    listDueAutoTopUpAccounts(own.db, { unfinished, after, limit });
+  const runner = billingAutoTopUpMaintenance({
+    discover: (after, limit) => listBillingCreditAlertAccounts(own.db, after, limit),
+    ...(kind === "list"
+      ? { due: async () => ({ unfinished: list(true), fresh: list(false) }) }
+      : {}),
+    process: (id) => service.process(id),
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+  return { runner, errors, close: () => own.close() };
+}
+
+for (const other of ["list", "every organization"] as const) {
+  test(`two API processes at once, the second walking ${other === "list" ? "the same list" : other}, charge each organization once and keep to its cap`, async () => {
+    if (!client || !fixture) return;
+    await fixture.admin.unsafe(`grant execute on function ${listRoutine} to opengeni_app`);
+    const organizations = [];
+    for (let i = 0; i < 6; i++) organizations.push(await ready());
+    // Room for one $27.50 charge this month, not two.
+    const capped = organizations[0]!;
+    await capped.store.locked(capped.accountId, (account) =>
+      account.update(capped.subject, {
+        ...capped.request,
+        monthlyCapMicros: 40_000_000,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    );
+    // A payment another process reserved but never finished.
+    const interrupted = organizations[1]!;
+    const fake = statefulStripe();
+    const replicas = [replica(fake.stripe, "list"), replica(fake.stripe, other)];
+    try {
+      const countOf = (accountId: string) =>
+        fake.charges.filter((charged) => charged === accountId).length;
+      await interrupted.store.locked(interrupted.accountId, async (account) => {
+        const settings = (await account.settings())!;
+        await account.reserve({
+          key: crypto.randomUUID(),
+          creditMicros: 25_000_000,
+          chargeMicros: 27_500_000,
+          intent: {
+            provider: "stripe:test",
+            customerId: settings.customer_id!,
+            paymentMethodId: settings.payment_method_id!,
+            consentSubject: settings.consent_subject!,
+            settingsRevision: settings.revision,
+            taxCalculationId: "taxcalc_interrupted",
+            taxExpiresAt: 2_000_000_000,
+            receiptEmail: interrupted.email,
+          },
+        });
+      });
+      for (let pass = 0; pass < 4; pass++)
+        await Promise.all(replicas.map(({ runner }) => runner.run()));
+      expect(replicas.flatMap(({ errors }) => errors)).toEqual([]);
+      expect(organizations.map(({ accountId }) => countOf(accountId))).toEqual([1, 1, 1, 1, 1, 1]);
+
+      // Everything is spent again: the capped organization must wait for next
+      // month, the others get exactly one more.
+      for (const { accountId } of organizations)
+        await applyCreditLedgerEntryOnce(client.db, {
+          accountId,
+          type: "adjustment",
+          amountMicros: -20_000_000,
+          sourceType: "test",
+          sourceId: "spent",
+          idempotencyKey: `spent:${accountId}`,
+        });
+      for (let pass = 0; pass < 4; pass++)
+        await Promise.all(replicas.map(({ runner }) => runner.run()));
+      expect(replicas.flatMap(({ errors }) => errors)).toEqual([]);
+      expect(organizations.map(({ accountId }) => countOf(accountId))).toEqual([1, 2, 2, 2, 2, 2]);
+      for (const { accountId, store } of organizations) {
+        const spent = await store.locked(accountId, (account) => account.spent());
+        expect(spent).toBe(countOf(accountId) * 27_500_000);
+      }
+      expect((await notifications(capped.accountId)).map((row) => row.kind).sort()).toEqual([
+        "cap_reached",
+        "topup_success",
+      ]);
+    } finally {
+      await Promise.all(replicas.map(({ close }) => close()));
+    }
+  }, 180_000);
+}

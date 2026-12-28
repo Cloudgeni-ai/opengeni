@@ -149,7 +149,7 @@ export type ClaudeCoreRequestAuthorization = {
   getToken: () => Promise<SubscriptionCoreClaudeTokenSnapshot>;
   /**
    * After a 401 on a bearer of `generation`: the turn's one forced refresh
-   * under the connection's refresh lock, shared by every request of the
+   * under the connection's refresh lease, shared by every request of the
    * attempt, and its bearer only when the generation advanced past the
    * refused one (null: surface the refusal).
    */

@@ -1492,51 +1492,66 @@ describe("scheduled task personal MCP authority", () => {
     });
   });
 
-  test("suspending the revision authorizer after dispatch rejects common resource work", async () => {
-    if (!available) return;
-    const workspace = await workspaceFixture();
-    const task = await createScheduledTask(client.db, {
-      ...workspace,
-      name: "claim-time causal suspension",
-      status: "active",
-      schedule: { type: "interval", everySeconds: 3_600 },
-      temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
-      runMode: "new_session_per_run",
-      overlapPolicy: "allow_concurrent",
-      agentConfig: {
-        prompt: "must not materialize",
-        resources: [],
-        tools: [{ kind: "mcp", id: "scheduled-common" }],
+  test.each(["suspending", "removing from only the workspace"])(
+    "%s the revision authorizer after dispatch rejects common resource work",
+    async (how) => {
+      if (!available) return;
+      const workspace = await workspaceFixture();
+      if (how !== "suspending") {
+        // Nobody is removed from their own workspace, so make this a shared one.
+        const [own] = await admin<{ id: string }[]>`insert into workspaces (account_id, name)
+        values (${workspace.accountId}, 'their own') returning id`;
+        await admin`update organization_memberships set personal_workspace_id = ${own!.id}
+        where account_id = ${workspace.accountId} and subject_id = ${workspace.subjectId}`;
+      }
+      const task = await createScheduledTask(client.db, {
+        ...workspace,
+        name: "claim-time causal suspension",
+        status: "active",
+        schedule: { type: "interval", everySeconds: 3_600 },
+        temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+        runMode: "new_session_per_run",
+        overlapPolicy: "allow_concurrent",
+        agentConfig: {
+          prompt: "must not materialize",
+          resources: [],
+          tools: [{ kind: "mcp", id: "scheduled-common" }],
+          metadata: {},
+        },
+        createdBy: { kind: "subject", subjectId: workspace.subjectId },
         metadata: {},
-      },
-      createdBy: { kind: "subject", subjectId: workspace.subjectId },
-      metadata: {},
-    });
-    const dispatched = await activities().dispatchScheduledTaskRun({
-      workspaceId: workspace.workspaceId,
-      taskId: task.id,
-      triggerType: "scheduled",
-      producerKey: `claim-suspended-authorizer-${crypto.randomUUID()}`,
-    });
-    if (dispatched.action !== "start") throw new Error("scheduled run did not create a session");
-    await admin`
-      update organization_memberships
-      set status = 'suspended', authorization_revision = authorization_revision + 1,
-        updated_at = clock_timestamp()
-      where account_id = ${workspace.accountId} and subject_id = ${workspace.subjectId}
-    `;
-    const claimed = await claimSessionWorkForAttempt(client.db, workspace.workspaceId, {
-      sessionId: dispatched.sessionId,
-      workflowId: dispatched.workflowId,
-      workflowRunId: crypto.randomUUID(),
-      attemptId: crypto.randomUUID(),
-      dispatchId: crypto.randomUUID(),
-      trigger: { kind: "next" },
-    });
-    expect(claimed).toEqual({ action: "unclaimed", reason: "no-work" });
-    const [evidence] = await admin<
-      Array<{ runStatus: string; runError: string | null; updateState: string; attempts: number }>
-    >`
+      });
+      const dispatched = await activities().dispatchScheduledTaskRun({
+        workspaceId: workspace.workspaceId,
+        taskId: task.id,
+        triggerType: "scheduled",
+        producerKey: `claim-suspended-authorizer-${crypto.randomUUID()}`,
+      });
+      if (dispatched.action !== "start") throw new Error("scheduled run did not create a session");
+      if (how === "suspending")
+        await admin`
+        update organization_memberships
+        set status = 'suspended', authorization_revision = authorization_revision + 1,
+          updated_at = clock_timestamp()
+        where account_id = ${workspace.accountId} and subject_id = ${workspace.subjectId}
+      `;
+      else
+        await admin`
+        delete from workspace_memberships
+        where workspace_id = ${workspace.workspaceId} and subject_id = ${workspace.subjectId}
+      `;
+      const claimed = await claimSessionWorkForAttempt(client.db, workspace.workspaceId, {
+        sessionId: dispatched.sessionId,
+        workflowId: dispatched.workflowId,
+        workflowRunId: crypto.randomUUID(),
+        attemptId: crypto.randomUUID(),
+        dispatchId: crypto.randomUUID(),
+        trigger: { kind: "next" },
+      });
+      expect(claimed).toEqual({ action: "unclaimed", reason: "no-work" });
+      const [evidence] = await admin<
+        Array<{ runStatus: string; runError: string | null; updateState: string; attempts: number }>
+      >`
       select run.status as "runStatus", run.error as "runError",
         update_value.state as "updateState",
         (select count(*)::int from session_turn_attempts attempt
@@ -1546,13 +1561,14 @@ describe("scheduled task personal MCP authority", () => {
         on update_value.scheduled_task_run_id = run.id
       where run.task_id = ${task.id}
     `;
-    expect(evidence).toEqual({
-      runStatus: "failed",
-      runError: "scheduled_causal_membership_changed",
-      updateState: "failed",
-      attempts: 0,
-    });
-  });
+      expect(evidence).toEqual({
+        runStatus: "failed",
+        runError: "scheduled_causal_membership_changed",
+        updateState: "failed",
+        attempts: 0,
+      });
+    },
+  );
 
   test("a recovering scheduled turn revalidates common authority before a new attempt", async () => {
     if (!available) return;

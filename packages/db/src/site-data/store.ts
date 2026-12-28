@@ -33,7 +33,7 @@ import {
   syncBadgeMatches,
 } from "./badges";
 import { normalizeSiteDataCollectionDefinition } from "./definitions";
-import { audienceLocked, databaseErrorCode, validationError } from "./errors";
+import { audienceLocked, databaseErrorCode, unstorableErrors, validationError } from "./errors";
 import {
   assertFilterValue,
   compileFilter,
@@ -602,13 +602,21 @@ export function createPostgresSiteDataStore(
     return reach === "all" || (reach === "own" && row.owner_principal === caller.principal);
   };
 
-  /** Turn a malformed cursor's value errors into validation, never a 500. */
-  const withCursorErrors = async <T>(hasCursor: boolean, run: () => Promise<T>): Promise<T> => {
+  /** Turn a malformed cursor's or filter's value errors into validation, never a 500. */
+  const withValueErrors = async <T>(
+    given: { cursor: boolean; filters: boolean },
+    run: () => Promise<T>,
+  ): Promise<T> => {
     try {
       return await run();
     } catch (error) {
-      if (hasCursor && databaseErrorCode(error).startsWith("22"))
-        throw validationError("Invalid cursor for this query");
+      if (databaseErrorCode(error).startsWith("22")) {
+        if (given.cursor) throw validationError("Invalid cursor for this query");
+        if (given.filters)
+          throw validationError(
+            "A filter value can't be compared: check for impossible dates, numbers out of range, and NUL or broken Unicode characters",
+          );
+      }
       throw error;
     }
   };
@@ -832,7 +840,7 @@ export function createPostgresSiteDataStore(
           { changes, fact: { kind: "collection", collections: [definition.name] } },
         );
         return { collection: updated, created: false };
-      });
+      }).catch(unstorableErrors([definition]));
     },
 
     async setCollectionAudience(caller, name, audience) {
@@ -1020,14 +1028,16 @@ export function createPostgresSiteDataStore(
               sql`, `,
             )})`
           : sql`'[]'::jsonb`;
-        const rows = await withCursorErrors(Boolean(query.cursor), () =>
-          rawRows<RecordRow>(
-            tx,
-            sql`select r.*, ${cursorValues} as cursor_values from site_data_records r
+        const rows = await withValueErrors(
+          { cursor: Boolean(query.cursor), filters: where.length > 0 },
+          () =>
+            rawRows<RecordRow>(
+              tx,
+              sql`select r.*, ${cursorValues} as cursor_values from site_data_records r
               where ${filtered} ${paging.length ? sql`and ${paging[0]}` : sql``}
               order by ${order}
               limit ${limit + 1}`,
-          ),
+            ),
         );
         const page = rows.slice(0, limit);
         const last = page.at(-1);
@@ -1042,9 +1052,11 @@ export function createPostgresSiteDataStore(
           // An unfiltered count of everything readable uses the maintained counter.
           if (where.length === 0 && !own) result.count = collection.recordCount;
           else {
-            const [counted] = await rawRows<{ count: string | number }>(
-              tx,
-              sql`select count(*) as count from site_data_records r where ${filtered}`,
+            const [counted] = await withValueErrors({ cursor: false, filters: true }, () =>
+              rawRows<{ count: string | number }>(
+                tx,
+                sql`select count(*) as count from site_data_records r where ${filtered}`,
+              ),
             );
             result.count = num(counted?.count);
           }
@@ -1058,7 +1070,7 @@ export function createPostgresSiteDataStore(
         const collection = await requireCollection(tx, caller, name);
         const row = await findRecord(tx, caller, collection, ref, false);
         return row && readable(caller, collection, row) ? toRecord(row) : null;
-      });
+      }).catch(unstorableErrors([ref]));
     },
 
     async write(caller, ops, options) {
@@ -1558,7 +1570,7 @@ export function createPostgresSiteDataStore(
           if (hint.everyone || hint.principals.size > 0) await hintBadgeChanges(tx, caller, hint);
         }
         return { results, summary };
-      });
+      }).catch(unstorableErrors(ops, true));
     },
 
     async listFiles(caller, options = {}) {
@@ -1572,7 +1584,7 @@ export function createPostgresSiteDataStore(
           const decoded = decodeCursor(options.cursor, "files");
           after = sql`(f.created_at, f.id) < (${cursorTimestamp(decoded.v[0])}, ${decoded.id}::uuid)`;
         }
-        const rows = await withCursorErrors(Boolean(after), () =>
+        const rows = await withValueErrors({ cursor: Boolean(after), filters: false }, () =>
           rawRows<FileRow & { cursor_at: string }>(
             tx,
             sql`select f.*, to_jsonb(f.created_at) #>> '{}' as cursor_at from site_data_files f
@@ -1655,7 +1667,7 @@ export function createPostgresSiteDataStore(
           byteDelta: file.sizeBytes,
         });
         return publicSiteDataFile(toFile(row!));
-      });
+      }).catch(unstorableErrors([file.name, file.contentType]));
     },
 
     async deleteFile(caller, fileId) {

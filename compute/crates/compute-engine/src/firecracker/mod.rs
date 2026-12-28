@@ -1066,27 +1066,19 @@ impl Engine for Firecracker {
     }
 
     fn memory_room(&self) -> Result<Option<u64>, EngineError> {
-        // The limit as it is now, not as the agent set it: an operator may
-        // lift it while the agent runs.
-        let Some(high) = self
-            .cgroups
-            .memory_high()
-            .map_err(|error| EngineError::io("memory_room", error))?
-        else {
-            return Ok(None);
-        };
-        // Cache a VM keeps under its `memory.min` is held: neither the
-        // kernel nor a drop takes it for the others.
-        let held = self
-            .cgroups
-            .memory_held()
-            .and_then(|held| Ok(held.saturating_add(self.cgroups.kept_cache_of_children()?)))
-            .map_err(|error| EngineError::io("memory_room", error))?;
-        Ok(Some(high.saturating_sub(held)))
+        room::left(&self.cgroups).map_err(|error| EngineError::io("memory_room", error))
     }
 
     fn keep_memory_room(&self, reserve: u64) -> crate::RoomKept {
         self.room.keep(&self.cgroups, reserve)
+    }
+
+    fn memory_wall(&self) -> Result<Option<crate::MemoryWall>, EngineError> {
+        room::wall(&self.cgroups).map_err(|error| EngineError::io("memory_wall", error))
+    }
+
+    fn drop_kept_cache(&self, first: &FirecrackerVm, reserve: u64) {
+        self.room.take_kept(&self.cgroups, &first.cgroup, reserve);
     }
 
     fn resident_bytes(&self, vm: &FirecrackerVm) -> Result<u64, EngineError> {
@@ -1143,6 +1135,10 @@ impl Engine for Firecracker {
 
     fn bringing_down(&self, vm: &FirecrackerVm) -> bool {
         vm.bounds.descending()
+    }
+
+    fn incompressible(&self, vm: &FirecrackerVm, held: u64) -> bool {
+        vm.bounds.incompressible(held)
     }
 
     fn set_memory_limit(&self, vm: &FirecrackerVm, bytes: Option<u64>) -> Result<(), EngineError> {

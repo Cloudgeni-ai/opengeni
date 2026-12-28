@@ -1,6 +1,8 @@
 //! The local bridge server that extensions and controllers connect to.
 
 use crate::uploads::update_drain::UpdateDrain;
+use std::future::Future;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -100,7 +102,29 @@ impl BrowserBridgeServer {
     }
 }
 
-pub(super) async fn accept_loop(
+/// How long to wait after a failed accept, so a lasting failure does not spin.
+const ACCEPT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The next peer, however many accepts fail first. A failure such as running
+/// out of file handles passes, and ending the loop for it would leave Chrome
+/// disconnected until the agent restarts.
+pub(super) async fn accept_peer<Accept, Accepting>(mut accept: Accept) -> (TcpStream, SocketAddr)
+where
+    Accept: FnMut() -> Accepting,
+    Accepting: Future<Output = std::io::Result<(TcpStream, SocketAddr)>>,
+{
+    loop {
+        match accept().await {
+            Ok(peer) => return peer,
+            Err(error) => {
+                warn!(%error, "attached browser bridge could not accept a connection; retrying");
+                tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+            }
+        }
+    }
+}
+
+async fn accept_loop(
     listener: TcpListener,
     token: String,
     inventory: BrowserBridgeInventory,
@@ -115,8 +139,7 @@ pub(super) async fn accept_loop(
                     break;
                 }
             }
-            accepted = listener.accept() => {
-                let (socket, peer) = accepted?;
+            (socket, peer) = accept_peer(|| listener.accept()) => {
                 if !peer.ip().is_loopback() {
                     continue;
                 }

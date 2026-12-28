@@ -80,6 +80,8 @@ export type PersonalInstructionRevision = {
   reason: string | null;
   createdAt: string;
   decidedAt: string | null;
+  /** An Undo an agent made for the person, not the person themselves. */
+  undoneByAgent?: boolean | undefined;
 };
 
 export type PersonalInstructions = {

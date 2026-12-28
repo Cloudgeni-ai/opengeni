@@ -230,6 +230,25 @@ export function sessionQuiescenceCandidateAttemptIdsSql(scope: SessionAttemptSco
 }
 
 /**
+ * One row when the attempt is closed and still without its receipt, none
+ * otherwise. Join it laterally: OFFSET 0 keeps the planner from flattening it,
+ * so any plan reads this one attempt by id. As a plain join, a plan kept for
+ * every session reads all attempts the session ever had to find a few.
+ */
+function closedUnquiescedAttemptSql(scope: SessionAttemptScope, attemptId: SQL): SQL {
+  return sql`(
+    select 1
+    from session_turn_attempts closed_attempt
+    where closed_attempt.workspace_id = ${scope.workspaceId}
+      and closed_attempt.session_id = ${scope.sessionId}
+      and closed_attempt.id = ${attemptId}
+      and closed_attempt.state = 'closed'
+      and closed_attempt.quiesced_at is null
+    offset 0
+  )`;
+}
+
+/**
  * A cheap test that must hold whenever some attempt of the session still owns
  * the physical-quiescence gate, in any writer mode. Its three parts follow the
  * three ways an exact attempt can await its receipt:
@@ -254,15 +273,10 @@ export function sessionMayAwaitQuiescenceSql(scope: SessionAttemptScope): SQL {
     or exists (
       select 1
       from session_attempt_interruptions interruption
-      join session_turn_attempts attempt
-        on attempt.workspace_id = interruption.workspace_id
-        and attempt.session_id = interruption.session_id
-        and attempt.id = interruption.attempt_id
+      cross join lateral ${closedUnquiescedAttemptSql(scope, sql`interruption.attempt_id`)} attempt
       where interruption.workspace_id = ${scope.workspaceId}
         and interruption.session_id = ${scope.sessionId}
         and interruption.state in ('settled', 'rejected_stale')
-        and attempt.state = 'closed'
-        and attempt.quiesced_at is null
     )
     or exists (
       select 1
@@ -279,4 +293,53 @@ export function sessionMayAwaitQuiescenceSql(scope: SessionAttemptScope): SQL {
         and newest.outcome = 'interrupted_recoverable'
     )
   )`;
+}
+
+/**
+ * `sessionMayAwaitQuiescenceSql` narrowed to sessions that also have a closed,
+ * unquiesced attempt among their quiescence candidates
+ * (`sessionQuiescenceCandidateAttemptIdsSql`), as one query with column
+ * `possible`.
+ *
+ * Combining those two fragments would name the same tables twice. Postgres
+ * expands and plans the row-security policies of every table reference, and
+ * that planning is most of this query's cost, so each row set is read once
+ * here: the writers, the newest attempt, and the closed, unquiesced attempts
+ * among the candidates, tagged with the source that named them. Keep the three
+ * sources in step with the two fragments above.
+ */
+export function sessionMayHaveClosedAttemptAwaitingQuiescenceSql(scope: SessionAttemptScope): SQL {
+  return sql`
+    with writer as (
+      select candidate.id from ${sessionPendingWriterAttemptIdsSql(scope)} as candidate(id)
+    ), newest as (
+      select latest.id, latest.outcome
+      from session_turn_attempts latest
+      where latest.workspace_id = ${scope.workspaceId}
+        and latest.session_id = ${scope.sessionId}
+      order by latest.started_at desc, latest.id desc
+      limit 1
+    ), closed_candidate as (
+      select candidate.source, candidate.outcome
+      from (
+        select writer.id, 'writer' as source, null::text as outcome from writer
+        union all
+        select interruption.attempt_id, 'interruption', null
+        from session_attempt_interruptions interruption
+        where interruption.workspace_id = ${scope.workspaceId}
+          and interruption.session_id = ${scope.sessionId}
+          and interruption.state in ('settled', 'rejected_stale')
+        union all
+        select newest.id, 'newest', newest.outcome::text from newest
+      ) candidate
+      cross join lateral ${closedUnquiescedAttemptSql(scope, sql`candidate.id`)} closed_attempt
+    )
+    select exists (select 1 from closed_candidate) and (
+      exists (select 1 from writer)
+      or exists (
+        select 1 from closed_candidate
+        where source = 'interruption'
+          or (source = 'newest' and outcome = 'interrupted_recoverable')
+      )
+    ) as possible`;
 }

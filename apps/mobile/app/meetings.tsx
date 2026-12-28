@@ -5,7 +5,7 @@ import { useCallback, useState } from "react";
 import { useAccount } from "@/account";
 import { WorkspaceGate } from "@/meetings";
 import { AppThemeProvider } from "@/theme";
-import { TabScreen, tabHeaderOptions } from "@/app-tab-bar";
+import { TabScreen, useTabHeaderOptions } from "@/app-tab-bar";
 
 export default function MeetingsScreen() {
   return (
@@ -25,6 +25,7 @@ const themed = (node: React.ReactNode) => <AppThemeProvider>{node}</AppThemeProv
    meeting the person can see, newest first. */
 function Meetings({ workspaceId }: { workspaceId: string }) {
   const c = useNativeTimelineTheme().colors;
+  const tabHeader = useTabHeaderOptions(themed);
   const { client } = useAccount();
   const [focused, setFocused] = useState(false);
   useFocusEffect(
@@ -41,7 +42,7 @@ function Meetings({ workspaceId }: { workspaceId: string }) {
           headerStyle: { backgroundColor: c.bg },
           headerTintColor: c.fg,
           headerShadowVisible: false,
-          ...tabHeaderOptions(themed),
+          ...tabHeader,
         }}
       />
       <MeetingsList

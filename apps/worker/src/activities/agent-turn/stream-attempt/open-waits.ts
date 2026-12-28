@@ -2,7 +2,9 @@ import {
   OPEN_SUFFIX_RUN_STATE_BLOB,
   approvalIdentifier,
   resolveWorkspaceAgentHumanInputEnabled,
+  resolveWorkspaceDecisionCardsEnabled,
   withPublicApprovalFields,
+  type RequestHumanInputToolInput,
 } from "@opengeni/contracts";
 import {
   approvalReviewTitles,
@@ -21,6 +23,7 @@ import {
   modelResponseClientToolCallCount,
   modelResponseHasProgressUpdate,
   modelResponseHasVisibleText,
+  type SerializedHumanInputInterruption,
   withMcpToolDisplayMetadata,
 } from "@opengeni/runtime";
 import { githubGatewayApproval } from "../../github-gateway-approvals";
@@ -122,6 +125,44 @@ export function guardWaitReplies(modelStream: StreamAttempt): void {
   };
 }
 
+/**
+ * Where a question stands among the person's decision cards. Kept only while the
+ * workspace has cards on: a chat that began with them still offers the field.
+ */
+export function questionPriority(
+  asked: Pick<RequestHumanInputToolInput, "priority">,
+  settings: Record<string, unknown>,
+): { priority?: NonNullable<RequestHumanInputToolInput["priority"]> } {
+  return asked.priority && resolveWorkspaceDecisionCardsEnabled(settings)
+    ? { priority: asked.priority }
+    : {};
+}
+
+/** One question as the pause stores it; a re-freeze keeps when it expires. */
+export function pausedQuestion(
+  { toolCallId, input }: SerializedHumanInputInterruption,
+  chat: {
+    id: string;
+    existing: { expiresAt: string | null } | null;
+    settings: Record<string, unknown>;
+  },
+) {
+  const expiresAt = chat.existing?.expiresAt
+    ? new Date(chat.existing.expiresAt)
+    : input.expiresInSeconds
+      ? new Date(Date.now() + input.expiresInSeconds * 1000)
+      : null;
+  return {
+    id: chat.id,
+    toolCallId,
+    questions: input.questions,
+    allowSkip: input.allowSkip,
+    expiresAt,
+    ...questionPriority(input, chat.settings),
+    isNew: chat.existing === null,
+  };
+}
+
 /** Ends the turn waiting for a person when tool calls need a decision or an answer. */
 export async function settlePendingApprovals(
   modelStream: StreamAttempt,
@@ -204,19 +245,7 @@ export async function settlePendingApprovals(
         if (existing && existing.status !== "pending") {
           throw new Error(`Settled human-input request ${id} reappeared as an interruption`);
         }
-        const expiresAt = existing?.expiresAt
-          ? new Date(existing.expiresAt)
-          : interruption.input.expiresInSeconds
-            ? new Date(Date.now() + interruption.input.expiresInSeconds * 1000)
-            : null;
-        return {
-          id,
-          toolCallId: interruption.toolCallId,
-          questions: interruption.input.questions,
-          allowSkip: interruption.input.allowSkip,
-          expiresAt,
-          isNew: existing === null,
-        };
+        return pausedQuestion(interruption, { id, existing, settings: latestWorkspace.settings });
       }),
     );
     const requestEvents = humanInputRequests
@@ -286,7 +315,7 @@ export async function settlePendingApprovals(
             }),
           });
     if (!attached.accepted) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "open_calls_attach_refused" });
     }
     // History plus the exact approval suffix now own the complete response.
     await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
@@ -357,22 +386,29 @@ export async function settlePendingApprovals(
         },
       }))
     ) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({
+        status: "cancelled",
+        exitReason: "requires_action_settlement_refused",
+      });
     }
-    await observeOpenedInteractionRequests(modelStream.run, interactionInterventionInterruptions);
-    // The interruption and its preceding tool results are now durable.
-    await finalizeTurnOpStreamOps();
     // A Steer that was waiting for this turn's next model step would
     // otherwise wait behind the approval or question: it replaces the
-    // wait now, as it would if it had arrived after the wait began.
-    if (
-      await handOverWaitToSteer(db, bus, {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        turnId: modelStream.run.activeTurnId,
-      })
-    ) {
+    // wait now, as it would if it had arrived after the wait began. If the
+    // attempt ends here, the workflow's recovery step repeats it.
+    const steered = await handOverWaitToSteer(db, bus, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: modelStream.run.activeTurnId,
+    });
+    // The interruption and its preceding tool results are now durable.
+    await finalizeTurnOpStreamOps();
+    // A metric only: failing to read it must not fail the settled turn.
+    await observeOpenedInteractionRequests(
+      modelStream.run,
+      interactionInterventionInterruptions,
+    ).catch(() => undefined);
+    if (steered) {
       control.turnMetricOutcome = "cancelled";
       control.activityStatus = "idle";
       return claimedResult({ status: "idle" });

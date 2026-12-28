@@ -4,6 +4,11 @@ export {
   SessionAdminAccess,
   MAX_SESSION_ADMIN_ACCESS_HOURS,
   GrantSessionAdminAccessRequest,
+  SessionWorkspaceAccess,
+  GrantSessionWorkspaceAccessRequest,
+  ApproveWithWorkspaceAccessRequest,
+  SessionAccessDefault,
+  UpdateSessionAccessDefaultRequest,
 } from "./admin-access";
 export {
   ApiKey,

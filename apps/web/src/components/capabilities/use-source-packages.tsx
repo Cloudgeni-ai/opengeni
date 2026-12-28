@@ -86,6 +86,7 @@ export function useSourcePackages({
   workspaceId,
   connections,
   canManage,
+  canUpdateOrganizationSkills = false,
   canManagePlugins = canManage,
   publicSkillSources = true,
   onChanged,
@@ -98,6 +99,8 @@ export function useSourcePackages({
   connections: ConnectionMetadata[] | null;
   /** Skill authority: install, update and remove imported Skills (documents:manage). */
   canManage: boolean;
+  /** Owners and admins of the organization update the Skills that belong to it. */
+  canUpdateOrganizationSkills?: boolean;
   /** Plugin authority: plugins add connections and MCP servers, which members may add (connections:write). */
   canManagePlugins?: boolean;
   /** False where the deployment turned public Skill import off (`clientConfig.publicSkillSources`). */
@@ -202,7 +205,7 @@ export function useSourcePackages({
     try {
       if (sourceImport.kind === "skill") {
         const preview = sourceImport.skillPreview!;
-        await client.installSkill(workspaceId, {
+        const installed = await client.installSkill(workspaceId, {
           url: sourceImport.url.trim(),
           expectedSourceCommit: preview.sourceCommit,
           expectedContentSha256: preview.contentSha256,
@@ -210,9 +213,16 @@ export function useSourcePackages({
             ? { expectedInstallationVersion: preview.installationVersion }
             : {}),
         });
-        toast.success(preview.installed ? `${preview.name} updated` : `${preview.name} installed`, {
-          description: `Pinned to ${preview.sourceCommit.slice(0, 12)} with ${preview.files.length} reviewed files.`,
-        });
+        if (installed.skillReceipt?.outcome === "pending") {
+          toast.message(`${preview.name} is waiting for review`);
+        } else {
+          toast.success(
+            preview.installed ? `${preview.name} updated` : `${preview.name} installed`,
+            {
+              description: `Pinned to ${preview.sourceCommit.slice(0, 12)} with ${preview.files.length} reviewed files.`,
+            },
+          );
+        }
       } else {
         const preview = sourceImport.pluginPreview!;
         const installed = await client.installPlugin(workspaceId, {
@@ -402,6 +412,7 @@ export function useSourcePackages({
         sourceImport={sourceImport}
         connections={connections}
         canManage={sourceImport.kind === "plugin" ? canManagePlugins : canManage}
+        canUpdateOrganizationSkills={canUpdateOrganizationSkills}
         publicSkillSources={publicSkillSources}
         removeTarget={removeTarget}
         removeNotice={removeNotice}

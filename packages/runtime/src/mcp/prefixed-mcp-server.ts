@@ -1,13 +1,15 @@
 import type { MCPServer } from "@openai/agents";
-import { isLocalMcpBridgeServer } from "@opengeni/capabilities";
+import { isLocalMcpBridgeServer, type LocalMcpBridgeMissingAccess } from "@opengeni/capabilities";
 import type { AttemptToolEnvironment } from "@opengeni/codemode";
 import type { Settings } from "@opengeni/config";
 import {
   AttemptToolResult,
   type AttemptToolResult as AttemptToolResultValue,
   type McpAccountRouteLabel,
+  mcpAccountRouteReviewLabel,
   type ToolAuthNeededPayload,
   type ToolDisplayMetadata,
+  type ToolReviewContext,
   prefixedMcpToolName as sharedPrefixedMcpToolName,
 } from "@opengeni/contracts";
 import { appActionCurrentValueReadPlan } from "@opengeni/contracts/app-action-current-values";
@@ -19,7 +21,7 @@ import {
   toolReviewReadPlan,
 } from "@opengeni/contracts/tool-review-current-values";
 import { measureMcpPhase, recordToolCatalogLimit } from "@opengeni/observability";
-import { ToolGatewayToolNotFoundError } from "@opengeni/tool-gateway";
+import { ToolGatewayToolNotFoundError, sharedJson, sharedJsonFrom } from "@opengeni/tool-gateway";
 import { isHarnessControlMcpToolName } from "../codex-tool-search";
 import { executeCommandReadWithRefresh } from "../command-read-refresh";
 import {
@@ -79,7 +81,11 @@ import { type RunMcpCredentials, isRunMcpCredentialError } from "../mcp-run-cred
 import {
   type McpLifecycleOutcome,
   type McpServerOrigin,
+  type McpToolCallGroupResult,
+  type McpToolCallGroups,
   type McpToolCallOutcome,
+  type McpToolFailureCause,
+  mcpToolCallGroupResult,
   mcpToolMetricLabel,
 } from "../metrics";
 import { recordModelPreparationMeasurement } from "../model-preparation-diagnostics";
@@ -94,7 +100,7 @@ import {
   readToolReviewCurrentValues,
 } from "../tool-review-current-values";
 import { knownToolReviewCurrentValueRead } from "../tool-review-known-reads";
-import type { ToolReviewReader } from "../tools/connector-action-hooks";
+import type { ToolReviewConfirmer, ToolReviewReader } from "../tools/connector-action-hooks";
 import type {
   LocalMcpServerRegistration,
   PrefixedMcpConnectorAttachmentAuthority,
@@ -126,6 +132,7 @@ import {
   onlyReadsFromAnnotations,
 } from "./tool-annotations";
 import type { McpToolListCacheBinding } from "./tool-list-cache-binding";
+import { type McpToolListFailure, mcpToolListFailureReason } from "./tool-list-failure";
 import {
   MCP_TOOL_OUTCOME_UNCERTAIN_ERROR,
   boundedMcpToolResult,
@@ -135,8 +142,11 @@ import {
   isIntegrationInvocationOutcomeUnknownError,
   isToolOutcomeUncertainMcpError,
   mcpContentAsResult,
+  mcpThrownFailureCause,
   mcpThrownToolCallOutcome,
   mcpToolOutcomeUncertainContent,
+  mcpToolResultFailureCause,
+  markMcpCallNotRun,
   mcpToolUnavailableContent,
   recoverableIntegrationFailure,
   stripFirstPartyArgumentRejection,
@@ -189,6 +199,9 @@ export class PrefixedMcpServer implements MCPServer {
   // doesn't spam the log when the SDK re-lists across model turns.
   private readonly bestEffort: boolean;
   private loggedListToolsFailure = false;
+  /** Told once per attempt when this server's whole tool list is unavailable. */
+  onToolListFailure: ((failure: McpToolListFailure) => void) | undefined;
+  private reportedListFailure = false;
   /** Where this server records that some or all of its tools are unavailable this attempt. */
   unavailableSink: Map<string, string> | undefined;
   /** Where this server records that it could not be reached this attempt (see `unreachableMcpServers`). */
@@ -201,6 +214,9 @@ export class PrefixedMcpServer implements MCPServer {
   setupCancelled: (() => boolean) | undefined;
   /** Why setup was refused a credential, by server id (see connectionBrokerFetch). */
   setupAuthNeededReasons: ReadonlyMap<string, ToolAuthNeededPayload["reason"]> | undefined;
+  /** Metric groups of this chat's calls to this server; set while preparing a chat's turn. */
+  toolCallGroups: McpToolCallGroups | undefined;
+  private toolFailureLogged = false;
   /** Set by this server's transport when a tools/list response is refused for size. */
   listSizeRefusal: { refused: boolean } | undefined;
   destinationPolicyFailure: McpDestinationPolicyFailure | undefined;
@@ -217,7 +233,7 @@ export class PrefixedMcpServer implements MCPServer {
   private readonly eagerToolNames: ReadonlySet<string>;
   private readonly firstRequestModelNames = new Set<string>();
   private frozenTools: Promise<RuntimeMcpTool[]> | null = null;
-  private rawToolList: Promise<unknown[]> | null = null;
+  private rawToolList: Promise<readonly unknown[]> | null = null;
   private readonly originalToolNames = new Map<string, string>();
   private readonly displayMetadata = new Map<string, ToolDisplayMetadata>();
   /**
@@ -557,7 +573,7 @@ export class PrefixedMcpServer implements MCPServer {
     );
   }
 
-  private rawTools(): Promise<unknown[]> {
+  private rawTools(): Promise<readonly unknown[]> {
     if (!this.rawToolList) {
       if (this.listSizeRefusal) this.listSizeRefusal.refused = false;
       const setup = this.destinationPolicyFailure;
@@ -609,7 +625,7 @@ export class PrefixedMcpServer implements MCPServer {
    * turn's own setup used. A due entry is refreshed in the background over
    * this turn's connection; this turn keeps the list it was served.
    */
-  private cachedRawTools(): unknown[] | null {
+  private cachedRawTools(): readonly unknown[] | null {
     const binding = this.toolListCache;
     const setupCredential = binding?.recorder.setupCredentialDigest;
     if (!binding || !setupCredential) return null;
@@ -720,6 +736,18 @@ export class PrefixedMcpServer implements MCPServer {
     return this.approvalAuthority;
   }
 
+  /** Whether what an approved call reaches is still what the person was shown. */
+  async confirmReviewed(
+    toolName: string,
+    args: Record<string, unknown>,
+    reviewed: ToolReviewContext,
+  ): Promise<"unchanged" | "changed" | "unread"> {
+    const bridge = this.inner as MCPServer & { confirmReviewed?: ToolReviewConfirmer };
+    return typeof bridge.confirmReviewed === "function"
+      ? await bridge.confirmReviewed(toolName, args, reviewed)
+      : "unchanged";
+  }
+
   async reviewContext(
     toolName: string,
     args: Record<string, unknown>,
@@ -799,6 +827,12 @@ export class PrefixedMcpServer implements MCPServer {
     }
   }
 
+  /** Whether the listed tool the model calls `modelName` says it only reads. */
+  modelToolOnlyReads(modelName: string): boolean {
+    const toolName = this.originalToolNames.get(modelName);
+    return toolName !== undefined && this.readOnlyTools.has(toolName);
+  }
+
   /**
    * True when Opengeni's own in-process bridge (trusted code, for example
    * Gmail, Calendar or a Nango integration) lists `toolName` (unprefixed) as
@@ -810,6 +844,15 @@ export class PrefixedMcpServer implements MCPServer {
     const inner = this.inner;
     if (!isLocalMcpBridgeServer(inner) || !this.readOnlyTools.has(toolName)) return false;
     return inner.bridge.toolSurface === "static_reviewed" || inner.definesTool?.(toolName) === true;
+  }
+
+  /** What the account lacks for the listed tool the model calls `modelName`, when known. */
+  missingToolAccess(modelName: string): LocalMcpBridgeMissingAccess | undefined {
+    const toolName = this.originalToolNames.get(modelName);
+    if (toolName === undefined) return undefined;
+    return isLocalMcpBridgeServer(this.inner)
+      ? this.inner.missingToolAccess?.(toolName)
+      : undefined;
   }
 
   /** True when the wrapped local bridge supplies its own model-visible result copy. */
@@ -854,7 +897,9 @@ export class PrefixedMcpServer implements MCPServer {
     try {
       // De-duplicate before any size check: a paginated listing that repeats
       // pages must not count its repeats against the limits.
-      const tools = (await this.rawTools()) as RuntimeMcpTool[];
+      // From here on every definition is the process's shared one, and so is
+      // what this server makes of it: turns with the same tools hold them once.
+      const tools = (await this.rawTools()).map(sharedJson) as RuntimeMcpTool[];
       // Account parameters apply once, around the physical server, and only
       // when the server lists the tool that looks the account's values up.
       const listedNames = new Set(tools.map((tool) => tool.name));
@@ -878,7 +923,11 @@ export class PrefixedMcpServer implements MCPServer {
           // Opengeni's own server validates every UUID itself; the model needs
           // only `format: "uuid"`, not the regular expression repeating it.
           if (this.firstPartyCatalog) {
-            tool = { ...tool, inputSchema: withoutRedundantUuidPatterns(tool.inputSchema) };
+            const listed = tool;
+            tool = sharedJsonFrom(listed, "uuid patterns", () => ({
+              ...listed,
+              inputSchema: withoutRedundantUuidPatterns(listed.inputSchema),
+            }));
           }
           // A recoverable operation is never filled, so it keeps its own schema.
           const defaults = configuredMcpOperationRecovery(this, tool.name)
@@ -886,7 +935,10 @@ export class PrefixedMcpServer implements MCPServer {
             : withAccountParameterDefaults(tool.inputSchema, accountParameters);
           if (defaults.filled.length > 0) {
             this.accountParameterTools.set(tool.name, defaults.filled);
-            tool = { ...tool, inputSchema: defaults.inputSchema as RuntimeMcpTool["inputSchema"] };
+            tool = sharedJson({
+              ...tool,
+              inputSchema: defaults.inputSchema as RuntimeMcpTool["inputSchema"],
+            });
           }
           const name = wireNames.get(tool.name) ?? prefixedMcpToolName(this.registryId, tool.name);
           const prior = this.originalToolNames.get(name);
@@ -920,22 +972,19 @@ export class PrefixedMcpServer implements MCPServer {
               : {}),
           };
           this.displayMetadata.set(name, display);
-          return {
+          // Every connected account's tools name the account, so the model
+          // knows whose account it reaches even when it is the connector's
+          // only one. The line follows from the accepted account alone, so
+          // it reads the same on every turn of that selection.
+          const account = this.accountLabel && {
+            ...this.accountLabel,
+            only: !this.accountLabel.account,
+          };
+          return sharedJsonFrom(tool, JSON.stringify(["exposed", name, account]), () => ({
             ...tool,
             name,
-            // Every connected account's tools name the account, so the model
-            // knows whose account it reaches even when it is the connector's
-            // only one. The line follows from the accepted account alone, so
-            // it reads the same on every turn of that selection.
-            ...(this.accountLabel
-              ? {
-                  description: withAccountLine(
-                    { ...this.accountLabel, only: !this.accountLabel.account },
-                    tool.description,
-                  ),
-                }
-              : {}),
-          };
+            ...(account ? { description: withAccountLine(account, tool.description) } : {}),
+          }));
         })
         .filter((tool): tool is NonNullable<typeof tool> => tool !== null);
       // Over-limit lists and model names another server already lists are
@@ -985,6 +1034,7 @@ export class PrefixedMcpServer implements MCPServer {
       const tooLarge = isMcpPayloadTooLargeError(error) || this.listSizeRefusal?.refused === true;
       if (tooLarge) recordToolCatalogLimit("response_byte_limit", "rejected");
       await this.reportDestinationPolicyFailure();
+      this.reportToolListFailure(error, tooLarge);
       // A REQUIRED server's tools/list failure is fatal (fail-loud default): the
       // caller explicitly requested it, so its absence must fail the turn.
       if (!this.bestEffort && !tooLarge) {
@@ -1025,16 +1075,23 @@ export class PrefixedMcpServer implements MCPServer {
       }
       this.unavailableSink?.set(
         this.registryId,
-        tooLarge
-          ? "connected, but its tool list is larger than one turn can hold, so its tools are unavailable this turn."
-          : mcpUnavailableReason(error, "list", this.setupAuthNeededReasons?.get(this.registryId), {
-              ...(this.destinationPolicyFailure?.reason
-                ? { destinationPolicyReason: this.destinationPolicyFailure.reason }
-                : {}),
-              unreachable:
-                !this.setupAuthNeededReasons?.has(this.registryId) &&
-                isMcpServerUnreachableError(error),
-            }),
+        this.namingAccount(
+          tooLarge
+            ? "connected, but its tool list is larger than one turn can hold, so its tools are unavailable this turn."
+            : mcpUnavailableReason(
+                error,
+                "list",
+                this.setupAuthNeededReasons?.get(this.registryId),
+                {
+                  ...(this.destinationPolicyFailure?.reason
+                    ? { destinationPolicyReason: this.destinationPolicyFailure.reason }
+                    : {}),
+                  unreachable:
+                    !this.setupAuthNeededReasons?.has(this.registryId) &&
+                    isMcpServerUnreachableError(error),
+                },
+              ),
+        ),
       );
       if (
         !tooLarge &&
@@ -1044,6 +1101,38 @@ export class PrefixedMcpServer implements MCPServer {
         this.unreachableSink?.add(this.registryId);
       this.releaseAggregateBudget();
       return [];
+    }
+  }
+
+  /**
+   * Why this server has no tools, led by the connector and account when it
+   * runs as one: an account route's id says neither to the model.
+   */
+  namingAccount(reason: string): string {
+    return this.accountLabel
+      ? `${mcpAccountRouteReviewLabel(this.accountLabel)}: ${reason}`
+      : reason;
+  }
+
+  /**
+   * Counts a lost list once per server and attempt, required or best effort.
+   * A list the owner stopped waiting for did not fail.
+   */
+  private reportToolListFailure(error: unknown, tooLarge: boolean): void {
+    if (this.reportedListFailure || this.setupCancelled?.() === true) return;
+    this.reportedListFailure = true;
+    try {
+      this.onToolListFailure?.({
+        serverId: this.registryId,
+        reason: mcpToolListFailureReason(error, {
+          tooLarge,
+          authNeeded: this.setupAuthNeededReasons?.has(this.registryId) === true,
+          destinationBlocked: this.destinationPolicyFailure?.reason !== undefined,
+        }),
+        origin: this.serverOrigin,
+      });
+    } catch {
+      // Telemetry must never change what the turn does with the failure.
     }
   }
 
@@ -1184,15 +1273,22 @@ export class PrefixedMcpServer implements MCPServer {
     const toolCallObservation =
       recordsPhysicalCall && !this.firstPartyCatalog ? new McpToolCallObservation() : undefined;
     let metricRecorded = false;
+    let failureCause: McpToolFailureCause = {};
     const recordOutcome = (outcome: McpToolCallOutcome): void => {
       if (!recordsPhysicalCall || metricRecorded) return;
       metricRecorded = true;
+      const groups = this.toolCallGroups;
+      const result = groups ? mcpToolCallGroupResult(outcome, failureCause) : null;
       recordRuntimeMcpToolCallMetric(
         outcome,
         mcpToolMetricLabel({ firstParty: this.firstPartyCatalog, toolName: unprefixed }),
         startedAt,
         this.toolCallOrigin,
+        groups && result ? { ...groups, result } : undefined,
       );
+      if (groups && result && result !== "ok") {
+        this.logFirstToolFailure(groups.server, outcome, result);
+      }
     };
     const operationId =
       meta && typeof meta.opengeniOperationId === "string" ? meta.opengeniOperationId : undefined;
@@ -1331,6 +1427,7 @@ export class PrefixedMcpServer implements MCPServer {
         options?.maxResultBytes ?? MCP_MAX_TOOL_RESULT_BYTES,
         "MCP tool result",
       );
+      if (result.isError === true) failureCause = mcpToolResultFailureCause(result);
       recordOutcome(
         result.isError !== true || exchange?.requested
           ? "success"
@@ -1353,6 +1450,8 @@ export class PrefixedMcpServer implements MCPServer {
       return result;
     } catch (error) {
       this.evictCachedToolList();
+      if (toolCallObservation?.didNotRun(error)) markMcpCallNotRun(error);
+      failureCause = mcpThrownFailureCause(error);
       // Not a provider failure: the choice text is the result, never "unavailable".
       if (isMcpAccountParameterChoiceError(error)) throw error;
       if (isRunMcpCredentialError(error)) {
@@ -1497,6 +1596,26 @@ export class PrefixedMcpServer implements MCPServer {
         this.connectorAttachmentAuthority?.releaseOperation(operationId);
       }
     }
+  }
+
+  /**
+   * Metrics carry only a server group, so an operator finds the server behind
+   * an alert here. One line per server and turn, whatever the number of calls.
+   */
+  private logFirstToolFailure(
+    serverGroup: string,
+    outcome: McpToolCallOutcome,
+    result: McpToolCallGroupResult,
+  ): void {
+    if (this.toolFailureLogged) return;
+    this.toolFailureLogged = true;
+    console.warn("[mcp] first failed tool call to a server in this turn", {
+      serverId: safeMcpServerIdentity(this.registryId),
+      serverGroup,
+      serverOrigin: this.toolCallOrigin,
+      outcome,
+      result,
+    });
   }
 
   private beginFinalReply(request: InputWaitRequest): ((success: boolean) => boolean) | undefined {

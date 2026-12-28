@@ -178,10 +178,6 @@ const OWN: Record<string, { why: string; expected: (context: Context) => unknown
   },
   active_turn_id: { why: "nothing runs yet", expected: fresh(null) },
   execution_context_turn_id: { why: "nothing runs yet", expected: fresh(null) },
-  last_sequence: {
-    why: "its own history",
-    expected: ({ fork }) => notEqual(fork.last_sequence, null),
-  },
   queue_version: { why: "its own queue", expected: fresh(0) },
   queue_head_position: { why: "its own queue", expected: fresh(0) },
   queue_tail_position: { why: "its own queue", expected: fresh(0) },
@@ -452,7 +448,8 @@ async function membershipId(org: Org, subjectId: string) {
 /** Appends one completed exchange so a message-boundary fork has a point to fork at. */
 async function completedExchange(org: Org, sessionId: string) {
   const [next] = await shared.admin<Array<{ sequence: number; position: number }>>`
-    select session_row.last_sequence + 1 as sequence,
+    select (select cursor.last_sequence from session_event_cursors cursor
+        where cursor.session_id = session_row.id) + 1 as sequence,
       (select coalesce(max(turn_row.position), 0)::int + 1 from session_turns turn_row
         where turn_row.session_id = session_row.id) as position
     from sessions session_row where session_row.id = ${sessionId}`;
@@ -469,12 +466,19 @@ async function completedExchange(org: Org, sessionId: string) {
     id, account_id, workspace_id, session_id, turn_id, sequence, type, payload
   ) values (${eventId}, ${org.accountId}, ${org.workspaceId}, ${sessionId}, ${turnId},
     ${sequence}, 'user.message', '{"text":"Next step?"}')`;
-  await shared.admin`update sessions set last_sequence = ${sequence} where id = ${sessionId}`;
   await shared.admin`insert into session_history_items (
-    account_id, workspace_id, session_id, turn_id, position, item
+    account_id, workspace_id, session_id, turn_id, position, item_ordered
   ) values (${org.accountId}, ${org.workspaceId}, ${sessionId}, ${turnId}, ${position},
     ${shared.admin.json({ type: "message", role: "user", content: "Next step?" })})`;
   return eventId;
+}
+
+/** Each history row's stored image note, which decides how its images are sent. */
+async function imageNotes(sessionId: string) {
+  const rows = await shared.admin<Array<{ image_note: string | null }>>`
+    select image_note from session_history_items
+    where session_id = ${sessionId} order by position`;
+  return rows.map((row) => row.image_note);
 }
 
 async function expectSameAgent(
@@ -555,16 +559,41 @@ describe("a fork is the same agent as its source", () => {
     const org = await organization();
     const sourceId = await configuredSource(org);
     await completedExchange(org, sourceId);
-    const fork = await forkSessionContent(client.db, {
+    await completedExchange(org, sourceId);
+    await shared.admin`update session_history_items set image_note = 'too_large'
+      where session_id = ${sourceId} and position = 1`;
+    const forkRequest = {
       sourceWorkspaceId: org.workspaceId,
       sourceSessionId: sourceId,
+      actorSubjectId: org.owner,
+      destinationWorkspaceId: org.workspaceId,
+      destinationVisibility: "user_private" as const,
+      workspaceSharedAcknowledged: false,
+      operationKey: `fork-${crypto.randomUUID()}`,
+    };
+    const fork = await forkSessionContent(client.db, forkRequest);
+    expect(fork.copiedHistoryItemCount).toBeGreaterThan(0);
+    // The fork sends the same images, and the same notes, as its source.
+    expect(await imageNotes(sourceId)).toEqual(["too_large", null]);
+    expect(await imageNotes(fork.sessionId)).toEqual(["too_large", null]);
+    const again = await forkSessionContent(client.db, {
+      sourceWorkspaceId: org.workspaceId,
+      sourceSessionId: fork.sessionId,
       actorSubjectId: org.owner,
       destinationWorkspaceId: org.workspaceId,
       destinationVisibility: "user_private",
       workspaceSharedAcknowledged: false,
       operationKey: `fork-${crypto.randomUUID()}`,
     });
-    expect(fork.copiedHistoryItemCount).toBeGreaterThan(0);
+    expect(await imageNotes(again.sessionId)).toEqual(["too_large", null]);
+    // The source makes room again; a replay leaves the fork as it was sent.
+    await shared.admin`update session_history_items set image_note = 'older'
+      where session_id = ${sourceId} and image_note is null`;
+    expect(await forkSessionContent(client.db, forkRequest)).toMatchObject({
+      sessionId: fork.sessionId,
+      replay: true,
+    });
+    expect(await imageNotes(fork.sessionId)).toEqual(["too_large", null]);
     const { fork: row } = await expectSameAgent(org, sourceId, fork.sessionId, org.owner);
     expect(row.created_by_context).not.toHaveProperty("sourceEventId");
     expect(await mcpServers(fork.sessionId)).toEqual(await mcpServers(sourceId));
@@ -576,6 +605,8 @@ describe("a fork is the same agent as its source", () => {
     const sourceId = await configuredSource(org);
     const firstEventId = await completedExchange(org, sourceId);
     await completedExchange(org, sourceId);
+    await shared.admin`update session_history_items set image_note = 'older'
+      where session_id = ${sourceId}`;
     const fork = await forkSessionContent(client.db, {
       sourceWorkspaceId: org.workspaceId,
       sourceSessionId: sourceId,
@@ -587,6 +618,7 @@ describe("a fork is the same agent as its source", () => {
       sourceEventId: firstEventId,
     });
     expect(fork.copiedHistoryItemCount).toBe(1);
+    expect(await imageNotes(fork.sessionId)).toEqual(["older"]);
     const { fork: row } = await expectSameAgent(org, sourceId, fork.sessionId, org.owner);
     expect(row.created_by_context).toMatchObject({ sourceEventId: firstEventId });
     expect(await mcpServers(fork.sessionId)).toEqual(await mcpServers(sourceId));

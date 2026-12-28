@@ -25,27 +25,43 @@ import {
   type HTMLAttributes,
   type ReactNode,
 } from "react";
-import type { ToolActionReview, ToolReviewDetailsPage, ToolReviewStatus } from "@opengeni/sdk";
+import type {
+  ToolActionReview,
+  ToolReviewDetailsPage,
+  ToolReviewEdits,
+  ToolReviewStatus,
+} from "@opengeni/sdk";
+import { TOOL_REVIEW_FIRST_MESSAGE_PATH } from "@opengeni/contracts/tool-review-presentation";
 import { cn } from "../lib/cn";
 import { SecretRefText } from "./secret-ref-chip";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import {
   REVIEW_CLAMP_LINES,
   reviewConsequenceIcon,
+  fitsBesideLabel,
   reviewFacts,
+  reviewFieldLines,
   type ReviewConsequenceIcon,
   type ReviewSampleIcon,
 } from "../approval-review-model";
 import { ReviewChanges } from "../ui/review-changes";
 import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
 import {
+  editedToolReview,
+  toolReviewDraftEdits,
+  useToolReviewEdit,
+  type ToolReviewEdit,
+} from "../tool-review-edit-model";
+import {
   ClampedText,
   DecisionActions,
   DecisionButton,
   decisionCardClass,
   decisionCardPad,
+  useDecisionFrame,
 } from "./decision-card";
 import { useDecisionPress, useDecisionRequest } from "./decision-press";
+import { EditedText, EditNotes, EditReferences, EmailEditor } from "./tool-review-edit";
 
 export type ToolReviewDetailsLoader = (
   review: ToolActionReview,
@@ -141,6 +157,8 @@ export function FitReviewsToRoom({ children }: { children: ReactNode }) {
 export type ApprovalStackChrome = {
   pager?: ReactNode;
   failure?: ReactNode;
+  /** Every action still waiting here, by its id. */
+  waiting?: readonly string[] | undefined;
 };
 const ApprovalStack = createContext<ApprovalStackChrome | null>(null);
 
@@ -288,9 +306,13 @@ export function ToolReviewFrame({
   bare?: boolean | undefined;
 } & Omit<HTMLAttributes<HTMLElement>, "title">) {
   const waiting = tone === "waiting";
-  const fit = useContext(ReviewFit) && !bare;
+  const around = useDecisionFrame();
+  const frame = bare ? null : around;
+  // A frame scrolls the whole card under its buttons, title and all.
+  const fit = useContext(ReviewFit) && !bare && !frame;
   const stack = useContext(ApprovalStack);
   const chrome = bare ? null : stack;
+  const pad = frame?.pad ?? decisionCardPad;
   const hasFooter = Boolean(footer || chrome?.failure);
   return (
     <article
@@ -299,9 +321,10 @@ export function ToolReviewFrame({
       className={cn(
         "min-w-0 text-og-fg",
         fit && "flex min-h-0 flex-col",
+        frame && "flex flex-col",
         !bare &&
           (waiting
-            ? decisionCardClass
+            ? (frame?.surface ?? decisionCardClass)
             : "og-root @container/decision overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1"),
         rest.className,
       )}
@@ -311,7 +334,7 @@ export function ToolReviewFrame({
           "flex min-w-0 flex-col",
           fit && "shrink-0",
           fit && children && "pb-3",
-          bare ? "pb-1" : cn(decisionCardPad, "pt-3.5", !children && !hasFooter && "pb-4"),
+          bare ? "pb-1" : cn(pad, "pt-3.5", !children && !hasFooter && "pb-4"),
         )}
       >
         {/* The quiet status line: the state of the action and its account,
@@ -352,7 +375,11 @@ export function ToolReviewFrame({
         <h3
           tabIndex={-1}
           id={titleId}
-          className="m-0 mt-1 break-words text-og-md font-semibold leading-snug text-balance text-og-fg outline-hidden"
+          className={
+            frame
+              ? cn(frame.title, "mt-1")
+              : "m-0 mt-1 break-words text-og-md font-semibold leading-snug text-balance text-og-fg outline-hidden"
+          }
         >
           {title}
         </h3>
@@ -363,10 +390,7 @@ export function ToolReviewFrame({
         </ReviewScroller>
       ) : children ? (
         <div
-          className={cn(
-            "min-w-0",
-            bare ? "pt-2" : cn(decisionCardPad, "pt-3", !hasFooter && "pb-4"),
-          )}
+          className={cn("min-w-0", bare ? "pt-2" : cn(pad, "pt-3", !hasFooter && "pb-4"))}
           data-og-review-body=""
         >
           {children}
@@ -377,7 +401,7 @@ export function ToolReviewFrame({
           className={cn(
             "min-w-0",
             fit && "shrink-0",
-            bare ? "pt-3" : cn(decisionCardPad, "pb-3.5 pt-3"),
+            bare ? "pt-3" : (frame?.footer ?? cn(decisionCardPad, "pb-3.5 pt-3")),
           )}
         >
           {chrome?.failure ? <div className="mb-3">{chrome.failure}</div> : null}
@@ -443,12 +467,16 @@ function ReviewFacts({
   review,
   onViewDetails,
   showStatusDetail,
+  parts,
 }: {
   review: ToolActionReview;
   onViewDetails?: ((path: string) => void) | undefined;
   showStatusDetail: boolean;
+  /** The text of the fields the person changed, by their path. */
+  parts?: ReturnType<typeof editedToolReview>["parts"] | undefined;
 }) {
   const t = useOpenGeniText();
+  const framed = useDecisionFrame() !== null;
   const canOpen = Boolean(onViewDetails && review.detailsAvailable);
   const { selection, samples, moreSamples, sampleIcon, shown, hiddenFields, effects } = reviewFacts(
     canOpen ? review : { ...review, detailsAvailable: false },
@@ -472,8 +500,10 @@ function ReviewFacts({
       : count === 1
         ? "message"
         : "messages";
+  const wasEdited = review.edited === true && review.status !== "pending";
   const hasContent =
     statusNote ||
+    wasEdited ||
     consequence ||
     effects.length ||
     selection ||
@@ -484,6 +514,11 @@ function ReviewFacts({
   return (
     <div className="flex min-w-0 flex-col gap-3 text-og-sm">
       {statusNote ? <p className="m-0 leading-relaxed text-og-fg-muted">{statusNote}</p> : null}
+      {wasEdited ? (
+        <p className="m-0 leading-relaxed text-og-fg-muted" data-og-review-was-edited="">
+          {t("toolActionReview.edit.wasEdited")}
+        </p>
+      ) : null}
       {samples.length > 0 || (selection && canOpen && count > 0) ? (
         <div className="min-w-0" data-og-review-samples="">
           {samples.length > 0 ? (
@@ -558,7 +593,16 @@ function ReviewFacts({
       {shown.length > 0 ? (
         <dl className="m-0 min-w-0 space-y-3">
           {shown.map((field) => (
-            <div key={field.path} className="min-w-0" data-og-review-field="">
+            <div
+              key={field.path}
+              className={cn(
+                "min-w-0",
+                framed &&
+                  fitsBesideLabel(field) &&
+                  "grid grid-cols-[82px_minmax(0,1fr)] items-baseline gap-3 @max-[320px]/decision:block [&>dd]:mt-0",
+              )}
+              data-og-review-field=""
+            >
               <dt className="m-0 break-words text-og-xs text-og-fg-muted">{field.label}</dt>
               <dd className="m-0 mt-0.5 min-w-0 whitespace-pre-wrap break-words text-og-fg [overflow-wrap:anywhere]">
                 {field.protected ? (
@@ -574,7 +618,14 @@ function ReviewFacts({
                     onClick={() => onViewDetails!(field.path)}
                     className={cn(linkButton, "max-w-full")}
                   >
-                    <span className="line-clamp-6 min-w-0 break-words [overflow-wrap:anywhere]">
+                    <span
+                      className={cn(
+                        "min-w-0 break-words [overflow-wrap:anywhere]",
+                        field.path === TOOL_REVIEW_FIRST_MESSAGE_PATH
+                          ? "line-clamp-16"
+                          : "line-clamp-6",
+                      )}
+                    >
                       <SecretRefText text={field.preview} linkable={false} />
                     </span>
                     <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -583,11 +634,15 @@ function ReviewFacts({
                   <ChangeCount text={field.preview} />
                 ) : (
                   <ClampedText
-                    lines={REVIEW_CLAMP_LINES}
+                    lines={reviewFieldLines(field)}
                     showAll={t("toolActionReview.showAll")}
                     showLess={t("toolActionReview.showLess")}
                   >
-                    <SecretRefText text={field.preview} />
+                    {parts?.[field.path] ? (
+                      <EditedText parts={parts[field.path]!} />
+                    ) : (
+                      <SecretRefText text={field.preview} />
+                    )}
                   </ClampedText>
                 )}
               </dd>
@@ -690,10 +745,94 @@ export function DeclineButton({
   );
 }
 
-/** One host-neutral review. All callbacks refer to the immutable action; none can edit it. */
+/** A host's own plain reason is the explanation itself; a coded one says why the action asks first. */
+const reasonExplains = (review: ToolActionReview) =>
+  review.approvedBy !== "account_owner" && !review.reasonCode && review.reason.trim() !== "";
+
+/**
+ * Everything of a review between its title and its buttons, with the fields to
+ * edit it in while the person does. No frame and no scrolling of its own.
+ */
+export function ToolReviewBody({
+  review: saved,
+  edit,
+  busy,
+  canApprove,
+  actionable,
+  notice,
+  onViewDetails,
+}: {
+  /** In the host's words (`wordedToolActionReview`). */
+  review: ToolActionReview;
+  edit: ToolReviewEdit | null;
+  busy: boolean;
+  canApprove: boolean;
+  actionable: boolean;
+  notice?: string | undefined;
+  onViewDetails?: ((path: string) => void) | undefined;
+}) {
+  const t = useOpenGeniText();
+  const { review, parts } = editedToolReview(t, saved, edit);
+  return (
+    <>
+      {/* Why only Decline is offered, from what the review states. Offering
+          just Decline says nothing about the action's age. A host's own plain
+          reason, shown beside Decline, stands alone; a coded one gets the
+          neutral line, as does a review with no reason. */}
+      {actionable && !canApprove && !reasonExplains(review) ? (
+        <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
+          {review.approvedBy === "account_owner"
+            ? ACCOUNT_OWNER_TEXT(t, review.accountOwnerLabel)
+            : t("toolActionReview.declineOnly")}
+        </p>
+      ) : null}
+      {actionable && canApprove && review.approvedBy === "you" ? (
+        <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
+          {t("toolActionReview.onlyYouCanApprove")}
+        </p>
+      ) : null}
+      {actionable && review.changedSinceRequested ? (
+        <div className="mb-3">
+          <ChangedSinceNotice />
+        </div>
+      ) : null}
+      {edit ? <EditNotes edit={edit} disabled={busy} /> : null}
+      {edit?.editing ? (
+        <>
+          <EmailEditor review={saved} edit={edit} disabled={busy} />
+          <EditReferences edit={edit} />
+        </>
+      ) : null}
+      <ReviewFacts
+        review={review}
+        parts={parts}
+        onViewDetails={onViewDetails}
+        showStatusDetail={review.status !== "pending"}
+      />
+      {actionable && notice ? <ReviewNotice className="mt-2">{notice}</ReviewNotice> : null}
+    </>
+  );
+}
+
+function ReviewNotice({ className, children }: { className: string; children: ReactNode }) {
+  return (
+    <p
+      className={cn("m-0 text-og-xs leading-relaxed text-og-fg-subtle", className)}
+      data-og-review-notice=""
+    >
+      {children}
+    </p>
+  );
+}
+
+/**
+ * One host-neutral review. The action itself never changes: a person's own
+ * version of an email goes with the approval as `edits`.
+ */
 export function ToolActionReviewCard({
   review: savedReview,
   onApprove,
+  onApproveEdited,
   onReject,
   submitting,
   disabled,
@@ -702,12 +841,21 @@ export function ToolActionReviewCard({
   rejectLabel,
   bare,
   notice,
+  noticeByButtons = false,
   approvingLabel,
   interruptible,
+  standing,
   loading = false,
 }: {
   review: ToolActionReview;
   onApprove?: (() => void) | undefined;
+  /**
+   * Approve the person's own version: send `edits` with the decision. An
+   * email the server lets them edit (`review.editable`) has an Edit button
+   * only when this is given, so a host that can't send edits never approves
+   * the agent's text over theirs.
+   */
+  onApproveEdited?: ((edits: ToolReviewEdits) => void) | undefined;
   onReject?: (() => void) | undefined;
   submitting?: "approve" | "reject" | null | undefined;
   disabled?: boolean | undefined;
@@ -718,6 +866,12 @@ export function ToolActionReviewCard({
   bare?: boolean | undefined;
   /** One short line about what approving involves, under the facts. */
   notice?: string | undefined;
+  /**
+   * Keep `notice` in sight right above the buttons, for a line that says what
+   * pressing them does. While the person edits it stays under the facts, so
+   * their text gets the room.
+   */
+  noticeByButtons?: boolean | undefined;
   /** The approve button's words while it works, instead of "Approving…". */
   approvingLabel?: string | undefined;
   /**
@@ -725,6 +879,8 @@ export function ToolActionReviewCard({
    * buttons stay pressable: pressing again stops that wait.
    */
   interruptible?: boolean | undefined;
+  /** A second way to approve, under the buttons, with what it changes from then on. */
+  standing?: { label: string; description: string; onApprove: () => void } | undefined;
   /**
    * The review is still being read: the card shows what the call itself
    * says, and Approve waits (disabled) until the review arrives. Decline
@@ -733,13 +889,25 @@ export function ToolActionReviewCard({
   loading?: boolean | undefined;
 }) {
   const t = useOpenGeniText();
+  // In a frame only the buttons stay in sight; the rest is read in its place.
+  const around = useDecisionFrame();
+  const frame = around !== null && !bare;
   // The host's words for the action, its fields, the reason and the button.
   const review = useMemo(() => wordedToolActionReview(savedReview, t), [savedReview, t]);
+  const edit = useToolReviewEdit(savedReview, {
+    enabled: Boolean(onApprove && onApproveEdited && !loading),
+    waiting: useContext(ApprovalStack)?.waiting,
+  });
   const titleId = useId();
   // Approving is for the action as reviewed, so its digest is part of it.
   const approvePress = useDecisionPress(
     ["approve", useDecisionRequest(savedReview.id), savedReview.actionDigest],
-    onApprove,
+    () => {
+      const version = edit?.resolve() ?? { ok: true as const, edits: null };
+      if (!version.ok) return;
+      if (version.edits) onApproveEdited!(version.edits);
+      else onApprove?.();
+    },
   );
   const canApprove = review.availableActions.includes("approve") && !!onApprove;
   const canReject = review.availableActions.includes("reject") && !!onReject;
@@ -765,6 +933,42 @@ export function ToolActionReviewCard({
       </button>
     ) : null;
   const reason = review.reason.trim();
+  const declineOnly = actionable && !canApprove;
+  const lead =
+    detailsLink || reason || loading ? (
+      <>
+        {loading ? (
+          <span
+            role="status"
+            className="inline-flex min-w-0 items-center gap-1.5 text-og-xs text-og-fg-subtle"
+          >
+            <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-og-tw-spin" />
+            {t("approvalSurface.loadingActionDetails")}
+          </span>
+        ) : null}
+        {detailsLink}
+        {reason ? (
+          // Beside a lone Decline a plain reason is what the person
+          // reads, so it is the card's body text, not a quiet aside.
+          <span
+            className={cn(
+              "min-w-0 leading-relaxed",
+              declineOnly && reasonExplains(review)
+                ? "text-og-sm text-og-fg"
+                : "text-og-xs text-og-fg-muted",
+            )}
+          >
+            {reason}
+          </span>
+        ) : null}
+      </>
+    ) : null;
+  const standingScrolls = frame && around?.standingScrolls === true;
+  const standingChoice =
+    standing && canApprove && !review.changedSinceRequested ? (
+      <StandingApprovalChoice {...standing} request={savedReview.id} disabled={busy || loading} />
+    ) : null;
+  const noticePinned = Boolean(notice && noticeByButtons && canApprove && !edit?.editing);
   return (
     <ToolReviewFrame
       tone={tone}
@@ -780,102 +984,105 @@ export function ToolActionReviewCard({
       data-review-status={review.status}
       footer={
         actionable ? (
-          <DecisionActions
-            pair
-            lead={
-              detailsLink || reason || loading ? (
-                <>
-                  {loading ? (
-                    <span
-                      role="status"
-                      className="inline-flex min-w-0 items-center gap-1.5 text-og-xs text-og-fg-subtle"
-                    >
-                      <LoaderCircleIcon
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 animate-og-tw-spin"
-                      />
-                      {t("approvalSurface.loadingActionDetails")}
-                    </span>
-                  ) : null}
-                  {detailsLink}
-                  {reason ? (
-                    // Beside Decline this may be the review's only explanation,
-                    // so it reads as body text, not a quiet aside.
-                    <span className="min-w-0 text-og-xs leading-relaxed text-og-fg-muted">
-                      {reason}
-                    </span>
-                  ) : null}
-                </>
-              ) : null
-            }
-          >
-            {canReject ? (
-              <DeclineButton
-                busy={busy}
-                submitting={submitting === "reject"}
-                label={rejectLabel}
-                onClick={onReject!}
-                request={savedReview.id}
-                primary={Boolean(review.changedSinceRequested)}
-              />
-            ) : null}
-            {canApprove ? (
-              <DecisionButton
-                kind={review.changedSinceRequested ? "secondary" : "primary"}
-                disabled={busy || loading}
-                busy={submitting === "approve"}
-                {...approvePress}
-                data-og-review-approve=""
-              >
-                {submitting === "approve"
-                  ? (approvingLabel ?? t("toolActionReview.approving"))
-                  : review.approveLabel}
-              </DecisionButton>
-            ) : null}
-          </DecisionActions>
+          <>
+            {noticePinned ? <ReviewNotice className="mb-3">{notice}</ReviewNotice> : null}
+            <DecisionActions pair lead={frame ? undefined : lead}>
+              {canReject ? (
+                <DeclineButton
+                  busy={busy}
+                  submitting={submitting === "reject"}
+                  label={rejectLabel}
+                  onClick={onReject!}
+                  request={savedReview.id}
+                  primary={Boolean(review.changedSinceRequested)}
+                />
+              ) : null}
+              {edit ? (
+                <DecisionButton
+                  disabled={busy}
+                  onClick={edit.editing ? edit.finish : edit.start}
+                  aria-expanded={edit.editing}
+                  data-og-review-edit-toggle=""
+                >
+                  {edit.editing ? t("toolActionReview.edit.done") : t("toolActionReview.edit")}
+                </DecisionButton>
+              ) : null}
+              {canApprove ? (
+                <DecisionButton
+                  kind={review.changedSinceRequested ? "secondary" : "primary"}
+                  disabled={busy || loading}
+                  busy={submitting === "approve"}
+                  {...approvePress}
+                  data-og-review-approve=""
+                >
+                  {submitting === "approve"
+                    ? (approvingLabel ?? t("toolActionReview.approving"))
+                    : review.approveLabel}
+                </DecisionButton>
+              ) : null}
+            </DecisionActions>
+            {standingScrolls ? null : frame && standingChoice ? (
+              // Its explanation stands nearer to it than to what the card has below.
+              <div className="pb-3">{standingChoice}</div>
+            ) : (
+              standingChoice
+            )}
+          </>
         ) : undefined
       }
     >
-      {/* Why only Decline is offered, from what the review states. Offering
-          just Decline says nothing about the action's age. `approvedBy` names
-          the account owner; a host's own plain reason (no `reasonCode`, shown
-          beside Decline) stands alone. A coded policy reason says why the
-          action asks first, not why it can't be approved, so it gets the
-          neutral line, as does a review with no reason. */}
-      {actionable &&
-      !canApprove &&
-      (review.approvedBy === "account_owner" || review.reasonCode || !reason) ? (
-        <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
-          {review.approvedBy === "account_owner"
-            ? ACCOUNT_OWNER_TEXT(t, review.accountOwnerLabel)
-            : t("toolActionReview.declineOnly")}
-        </p>
-      ) : null}
-      {actionable && canApprove && review.approvedBy === "you" ? (
-        <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
-          {t("toolActionReview.onlyYouCanApprove")}
-        </p>
-      ) : null}
-      {actionable && review.changedSinceRequested ? (
-        <div className="mb-3">
-          <ChangedSinceNotice />
-        </div>
-      ) : null}
-      <ReviewFacts
+      <ToolReviewBody
         review={review}
+        edit={edit}
+        busy={busy}
+        canApprove={canApprove}
+        actionable={actionable}
+        notice={noticePinned ? undefined : notice}
         onViewDetails={loading ? undefined : onViewDetails}
-        showStatusDetail={review.status !== "pending"}
       />
-      {actionable && notice ? (
-        <p
-          className="m-0 mt-2 text-og-xs leading-relaxed text-og-fg-subtle"
-          data-og-review-notice=""
-        >
-          {notice}
-        </p>
-      ) : null}
       {!actionable && detailsLink ? <div className="mt-2">{detailsLink}</div> : null}
+      {actionable && frame && lead ? (
+        <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
+      ) : null}
+      {actionable && standingScrolls ? standingChoice : null}
     </ToolReviewFrame>
+  );
+}
+
+/** The quiet second yes under an action's buttons, and what it changes. */
+function StandingApprovalChoice({
+  label,
+  description,
+  request,
+  disabled,
+  onApprove,
+}: {
+  label: string;
+  description: string;
+  request: string;
+  disabled: boolean;
+  onApprove: () => void;
+}) {
+  const descriptionId = useId();
+  const press = useDecisionPress(["approve standing", useDecisionRequest(request)], onApprove);
+  return (
+    <div
+      className="mt-3 flex min-w-0 flex-col items-start gap-0.5 border-t border-og-border pt-2.5"
+      data-og-review-standing=""
+    >
+      <button
+        type="button"
+        disabled={disabled}
+        aria-describedby={descriptionId}
+        {...press}
+        className="inline-flex min-h-8 items-center rounded-og-sm text-left text-og-sm font-medium text-og-fg underline decoration-og-border-strong underline-offset-4 hover:decoration-current disabled:cursor-not-allowed disabled:opacity-55 [@media(pointer:coarse)]:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
+      >
+        {label}
+      </button>
+      <p id={descriptionId} className="m-0 text-og-xs leading-relaxed text-og-fg-muted">
+        {description}
+      </p>
+    </div>
   );
 }
 
@@ -895,6 +1102,9 @@ export function ToolActionReviewDetails({
   manageFocus?: boolean;
 }) {
   const t = useOpenGeniText();
+  const version = toolReviewDraftEdits(review.id);
+  const ownVersion = review.status === "pending" && (!version.ok || version.edits !== null);
+  const frame = useDecisionFrame();
   // An update leads with what it changes; the values sent stay one tap away.
   const changes = initialPath === "" ? (review.changes ?? []) : [];
   const otherFields = changes.length > 0 ? (review.otherFields ?? []) : [];
@@ -954,13 +1164,20 @@ export function ToolActionReviewDetails({
   };
   return (
     <section
-      className="og-root mx-auto w-full max-w-3xl px-4 py-5 text-og-fg sm:px-6"
+      className={
+        frame
+          ? cn(frame.surface, frame.pad, "pt-1 pb-5")
+          : "og-root mx-auto w-full max-w-3xl px-4 py-5 text-og-fg sm:px-6"
+      }
       data-og-review-details=""
     >
       <button
         type="button"
         onClick={onBack}
-        className="mb-4 inline-flex min-h-11 items-center gap-2 rounded-og-md pr-2 text-og-sm text-og-fg-muted hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
+        className={cn(
+          "inline-flex min-h-11 items-center gap-2 rounded-og-md pr-2 text-og-sm text-og-fg-muted hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
+          frame ? "mb-1" : "mb-4",
+        )}
       >
         <ArrowLeftIcon className="size-4" aria-hidden="true" />
         {t("toolActionReview.backToReview")}
@@ -969,7 +1186,10 @@ export function ToolActionReviewDetails({
         <h2
           ref={heading}
           tabIndex={-1}
-          className="m-0 min-w-0 break-words text-og-md font-semibold outline-hidden [overflow-wrap:anywhere]"
+          className={
+            frame?.title ??
+            "m-0 min-w-0 break-words text-og-md font-semibold outline-hidden [overflow-wrap:anywhere]"
+          }
         >
           {toolActionTitle(t, review.toolName) ?? review.title}
         </h2>
@@ -994,7 +1214,9 @@ export function ToolActionReviewDetails({
       ) : null}
       {changes.length > 0 ? null : (
         <p className="m-0 mt-2 text-og-xs text-og-fg-subtle">
-          {t("toolActionReview.theExactValuesSavedFor")}
+          {ownVersion
+            ? t("toolActionReview.edit.detailsAreOriginal")
+            : t("toolActionReview.theExactValuesSavedFor")}
         </p>
       )}
       {changes.length > 0 ? (

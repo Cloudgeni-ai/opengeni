@@ -99,6 +99,15 @@ export function useReadingState({
   // Identifies the newest Jump-to-start click so a settling promise callback
   // from an earlier click can never clear a re-click's pending flag.
   const jumpToStartSeqRef = useRef(0);
+  /** Whether the last commit showed the start of the chat as loading. */
+  const jumpToStartLoadingRef = useRef(false);
+  // "Jump to start" sits above the oldest row, so older rows landing would carry
+  // it out from under a reader about to press it. When that happens it keeps its
+  // place in the viewport (px from the scrollport's top) until the scroll
+  // position next moves away from `scrollTop`.
+  const heldStartRef = useRef<{ top: number; scrollTop: number } | null>(null);
+  const [heldStartTop, setHeldStartTop] = useState<number | null>(null);
+  const topBeforeCommitRef = useRef<number | null>(null);
   // Prepend detection: the oldest loaded item's id changes exactly when older
   // history lands (including the merge-into-first-group case where the first
   // GROUP key is retained). Item ids, not group keys, are the durable signal.
@@ -203,6 +212,11 @@ export function useReadingState({
     wantPinRef,
     pendingJumpToStartRef,
     jumpToStartSeqRef,
+    jumpToStartLoadingRef,
+    heldStartRef,
+    heldStartTop,
+    setHeldStartTop,
+    topBeforeCommitRef,
     previousFirstItemIdRef,
     previousScrollHeightRef,
     lastScrollTopRef,

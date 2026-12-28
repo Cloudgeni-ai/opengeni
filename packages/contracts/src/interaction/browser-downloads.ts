@@ -161,6 +161,68 @@ export function browserDownloadSaveProgressMessage(
   return `${where} Call browser_download_save again with the same arguments: while the save runs, that call joins it instead of starting another.`;
 }
 
+/** Why a browser download can't be saved now, for the refusal the model
+ * reads: the state it is in, and what helps. Only a download that is still
+ * arriving can become saveable by itself. */
+export function browserDownloadNotSaveable(
+  download: Pick<BrowserDownload, "status" | "receivedBytes" | "totalBytes" | "failureCode">,
+): { message: string; retryable: boolean } {
+  const { receivedBytes, failureCode } = download;
+  // The browser reports a size the site did not give as 0.
+  const totalBytes = download.totalBytes || null;
+  const restart = "To get the file, start the download again on the page.";
+  if (download.status === "in_progress") {
+    const state =
+      totalBytes === null
+        ? `The download is still arriving: ${receivedBytes} bytes so far, and the site has not said how large the file is.`
+        : receivedBytes < totalBytes
+          ? `The download is still arriving: ${receivedBytes} of ${totalBytes} bytes so far.`
+          : `All ${totalBytes} bytes of the download have arrived, but the browser has not finished the file yet.`;
+    return {
+      message: `${state} Nothing was saved. Save it once browser_downloads lists it as completed. If it stays as it is there, start the download again on the page.`,
+      retryable: true,
+    };
+  }
+  const reached =
+    totalBytes === null
+      ? `after ${receivedBytes} bytes`
+      : `after ${receivedBytes} of ${totalBytes} bytes`;
+  if (download.status === "cancelled") {
+    return {
+      message: `The download stopped ${reached}: it was cancelled or its connection broke off. The browser kept no file. ${restart}`,
+      retryable: false,
+    };
+  }
+  const code = failureCode ? ` (${failureCode})` : "";
+  if (download.status === "failed") {
+    return {
+      message: `The download failed ${reached}: ${browserDownloadFailureReason(failureCode)}${code}. ${restart}`,
+      retryable: false,
+    };
+  }
+  return {
+    message: `The download finished, but its file can no longer be read from the browser's storage${code}. ${restart}`,
+    retryable: false,
+  };
+}
+
+function browserDownloadFailureReason(failureCode: string | null): string {
+  switch (failureCode) {
+    case "download_disk_full":
+      return "the disk the browser saves to has too little free space";
+    case "download_integrity_failed":
+      return "the file the browser saved could not be confirmed as this download's";
+    case "download_location_unavailable":
+      return "Chrome did not say where it saved the file";
+    case "browser_restarted":
+    case "browser_ended":
+    case "controller_restarted":
+      return "the browser stopped before the download finished";
+    default:
+      return "the browser could not finish it";
+  }
+}
+
 /** browser_download_save's result while the save still runs: its progress
  * and what to do next. The finished result is a {@link BrowserDownloadSaveResponse}. */
 export const BrowserDownloadSaveToolProgress = /* @__PURE__ */ defineSchema(() =>

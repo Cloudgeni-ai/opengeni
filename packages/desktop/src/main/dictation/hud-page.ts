@@ -1,8 +1,9 @@
 // The dictation window's page: a small pill at the bottom of the screen that
 // shows the microphone while the person speaks, then the transcription, then
 // goes away as the text lands. Self-contained (a data: URL, no files), so an
-// app that embeds the kit ships nothing extra. Buttons report through the
-// page's address (`#action/time`), which the main process watches.
+// app that embeds the kit ships nothing extra. The main process waits on the
+// page's `pressed()`, which settles with the next button's action. (Chromium
+// won't let a data: page change its own address, so it can't travel that way.)
 
 export const DICTATION_HUD_HTML = String.raw`<!doctype html>
 <html>
@@ -80,7 +81,14 @@ let kind = null;
 let warning = null;
 let ticking = null;
 let startedAt = 0;
-function act(name) { location.hash = name + "/" + Date.now(); }
+let tell = null;
+// The next button pressed; the main process asks again after each one.
+function pressed() { return new Promise((resolve) => { tell = resolve; }); }
+function act(name) {
+  const done = tell;
+  tell = null;
+  if (done) done(name);
+}
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;

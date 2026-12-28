@@ -1,5 +1,6 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import {
+  AccessibilityInfo,
   Linking,
   Pressable,
   ScrollView,
@@ -8,7 +9,11 @@ import {
   View,
   type LayoutChangeEvent,
 } from "react-native";
-import type { VideoTileArea } from "@opengeni/react/session-realtime";
+import {
+  realtimeBusyRetryText,
+  useRealtimeBusySecondsLeft,
+  type VideoTileArea,
+} from "@opengeni/react/session-realtime";
 import { Icon, type NativeIconName } from "../timeline/icon";
 import { ThinkingOrb } from "../timeline/thinking-orb";
 import {
@@ -79,6 +84,26 @@ export const DEFAULT_OPENGENI_NATIVE_CALL_LABELS = (t: OpenGeniText): OpenGeniNa
   recording: t("native.realtime.callView.recording"),
   recordingInterrupted: t("native.realtime.callView.recordingInterrupted"),
 });
+
+/**
+ * What a call says while a busy voice service makes it wait: the reason with
+ * about how long is left (`shown`), and without it (`spoken`), the same words
+ * through every wait and try. `lines` puts what the call does on a line of its
+ * own, so nothing moves when the time runs out. Null when none does.
+ */
+export function useNativeCallBusyText(
+  call: NativeRealtimeCall,
+): { shown: string; spoken: string; lines: string } | null {
+  const t = useOpenGeniText();
+  const retryAt = call.busy?.retryAt ?? null;
+  const busyRetry = call.busy ? { reconnecting: call.phase === "reconnecting", retryAt } : null;
+  const left = useRealtimeBusySecondsLeft(busyRetry);
+  const spoken = realtimeBusyRetryText(t, { busyRetry });
+  if (spoken === null) return null;
+  const shown = realtimeBusyRetryText(t, { busyRetry }, left) ?? spoken;
+  const reason = t("realtime.busyRetry.busy");
+  return { spoken, shown, lines: shown.replace(`${reason} `, () => `${reason}\n`) };
+}
 
 export function formatNativeCallDuration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
@@ -241,17 +266,26 @@ export function OpenGeniNativeCallView({
   const layout = useTextLayoutKey();
   const large = layout === "accessibility";
   const failed = call.phase === "failed";
-  const status = failed
-    ? labels.failed
-    : call.phase === "connecting" || call.phase === "idle"
-      ? labels.connecting
-      : call.phase === "reconnecting"
-        ? labels.reconnecting
-        : call.phase === "ending"
-          ? labels.ending
-          : call.muted
-            ? labels.muted
-            : labels.live;
+  const busy = useNativeCallBusyText(call);
+  // Said once here, not by the live region below, which would repeat it each
+  // time the time left changes.
+  const busySpoken = busy?.spoken;
+  useEffect(() => {
+    if (busySpoken) AccessibilityInfo.announceForAccessibility(busySpoken);
+  }, [busySpoken]);
+  const status = busy
+    ? busy.lines
+    : failed
+      ? labels.failed
+      : call.phase === "connecting" || call.phase === "idle"
+        ? labels.connecting
+        : call.phase === "reconnecting"
+          ? labels.reconnecting
+          : call.phase === "ending"
+            ? labels.ending
+            : call.muted
+              ? labels.muted
+              : labels.live;
   const orbState =
     call.phase === "active"
       ? call.muted
@@ -292,8 +326,12 @@ export function OpenGeniNativeCallView({
       ) : null}
       <Text
         testID="opengeni-call-status"
-        style={[styles.status, fontStyle(theme, 500), { color: colors["fg-muted"] }]}
-        accessibilityLiveRegion="polite"
+        style={[
+          styles.status,
+          fontStyle(theme, 500),
+          { color: busy ? colors["status-waiting"] : colors["fg-muted"] },
+        ]}
+        accessibilityLiveRegion={busy ? "none" : "polite"}
       >
         {duration !== null && !call.muted
           ? `${status} · ${formatNativeCallDuration(duration)}`

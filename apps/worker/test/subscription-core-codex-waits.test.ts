@@ -8,7 +8,7 @@ import {
   coreCodexWakeRetryDelayMs,
   deliverSubscriptionCoreCodexWakes,
   evaluateCoreCodexBlockedTurn,
-  reconcileCoreCodexCapacityWait,
+  reconcileCoreCapacityWait,
   wakeSubscriptionCoreCodexWaitersAndDeliver,
 } from "../src/activities/subscription-core-codex-waits";
 import { CODEX_CORE_WAIT_BINDING } from "../src/activities/subscription-core-codex-wait-binding";
@@ -403,8 +403,9 @@ describe("capacity activities accept both waiter shapes", () => {
     });
     spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
     expect(
-      await reconcileCoreCodexCapacityWait(
+      await reconcileCoreCapacityWait(
         { db: {} as db.Database, bus: { publish: async () => undefined } as never },
+        CODEX_CORE_WAIT_BINDING,
         { ...scope, sessionId: "session-1", waiterId: "waiter-1", generation: 2 },
       ),
     ).toEqual({ action: "superseded" });
@@ -425,12 +426,13 @@ describe("capacity activities accept both waiter shapes", () => {
     const reconcile = spy(db, "reconcileSubscriptionCoreCodexCapacityWait");
     const info = mock((_message: string, _attributes: Record<string, unknown>) => undefined);
     const run = () =>
-      reconcileCoreCodexCapacityWait(
+      reconcileCoreCapacityWait(
         {
           db: {} as db.Database,
           bus: { publish: async () => undefined } as never,
           observability: { info } as never,
         } as never,
+        CODEX_CORE_WAIT_BINDING,
         { ...scope, sessionId: "session-1", waiterId: "waiter-1", generation: 2 },
       );
 
@@ -489,12 +491,13 @@ describe("capacity activities accept both waiter shapes", () => {
     spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
     const signal = mock(async () => undefined);
     expect(
-      await reconcileCoreCodexCapacityWait(
+      await reconcileCoreCapacityWait(
         {
           db: {} as db.Database,
           bus: { publish: async () => undefined } as never,
           signalCodexCapacityWorkflow: signal,
         },
+        CODEX_CORE_WAIT_BINDING,
         { ...scope, sessionId: "session-1", waiterId: "waiter-1", generation: 2 },
       ),
     ).toEqual({ action: "superseded" });
@@ -510,8 +513,9 @@ describe("capacity activities accept both waiter shapes", () => {
     outbox([]);
     const evaluate = spy(db, "readSubscriptionCoreTurnIdentity");
     expect(
-      await reconcileCoreCodexCapacityWait(
+      await reconcileCoreCapacityWait(
         { db: {} as db.Database, bus: { publish: async () => undefined } as never },
+        CODEX_CORE_WAIT_BINDING,
         { ...scope, sessionId: "session-1", waiterId: "waiter-1", generation: 1 },
       ),
     ).toEqual({ action: "stale" });

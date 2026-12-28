@@ -1,9 +1,4 @@
-import type {
-  SessionSecretsView,
-  VaultItemSummary,
-  VaultPolicy,
-  VaultSummary,
-} from "@opengeni/sdk";
+import type { VaultItemSummary, VaultPolicy, VaultSummary } from "@opengeni/sdk";
 import {
   CheckIcon,
   ChevronLeftIcon,
@@ -29,6 +24,8 @@ import {
   MENU_NOTE_CLASS,
   MENU_SEPARATOR_CLASS,
 } from "../../../ui/menu-styles";
+import { RetryResult, useRetry } from "../../../lib/retry-state";
+import { useOpenGeniText } from "../../../messages/runtime";
 import { cn } from "../../lib/utils";
 
 import { vaultErrorText } from "./vault-model";
@@ -87,6 +84,32 @@ function saveTargets(vaults: readonly VaultSummary[]): SaveTarget[] {
   ];
 }
 
+/** `RetryButton`'s behaviour as a menu row, which the "+" menu's keyboard navigation needs. */
+function RetryAction({
+  presentation,
+  onRetry,
+}: {
+  presentation: "menu" | "dialog";
+  onRetry: () => unknown;
+}) {
+  const t = useOpenGeniText();
+  const { busy, failed, retry } = useRetry(onRetry);
+  return (
+    <>
+      <ConnectorAction
+        presentation={presentation}
+        keepOpen
+        readOnly={busy}
+        className="mt-1 -ml-2.5 rounded-og-md px-2.5 py-1.5 font-medium text-og-fg"
+        onAction={() => void retry()}
+      >
+        {busy ? t("retryButton.tryingAgain") : t("retryButton.tryAgain")}
+      </ConnectorAction>
+      <RetryResult failed={failed} />
+    </>
+  );
+}
+
 export function SessionSecretsMenuBody({
   leading,
   presentation = "menu",
@@ -114,7 +137,8 @@ export function SessionSecretsMenuBody({
   disabled?: boolean | undefined;
   loading?: boolean | undefined;
   error?: unknown | undefined;
-  onRetry?: (() => void) | undefined;
+  /** Reads again. Return the read's promise, so the row shows it is running. */
+  onRetry?: (() => unknown) | undefined;
   onPolicyChange: (policy: VaultPolicy) => Promise<void> | void;
   onSaveTo?: ((item: VaultItemSummary, target: VaultSummary) => Promise<void>) | undefined;
   /** Opens Settings › Secrets. */
@@ -225,16 +249,7 @@ export function SessionSecretsMenuBody({
         ) : error && !vaults ? (
           <div className={MENU_NOTE_CLASS}>
             <p className="m-0">{vaultErrorText(error, "Couldn't load secrets.")}</p>
-            {onRetry ? (
-              <ConnectorAction
-                presentation={presentation}
-                keepOpen
-                className="mt-1 -ml-2.5 rounded-og-md px-2.5 py-1.5 font-medium text-og-fg"
-                onAction={onRetry}
-              >
-                Try again
-              </ConnectorAction>
-            ) : null}
+            {onRetry ? <RetryAction presentation={presentation} onRetry={onRetry} /> : null}
           </div>
         ) : (
           <>
@@ -353,11 +368,4 @@ export function SessionSecretsMenuBody({
       </div>
     </>
   );
-}
-
-/** The panel for a chat that exists, from its secrets view. */
-export function sessionSecretsRows(
-  view: SessionSecretsView | null,
-): SessionSecretsVaultRow[] | null {
-  return view ? view.reachableVaults : null;
 }

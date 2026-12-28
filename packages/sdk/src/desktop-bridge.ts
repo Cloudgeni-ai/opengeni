@@ -634,6 +634,11 @@ export type DesktopDictationReport =
       text: string;
       /** The speech that was recorded, for the app to keep with the text. */
       audio?: DesktopDictationAudio;
+      /**
+       * A plain sentence shown once the text is typed, such as that the
+       * recording stopped early. Ignored by older apps.
+       */
+      notice?: string;
     }
   | {
       dictationId: string;

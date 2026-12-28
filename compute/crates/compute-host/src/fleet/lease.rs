@@ -719,6 +719,10 @@ fn capacity(status: &HostStatus, info: &HostInfo, image: &str, guest: Option<&st
         disk_free_mib: status.disk.as_ref().map_or(0, |disk| mib(disk.free)),
         disk_available_mib: status.disk.as_ref().map(|disk| mib(disk.available)),
         disk_reclaimable_mib: status.disk.as_ref().map_or(0, |disk| mib(disk.reclaimable)),
+        disk_from_checkpoints_mib: status
+            .disk
+            .as_ref()
+            .map_or(0, |disk| mib(disk.from_checkpoints)),
         ready: status
             .templates
             .iter()
@@ -822,6 +826,7 @@ mod tests {
                 reserve: 1000 << 20,
                 free: 1 << 20,
                 reclaimable: 2000 << 20,
+                from_checkpoints: 300 << 20,
                 inodes_available: 10,
                 inodes_booked: 5,
                 inodes_free: 5,
@@ -830,6 +835,7 @@ mod tests {
             assert_eq!(capacity.disk_available_mib, Some(available_mib));
             assert_eq!(capacity.disk_free_mib, 1);
             assert_eq!(capacity.disk_reclaimable_mib, 2000);
+            assert_eq!(capacity.disk_from_checkpoints_mib, 300);
         }
         // Every reading names the same run of the agent, so the service
         // counts this run once.

@@ -733,6 +733,51 @@ describe("artifact spreadsheet retained canvas", () => {
         await browser.close();
       }
     }, 60_000);
+
+    test(`${engineName}: a wide document table fits its pane or keeps its authored width`, async () => {
+      const browser = await engine.launch({ headless: true });
+      try {
+        const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+        const prose = ["Keep the new index and remove the old one in the next release"];
+        const cases: Record<string, DocumentTableCase> = {
+          "a Cyrillic identifier": {
+            rows: [[["идентификаторзаписижурналаизмененийпользователя"], ["Готово"], prose]],
+            columnWidthsPt: [90, 90, 288],
+          },
+          "an id styled in parts": {
+            rows: [[["0123456789abcdef", "0123456789", "abcdef0123456789"], ["Ready"], prose]],
+            columnWidthsPt: [90, 90, 288],
+          },
+          "long ordinary words": {
+            rows: [[["Responsibilities"], ["Internationalization"], ["Configuration"], prose]],
+            columnWidthsPt: [117, 117, 117, 117],
+          },
+          "joined letters": {
+            rows: [[["ا".repeat(40)], ["Ready"], prose]],
+            columnWidthsPt: [90, 90, 288],
+          },
+        };
+        const authoredWidth = 624;
+        const paneWidths = [900, 640, 560, 500, 460, 430, 410, 390, 370, 350, 330, 300];
+        for (const [name, table] of Object.entries(cases)) {
+          const sizes = await measureDocumentTable(page, baseUrl, table, paneWidths);
+          for (const { paneWidth, room, width, cutCells } of sizes) {
+            const at = `${name} at ${paneWidth}px: ${width}px wide in ${room}px`;
+            const fitted = width <= room + 1;
+            expect(fitted || Math.abs(width - authoredWidth) <= 1, at).toBe(true);
+            expect(cutCells, at).toBe(0);
+          }
+          const fits = (paneWidth: number) => {
+            const size = sizes.find((candidate) => candidate.paneWidth === paneWidth)!;
+            return size.width <= size.room + 1;
+          };
+          expect(fits(560), `${name} fits a side panel`).toBe(true);
+          expect(fits(300), `${name} scrolls when columns would be unreadable`).toBe(false);
+        }
+      } finally {
+        await browser.close();
+      }
+    }, 60_000);
   }
 });
 
@@ -879,6 +924,62 @@ async function mountDocumentNewlineFixture(
     }
   }
   throw new Error("Document newline fixture failed to mount");
+}
+
+type DocumentTableCase = { rows: string[][][]; columnWidthsPt: number[] };
+
+/** The table's room and width at each pane width, read once it has settled. */
+async function measureDocumentTable(
+  page: Page,
+  baseUrl: string,
+  table: DocumentTableCase,
+  paneWidths: number[],
+) {
+  for (let attempt = 0; ; attempt += 1) {
+    await openFixtureHost(page, baseUrl);
+    try {
+      return await page.evaluate(
+        async ({ fixtureBaseUrl, fixtureTable, widths }) => {
+          await import(/* @vite-ignore */ new URL("/styles.css", fixtureBaseUrl).href);
+          const fixtureUrl = new URL("/artifact-document-newline-fixture.tsx", fixtureBaseUrl).href;
+          const { mountDocumentTable } = (await import(/* @vite-ignore */ fixtureUrl)) as {
+            mountDocumentTable: (target: HTMLElement, table: DocumentTableCase) => void;
+          };
+          const frames = async (count: number) => {
+            for (let frame = 0; frame < count; frame += 1) {
+              await new Promise((resolve) => requestAnimationFrame(resolve));
+            }
+          };
+          document.body.replaceChildren();
+          const target = document.createElement("div");
+          Object.assign(target.style, { width: "720px", height: "360px" });
+          document.body.append(target);
+          mountDocumentTable(target, fixtureTable);
+          while (!document.querySelector("table")) await frames(1);
+          await document.fonts.ready;
+          const sizes = [];
+          for (const paneWidth of widths) {
+            target.style.width = `${paneWidth}px`;
+            await frames(4);
+            const element = document.querySelector("table")!;
+            sizes.push({
+              paneWidth,
+              room: element.parentElement!.clientWidth,
+              width: element.offsetWidth,
+              cutCells: [...element.querySelectorAll("td")].filter(
+                (cell) => cell.scrollWidth > cell.clientWidth + 1,
+              ).length,
+            });
+          }
+          return sizes;
+        },
+        { fixtureBaseUrl: baseUrl, fixtureTable: table, widths: paneWidths },
+      );
+    } catch (cause) {
+      if (attempt === 0 && isColdViteReload(cause)) continue;
+      throw cause;
+    }
+  }
 }
 
 async function remountDocumentNewlineFixture(page: Page, baseUrl: string): Promise<void> {

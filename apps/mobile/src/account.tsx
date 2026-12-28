@@ -19,8 +19,13 @@ import {
   type OpenGeniReactNativeAdapters,
   useNativeImageProxy,
 } from "@opengeni/react-native";
-import { createExpoOpenGeniAdapters, expoStreamingFetch } from "@opengeni/react-native/expo";
+import {
+  createExpoOpenGeniAdapters,
+  expoStreamingFetch,
+  forgetPictures,
+} from "@opengeni/react-native/expo";
 import { forgetAccountRecordings, prepareAccountRecordingsForSignOut } from "@/sign-out-recordings";
+import { revokeSignIn } from "@/sign-out-credential";
 import { forgetArtifactPreviews } from "@/site-preview-store";
 import { forgetAccountUnsentMessages } from "@/sign-out-unsent";
 import { createSessionListCache } from "@/session-list-cache";
@@ -122,6 +127,14 @@ interface AccountState {
    * person chose to wait for the upload, so the account stays signed in.
    */
   signOut(id: string, options?: { askAboutRecordings?: boolean }): Promise<boolean>;
+  /**
+   * Clients for the signed-in accounts not in use, for work every account
+   * needs. An account whose sign-in can't be read now is left out; a refusal
+   * signs nobody out. `signedIn` tells whether it still holds.
+   */
+  otherAccountClients(): Promise<
+    Array<{ client: ChatClient<OpenGeniClient>; signedIn: () => boolean }>
+  >;
 }
 
 const AccountContext = createContext<AccountState | null>(null);
@@ -611,17 +624,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       const current = snapshotRef.current;
       const target = current?.accounts.find((each) => each.id === id);
       if (!current || !target) return true;
-      const stored = await readAccountToken(id);
-      if (stored) {
-        // Revoke on the server first; the device forgets the account either way.
-        await newClient(target.baseUrl, stored, "check")
-          .signOutNativeApp()
-          .catch((caught: unknown) => {
-            if (__DEV__) console.warn("Native sign-out was not confirmed by the server", caught);
-          });
-      } else if (__DEV__) {
-        console.warn("Native sign-out: no stored credential for the account");
-      }
+      // Revoke on the server first; the device forgets the account either way.
+      await revokeSignIn({
+        read: () => readAccountToken(id),
+        revoke: (stored) => newClient(target.baseUrl, stored, "check").signOutNativeApp(),
+        onProblem: (caught) => {
+          if (__DEV__) console.warn("Native sign-out was not confirmed by the server", caught);
+        },
+      });
       await forgetAccountToken(id);
       // Its voice commands leave Siri and the launcher with it.
       await forgetVoiceCommands(id);
@@ -651,12 +661,32 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       await AsyncStorage.removeItem(`opengeni:native:${id}:${RECENT_CHATS_KEY}`).catch(
         () => undefined,
       );
-      // Nor pictures of its apps.
+      // Nor pictures of its apps, or from its chats.
       forgetArtifactPreviews();
+      forgetPictures();
       return true;
     },
     [noteRead, persist, supersedeReads],
   );
+
+  const otherAccountClients = useCallback(async () => {
+    const current = snapshotRef.current;
+    const others = (current?.accounts ?? []).filter(
+      (each) => each.id !== current?.activeId && !each.signedOut,
+    );
+    const clients = await Promise.all(
+      others.map(async ({ id, baseUrl: server }) => {
+        const signIn = signIns.current.get(id);
+        const stored = await readSignIn(() => readAccountToken(id)).catch(() => null);
+        if (!stored) return [];
+        const signedIn = () =>
+          signIns.current.get(id) === signIn &&
+          !!snapshotRef.current?.accounts.some((each) => each.id === id && !each.signedOut);
+        return [{ client: newClient(server, stored, "check"), signedIn }];
+      }),
+    );
+    return clients.flat();
+  }, []);
 
   const organizations = useMemo(
     () => (accessContext ? organizationsForSubject(t, accessContext, workspaces) : []),
@@ -703,6 +733,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       unreadable,
       retrySignIn,
       signOut,
+      otherAccountClients,
     }),
     [
       status,
@@ -730,6 +761,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       unreadable,
       retrySignIn,
       signOut,
+      otherAccountClients,
     ],
   );
   return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;

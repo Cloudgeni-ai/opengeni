@@ -147,7 +147,7 @@ describe("the hand-off record", () => {
         request: decided(),
       }),
     );
-    expect(mounted.container.textContent).not.toContain("You let the agent decide");
+    expect(mounted.container.textContent).not.toContain("Left to the agent");
     expect(mounted.container.textContent).toContain("Let the agent decide");
 
     await mounted.rerender(
@@ -159,7 +159,7 @@ describe("the hand-off record", () => {
         request: decided(),
       }),
     );
-    expect(mounted.container.textContent).toContain("You let the agent decide");
+    expect(mounted.container.textContent).toContain("Left to the agent");
   });
 
   test("its words come from the host's text", async () => {

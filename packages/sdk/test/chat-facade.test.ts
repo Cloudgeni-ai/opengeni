@@ -11,7 +11,7 @@ import {
   uuidV5,
   type ChatChunk,
 } from "../src/chat";
-import { OPENGENI_API_CONTRACT_HEADER } from "../src/types";
+import { OPENGENI_API_CONTRACT_HEADER, type SessionEvent } from "../src/types";
 import { fakeServer, helloReply, ORGANIZATION_ID, type ScriptedEvent } from "./chat-helpers";
 import { collect, WORKSPACE_ID } from "./helpers";
 
@@ -720,6 +720,7 @@ describe("Chat pending actions", () => {
     await chat.respond({ requestId: "hi_1", answers: [{ questionId: "q1", values: ["a"] }] });
     expect(server.requestsTo("POST", "/events").at(-1)!.json()).toEqual({
       type: "user.humanInputResponse",
+      clientEventId: expect.any(String),
       payload: {
         requestId: "hi_1",
         response: { outcome: "answered", answers: [{ questionId: "q1", values: ["a"] }] },
@@ -728,7 +729,65 @@ describe("Chat pending actions", () => {
     await chat.respond({ requestId: "hi_1", skip: true });
     expect(server.requestsTo("POST", "/events").at(-1)!.json()).toEqual({
       type: "user.humanInputResponse",
+      clientEventId: expect.any(String),
       payload: { requestId: "hi_1", response: { outcome: "skipped" } },
+    });
+  });
+
+  describe("a question that was settled before this answer", () => {
+    const answers = (value: string) => [{ questionId: "q1", values: [value] }];
+    const kept = (clientEventId: string | null, response?: unknown): SessionEvent => ({
+      id: "00000000-0000-4000-8000-000000000002",
+      workspaceId: "w",
+      sessionId: "s",
+      sequence: 2,
+      type: "user.humanInputResponse",
+      payload: { requestId: "hi_1", ...(response ? { response } : {}) },
+      occurredAt: "2026-12-01T10:00:00.000Z",
+      clientEventId,
+      turnId: "turn-1",
+    });
+    const respond = async (settled: (clientEventId: string | null) => SessionEvent) => {
+      const server = fakeServer({ settled });
+      const chat = await server.og.chat({ tenant: "acme", conversation: "c_9" });
+      await chat.send("ask me");
+      const reply = await chat.respond({ requestId: "hi_1", answers: answers("blue") });
+      expect(reply.status).toBe("completed");
+      return "answerNotUsed" in reply ? reply.answerNotUsed : "not set";
+    };
+
+    test("someone else's answer, or an expired question, is reported on the reply", async () => {
+      const red = { outcome: "answered", answers: answers("red") };
+      expect(await respond(() => kept("ann", red))).toBe("answered");
+      expect(await respond(() => kept(null, red))).toBe("answered");
+      expect(await respond(() => kept(null, { outcome: "expired" }))).toBe("closed");
+    });
+
+    test("spaces around text and unanswered questions don't make another answer", async () => {
+      const unanswered = { questionId: "q2", values: [] };
+      const same = { outcome: "answered", answers: [...answers(" blue\n"), unanswered] };
+      expect(await respond(() => kept("other-tab", same))).toBe("not set");
+    });
+
+    test("picking the same options in another order is the same answer", async () => {
+      const picked = (...values: string[]) => [{ questionId: "q1", values }];
+      const settled = (...values: string[]) =>
+        fakeServer({
+          settled: () => kept("other-tab", { outcome: "answered", answers: picked(...values) }),
+        });
+      const reply = async (server: ReturnType<typeof fakeServer>) => {
+        const chat = await server.og.chat({ tenant: "acme", conversation: "c_9" });
+        await chat.send("ask me");
+        return chat.respond({ requestId: "hi_1", answers: picked("a", "b") });
+      };
+      expect("answerNotUsed" in (await reply(settled("b", "a")))).toBe(false);
+      expect(await reply(settled("b", "a", "c"))).toMatchObject({ answerNotUsed: "answered" });
+    });
+
+    test("your own retry, or an API that says too little, sets nothing", async () => {
+      const own = { outcome: "answered", answers: [{ ...answers("blue")[0], other: null }] };
+      expect(await respond(() => kept("first-try", own))).toBe("not set");
+      expect(await respond(() => kept(null))).toBe("not set");
     });
   });
 });

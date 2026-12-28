@@ -49,6 +49,8 @@ export type UpdateSocialConnectionCredentialInput = {
   connectionId: string;
   subjectId?: string | null;
   credentialEncrypted?: string | null;
+  /** Update only while this is still the stored credential; otherwise returns null. */
+  expectedCredentialEncrypted?: string;
   status?: SocialConnectionStatus;
   tokenMetadata?: Record<string, unknown>;
   /**
@@ -278,6 +280,9 @@ export async function updateSocialConnectionCredential(
             eq(schema.socialConnections.workspaceId, input.workspaceId),
             eq(schema.socialConnections.id, input.connectionId),
             socialConnectionSubjectVisibility(input.subjectId),
+            input.expectedCredentialEncrypted !== undefined
+              ? eq(schema.socialConnections.credentialEncrypted, input.expectedCredentialEncrypted)
+              : undefined,
           ),
         )
         .returning();

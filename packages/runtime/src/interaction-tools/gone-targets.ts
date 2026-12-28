@@ -44,3 +44,13 @@ export function goneComputerPart(error: unknown): "window" | "computer" {
 export function isBrowserNotRunningError(error: unknown): boolean {
   return error instanceof OpenGeniApiError && error.status === 409 && !error.outcomeUnknown;
 }
+
+/** The named browser was removed because it had gone unused; the message says
+ * when, and to open a new one. */
+export function isRemovedUnusedBrowserError(error: unknown): boolean {
+  return (
+    error instanceof OpenGeniApiError &&
+    error.status === 409 &&
+    /BrowserSession is not active: .* because it had gone unused\b/u.test(error.message)
+  );
+}

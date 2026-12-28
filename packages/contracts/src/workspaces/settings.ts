@@ -39,6 +39,14 @@ export const WorkspaceDefaultSandboxImage = /* @__PURE__ */ defineSchema(() =>
     .regex(/^[^\s]+$/, "image reference must not contain whitespace"),
 );
 
+/** The most days any deployment or workspace can let a chat stay idle. */
+export const SESSION_ARCHIVE_IDLE_DAYS_MAX = 3650;
+
+/** Whole days a chat may be idle before it is archived. */
+export const WorkspaceSessionArchiveIdleDays = /* @__PURE__ */ defineSchema(() =>
+  z.number().int().min(1).max(SESSION_ARCHIVE_IDLE_DAYS_MAX),
+);
+
 export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -69,6 +77,15 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       // Whether agents may expose and invoke the built-in structured human-input
       // tool. Absent preserves the historical enabled behavior.
       agentHumanInputEnabled: primitives.optionalBoolean,
+      // Whether agents may post decision cards (docs/decision-cards.md).
+      // Absent is off.
+      decisionCardsEnabled: primitives.optionalBoolean,
+      // Whether agents may give each other tasks (docs/design/agent-tasks.md).
+      // Absent is off.
+      agentTasksEnabled: primitives.optionalBoolean,
+      // With tasks on, the top-level chats that have them, with every chat under
+      // them. Absent or null is every chat.
+      agentTasksChats: z.array(z.string().uuid()).max(500).nullable().optional(),
       // Whether agents get the Jev-backed `code_search` tool. Absent or null
       // follows the deployment default; the deployment can always keep it off.
       codeSearchEnabled: z.boolean().nullable().optional(),
@@ -106,6 +123,12 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       realtimeDefaultModel: z.string().nullable().optional().catch(undefined),
       // Meeting recording defaults. Read leniently.
       recordings: WorkspaceRecordingSettings.optional().catch(undefined),
+      // Days a chat in this workspace may be idle before it is archived. Null
+      // or absent follows the deployment's standard. Read leniently through
+      // resolveWorkspaceSessionArchiveIdleDays.
+      sessionArchiveIdleDays: WorkspaceSessionArchiveIdleDays.nullable()
+        .optional()
+        .catch(undefined),
     })
     .passthrough(),
 );
@@ -129,38 +152,35 @@ export function resolveWorkspaceAgentDefaults(settings: unknown): WorkspaceAgent
   return defaults.success ? defaults.data : null;
 }
 
+/** The workspace's own days before an idle chat is archived, or null when it follows the standard. */
+export function workspaceOwnSessionArchiveIdleDays(settings: unknown): number | null {
+  if (settings === null || typeof settings !== "object") return null;
+  const own = WorkspaceSessionArchiveIdleDays.safeParse(
+    (settings as { sessionArchiveIdleDays?: unknown }).sessionArchiveIdleDays,
+  );
+  return own.success ? own.data : null;
+}
+
 /**
- * The workspace default agent identity as the settings page used to show it:
- * an explicit default identity, else the legacy white-label persona
- * (`agentInstructions`) with the CORE placeholder removed.
- *
- * @deprecated The workspace agent identity is retired. Opengeni no longer
- * applies it to new chats; standing guidance belongs in workspace instructions.
+ * The days a chat in this workspace may be idle before it is archived: the
+ * workspace's own choice, never above the deployment's maximum, or else the
+ * deployment's standard. The archiver applies the same rule in SQL
+ * (opengeni_private.session_archive_candidates, migration 2156). `deployment`
+ * is `clientConfig.sessionArchive` or the server's own settings; a server that
+ * reports no maximum allows none above its standard.
  */
-export function resolveWorkspaceDefaultAgentIdentity(
+export function resolveWorkspaceSessionArchiveIdleDays(
   settings: unknown,
-  legacyAgentInstructions: string | null | undefined,
-): { identity: string | null; source: "explicit" | "legacy_agent_instructions" | null } {
-  const explicit = resolveWorkspaceAgentDefaults(settings)?.identity;
-  if (explicit) return { identity: explicit, source: "explicit" };
-  const legacy = legacyAgentInstructions?.split("{{core}}").join("").trim();
-  return legacy
-    ? { identity: legacy, source: "legacy_agent_instructions" }
-    : { identity: null, source: null };
+  deployment: { idleDays: number; maxIdleDays?: number | undefined },
+): number {
+  const maximum = Math.max(deployment.idleDays, deployment.maxIdleDays ?? deployment.idleDays);
+  return Math.min(workspaceOwnSessionArchiveIdleDays(settings) ?? deployment.idleDays, maximum);
 }
 
 /** The workspace sandbox image override, or null for the deployment image. */
 export function resolveWorkspaceDefaultSandboxImage(settings: unknown): string | null {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
   return parsed.success ? (parsed.data.defaultSandboxImage ?? null) : null;
-}
-
-// Resolve the effective memoryEnabled flag from a raw settings bag. Omission
-// defaults on; malformed settings still fail closed so invalid state cannot
-// unexpectedly enable durable retention.
-export function resolveWorkspaceMemoryEnabled(settings?: unknown): boolean {
-  const parsed = WorkspaceSettingsSchema.safeParse(settings === undefined ? {} : settings);
-  return parsed.success ? parsed.data.memoryEnabled !== false : false;
 }
 
 /** Explicit defaults for new chats/schedules, or null for deployment defaults. */
@@ -179,17 +199,6 @@ export function resolveWorkspaceSessionToolDefaults(
   return parsed.success ? (parsed.data.sessionToolDefaults ?? null) : null;
 }
 
-/**
- * Memory V1 prompt mode. Always `retrieval_only`: the standing pinned/recency
- * block is retired, so an absent, unrecognized, or stored-`legacy_standing`
- * setting all resolve the same way. Kept as a function so the call sites and
- * the frozen SQL snapshot keep agreeing without each one having to learn that
- * the choice is gone.
- */
-export function resolveWorkspaceMemoryPromptMode(): "retrieval_only" {
-  return "retrieval_only";
-}
-
 /** Default Codex compaction mode for new Codex sessions (remote_v2 when unset). */
 export function resolveWorkspaceCodexCompactionDefault(settings: unknown): CodexCompactionMode {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
@@ -197,27 +206,35 @@ export function resolveWorkspaceCodexCompactionDefault(settings: unknown): Codex
   return parsed.data.codexCompactionDefault ?? "remote_v2";
 }
 
-/**
- * @deprecated The `earlierTurnToolOutput` setting no longer has any effect;
- * nothing reads it. Kept so existing imports keep compiling.
- */
-export function resolveWorkspaceEarlierTurnToolOutput(
-  settings: unknown,
-  fallback: EarlierTurnToolOutputMode,
-): EarlierTurnToolOutputMode {
-  // Read only this field, so an unreadable unrelated setting never changes it.
-  const value =
-    settings && typeof settings === "object" && !Array.isArray(settings)
-      ? (settings as Record<string, unknown>).earlierTurnToolOutput
-      : undefined;
-  const parsed = EarlierTurnToolOutputMode.safeParse(value);
-  return parsed.success ? parsed.data : fallback;
-}
-
 /** Whether agents may request structured human input (enabled when unset). */
 export function resolveWorkspaceAgentHumanInputEnabled(settings: unknown): boolean {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
   return parsed.success ? parsed.data.agentHumanInputEnabled !== false : true;
+}
+
+/** Whether agents may post decision cards in this workspace (off when unset). */
+export function resolveWorkspaceDecisionCardsEnabled(settings: unknown): boolean {
+  const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
+  return parsed.success && parsed.data.decisionCardsEnabled === true;
+}
+
+/**
+ * Which chats of this workspace may give each other tasks: every one, or those under
+ * these top-level chats. Off when unset: an empty list.
+ */
+export function resolveWorkspaceAgentTasksChats(settings: unknown): "all" | string[] {
+  const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
+  if (!parsed.success || parsed.data.agentTasksEnabled !== true) return [];
+  return parsed.data.agentTasksChats?.map((id) => id.toLowerCase()) ?? "all";
+}
+
+/** Whether the chats under this top-level chat, and it itself, may give each other tasks. */
+export function resolveWorkspaceAgentTasksEnabled(
+  settings: unknown,
+  rootSessionId: string,
+): boolean {
+  const chats = resolveWorkspaceAgentTasksChats(settings);
+  return chats === "all" || chats.includes(rootSessionId);
 }
 
 /**
@@ -315,6 +332,10 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       // Deprecated: accepted (keep, clear or null) and stored, but ignored.
       earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional(),
       agentHumanInputEnabled: primitives.optionalBoolean,
+      decisionCardsEnabled: primitives.optionalBoolean,
+      agentTasksEnabled: primitives.optionalBoolean,
+      // null gives every chat tasks again.
+      agentTasksChats: z.array(z.string().uuid()).max(500).nullable().optional(),
       // null returns the workspace to the deployment default.
       codeSearchEnabled: z.boolean().nullable().optional(),
       slackReactionSummon: WorkspaceSlackReactionSummonSettings.optional(),
@@ -333,11 +354,32 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       realtimeDefaultModel: SessionRealtimeModel.nullable().optional(),
       // Meeting recording defaults, replaced as a whole.
       recordings: WorkspaceRecordingSettings.optional(),
+      // Days before an idle chat is archived, at most the deployment's maximum
+      // (`clientConfig.sessionArchive.maxIdleDays`, 422 above it); null follows
+      // the deployment's standard again.
+      sessionArchiveIdleDays: WorkspaceSessionArchiveIdleDays.nullable().optional(),
     })
     .passthrough(),
 );
 
 export type UpdateWorkspaceSettingsRequest = z.infer<typeof UpdateWorkspaceSettingsRequest>;
+
+/**
+ * What an idle time would mean for the workspace's chats now
+ * (`GET /v1/workspaces/:workspaceId/session-archive-preview?idleDays=`): how
+ * many live chats have already been idle that long, so the archiver would take
+ * them soon. A close estimate, counted up to a bound: `more` says there are
+ * more than `chats`.
+ */
+export const SessionArchivePreview = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    idleDays: WorkspaceSessionArchiveIdleDays,
+    chats: z.number().int().nonnegative(),
+    more: primitives.boolean,
+  }),
+);
+
+export type SessionArchivePreview = z.infer<typeof SessionArchivePreview>;
 
 export const SetWorkspaceDefaultRigRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({

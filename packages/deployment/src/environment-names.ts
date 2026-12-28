@@ -254,8 +254,8 @@ export const JEV_CODE_SEARCH_PASSTHROUGH_ENV: readonly string[] = [
 
 /** Provider-agnostic web search (`web_search` / `web_fetch` agent tools).
  * Keys are server runtime secrets: the worker calls the provider and the keys
- * never reach a sandbox. Unset keeps the tools off. Mirrors
- * `webSearchEnvironmentVariables()` in @opengeni/config. */
+ * never reach a sandbox. Unset keeps the tools off. A test in
+ * @opengeni/config checks that every variable it reads is listed here. */
 export const WEB_SEARCH_PROVIDER_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_WEB_SEARCH_PROVIDER",
   "OPENGENI_WEB_FETCH_PROVIDER",

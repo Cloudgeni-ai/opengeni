@@ -38,8 +38,12 @@ import { maybePersistWarmWorkspaceSnapshot } from "../../sandbox-resume/workspac
 import { type ResumedTurnSandbox } from "../../sandbox-resume/services";
 import { recordCreditMicros } from "../../observability-metrics/model-usage";
 import { runtimeMetricsHooksForObservability } from "../../observability-metrics/runtime-hooks";
-import { ChannelAPartialMutationError } from "@opengeni/runtime/sandbox";
+import {
+  ChannelAPartialMutationError,
+  type RunCredentialCommandSession,
+} from "@opengeni/runtime/sandbox";
 
+import { boxSnapshotsWholeMachine } from "./background-credential-handoff";
 import { safeErrorDiagnostic } from "./errors/diagnostics";
 import {
   shouldStartPeriodicWorkspaceSnapshot,
@@ -352,36 +356,10 @@ export function createSandboxTurnRuntime(deps: SandboxTurnRuntimeDeps) {
   // alive. Keep setup/snapshot persistence on the rebound raw session while
   // preserving the SDK-owned routing proxy for eager turns. Lazy turns hold the
   // proxy separately, so their worker-side handle may replace its raw session.
-  const onHomeSandboxRebound = async (rebound: {
-    established: EstablishedSandboxSession;
-    leaseEpoch: number;
-  }): Promise<void> => {
-    const current = sandboxState.resolvedSandbox;
-    if (!current) throw new Error("Home sandbox rebound before turn sandbox admission");
-    if (
-      rebound.established.backendId !== "selfhosted" &&
-      rebound.established.instanceId !== current.established.instanceId
-    ) {
-      // An older archive may lack this worker release's selected client. Only
-      // prepare that client, never replay turn-start hooks/credentials/resources.
-      // Fence the replacement itself, not the stale turn-start handle. Both
-      // mutation admission and settlement precede raw-state/route publication.
-      const commandFence = eventing.toolCancellationFenceRef.current;
-      await runWorkspaceMutationForSandbox(
-        { ...current, established: rebound.established, leaseEpoch: rebound.leaseEpoch },
-        "homeSandboxClientPreparation",
-        () =>
-          runManagedCodemodeClientHook(rebound.established.session as never, {
-            environment: {},
-            ...(commandFence
-              ? { commandRunner: commandFence.runSandboxCommand.bind(commandFence) }
-              : {}),
-          }),
-      );
-    }
-    const previousSession = current?.established.session;
-    const preserveRoutingProxy =
-      current !== null && previousSession !== sandboxState.setupBoxSession;
+  type HomeSandboxRebound = { established: EstablishedSandboxSession; leaseEpoch: number };
+  const publishHomeSandbox = (current: ResumedTurnSandbox, rebound: HomeSandboxRebound): void => {
+    const previousSession = current.established.session;
+    const preserveRoutingProxy = previousSession !== sandboxState.setupBoxSession;
     sandboxState.setupBoxSession = rebound.established.session;
     current.leaseEpoch = rebound.leaseEpoch;
     current.established = preserveRoutingProxy
@@ -400,6 +378,67 @@ export function createSandboxTurnRuntime(deps: SandboxTurnRuntimeDeps) {
             : {}),
         }
       : rebound.established;
+  };
+  const rebindHomeSandbox = async (rebound: HomeSandboxRebound): Promise<void> => {
+    const current = sandboxState.resolvedSandbox;
+    if (!current) throw new Error("Home sandbox rebound before turn sandbox admission");
+    const publish = (): void => publishHomeSandbox(current, rebound);
+    if (
+      rebound.established.backendId === "selfhosted" ||
+      rebound.established.instanceId === current.established.instanceId
+    ) {
+      const previous = sandboxState.setupBoxSession;
+      publish();
+      // Another handle for the same box; the next replacement starts from it.
+      if (
+        rebound.established.backendId !== "selfhosted" &&
+        boxSnapshotsWholeMachine(rebound.established.sessionState)
+      ) {
+        sandboxState.runFilesFollowSession?.(previous, rebound.established.session as object);
+      }
+      return;
+    }
+    const replacement = {
+      ...current,
+      established: rebound.established,
+      leaseEpoch: rebound.leaseEpoch,
+    };
+    // A replacement restored from a whole-machine snapshot can bring back
+    // files an earlier turn left; they go before anything runs there.
+    await sandboxState.withdrawEarlierRunCredentials?.(
+      rebound.established.session as RunCredentialCommandSession,
+      replacement,
+    );
+    // An older archive may lack this worker release's selected client. Prepare
+    // that client; turn-start hooks and resources are never replayed.
+    // Fence the replacement itself, not the stale turn-start handle. Both
+    // mutation admission and settlement precede raw-state/route publication.
+    const commandFence = eventing.toolCancellationFenceRef.current;
+    await runWorkspaceMutationForSandbox(replacement, "homeSandboxClientPreparation", () =>
+      runManagedCodemodeClientHook(rebound.established.session as never, {
+        environment: {},
+        ...(commandFence
+          ? { commandRunner: commandFence.runSandboxCommand.bind(commandFence) }
+          : {}),
+      }),
+    );
+    // Such a snapshot also holds the credential files of whenever it was taken.
+    // This turn's own replace them before the box is published.
+    if (
+      sandboxState.rewriteRunFilesOnReplacement &&
+      boxSnapshotsWholeMachine(rebound.established.sessionState)
+    ) {
+      await sandboxState.rewriteRunFilesOnReplacement(replacement, publish);
+      return;
+    }
+    publish();
+  };
+  let homeSandboxRebounds: Promise<unknown> = Promise.resolve();
+  // One at a time: each replacement starts from the box the last one published.
+  const onHomeSandboxRebound = async (rebound: HomeSandboxRebound): Promise<void> => {
+    const rebind = homeSandboxRebounds.then(async () => await rebindHomeSandbox(rebound));
+    homeSandboxRebounds = rebind.catch(() => undefined);
+    await rebind;
   };
   // The globally unique durable turn-attempt holder id + the group id,
   // captured so the lease heartbeat can refresh the lease TTL epoch-fenced

@@ -1,11 +1,5 @@
 import type OpenAI from "openai";
-import {
-  type AgentInputItem,
-  type Model,
-  type ModelRequest,
-  type ModelResponse,
-  Usage,
-} from "@openai/agents";
+import type { AgentInputItem, Model, ModelRequest, ModelResponse } from "@openai/agents";
 import {
   type ClaudeNativeModelProfile,
   type ModelProviderApi,
@@ -21,7 +15,7 @@ import { compactionSummaryOutputTokens } from "./constants";
 import { renderCompactionPromptInputForChat } from "./prompt-input";
 import { truncateCompactionSummary } from "./summary";
 import { inferenceResidencyRequirement } from "../inference-residency";
-import { IncompleteChatCompletionError, buildOpenAIClientFromSettings } from "../model-provider";
+import { IncompleteModelResponseError, buildOpenAIClientFromSettings } from "../model-provider";
 import { anthropicMessagesFetch, instrumentedModelFetch } from "../model-provider-client";
 import { type ModelResponseUsage, modelResponseUsageFromResponse } from "../run-events";
 import {
@@ -33,6 +27,7 @@ import {
 } from "./failure-diagnostics";
 import { detachCompactionResponseItemIdentity } from "./remote-compaction";
 import { CompactionResponsesModel } from "./responses-model";
+import { collectStreamedResponse } from "./streamed-response";
 
 type SummarizeForCompactionBaseOptions = {
   client?: OpenAI;
@@ -69,8 +64,8 @@ export type SummarizeForCompactionOptions = SummarizeForCompactionBaseOptions &
   SummarizeForCompactionRouteOptions;
 
 /**
- * Run the compaction summarizer as one plain, tool-less, non-streaming model
- * call against the resolved provider. `input` is the active history plus
+ * Run the compaction summarizer as one plain, tool-less model call against the
+ * resolved provider. `input` is the active history plus
  * Codex's checkpoint prompt. Provider failures propagate to the compaction
  * lifecycle; there is no non-model fallback that silently discards history.
  * It is a single summary call: prepared Responses requests retain tool schemas
@@ -249,12 +244,21 @@ export async function summarizeForCompaction(
         ...(options.preparedRequest ? { preparedRequest: options.preparedRequest } : {}),
         ...(forbidToolCalls ? { forbidToolCalls } : {}),
       });
-    response = await dispatch(() => claude.getResponse(claudeRequest(false)));
+    // Streamed like ordinary requests, then collected: a long summary sends no
+    // response headers until it is finished when it is asked for in one piece,
+    // and the runtime's fetch gives up on a request after five silent minutes.
+    // Streaming bounds the silence instead of the summary.
+    const summarize = async (forbidToolCalls: boolean) => {
+      const streamed = await collectStreamedResponse(claude, claudeRequest(forbidToolCalls));
+      if (!streamed) throw new IncompleteModelResponseError();
+      return streamed;
+    };
+    response = await dispatch(() => summarize(false));
     // The cache-preserving request keeps the agent's tools. If the model calls
     // one instead of summarizing, ask once more with tool selection disabled;
     // partial text beside a tool call is never accepted as the summary.
     if (options.preparedRequest && compactionResponseCalledTool(response)) {
-      response = await dispatch(() => claude.getResponse(claudeRequest(true)));
+      response = await dispatch(() => summarize(true));
     }
   } else {
     const responses = new CompactionResponsesModel(client, model, provider);
@@ -322,20 +326,8 @@ async function summarizeOnPreparedChatPrefix(
       ...(forbidToolCalls ? { forbidToolCalls } : {}),
     });
     const response = await sendCompactionRequest(async () => {
-      let done: ModelResponse | undefined;
-      for await (const event of model.getStreamedResponse(request)) {
-        if (event.type === "response_done") {
-          done = {
-            usage: Usage.fromJSON(
-              event.response.usage as NonNullable<Parameters<typeof Usage.fromJSON>[0]>,
-            ),
-            output: event.response.output,
-            responseId: event.response.id,
-            ...(event.response.providerData ? { providerData: event.response.providerData } : {}),
-          };
-        }
-      }
-      if (!done) throw new IncompleteChatCompletionError();
+      const done = await collectStreamedResponse(model, request);
+      if (!done) throw new IncompleteModelResponseError();
       return done;
     });
     const usage = modelResponseUsageFromResponse(response);

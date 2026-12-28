@@ -7,7 +7,29 @@ import {
   renamedFirstPartyMcpToolSuccessor,
 } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
+import { isConnectorFirstPartyTool } from "../capabilities/connector-first-party-tools";
 import { mergeToolRefs } from "../resources";
+
+/**
+ * The connector's own built-in tools an explicit update adds to a chat that
+ * follows the built-in defaults, or null when the update chooses built-in
+ * tools itself. Clients can only send a connector change with the whole
+ * built-in list, so they repeat the list the chat showed them; that repeat is
+ * not a choice, and the chat keeps following. Leaving a shown tool out, adding
+ * one no connector brings, or sending the list with no connector change is.
+ */
+export function connectorEditFirstPartyAdditions(input: {
+  shown: readonly FirstPartyMcpToolName[];
+  requested: readonly FirstPartyMcpToolName[];
+  connectorsChanged: boolean;
+}): FirstPartyMcpToolName[] | null {
+  const shown = new Set(input.shown);
+  const requested = new Set(input.requested);
+  if ([...shown].some((tool) => !requested.has(tool))) return null;
+  const additions = [...requested].filter((tool) => !shown.has(tool));
+  if (additions.length === 0) return input.connectorsChanged ? [] : null;
+  return additions.every(isConnectorFirstPartyTool) ? additions : null;
+}
 
 /**
  * A session's effective first-party selection as a ceiling for narrowing:

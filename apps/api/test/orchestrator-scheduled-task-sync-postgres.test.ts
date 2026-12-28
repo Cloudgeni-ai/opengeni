@@ -344,7 +344,13 @@ describe("Postgres schedule synchronizer", () => {
     expect(applied!.nextFireAtMs).toBe(
       Math.floor(applied!.processedThroughMs / MINUTE) * MINUTE + MINUTE,
     );
-    expect(await fired(created)).toEqual([]);
+    // Only a minute that began while this test ran may have fired; none normally does.
+    const dueDuringTest = scheduleMatchingTimes(
+      created.schedule,
+      before,
+      applied!.processedThroughMs,
+    ).map((time) => scheduledActionWorkflowId(created.temporalScheduleId, time));
+    expect(dueDuringTest).toEqual(expect.arrayContaining(await fired(created)));
   });
 
   test("an update first fires what is due under the old schedule, then applies the new one", async () => {

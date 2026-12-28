@@ -1,10 +1,12 @@
-import type { McpElicitationAnswer } from "@opengeni/sdk";
+import type { McpElicitationAnswer, ToolReviewEdits } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { approvalCardTitle, approvalReviewTitle } from "../../../components/approval-surface";
 import { type PendingApproval, approvalsDecidable } from "../../../session";
+import { workspaceAccessApproval } from "../../../session-admin-access-model";
 import { sessionAgentsSignal } from "../../../session-agents-model";
 import type { SessionChromeNeedsYou } from "../../../session-ui";
 import type { AppContextValue } from "../../app-context";
+import { useSessionAdminAccess } from "../../components/session/session-admin-access";
 import {
   interventionsFor,
   useSessionInterventions,
@@ -182,7 +184,14 @@ export function usePaneApprovals({
   // in-flight fence is a ref: one request per approval, however fast.
   const approvalInFlightRef = useRef(new Set<string>());
   const decideApproval = useCallback(
-    async (approvalId: string, decision: "approve" | "reject", answer?: McpElicitationAnswer) => {
+    async (
+      approvalId: string,
+      decision: "approve" | "reject",
+      answer?: McpElicitationAnswer,
+      edits?: ToolReviewEdits,
+      /** How this yes is sent, when it isn't the ordinary way. */
+      send?: () => Promise<void>,
+    ) => {
       const approval = props.approvals.find((candidate) => candidate.id === approvalId);
       const key = approval ? approvalDecisionKey(approval) : approvalId;
       if (approvalInFlightRef.current.has(key) || approvalPending[key] || approvalSettled[key]) {
@@ -194,7 +203,7 @@ export function usePaneApprovals({
       // the buttons stay live for a retry.
       try {
         await (decision === "approve"
-          ? props.onApprove(approvalId, answer)
+          ? (send?.() ?? props.onApprove(approvalId, answer, edits))
           : props.onReject(approvalId));
         setApprovalSettled((current) => ({
           ...current,
@@ -210,6 +219,20 @@ export function usePaneApprovals({
       }
     },
     [approvalPending, approvalSettled, props],
+  );
+  // The card's second yes, for a change that full access here would let run.
+  const adminAccess = useSessionAdminAccess(props.session);
+  const standingApproval = useMemo(
+    () =>
+      workspaceAccessApproval(
+        adminAccess?.state,
+        (approval) =>
+          decideApproval(approval.id, "approve", undefined, undefined, () =>
+            adminAccess!.approve(approval.id),
+          ),
+        "the shield beside the title",
+      ),
+    [adminAccess, decideApproval],
   );
   // What the chat waits on the person for, in the composer's status row: the
   // first waiting approval's card title (or the open question), which opens
@@ -248,6 +271,10 @@ export function usePaneApprovals({
   const needsYouCount = firstWaitingApproval
     ? waitingApprovals.length
     : props.humanInput.requests.length;
+  // Everything that count stands for.
+  const needsYouIds = firstWaitingApproval
+    ? waitingApprovals.map((approval) => approval.id)
+    : props.humanInput.requests.map((request) => request.id);
   const needsYouCardSelector =
     needsYouKind === "approval"
       ? "[data-og-approval-surface]"
@@ -350,8 +377,11 @@ export function usePaneApprovals({
     viewToolReviewDetails,
     loadToolReviewDetails,
     decideApproval,
+    adminAccess,
+    standingApproval,
     timelineRef,
     needsYou,
+    needsYouIds,
   };
 }
 

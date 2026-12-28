@@ -251,7 +251,11 @@ stores the declaring turn plus a 30-second-to-7-day relative safety deadline on
 the session. An active goal remains active while the session waits; use
 `goal_pause` instead when the goal itself must stop for a human decision. See
 [`mcp-surfaces.md`](mcp-surfaces.md) and
-[`durable-agent-inputs.md`](durable-agent-inputs.md).
+[`durable-agent-inputs.md`](durable-agent-inputs.md). An `idempotencyKey`
+identifies one wait of the calling turn: a retry in that turn returns the same
+receipt, and a later turn that reuses the key registers a new wait. A stored
+receipt answers only while its wait still holds for the calling turn, so
+`status: "waiting_for_input"` always means a wait is registered.
 
 New goal text and success criteria are each limited to 8 KiB of UTF-8, rewrite
 and pause rationales to 2 KiB, and progress notes to 8 KiB. Agent schemas expose
@@ -515,7 +519,8 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
   needs action (a disabled or ineligible pinned account, a model not allowed)
   carries `recoveryHint: "user"`, even with a reset time. The worker also
   stamps `failureOrigin`. Failures the database writes without a settlement
-  (a pre-claim or retired turn, exhausted worker re-dispatch) carry neither;
+  (a pre-claim or retired turn, exhausted worker re-dispatch or returned
+    attempts) carry neither;
   they fail the chat, so its goal reads as paused through the projection.
   - When an automatic continuation (a goal-owned turn) fails with `user`, its
     settlement pauses the goal in the same commit (`goal.paused`,

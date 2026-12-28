@@ -97,6 +97,7 @@ async function workspace() {
 async function dailyReport(
   grant: Awaited<ReturnType<typeof workspace>>,
   model?: string,
+  reasoningEffort?: Settings["openaiReasoningEffort"],
 ): Promise<string> {
   const task = await createScheduledTask(client.db, {
     accountId: grant.accountId,
@@ -111,6 +112,7 @@ async function dailyReport(
     agentConfig: {
       prompt: "Write the daily report",
       ...(model ? { model } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       resources: [],
       tools: [],
       metadata: {},
@@ -202,6 +204,25 @@ describe("scheduled occurrences without a model use the resolved default", () =>
     expect(await occurrence(grant, report)).toMatchObject({
       model: "codex/gpt-6.3-astra",
       reasoningEffort: "high",
+    });
+  }, 120_000);
+
+  test("a saved effort the model does not offer runs at the nearest one below", async () => {
+    if (!available) return;
+    const grant = await workspace();
+    await addCredits(grant);
+    const report = await dailyReport(grant, "gpt-6-sol", "max");
+    expect(
+      await occurrence(grant, report, {
+        settings: {
+          openaiAllowedReasoningEfforts: "low,medium,high",
+          openaiReasoningEffort: "medium",
+        },
+      }),
+    ).toMatchObject({
+      model: "gpt-6-sol",
+      reasoningEffort: "high",
+      policy: { reasoningEffort: "high", reasoningSource: "explicit" },
     });
   }, 120_000);
 

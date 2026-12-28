@@ -120,17 +120,3 @@ export const AGENT_PROMPT_MODULE_TITLES: Readonly<Record<AgentPromptModuleId, st
   attachments: "Attached files",
   unattended: "Unattended session",
 };
-
-/** The prompt module each capability owns; capabilities absent here own none. */
-export const AGENT_CAPABILITY_PROMPT_MODULES: Readonly<
-  Partial<Record<AgentCapabilityId, readonly AgentPromptModuleId[]>>
-> = {
-  artifacts: ["artifacts"],
-  media: ["media"],
-  goals: ["goals"],
-  subagents: ["subagents"],
-  knowledge: ["knowledge"],
-  skills: ["skills"],
-  secrets: ["secrets"],
-  workspaceAdmin: ["admin"],
-};

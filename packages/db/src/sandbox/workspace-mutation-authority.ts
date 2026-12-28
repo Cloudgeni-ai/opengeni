@@ -10,6 +10,7 @@ import { lockTurnAttemptWriteFenceTx } from "../session-attempt-fence";
 import {
   sessionAttemptPendingWritersSql,
   sessionMayAwaitQuiescenceSql,
+  sessionMayHaveClosedAttemptAwaitingQuiescenceSql,
   sessionQuiescenceCandidateAttemptIdsSql,
 } from "../session-attempt-writers";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
@@ -653,20 +654,9 @@ export async function sessionMayHaveClosedAttemptAwaitingQuiescence(
   db: Database,
   scope: { workspaceId: string; sessionId: string },
 ): Promise<boolean> {
-  const [row] = await db.execute<{ possible: boolean }>(sql`
-    select case
-      when exists (
-        select 1
-        from ${sessionQuiescenceCandidateAttemptIdsSql(scope)} as candidate(id)
-        join session_turn_attempts closed_attempt on closed_attempt.id = candidate.id
-        where closed_attempt.workspace_id = ${scope.workspaceId}
-          and closed_attempt.session_id = ${scope.sessionId}
-          and closed_attempt.state = 'closed'
-          and closed_attempt.quiesced_at is null
-      ) then ${sessionMayAwaitQuiescenceSql(scope)}
-      else false
-    end as possible
-  `);
+  const [row] = await db.execute<{ possible: boolean }>(
+    sessionMayHaveClosedAttemptAwaitingQuiescenceSql(scope),
+  );
   return row?.possible === true;
 }
 

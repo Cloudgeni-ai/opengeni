@@ -27,6 +27,7 @@ export {
 export {
   createWorkspace,
   WorkspaceExternalIdentityConflictError,
+  WorkspaceSlugConflictError,
   findWorkspaceByExternalIdentity,
   WorkspaceLimitExceededError,
   ensureWorkspaceByExternalIdentity,

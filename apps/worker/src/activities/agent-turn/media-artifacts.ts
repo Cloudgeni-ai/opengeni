@@ -17,22 +17,21 @@ import type { SharedActivityServices } from "../types";
 import {
   assertGeneratedImageHistoryRetained,
   collectGeneratedImageReceipts,
-  compactGeneratedImageRunState,
   generatedImagesFromHistory,
   retainGeneratedImage,
   type GeneratedImageOutput,
   type GeneratedImageReceipt,
 } from "../generated-images";
-import {
-  collectRetainedScreenshotReceipts,
-  compactRetainedScreenshotRunState,
-} from "../retained-screenshots/run-state";
+import { collectRetainedScreenshotReceipts } from "../retained-screenshots/run-state";
 import {
   materializeRetainedScreenshotHistory,
   retainComputerScreenshot,
   unavailableRetainedSessionImage,
 } from "../retained-screenshots/history";
-import { omitOlderHistoryImages } from "../retained-screenshots/history-omission";
+import {
+  type HistoryImageOmission,
+  omitOlderHistoryImages,
+} from "../retained-screenshots/history-omission";
 import {
   toolOutputContainsInlineImage,
   typedScreenshotFromToolOutput,
@@ -287,12 +286,6 @@ export class TurnMediaArtifacts {
     assertGeneratedImageHistoryRetained(history, this.generatedImageReceiptsByProviderItemId);
   };
 
-  compactMediaRunState = (serialized: string): string =>
-    compactGeneratedImageRunState(
-      compactRetainedScreenshotRunState(serialized, this.retainedScreenshotReceiptsByCallId),
-      this.generatedImageReceiptsByProviderItemId,
-    );
-
   retainSessionImageAtToolBoundary: RetainableSessionImageOutputHook = async ({
     toolCallId,
     output,
@@ -355,8 +348,8 @@ export class TurnMediaArtifacts {
   materializeScreenshotHistory = async (
     history: Array<Record<string, unknown>>,
     // Required: every request of a chat, compaction included, must omit the
-    // same images, decided once per turn from the stored rows.
-    options: { historyImagesToOmit: number },
+    // same images, decided from the stored rows.
+    options: { historyImages: HistoryImageOmission },
   ) => {
     collectRetainedScreenshotReceipts(history, this.retainedScreenshotReceiptsByCallId);
     if (!this.modelCanReceiveRetainedSessionImages) return history;
@@ -368,7 +361,7 @@ export class TurnMediaArtifacts {
       audioInput: this.recordingAudioReplay,
       // Older images become a note on how to see them again; receipts above
       // still come from the complete history.
-      history: omitOlderHistoryImages(history, { omit: options.historyImagesToOmit }),
+      history: omitOlderHistoryImages(history, options.historyImages),
     });
   };
 }

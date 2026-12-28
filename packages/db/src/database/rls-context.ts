@@ -23,6 +23,8 @@ import {
 } from "./actor-context";
 import { type Database, dbBindingFor } from "./client";
 import { rawRows } from "./raw-rows";
+import { readsAreShared, shareRead } from "./shared-reads";
+import { proveTenant } from "./tenant-proof";
 
 export type RlsContext = {
   accountId: string;
@@ -81,15 +83,32 @@ export type RlsScopeInput = {
   /** Keep one plan per statement for all values (see plan-affinity.ts). A nested
    * scope never asks: it would change the planning of its parent's statements. */
   genericPlans?: boolean;
+  /** One function call that runs in this scope, in the same statement (see
+   * callInRlsScope). */
+  call?: SQL;
 };
 
 type AppliedRlsScope = {
   context: { accountId: string; workspaceId: string | null };
   parent: RlsContextSettings | null;
+  callResult: unknown;
 };
 
+const SESSION_TENANCY_LOCK_PREFIX = "session-tenancy:";
+
 export function sessionTenancyLock(workspaceId: string): RlsScopeLock {
-  return { key: `session-tenancy:${workspaceId}`, mode: "shared", hash: "extended" };
+  return { key: `${SESSION_TENANCY_LOCK_PREFIX}${workspaceId}`, mode: "shared", hash: "extended" };
+}
+
+/** Which of the scope's locks is the workspace's session-tenancy fence, or -1.
+ * Its position is part of the statement's shape. */
+function sessionTenancyLockIndex(locks: readonly RlsScopeLock[]): number {
+  return locks.findIndex(
+    (lock) =>
+      typeof lock.key === "string" &&
+      lock.hash === "extended" &&
+      lock.key.startsWith(SESSION_TENANCY_LOCK_PREFIX),
+  );
 }
 
 function rlsScopeLockCall(lock: RlsScopeLock, keyValue: unknown): SQL {
@@ -119,7 +138,31 @@ export type RlsScopeValues = {
   initiatingHumanSubjectId: string | undefined;
   /** Each lock's literal key or account prefix, in lock order. */
   lockKeys: string[];
+  /** The scope's function call; statement text rather than a bound value. */
+  call: SQL | undefined;
 };
+
+/** The scope's values: what the caller asked for, completed with the ambient
+ * session actor and site viewer. */
+function rlsScopeValues(scope: Omit<RlsScopeInput, "readParent">): RlsScopeValues {
+  const actor = sessionRlsActorContext.getStore();
+  const siteViewer = siteViewerRlsContext.getStore();
+  return {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    settingsWorkspaceId: scope.workspaceId ?? "",
+    agentRootSessionId: actor?.agentRootSessionId ?? "",
+    siteId: siteViewer?.siteId ?? "",
+    siteViewerPrincipal: siteViewer?.principal ?? "",
+    subjectId: scope.subjectId ?? actor?.subjectId,
+    privateFileOwner: actor ? (actor.privateFileOwnerSubjectId ?? "") : undefined,
+    initiatingHumanSubjectId: actor ? (actor.initiatingHumanSubjectId ?? "") : undefined,
+    lockKeys: scope.locks.map((lock) =>
+      typeof lock.key === "string" ? lock.key : lock.key.accountPrefix,
+    ),
+    call: scope.call,
+  };
+}
 
 type RlsScopeSlots = { [K in Exclude<keyof RlsScopeValues, "lockKeys">]: unknown } & {
   lockKeys: unknown[];
@@ -151,6 +194,15 @@ export function buildRlsScopeStatement(input: RlsScopeInput, values: RlsScopeSlo
   ];
   if (input.genericPlans) {
     settings.push(sql`set_config('plan_cache_mode', 'force_generic_plan', true)`);
+  }
+  // Tells the fence trigger on session tables (2135) which fence this
+  // transaction takes below, so it need not search every lock on the server
+  // for it. Only a hint: the trigger takes the lock itself to be sure.
+  const fence = sessionTenancyLockIndex(input.locks);
+  if (fence !== -1) {
+    settings.push(
+      sql`set_config('opengeni.session_tenancy_fence', ${values.lockKeys[fence]}::text, true)`,
+    );
   }
   if (values.subjectId !== undefined) {
     settings.push(sql`set_config('opengeni.subject_id', ${values.subjectId}::text, true)`);
@@ -202,7 +254,9 @@ export function buildRlsScopeStatement(input: RlsScopeInput, values: RlsScopeSlo
         parent.personal_resource_actor_subject_id as parent_personal_resource_actor_subject_id,
         parent.agent_root_session_id as parent_agent_root_session_id,
         parent.site_id as parent_site_id,
-        parent.site_viewer_principal as parent_site_viewer_principal
+        parent.site_viewer_principal as parent_site_viewer_principal${
+          values.call === undefined ? sql`` : sql`, ${values.call} as call_result`
+        }
       from ${sql.raw(last)}, resolved, parent`;
 }
 
@@ -226,6 +280,8 @@ function rlsScopeShape(input: RlsScopeInput, values: RlsScopeValues): string {
     values.subjectId === undefined ? "-" : "subject",
     values.privateFileOwner === undefined ? "-" : "actor",
     input.genericPlans ? "generic" : "-",
+    sessionTenancyLockIndex(input.locks),
+    values.call === undefined ? "-" : "call",
     ...input.locks.map(
       (lock) => `${typeof lock.key === "string" ? "key" : "prefix"}:${lock.hash}:${lock.mode}`,
     ),
@@ -290,6 +346,7 @@ function compileRlsScopeTemplate(
           ? undefined
           : marker("initiatingHumanSubjectId", (v) => v.initiatingHumanSubjectId),
       lockKeys: input.locks.map((_lock, index) => marker(`lock${index}`, (v) => v.lockKeys[index])),
+      call: values.call === undefined ? undefined : marker("call", (v) => v.call),
     }),
   );
   // The rendered text numbers each bound parameter in order. Anything else
@@ -344,9 +401,8 @@ async function applyRlsScope(db: Database, input: RlsScopeInput): Promise<Applie
   if (input.subjectId !== undefined && !input.subjectId.trim()) {
     throw new Error("setSubjectRlsContext: a non-empty subjectId is required");
   }
-  const actor = sessionRlsActorContext.getStore();
-  const siteViewer = siteViewerRlsContext.getStore();
-  const subjectId = input.subjectId ?? actor?.subjectId;
+  const values = rlsScopeValues(input);
+  const { subjectId } = values;
   const [row] = await rawRows<{
     resolved_account_id: string;
     account_id: string | null;
@@ -362,23 +418,8 @@ async function applyRlsScope(db: Database, input: RlsScopeInput): Promise<Applie
     parent_agent_root_session_id: string | null;
     parent_site_id: string | null;
     parent_site_viewer_principal: string | null;
-  }>(
-    db,
-    rlsScopeStatement(db, input, {
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      settingsWorkspaceId: input.workspaceId ?? "",
-      agentRootSessionId: actor?.agentRootSessionId ?? "",
-      siteId: siteViewer?.siteId ?? "",
-      siteViewerPrincipal: siteViewer?.principal ?? "",
-      subjectId,
-      privateFileOwner: actor ? (actor.privateFileOwnerSubjectId ?? "") : undefined,
-      initiatingHumanSubjectId: actor ? (actor.initiatingHumanSubjectId ?? "") : undefined,
-      lockKeys: input.locks.map((lock) =>
-        typeof lock.key === "string" ? lock.key : lock.key.accountPrefix,
-      ),
-    }),
-  );
+    call_result?: unknown;
+  }>(db, rlsScopeStatement(db, input, values));
   if (!row) {
     if (input.accountId === null) throw new WorkspaceNotFoundError(input.workspaceId!);
     throw new Error("RLS context could not be applied on the active backend");
@@ -420,61 +461,61 @@ async function applyRlsScope(db: Database, input: RlsScopeInput): Promise<Applie
           siteViewerPrincipal: row.parent_site_viewer_principal ?? "",
         }
       : null,
+    callResult: row.call_result ?? null,
   };
 }
 
-async function readRlsContextSettings(db: Database): Promise<RlsContextSettings> {
-  const [settings] = await rawRows<{
-    account_id: string | null;
-    workspace_id: string | null;
-    subject_id: string | null;
-    private_file_owner: string | null;
-    initiating_human_subject_id: string | null;
-    personal_resource_human_subject_id: string | null;
-    personal_resource_actor_subject_id: string | null;
-    agent_root_session_id: string | null;
-    site_id: string | null;
-    site_viewer_principal: string | null;
-  }>(
-    db,
-    sql`select
-      current_setting('opengeni.account_id', true) as account_id,
-      current_setting('opengeni.workspace_id', true) as workspace_id,
-      current_setting('opengeni.subject_id', true) as subject_id,
-      current_setting('opengeni.private_file_owner', true) as private_file_owner,
-      current_setting('opengeni.initiating_human_subject_id', true) as initiating_human_subject_id,
-      current_setting('opengeni.personal_resource_human_subject_id', true) as personal_resource_human_subject_id,
-      current_setting('opengeni.personal_resource_actor_subject_id', true) as personal_resource_actor_subject_id,
-      current_setting('opengeni.agent_root_session_id', true) as agent_root_session_id,
-      current_setting('opengeni.site_id', true) as site_id,
-      current_setting('opengeni.site_viewer_principal', true) as site_viewer_principal`,
-  );
-  return {
-    accountId: settings?.account_id ?? "",
-    workspaceId: settings?.workspace_id ?? "",
-    subjectId: settings?.subject_id ?? "",
-    privateFileOwnerSubjectId: settings?.private_file_owner ?? "",
-    initiatingHumanSubjectId: settings?.initiating_human_subject_id ?? "",
-    personalResourceHumanSubjectId: settings?.personal_resource_human_subject_id ?? "",
-    personalResourceActorSubjectId: settings?.personal_resource_actor_subject_id ?? "",
-    agentRootSessionId: settings?.agent_root_session_id ?? "",
-    siteId: settings?.site_id ?? "",
-    siteViewerPrincipal: settings?.site_viewer_principal ?? "",
-  };
-}
-
-export async function assertRlsContextApplied(db: Database, context: RlsContext): Promise<void> {
-  const applied = await readRlsContextSettings(db);
-  const expectedWorkspaceId = context.workspaceId ?? "";
-  if (applied.accountId !== context.accountId) {
-    throw new Error(
-      `RLS context not applied on the active backend: expected account ${context.accountId}, got "${applied.accountId}"`,
-    );
+/**
+ * Run one database function in its own transaction and tenant scope, as a
+ * single statement: one wait on the database instead of three (BEGIN with the
+ * scope, the call, COMMIT). The statement sets the scope, takes its locks and
+ * only then calls the function; each step selects from the one before it.
+ *
+ * What the call must be, because nothing here can check it:
+ * - one VOLATILE function. Its own statements take new snapshots, so they see
+ *   what was committed while the scope waited for its locks. A table read
+ *   beside the call would keep the statement's older snapshot, and row
+ *   security could judge it before the scope is set.
+ * - repeatable. A lost connection is tried again, like a pool admission,
+ *   although the call may have committed by then.
+ *
+ * Inside an open transaction it is an ordinary nested scope.
+ */
+export async function callInRlsScope<T>(
+  db: Database,
+  context: RlsContext,
+  call: SQL,
+  sessionTenancyFence: "shared" | "none" = "shared",
+): Promise<T | null> {
+  const workspaceId = context.workspaceId || null;
+  const scope = {
+    accountId: context.accountId,
+    workspaceId,
+    locks: workspaceId && sessionTenancyFence === "shared" ? [sessionTenancyLock(workspaceId)] : [],
+  } satisfies Omit<RlsScopeInput, "readParent">;
+  if (isTransactionHandle(db)) {
+    return await withRlsScope(db, scope, async (scoped) => {
+      const [row] = await rawRows<{ call_result: T | null }>(
+        scoped,
+        sql`select ${call} as call_result`,
+      );
+      return row?.call_result ?? null;
+    });
   }
-  if (applied.workspaceId !== expectedWorkspaceId) {
-    throw new Error(
-      `RLS context not applied on the active backend: expected workspace "${expectedWorkspaceId}", got "${applied.workspaceId}"`,
-    );
+  const timing = startDatabaseTiming("scoped_callback");
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const applied = await applyRlsScope(db, { ...scope, readParent: false, call });
+      timing("completed");
+      return applied.callResult as T | null;
+    } catch (error) {
+      if (attempt < MAX_POOL_ADMISSION_ATTEMPTS && isRetryablePoolAdmissionFailure(error)) {
+        await poolAdmissionBackoff(attempt);
+        continue;
+      }
+      timing("failed");
+      throw error;
+    }
   }
 }
 
@@ -523,13 +564,30 @@ async function restoreRlsContextSettings(
   }
 }
 
+const MAX_POOL_ADMISSION_ATTEMPTS = 8;
+
+function isRetryablePoolAdmissionFailure(error: unknown): boolean {
+  return (
+    nestedPostgresSqlState(error) === "53300" ||
+    isDatabaseConnectionLoss(error) ||
+    isRetryableDatabaseTransportFailure(error)
+  );
+}
+
+/** Equal jitter, 250 ms doubling to 4 s: at most 15.75 s of backoff. No pooled
+ * connection is held while waiting; each try reacquires one. */
+async function poolAdmissionBackoff(attempt: number): Promise<void> {
+  const ceilingMs = Math.min(250 * 2 ** (attempt - 1), 4_000);
+  await new Promise((resolve) => setTimeout(resolve, ceilingMs * (0.5 + Math.random() / 2)));
+}
+
 /** Attribute only failures outside the application callback to our transaction
  * driver. BEGIN/COMMIT/ROLLBACK can throw raw postgres.js errors, unlike ORM
  * queries. Only unentered pool admission can retry; entered callbacks cannot. */
 async function withDatabaseTransactionProvenance<T>(
   db: Database,
   fn: (db: Database) => Promise<T>,
-  { planFamily, ...transactionConfig }: RlsTransactionConfig = {},
+  { planFamily, sharedRead: _shared, ...transactionConfig }: RlsTransactionConfig = {},
   first?: TransactionOpening["first"],
 ): Promise<T> {
   // An empty configuration would still cost a SET TRANSACTION round trip.
@@ -540,7 +598,7 @@ async function withDatabaseTransactionProvenance<T>(
   // Only admission on a pool can be retried here. Once the driver entered the
   // callback, COMMIT may have succeeded and external effects may have run.
   // A savepoint cannot repair its parent's lost connection either.
-  const maxAttempts = isTransactionHandle(db) ? 1 : 8;
+  const maxAttempts = isTransactionHandle(db) ? 1 : MAX_POOL_ADMISSION_ATTEMPTS;
   for (let attempt = 1; ; attempt += 1) {
     let entered = false;
     let callbackFailure: { error: unknown } | undefined;
@@ -561,17 +619,8 @@ async function withDatabaseTransactionProvenance<T>(
       // A provider/tool rejection propagated by a successful rollback is still
       // the provider/tool's error, even if it has a connection-looking code.
       if (callbackFailure && callbackFailure.error === error) throw error;
-      if (
-        !entered &&
-        attempt < maxAttempts &&
-        (nestedPostgresSqlState(error) === "53300" ||
-          isDatabaseConnectionLoss(error) ||
-          isRetryableDatabaseTransportFailure(error))
-      ) {
-        // Equal jitter, 250 ms doubling to 4 s: at most 15.75 s of backoff.
-        // No pooled connection is held while waiting; each try reacquires one.
-        const ceilingMs = Math.min(250 * 2 ** (attempt - 1), 4_000);
-        await new Promise((resolve) => setTimeout(resolve, ceilingMs * (0.5 + Math.random() / 2)));
+      if (!entered && attempt < maxAttempts && isRetryablePoolAdmissionFailure(error)) {
+        await poolAdmissionBackoff(attempt);
         continue;
       }
       if (!isDatabasePersistenceFailure(error)) throw error;
@@ -631,15 +680,48 @@ function openingExecutor(db: Database, driver: postgres.Sql): Database {
   return { dialect, execute } as unknown as Database;
 }
 
+type ProvenRlsScopeInput = Omit<RlsScopeInput, "readParent"> & {
+  /** Refuse to commit if `fn` left another tenant applied (see tenant-proof.ts). */
+  proveTenantAtEnd?: boolean | undefined;
+};
+
 /**
  * Run `fn` in one transaction (or savepoint, when nested) whose RLS scope is
  * established by a single statement (see applyRlsScope). The callback gets the
  * resolved tenant context. A nested scope restores its parent's tenant and
- * actor settings when it returns.
+ * actor settings when it returns. A `sharedRead` inside `withSharedReads` may
+ * run in a transaction that other reads of the same scope use too.
  */
 export async function withRlsScope<T>(
   db: Database,
-  scope: Omit<RlsScopeInput, "readParent">,
+  { proveTenantAtEnd, ...scope }: ProvenRlsScopeInput,
+  fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
+  transactionConfig?: RlsTransactionConfig,
+): Promise<T> {
+  const mayShare = transactionConfig?.sharedRead && !proveTenantAtEnd;
+  if (!mayShare || !readsAreShared() || isTransactionHandle(db)) {
+    return await withOwnRlsScope(db, { ...scope, proveTenantAtEnd }, fn, transactionConfig);
+  }
+  // The transaction resolves the account from the workspace, so a read that
+  // names it and one that does not can share; one that names another account
+  // than the workspace's must not, and gets its answer alone.
+  const shared = scope.workspaceId ? { ...scope, accountId: null } : scope;
+  // One transaction serves many reads here, so none of them chooses how it
+  // plans; a read alone in its transaction still does.
+  const { planFamily: _family, ...sharedConfig } = transactionConfig;
+  return await shareRead<T, AppliedRlsScope["context"]>({
+    db,
+    scopeKey: JSON.stringify([rlsScopeValues(shared), scope.locks, sharedConfig]),
+    fits: (context) => scope.accountId === null || scope.accountId === context.accountId,
+    read: fn,
+    open: (body) => withOwnRlsScope(db, shared, body, { ...sharedConfig, accessMode: "read only" }),
+    alone: () => withOwnRlsScope(db, scope, fn, transactionConfig),
+  });
+}
+
+async function withOwnRlsScope<T>(
+  db: Database,
+  { proveTenantAtEnd, ...scope }: ProvenRlsScopeInput,
   fn: (db: Database, context: AppliedRlsScope["context"]) => Promise<T>,
   transactionConfig?: RlsTransactionConfig,
 ): Promise<T> {
@@ -664,8 +746,9 @@ export async function withRlsScope<T>(
   const admission = startDatabaseTiming(
     restoreParentScope ? "savepoint_admission" : "transaction_admission",
   );
+  let proving: Promise<void> | undefined;
   try {
-    return await withDatabaseTransactionProvenance(
+    const result = await withDatabaseTransactionProvenance(
       db,
       async (tx) => {
         admission("completed");
@@ -683,6 +766,9 @@ export async function withRlsScope<T>(
         let value: T;
         try {
           value = await fn(scoped, applied.context);
+          if (proveTenantAtEnd) proving = proveTenant(scoped, applied.context);
+          // A savepoint's parent goes on after it, so a nested scope waits here.
+          if (restoreParentScope) await proving;
           callback("completed");
         } catch (error) {
           callback("failed");
@@ -697,6 +783,8 @@ export async function withRlsScope<T>(
       transactionConfig,
       applyFirst,
     );
+    await proving;
+    return result;
   } catch (error) {
     // No-op after callback entry; only admission failures are counted here.
     admission("failed");

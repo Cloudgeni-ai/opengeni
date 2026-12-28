@@ -76,8 +76,7 @@ export function addClaim(current: Set<string> | null | undefined, claim: string 
 
 /**
  * One Claude usage observation (response headers or the usage endpoint)
- * in the shared quota model, with the legacy capacity rules
- * (`claudeSubscriptionCapacity`, applied to the one response observed):
+ * in the shared quota model. What that one response says about capacity:
  *
  * - Paid overage the response allowed covers every plan limit it reports:
  *   a full account window is a `warning`, and no family or request limit

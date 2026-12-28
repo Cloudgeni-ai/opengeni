@@ -19,6 +19,7 @@ export function HumanInputConversationRow({ item }: { item: HumanInputItem }) {
   const questionNumberById = new Map(
     item.questions.map((question, index) => [question.id, index + 1]),
   );
+  // The event says a person answered, not which one: never claim it was the viewer.
   const settledLabel =
     item.response.outcome === "answered"
       ? t("messageTimeline.youAnswered")

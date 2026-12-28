@@ -3,6 +3,7 @@ import {
   ORCHESTRATOR_WAKE_DISPATCHER,
   ORCHESTRATOR_WORKFLOWS,
 } from "@opengeni/core";
+import { TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS } from "@opengeni/core/workflow-activity-options";
 import { Client as TemporalClient, Connection, type WorkflowClient } from "@temporalio/client";
 import type { NativeConnection } from "@temporalio/worker";
 import type { Observability } from "@opengeni/observability";
@@ -58,6 +59,7 @@ import type {
   SignalSessionAttemptQuiesced,
   StartBackgroundCommandCredentialRenewal,
   StartRecordingWorkflow,
+  StartDocumentIndexRound,
   StartRigProviderImageRefresh,
   StartSandboxReaperWorkflow,
   StartSessionTitleWorkflow,
@@ -97,8 +99,6 @@ export function orchestratorEnginePoolMax(
     ? settings.orchestratorControlPoolMax
     : settings.orchestratorTurnPoolMax;
 }
-/** Temporal's heartbeat timeout for session turns (workflows/session.ts). */
-const TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS = 2 * 60_000;
 const ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC = "opengeni_orchestrator_temporal_owned_work";
 /** The drain gauge stops counting Temporal Schedules here (it only needs to reach 0). */
 const TEMPORAL_SCHEDULE_COUNT_CAP = 10_000;
@@ -126,6 +126,7 @@ export type WorkerWorkflowSignaler = {
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  startDocumentIndexRound: StartDocumentIndexRound;
   /**
    * Temporal's start, absent without Temporal. A Postgres primary starts
    * renewals as jobs, and with a Temporal primary the worker routes them by
@@ -640,7 +641,7 @@ async function createActiveOrchestratorWorkerRuntime(
         primaryFor: routing.primaryFor,
         temporalQuietMs:
           Math.max(
-            TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS,
+            TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
             resolveWorkerShutdownTiming("turn", settings).processExitDeadlineMs,
           ) + 60_000,
         ...(observability ? { observability } : {}),
@@ -690,6 +691,9 @@ async function createActiveOrchestratorWorkerRuntime(
         startRigProviderImageRefresh:
           temporal?.startRigProviderImageRefresh ??
           unavailableWithoutTemporal("startRigProviderImageRefresh"),
+        startDocumentIndexRound:
+          temporal?.startDocumentIndexRound ??
+          unavailableWithoutTemporal("startDocumentIndexRound"),
         ...(temporal?.temporalWorkflow ? { temporalWorkflow: temporal.temporalWorkflow } : {}),
         ...(temporal
           ? {

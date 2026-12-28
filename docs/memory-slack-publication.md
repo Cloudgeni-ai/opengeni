@@ -11,13 +11,11 @@ authoring workflow. External Slack messages still need their own permission.
 
 ## Authority and eligibility
 
-The original pure evaluator remains the security boundary for Workspace Memory
-in `packages/core/src/domain/memory-slack-publication.ts`. It requires exact
-account/workspace equality, `scopeType=workspace`, workspace audience, an active
-or approved decision, valid correction/supersession lineage, a live validity
-window, and a non-Slack-derived origin. It never accepts raw Memory text,
-Documents, scoped-knowledge claims, collection content, prompts, logs, or
-connector payloads.
+Workspace Memory decisions were published by an evaluator that is now removed.
+It required exact account/workspace equality, `scopeType=workspace`, workspace
+audience, an active or approved decision, valid correction/supersession lineage,
+a live validity window, and a non-Slack-derived origin, and never accepted raw
+Memory text. Rows it queued keep the delivery rules below.
 
 The governed-learning adapter in
 `packages/core/src/domain/governed-learning-slack-publication.ts` is a narrow
@@ -36,7 +34,7 @@ Slack-sourced knowledge can never republish itself. The idempotency key is
 `governed-learning:<activated|undone>:<receiptId>` and the actor is the
 receipt's service actor with the causal human retained as provenance.
 
-The Workspace Memory path passes its allowlisted summary/owner/destination
+The Workspace Memory path passed its allowlisted summary/owner/destination
 text (the governed-learning path emits only a fixed template with enum labels
 and numbers, so it has no free text to sanitize)
 through the deterministic sink-local credential-shape boundary in

@@ -58,17 +58,20 @@ export function FieldSegmented<Value extends string>(
 
 export type EachRun = "new_session_per_run" | "reusable_session" | "existing_session";
 
-export type IfStillRunning = "steer" | "queue" | "skip";
+export type IfStillRunning = "steer" | "interrupt" | "queue" | "skip";
 
 export const IF_STILL_RUNNING_HINT: Record<IfStillRunning, string> = {
   steer:
     "The new run reaches the agent at its next step, so it handles both together. Anything else working in the chat, like your own message, still finishes first.",
+  interrupt:
+    "The new run reaches the agent at its next step, even when you or someone else started what it is doing. The agent keeps its work so far. An approval or question waiting in the chat is closed.",
   queue: "The new run waits, then starts when the previous one finishes.",
   skip: "The new run is skipped. The next one runs as normal.",
 };
 
 export const IF_STILL_RUNNING_SUMMARY: Record<IfStillRunning, string> = {
   steer: "Steer if still running",
+  interrupt: "Interrupt if still running",
   queue: "Queue if still running",
   skip: "Skip if still running",
 };

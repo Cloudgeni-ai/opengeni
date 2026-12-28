@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import {
   SESSION_USAGE_LIMIT_BASIS,
   SESSION_USAGE_LIMIT_MAX_MICROS,
@@ -8,6 +8,7 @@ import {
 import { sessionUsageLimitReachedMessage } from "@opengeni/contracts/session-usage-limit-refusal";
 import { currentCreditDebitAttribution } from "./credit-debit-attribution";
 import {
+  callInRlsScope,
   isTransactionHandle,
   rawRows,
   setSubjectRlsContext,
@@ -185,10 +186,20 @@ async function runCommand(
 ): Promise<Record<string, unknown>> {
   const [row] = await rawRows<{ result: Record<string, unknown> }>(
     db,
-    sql`select session_usage_limit_command(${JSON.stringify(input)}::jsonb) as result`,
+    sql`select ${commandCall(input)} as result`,
   );
-  if (!row?.result) throw new Error("Session usage limit command returned no result");
-  return row.result;
+  return commandResult(row?.result);
+}
+
+function commandCall(input: Scope & Record<string, unknown>): SQL {
+  return sql`session_usage_limit_command(${JSON.stringify(input)}::jsonb)`;
+}
+
+function commandResult(
+  result: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  if (!result) throw new Error("Session usage limit command returned no result");
+  return result;
 }
 
 /**
@@ -216,34 +227,43 @@ export async function readSessionUsageLimit(
   if (input.openSourceId !== undefined && input.runtime !== true) {
     throw new Error("Only runtime admission can open a usage custody marker");
   }
+  const command = {
+    action: "read",
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    prepare: input.prepare === true,
+    ...(input.runtime === true ? { runtime: true } : {}),
+    ...(input.openSourceId !== undefined ? { openSourceId: input.openSourceId } : {}),
+  };
+  // Every model request of every turn makes this read, so it takes one
+  // statement. It is repeatable: at most it creates the root's row, once.
+  const plainRuntimeRead =
+    input.runtime === true && !input.prepare && !input.subjectId && !input.openSourceId;
   try {
-    return await withRetry(db, () =>
-      withRlsContext(
-        db,
-        input,
-        async (scoped) => {
-          if (input.subjectId) await setSubjectRlsContext(scoped, input.subjectId);
-          const result = await runCommand(scoped, {
-            action: "read",
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            prepare: input.prepare === true,
-            ...(input.runtime === true ? { runtime: true } : {}),
-            ...(input.openSourceId !== undefined ? { openSourceId: input.openSourceId } : {}),
-          });
-          if (result.outcome !== "ok") return { outcome: "not_found" as const };
-          return {
-            outcome: "ok" as const,
-            state: projectSessionUsageLimitState(result.state),
-            fenced: result.fenced === true,
-            opened: result.opened === true,
-          };
-        },
-        undefined,
-        "none",
-      ),
-    );
+    return await withRetry(db, async () => {
+      const result = plainRuntimeRead
+        ? commandResult(
+            await callInRlsScope<Record<string, unknown>>(db, input, commandCall(command), "none"),
+          )
+        : await withRlsContext(
+            db,
+            input,
+            async (scoped) => {
+              if (input.subjectId) await setSubjectRlsContext(scoped, input.subjectId);
+              return await runCommand(scoped, command);
+            },
+            undefined,
+            "none",
+          );
+      if (result.outcome !== "ok") return { outcome: "not_found" as const };
+      return {
+        outcome: "ok" as const,
+        state: projectSessionUsageLimitState(result.state),
+        fenced: result.fenced === true,
+        opened: result.opened === true,
+      };
+    });
   } catch (error) {
     throw new SessionUsageLimitUnavailableError(undefined, { cause: error });
   }

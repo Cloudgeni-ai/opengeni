@@ -1,11 +1,7 @@
 import type { Document } from "../document";
 import type { DocumentParagraph } from "./blocks";
 import type { SerializedDocumentComment, SerializedTrackedChange } from "./contract";
-import {
-  appendRangeObject,
-  assertNonCrossingCommentRanges,
-  assertNonOverlappingTrackedChangeRanges,
-} from "./document-validation";
+import { appendRangeObject, assertNonCrossingCommentRanges } from "./document-validation";
 import {
   DOCUMENT_INTERNAL_ACCESS,
   type DocumentInternalAccess,
@@ -277,10 +273,11 @@ export class TrackedChanges {
     }
     validateAnchor(anchor.block, anchor.start, anchor.end, false);
     validateAuthor(author);
-    assertNonOverlappingTrackedChangeRanges([
-      ...(this.byBlock.get(anchor.block.id) ?? []),
-      { start: anchor.start, end: anchor.end },
-    ]);
+    for (const change of this.byBlock.get(anchor.block.id) ?? []) {
+      if (change.start < anchor.end && anchor.start < change.end) {
+        throw new Error("Tracked changes must not overlap");
+      }
+    }
     this.document.assertCanChange();
     const change = new TrackedChange(
       this.document,

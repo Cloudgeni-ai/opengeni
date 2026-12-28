@@ -28,6 +28,8 @@ export type SessionSystemUpdateBatchRenderOptions = {
   deliveredAt?: Date | string | null;
   /** Server-derived configuration facts, model memory only. */
   selectionNotes?: Readonly<Record<string, string>>;
+  /** The automation run may have interrupted other work in its chat (`steersAnyTurn`). */
+  interruptsChat?: boolean;
 };
 
 function renderSessionSystemUpdateDeliveredAt(
@@ -95,6 +97,12 @@ export const SCHEDULED_OCCURRENCE_QUIET_GUIDANCE = `The person in this chat sees
 
 /** The model-facing name of the tool that reads stored events in full. */
 export const EVENTS_GET_MODEL_TOOL_NAME = "opengeni__events_get" as const;
+
+/**
+ * For a run that interrupts the chat it continues: the work it cut into, often
+ * a person's, must still be finished. Only newly delivered runs carry this.
+ */
+export const SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE = `This occurrence may have interrupted other work in this chat. After its instructions, finish the work above that was left unfinished, and answer any message from a person that has no answer yet. Answer ${NO_REPLY_SENTINEL} only when nothing of that is left either.`;
 
 /**
  * The events an event run carries, after its instructions. Deterministic for a
@@ -183,6 +191,7 @@ function renderScheduledOccurrenceTaskBatch(
     "The scheduled instructions below are the task for this turn. Earlier completed goals, occurrences, conversation, and tool outputs are historical context and do not complete this occurrence. When the task depends on mutable external state, query that state during this occurrence instead of reusing an earlier result.",
     SCHEDULED_OCCURRENCE_BLOCKER_GUIDANCE,
     SCHEDULED_OCCURRENCE_QUIET_GUIDANCE,
+    ...(options.interruptsChat ? [SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE] : []),
     ...occurrences.flatMap((occurrence, index) => {
       if (!occurrence) return [];
       return [

@@ -1,4 +1,5 @@
 use opengeni_agent_engine::admission::JobClass;
+use opengeni_agent_platform::NativePlatform;
 use opengeni_agent_proto::v1::agent_event::Event;
 use opengeni_agent_proto::v1::{AgentEvent, ControlRequest, ControlResponse};
 use opengeni_agent_stream::RelayCredential;
@@ -12,8 +13,8 @@ use super::agent_update::native_update_blockers;
 use super::agent_update::UPDATE_IDLE_RECHECK;
 use super::agent_update::{start_verified_update, update_busy_code, update_unavailable_response};
 use super::connection::{
-    message_is_authentication_denial, message_is_expected_credential_rotation, rpc_messages,
-    ConnectedNats, GenerationEnds,
+    is_authentication_error, message_is_expected_credential_rotation, rpc_messages, ConnectedNats,
+    GenerationEnds, DIAL_DEADLINE,
 };
 #[cfg(unix)]
 use super::handover::hand_over_for_update;
@@ -22,6 +23,7 @@ use super::lanes::{
     bulk_frame_sink, control_event_sink, report_retained_events, BulkLane, ControlLane,
     ServingControl,
 };
+use super::liveness::server_silent_by;
 use super::requests::{
     classify, credential_renew_response, op_label, publish_response, spawn_admitted_rpc, Route,
 };
@@ -31,6 +33,8 @@ use crate::credential_renewal::RenewNowError;
 use crate::uploads::update_drain::UpdateReservation;
 #[cfg(unix)]
 use opengeni_agent_platform::UpdateBlocker;
+
+mod rotation;
 
 #[test]
 fn update_cleanup_failure_names_the_producer_and_recovery() {
@@ -1889,29 +1893,53 @@ fn update_reservation_is_process_global_and_retry_idempotent() {
 }
 
 #[test]
-fn classifies_auth_denials_vs_transport_blips() {
-    // The callout-deny messages async-nats surfaces are classified as auth
-    // denials (the agent then logs "re-enroll" rather than a generic blip).
-    assert!(message_is_authentication_denial("Authorization Violation"));
-    assert!(message_is_authentication_denial(
-        "user authentication expired"
+fn only_the_servers_own_answer_rejects_the_credentials() {
+    use async_nats::{ConnectError, ConnectErrorKind, ServerError};
+    use rustls::{pki_types::ServerName, CertificateError, ExtendedKeyPurpose};
+
+    let rejected = |kind, answer| is_authentication_error(&ConnectError::with_source(kind, answer));
+    assert!(rejected(
+        ConnectErrorKind::AuthorizationViolation,
+        ServerError::AuthorizationViolation
     ));
-    assert!(message_is_authentication_denial("AUTH VIOLATION"));
-    assert!(message_is_authentication_denial(
-        "nats: authentication error"
-    ));
-    // A plain transport drop is NOT an auth denial.
-    assert!(!message_is_authentication_denial("connection refused"));
-    assert!(!message_is_authentication_denial("broken pipe"));
-    // An unfinished auth handshake does not prove the credentials were rejected.
-    for message in [
-        "IO error: nats: Authentication Timeout",
-        "authentication timed out",
-        "authorization timeout",
-        "authorization timed out",
+    for (message, denied) in [
+        ("User Authentication Expired", true),
+        ("Auth Violation", true),
+        ("Authentication Error", true),
+        // An unfinished handshake does not prove the credentials were rejected.
+        ("Authentication Timeout", false),
+        ("authorization timed out", false),
+        ("maximum connections exceeded", false),
     ] {
-        assert!(!message_is_authentication_denial(message), "{message}");
+        let answer = ServerError::Other(message.to_string());
+        assert_eq!(rejected(ConnectErrorKind::Io, answer), denied, "{message}");
     }
+
+    // A refused certificate, as the client reports it, can use the same words.
+    for reason in [
+        CertificateError::InvalidPurposeContext {
+            required: ExtendedKeyPurpose::ServerAuth,
+            presented: vec![ExtendedKeyPurpose::ClientAuth],
+        },
+        CertificateError::NotValidForNameContext {
+            expected: ServerName::try_from("nats.example.com").unwrap(),
+            presented: vec!["DnsName(\"authentication.example.com\")".to_string()],
+        },
+    ] {
+        let refused = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(reason),
+        );
+        let error = ConnectError::from(refused);
+        assert!(error.to_string().contains("authentication"), "{error}");
+        assert!(!is_authentication_error(&error), "{error}");
+    }
+    assert!(!is_authentication_error(&ConnectError::from(
+        std::io::Error::from(std::io::ErrorKind::ConnectionRefused)
+    )));
+    assert!(!is_authentication_error(&ConnectError::new(
+        ConnectErrorKind::TimedOut
+    )));
 }
 
 #[test]
@@ -2339,11 +2367,13 @@ async fn bulk_transport_loss_ends_the_connection_generation() {
         .expect("subscribe ack");
 
     let mut reconnect = supervisor.reconnect.subscribe();
+    let mut rpc_tasks = tokio::task::JoinSet::new();
     let generation = supervisor.serve_connection_generation(
         &link,
         &control_client,
         subscription,
         ack_subscription,
+        &mut rpc_tasks,
         GenerationEnds {
             control_lost: control_transport_lost,
             bulk_lost: bulk_transport_lost.clone(),
@@ -2421,11 +2451,13 @@ async fn control_transport_loss_ends_the_connection_generation() {
 
     let control_to_sever = control_client.clone();
     let mut reconnect = supervisor.reconnect.subscribe();
+    let mut rpc_tasks = tokio::task::JoinSet::new();
     let generation = supervisor.serve_connection_generation(
         &link,
         &control_client,
         subscription,
         ack_subscription,
+        &mut rpc_tasks,
         GenerationEnds {
             control_lost: control_transport_lost,
             bulk_lost: bulk_transport_lost,
@@ -2594,7 +2626,8 @@ async fn rejected_link_stops_dialing_and_recovers_without_interrupting_healthy_l
         .subscribe(rejected_link.events_subject())
         .await
         .unwrap();
-    let supervisor = Supervisor::new_links(&[rejected.clone(), healthy.clone()], "test");
+    let mut supervisor = Supervisor::new_links(&[rejected.clone(), healthy.clone()], "test");
+    supervisor.refused_retry_wait = Duration::from_millis(200);
     let shutdown = supervisor.shutdown_handle();
     let (updates, receiver) = tokio::sync::watch::channel(vec![rejected.clone(), healthy.clone()]);
     let run = tokio::spawn(async move { supervisor.run_with_updates(receiver).await });
@@ -3196,6 +3229,535 @@ async fn a_compute_link_refused_by_its_host_reconnects_when_asked() {
         .expect("supervisor stops")
         .expect("run task")
         .expect("clean supervisor result");
+}
+
+/// A machine link behind `gate`, as a personal machine dials its server.
+fn gated_machine_link(id: &str, gate: &it::SilentGate) -> SupervisorLink<NativePlatform> {
+    SupervisorLink::new(
+        id,
+        Arc::new(NativePlatform::with_root(std::env::temp_dir())),
+        it::test_credentials(&format!("nats://{}", gate.addr)),
+    )
+    .with_connection_instance_id(TEST_CONNECTION_INSTANCE_ID)
+}
+
+/// The control plane's rule for who holds a machine's connection: another
+/// process is refused until this long after the holder's last heartbeat.
+const CONNECTION_LEASE: Duration = Duration::from_secs(20);
+
+/// An agent that was killed and started again at once is back online soon after
+/// the server lets go of the killed process, not at the next renewal check.
+#[tokio::test]
+async fn an_agent_restarted_after_a_kill_is_online_within_thirty_seconds() {
+    let Some(nats_bin) = it::find_nats_server() else {
+        eprintln!("SKIP an_agent_restarted_after_a_kill_is_online: no nats-server");
+        return;
+    };
+    let port = it::free_local_port();
+    let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+    let upstream = format!("127.0.0.1:{port}");
+    let host = it::connect_with_retry(&format!("nats://{upstream}"), Duration::from_secs(5)).await;
+    let mut gate = it::SilentGate::refusing(upstream).await;
+    let definition = gated_machine_link("machine-killed-test", &gate);
+    let link = WorkspaceLink::from_definition(definition.clone());
+    let mut hellos = host
+        .subscribe(link.hello_subject())
+        .await
+        .expect("subscribe hello");
+    it::subscriptions_applied(&host).await;
+
+    // The killed process still holds the connection, so the first dial is refused.
+    let started = tokio::time::Instant::now();
+    let supervisor = Supervisor::new_links(&[definition], "test-0.0.0");
+    let shutdown = supervisor.shutdown_handle();
+    let run = tokio::spawn(async move { supervisor.run().await });
+    gate.accepted().await;
+    it::settled().await;
+
+    // From here only timers move the machine on, so virtual time is exact. The
+    // gate lets it in from now on; the assertions say when it may use that.
+    gate.forward(2);
+    tokio::time::pause();
+    tokio::time::timeout(Duration::from_secs(600), gate.next())
+        .await
+        .expect("the machine dials again");
+    let redialed = started.elapsed();
+    tokio::time::resume();
+    assert!(
+        redialed > CONNECTION_LEASE && redialed < Duration::from_secs(30),
+        "dialed again after {redialed:?}"
+    );
+    let _ = it::next_hello(&mut hellos).await;
+
+    shutdown.request();
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .expect("supervisor stops")
+        .expect("run task")
+        .expect("clean supervisor result");
+}
+
+/// A login that really is rejected gets one extra try, then pauses until its
+/// credentials are renewed.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_rejected_login_is_tried_once_more_and_then_pauses() {
+    let (_lock, _dir) = crate::config::tests::with_temp_config();
+    // It lets nothing through, so it needs no server behind it.
+    let mut gate = it::SilentGate::refusing("127.0.0.1:9".to_owned()).await;
+    let credentials = it::test_credentials(&format!("nats://{}", gate.addr));
+    let stored =
+        crate::config::StoredConnection::new("https://api.example.test", credentials.clone());
+    crate::config::save_connection(&stored).unwrap();
+    let state = || {
+        crate::config::load_connection(&stored.connection_id)
+            .unwrap()
+            .unwrap()
+            .authentication_state
+    };
+    let definition = gated_machine_link(&stored.connection_id, &gate);
+    let mut supervisor = Supervisor::new_links(&[definition], "test-0.0.0");
+    supervisor.refused_retry_wait = Duration::from_secs(1);
+    let shutdown = supervisor.shutdown_handle();
+    let run = tokio::spawn(async move { supervisor.run().await });
+
+    gate.accepted().await;
+    it::settled().await;
+    assert_eq!(state(), None, "one refusal is not yet a rejected login");
+    gate.accepted().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while state() != Some(crate::config::AuthenticationState::RenewalRequired) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the second refusal pauses the connection");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(4), gate.next())
+            .await
+            .is_err(),
+        "a rejected login was tried a third time"
+    );
+
+    shutdown.request();
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .expect("supervisor stops")
+        .expect("run task")
+        .expect("clean supervisor result");
+}
+
+/// Two live agents with one enrollment: the one that holds the connection keeps
+/// it, undisturbed by the other's extra try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::await_holding_lock)]
+async fn a_second_live_agent_does_not_take_the_connection() {
+    let Some(nats_bin) = it::find_nats_server() else {
+        eprintln!("SKIP a_second_live_agent_does_not_take_the_connection: no nats-server");
+        return;
+    };
+    let (_lock, _dir) = crate::config::tests::with_temp_config();
+    let port = it::free_local_port();
+    let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+    let upstream = format!("127.0.0.1:{port}");
+    let host = it::connect_with_retry(&format!("nats://{upstream}"), Duration::from_secs(5)).await;
+    // The server gives the connection to the first agent, both its sockets, and
+    // refuses everyone else while that one is alive.
+    let mut gate = it::SilentGate::refusing(upstream).await;
+    gate.forward(2);
+    let stored = crate::config::StoredConnection::new(
+        "https://api.example.test",
+        it::test_credentials(&format!("nats://{}", gate.addr)),
+    );
+    crate::config::save_connection(&stored).unwrap();
+    let first = gated_machine_link(&stored.connection_id, &gate);
+    let second = gated_machine_link(&stored.connection_id, &gate)
+        .with_connection_instance_id("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+    let held = WorkspaceLink::from_definition(first.clone());
+    let mut hellos = host
+        .subscribe(format!("agent.{}.>", held.creds.workspace_id))
+        .await
+        .expect("subscribe to both agents");
+    it::subscriptions_applied(&host).await;
+
+    let holder = Supervisor::new_links(&[first], "test-0.0.0");
+    let stop_holder = holder.shutdown_handle();
+    let holder = tokio::spawn(async move { holder.run().await });
+    gate.accepted().await;
+    gate.accepted().await;
+    let _ = tokio::time::timeout(Duration::from_secs(10), hellos.next())
+        .await
+        .expect("the first agent says hello");
+
+    let mut other = Supervisor::new_links(&[second], "test-0.0.0");
+    other.refused_retry_wait = Duration::from_millis(500);
+    let stop_other = other.shutdown_handle();
+    let other = tokio::spawn(async move { other.run().await });
+    gate.accepted().await;
+    gate.accepted().await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(4), gate.next())
+            .await
+            .is_err(),
+        "an agent dialed after the second one paused"
+    );
+    let ping = it::ask(
+        &host,
+        held.rpc_subject(),
+        ControlRequest {
+            request_id: "still-held".to_string(),
+            epoch: 0,
+            resource_policy: None,
+            op: Some(v1::control_request::Op::Ping(v1::PingRequest {
+                nonce: 7,
+                ..Default::default()
+            })),
+        },
+    )
+    .await;
+    assert!(ping.error.is_none(), "{:?}", ping.error);
+
+    stop_other.request();
+    stop_holder.request();
+    for run in [other, holder] {
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("supervisor stops")
+            .expect("run task")
+            .expect("clean supervisor result");
+    }
+}
+
+/// The live connection reaches a server whose root only the system trusts, with
+/// its first dial, over a WebSocket and over NATS's own TLS.
+#[tokio::test]
+async fn a_machine_connects_to_a_server_whose_root_only_the_system_trusts() {
+    use opengeni_agent_tls::testing;
+    use std::io::{Read as _, Write as _};
+    use tokio_tungstenite::tungstenite;
+
+    const INFO: &[u8] = b"INFO {\"server_id\":\"s\",\"version\":\"2.10.0\",\"max_payload\":1048576,\"tls_required\":true}\r\n";
+    let Some(trusted) = testing::in_processes_with_and_without_the_root(concat!(
+        "supervisor::tests::",
+        "a_machine_connects_to_a_server_whose_root_only_the_system_trusts"
+    )) else {
+        return;
+    };
+    let websocket = testing::serve_tls(|stream| {
+        let mut socket = tungstenite::accept(stream).unwrap();
+        socket
+            .send(tungstenite::Message::Binary(INFO.to_vec()))
+            .unwrap();
+        while let Ok(message) = socket.read() {
+            if message.into_data().windows(4).any(|bytes| bytes == b"PING") {
+                let pong = tungstenite::Message::Binary(b"PONG\r\n".to_vec());
+                socket.send(pong).unwrap();
+            }
+        }
+    });
+    let native = testing::serve_tls_after(INFO, |mut stream| {
+        let mut bytes = [0; 4096];
+        while let Ok(read @ 1..) = stream.read(&mut bytes) {
+            if bytes[..read].windows(4).any(|bytes| bytes == b"PING") {
+                stream.write_all(b"PONG\r\n").unwrap();
+                stream.flush().unwrap();
+            }
+        }
+    });
+    for url in [format!("wss://{websocket}"), format!("tls://{native}")] {
+        let credentials = it::test_credentials(&url);
+        let platform = Arc::new(NativePlatform::with_root(std::env::temp_dir()));
+        let link = WorkspaceLink::from_definition(
+            SupervisorLink::new("system-root-test", platform.clone(), credentials.clone())
+                .with_connection_instance_id(TEST_CONNECTION_INSTANCE_ID),
+        );
+        let supervisor = Supervisor::new(platform, credentials, "test-0.0.0");
+        match supervisor.connect(&link).await {
+            Ok(_) => assert!(trusted, "nobody trusts this root"),
+            Err(error) => {
+                assert!(!trusted, "{url}: {error}");
+                assert!(error.to_string().contains("UnknownIssuer"), "{error}");
+            }
+        }
+    }
+}
+
+/// A server or proxy that accepts a machine's socket and never answers does
+/// not hold the machine offline: the dial is given up and made again.
+#[tokio::test(start_paused = true)]
+async fn a_machine_gives_up_a_dial_the_server_never_answers() {
+    // It lets nothing through, so it needs no server behind it.
+    let mut gate = it::SilentGate::start("127.0.0.1:9".to_owned()).await;
+    let definition = gated_machine_link("machine-stalled-dial-test", &gate);
+    let supervisor = Supervisor::new_links(&[definition], "test-0.0.0");
+    let shutdown = supervisor.shutdown_handle();
+    let run = tokio::spawn(async move { supervisor.run().await });
+
+    gate.next().await;
+    let held = tokio::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(600), gate.next())
+        .await
+        .expect("the machine dials again");
+    assert!(
+        held.elapsed() < DIAL_DEADLINE + Duration::from_secs(10),
+        "dialed again after {:?}",
+        held.elapsed()
+    );
+
+    shutdown.request();
+    run.await
+        .expect("run task")
+        .expect("clean supervisor result");
+}
+
+/// A machine whose network silently drops its connections (a sleep, a new
+/// network, a lost NAT mapping) notices and dials again, though the sockets
+/// still look open.
+#[tokio::test]
+async fn a_machine_redials_when_its_server_stops_answering() {
+    let Some(nats_bin) = it::find_nats_server() else {
+        eprintln!("SKIP a_machine_redials_when_its_server_stops_answering: no nats-server");
+        return;
+    };
+    let port = it::free_local_port();
+    let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+    let upstream = format!("127.0.0.1:{port}");
+    let host = it::connect_with_retry(&format!("nats://{upstream}"), Duration::from_secs(5)).await;
+    let mut gate = it::SilentGate::start(upstream).await;
+    let definition = gated_machine_link("machine-dead-link-test", &gate);
+    let link = WorkspaceLink::from_definition(definition.clone());
+    let mut hellos = host
+        .subscribe(link.hello_subject())
+        .await
+        .expect("subscribe hello");
+    it::subscriptions_applied(&host).await;
+
+    gate.forward(2);
+    let supervisor = Supervisor::new_links(&[definition], "test-0.0.0");
+    let shutdown = supervisor.shutdown_handle();
+    let run = tokio::spawn(async move { supervisor.run().await });
+    gate.accepted().await;
+    gate.accepted().await;
+    let _ = it::next_hello(&mut hellos).await;
+
+    // From here only timers move the machine on, so virtual time is exact.
+    gate.freeze();
+    gate.forward(2);
+    tokio::time::pause();
+    let frozen = tokio::time::Instant::now();
+    gate.next().await;
+    let noticed = frozen.elapsed();
+    tokio::time::resume();
+    assert!(
+        noticed < Duration::from_secs(90),
+        "dialed again after {noticed:?}"
+    );
+    let _ = it::next_hello(&mut hellos).await;
+
+    // The server still holds the dead connection's subscriptions, and must not
+    // give it any of the machine's requests.
+    let mut pings = JoinSet::new();
+    for nonce in 0..60_u64 {
+        let host = host.clone();
+        let subject = link.rpc_subject();
+        let ping = ControlRequest {
+            request_id: format!("after-redial-{nonce}"),
+            epoch: 0,
+            resource_policy: None,
+            op: Some(v1::control_request::Op::Ping(v1::PingRequest {
+                nonce,
+                ..Default::default()
+            })),
+        };
+        pings.spawn(async move {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                host.request(subject, ping.encode_to_vec().into()),
+            )
+            .await
+            .is_ok_and(|reply| reply.is_ok())
+        });
+    }
+    let answered = pings.join_all().await.into_iter().filter(|ok| *ok).count();
+    assert_eq!(answered, 60, "requests after the redial went unanswered");
+
+    shutdown.request();
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .expect("supervisor stops")
+        .expect("run task")
+        .expect("clean supervisor result");
+}
+
+/// An answering server is never taken for a dead one, however quiet the link;
+/// one that stops answering is, and sooner after the machine slept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_server_that_stops_answering_is_silent() {
+    let Some(nats_bin) = it::find_nats_server() else {
+        eprintln!("SKIP only_a_server_that_stops_answering_is_silent: no nats-server");
+        return;
+    };
+    let step = Duration::from_millis(100);
+    let port = it::free_local_port();
+    let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+    let upstream = format!("127.0.0.1:{port}");
+    let _ready =
+        it::connect_with_retry(&format!("nats://{upstream}"), Duration::from_secs(5)).await;
+    let gate = it::SilentGate::start(upstream).await;
+    gate.forward(1);
+    let client = async_nats::connect(format!("nats://{}", gate.addr))
+        .await
+        .expect("connect through the gate");
+
+    // Awake, and with a clock that says it slept in every step.
+    let hours_slept = std::sync::atomic::AtomicU64::new(0);
+    let sleepy = || {
+        let hours = hours_slept.fetch_add(1, Ordering::Relaxed);
+        std::time::UNIX_EPOCH + Duration::from_secs(3600 * hours)
+    };
+    let quiet = step * 30;
+    assert!(
+        tokio::time::timeout(
+            quiet,
+            server_silent_by(&client, step, std::time::SystemTime::now)
+        )
+        .await
+        .is_err(),
+        "an idle answering server was taken for a dead one"
+    );
+    assert!(
+        tokio::time::timeout(quiet, server_silent_by(&client, step, sleepy))
+            .await
+            .is_err(),
+        "a machine that slept dropped a healthy connection"
+    );
+
+    gate.freeze();
+    // Awake: three steps, then twelve silent ones. Slept once, in the first
+    // step: that one and three silent ones.
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let slept_once = || {
+        let awake = std::time::SystemTime::now();
+        if once.swap(true, Ordering::Relaxed) {
+            awake
+        } else {
+            awake - Duration::from_secs(3600)
+        }
+    };
+    let asked = Instant::now();
+    tokio::time::timeout(step * 40, server_silent_by(&client, step, slept_once))
+        .await
+        .expect("a dead connection is noticed after a sleep");
+    let after_sleep = asked.elapsed();
+    assert!(after_sleep < step * 10, "noticed after {after_sleep:?}");
+    let asked = Instant::now();
+    tokio::time::timeout(
+        step * 60,
+        server_silent_by(&client, step, std::time::SystemTime::now),
+    )
+    .await
+    .expect("a dead connection is noticed");
+    let awake = asked.elapsed();
+    assert!(awake >= step * 15, "noticed after only {awake:?}");
+}
+
+/// A large reply still leaving over a slow network holds back the server's
+/// answer; that link is kept until the bytes stop moving.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_still_sending_a_large_reply_is_not_silent() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind slow server");
+    let addr = listener.local_addr().expect("slow server address");
+    let (stall, mut stalled) = tokio::sync::watch::channel(false);
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        socket
+            .write_all(
+                b"INFO {\"server_id\":\"slow\",\"version\":\"2.10.0\",\"proto\":1,\"max_payload\":1048576}\r\n",
+            )
+            .await
+            .expect("info");
+        let mut buffer = vec![0_u8; 256 * 1024];
+        let _ = socket.read(&mut buffer).await.expect("connect");
+        socket.write_all(b"PONG\r\n").await.expect("pong");
+        // It takes bytes steadily and answers nothing more.
+        while !*stalled.borrow_and_update() {
+            let _ = socket.read(&mut buffer).await.expect("slow read");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        std::future::pending::<()>().await;
+    });
+    // A short queue, so the sender waits for the link instead of piling up.
+    let client = async_nats::ConnectOptions::new()
+        .client_capacity(2)
+        .connect(format!("nats://{addr}"))
+        .await
+        .expect("connect to the slow server");
+    let sender = client.clone();
+    let sending = tokio::spawn(async move {
+        let reply = vec![0_u8; 1024 * 1024];
+        while sender
+            .publish("fixture.reply", reply.clone().into())
+            .await
+            .is_ok()
+        {}
+    });
+
+    let step = Duration::from_millis(250);
+    let mut silent = std::pin::pin!(server_silent_by(&client, step, std::time::SystemTime::now));
+    assert!(
+        tokio::time::timeout(step * 20, &mut silent).await.is_err(),
+        "a link still sending was taken for a dead one"
+    );
+    stall.send(true).expect("slow server running");
+    tokio::time::timeout(step * 80, &mut silent)
+        .await
+        .expect("a link that stopped sending is dead");
+    sending.abort();
+    server.abort();
+}
+
+/// The operating system can hold a whole reply that a slow link is still
+/// sending, so nothing moves here while the answer waits behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_reply_the_system_still_holds_earns_more_time() {
+    let Some(nats_bin) = it::find_nats_server() else {
+        eprintln!("SKIP a_large_reply_the_system_still_holds_earns_more_time: no nats-server");
+        return;
+    };
+    let port = it::free_local_port();
+    let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+    let upstream = format!("127.0.0.1:{port}");
+    let _ready =
+        it::connect_with_retry(&format!("nats://{upstream}"), Duration::from_secs(5)).await;
+    let gate = it::SilentGate::start(upstream).await;
+    gate.forward(1);
+    let client = async_nats::connect(format!("nats://{}", gate.addr))
+        .await
+        .expect("connect through the gate");
+    gate.freeze();
+
+    let step = Duration::from_millis(100);
+    let mut silent = std::pin::pin!(server_silent_by(&client, step, std::time::SystemTime::now));
+    assert!(
+        tokio::time::timeout(step, &mut silent).await.is_err(),
+        "the check has only begun"
+    );
+    client
+        .publish("fixture.reply", vec![0_u8; 1024 * 1024].into())
+        .await
+        .expect("queue a large reply");
+    // Without the reply it gives up after fifteen steps.
+    assert!(
+        tokio::time::timeout(step * 22, &mut silent).await.is_err(),
+        "a link with a large reply on its way was taken for a dead one"
+    );
+    tokio::time::timeout(step * 80, &mut silent)
+        .await
+        .expect("a dead connection is noticed despite the reply");
 }
 
 /// A stop that came while nothing waited for one (as while a hello is
@@ -5038,6 +5600,8 @@ mod it {
         pub addr: std::net::SocketAddr,
         accepted: tokio::sync::mpsc::UnboundedReceiver<()>,
         forwards: Arc<Mutex<usize>>,
+        /// Counts freezes; a connection passed before one stops passing bytes.
+        freezes: tokio::sync::watch::Sender<u32>,
         task: tokio::task::JoinHandle<()>,
     }
 
@@ -5060,6 +5624,7 @@ mod it {
             let (tell, accepted) = tokio::sync::mpsc::unbounded_channel();
             let forwards = Arc::new(Mutex::new(0_usize));
             let allowed = forwards.clone();
+            let (freezes, frozen) = tokio::sync::watch::channel(0_u32);
             let task = tokio::spawn(async move {
                 while let Ok((mut socket, _)) = listener.accept().await {
                     let forward = {
@@ -5068,11 +5633,15 @@ mod it {
                     };
                     let _ = tell.send(());
                     let upstream = upstream.clone();
+                    let mut frozen = frozen.clone();
+                    frozen.mark_unchanged();
                     tokio::spawn(async move {
                         if forward {
                             if let Ok(mut server) = tokio::net::TcpStream::connect(upstream).await {
-                                let _ =
-                                    tokio::io::copy_bidirectional(&mut socket, &mut server).await;
+                                tokio::select! {
+                                    _ = tokio::io::copy_bidirectional(&mut socket, &mut server) => {}
+                                    Ok(()) = frozen.changed() => std::future::pending().await,
+                                }
                             }
                         } else if refuse {
                             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -5097,13 +5666,26 @@ mod it {
                 addr,
                 accepted,
                 forwards,
+                freezes,
                 task,
             }
+        }
+
+        /// Stops passing bytes on the connections open now, without closing
+        /// them, like a network that drops everything.
+        pub fn freeze(&self) {
+            self.freezes.send_modify(|count| *count += 1);
         }
 
         /// Lets the next `n` connections through to the server.
         pub fn forward(&self, n: usize) {
             *self.forwards.lock().expect("gate forwards") += n;
+        }
+
+        /// Waits for the next connection without a deadline, for a test on
+        /// virtual time.
+        pub async fn next(&mut self) {
+            self.accepted.recv().await.expect("gate open");
         }
 
         /// Waits, within five seconds, for the next connection.
@@ -5160,12 +5742,58 @@ mod it {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+
+        /// A server whose credential-lifetime subject is an ordinary one, so
+        /// a test client can answer it and choose when sockets are swapped.
+        /// It picks its own port, so two tests never share one server and
+        /// each other's lifetimes. Returns that port too.
+        pub async fn spawn_answering_user_info(bin: &Path, directory: &Path) -> (Self, u16) {
+            let config = directory.join("nats.conf");
+            std::fs::write(&config, "listen: 127.0.0.1:-1\nno_system_account: true\n")
+                .expect("write nats config");
+            let server = Self(
+                Command::new(bin)
+                    .arg("-c")
+                    .arg(&config)
+                    .arg("--ports_file_dir")
+                    .arg(directory)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("spawn nats-server"),
+            );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(port) = listening_port(directory) {
+                    return (server, port);
+                }
+                assert!(Instant::now() < deadline, "nats-server named no port");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
     }
 
     impl Drop for NatsServerGuard {
         fn drop(&mut self) {
             self.stop();
         }
+    }
+
+    /// The port in the `*.ports` file a server wrote to `directory`, once it
+    /// is there and complete: `{"nats":["nats://127.0.0.1:43083"]}`.
+    fn listening_port(directory: &Path) -> Option<u16> {
+        let file = std::fs::read_dir(directory)
+            .expect("read server directory")
+            .map(|entry| entry.expect("server directory entry").path())
+            .find(|path| path.extension().is_some_and(|kind| kind == "ports"))?;
+        let ports: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        ports["nats"][0].as_str()?.rsplit(':').next()?.parse().ok()
+    }
+
+    /// Gives a refusal already on its way time to reach the agent.
+    pub async fn settled() {
+        tokio::time::sleep(Duration::from_millis(300)).await;
     }
 
     /// Connects, retrying until the just-spawned server is ready.

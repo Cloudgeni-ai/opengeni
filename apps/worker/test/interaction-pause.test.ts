@@ -130,8 +130,8 @@ describe("interaction requests a pause records", () => {
     ).toBeGreaterThan(resumeAt);
     expect(source).toContain("recorded: (calls) => observeOpenedInteractionRequests(run, calls)");
     // Refused requests opened nothing: the metric counts recorded calls only.
-    expect(source).toContain(
-      "await observeOpenedInteractionRequests(modelStream.run, interactionInterventionInterruptions)",
+    expect(source).toMatch(
+      /await observeOpenedInteractionRequests\(\s*modelStream\.run,\s*interactionInterventionInterruptions,?\s*\)/,
     );
     expect(source).not.toMatch(
       /for \(const interruption of interactionInterventionInterruptions\)[\s\S]{0,200}outcome: "opened"/,

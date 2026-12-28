@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildMissingSecretAskCard,
+  FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY,
+  SECRET_REFERENCE_FAILURE_CODES,
   SecretReferenceError,
   secretUseApprovalHumanInput,
   type AccessGrant,
@@ -15,6 +17,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { createWorkspaceToolGateway } from "@opengeni/tool-gateway";
 import { createStaticSecretResolver } from "@opengeni/vaults/testing";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
+import { isSecretReferenceRefusal } from "../src/mcp/tool-refusal";
 
 const ACCOUNT = "11111111-1111-4111-8111-111111111111";
 const WORKSPACE = "22222222-2222-4222-8222-222222222222";
@@ -157,7 +160,9 @@ describe("run_on MCP secret failure envelope", () => {
               ? { kind, cmd: `use ${REFERENCE}` }
               : { kind, path: "out.txt", content: REFERENCE },
         };
-        const result = await handler(args, {});
+        const { _meta, ...result } = (await handler(args, {})) as Record<string, unknown>;
+        // Counted as a refused call; the mark never reaches the model.
+        expect(_meta).toEqual({ [FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY]: true });
         const expected = await literalGatewayFailure(error, args);
         expect(JSON.stringify(result)).toBe(JSON.stringify(expected));
         expect(result).toEqual({
@@ -168,6 +173,25 @@ describe("run_on MCP secret failure envelope", () => {
       });
     }
   }
+
+  test("a vault that isn't serving is a failure; every other reason is a refusal", () => {
+    const counted = (failures: Partial<SecretReferenceFailure>[]) =>
+      isSecretReferenceRefusal(
+        new SecretReferenceError(
+          failures.map((each) => ({ raw: REFERENCE, code: "not_found", message: "x", ...each })),
+        ),
+      );
+    expect(SECRET_REFERENCE_FAILURE_CODES.filter((code) => !counted([{ code }]))).toEqual([
+      "provider_unavailable",
+      "provider_rate_limited",
+      "provider_auth_expired",
+    ]);
+    // The turn's own allowance of vault requests, used up by a loop.
+    expect(counted([{ code: "provider_rate_limited", attemptLimit: 50 }])).toBe(true);
+    // One reference the vault couldn't answer makes the call a failure.
+    expect(counted([{ code: "not_found" }, { code: "provider_unavailable" }])).toBe(false);
+    expect(counted([])).toBe(false);
+  });
 
   test("approval wording describes the target command or file write, not the generic connector", () => {
     expect(approvalCard("mcp").questions[0]!.prompt).toBe(

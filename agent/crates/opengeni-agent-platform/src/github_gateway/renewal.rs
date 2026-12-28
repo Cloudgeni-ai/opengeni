@@ -107,13 +107,15 @@ pub(super) async fn renew_pass(state: &ProxyState, base: &str, pass: &Mutex<Stri
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     let request = async {
-        let mut response = client
-            .post(format!("{base}{RENEWAL_ROUTE}"))
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {current}"))
-            .header(reqwest::header::CONTENT_LENGTH, "0")
-            .send()
-            .await
-            .ok()?;
+        let mut response = opengeni_agent_tls::retry_untrusted(|| {
+            client
+                .post(format!("{base}{RENEWAL_ROUTE}"))
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {current}"))
+                .header(reqwest::header::CONTENT_LENGTH, "0")
+                .send()
+        })
+        .await
+        .ok()?;
         let status = response.status();
         let mut body = Vec::new();
         if status.is_success() {

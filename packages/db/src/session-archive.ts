@@ -13,5 +13,6 @@ export {
 } from "./session-archive/blockers";
 export * from "./session-archive/export";
 export * from "./session-archive/lifecycle";
+export * from "./session-archive/preview";
 export * from "./session-archive/restore";
 export * from "./session-archive/unarchive";

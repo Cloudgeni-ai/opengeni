@@ -211,7 +211,8 @@ describe("Computer routes on the placement interaction server", () => {
       ).toEqual(large.data);
       expect(dispatches).toBe(2);
     });
-  });
+    // Seconds of work on a quiet machine, so Bun's 5 s default is too close.
+  }, 30_000);
   test("closed RFB work remains busy until its queued native validation settles", async () => {
     await withRfbServer(async ({ server, reference, driver, received }) => {
       const grant = rfbGrantBody(reference, true);

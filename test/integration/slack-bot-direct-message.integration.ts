@@ -431,12 +431,13 @@ describe("Slack bot direct messages end to end", () => {
 
     // The person replies in the DM's thread. They are a linked workspace
     // member, so the reply reaches the chat that sent the DM as a new message;
-    // nothing new is posted or started.
+    // nothing new is posted or started. Reading the thread back below needs
+    // this person to be allowed to view connections.
     await grantWorkspaceAccess(dbClient.db, {
       accountId,
       workspaceId,
       subjectId: "user:on-call",
-      permissions: ["sessions:create", "sessions:read", "sessions:control"],
+      permissions: ["sessions:create", "sessions:read", "sessions:control", "connections:read"],
     });
     const [botConnection] = await admin<{ id: string }[]>`
       select id from connections

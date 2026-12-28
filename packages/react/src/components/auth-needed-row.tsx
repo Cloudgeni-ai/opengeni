@@ -266,11 +266,12 @@ export function AuthNeededRow({
         </div>
         <p
           className={cn(
-            "line-clamp-2 pt-3 text-og-base text-og-fg [overflow-wrap:anywhere]",
+            "pt-3 text-og-base text-og-fg [overflow-wrap:anywhere]",
+            presentation.reasonFromAgent && "line-clamp-2",
             decisionCardPad,
             !action && !presentation.variablesLine && "pb-4",
           )}
-          title={reasonLine}
+          title={presentation.reasonFromAgent ? reasonLine : undefined}
         >
           {reasonLine}
         </p>

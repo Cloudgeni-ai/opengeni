@@ -52,6 +52,7 @@ async function deferredFixture() {
         {
           name: "lookup",
           description: "Look up a fixture",
+          annotations: { readOnlyHint: true },
           inputSchema: { type: "object", properties: { id: { type: "string" } } },
         },
       ];
@@ -81,7 +82,7 @@ async function deferredFixture() {
 // search returns the tool to the runner; both must be one object, or the
 // runner stops the turn ("returned a tool that conflicts with an existing
 // available tool"). Either way the tool runs with the agent's tool wrappers:
-// the repeat guard answers the call after REPEATED_CALL_LIMIT identical results.
+// the repeat guard answers this read-only call after REPEATED_CALL_LIMIT identical results.
 for (const transport of ["codex_native", "openai_native", "generic_dispatch"] as const) {
   for (const order of ["call first", "search first"] as const) {
     test(`${transport}: a call and a search for one deferred tool in one response (${order})`, async () => {

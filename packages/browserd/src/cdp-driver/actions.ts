@@ -42,7 +42,12 @@ import {
   keyEventPacer,
   materializeCommandSecrets,
 } from "./keys";
-import { DocumentMovedBeforeInputError, LOCATOR_WAIT_MS, delay } from "./limits";
+import {
+  DocumentMovedBeforeInputError,
+  FRAME_CAPTURE_TIMEOUT_MS,
+  LOCATOR_WAIT_MS,
+  delay,
+} from "./limits";
 import { DialogOpenedSignal, browserTransportFailure, classifyActionFailure } from "./page-errors";
 import { PAGE_INPUT_ACTIONS, sameScale } from "./presented-frames";
 import { PAGE_SCROLL_FUNCTION, SCROLL_FUNCTION } from "./scrolling";
@@ -297,6 +302,10 @@ export class BrowserActions extends BrowserTransfers {
           await this.requireTargetInfo(await this.ensureConnection(), info.targetId),
         );
       if (command.observationMode === "none") return null;
+      // A navigation may have moved the tab to a new attachment (a PDF ends
+      // the old one): the page it opened is read there.
+      if (actions.at(-1)?.type === "navigate" && !this.attached(state))
+        return await this.observe(command.targetId);
       if (command.observationMode === "input") {
         // A live viewer already has pixels. Only native dropdowns need the
         // semantic options that Chromium's page stream cannot paint. Keep
@@ -820,7 +829,8 @@ export class BrowserActions extends BrowserTransfers {
         };
         await this.withFramesPaused(state, async () => {
           if (!state.emulatedViewport) {
-            state.ownViewport = (await this.measureViewport(state)) ?? undefined;
+            const own = await this.measureViewport(state);
+            state.ownViewport = own && own !== "busy" ? own : undefined;
           }
           await this.applyViewportChange(
             state,
@@ -836,7 +846,7 @@ export class BrowserActions extends BrowserTransfers {
                 });
                 state.touchEmulated = viewport.mobile;
               }
-              await this.sendActionTarget(
+              const deadline = await this.sendSize(
                 state,
                 "Emulation.setDeviceMetricsOverride",
                 {
@@ -847,11 +857,9 @@ export class BrowserActions extends BrowserTransfers {
                   screenWidth: viewport.width,
                   screenHeight: viewport.height,
                 },
-                {
-                  // A lost reply is not proof the explicit change did not take.
-                  onSent: () => {
-                    if (mode === "explicit") this.targetViewports.set(state.targetId, viewport);
-                  },
+                // A lost reply is not proof the explicit change did not take.
+                () => {
+                  if (mode === "explicit") this.targetViewports.set(state.targetId, viewport);
                 },
               );
               if (mode === "fit") this.targetViewports.set(state.targetId, viewport);
@@ -860,6 +868,7 @@ export class BrowserActions extends BrowserTransfers {
                 height: viewport.height,
                 deviceScaleFactor: viewport.deviceScaleFactor,
               };
+              return deadline;
             },
             // The screen is exactly the size set. The layout size can be a
             // pixel more under a fractional display scale, and the reported
@@ -892,9 +901,12 @@ export class BrowserActions extends BrowserTransfers {
                 state.touchEmulated = false;
               }
               // After touch, as for a viewport change.
-              await this.sendActionTarget(state, "Emulation.clearDeviceMetricsOverride", {});
-              await this.redrawTab(state);
+              const deadline = await this.sendSize(state, "Emulation.clearDeviceMetricsOverride");
+              const remaining = deadline - Date.now();
+              if (remaining > 0)
+                await this.redrawTab(state, Math.min(remaining, FRAME_CAPTURE_TIMEOUT_MS));
               state.emulatedViewport = undefined;
+              return deadline;
             },
             (measured) =>
               own

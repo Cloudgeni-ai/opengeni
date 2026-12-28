@@ -144,6 +144,7 @@ async function bind(
   } = {},
 ) {
   return await bindRunCredentialResolver({
+    personWhoLeft: async () => null,
     effectiveTools: [],
     db: client.db,
     settings: options.settings ?? enabled,

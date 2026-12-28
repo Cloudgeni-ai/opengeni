@@ -1,17 +1,12 @@
 import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
-import {
-  AudioLinesIcon,
-  CircleAlertIcon,
-  LoaderCircleIcon,
-  PhoneOffIcon,
-  Volume2Icon,
-} from "lucide-react";
+import { AudioLinesIcon, CircleAlertIcon, LoaderCircleIcon, PhoneOffIcon } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { isRegionRestricted } from "../../inference-region";
 import { cn } from "../../lib/cn";
 import { type OpenGeniText, useOpenGeniText } from "../../messages/runtime";
 import type { MicrophoneAccess } from "../microphone-access";
 import type { RealtimeLoadState } from "../session-realtime";
+import { realtimeBusyRetryText } from "../microphone-failure-text";
 import { realtimeRefusalLabel } from "./providers";
 
 export type RealtimeVisualPhase =
@@ -21,6 +16,7 @@ export type RealtimeVisualPhase =
   | "listening"
   | "speaking"
   | "reconnecting"
+  | "busy"
   | "blocked"
   | "unavailable"
   | "error"
@@ -40,6 +36,9 @@ export function statusContent(
   settingsOnly: boolean,
   errorText: string | null,
 ): { phase: RealtimeVisualPhase; label: string; detail: string } {
+  // The same words through every wait and try, so they are read out once.
+  const busy = realtimeBusyRetryText(t, snapshot);
+  if (busy) return { phase: "busy", label: busy, detail: "" };
   if (snapshot.audibleOutput === "blocked" && !snapshot.outputMuted) {
     return {
       phase: "blocked",
@@ -190,6 +189,7 @@ export function RealtimeComposerGlow(props: { phase: RealtimeVisualPhase; reduce
     "listening",
     "speaking",
     "reconnecting",
+    "busy",
     "blocked",
     "error",
     "stopping",
@@ -228,7 +228,7 @@ export function RealtimeComposerGlow(props: { phase: RealtimeVisualPhase; reduce
             "pointer-events-none absolute -inset-px z-[1] rounded-og-composer ring-1 ring-inset shadow-og-glow",
             props.phase === "speaking"
               ? "ring-og-status-running/50"
-              : props.phase === "blocked" || props.phase === "error"
+              : props.phase === "blocked" || props.phase === "error" || props.phase === "busy"
                 ? "ring-og-status-waiting/45"
                 : "ring-og-accent/45",
           )}
@@ -240,22 +240,23 @@ export function RealtimeComposerGlow(props: { phase: RealtimeVisualPhase; reduce
 
 export function RealtimeActionGlyph(props: {
   phase: RealtimeVisualPhase;
-  audioBlocked: boolean;
   endsCall: boolean;
   reduceMotion: boolean;
 }) {
-  if (["connecting", "reconnecting", "stopping"].includes(props.phase)) {
+  // While reconnecting the button hangs up, and looks like it.
+  if (
+    ["connecting", "stopping"].includes(props.phase) ||
+    (props.phase === "reconnecting" && !props.endsCall)
+  ) {
     return <LoaderCircleIcon className="size-3.5 animate-og-spin" aria-hidden />;
   }
   if (props.endsCall) return <PhoneOffIcon className="size-3.5" aria-hidden />;
-  if (props.phase === "blocked") {
-    return props.audioBlocked ? (
-      <Volume2Icon className="size-3.5" aria-hidden />
-    ) : (
-      <CircleAlertIcon className="size-3.5" aria-hidden />
-    );
-  }
-  if (props.phase === "error" || props.phase === "elsewhere" || props.phase === "unavailable") {
+  if (
+    props.phase === "blocked" ||
+    props.phase === "error" ||
+    props.phase === "elsewhere" ||
+    props.phase === "unavailable"
+  ) {
     return <CircleAlertIcon className="size-3.5" aria-hidden />;
   }
   return <AudioLinesIcon className="size-4" aria-hidden />;
@@ -288,7 +289,7 @@ export function RealtimeStatusDot(props: { phase: RealtimeVisualPhase; reduceMot
           "relative size-2 rounded-full",
           live
             ? "bg-og-status-running"
-            : props.phase === "blocked" || props.phase === "error"
+            : props.phase === "blocked" || props.phase === "error" || props.phase === "busy"
               ? "bg-og-status-waiting"
               : props.phase === "elsewhere" ||
                   props.phase === "unavailable" ||

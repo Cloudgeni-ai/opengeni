@@ -62,7 +62,7 @@ export function validateObjectStorageSettings(settings: ObjectStorageSettings): 
       settings.objectStorageAzureAuth !== "shared_key"
     ) {
       throw new Error(
-        "S3 object storage uses OPENGENI_OBJECT_STORAGE_* S3 settings, not OPENGENI_OBJECT_STORAGE_AZURE_* settings",
+        "S3 object storage uses OPENGENI_OBJECT_STORAGE_* S3 settings, not OPENGENI_OBJECT_STORAGE_AZURE_* settings; check OPENGENI_OBJECT_STORAGE_BACKEND",
       );
     }
     if (
@@ -72,7 +72,7 @@ export function validateObjectStorageSettings(settings: ObjectStorageSettings): 
       settings.objectStorageGcsApiEndpoint
     ) {
       throw new Error(
-        "S3 object storage uses OPENGENI_OBJECT_STORAGE_* S3 settings, not OPENGENI_OBJECT_STORAGE_GCS_* settings",
+        "S3 object storage uses OPENGENI_OBJECT_STORAGE_* S3 settings, not OPENGENI_OBJECT_STORAGE_GCS_* settings; check OPENGENI_OBJECT_STORAGE_BACKEND",
       );
     }
   } else if (settings.objectStorageBackend === "azure-blob") {
@@ -84,7 +84,7 @@ export function validateObjectStorageSettings(settings: ObjectStorageSettings): 
       settings.objectStorageSecretAccessKey
     ) {
       throw new Error(
-        "Azure Blob storage uses OPENGENI_OBJECT_STORAGE_AZURE_* settings, not S3-compatible object storage settings",
+        "Azure Blob storage uses OPENGENI_OBJECT_STORAGE_AZURE_* settings, not S3-compatible object storage settings; check OPENGENI_OBJECT_STORAGE_BACKEND",
       );
     }
     if (
@@ -94,7 +94,7 @@ export function validateObjectStorageSettings(settings: ObjectStorageSettings): 
       settings.objectStorageGcsApiEndpoint
     ) {
       throw new Error(
-        "Azure Blob storage uses OPENGENI_OBJECT_STORAGE_AZURE_* settings, not OPENGENI_OBJECT_STORAGE_GCS_* settings",
+        "Azure Blob storage uses OPENGENI_OBJECT_STORAGE_AZURE_* settings, not OPENGENI_OBJECT_STORAGE_GCS_* settings; check OPENGENI_OBJECT_STORAGE_BACKEND",
       );
     }
     validateAzureBlobSignIn(settings);
@@ -107,7 +107,7 @@ export function validateObjectStorageSettings(settings: ObjectStorageSettings): 
       settings.objectStorageSecretAccessKey
     ) {
       throw new Error(
-        "GCS object storage uses OPENGENI_OBJECT_STORAGE_GCS_* settings, not S3-compatible object storage settings",
+        "GCS object storage uses OPENGENI_OBJECT_STORAGE_GCS_* settings, not S3-compatible object storage settings; check OPENGENI_OBJECT_STORAGE_BACKEND",
       );
     }
     if (
@@ -118,7 +118,7 @@ export function validateObjectStorageSettings(settings: ObjectStorageSettings): 
       settings.objectStorageAzureAuth !== "shared_key"
     ) {
       throw new Error(
-        "GCS object storage uses OPENGENI_OBJECT_STORAGE_GCS_* settings, not OPENGENI_OBJECT_STORAGE_AZURE_* settings",
+        "GCS object storage uses OPENGENI_OBJECT_STORAGE_GCS_* settings, not OPENGENI_OBJECT_STORAGE_AZURE_* settings; check OPENGENI_OBJECT_STORAGE_BACKEND",
       );
     }
     if (settings.objectStorageGcsCredentialsJson) {

@@ -4,7 +4,14 @@ import {
   SESSION_STATUS_PRESENTATION,
   type SessionDisplayStatus,
 } from "@opengeni/react/timeline-model";
+import {
+  creatorAnnouncement,
+  creatorHue,
+  creatorInitials,
+  type CreatorRef,
+} from "@opengeni/react/app/lib/creator-initials";
 import { MODEL_MARK_PATHS, modelMarkVendor } from "@opengeni/react/model-mark-paths";
+import { oklchToHex } from "@opengeni/react/session-avatar-model";
 import { projectClientModelRows } from "@opengeni/react/model-policy";
 import {
   recentSessionModelPresentation,
@@ -44,6 +51,7 @@ import { withAlpha } from "./primitives";
 import { SessionAvatar, type SessionAvatarClient, type SessionAvatarProps } from "./session-avatar";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme, type WebColorToken } from "./theme";
 import { LabelText } from "./label-text";
+import { MIN_TOUCH_TARGET } from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    The web app's session list rows at phone width (Recent sessions on the
@@ -131,6 +139,44 @@ export function ModelMark({
   );
 }
 
+/**
+ * The round chip saying who started a chat, as the web sidebar draws it.
+ * Nothing for automations, API keys and people without a name. Its row says
+ * the name to screen readers.
+ */
+function CreatorChip({ creator }: { creator: CreatorRef }) {
+  const theme = useNativeTimelineTheme();
+  const initials = creatorInitials(creator);
+  if (!initials) return null;
+  return (
+    <View
+      testID="session-creator"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={{
+        width: 16,
+        height: 16,
+        borderRadius: 8,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: oklchToHex(0.45, 0.06, creatorHue(creator.subjectId)),
+      }}
+    >
+      <Text
+        allowFontScaling={false}
+        style={{
+          ...fontStyle(theme, 600),
+          fontSize: 8,
+          lineHeight: 10,
+          color: withAlpha("#ffffff", 0.9),
+        }}
+      >
+        {initials}
+      </Text>
+    </View>
+  );
+}
+
 // A restored title can open a chat before a fresh row with live status arrives.
 type RowData =
   | SessionListRow
@@ -155,6 +201,9 @@ function runsOfRow(row: RowData) {
 function runsTaskOfRow(row: RowData) {
   return "status" in row && scheduledRunsOf(row) ? scheduledTaskIdOf(row) : null;
 }
+
+/** `divided` (the default) separates rows with hairlines; `plain` rows stand alone, as in the web sidebar. */
+type SessionRowVariant = "divided" | "plain";
 
 export interface SessionRowProps<Row extends RowData = Session> {
   session: Row;
@@ -188,6 +237,10 @@ export interface SessionRowProps<Row extends RowData = Session> {
    * image avatar shows its initials; emoji, icon and letter avatars need none.
    */
   avatarClient?: SessionAvatarClient | null | undefined;
+  /** Who started the chat: their initials show before its time, as in the web sidebar. */
+  creator?: CreatorRef | null | undefined;
+  /** `plain`: a sidebar row, with room between its text and its pressed fill. */
+  variant?: SessionRowVariant | undefined;
   now?: Date | undefined;
 }
 
@@ -202,12 +255,15 @@ export function SessionRow({
   parentTitle,
   attention,
   avatarClient,
+  creator,
+  variant = "divided",
   now,
 }: SessionRowProps<RowData>) {
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   const c = theme.colors;
   const t = useOpenGeniText();
+  const scaled = useTextScale();
   const rows = useMemo(() => projectClientModelRows(t, [...models]), [t, models]);
   const title = "displayTitle" in session ? session.displayTitle : sessionDisplayTitle(session);
   const recent = "status" in session ? recentSessionStatus(session) : null;
@@ -235,6 +291,7 @@ export function SessionRow({
   const parentLabel = parentTitle
     ? t("native.timeline.sessionList.inParent", { parent: parentTitle })
     : null;
+  const creatorName = creatorAnnouncement(creator ?? null);
   const pinLabel = pinned ? m.unpin : m.pin;
   const showRunsLabel = t("native.timeline.sessionList.showRuns");
   const actions = [
@@ -274,6 +331,7 @@ export function SessionRow({
         pinned ? m.pinned : null,
         archived ? t("native.timeline.sessionList.archived") : null,
         workspaceName ?? null,
+        creatorName ? t("native.timeline.sessionList.createdBy", { name: creatorName }) : null,
       ]
         .concat(attention ? [attention.word] : [])
         .filter(Boolean)
@@ -292,8 +350,9 @@ export function SessionRow({
         flexDirection: "row",
         alignItems: "center",
         gap: 12,
-        paddingHorizontal: 4,
-        paddingVertical: 10,
+        paddingHorizontal: variant === "plain" ? 8 : 4,
+        paddingVertical: variant === "plain" ? 8 : 10,
+        ...(variant === "plain" ? { minHeight: MIN_TOUCH_TARGET } : null),
         borderRadius: theme.radius.md,
         backgroundColor: pressed ? c.hover : "transparent",
       })}
@@ -361,8 +420,11 @@ export function SessionRow({
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
         {pinned ? <Icon scaleWithText name="pin" size={11} color={c["fg-subtle"]} /> : null}
+        {creator && creatorName ? <CreatorChip creator={creator} /> : null}
         <Text
           style={{
+            // Room for the usual times, so the chips line up down the list.
+            ...(creatorName ? { minWidth: scaled(26), textAlign: "right" as const } : null),
             ...fontStyle(theme, attention ? 500 : 400),
             fontSize: 11,
             lineHeight: 16,
@@ -407,7 +469,7 @@ export function SectionLabel({ children }: { children: string }) {
   );
 }
 
-/** The web's divided list: rows separated by a hairline in border/60. */
+/** The web's divided list: rows separated by a hairline in border/60, or plain rows for a sidebar. */
 export function SessionRowList<Row extends RowData = Session>(props: {
   sessions: readonly Row[];
   models: readonly ClientModel[];
@@ -422,6 +484,10 @@ export function SessionRowList<Row extends RowData = Session>(props: {
   parentTitleOf?: ((session: Row) => string | undefined) | undefined;
   /** Loads image avatars with the person's own access (see {@link SessionRowProps.avatarClient}). */
   avatarClient?: SessionAvatarClient | null | undefined;
+  /** Who started each chat (`useSessionCreators`); omitted, rows show no initials. */
+  creatorOf?: ((session: Row) => CreatorRef | null) | undefined;
+  /** How rows are set apart; hairlines unless `plain`. */
+  variant?: SessionRowVariant | undefined;
 }) {
   const theme = useNativeTimelineTheme();
   return (
@@ -430,7 +496,7 @@ export function SessionRowList<Row extends RowData = Session>(props: {
         <View
           key={session.id}
           style={
-            index > 0
+            index > 0 && props.variant !== "plain"
               ? {
                   borderTopWidth: 1,
                   borderColor: theme.colors.border,
@@ -452,6 +518,8 @@ export function SessionRowList<Row extends RowData = Session>(props: {
             workspaceName={props.workspaceNameOf?.(session)}
             parentTitle={props.parentTitleOf?.(session)}
             avatarClient={props.avatarClient}
+            creator={props.creatorOf?.(session)}
+            variant={props.variant}
           />
         </View>
       ))}
@@ -529,9 +597,10 @@ export function SessionHeaderTitle({
   sideInset?: number | undefined;
   /**
    * The session has full access (its agent acts as the person who gave it):
-   * a small shield and "Full access" on the status line, as on the web header.
+   * a small shield and "Full access" on the status line, as on the web header;
+   * `"workspace"` when it covers only its own workspace.
    */
-  fullAccess?: boolean | undefined;
+  fullAccess?: boolean | "workspace" | undefined;
   /**
    * The avatar beside the title: the agent's for a chat with one, otherwise
    * the chat's own. `useNativeSessionIdentity` gives both this and `agentName`.
@@ -553,9 +622,13 @@ export function SessionHeaderTitle({
     presentation?.tone === "running" ||
     presentation?.tone === "waiting" ||
     presentation?.tone === "failed";
-  const spoken = [title, agentName, label, fullAccess ? "Full access is on" : undefined]
-    .filter(Boolean)
-    .join(", ");
+  const fullAccessText =
+    fullAccess === "workspace"
+      ? "Full access in this workspace is on"
+      : fullAccess
+        ? "Full access is on"
+        : undefined;
+  const spoken = [title, agentName, label, fullAccessText].filter(Boolean).join(", ");
   return (
     <View
       accessible
@@ -652,7 +725,7 @@ export function SessionHeaderTitle({
                   color: c["fg-muted"],
                 }}
               >
-                Full access
+                {fullAccess === "workspace" ? "Full access here" : "Full access"}
               </Text>
             </View>
           ) : null}

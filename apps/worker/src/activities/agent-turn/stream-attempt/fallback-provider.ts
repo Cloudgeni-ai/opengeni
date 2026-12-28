@@ -11,14 +11,36 @@ export async function publishFallbackProviderEvents(
 ) {
   const { eventing } = modelStream.run.deps;
 
-  if (!modelStream.fallbackProviderRequestIsStartup && eventing.publishInBackground) {
+  if (receiptsFollowDispatch(modelStream)) {
     // Follow-up lifecycle receipts are observation, not dispatch authority.
     // The existing ordered lane joins them at the next awaited append and
     // at finalization; the history/admission checkpoint still gates fetch.
-    eventing.publishInBackground(events);
+    publishFallbackProviderRequestStart(modelStream);
+    eventing.publishInBackground!(events);
   } else {
     await eventing.publish!(events);
   }
+}
+
+function receiptsFollowDispatch(modelStream: StreamAttempt): boolean {
+  return (
+    !modelStream.fallbackProviderRequestIsStartup &&
+    modelStream.run.deps.eventing.publishInBackground !== undefined
+  );
+}
+
+/**
+ * Publishes a follow-up request's start receipt as the request leaves. Its
+ * append takes the turn row's exclusive lock, and a subscription request's
+ * reservation, the last step before the wire, reads that row under a share
+ * lock: published any earlier, the receipt delays the request it announces.
+ * The request's next receipt publishes it first if no dispatch was reported.
+ */
+export function publishFallbackProviderRequestStart(modelStream: StreamAttempt): void {
+  const start = modelStream.fallbackProviderRequestStart;
+  if (start.length === 0) return;
+  modelStream.fallbackProviderRequestStart = [];
+  modelStream.run.deps.eventing.publishInBackground?.(start);
 }
 
 export function fallbackProviderCompletionEvents(
@@ -103,7 +125,7 @@ export async function recordFallbackProviderDispatchAtWire(
   const auditStartedAt = performance.now();
   let auditOutcome: "completed" | "failed" = "completed";
   try {
-    await publishFallbackProviderEvents(modelStream, [
+    const events: Parameters<TurnEventPublisher>[0] = [
       ...(preparationDurationMs === null
         ? []
         : [
@@ -127,7 +149,10 @@ export async function recordFallbackProviderDispatchAtWire(
           executionGeneration: attempt.executionGeneration,
         },
       },
-    ]);
+    ];
+    if (receiptsFollowDispatch(modelStream))
+      modelStream.fallbackProviderRequestStart.push(...events);
+    else await publishFallbackProviderEvents(modelStream, events);
     modelStream.fallbackProviderRequestStartedAt = performance.now();
     modelStream.fallbackProviderRequestLifecycleStartedAt =
       modelStream.fallbackProviderRequestStartedAt;

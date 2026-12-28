@@ -46,6 +46,10 @@ person's explicit pins. Keep message edits narrow and
 retargeting server-owned, with execution-digest checks for concurrent edits.
 See `docs/scheduled-task-access.md`.
 
+A schedule keeps at most one run waiting for capacity. A newer occurrence
+replaces an older one only while that has not started; decide it under the
+session and run locks, and settle the run before stopping its turn.
+
 Temporal schedule synchronization and deletion share a per-schedule lock across
 API replicas. Read current desired state inside it, keep failed-write
 compensation under the same lock, and restore only the unchanged saved task.

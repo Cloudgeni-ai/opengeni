@@ -31,7 +31,7 @@ import {
   totpParamsFor,
 } from "./mapping";
 import { keeperPasskeys, raiseKeeperPasskeySignCount } from "./passkeys";
-import { restrictToOperations, safeSecretName } from "@opengeni/vaults";
+import { cutText, restrictToOperations, safeSecretName } from "@opengeni/vaults";
 import {
   type CapturedConsole,
   KEEPER_REQUEST_TIMEOUT_MS,
@@ -466,7 +466,7 @@ export function createKeeperVaultProvider(
         async ({ sdk, options: sdkOptions }) => {
           const secrets = await sdk.getSecrets2(sdkOptions);
           const title = secrets.appData?.title;
-          return typeof title === "string" && title.trim() ? title.trim().slice(0, 200) : null;
+          return typeof title === "string" && title.trim() ? cutText(title.trim(), 200) : null;
         },
       );
       return { accountName: name };

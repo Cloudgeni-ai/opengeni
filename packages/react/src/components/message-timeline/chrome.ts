@@ -34,3 +34,5 @@ export const WAITING_PILL_CLASS =
 
 export const LOADING_CHIP_CLASS =
   "pointer-events-none inline-flex items-center rounded-full border border-og-border bg-og-surface-3/90 px-3 py-1 text-og-control font-medium shadow-og-md backdrop-blur";
+/** Top controls' distance from the scrollport at scroll position 0 (pt-16 less 2.75rem). */
+export const START_CONTROL_TOP_PX = 20;

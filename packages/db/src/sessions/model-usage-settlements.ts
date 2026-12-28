@@ -64,8 +64,12 @@ export async function listModelUsageOwedSinceSettled(
       .select({
         through: schema.sessionEventCursors.lastSequence,
         settled: schema.sessionEventCursors.usageSettledSequence,
-        // Where the window starts, so a session without a mark, or with one
-        // that a response holds back, doesn't read its whole past.
+        // The sequence of the window's earliest event by time, to tell
+        // whether the mark is inside the window. Only that: created_at is the
+        // start of the transaction that appended an event, which takes its
+        // sequence later, under the session's cursor lock. A writer that
+        // started first can take the lock second, so events with a lower
+        // sequence can still be in the window.
         windowStart: sql<number | null>`(
           select ${events.sequence} from ${events}
           where ${events.workspaceId} = ${workspaceId}::uuid
@@ -79,10 +83,41 @@ export async function listModelUsageOwedSinceSettled(
     if (!cursor || cursor.windowStart === null || cursor.settled >= cursor.through) {
       return { owed: [], through: cursor?.through ?? 0 };
     }
-    const owed = await listOwedIn(scopedDb, workspaceId, {
-      ...input,
-      afterSequence: Math.max(cursor.settled, cursor.windowStart - 1),
-    });
+    // Read what follows the mark. A mark from before the window (a session's
+    // first sweep, a response held it back, or a run of more than a day)
+    // would read the session's past, so start at the window's lowest
+    // sequence instead, read through the (session, created_at) index: its
+    // cost follows the window's events, not the session's history.
+    let afterSequence = cursor.settled;
+    if (cursor.settled < cursor.windowStart - 1) {
+      // Only a plain scan of that index reads the window alone. A plan for an
+      // unknown window (a cached generic one) prices it at a third of the
+      // session, and a bitmap scan of the session's indexes then reads all
+      // of it. Rule bitmap scans out for this read only.
+      const [previous] = await rawRows<{ setting: string }>(
+        scopedDb,
+        sql`select current_setting('enable_bitmapscan') as setting,
+            set_config('enable_bitmapscan', 'off', true)`,
+      );
+      const [first] = await rawRows<{ sequence: number | null }>(
+        scopedDb,
+        // Ordered by time, so the minimum isn't answered from a sequence
+        // index by walking the session's past.
+        sql`select min(window_events.sequence)::integer as "sequence" from (
+            select ${events.sequence} as sequence from ${events}
+            where ${events.workspaceId} = ${workspaceId}::uuid
+              and ${events.sessionId} = ${input.sessionId}::uuid
+              and ${events.createdAt} >= ${input.since.toISOString()}::timestamptz
+            order by ${events.createdAt}
+          ) window_events`,
+      );
+      await scopedDb.execute(
+        sql`select set_config('enable_bitmapscan', ${previous?.setting ?? "on"}, true)`,
+      );
+      if (first && first.sequence !== null)
+        afterSequence = Math.max(cursor.settled, first.sequence - 1);
+    }
+    const owed = await listOwedIn(scopedDb, workspaceId, { ...input, afterSequence });
     return { owed, through: cursor.through };
   });
 }

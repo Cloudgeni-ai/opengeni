@@ -14,6 +14,7 @@ import {
   buildSubscriptionCoreCodexTokenResolver,
   placeSubscriptionCoreCodexTurn,
   recordSubscriptionCoreCodexSelectionForTurnAttempt,
+  subscriptionTurnCatalogEntries,
   type CodexCredentialTokenSnapshot,
   type Database,
   type SubscriptionCoreCodexPlacement,
@@ -89,17 +90,23 @@ export const CODEX_CORE_TURN_PROVIDER: CoreTurnPlacementProvider = {
         backend: deps.turn.sandboxBackend,
       },
       async () => {
-        if (deps.codexEntitlementPreparation) {
-          await Promise.allSettled([deps.codexEntitlementPreparation]);
-        }
         // Keep the original live check: it consumes the persisted fact only
         // while scope, credential generation and expiry still match. Tokens
         // skipped by the hint renew here, never before run admission.
-        await refreshCoreCodexModelEntitlements(deps.db, deps.settings, {
-          accountId: deps.input.accountId,
-          workspaceId: deps.input.workspaceId,
-          subjectId: identity.initiatingHumanSubjectId,
-        });
+        await refreshCoreCodexModelEntitlements(
+          deps.db,
+          deps.settings,
+          {
+            accountId: deps.input.accountId,
+            workspaceId: deps.input.workspaceId,
+            subjectId: identity.initiatingHumanSubjectId,
+          },
+          undefined,
+          {
+            wanted: subscriptionTurnCatalogEntries(deps.turnExecutionPolicy),
+            running: deps.codexEntitlementPreparation,
+          },
+        );
       },
     );
   },

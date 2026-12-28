@@ -1,6 +1,12 @@
 import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
+import {
+  type Database,
+  rawRows,
+  withRlsContext,
+  withWorkspaceRls,
+  readInWorkspace,
+} from "../database";
 import { probeSlackInteractionTenancy } from "../slack-routing";
 import type { SlackInteraction, SlackInteractionInboxEntry } from "./installations";
 import { mapSlackInteractionInbox } from "./interaction-inbox";
@@ -403,7 +409,7 @@ export async function getSlackPrivateSessionOwnerSubjectId(
   workspaceId: string,
   sessionId: string,
 ): Promise<string | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await rawRows<{ owning_subject_id: string }>(
       scopedDb,
       sql`

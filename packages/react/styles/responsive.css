@@ -115,6 +115,15 @@
   display: inline;
 }
 
+/* These rows keep 2rem buttons on every screen: two lines fit, three don't. */
+[data-og-responsive-basis="container"] .og-realtime-busy-text {
+  max-height: 2.5em;
+}
+
+[data-og-responsive-basis="container"] .og-realtime-busy-reason {
+  white-space: nowrap;
+}
+
 [data-og-responsive-basis="container"] .og-realtime-model-trigger {
   display: inline-flex;
   width: 1.5rem;
@@ -122,7 +131,7 @@
 
 [data-og-responsive-basis="container"]
   .og-realtime-control[data-model-menu="split-desktop"]
-  .og-realtime-primary {
+  .og-realtime-primary:where(:not(:last-child)) {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
@@ -175,6 +184,13 @@
     border-radius: var(--og-radius-md);
   }
 
+  /* In a call it ends the round capsule. */
+  [data-og-responsive-basis="container"]
+    .og-realtime-control[data-model-menu="split-desktop"][data-call-open]
+    .og-realtime-primary {
+    border-radius: var(--og-radius-full);
+  }
+
   [data-og-responsive-basis="container"]
     .og-realtime-control[data-model-menu="split-desktop"]
     .og-realtime-model-trigger {
@@ -193,6 +209,13 @@
     .og-composer-actions
     > :not([data-analytics-action], [data-transcription-attention]) {
     display: none;
+  }
+
+  [data-og-responsive-basis="container"]
+    .og-composer-footer[data-footer-transcription-attention]
+    .og-composer-actions {
+    flex-shrink: 1;
+    min-width: 0;
   }
 
   [data-og-responsive-basis="container"]
@@ -230,6 +253,47 @@
     flex-shrink: 0;
   }
 
+  /* As on a small screen: a call's capsule is as wide as what it holds. */
+  [data-og-responsive-basis="container"]
+    .og-composer-footer[data-footer-realtime-attention]
+    .og-realtime-control[data-call-open] {
+    flex-grow: 0;
+    margin-left: auto;
+  }
+
+  /* As on a small screen: a live call keeps only the microphone's mute, and a
+     long "End call" its icon. */
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-live-notice]
+    .og-realtime-mutes
+    > div
+    > :not(:first-child),
+  [data-og-responsive-basis="container"]
+    .og-composer-footer[data-footer-realtime-attention]
+    .og-realtime-control:is([data-long-end-label], [data-live-notice="camera"])
+    .og-realtime-end-label {
+    display: none;
+  }
+
+  [data-og-responsive-basis="container"] .og-composer-footer .og-realtime-notice-text {
+    -webkit-line-clamp: 3;
+  }
+
+  /* As on a small screen: mute and idle dictation make room for the words. */
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-reconnecting]
+    .og-realtime-mutes,
+  [data-og-responsive-basis="container"]
+    .og-composer-footer[data-footer-realtime-busy]
+    [data-transcription-status]:not(
+      [data-transcription-capturing],
+      [data-transcription-attention]
+    ) {
+    display: none;
+  }
+
   [data-og-responsive-basis="container"]
     .og-composer-footer
     [data-realtime-attention]
@@ -256,6 +320,27 @@
 @container og-composer (max-width: 20.999rem) {
   [data-og-responsive-basis="container"] .og-realtime-end-label {
     display: none;
+  }
+
+  /* As on the narrowest screens: the words take the room of the voice
+     menu's arrow, unless its menu is open, and for a refused camera the mutes'
+     too. */
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
+    .og-realtime-model-trigger,
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-live-notice="camera"]
+    .og-realtime-mutes {
+    display: none;
+  }
+
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-live-notice]:not([data-voice-menu-open])
+    .og-realtime-primary {
+    border-radius: var(--og-radius-full);
   }
 }
 

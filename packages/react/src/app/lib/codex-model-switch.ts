@@ -48,23 +48,26 @@ export function modelSwitchHeadsUpText(modelLabel: string): string {
 }
 
 /**
- * When this chat's Codex usage limit resets, from its newest usage-limit
- * event: the capacity wait it is parked on, or the turn the limit stopped.
- * Null when that event names no reset.
+ * When this chat's Codex usage limit resets, from its newest Codex
+ * usage-limit event: the capacity wait it is parked on, or the turn the limit
+ * stopped. Null when that event names no reset. Another provider's wait
+ * (`turn.capacity_waiting`) says nothing about Codex.
  */
 export function codexUsageResetsAt(events: readonly SessionEvent[]): string | null {
   let latest: SessionEvent | null = null;
   for (const event of events) {
     const usageEvent =
       event.type === "codex.capacity.waiting" ||
-      event.type === "turn.capacity_waiting" ||
       (event.type === "turn.failed" && payloadField(event, "code") === "codex_usage_limit_reached");
     if (usageEvent && (!latest || event.sequence > latest.sequence)) latest = event;
   }
+  return latest ? usageEventResetsAt(latest) : null;
+}
+
+/** The reset a usage-limit event names, or null. */
+export function usageEventResetsAt(event: SessionEvent): string | null {
   // A wait whose reason changed later records its reset as `earliestResetAt`.
-  const resetsAt = latest
-    ? (payloadField(latest, "resetsAt") ?? payloadField(latest, "earliestResetAt"))
-    : null;
+  const resetsAt = payloadField(event, "resetsAt") ?? payloadField(event, "earliestResetAt");
   return typeof resetsAt === "string" && !Number.isNaN(Date.parse(resetsAt)) ? resetsAt : null;
 }
 
@@ -76,7 +79,7 @@ const USAGE_WAIT_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Whether the newest capacity wait is a usage wait, not one that needs a
+ * Whether the newest Codex capacity wait is a usage wait, not one that needs a
  * person to act (a turned-off or ineligible account, a model not allowed).
  * A wait on the chat's pinned account is not one either: its own notice
  * names the account and offers automatic account choice.
@@ -84,12 +87,21 @@ const USAGE_WAIT_REASONS: ReadonlySet<string> = new Set([
 export function codexWaitIsUsageLimit(events: readonly SessionEvent[]): boolean {
   let latest: SessionEvent | null = null;
   for (const event of events) {
-    const wait = event.type === "codex.capacity.waiting" || event.type === "turn.capacity_waiting";
-    if (wait && (!latest || event.sequence > latest.sequence)) latest = event;
+    if (event.type === "codex.capacity.waiting" && (!latest || event.sequence > latest.sequence))
+      latest = event;
   }
-  if (!latest || payloadField(latest, "actionRequired") === true) return false;
-  const reason = payloadField(latest, "waitReason");
-  return reason === undefined || reason === null || USAGE_WAIT_REASONS.has(String(reason));
+  return latest !== null && waitEventIsUsageLimit(latest);
+}
+
+/**
+ * Whether one capacity-wait event is a usage wait. Only an older Codex wait
+ * may leave its reason out.
+ */
+export function waitEventIsUsageLimit(event: SessionEvent): boolean {
+  if (payloadField(event, "actionRequired") === true) return false;
+  const reason = payloadField(event, "waitReason");
+  if (reason === undefined || reason === null) return event.type === "codex.capacity.waiting";
+  return USAGE_WAIT_REASONS.has(String(reason));
 }
 
 function payloadField(event: SessionEvent, key: string): unknown {
@@ -98,7 +110,7 @@ function payloadField(event: SessionEvent, key: string): unknown {
 }
 
 /**
- * "Continue at reset" for a chat blocked on its Codex usage limit. A turn the
+ * "Continue at reset" for a chat blocked on a usage limit. A turn the
  * limit refused waits for capacity and continues at the reset unless the chat
  * is paused. A chat the limit stopped (failed or idle) is not waiting.
  */
@@ -107,20 +119,6 @@ export function codexUsageContinuesAtReset(input: {
   paused: boolean;
 }): boolean {
   return input.status === "waiting_capacity" && !input.paused;
-}
-
-/**
- * Whether the usage-limit line describes this chat. A Codex usage wait with
- * a known reset is a usage limit. A wait with no reset in sight (for example
- * no ChatGPT plan connected any more) or one that needs a person to act keeps
- * the server's own wait message, which names the actual cause.
- */
-export function codexUsageNoticeApplies(input: {
-  status: Session["status"];
-  resetsAt: string | null;
-  usageWait: boolean;
-}): boolean {
-  return input.status !== "waiting_capacity" || (input.usageWait && input.resetsAt !== null);
 }
 
 /**

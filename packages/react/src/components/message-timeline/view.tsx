@@ -154,11 +154,14 @@ export function MessageTimelineView({
     pinnedRef,
     pendingJumpToStartRef,
     jumpToStartSeqRef,
+    jumpToStartLoadingRef,
     disclosureKeepsUnpinnedRef,
     disclosureToggleRef,
     tipGapBeforeCommitRef,
     pendingReaderLeaveRef,
     foldMemoryRef,
+    heldStartTop,
+    topBeforeCommitRef,
   } = reading;
   const {
     reportLiveFold,
@@ -176,6 +179,14 @@ export function MessageTimelineView({
   const { requestOlderIfUnderfilled, jumpToQuestion, returnToTip } = follow;
   const { onScroll } = scroll;
 
+  // Stays while an older page loads: reaching the top starts that load, so the
+  // press it is there for comes in the middle of it.
+  const jumpToStartShown =
+    !!onJumpToStart &&
+    olderPrefetchArmed &&
+    (hasOlder || heldStartTop !== null) &&
+    !loadingOldest &&
+    !underfillRetryReady;
   const questionNavButton = questionNav ? (
     <motion.button
       key="question-nav"
@@ -348,6 +359,7 @@ export function MessageTimelineView({
                                 !pinnedRef.current && scrollRef.current
                                   ? captureTimelineAnchor(scrollRef.current)
                                   : null;
+                              topBeforeCommitRef.current = scrollRef.current?.scrollTop ?? null;
                               tipGapBeforeCommitRef.current = scrollRef.current
                                 ? maxScrollOf(scrollRef.current) - scrollRef.current.scrollTop
                                 : null;
@@ -369,10 +381,12 @@ export function MessageTimelineView({
                               <AnimatePresence>
                                 {loadingOlder ||
                                 loadingOldest ||
-                                (hasOlder && onJumpToStart && olderPrefetchArmed) ||
+                                jumpToStartShown ||
                                 underfillRetryReady ? (
                                   // Reserved top gutter: controls scroll with history and cannot
-                                  // cover a disclosure. Visibility never changes content height.
+                                  // cover a disclosure, except while older rows that landed under
+                                  // a reader at the control leave it where they saw it
+                                  // (`heldStartTop`). Visibility never changes content height.
                                   <motion.div
                                     initial={{ opacity: 0, y: -6 }}
                                     animate={{ opacity: 1, y: 0 }}
@@ -380,80 +394,107 @@ export function MessageTimelineView({
                                     transition={{ duration: 0.15, ease: "easeOut" }}
                                     data-og-loading-older=""
                                     aria-live="polite"
-                                    className="pointer-events-none absolute inset-x-0 -top-11 z-10 flex justify-center"
+                                    className="pointer-events-none absolute inset-x-0 -top-11 bottom-0 z-10"
                                   >
-                                    {loadingOlder || loadingOldest ? (
-                                      <span className={LOADING_CHIP_CLASS}>
-                                        <ShimmerText>
-                                          {loadingOldest
-                                            ? t("messageTimeline.jumpingToStart")
-                                            : t("messageTimeline.loadingEarlierActivity")}
-                                        </ShimmerText>
-                                      </span>
-                                    ) : null}
-                                    {hasOlder &&
-                                    !loadingOlder &&
-                                    !loadingOldest &&
-                                    (underfillRetryReady || onJumpToStart) ? (
-                                      <button
-                                        type="button"
-                                        data-og-retry={underfillRetryReady || undefined}
-                                        data-og-jump-to-start={!underfillRetryReady || undefined}
-                                        onClick={() => {
-                                          const node = scrollRef.current;
-                                          if (underfillRetryReady) {
-                                            if (node && underfillRetryReadyRef.current) {
-                                              // AnimatePresence retains this handler during
-                                              // exit. Current authorization plus the exact
-                                              // attempt check prevent stale dispatch.
-                                              requestOlderIfUnderfilled(
-                                                node,
-                                                underfillSettledAttempt!,
-                                              );
+                                    <div
+                                      className="flex justify-center"
+                                      style={
+                                        heldStartTop === null
+                                          ? undefined
+                                          : {
+                                              position: "sticky",
+                                              // Sticky insets start below the scroller's pt-16.
+                                              top: `calc(${heldStartTop}px - 4rem)`,
                                             }
-                                            return;
-                                          }
-                                          applyPinned(false);
-                                          pendingJumpToStartRef.current = true;
-                                          const seq = ++jumpToStartSeqRef.current;
-                                          void Promise.resolve(onJumpToStart!()).then(
-                                            () => {
-                                              // The commit that swaps in the oldest window consumes
-                                              // the flag against the new DOM; this write covers the
-                                              // already-committed order and the no-window-change
-                                              // case (jumping within the current window).
-                                              const scroller = scrollRef.current ?? node;
-                                              if (scroller) {
-                                                scroller.scrollTop = 0;
+                                      }
+                                    >
+                                      {loadingOldest || (loadingOlder && !jumpToStartShown) ? (
+                                        <span className={LOADING_CHIP_CLASS}>
+                                          <ShimmerText>
+                                            {loadingOldest
+                                              ? t("messageTimeline.jumpingToStart")
+                                              : t("messageTimeline.loadingEarlierActivity")}
+                                          </ShimmerText>
+                                        </span>
+                                      ) : null}
+                                      {loadingOlder && jumpToStartShown ? (
+                                        <span className="sr-only">
+                                          {t("messageTimeline.loadingEarlierActivity")}
+                                        </span>
+                                      ) : null}
+                                      {jumpToStartShown || underfillRetryReady ? (
+                                        <button
+                                          type="button"
+                                          data-og-retry={underfillRetryReady || undefined}
+                                          data-og-jump-to-start={!underfillRetryReady || undefined}
+                                          onClick={() => {
+                                            const node = scrollRef.current;
+                                            if (underfillRetryReady) {
+                                              if (node && underfillRetryReadyRef.current) {
+                                                // AnimatePresence retains this handler during
+                                                // exit. Current authorization plus the exact
+                                                // attempt check prevent stale dispatch.
+                                                requestOlderIfUnderfilled(
+                                                  node,
+                                                  underfillSettledAttempt!,
+                                                );
                                               }
-                                              // A host may resolve without ever changing the
-                                              // window (already on the oldest page). Any swap
-                                              // commit runs its layout effect before the next
-                                              // frame, so a flag still armed by then is the
-                                              // no-change case — clear it, or a LATER prepend
-                                              // would spuriously jump the reader to the top.
-                                              requestFrame(() => {
+                                              return;
+                                            }
+                                            applyPinned(false);
+                                            pendingJumpToStartRef.current = true;
+                                            const seq = ++jumpToStartSeqRef.current;
+                                            void Promise.resolve(onJumpToStart!()).then(
+                                              () => {
+                                                // Replaced by a jump to the latest message: its
+                                                // reader is no longer going to the start.
+                                                if (jumpToStartSeqRef.current !== seq) return;
+                                                // The commit that swaps in the oldest window consumes
+                                                // the flag against the new DOM; this write covers the
+                                                // already-committed order and the no-window-change
+                                                // case (jumping within the current window).
+                                                const scroller = scrollRef.current ?? node;
+                                                if (scroller) {
+                                                  scroller.scrollTop = 0;
+                                                }
+                                                // A host may resolve without ever changing the
+                                                // window (already on the oldest page): clear the
+                                                // flag, or a LATER prepend would spuriously jump
+                                                // the reader to the top. A window that is still on
+                                                // its way (a transition can take many frames) keeps
+                                                // it until the commit that ends `loadingOldest`.
+                                                requestFrame(() => {
+                                                  if (
+                                                    jumpToStartSeqRef.current === seq &&
+                                                    !jumpToStartLoadingRef.current
+                                                  ) {
+                                                    pendingJumpToStartRef.current = false;
+                                                  }
+                                                });
+                                              },
+                                              () => {
                                                 if (jumpToStartSeqRef.current === seq) {
                                                   pendingJumpToStartRef.current = false;
                                                 }
-                                              });
-                                            },
-                                            () => {
-                                              if (jumpToStartSeqRef.current === seq) {
-                                                pendingJumpToStartRef.current = false;
-                                              }
-                                            },
-                                          );
-                                        }}
-                                        className="pointer-events-auto rounded-full border border-og-border px-3 py-1.5 text-og-control"
-                                      >
-                                        {underfillRetryReady
-                                          ? underfillSettledAttempt?.[2]?.tailPreserved
-                                            ? t("messageTimeline.loadEarlierActivity")
-                                            : t("messageTimeline.retryEarlierActivity")
-                                          : t("messageTimeline.jumpToStart")}
-                                      </button>
-                                    ) : null}
+                                              },
+                                            );
+                                          }}
+                                          className="pointer-events-auto rounded-full border border-og-border bg-og-surface-3/90 og-raised px-3 py-1.5 text-og-control shadow-og-md backdrop-blur"
+                                        >
+                                          {underfillRetryReady ? (
+                                            underfillSettledAttempt?.[2]?.tailPreserved ? (
+                                              t("messageTimeline.loadEarlierActivity")
+                                            ) : (
+                                              t("messageTimeline.retryEarlierActivity")
+                                            )
+                                          ) : (
+                                            <ShimmerText active={loadingOlder}>
+                                              {t("messageTimeline.jumpToStart")}
+                                            </ShimmerText>
+                                          )}
+                                        </button>
+                                      ) : null}
+                                    </div>
                                   </motion.div>
                                 ) : null}
                               </AnimatePresence>

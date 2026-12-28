@@ -8,6 +8,7 @@ import {
   readSubscriptionCoreWorkspaceView,
   type SubscriptionCoreConnectionRow,
 } from "./subscription-core/administration";
+import { resolveSubscriptionAdministration } from "./subscription-core/account-administrator";
 import { projectSubscriptionCoreAccountUsage } from "./subscription-core/account-usage-presentation";
 import { decodeSubscriptionQuota } from "./subscription-core/quota-codec";
 import { subscriptionCoreClaudeUsageDetails } from "./subscription-core-claude-usage";
@@ -149,6 +150,9 @@ export async function readSubscriptionUsagePool(
 ): Promise<SubscriptionUsagePool> {
   const provider = subscriptionCoreProvider(input.provider);
   const now = input.now ?? Date.now();
+  // Before the transaction: it must not wait for a second connection.
+  const administration =
+    input.workspaceId === null ? await resolveSubscriptionAdministration(input) : undefined;
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
@@ -159,6 +163,7 @@ export async function readSubscriptionUsagePool(
         const pool = await readSubscriptionCoreOrganizationPool(tx, provider, {
           organizationId: input.accountId,
           subjectId: input.subjectId,
+          administration,
         });
         if (!pool) throw new Error("Organization subscription pool is not visible");
         rows = pool.rows;

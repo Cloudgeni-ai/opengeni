@@ -519,13 +519,15 @@ function retainedScreenshotSessionArtifactPredicate(
         where l.id = ${schema.retainedScreenshotArtifacts.sessionId}
           and exists (
             select 1 from session_history_items h
+            -- Decode each row once for the four containment tests.
+            cross join lateral (select h.item_ordered::jsonb as item offset 0) decoded
             where h.workspace_id = ${workspaceId} and h.session_id = ${sessionId}
               and h.turn_id is null
               and (
-                h.item @> ${JSON.stringify({ output: { type: "retained_artifact", artifact: { artifactId } } })}::jsonb
-                or h.item @> ${JSON.stringify({ output: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
-                or h.item @> ${JSON.stringify({ output: { content: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] } })}::jsonb
-                or h.item @> ${JSON.stringify({ output: [{ file: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
+                decoded.item @> ${JSON.stringify({ output: { type: "retained_artifact", artifact: { artifactId } } })}::jsonb
+                or decoded.item @> ${JSON.stringify({ output: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
+                or decoded.item @> ${JSON.stringify({ output: { content: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] } })}::jsonb
+                or decoded.item @> ${JSON.stringify({ output: [{ file: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
               )
           )
       )`,

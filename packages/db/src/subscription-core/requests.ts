@@ -36,6 +36,16 @@ type Request = { requestId: string; transportAttempt: number };
 
 type TurnRequest = Request & { attemptId: string; executionGeneration: number };
 
+/** A turn's model request, which may settle the answers before it in the same commit. */
+type TurnModelRequest = TurnRequest & {
+  /**
+   * This attempt's earlier requests whose responses are in durable history:
+   * they settle as `response_received` with this reservation, or not at all
+   * when it is refused.
+   */
+  answeredOperationIds?: readonly string[];
+};
+
 /**
  * A designated request scope: a provider feature's explicit workspace target
  * (for example an Apps designation), with no turn or borrowed human.
@@ -186,7 +196,7 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
     db: Database,
     identity: SubscriptionCoreTurnIdentity,
     ref: SubscriptionCoreLeaseRef,
-    request: TurnRequest,
+    request: TurnModelRequest,
   ): Promise<{ operationId: string }> {
     return reserveTurnRequest(db, identity, ref, request, "model");
   }
@@ -205,7 +215,7 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
     db: Database,
     identity: SubscriptionCoreTurnIdentity,
     ref: SubscriptionCoreLeaseRef,
-    request: TurnRequest,
+    { answeredOperationIds = [], ...request }: TurnModelRequest,
     operationKind: "model" | "credential_request",
   ): Promise<{ operationId: string }> {
     const scope = { kind: "turn" as const, identity };
@@ -313,6 +323,16 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
       await lockingSource;
       const [lease] = await holdingLease;
       if (!lease?.current) throw provider.errors.leaseLost();
+      const settling = answeredOperationIds.map((operationId) =>
+        sent(
+          settleTurnRequest(tx, identity, ref, {
+            operationId,
+            attemptId: request.attemptId,
+            executionGeneration: request.executionGeneration,
+            outcome: "response_received",
+          }),
+        ),
+      );
       const reserving = sent(
         insertRequestReservation(tx, scope, ref.connectionId, {
           ...request,
@@ -336,6 +356,7 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
             }),
           )
         : undefined;
+      await Promise.all(settling);
       const reservation = await reserving;
       await advancing;
       return reservation;
@@ -405,25 +426,37 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
     });
   }
 
-  async function settleSubscriptionCoreRequest(
-    db: Database,
+  type TurnSettlement = {
+    operationId: string;
+    attemptId: string;
+    executionGeneration: number;
+    outcome: SubscriptionCoreRequestOutcome;
+  };
+
+  /** Returns the statement itself, so a caller can send it in its own order. */
+  function settleTurnRequest(
+    tx: Database,
     identity: SubscriptionCoreTurnIdentity,
     ref: SubscriptionCoreLeaseRef,
-    request: {
-      operationId: string;
-      attemptId: string;
-      executionGeneration: number;
-      outcome: SubscriptionCoreRequestOutcome;
-    },
-  ): Promise<void> {
-    await inScope(db, { kind: "turn", identity }, async (tx) => {
-      await tx.execute(sql`update subscription_operation_leases set request_outcome = ${request.outcome}
+    request: TurnSettlement,
+  ) {
+    return tx.execute(sql`update subscription_operation_leases set request_outcome = ${request.outcome}
       where account_id = ${identity.accountId}::uuid and workspace_id = ${identity.workspaceId}::uuid
         and session_id = ${identity.sessionId}::uuid and turn_id = ${identity.turnId}::uuid
         and operation_id = ${request.operationId}::uuid and attempt_id = ${request.attemptId}::uuid
         and connection_id = ${ref.connectionId}::uuid and holder_id = ${ref.holderId}
         and generation = ${request.executionGeneration} and request_id is not null
         and request_outcome in ('reserved', 'unknown')`);
+  }
+
+  async function settleSubscriptionCoreRequest(
+    db: Database,
+    identity: SubscriptionCoreTurnIdentity,
+    ref: SubscriptionCoreLeaseRef,
+    request: TurnSettlement,
+  ): Promise<void> {
+    await inScope(db, { kind: "turn", identity }, async (tx) => {
+      await settleTurnRequest(tx, identity, ref, request);
     });
   }
 

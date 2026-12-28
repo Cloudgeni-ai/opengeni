@@ -1,13 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { APIConnectionError, APIError } from "openai";
+import OpenAI, { APIConnectionError, APIError } from "openai";
 import {
   AnthropicRequestError,
+  AnthropicStreamInterruptedError,
+  IncompleteModelResponseError,
   ResponsesStreamingTerminalError,
   classifyMcpTransportTimeout,
   classifyModelProviderFailure,
   isTransientModelProviderFailure,
   mcpTransportErrorWithRetryMetadata,
 } from "../src/index";
+import { OpenGeniChatCompletionsModel } from "../src/model-provider-routing";
+import { classifyProviderQuotaError, classifyProviderQuotaRefusal } from "../src/provider-quota";
 
 function coded(message: string, code: string): Error {
   return Object.assign(new Error(message), { code });
@@ -79,6 +83,27 @@ describe("model provider failure classes", () => {
     ).toMatchObject({ failureClass: "rate_limited" });
   });
 
+  test("an overflow in another provider's wording is a context overflow", () => {
+    for (const body of [
+      { code: "input_too_large", message: "Request rejected." },
+      {
+        message:
+          "This model's maximum prompt length is 131072 but the request contains 140000 tokens.",
+      },
+      {
+        message:
+          "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+      },
+    ]) {
+      expect(classifyModelProviderFailure(openai(400, body))).toMatchObject({
+        failureClass: "context_overflow",
+      });
+      expect(classifyModelProviderFailure(openai(429, body))).toMatchObject({
+        failureClass: "rate_limited",
+      });
+    }
+  });
+
   test("a streamed terminal is classified by its closed category", () => {
     const terminal = (error: Record<string, unknown>) =>
       new ResponsesStreamingTerminalError("response.failed", error);
@@ -126,6 +151,18 @@ describe("model provider failure classes", () => {
         ),
       ),
     ).toMatchObject({ failureClass: "connection_lost", evidence: "fetch_message" });
+    // A stream that closed before its final event: a proxy often turns a
+    // dropped connection into a clean close.
+    for (const ended of [
+      new IncompleteModelResponseError(),
+      new AnthropicStreamInterruptedError("Claude stream ended without message_stop"),
+    ]) {
+      for (const error of [ended, new Error("wrapped", { cause: ended })]) {
+        const failure = classifyModelProviderFailure(error);
+        expect(failure).toMatchObject({ failureClass: "connection_lost" });
+        expect(isTransientModelProviderFailure(failure)).toBe(true);
+      }
+    }
     // Bun's codes for a stream or connection the provider ended over HTTP/2.
     for (const code of ["HTTP2StreamReset", "HTTP2RefusedStream", "HTTP2GoAway"]) {
       const lost = coded(`${code} fetching "https://models.example.test/v1/messages"`, code);
@@ -163,6 +200,128 @@ describe("model provider failure classes", () => {
     expect(
       classifyModelProviderFailure(new Error("This request was blocked by our safety systems.")),
     ).toMatchObject({ failureClass: "safety_refusal" });
+  });
+});
+
+describe("an error event in a Chat Completions stream", () => {
+  /** What the real chat model throws when the provider answers 200 and sends `events`. */
+  async function streamed(...events: object[]): Promise<unknown> {
+    const model = new OpenGeniChatCompletionsModel(
+      new OpenAI({
+        apiKey: "fixture",
+        maxRetries: 0,
+        fetch: async () =>
+          new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+            headers: { "content-type": "text/event-stream" },
+          }),
+      }),
+      "fixture",
+    );
+    try {
+      for await (const _event of model.getStreamedResponse({
+        input: "fixture",
+        modelSettings: {},
+        tools: [],
+        handoffs: [],
+        outputType: "text",
+        tracing: false,
+      }));
+    } catch (error) {
+      return error;
+    }
+    throw new Error("The stream did not fail");
+  }
+  const text = (id?: string) => ({
+    ...(id ? { id } : {}),
+    object: "chat.completion.chunk",
+    created: 0,
+    model: "fixture",
+    choices: [{ index: 0, delta: { role: "assistant", content: "Partial" }, finish_reason: null }],
+  });
+
+  test("the closed code and type decide exactly as in a Responses stream", async () => {
+    for (const [code, type] of [
+      ["server_error", "server_error"],
+      ["ServiceUnavailable", undefined],
+      ["502", undefined],
+      ["no_capacity", "server_error"],
+      ["rate_limit_exceeded", "server_error"],
+      ["no_capacity", "too_many_requests"],
+      ["invalid_value", "server_error"],
+      ["context_length_exceeded", "server_error"],
+      ["content_policy_violation", "server_error"],
+      ["new_code", "new_type"],
+      [undefined, undefined],
+    ] as const) {
+      const chat = classifyModelProviderFailure(
+        await streamed({ error: { message: "Unhelpful.", code, type } }),
+      );
+      const responses = classifyModelProviderFailure(
+        new ResponsesStreamingTerminalError("error", { message: "Unhelpful.", code, type }),
+      );
+      expect([code, type, isTransientModelProviderFailure(chat) && chat!.failureClass]).toEqual([
+        code,
+        type,
+        isTransientModelProviderFailure(responses) && responses!.failureClass,
+      ]);
+    }
+  });
+
+  test("a numeric status code and a wrapped error are read too", async () => {
+    const error = await streamed({ error: { message: "Unhelpful.", code: 503 } });
+    for (const seen of [error, new Error("model call failed", { cause: error })])
+      expect(classifyModelProviderFailure(seen)).toMatchObject({
+        failureClass: "unavailable",
+        evidence: "provider_code",
+      });
+  });
+
+  test("a 4xx status code is a refused request whatever its type says", async () => {
+    for (const code of [400, 401, 404, "422"])
+      expect(
+        classifyModelProviderFailure(
+          await streamed({ error: { message: "Unhelpful.", code, type: "server_error" } }),
+        ),
+      ).toBeNull();
+    for (const [code, failureClass] of [
+      [408, "unavailable"],
+      [429, "rate_limited"],
+    ] as const)
+      expect(
+        classifyModelProviderFailure(
+          await streamed({ error: { message: "Unhelpful.", code, type: "server_error" } }),
+        ),
+      ).toMatchObject({ failureClass });
+  });
+
+  test("a numeric status code never hides an explicit quota type", async () => {
+    for (const code of [400, 402, 403, 404, 429, 500]) {
+      const error = await streamed({
+        error: { message: "Too many requests.", code, type: "insufficient_quota" },
+      });
+      expect([code, classifyProviderQuotaError(error)]).toEqual([code, expect.anything()]);
+      // The refusal that lets a fallback route take over.
+      expect([code, classifyProviderQuotaRefusal(error)]).toEqual([code, expect.anything()]);
+    }
+  });
+
+  test("the same error from anywhere else means nothing", () => {
+    const body = { message: "Unhelpful.", code: "server_error", type: "server_error" };
+    for (const error of [
+      new APIError(undefined, body, undefined, new Headers()),
+      Object.assign(new Error("Unhelpful."), body),
+      coded("Unhelpful.", "500"),
+    ])
+      expect(classifyModelProviderFailure(error)).toBeNull();
+  });
+
+  test("shown text without a response id leaves the failure unclassified", async () => {
+    const failure = { error: { message: "Unhelpful.", code: "server_error" } };
+    expect(classifyModelProviderFailure(await streamed(text(), failure))).toBeNull();
+    expect(classifyModelProviderFailure(await streamed(text("chat-1"), failure))).toMatchObject({
+      failureClass: "unavailable",
+      evidence: "provider_code",
+    });
   });
 });
 

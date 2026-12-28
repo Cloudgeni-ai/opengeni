@@ -348,6 +348,38 @@ describe("SDK-backed editable presentation", () => {
     });
   });
 
+  test("leaves out the prompt of an inherited placeholder, and keeps the slide's own", async () => {
+    const session = new FakePresentationSession();
+    const [heading, ...others] = makeNodes();
+    if (heading?.content.kind !== "shape") throw new Error("The first node is the heading");
+    const own: PresentationArtifactEditorSceneNode = {
+      ...heading,
+      content: { ...heading.content, placeholder: { kind: "title", index: null } },
+    };
+    const prompt: PresentationArtifactEditorSceneNode = {
+      ...own,
+      id: "77777777777777777777777777777777",
+      source: { kind: "master", id: MASTER_ID },
+      inherited: true,
+      order: 3,
+      name: "Click to edit title",
+    };
+    (session as unknown as { nodes: PresentationArtifactEditorSceneNode[] }).nodes = [
+      own,
+      ...others,
+      prompt,
+    ];
+    const composed = await composePresentationEditorProjection(
+      englishText,
+      session as unknown as EditableArtifactSession,
+    );
+    expect(composed.projection.slides[0]?.elements.map((element) => element.id)).toEqual([
+      SHAPE_ID,
+      GROUP_ID,
+      CONNECTOR_ID,
+    ]);
+  });
+
   test("downloads PPTX only after an in-flight slide edit has been submitted", async () => {
     const fake = new FakePresentationSession();
     const apply = fake.applyPresentationCommands.bind(fake);

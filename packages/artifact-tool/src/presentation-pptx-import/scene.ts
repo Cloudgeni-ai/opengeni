@@ -38,8 +38,17 @@ import {
 } from "./geometry";
 import { parseNotes } from "./notes";
 import { isRasterMediaPart, readPartBytes, readXml, relationshipsFor } from "./package";
+import {
+  type PlaceholderTable,
+  inheritedPlaceholder,
+  layoutPlaceholderTable,
+  masterPlaceholderTable,
+  masterTextDefaults,
+  placeholderElement,
+  recordPlaceholder,
+} from "./placeholders";
 import { parseTable } from "./table";
-import { parseTextBody } from "./text";
+import { parseBodyDefaults, parseTextBody } from "./text";
 import { parseBackground, parseFill, parseLine } from "./theme";
 import {
   CHART_GRAPHIC_URI,
@@ -49,7 +58,7 @@ import {
   byRelationshipId,
   emuNumber,
   optionalInteger,
-  positiveEmu,
+  extentEmu,
   requireRoot,
   requiredAttribute,
   requiredChild,
@@ -75,15 +84,18 @@ export function importMastersAndLayouts(
         "ppt/presentation.xml",
       );
     }
+    if (masterByPart.has(relationship.partName)) continue;
     const masterRoot = readXml(context, relationship.partName);
     requireRoot(masterRoot, "sldMaster", PRESENTATION_NAMESPACE, relationship.partName);
     const common = requiredChild(masterRoot, "cSld", relationship.partName);
     const masterRelationships = byRelationshipId(relationshipsFor(context, relationship.partName));
+    const masterPlaceholders = masterPlaceholderTable(context, masterRoot);
     const elements = parseTemplateTree(
       context,
       requiredChild(common, "spTree", relationship.partName),
       masterRelationships,
       relationship.partName,
+      masterPlaceholders,
     );
     const master = presentation.masters.add({
       name: pptxXmlAttribute(common, "name") ?? `Master ${presentation.masters.items.length + 1}`,
@@ -122,6 +134,8 @@ export function importMastersAndLayouts(
           layoutRelationship.partName,
         );
       }
+      const layoutPlaceholders = layoutPlaceholderTable(masterPlaceholders);
+      context.layoutPlaceholders.set(layoutRelationship.partName, layoutPlaceholders);
       const layout = presentation.layouts.add({
         name:
           pptxXmlAttribute(layoutCommon, "name") ??
@@ -133,6 +147,7 @@ export function importMastersAndLayouts(
           requiredChild(layoutCommon, "spTree", layoutRelationship.partName),
           layoutRelationships,
           layoutRelationship.partName,
+          layoutPlaceholders,
         ),
       });
       layoutByPart.set(layoutRelationship.partName, layout);
@@ -199,7 +214,9 @@ export function importSlides(
       requiredChild(common, "spTree", relationship.partName),
       relationshipById,
       relationship.partName,
+      context.layoutPlaceholders.get(layoutRelationship.partName),
     );
+    dropRepeatedPlaceholders(parsed);
     let derivedTitle: string | undefined;
     for (const element of parsed) {
       switch (element.kind) {
@@ -238,14 +255,44 @@ export function importSlides(
   }
 }
 
+/**
+ * The editor shows one placeholder per type and index on a slide. A repeated
+ * one keeps its place and text as an ordinary shape.
+ */
+function dropRepeatedPlaceholders(
+  elements: readonly ParsedElement[],
+  seen: Set<string> = new Set(),
+): void {
+  for (const element of elements) {
+    if (element.kind === "group") {
+      dropRepeatedPlaceholders(element.config.children ?? [], seen);
+    } else if (element.kind === "shape" && element.config.placeholder) {
+      const { type, index } = element.config.placeholder;
+      const key = `${type}\0${index ?? ""}`;
+      if (seen.has(key)) delete element.config.placeholder;
+      else seen.add(key);
+    }
+  }
+}
+
 function parseTemplateTree(
   context: ImportContext,
   tree: PptxXmlElement,
   relationships: ReadonlyMap<string, Relationship>,
   partName: string,
+  own: PlaceholderTable,
 ): PresentationTemplateElement[] {
   const output: PresentationTemplateElement[] = [];
-  for (const element of parseSceneTree(context, tree, relationships, partName)) {
+  for (const element of parseSceneTree(
+    context,
+    tree,
+    relationships,
+    partName,
+    own.parent,
+    IDENTITY_TRANSFORM,
+    0,
+    own,
+  )) {
     if (element.kind === "group") {
       // The model keeps true groups on slides; template groups remain source-preserved
       // until the package-native writer supports inherited nested group transforms.
@@ -260,8 +307,10 @@ function parseSceneTree(
   tree: PptxXmlElement,
   relationships: ReadonlyMap<string, Relationship>,
   partName: string,
+  inherited: PlaceholderTable | undefined,
   transform: Transform = IDENTITY_TRANSFORM,
   depth = 0,
+  own?: PlaceholderTable,
 ): ParsedElement[] {
   if (depth > 32)
     throw pptxSecurity("Presentation group nesting exceeds its limit", "limit-exceeded", partName);
@@ -275,11 +324,14 @@ function parseSceneTree(
         if (element.localName === "cxnSp") {
           addUnsupported(context, "connector", partName, "style-approximated");
         }
-        output.push({ kind: "shape", config: parseShape(context, element, partName, transform) });
+        output.push({
+          kind: "shape",
+          config: parseShape(context, element, partName, transform, inherited, own),
+        });
         break;
       case "pic":
         {
-          const image = parseImage(context, element, relationships, partName, transform);
+          const image = parseImage(context, element, relationships, partName, transform, inherited);
           if (image) output.push({ kind: "image", config: image });
         }
         break;
@@ -346,8 +398,8 @@ function parseGroup(
     top: emuNumber(requiredAttribute(childOffsetElement, "y", partName), partName),
   };
   const childExtent = {
-    width: positiveEmu(requiredAttribute(childExtentElement, "cx", partName), partName),
-    height: positiveEmu(requiredAttribute(childExtentElement, "cy", partName), partName),
+    width: extentEmu(requiredAttribute(childExtentElement, "cx", partName), partName),
+    height: extentEmu(requiredAttribute(childExtentElement, "cy", partName), partName),
   };
   const position = applyTransform(rawPosition, parentTransform);
   const name = nonVisualName(group) ?? `Group ${context.elements}`;
@@ -359,7 +411,16 @@ function parseGroup(
     rotation: rotationFromXfrm(xfrm, partName),
     flipHorizontal: booleanAttribute(xfrm, "flipH"),
     flipVertical: booleanAttribute(xfrm, "flipV"),
-    children: parseSceneTree(context, group, relationships, partName, IDENTITY_TRANSFORM, depth),
+    // Inherited positions are in slide space, so they don't apply inside a group.
+    children: parseSceneTree(
+      context,
+      group,
+      relationships,
+      partName,
+      undefined,
+      IDENTITY_TRANSFORM,
+      depth,
+    ),
   };
 }
 
@@ -368,41 +429,79 @@ function parseShape(
   element: PptxXmlElement,
   partName: string,
   transform: Transform,
+  inheritedTable: PlaceholderTable | undefined,
+  ownTable: PlaceholderTable | undefined,
 ): PresentationShapeConfig {
   const properties = pptxXmlChild(element, "spPr");
   const xfrm = pptxXmlChild(properties, "xfrm");
-  const position = xfrm
-    ? applyTransform(rawPositionFromXfrm(xfrm, partName), transform)
-    : applyTransform({ left: 0, top: 0, width: 1, height: 1 }, transform);
+  const placeholderNode = placeholderElement(
+    element,
+    element.localName === "cxnSp" ? "nvCxnSpPr" : "nvSpPr",
+  );
+  const placeholderIndex = optionalInteger(pptxXmlAttribute(placeholderNode, "idx"), partName);
+  // A placeholder without a type is a content placeholder.
+  const placeholder = placeholderNode
+    ? {
+        type: pptxXmlAttribute(placeholderNode, "type") || "obj",
+        ...(placeholderIndex === undefined ? {} : { index: placeholderIndex }),
+      }
+    : undefined;
+  const inherited = !placeholder
+    ? undefined
+    : ownTable?.kind === "master"
+      ? masterTextDefaults(ownTable, placeholder)
+      : inheritedPlaceholder(inheritedTable, placeholder);
+  const ownPosition = xfrm ? rawPositionFromXfrm(xfrm, partName) : inherited?.position;
+  const position = applyTransform(
+    ownPosition ?? { left: 0, top: 0, width: 1, height: 1 },
+    transform,
+  );
   const preset =
     pptxXmlAttribute(pptxXmlChild(properties, "prstGeom"), "prst") ??
     (element.localName === "cxnSp" ? "line" : "rect");
   const geometry = mapGeometry(context, preset, partName);
-  const text = parseTextBody(context, pptxXmlChild(element, "txBody"), partName);
-  const placeholderElement = pptxXmlDescendants(
-    pptxXmlChild(element, element.localName === "cxnSp" ? "nvCxnSpPr" : "nvSpPr"),
-    "ph",
-  )[0];
-  const placeholderType = pptxXmlAttribute(placeholderElement, "type");
-  const placeholderIndex = optionalInteger(pptxXmlAttribute(placeholderElement, "idx"), partName);
+  const body = pptxXmlChild(element, "txBody");
+  const textStyle = placeholder
+    ? { ...inherited?.textStyle, ...parseBodyDefaults(context, body) }
+    : {};
+  const text = parseTextBody(context, body, partName, textStyle);
+  const rotation = xfrm ? rotationFromXfrm(xfrm, partName) : (inherited?.rotation ?? 0);
+  const defaultFill =
+    placeholder && !hasOtherFill(element, properties) ? (inherited?.fill ?? "none") : "white";
+  const fill = parseFill(context, properties, defaultFill) ?? defaultFill;
+  const lineNode = pptxXmlChild(properties, "ln");
+  const line =
+    !lineNode && inherited?.line ? inherited.line : parseLine(context, lineNode, partName);
+  if (placeholder && ownTable) {
+    recordPlaceholder(ownTable, placeholder, {
+      ...(ownPosition ? { position: ownPosition } : {}),
+      rotation,
+      fill,
+      line,
+      textStyle,
+    });
+  }
   return {
     geometry,
     name: nonVisualName(element) ?? `Shape ${context.elements}`,
     position,
-    fill: parseFill(context, properties, "white") ?? "white",
-    line: parseLine(context, pptxXmlChild(properties, "ln"), partName),
+    fill,
+    line,
     text: text.value,
     textStyle: text.style,
-    rotation: xfrm ? rotationFromXfrm(xfrm, partName) : 0,
-    ...(placeholderType
-      ? {
-          placeholder: {
-            type: placeholderType,
-            ...(placeholderIndex === undefined ? {} : { index: placeholderIndex }),
-          },
-        }
-      : {}),
+    rotation,
+    ...(placeholder ? { placeholder } : {}),
   };
+}
+
+/** A fill the editor can't show, or one that comes from a theme style. */
+function hasOtherFill(element: PptxXmlElement, properties: PptxXmlElement | undefined): boolean {
+  return (
+    pptxXmlChild(element, "style") !== undefined ||
+    ["solidFill", "gradFill", "blipFill", "pattFill", "grpFill"].some(
+      (name) => pptxXmlChild(properties, name) !== undefined,
+    )
+  );
 }
 
 function parseImage(
@@ -411,6 +510,7 @@ function parseImage(
   relationships: ReadonlyMap<string, Relationship>,
   partName: string,
   transform: Transform,
+  inheritedTable: PlaceholderTable | undefined,
 ): PresentationImageConfig | undefined {
   const blip = pptxXmlDescendants(element, "blip")[0];
   const relationshipId = requiredRelationshipId(blip, partName, "embed");
@@ -432,14 +532,24 @@ function parseImage(
     );
   }
   const properties = requiredChild(element, "spPr", partName);
-  const xfrm = requiredChild(properties, "xfrm", partName);
+  const placeholderNode = placeholderElement(element, "nvPicPr");
+  const placeholderIndex = optionalInteger(pptxXmlAttribute(placeholderNode, "idx"), partName);
+  const inherited = placeholderNode
+    ? inheritedPlaceholder(inheritedTable, {
+        type: pptxXmlAttribute(placeholderNode, "type") || "obj",
+        ...(placeholderIndex === undefined ? {} : { index: placeholderIndex }),
+      })
+    : undefined;
+  const xfrm = inherited?.position
+    ? pptxXmlChild(properties, "xfrm")
+    : requiredChild(properties, "xfrm", partName);
   const cropElement = pptxXmlDescendants(pptxXmlChild(element, "blipFill"), "srcRect")[0];
   const crop = cropElement
     ? {
-        left: cropPercent(pptxXmlAttribute(cropElement, "l"), partName),
-        top: cropPercent(pptxXmlAttribute(cropElement, "t"), partName),
-        right: cropPercent(pptxXmlAttribute(cropElement, "r"), partName),
-        bottom: cropPercent(pptxXmlAttribute(cropElement, "b"), partName),
+        left: cropFraction(pptxXmlAttribute(cropElement, "l"), partName),
+        top: cropFraction(pptxXmlAttribute(cropElement, "t"), partName),
+        right: cropFraction(pptxXmlAttribute(cropElement, "r"), partName),
+        bottom: cropFraction(pptxXmlAttribute(cropElement, "b"), partName),
       }
     : undefined;
   const geometry = mapImageGeometry(
@@ -452,12 +562,15 @@ function parseImage(
     contentType: rasterContentType(relationship.partName),
     name,
     alt: description,
-    position: applyTransform(rawPositionFromXfrm(xfrm, partName), transform),
+    position: applyTransform(
+      xfrm ? rawPositionFromXfrm(xfrm, partName) : inherited!.position!,
+      transform,
+    ),
     fit: crop ? "cover" : "contain",
     geometry,
-    rotation: rotationFromXfrm(xfrm, partName),
-    flipHorizontal: booleanAttribute(xfrm, "flipH"),
-    flipVertical: booleanAttribute(xfrm, "flipV"),
+    rotation: xfrm ? rotationFromXfrm(xfrm, partName) : (inherited?.rotation ?? 0),
+    flipHorizontal: xfrm ? booleanAttribute(xfrm, "flipH") : false,
+    flipVertical: xfrm ? booleanAttribute(xfrm, "flipV") : false,
     lockAspectRatio: booleanAttribute(pptxXmlDescendants(element, "picLocks")[0], "noChangeAspect"),
     ...(crop ? { crop } : {}),
   };
@@ -474,11 +587,19 @@ function rasterContentType(
   return "image/webp";
 }
 
-function cropPercent(value: string | undefined, partName: string): number {
+/** The editor can't show a crop, so only one too small to notice is accepted. */
+const LARGEST_UNNOTICED_CROP = 0.01;
+
+/** Reads one side's crop, stored in thousandths of a percent, as a share of the picture. */
+function cropFraction(value: string | undefined, partName: string): number {
   if (value === undefined) return 0;
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100_000) {
     throw pptxSecurity("Picture crop percentage is invalid", "invalid-package", partName);
   }
-  return parsed / 1_000;
+  const fraction = parsed / 100_000;
+  if (fraction > LARGEST_UNNOTICED_CROP) {
+    throw pptxSecurity("Cropped pictures are not supported", "invalid-package", partName);
+  }
+  return fraction;
 }

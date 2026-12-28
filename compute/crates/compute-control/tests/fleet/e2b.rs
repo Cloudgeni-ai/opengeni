@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
 use bytes::Bytes;
+use compute_control::e2b::lifecycle::State;
 use compute_control::e2b::{self, Front, Settings, Template};
 use compute_control::store::{MemoryStore, Store as _};
 use compute_guest::{ENVD_PORT, GATEWAY_PORT, gateway as guest_gateway};
@@ -22,7 +25,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
 use crate::support::{
     Act, FakeHost, Fleet, GuestStream, KEY, OTHER_KEY, TEAM, captured_from, host_status,
-    sandbox_status, until,
+    sandbox_status, steady, until,
 };
 
 /// What the fake guest saw.
@@ -236,6 +239,15 @@ impl Door {
 
     /// A front door with `settings`, but a quick sweeper and short pauses.
     async fn start_with(fleet: &Fleet, settings: Settings) -> Self {
+        let door = Self::start_without_sweeper(fleet, settings).await;
+        tokio::spawn(e2b::ops::sweep(Arc::clone(&door.front)));
+        door
+    }
+
+    /// A front door with `settings` and short pauses whose sweeper never
+    /// runs, for tests that do its work themselves: a running one may join
+    /// a pause under way, and its save may land after the pause is answered.
+    async fn start_without_sweeper(fleet: &Fleet, settings: Settings) -> Self {
         let settings = Settings {
             pause_within: Duration::from_secs(5),
             sweep_every: Duration::from_millis(100),
@@ -249,7 +261,6 @@ impl Door {
         let address = listener.local_addr().unwrap();
         let router = e2b::router(Arc::clone(&front));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        tokio::spawn(e2b::ops::sweep(Arc::clone(&front)));
         Self {
             address,
             front,
@@ -303,14 +314,29 @@ impl Door {
             .header("e2b-sandbox-port", port.to_string())
     }
 
+    /// A request to envd in `sandbox`, as its create answered, with its
+    /// access token.
+    fn envd(&self, sandbox: &Value, path: &str) -> reqwest::RequestBuilder {
+        let id = sandbox["sandboxID"].as_str().unwrap();
+        let token = sandbox["envdAccessToken"].as_str().unwrap();
+        self.traffic(id, ENVD_PORT, path)
+            .header("x-access-token", token)
+    }
+
     async fn text(&self, request: reqwest::RequestBuilder) -> (u16, String) {
         let response = request.send().await.unwrap();
         (response.status().as_u16(), response.text().await.unwrap())
     }
 }
 
+/// What the fake envd answers a request with `sandbox`'s access token.
+fn envd_answer(sandbox: &Value) -> String {
+    let token = sandbox["envdAccessToken"].as_str().unwrap();
+    format!("port {ENVD_PORT} token {token}")
+}
+
 async fn fleet_with_guest() -> (Fleet, FakeHost, Arc<Mutex<Levels>>, Arc<Seen>, Door) {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (host, levels) = host(&fleet, &seen).await;
     let door = Door::start(&fleet).await;
@@ -322,7 +348,7 @@ async fn fleet_with_guest() -> (Fleet, FakeHost, Arc<Mutex<Levels>>, Arc<Seen>, 
 /// image.
 #[tokio::test]
 async fn a_template_with_a_disk_size_gives_its_sandboxes_that_disk() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (host, _levels) = host(&fleet, &seen).await;
     let mut settings = Settings::default();
@@ -368,7 +394,7 @@ async fn a_template_with_a_disk_size_gives_its_sandboxes_that_disk() {
 /// one of its sandboxes guarantees the sandboxes started from it the same.
 #[tokio::test]
 async fn a_template_and_its_snapshots_guarantee_what_it_names() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (host, _levels) = host(&fleet, &seen).await;
     let mut settings = Settings::default();
@@ -444,6 +470,7 @@ async fn a_template_and_its_snapshots_guarantee_what_it_names() {
 #[tokio::test]
 async fn an_e2b_create_reaches_the_offers_its_team_is_given() {
     let fleet = Fleet::start_with(None, |settings| {
+        steady(settings);
         settings.reach = BTreeMap::from([(
             TEAM.to_owned(),
             BTreeSet::from(["builds".to_owned(), "previews".to_owned()]),
@@ -490,6 +517,7 @@ async fn an_e2b_create_reaches_the_offers_its_team_is_given() {
 #[tokio::test]
 async fn only_e2b_sandboxes_that_pause_at_their_timeout_sleep_or_are_checkpointed() {
     let fleet = Fleet::start_with(None, |settings| {
+        steady(settings);
         settings.sleep.checkpoint_every_ms = Some(600_000);
     })
     .await;
@@ -628,7 +656,7 @@ async fn a_pause_completes_at_saved_and_connect_resumes() {
         .await;
     assert_eq!(status, 409);
     // Traffic does not wake a paused sandbox without auto-resume.
-    let (status, body) = door.text(door.traffic(&id, ENVD_PORT, "/health")).await;
+    let (status, body) = door.text(door.envd(&sandbox, "/health")).await;
     assert_eq!(status, 502, "{body}");
     assert!(body.contains("The sandbox was not found"), "{body}");
 
@@ -726,24 +754,13 @@ async fn creates_refuse_what_is_not_offered() {
 async fn envd_starting_again_is_answered_as_transitioning() {
     let (_fleet, _host, _levels, seen, door) = fleet_with_guest().await;
     let sandbox = door.create(json!({"templateID": "base"})).await;
-    let id = sandbox["sandboxID"].as_str().unwrap().to_owned();
     seen.envd_down.store(true, Ordering::SeqCst);
-    let (status, body) = door
-        .text(
-            door.traffic(&id, ENVD_PORT, "/health")
-                .header("x-access-token", "t"),
-        )
-        .await;
+    let (status, body) = door.text(door.envd(&sandbox, "/health")).await;
     assert_eq!(status, 503, "{body}");
     assert!(body.contains("still transitioning"), "{body}");
     seen.envd_down.store(false, Ordering::SeqCst);
-    let (status, body) = door
-        .text(
-            door.traffic(&id, ENVD_PORT, "/health")
-                .header("x-access-token", "t"),
-        )
-        .await;
-    assert_eq!((status, body.as_str()), (200, "port 49983 token t"));
+    let (status, body) = door.text(door.envd(&sandbox, "/health")).await;
+    assert_eq!((status, body), (200, envd_answer(&sandbox)));
 }
 
 #[tokio::test]
@@ -752,13 +769,8 @@ async fn traffic_reaches_guest_ports_over_kept_streams() {
     let sandbox = door.create(json!({"templateID": "base"})).await;
     let id = sandbox["sandboxID"].as_str().unwrap().to_owned();
     for _ in 0..3 {
-        let (status, body) = door
-            .text(
-                door.traffic(&id, ENVD_PORT, "/health")
-                    .header("x-access-token", "t"),
-            )
-            .await;
-        assert_eq!((status, body.as_str()), (200, "port 49983 token t"));
+        let (status, body) = door.text(door.envd(&sandbox, "/health")).await;
+        assert_eq!((status, body), (200, envd_answer(&sandbox)));
     }
     // One stream carried all three.
     assert_eq!(seen.dials.lock().unwrap()[&ENVD_PORT], 1);
@@ -819,8 +831,8 @@ async fn user_ports_need_the_traffic_token_when_public_traffic_is_off() {
         )
         .await;
     assert_eq!(status, 200);
-    // envd checks its own token, so its port needs none.
-    let (status, _) = door.text(door.traffic(&id, ENVD_PORT, "/")).await;
+    // envd's port takes envd's own token instead.
+    let (status, _) = door.text(door.envd(&sandbox, "/")).await;
     assert_eq!(status, 200);
 
     // A request without the token does not resume a paused sandbox.
@@ -849,14 +861,100 @@ async fn traffic_resumes_a_paused_sandbox_with_auto_resume() {
         .post(&format!("/sandboxes/{id}/pause"), json!({}))
         .await;
     assert_eq!(status, 204);
-    let (status, body) = door.text(door.traffic(&id, ENVD_PORT, "/health")).await;
-    assert_eq!((status, body.as_str()), (200, "port 49983 token "));
+    let (status, body) = door.text(door.envd(&sandbox, "/health")).await;
+    assert_eq!((status, body), (200, envd_answer(&sandbox)));
     let (_, detail) = door.get(&format!("/sandboxes/{id}")).await;
     assert_eq!(detail["state"], "running");
     assert_eq!(
         levels.lock().unwrap().at[&id.parse::<Id>().unwrap()],
         LevelName::Running
     );
+    // Its other ports are public, so any request to one resumes it too.
+    let (status, _) = door
+        .post(&format!("/sandboxes/{id}/pause"), json!({}))
+        .await;
+    assert_eq!(status, 204);
+    let (status, _) = door.text(door.traffic(&id, 8080, "/")).await;
+    assert_eq!(status, 200);
+    let (_, detail) = door.get(&format!("/sandboxes/{id}")).await;
+    assert_eq!(detail["state"], "running");
+}
+
+/// envd's port takes the sandbox's access token, or a file URL signed with
+/// it, before a paused sandbox is resumed. A health check and a preflight
+/// need no token, and leave the sandbox as it is.
+#[tokio::test]
+async fn envds_port_resumes_a_paused_sandbox_only_for_its_access_token() {
+    let (_fleet, _host, levels, seen, door) = fleet_with_guest().await;
+    let sandbox = door
+        .create(json!({"templateID": "base", "autoPause": true, "autoResume": {"enabled": true}}))
+        .await;
+    let id = sandbox["sandboxID"].as_str().unwrap().to_owned();
+    let token = sandbox["envdAccessToken"].as_str().unwrap();
+    let level = || levels.lock().unwrap().at[&id.parse::<Id>().unwrap()];
+    // Running, a health check without the token says so.
+    let (status, _) = door.text(door.traffic(&id, ENVD_PORT, "/health")).await;
+    assert_eq!(status, 204);
+    let (status, _) = door
+        .post(&format!("/sandboxes/{id}/pause"), json!({}))
+        .await;
+    assert_eq!(status, 204);
+    let dialed = || seen.dials.lock().unwrap().get(&ENVD_PORT).copied();
+    let before = dialed();
+
+    for path in ["/", "/files?path=/a", "/files?path=/a&signature=v1_wrong"] {
+        let plain = door.traffic(&id, ENVD_PORT, path);
+        let wrong = door
+            .traffic(&id, ENVD_PORT, path)
+            .header("x-access-token", "wrong");
+        for request in [plain, wrong] {
+            let (status, body) = door.text(request).await;
+            assert_eq!(status, 401, "{path}: {body}");
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(body["code"], 401, "{path}: {body}");
+            assert_eq!(level(), LevelName::Saved, "{path}");
+        }
+    }
+    let (status, body) = door.text(door.traffic(&id, ENVD_PORT, "/health")).await;
+    assert_eq!(status, 502, "{body}");
+    let answer = door
+        .http
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("http://{}/process.Process/List", door.address),
+        )
+        .header("e2b-sandbox-id", &id)
+        .header("e2b-sandbox-port", ENVD_PORT.to_string())
+        .header("origin", "https://app.example")
+        .header("access-control-request-method", "POST")
+        .header("access-control-request-headers", "x-access-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 204);
+    assert_eq!(answer.headers()["access-control-allow-origin"], "*");
+    assert_eq!(answer.headers()["access-control-allow-methods"], "POST");
+    assert_eq!(
+        answer.headers()["access-control-allow-headers"],
+        "x-access-token"
+    );
+    assert_eq!(level(), LevelName::Saved);
+    assert_eq!(dialed(), before, "nothing reached the guest");
+    let (_, detail) = door.get(&format!("/sandboxes/{id}")).await;
+    assert_eq!(detail["state"], "paused");
+
+    // A file URL signed with the token resumes it, as the token does.
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("/a:read::{token}").as_bytes(),
+    );
+    let signature = format!("v1_{}", STANDARD_NO_PAD.encode(digest));
+    let request = door
+        .traffic(&id, ENVD_PORT, "/files")
+        .query(&[("path", "/a"), ("signature", &signature)]);
+    let (status, body) = door.text(request).await;
+    assert_eq!((status, body.as_str()), (200, "port 49983 token "));
+    assert_eq!(level(), LevelName::Running);
 }
 
 #[tokio::test]
@@ -869,7 +967,7 @@ async fn an_open_stream_holds_its_sandbox_until_it_ends_and_a_pause_cuts_it() {
     // A stream read for a while, then dropped, as a background command
     // started and left behind.
     let mut response = door
-        .traffic(&id, ENVD_PORT, "/stream")
+        .envd(&sandbox, "/stream")
         .header("content-type", "application/connect+json")
         .send()
         .await
@@ -905,7 +1003,7 @@ async fn an_open_stream_holds_its_sandbox_until_it_ends_and_a_pause_cuts_it() {
 
     // A pause ends a stream that is still open.
     let mut response = door
-        .traffic(&id, ENVD_PORT, "/stream")
+        .envd(&sandbox, "/stream")
         .header("content-type", "application/connect+json")
         .send()
         .await
@@ -961,7 +1059,7 @@ async fn each_replica_holds_a_sandbox_for_its_own_streams() {
     let mut streams = Vec::new();
     for door in [&a, &b] {
         let mut response = door
-            .traffic(&id, ENVD_PORT, "/stream")
+            .envd(&sandbox, "/stream")
             .header("content-type", "application/connect+json")
             .send()
             .await
@@ -1044,7 +1142,7 @@ async fn timeouts_kill_or_pause() {
 /// still applies a later timeout: every round reads past them.
 #[tokio::test]
 async fn pauses_that_cannot_finish_do_not_hold_up_later_timeouts() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (_host, levels) = host(&fleet, &seen).await;
     let mut settings = Settings::default();
@@ -1147,7 +1245,9 @@ async fn a_request_whose_connect_outlasts_a_pause_leaves_it_paused() {
 /// sandbox.
 #[tokio::test]
 async fn pause_work_from_before_a_resume_leaves_the_sandbox_running() {
-    let (fleet, _host, levels, _seen, door) = fleet_with_guest().await;
+    let fleet = Fleet::start().await;
+    let (_host, levels) = host(&fleet, &Arc::new(Seen::default())).await;
+    let door = Door::start_without_sweeper(&fleet, Settings::default()).await;
     let sandbox = door
         .create(json!({"templateID": "base", "autoPause": true}))
         .await;
@@ -1189,7 +1289,9 @@ async fn pause_work_from_before_a_resume_leaves_the_sandbox_running() {
 /// ones kept saved are left alone.
 #[tokio::test]
 async fn paused_sandboxes_found_awake_are_paused_again() {
-    let (fleet, _host, levels, _seen, door) = fleet_with_guest().await;
+    let fleet = Fleet::start().await;
+    let (_host, levels) = host(&fleet, &Arc::new(Seen::default())).await;
+    let door = Door::start_without_sweeper(&fleet, Settings::default()).await;
     let saves = |levels: &Arc<Mutex<Levels>>| {
         let levels = levels.lock().unwrap();
         levels
@@ -1213,21 +1315,36 @@ async fn paused_sandboxes_found_awake_are_paused_again() {
     for id in &ids[..2] {
         levels.lock().unwrap().at.insert(*id, LevelName::Running);
     }
+    let states = async || {
+        let mut states = Vec::new();
+        for id in &ids {
+            let row = fleet.store.lifecycle(*id).await.unwrap().unwrap();
+            states.push(row.record.state);
+        }
+        states
+    };
+    // A check finds those two, and only them.
+    e2b::ops::check_paused(&door.front).await;
+    assert_eq!(
+        states().await,
+        [State::Pausing, State::Pausing, State::Paused]
+    );
+    e2b::ops::sweep_round(&door.front).await;
     until(
         Duration::from_secs(10),
         "the awake ones are paused again",
-        async || {
-            let levels = levels.lock().unwrap();
-            ids.iter().all(|id| levels.at[id] == LevelName::Saved)
-        },
+        async || states().await == [State::Paused; 3],
     )
     .await;
-    // Over several more checks, nothing else is saved again.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Over several more checks, nothing is paused again.
+    for _ in 0..3 {
+        e2b::ops::check_paused(&door.front).await;
+        assert_eq!(states().await, [State::Paused; 3]);
+    }
     assert_eq!(saves(&levels), before + 2);
+    let levels = levels.lock().unwrap();
     for id in &ids {
-        let row = fleet.store.lifecycle(*id).await.unwrap().unwrap();
-        assert_eq!(row.record.state, e2b::lifecycle::State::Paused);
+        assert_eq!(levels.at[id], LevelName::Saved);
     }
 }
 
@@ -1356,7 +1473,7 @@ async fn a_sweep_of_a_record_read_before_the_timeout_moved_changes_nothing() {
 /// reaches them.
 #[tokio::test]
 async fn the_front_door_serves_https_for_the_api_and_sandbox_host_names() {
-    let fleet = Fleet::start().await;
+    let fleet = Fleet::start_with(None, steady).await;
     let seen = Arc::new(Seen::default());
     let (_host, _levels) = host(&fleet, &seen).await;
     let certified =
@@ -1525,7 +1642,7 @@ async fn a_filesystem_snapshot_is_a_template_creates_start_from() {
 async fn an_e2b_create_waits_for_its_image_before_its_deadline_starts() {
     const SOURCE: &str = "registry.example/sandbox@sha256:\
         00000000000000000000000000000000000000000000000000000000000000ab";
-    let fleet = Fleet::start_with_sources(&[("sandbox", SOURCE)], |_| {}).await;
+    let fleet = Fleet::start_with_sources(&[("sandbox", SOURCE)], steady).await;
     let mut settings = Settings::default();
     settings.templates.insert(
         "sandbox".into(),

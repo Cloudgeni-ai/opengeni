@@ -6,8 +6,9 @@ import {
   type SessionRemovedRepository,
 } from "@opengeni/contracts";
 import { and, desc, eq, inArray, like, or } from "drizzle-orm";
-import { type Database, withRlsContext, withWorkspaceRls } from "./database";
+import { type Database, withRlsContext, withWorkspaceRls, readInRlsContext } from "./database";
 import * as schema from "./schema";
+import { personsDeclineWordsByEvent } from "./sessions/approval-decisions";
 
 /**
  * Approval ids of requests the personal GitHub gateway held for a person's
@@ -113,6 +114,8 @@ export type GitHubGatewayApproval = {
   status: string;
   title: string | null;
   reviewArguments: string | null;
+  /** What the person wrote when they declined it, where decision cards are on. */
+  declinedSaying?: string;
 };
 
 /** Gateway requests of one turn that asked for a decision, oldest first. */
@@ -120,7 +123,7 @@ export async function listTurnGitHubGatewayApprovals(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
 ): Promise<GitHubGatewayApproval[]> {
-  return await withRlsContext(db, input, async (scoped) => {
+  return await readInRlsContext(db, input, async (scoped) => {
     const rows = await scoped
       .select({
         approvalId: schema.connectorActionRequests.approvalId,
@@ -129,6 +132,7 @@ export async function listTurnGitHubGatewayApprovals(
         status: schema.connectorActionRequests.status,
         reviewContext: schema.connectorActionRequests.reviewContext,
         reviewArguments: schema.connectorActionRequests.reviewArguments,
+        decisionEventId: schema.connectorActionRequests.decisionEventId,
       })
       .from(schema.connectorActionRequests)
       .where(
@@ -144,8 +148,14 @@ export async function listTurnGitHubGatewayApprovals(
       .orderBy(desc(schema.connectorActionRequests.createdAt))
       .limit(128);
     rows.reverse();
+    const declined = await personsDeclineWordsByEvent(
+      scoped,
+      input.workspaceId,
+      rows.map((row) => (row.status === "rejected" ? row.decisionEventId : null)),
+    );
     return rows.map((row) => {
       const context = row.reviewContext as { title?: unknown } | null;
+      const declinedSaying = row.decisionEventId ? declined.get(row.decisionEventId) : undefined;
       return {
         approvalId: row.approvalId,
         requestId: row.requestId,
@@ -153,6 +163,7 @@ export async function listTurnGitHubGatewayApprovals(
         status: row.status,
         title: typeof context?.title === "string" ? context.title : null,
         reviewArguments: row.reviewArguments,
+        ...(declinedSaying ? { declinedSaying } : {}),
       };
     });
   });

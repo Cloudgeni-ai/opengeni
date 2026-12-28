@@ -5,8 +5,9 @@ import type {
   AppPackageProblem,
   AppPackageSkill,
 } from "@opengeni/contracts";
-import { readSkill, type ApiRouteDeps } from "@opengeni/core";
+import { readSkill, requireVisibleScheduledTask, type ApiRouteDeps } from "@opengeni/core";
 import { getAppPackageInstall, getScheduledTask, type AppPackageInstall } from "@opengeni/db";
+import { HTTPException } from "hono/http-exception";
 import { reason } from "./errors";
 
 /**
@@ -55,7 +56,17 @@ export async function exportPackageExtras(
     let task: Awaited<ReturnType<typeof getScheduledTask>>;
     try {
       task = await getScheduledTask(deps.db, grant.workspaceId, link.taskId);
+      if (task?.visibility === "private")
+        task = await requireVisibleScheduledTask(deps.db, grant, link.taskId);
     } catch (error) {
+      if (error instanceof HTTPException && error.status === 404) {
+        notExported.push({
+          part: "automation",
+          name: link.name,
+          reason: "Its owner made it visible only to them",
+        });
+        continue;
+      }
       notExported.push({
         part: "automation",
         name: link.name,

@@ -79,12 +79,21 @@ e2e(
       await act(id, { type: "viewport_reset" });
       expect(await pointerOf(driver, id)).toBe(DESKTOP);
 
-      await act(id, { type: "viewport", width: 390, height: 844, mobile: true });
+      const mobile = { type: "viewport", width: 390, height: 844, mobile: true } as const;
+      await act(id, mobile);
       expect(await pointerOf(driver, id)).toBe(TOUCH);
 
-      // A tab that opens while the mobile size applies is a touch screen too.
+      // A size set for one tab is that tab's own: a new tab keeps the mouse.
       const opened = (await driver.openTarget(page)).target.id;
+      expect(await pointerOf(driver, opened)).toBe(DESKTOP);
+
+      // A mobile size fitted to the viewer applies to tabs opened after it. The
+      // tab is shown first: Chrome tells a hidden page of no such change.
+      await act(opened, { type: "activate" });
+      await act(opened, { ...mobile, mode: "fit" });
       expect(await pointerOf(driver, opened)).toBe(TOUCH);
+      const inherited = (await driver.openTarget(page)).target.id;
+      expect(await pointerOf(driver, inherited)).toBe(TOUCH);
     } finally {
       await driver.close();
       await rm(directory, { recursive: true, force: true });

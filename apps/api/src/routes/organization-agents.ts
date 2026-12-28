@@ -91,6 +91,7 @@ import {
   type ErrorCode,
   type OrgAgentDefinition as OrgAgentDefinitionValue,
   type OrgAgentPublishOperation,
+  type OrganizationWorkspaceScope,
   type Permission,
 } from "@opengeni/contracts";
 import {
@@ -99,6 +100,7 @@ import {
   captureOrgAgentToolCatalog,
   controlHumanSessionWorkstream,
   createSessionForRequestWithOutcome,
+  credentialWorkspaceLimit,
   hasPermission,
   ClassifiedRefusal,
   listOrgToolServerToolsByKey,
@@ -106,6 +108,7 @@ import {
   organizationWorkspaceInScope,
   requireAccessContext,
   requireAccessGrant,
+  requireReachWithinLimit,
   resolveWorkspaceCatalogSettings,
   workflowIdForSession,
   type AccountScopedApiKeyWorkspaceAuthority,
@@ -245,6 +248,8 @@ type Caller = {
   organizationId: string;
   context: AccessContext;
   apiKey: AccountScopedApiKeyWorkspaceAuthority | null;
+  /** The workspaces the caller's key or agent is limited to; `all` when it isn't. */
+  limit: OrganizationWorkspaceScope;
   /** A person's Console access (console-roles.ts); null for an API key. */
   access: Exclude<ConsoleAccessLevel, "none"> | null;
   actor: OrgAgentActor;
@@ -273,6 +278,7 @@ export async function authorizeOrgAgentsCaller(
   if (!orgAgentsEnabledForAccount(deps.settings, organizationId)) throw agentNotFound();
   const apiKey = accountScopedApiKeyWorkspaceAuthority(context);
   const actor = { subjectId: context.subjectId, label: context.subjectLabel ?? null };
+  const limit = credentialWorkspaceLimit(context);
   if (apiKey) {
     if (apiKey.accountId !== organizationId) {
       throw new HTTPException(403, { message: "organization key is for another organization" });
@@ -282,13 +288,13 @@ export async function authorizeOrgAgentsCaller(
         throw new MissingPermissionRefusal(permission);
       }
     }
-    return { organizationId, context, apiKey, access: null, actor };
+    return { organizationId, context, apiKey, limit, access: null, actor };
   }
   const access = await resolveConsoleAccess(deps, context, organizationId);
   if (access === "none" || !consoleAccessCovers(access, people)) {
     throw consoleRoleRefusal(access === "none" ? "viewer" : people);
   }
-  return { organizationId, context, apiKey: null, access, actor };
+  return { organizationId, context, apiKey: null, limit, access, actor };
 }
 
 async function orgCaller(
@@ -357,10 +363,13 @@ function requireOwner(caller: Caller): void {
 /**
  * Tool server writes and moving running chats reach every workspace of the
  * organization, so an organization key limited to selected workspaces is
- * refused (people are covered by their Console role).
+ * refused, and so is an agent or personal key limited to some (a person is
+ * covered by their Console role).
  */
-function requireAllWorkspacesKey(caller: Caller, change: string): void {
-  if (caller.apiKey && caller.apiKey.workspaceScope.kind !== "all") {
+function requireAllWorkspaces(caller: Caller, change: string): void {
+  if (!caller.apiKey) {
+    requireReachWithinLimit(caller.limit, null, change);
+  } else if (workspaceLimited(caller)) {
     throw httpError(
       403,
       "organization_key_workspace_limited",
@@ -370,16 +379,16 @@ function requireAllWorkspacesKey(caller: Caller, change: string): void {
 }
 
 function inScope(caller: Caller, workspaceId: string): boolean {
-  return !caller.apiKey || organizationWorkspaceInScope(caller.apiKey.workspaceScope, workspaceId);
+  return organizationWorkspaceInScope(caller.limit, workspaceId);
 }
 
-/** Whether the caller is an organization key limited to selected workspaces. */
+/** Whether the caller's key or agent is limited to selected workspaces. */
 function workspaceLimited(caller: Caller): boolean {
-  return !!caller.apiKey && caller.apiKey.workspaceScope.kind !== "all";
+  return caller.limit.kind !== "all";
 }
 
 /**
- * An agent as the caller may see it: a workspace-limited organization key
+ * An agent as the caller may see it: a workspace-limited key or agent
  * sees only the workspaces in its scope in `workspaceIds`.
  */
 function agentForCaller<T extends { workspaceIds: string[] } | null | undefined>(
@@ -646,7 +655,7 @@ export function registerOrganizationAgentRoutes(app: Hono, deps: ApiRouteDeps): 
 
   app.post(`${base}/tool-servers`, async (c) => {
     const caller = await orgCaller(c, deps, ["agents:manage"], "full");
-    requireAllWorkspacesKey(caller, "A tool server");
+    requireAllWorkspaces(caller, "A tool server");
     const request = await parseRequestJson(c, CreateOrgToolServerRequest);
     const toolServer = await mapped(() =>
       createOrgToolServer(deps.db, {
@@ -674,7 +683,7 @@ export function registerOrganizationAgentRoutes(app: Hono, deps: ApiRouteDeps): 
 
   app.patch(`${base}/tool-servers/:key`, async (c) => {
     const caller = await orgCaller(c, deps, ["agents:manage"], "full");
-    requireAllWorkspacesKey(caller, "A tool server");
+    requireAllWorkspaces(caller, "A tool server");
     const key = toolServerKey(c);
     const request = await parseRequestJson(c, UpdateOrgToolServerRequest);
     const toolServer = await mapped(() =>
@@ -691,7 +700,7 @@ export function registerOrganizationAgentRoutes(app: Hono, deps: ApiRouteDeps): 
 
   app.delete(`${base}/tool-servers/:key`, async (c) => {
     const caller = await orgCaller(c, deps, ["agents:manage"], "full");
-    requireAllWorkspacesKey(caller, "A tool server");
+    requireAllWorkspaces(caller, "A tool server");
     const key = toolServerKey(c);
     const expected = c.req.query("expectedVersion");
     const expectedVersion = expected === undefined ? undefined : PositiveInt.safeParse(expected);
@@ -814,7 +823,7 @@ export function registerOrganizationAgentRoutes(app: Hono, deps: ApiRouteDeps): 
     const request = ApplyOrgAgentRequest.parse(await parseRequestJson(c, ApplyOrgAgentRequest));
     const { publish, moveRunningChats, dryRun, expectedVersion, ...rest } = request;
     if (publish && moveRunningChats && !dryRun) {
-      requireAllWorkspacesKey(caller, "Moving running chats");
+      requireAllWorkspaces(caller, "Moving running chats");
     }
     const definition = OrgAgentDefinition.parse(rest);
     const toolCatalog = dryRun
@@ -933,7 +942,7 @@ export function registerOrganizationAgentRoutes(app: Hono, deps: ApiRouteDeps): 
     const agentId = uuidParam(c, "agentId");
     await requireEditableByCaller(deps, caller, agentId);
     const request = PublishOrgAgentRequest.parse(await parseRequestJson(c, PublishOrgAgentRequest));
-    if (request.moveRunningChats) requireAllWorkspacesKey(caller, "Moving running chats");
+    if (request.moveRunningChats) requireAllWorkspaces(caller, "Moving running chats");
     const result = await mapped(() =>
       publishOrgAgent(deps.db, {
         accountId: caller.organizationId,

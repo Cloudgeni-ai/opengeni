@@ -7,6 +7,7 @@ import {
   noticeIsResolvedApproval,
   noticeTone,
   recordedWaitSummaryText,
+  useOpenDecisionCard,
 } from "@opengeni/react/timeline-model";
 import { useState } from "react";
 import { ActivityIndicator, Linking, Pressable, Text, View } from "react-native";
@@ -71,6 +72,52 @@ export function AutomationRunRow({
   );
 }
 
+/** A decision card the agent put in someone's inbox or took back: one quiet
+ * line that leads to the card. As on web. */
+function DecisionCardRow({
+  item,
+  cardId,
+}: {
+  item: Extract<TimelineItem, { kind: "notice" }>;
+  cardId: string;
+}) {
+  const theme = useNativeTimelineTheme();
+  const open = useOpenDecisionCard(cardId);
+  return (
+    <Pressable
+      disabled={!open}
+      hitSlop={TEXT_CONTROL_SLOP}
+      accessibilityRole={open ? "link" : "text"}
+      accessibilityLabel={item.text}
+      onPress={open}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "flex-start",
+        justifyContent: "center",
+        gap: 6,
+        paddingHorizontal: 12,
+        opacity: pressed ? 0.6 : 1,
+      })}
+    >
+      <Icon scaleWithText name="inbox" size={14} color={theme.colors["fg-subtle"]} />
+      <LabelText
+        lines={2}
+        style={{
+          ...fontStyle(theme),
+          flexShrink: 1,
+          fontSize: theme.size.sm,
+          color: theme.colors["fg-muted"],
+        }}
+      >
+        {item.text}
+      </LabelText>
+      {open ? (
+        <Icon scaleWithText name="chevron-right" size={14} color={theme.colors["fg-subtle"]} />
+      ) : null}
+    </Pressable>
+  );
+}
+
 export function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notice" }> }) {
   const theme = useNativeTimelineTheme();
   const t = useOpenGeniText();
@@ -80,6 +127,7 @@ export function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notic
   if (item.allowance) return <NativeAllowanceExhaustedRow refusal={item.allowance} />;
   if (item.sessionUsageLimit) return <NativeSessionUsageLimitRow stop={item.sessionUsageLimit} />;
   if (item.learningRefusal) return <NativeLearningRefusalRow refusal={item.learningRefusal} />;
+  if (item.decisionCard) return <DecisionCardRow item={item} cardId={item.decisionCard.cardId} />;
   if (item.refusedUpdate) return <NativeRefusedUpdateRow update={item.refusedUpdate} />;
   // An agent's own wait is ordinary progress, not a warning: a quiet line that
   // discloses the reason, as on web. So is an attempt a Retry reopened: the
@@ -261,21 +309,33 @@ export function OlderHistoryRow({ loading, onPress }: { loading: boolean; onPres
   const m = useNativeTimelineMessages();
   return (
     <View style={{ alignItems: "center", paddingVertical: 8 }}>
+      {/* The words keep their room under the spinner, so loading never moves the messages below. */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityElementsHidden={loading}
+        importantForAccessibility={loading ? "no-hide-descendants" : "auto"}
+        disabled={loading}
+        hitSlop={TEXT_CONTROL_SLOP}
+        onPress={onPress}
+        style={{ opacity: loading ? 0 : 1 }}
+      >
+        <Text
+          style={{
+            ...fontStyle(theme, 500),
+            fontSize: theme.size.sm,
+            color: theme.colors["fg-muted"],
+          }}
+        >
+          {t("native.timeline.messageTimeline.loadEarlierMessages")}
+        </Text>
+      </Pressable>
       {loading ? (
-        <ActivityIndicator color={theme.colors["fg-muted"]} accessibilityLabel={m.loadingEarlier} />
-      ) : (
-        <Pressable accessibilityRole="button" hitSlop={TEXT_CONTROL_SLOP} onPress={onPress}>
-          <Text
-            style={{
-              ...fontStyle(theme, 500),
-              fontSize: theme.size.sm,
-              color: theme.colors["fg-muted"],
-            }}
-          >
-            {t("native.timeline.messageTimeline.loadEarlierMessages")}
-          </Text>
-        </Pressable>
-      )}
+        <ActivityIndicator
+          color={theme.colors["fg-muted"]}
+          accessibilityLabel={m.loadingEarlier}
+          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}
+        />
+      ) : null}
     </View>
   );
 }

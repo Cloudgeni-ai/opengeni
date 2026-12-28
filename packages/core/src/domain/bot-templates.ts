@@ -25,14 +25,14 @@ import {
 } from "@opengeni/db";
 import type { AccessGrant } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
-import { hasPermission } from "../access";
 import {
+  type AgentViewer,
   agentEditableBy,
   agentManageableBy,
   agentViewerCanMakePrivate,
+  agentViewerForGrant,
   agentVisibleTo,
 } from "./agents";
-import { scheduledTaskViewerSubjectForGrant } from "./scheduled-task-audience";
 
 /**
  * Bot templates: the compatibility view of agents (docs/agents.md) for the
@@ -49,23 +49,15 @@ import { scheduledTaskViewerSubjectForGrant } from "./scheduled-task-audience";
  * instructions as its first message.
  */
 
-/**
- * Who reads a template: the person (null for a service), whether they
- * administer the workspace, and whether they may start chats there, which is
- * what saving and changing templates needs.
- */
-export type BotTemplateViewer = { subjectId: string | null; admin: boolean; contributor: boolean };
+/** Who reads a template; a template is an agent, so it is the same viewer. */
+export type BotTemplateViewer = AgentViewer;
 
 /** The person a grant reads templates as (or the person an agent acts for). */
 export async function botTemplateViewerForGrant(
   db: Database,
   grant: AccessGrant,
 ): Promise<BotTemplateViewer> {
-  return {
-    subjectId: await scheduledTaskViewerSubjectForGrant(db, grant),
-    admin: hasPermission(grant.permissions, "workspace:admin", grant.permissionMode),
-    contributor: hasPermission(grant.permissions, "sessions:create", grant.permissionMode),
-  };
+  return await agentViewerForGrant(db, grant);
 }
 
 /** A template's access for the viewer: `manage` when they may change it. */
@@ -170,7 +162,7 @@ export async function listBotTemplatesForViewer(
   const home = await homeOf(db, workspaceId);
   // The old gallery opens a template as composer text, in a chat not bound to
   // the agent, so it lists only agents made as templates.
-  return (await listAgents(db, home, { viewerSubjectId: viewer.subjectId, withContent: true }))
+  return (await listAgents(db, home, { viewerSubjectId: viewer.privateSubject, withContent: true }))
     .filter((agent) => agent.origin === "bot_template")
     .map((agent) => forViewer(viewer, agent));
 }
@@ -230,10 +222,13 @@ export async function updateBotTemplateForViewer(input: {
   templateId: string;
   viewer: BotTemplateViewer;
   request: ParsedUpdateBotTemplateRequest;
+  /** Throws when the caller's reach is too small for this agent. */
+  requireReach?: (agent: AgentRecord) => void;
 }): Promise<WorkspaceBotTemplate> {
   const { db, request, viewer, workspaceId } = input;
   const { home, agent } = await requireTemplate(db, workspaceId, input.templateId, viewer);
   requireManage(viewer, agent);
+  input.requireReach?.(agent);
   const makesPrivate = request.visibility === "private" && agent.visibility !== "private";
   if (makesPrivate && !botTemplateViewerCanMakePrivate(viewer, agent)) {
     throw new HTTPException(agent.createdBySubjectId === null ? 422 : 403, {
@@ -305,6 +300,8 @@ export async function deleteBotTemplateForViewer(input: {
   workspaceId: string;
   templateId: string;
   viewer: BotTemplateViewer;
+  /** Throws when the caller's reach is too small for this agent. */
+  requireReach?: (agent: AgentRecord) => void;
 }): Promise<void> {
   const { home, agent } = await requireTemplate(
     input.db,
@@ -313,6 +310,7 @@ export async function deleteBotTemplateForViewer(input: {
     input.viewer,
   );
   requireOwnerOrAdmin(input.viewer, agent);
+  input.requireReach?.(agent);
   const deleted = await deleteAgent(input.db, home, agent.id, (current) =>
     agentManageableBy(input.viewer, current),
   ).catch((error: unknown) => editRefused(error, MANAGE_REFUSED));

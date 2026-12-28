@@ -32,6 +32,12 @@ export function gmailRetryAfter(value: string | null): number | undefined {
     : undefined;
 }
 
+/** Whether a change answered with this status may still have been made. A 408
+ * is no refusal: a gateway also sends it after passing the change on. */
+export function gmailOutcomeUncertain(status: number): boolean {
+  return status >= 500 || status === 408;
+}
+
 export function gmailProviderError(status: number, payload: unknown): string {
   const reason = gmailProviderReason(payload);
   const explanation =

@@ -1,5 +1,6 @@
 import { formatMoneyMicros } from "@opengeni/react/app/lib/format";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
+import type { CardVerificationClient } from "@opengeni/react/app/lib/card-verification";
 import type { BillingSummary } from "@opengeni/react/app/types";
 import { CreditScopeDetails } from "@/components/credits/credit-scope-details";
 import { PromotionReviewNotice } from "@/components/promotion-review-notice";
@@ -29,15 +30,19 @@ export function OrganizationCreditBalance({
   hasError,
   showPlanCredit = false,
   supportEmail,
+  client,
 }: {
   billing: BillingSummary | null;
   canReadBilling: boolean;
   hasAccount: boolean;
   loading: boolean;
+  /** The caller shows the failed read; without a balance this shows nothing. */
   hasError: boolean;
   /** Only true after the enabled subscription catalog has been read. */
   showPlanCredit?: boolean;
   supportEmail?: string | undefined;
+  /** Lets the hold notice offer the card that lifts it. */
+  client?: CardVerificationClient | undefined;
 }) {
   const showPurchasePrompts = useShowPurchasePrompts();
   const balance = billing?.balance;
@@ -49,6 +54,7 @@ export function OrganizationCreditBalance({
             decision={balance.promotionDecision}
             accountId={balance.accountId}
             supportEmail={supportEmail}
+            client={client}
           />
         ) : null}
         {(balance.heldCreditMicros ?? 0) > 0 ? (
@@ -60,19 +66,17 @@ export function OrganizationCreditBalance({
       </div>
     ) : null;
   const isNegative = balance !== undefined && balance.balanceMicros < 0;
+  const denied = !canReadBilling || !hasAccount;
+  // The failed read is explained, with Try again, by the error beside this.
+  if (!balance && hasError && !denied) return null;
   if (!balance) {
     return (
-      <p
-        role={loading && !hasError ? "status" : undefined}
-        className="py-4 text-sm leading-5 text-fg-muted"
-      >
-        {!canReadBilling || !hasAccount
+      <p role={loading ? "status" : undefined} className="py-4 text-sm leading-5 text-fg-muted">
+        {denied
           ? "You don't have permission to view billing."
-          : hasError
-            ? "Couldn't load your balance."
-            : loading
-              ? "Loading balance…"
-              : "The balance isn't available on this deployment."}
+          : loading
+            ? "Loading balance…"
+            : "The balance isn't available on this deployment."}
       </p>
     );
   }

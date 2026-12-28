@@ -46,6 +46,7 @@ import {
 } from "../workspace-tool-gateway-attestations";
 import { startWorkspaceToolGatewayObservation } from "../workspace-tool-gateway-observability";
 import { withSiteSecretContext } from "../workspace-tool-gateway-secrets";
+import { toolServerAccountDigest } from "./account-digests";
 import { requireWorkspaceSiteToolAuthorization } from "./authorization";
 import {
   throwWorkspaceToolGatewayExecuteError,
@@ -414,6 +415,7 @@ export async function approveWorkspaceToolGatewayCall(
   input: unknown,
   issueApproval: typeof issueToolGatewayApproval = issueToolGatewayApproval,
   observability?: Observability,
+  expectedAccountDigest?: string,
 ) {
   const request = ToolGatewayApprovalRequest.parse(input);
   let preparedCall: PreparedToolGatewayCall;
@@ -429,6 +431,13 @@ export async function approveWorkspaceToolGatewayCall(
       },
       { transportMeta: { approvalConfirmed: true } },
     );
+    // The caller says which account it showed. The approval below is bound to
+    // this same preparation's account.
+    if (
+      expectedAccountDigest !== undefined &&
+      expectedAccountDigest !== toolServerAccountDigest(prepared, request.identity.serverId)
+    )
+      throw new ToolGatewayCatalogStaleError();
   } catch (error) {
     throwWorkspaceToolGatewayHttpError(error);
   }

@@ -17,6 +17,7 @@ export {
   supersedeSessionCurrentDirectionInTransaction,
   type WaitingSteerResolution,
   resolveWaitingSteerInTransaction,
+  resolveCurrentWaitingSteer,
   resolveWaitingSteer,
 } from "./session-queue-commands/steer-supersession";
 export {

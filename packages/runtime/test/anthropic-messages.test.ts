@@ -5,6 +5,7 @@ import { configuredProviders, type ResolvedModelProvider } from "@opengeni/confi
 import { testSettings } from "@opengeni/testing/settings";
 import { AnthropicMessagesModel } from "../src/anthropic-messages";
 import {
+  AnthropicContextWindowError,
   AnthropicProviderRejection,
   AnthropicSchemaEnforcementError,
 } from "../src/anthropic-messages/errors";
@@ -13,6 +14,7 @@ import { anthropicResponse } from "../src/anthropic-messages/response";
 import { anthropicSse } from "../src/anthropic-messages/sse";
 import { buildAnthropicRequest } from "../src/anthropic-messages/request";
 import { isModelCallFetch } from "../src/model-provider-transport";
+import { classifyModelProviderFailure } from "../src/model-provider-failure";
 import { AnthropicRequestError } from "../src/anthropic-request-error";
 import {
   isProviderStreamFailure,
@@ -1107,6 +1109,93 @@ describe("Claude full-history Messages adapter", () => {
     }
   });
 
+  test("arguments that are no JSON object reach the model as an error, and replay the same every time", async () => {
+    const written = ['{"key": "hel', '["hello"]', '"hello"'];
+    const sent: any[] = [];
+    let executions = 0;
+    const call = (raw: string, index: number) => [
+      { type: "message_start", message: response([], null as any) },
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "tool_use", id: `toolu_${index}`, name: "lookup", input: {} },
+      },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "input_json_delta", partial_json: raw },
+      },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 10 } },
+      { type: "message_stop" },
+    ];
+    const model = new AnthropicMessagesModel(provider, "claude", (async (_url, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      const raw = written[sent.length - 1];
+      return stream(
+        raw === undefined
+          ? events([{ type: "text", text: "Done" }], "end_turn")
+          : call(raw, sent.length),
+      );
+    }) as typeof fetch);
+    const agent = new Agent({
+      name: "Test",
+      model,
+      tools: [
+        tool({
+          name: "lookup",
+          description: "Lookup",
+          parameters: z.object({ key: z.string() }),
+          execute: async () => {
+            executions++;
+            return "result";
+          },
+        }),
+      ],
+    });
+    const result = await new Runner({ tracingDisabled: true }).run(agent, "Look it up", {
+      stream: true,
+    });
+    await result.completed;
+    expect(result.finalOutput).toBe("Done");
+    expect(executions).toBe(0);
+    // The stored call keeps what the model wrote.
+    expect(
+      result.history.flatMap((item: any) => (item.type === "function_call" ? item.arguments : [])),
+    ).toEqual(written);
+    const calls = (body: any) =>
+      body.messages.flatMap((message: any) =>
+        message.content.flatMap((block: any) => (block.type === "tool_use" ? [block.input] : [])),
+      );
+    const inputs = written.map((raw) => ({ _invalid_arguments: raw }));
+    // Only the cache markers move from one request to the next.
+    const messages = sent.map((body) =>
+      JSON.parse(
+        JSON.stringify(body.messages, (key, value) =>
+          key === "cache_control" ? undefined : value,
+        ),
+      ),
+    );
+    for (const [index, body] of sent.entries()) {
+      expect(calls(body)).toEqual(inputs.slice(0, index));
+      if (index > 0)
+        expect(messages[index].slice(0, messages[index - 1].length)).toEqual(messages[index - 1]);
+    }
+    expect(JSON.stringify(sent.at(-1).messages.at(-1))).toContain("valid JSON");
+  });
+
+  test("arguments cut off by the output limit are refused as before, not run or answered", async () => {
+    const wire = events([{ type: "tool_use", id: "x", name: "run", input: {} }], "max_tokens");
+    wire.splice(2, 0, {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: '{"cmd": "ls' },
+    } as never);
+    const model = new AnthropicMessagesModel(provider, "claude", (async () =>
+      stream(wire)) as typeof fetch);
+    await expect(collect(model)).rejects.toThrow("Claude tool call did not finish with tool_use");
+  });
+
   test("uses separate key/bearer headers; abort propagates; HTTP failures never retry", async () => {
     for (const auth of ["api-key", "oauth"] as const) {
       let calls = 0;
@@ -1421,6 +1510,13 @@ test("an empty refusal is a terminal policy rejection in the JSON response", asy
     request_id: "req_synthetic_refusal",
   });
   expect(error.message).not.toContain("synthetic-private-value");
+  // Kept for the person's own chat, never in what logs or events serialize.
+  expect(error.refusal).toEqual({
+    category: "synthetic_policy",
+    explanation: "synthetic-private-value",
+  });
+  expect(JSON.stringify(error)).not.toContain("synthetic_policy");
+  expect(Object.keys(error)).not.toContain("refusal");
 });
 
 test("a structured output that never matched its schema fails with its own error", async () => {
@@ -1481,6 +1577,62 @@ test("a structured output that never matched its schema fails with its own error
   expect(error).not.toBeInstanceOf(AnthropicSchemaEnforcementError);
   expect(error.message).toBe("Claude response did not finish: future_reason");
 });
+
+test.each([false, true])(
+  "an answer that reached the end of the context window is an overflow (stream=%s)",
+  async (streamed) => {
+    const stop = "model_context_window_exceeded";
+    for (const content of [[], [{ type: "text", text: "private-partial" }]]) {
+      let requests = 0;
+      const model = new AnthropicMessagesModel(provider, "claude-opus-5-6", (async () => {
+        requests++;
+        return streamed ? stream(events(content, stop)) : Response.json(response(content, stop));
+      }) as typeof fetch);
+      const error = await (
+        streamed ? collect(model, request()) : model.getResponse(request())
+      ).catch((caught) => caught);
+      expect(error).toBeInstanceOf(AnthropicContextWindowError);
+      expect(error.message).not.toContain("private-partial");
+      expect(classifyModelProviderFailure(error)).toMatchObject({
+        failureClass: "context_overflow",
+      });
+      expect(requests).toBe(1);
+    }
+  },
+);
+
+test.each([true, false])(
+  "a tool call cut off by the context window is an overflow (block closed=%s)",
+  async (closed) => {
+    const [start, open, close, , stop] = events(
+      [{ type: "tool_use", id: "toolu_cut", name: "write", input: {} }],
+      "model_context_window_exceeded",
+    );
+    const model = new AnthropicMessagesModel(provider, "claude-opus-5-6", (async () =>
+      stream([
+        start,
+        open,
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: '{"path":"private-partial' },
+        },
+        ...(closed ? [close] : []),
+        {
+          type: "message_delta",
+          delta: { stop_reason: "model_context_window_exceeded" },
+          usage: { output_tokens: 9 },
+        },
+        stop,
+      ])) as typeof fetch);
+    const error = await collect(model, request()).catch((caught) => caught);
+    expect(error).toBeInstanceOf(AnthropicContextWindowError);
+    expect(JSON.stringify(error)).not.toContain("private-partial");
+    expect(classifyModelProviderFailure(error)).toMatchObject({
+      failureClass: "context_overflow",
+    });
+  },
+);
 
 test.each([false, true])(
   "the Agents SDK cannot execute a tool from refused output (stream=%s)",
@@ -1572,6 +1724,7 @@ test.each([false, true])(
         status: 200,
         code: "content_policy_violation",
         request_id: "req_synthetic_refusal",
+        refusal: { category: null, explanation: "synthetic-private-value" },
       });
     } finally {
       clearTimeout(timer);
@@ -1685,14 +1838,17 @@ test("caller abort interrupts HTTP diagnostics even when transport cleanup stall
 test("native title and compaction calls handle output limits without accepting incomplete summaries", async () => {
   const { generateSessionTitle, summarizeForCompaction } = await import("../src/index");
   let stop = "end_turn";
+  const streamed: unknown[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: async (req) => {
       expect(new URL(req.url).pathname).toBe("/v1/messages");
       const body = (await req.json()) as Record<string, unknown>;
-      expect(body.stream).toBe(false);
-      return Response.json(response([{ type: "text", text: "Fix native stream truncat" }], stop));
+      const blocks = [{ type: "text", text: "Fix native stream truncat" }];
+      // Only the checkpoint is streamed; a title is short.
+      streamed.push(body.stream);
+      return body.stream ? stream(events(blocks, stop)) : Response.json(response(blocks, stop));
     },
   });
   try {
@@ -1722,6 +1878,7 @@ test("native title and compaction calls handle output limits without accepting i
       modelName: "claude-test",
     });
     expect(title.title).toBe("Fix native stream");
+    expect(streamed).toEqual([true, true, false]);
     expect(history).toEqual([{ type: "message", role: "user", content: "Repair streaming" }]);
   } finally {
     server.stop(true);

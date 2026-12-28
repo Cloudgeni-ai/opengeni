@@ -19,6 +19,7 @@ import { sql } from "drizzle-orm";
 
 import { createApp } from "../src/app";
 import { callOrganizationAction } from "../src/organization-mcp/run";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 /* End to end through the real app and PostgreSQL: an owner allows admin
    access for agent sessions and gives it to their own session; an agent with
@@ -107,6 +108,7 @@ describe("session admin access end to end", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Maja Berg", email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${email}`;
     const cookie = sessionCookie(
       await app.request("/v1/auth/sign-in/email", {
@@ -468,6 +470,7 @@ describe("session admin access end to end", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Sam Rivera", email: memberEmail, password }),
     });
+    await settleDeferredManagedAuthEmails();
     await shared.admin`update auth_users set email_verified = true where email = ${memberEmail}`;
     const memberCookie = sessionCookie(
       await app.request("/v1/auth/sign-in/email", {

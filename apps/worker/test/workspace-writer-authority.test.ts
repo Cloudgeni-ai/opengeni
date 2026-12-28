@@ -7,7 +7,7 @@
 // and never re-owned.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import postgres from "postgres";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { acquireRestrictedRuntimeTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   advanceWorkspaceGeneration,
   advanceWorkspaceGenerationForDirectRequest,
@@ -26,7 +26,7 @@ import { sandboxLeaseHolderIdForAttempt } from "../src/sandbox-resume/services";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let available = true;
-let shared: SharedTestDatabase | null = null;
+let shared: Awaited<ReturnType<typeof acquireRestrictedRuntimeTestDatabase>> = null;
 let admin: postgres.Sql;
 let client: DbClient;
 let db: Database;
@@ -53,14 +53,15 @@ type AdmissionAuthorityRow = {
 };
 
 beforeAll(async () => {
-  shared = await acquireSharedTestDatabase("workspace-writer-authority");
+  // The documented owner does not bypass row security: the authority reads run as it.
+  shared = await acquireRestrictedRuntimeTestDatabase("workspace-writer-authority", "public");
   if (!shared) {
     available = false;
     if (requireRealDatabase) throw new Error("OPENGENI_REQUIRE_REAL_DB=1 but no database");
     return;
   }
   admin = shared.admin;
-  client = createDb(shared.appUrl);
+  client = createDb(shared.appUrl, { searchPath: shared.schema });
   db = client.db;
 }, 180_000);
 
@@ -75,7 +76,7 @@ afterEach(async () => {
 afterAll(async () => {
   await client?.close();
   await shared?.release();
-});
+}, 60_000);
 
 async function freshWorkspace(): Promise<WorkspaceIds> {
   const [account] = await admin<{ id: string }[]>`

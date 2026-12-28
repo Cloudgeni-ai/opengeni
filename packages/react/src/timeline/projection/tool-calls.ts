@@ -8,7 +8,7 @@ import { learningRefusalFromToolOutput } from "@opengeni/sdk/learning-refusal";
 import { toolOutputPreviewFact } from "../../hooks/tool-output-reads";
 import { cardRequiredFromToolOutput } from "../card-required";
 import { invokedTool } from "../invoked-tool";
-import { learningRefusalText } from "../learning-refusal-copy";
+import { isShownLearningRefusal, learningRefusalText } from "../learning-refusal-copy";
 import { mcpToolLeaf, toolMatchesLeaf } from "../tool-display-name";
 import type {
   TimelineItem,
@@ -259,10 +259,11 @@ export function onToolCallOutput(
       label: target.name,
     };
   }
-  // A refused Skill, instruction, or Knowledge change is told to the
-  // person outside the folded work row, whatever the agent then says.
+  // A Skill, instruction, or Knowledge change refused because Agent learning
+  // is Off is told to the person outside the folded work row, whatever the
+  // agent then says.
   const learningRefusal = learningRefusalFromToolOutput(payload.output);
-  if (learningRefusal) {
+  if (learningRefusal && isShownLearningRefusal(learningRefusal)) {
     const key = JSON.stringify([
       turnId ?? target.turnId,
       learningRefusal.destination,

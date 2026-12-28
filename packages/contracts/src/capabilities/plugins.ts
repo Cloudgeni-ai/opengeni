@@ -265,18 +265,6 @@ export const PluginUninstallPreview = /* @__PURE__ */ defineSchema(() =>
 
 export type PluginUninstallPreview = z.infer<typeof PluginUninstallPreview>;
 
-export const PluginUninstallPreviewConflict = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      code: z.literal("plugin_uninstall_preview_changed"),
-      message: primitives.nonEmptyString,
-      preview: PluginUninstallPreview,
-    })
-    .strict(),
-);
-
-export type PluginUninstallPreviewConflict = z.infer<typeof PluginUninstallPreviewConflict>;
-
 export const UninstallPluginRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({

@@ -1,5 +1,5 @@
 import postgres from "postgres";
-import type { Settings } from "@opengeni/config";
+import { assertDatabaseUrl, type Settings } from "@opengeni/config";
 import { sql } from "drizzle-orm";
 import type { PgDatabase, PgTransactionConfig } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -50,6 +50,11 @@ export type SessionActivityDatabase = Database & {
 export type DbClient = {
   db: Database;
   close: () => Promise<void>;
+  /**
+   * Close now: outstanding queries reject and their connections drop without
+   * waiting for the server. `createDb` handles have it.
+   */
+  terminate?: () => Promise<void>;
 };
 
 export type ManagedUserProfile = {
@@ -481,11 +486,13 @@ export const DEFAULT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS = 30;
 
 /**
  * The pool reuses the most recently idle connection first, so a busy
- * connection never reaches the idle timeout. Its memory keeps growing with
- * every new statement text, every generic plan, and every IN-list or multi-row
- * VALUES arity it prepares. Recycling at most every ten minutes bounds that
- * growth; a new backend pays its warmup again (well under a second for every
- * statement the app runs), about 0.05% of the lifetime.
+ * connection never reaches the idle timeout. Its memory grows with every new
+ * statement text and generic plan until it has met every statement its process
+ * runs. For a pool that runs all of the app's statements that is over 200 MB, so
+ * a connection is replaced after at most ten minutes. The replacement is not
+ * free: it plans each statement again, up to six times before PostgreSQL keeps
+ * the plan. A longer lifetime saves that where the server has the memory for it
+ * (docs/deployment.md, "Budget PostgreSQL memory per connection").
  */
 export const DEFAULT_DATABASE_POOL_MAX_LIFETIME_SECONDS = 600;
 
@@ -617,37 +624,68 @@ function retryingAuthentication<T extends postgres.Row[]>(
   return first;
 }
 
-/** Only used on a reserved transaction connection. Join the protocol cancel
- * before allowing rollback/release, so it cannot reach a later pool borrower.
- * The postgres patch exposes the driver's existing cancellation completion.
+/** One transaction or savepoint callback, as the statements it runs see it. */
+type TransactionScope = {
+  /** Its cancellable statements and savepoints that have not settled yet. */
+  running: Set<Promise<unknown>>;
+  /** Its callback and everything in `running` settled: nothing more is sent. */
+  ended: boolean;
+};
+
+function keepUntilSettled(running: Set<Promise<unknown>>, work: Promise<unknown>): void {
+  running.add(work);
+  const settled = () => running.delete(work);
+  void work.then(settled, settled);
+}
+
+/** The driver patch refuses a statement of an ended scope with the same code. */
+function transactionEnded(): Error {
+  return Object.assign(
+    new Error("TRANSACTION_ENDED: The transaction has ended, so this statement was not sent"),
+    { code: "TRANSACTION_ENDED" },
+  );
+}
+
+/** Only used on a reserved transaction connection, never on the pool: a pool
+ * connection pipelines statements of different callers, so a cancel there could
+ * stop whoever's statement runs when it arrives. Join the protocol cancel before
+ * allowing rollback/release, so it cannot reach a later pool borrower. The
+ * postgres patch exposes the driver's existing cancellation completion.
+ * Its scope keeps it until it settled, so the transaction ends only after.
  */
 function abortableQuery<T extends postgres.Row[]>(
   query: postgres.PendingQuery<T>,
   signal: AbortSignal,
+  scope: TransactionScope | undefined,
 ): postgres.PendingQuery<T> {
   const observe = query.then.bind(query);
   let result: Promise<unknown> | undefined;
   Object.defineProperty(query, "then", {
     value: (...args: Parameters<Promise<unknown>["then"]>) => {
-      result ??= (async () => {
-        signal.throwIfAborted();
-        let cancellation: Promise<void> | undefined;
-        const abort = () => {
-          cancellation = query.cancel();
-          // Observe a failed cancel immediately; the query still must settle.
-          void cancellation.catch(() => {});
-        };
-        signal.addEventListener("abort", abort, { once: true });
-        try {
-          return await new Promise<unknown>((resolve, reject) => observe(resolve, reject));
-        } finally {
-          signal.removeEventListener("abort", abort);
-          // A cancel that could not be delivered is not the caller's error: the
-          // query settled, and the driver replaces the connection if need be.
-          await cancellation?.catch(() => {});
+      if (!result) {
+        const settling = (async () => {
           signal.throwIfAborted();
-        }
-      })();
+          let cancellation: Promise<void> | undefined;
+          const abort = () => {
+            // Without our driver patch, as in an embedding host, this is null.
+            cancellation = Promise.resolve(query.cancel());
+            // Observe a failed cancel immediately; the query still must settle.
+            void cancellation.catch(() => {});
+          };
+          signal.addEventListener("abort", abort, { once: true });
+          try {
+            return await new Promise<unknown>((resolve, reject) => observe(resolve, reject));
+          } finally {
+            signal.removeEventListener("abort", abort);
+            // A cancel that could not be delivered is not the caller's error: the
+            // query settled, and the driver replaces the connection if need be.
+            await cancellation?.catch(() => {});
+            signal.throwIfAborted();
+          }
+        })();
+        result = settling;
+        if (scope) keepUntilSettled(scope.running, settling);
+      }
       return result.then(...args);
     },
   });
@@ -708,6 +746,9 @@ function observingStaleRefusal<T extends postgres.Row[]>(
   return query;
 }
 
+/** The schema changes one pooled server connection may have lived through. */
+const POOLED_SCHEMA_CHANGE_ATTEMPTS = 10;
+
 /**
  * Run a pool transaction again when it failed only because a statement in it
  * was prepared against an older row type (see {@link isStalePreparedResultError}).
@@ -730,6 +771,12 @@ function observingStaleRefusal<T extends postgres.Row[]>(
  * plus one is therefore enough for any transaction to reach a refreshed
  * connection; another schema change in the meantime can only add a refusal,
  * which surfaces unchanged once the attempts are spent.
+ *
+ * Behind a transaction pooler the refusals come from the pooler's server
+ * connections, which outlive this pool and its statements. The driver then
+ * moves the whole pool to a new version of every text, so each refusal gets
+ * past one of the schema changes a server connection has lived through:
+ * {@link POOLED_SCHEMA_CHANGE_ATTEMPTS} covers that many.
  */
 async function retryingStalePreparedResults<T>(
   attempts: number,
@@ -744,6 +791,58 @@ async function retryingStalePreparedResults<T>(
         throw error;
       }
       // A maintenance stop that arrived meanwhile ends the retries.
+      databaseQuerySignal.getStore()?.throwIfAborted();
+    }
+  }
+}
+
+/**
+ * A connection that went away. PostgreSQL and PgBouncer send a last error before
+ * they close an open one, but the driver reports its statement as
+ * CONNECTION_CLOSED. PostgreSQL's own code for it (57P01) arrives only when it
+ * ends a connection that is still logging in.
+ */
+const LOST_CONNECTION_CODES = new Set(["CONNECTION_CLOSED", "ECONNRESET", "EPIPE", "57P01"]);
+/** After this long the server is overloaded or absent, which another try would not help. */
+const REOPEN_WITHIN_MS = 5_000;
+
+/** Whether `error` says that the server or a pooler closed this connection. */
+function lostConnection(error: unknown): boolean {
+  return LOST_CONNECTION_CODES.has((error as { code?: string } | undefined)?.code ?? "");
+}
+
+/**
+ * Open a pool transaction again when the connection it was given closed before
+ * BEGIN was answered. An idle connection can close at any moment (a pooler or
+ * the server restarts, a network path drops), and the pool learns of it only
+ * from the next statement. The caller's work starts after BEGIN's answer and
+ * what travels with BEGIN leaves nothing behind (see `TransactionOpening`), so
+ * nothing has happened yet and the next connection can start from the top.
+ *
+ * Whatever closed one connection usually closed all of the pool's, and each may
+ * be handed out before the pool notices. So `attempts` is one per connection of
+ * the pool plus one, which then opens a new connection.
+ */
+async function reopeningLostTransaction<T>(
+  attempts: number,
+  open: (entered: () => void) => Promise<T>,
+): Promise<T> {
+  const started = Date.now();
+  for (let attempt = 1; ; attempt += 1) {
+    let entered = false;
+    try {
+      return await open(() => {
+        entered = true;
+      });
+    } catch (error) {
+      if (
+        entered ||
+        attempt >= attempts ||
+        Date.now() - started > REOPEN_WITHIN_MS ||
+        !lostConnection(error)
+      ) {
+        throw error;
+      }
       databaseQuerySignal.getStore()?.throwIfAborted();
     }
   }
@@ -770,17 +869,32 @@ function preparingUnsafe<T extends PostgresSql>(
   prepare = true,
   reserved = false,
   credential?: RotatingDatabasePassword,
-  staleResultAttempts = 1,
+  poolAttempts = 1,
   staleRefusals?: StaleResultRefusals,
+  scope?: TransactionScope,
 ): T {
-  const wrapScoped = (args: unknown[], refusals: StaleResultRefusals | undefined) =>
+  const wrapScoped = (
+    args: unknown[],
+    refusals: StaleResultRefusals | undefined,
+    inner: TransactionScope,
+  ) =>
     args.map((arg) =>
       typeof arg === "function"
         ? async (scoped: postgres.TransactionSql) => {
             databaseQuerySignal.getStore()?.throwIfAborted();
-            const result = await (arg as (scoped: postgres.TransactionSql) => unknown)(
-              preparingUnsafe(scoped, prepare, true, undefined, 1, refusals),
-            );
+            let result: unknown;
+            try {
+              result = await (arg as (scoped: postgres.TransactionSql) => unknown)(
+                preparingUnsafe(scoped, prepare, true, undefined, 1, refusals, inner),
+              );
+            } finally {
+              // A callback can end while a cancellable statement or savepoint it
+              // started still runs (Promise.all, race). The driver would send
+              // ROLLBACK or COMMIT right behind it, where its cancel could still
+              // arrive. Wait for them, then refuse anything started later.
+              while (inner.running.size) await Promise.allSettled(inner.running);
+              inner.ended = true;
+            }
             databaseQuerySignal.getStore()?.throwIfAborted();
             return result;
           }
@@ -790,6 +904,8 @@ function preparingUnsafe<T extends PostgresSql>(
     get(base, property) {
       if (property === "unsafe") {
         return (query: string, parameters?: unknown[], options?: postgres.UnsafeQueryOptions) => {
+          // Only a transaction's own connection is ever cancelled (see abortableQuery).
+          if (scope?.ended) throw transactionEnded();
           const signal = reserved ? databaseQuerySignal.getStore() : undefined;
           signal?.throwIfAborted();
           const send = () =>
@@ -797,16 +913,39 @@ function preparingUnsafe<T extends PostgresSql>(
           const pending =
             credential && !reserved ? retryingAuthentication(send(), send, credential) : send();
           const observed = staleRefusals ? observingStaleRefusal(pending, staleRefusals) : pending;
-          return signal ? abortableQuery(observed, signal) : observed;
+          return signal ? abortableQuery(observed, signal, scope) : observed;
         };
       }
       if (property === "begin" || property === "savepoint") {
         const method = Reflect.get(base, property) as unknown;
         if (typeof method !== "function") return method;
         const opening = property === "begin" && !reserved ? transactionBeingOpened() : undefined;
-        const call = (args: unknown[], refusals: StaleResultRefusals | undefined) => {
-          const scopedArgs = wrapScoped(args, refusals);
-          if (!opening) return method.apply(base, scopedArgs) as Promise<unknown>;
+        const call = (args: unknown[], refusals: StaleResultRefusals | undefined) =>
+          property === "begin" && !reserved
+            ? reopeningLostTransaction(poolAttempts, (entered) =>
+                open(
+                  args.map((arg) =>
+                    typeof arg === "function"
+                      ? (scoped: unknown) => {
+                          entered();
+                          return (arg as (scoped: unknown) => unknown)(scoped);
+                        }
+                      : arg,
+                  ),
+                  refusals,
+                ),
+              )
+            : open(args, refusals);
+        const open = (args: unknown[], refusals: StaleResultRefusals | undefined) => {
+          if (scope?.ended) return Promise.reject(transactionEnded());
+          const inner: TransactionScope = { running: new Set(), ended: false };
+          const scopedArgs = wrapScoped(args, refusals, inner);
+          if (!opening) {
+            const opened = method.apply(base, scopedArgs) as Promise<unknown>;
+            // A cancellable savepoint ends before the transaction around it.
+            if (scope && databaseQuerySignal.getStore()) keepUntilSettled(scope.running, opened);
+            return opened;
+          }
           // Drizzle passes the callback alone; the rest comes from the opening.
           const { modes, planFamily, first } = opening;
           return method.call(base, modes, scopedArgs[0], {
@@ -816,7 +955,7 @@ function preparingUnsafe<T extends PostgresSql>(
             opening:
               first &&
               AsyncLocalStorage.bind((driver: postgres.Sql) =>
-                first(preparingUnsafe(driver, prepare, true, undefined, 1, refusals)),
+                first(preparingUnsafe(driver, prepare, true, undefined, 1, refusals, inner)),
               ),
           }) as Promise<unknown>;
         };
@@ -825,8 +964,11 @@ function preparingUnsafe<T extends PostgresSql>(
         const repeatable = (
           run: (refusals: StaleResultRefusals | undefined) => Promise<unknown>,
         ) =>
-          property === "begin" && !reserved && staleResultAttempts > 1
-            ? retryingStalePreparedResults(staleResultAttempts, run)
+          property === "begin" && !reserved && poolAttempts > 1
+            ? retryingStalePreparedResults(
+                Math.max(poolAttempts, POOLED_SCHEMA_CHANGE_ATTEMPTS),
+                run,
+              )
             : run(staleRefusals);
         if (property === "begin" && credential && !reserved) {
           return (...args: unknown[]) =>
@@ -870,6 +1012,8 @@ function preparingUnsafe<T extends PostgresSql>(
 }
 
 export function createDb(databaseUrl: string, options: CreateDbOptions = {}): DbClient {
+  assertDatabaseUrl(databaseUrl);
+  assertDatabaseUrl(options.notificationDatabaseUrl, "The database notification URL");
   const serviceName = databaseServiceName(options.serviceName);
   const preparedStatements =
     options.preparedStatements ?? defaultDatabasePreparedStatements(databaseUrl);
@@ -950,7 +1094,8 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
   });
   // Registering the full schema eagerly allocates one relational query builder
   // per table on every transaction/savepoint, even for a single raw SQL query.
-  // One attempt per pool connection plus one: see retryingStalePreparedResults.
+  // One attempt per pool connection plus one: see retryingStalePreparedResults
+  // and reopeningLostTransaction.
   const db = drizzle(
     preparingUnsafe(
       poolObserver ? observingPoolAdmission(client, poolObserver) : client,
@@ -1032,6 +1177,11 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
       stopWarming?.();
       await sessionListChanges?.close();
       await client.end();
+    },
+    terminate: async () => {
+      stopWarming?.();
+      await sessionListChanges?.close();
+      await client.end({ timeout: 0 });
     },
   };
 }

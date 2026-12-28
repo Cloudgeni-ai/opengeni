@@ -162,12 +162,6 @@ export function registerBrowserSessionRoutes(
       }
     }
     const sourceSession = await requireSourceSession(deps, workspaceId, record.sourceSessionId);
-    if (
-      placement.kind === "connected_machine" &&
-      sourceSession.activeSandboxId !== placement.sandboxId
-    ) {
-      return false;
-    }
     return await withBrowserPlacement(
       sourceSession,
       { ...caller, subjectId: caller.subjectId },

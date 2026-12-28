@@ -277,9 +277,9 @@ export function agentUpdateBrowserClosingNotice(
 
 const OBSERVATION_NOTICE_LIMIT = 1_024;
 
-/** Add the closing notice to a browser observation's own notice, shortening
+/** Add a notice to a browser observation's own notice, shortening
  * the observation's notice when both do not fit. */
-export function withBrowserClosingNotice<T extends { notice?: string | undefined }>(
+export function withObservationNotice<T extends { notice?: string | undefined }>(
   observation: T,
   notice: string | null,
 ): T {

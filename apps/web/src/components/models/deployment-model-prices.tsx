@@ -12,8 +12,8 @@ import {
 } from "@opengeni/react/app/lib/shared-query";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { ListRow, RowList } from "@opengeni/react/ui/list-row";
-import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Section } from "@opengeni/react/ui/section";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 
 /* ----------------------------------------------------------------------------
    Organization settings > Models: the models this deployment runs itself
@@ -77,7 +77,7 @@ export function OrganizationDeploymentModelPrices({
         <ErrorMessage
           variant="inline"
           title="Couldn’t load this deployment’s models."
-          action={<RowButton onClick={() => void query.refresh()}>Try again</RowButton>}
+          action={<RetryButton onRetry={() => query.refresh()} />}
         >
           {query.error.message}
         </ErrorMessage>

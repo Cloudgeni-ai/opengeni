@@ -27,6 +27,13 @@ export const gitHubFields = {
    * shape; turning it on is a rollout step, not a permission.
    */
   githubPersonalAllRepositoriesEnabled: EnvBoolean.default(false),
+  /**
+   * Lets a turn use Your GitHub when the person's access covers only some of
+   * the chat's repositories. Default off until every API and worker runs a
+   * release that accepts such a turn; turning it on is a rollout step, not a
+   * permission. While off, such a turn gets no Your GitHub at all.
+   */
+  githubPersonalPartialAccessEnabled: EnvBoolean.default(false),
   githubPersonalOauthClientId: z.string().optional(),
   githubPersonalOauthClientSecret: z.string().optional(),
   /**

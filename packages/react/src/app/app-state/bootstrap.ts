@@ -1,5 +1,5 @@
 import { resolveWorkspaceSessionDefaults } from "@opengeni/contracts";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { claimHumanInputDraftOwner } from "../../human-input-draft-store";
 import { deviceOnline } from "../../lib/use-calm-service-failure";
 import { prepareRecordingsForSignOut } from "../../meetings/sign-out-recordings";
@@ -27,6 +27,17 @@ import { type AppAuth, PRINCIPAL_RECHECK_INTERVAL_MS } from "./auth";
 import type { AppStateFields } from "./fields";
 import type { WorkspaceReset } from "./workspace-reset";
 
+/** How long a session read started beside the configuration may still answer for it. */
+export const EARLY_SESSION_READ_MAX_AGE_MS = 10_000;
+
+type EarlySessionRead = Readonly<{
+  startedAt: number;
+  /** The principal transition the read started under. */
+  principal: AppStateFields["principalTransitionIdentity"]["current"];
+  read: () => Promise<AuthSession | null>;
+  session: Promise<AuthSession | null>;
+}>;
+
 /** Loading the configuration, the person's access and the workspace's repositories and tools. */
 export function useAppBootstrap({
   fields,
@@ -36,6 +47,7 @@ export function useAppBootstrap({
   checkDeploymentRevision,
   fetchAuthSession,
   fetchClientConfig,
+  managedSignInExpected,
   subscribeSignInLost,
 }: {
   fields: AppStateFields;
@@ -48,6 +60,7 @@ export function useAppBootstrap({
     signal?: AbortSignal | undefined,
     workspaceId?: string | undefined,
   ) => Promise<ClientConfig>;
+  managedSignInExpected: (() => boolean) | undefined;
   subscribeSignInLost:
     | ((listener: (reason?: "forbidden" | "signed_out" | undefined) => void) => () => void)
     | undefined;
@@ -82,6 +95,7 @@ export function useAppBootstrap({
   const { managedAuthRequired, browserAccountsConfigured, authReady, hostPage, pathname, client } =
     auth;
   const { invalidatePrincipalWorkspaceState } = reset;
+  const earlySessionRead = useRef<EarlySessionRead | null>(null);
 
   useEffect(() => {
     if (appStateOptions.bootstrapSuspended) return;
@@ -92,8 +106,19 @@ export function useAppBootstrap({
     // Let synchronous effect cleanup (including StrictMode's discarded mount)
     // cancel before starting I/O. Active requests still abort on real cleanup.
     void Promise.resolve()
-      .then(() =>
-        readBootstrap({
+      .then(() => {
+        if (!cancelled && managedSignInExpected?.()) {
+          const session = fetchAuthSession();
+          // Whoever takes the read handles its failure; an unused one is dropped.
+          session.catch(() => undefined);
+          earlySessionRead.current = {
+            startedAt: Date.now(),
+            principal: principalTransitionIdentity.current,
+            read: fetchAuthSession,
+            session,
+          };
+        }
+        return readBootstrap({
           context: "client_configuration",
           request: () => {
             startedAt = Date.now();
@@ -116,8 +141,8 @@ export function useAppBootstrap({
               }
             },
           },
-        }),
-      )
+        });
+      })
       .then((config) => {
         if (cancelled) {
           return;
@@ -146,12 +171,16 @@ export function useAppBootstrap({
     return () => {
       cancelled = true;
       controller.abort();
+      earlySessionRead.current = null;
       stopDeploymentRefresh();
     };
   }, [
     checkDeploymentRevision,
     configRequestVersion,
+    fetchAuthSession,
     fetchClientConfig,
+    managedSignInExpected,
+    principalTransitionIdentity,
     appStateOptions.bootstrapSuspended,
     setConfigError,
     clientConfigRead,
@@ -162,6 +191,9 @@ export function useAppBootstrap({
   ]);
 
   useEffect(() => {
+    // Taken once: anything that asks again reads the session afresh.
+    const early = clientConfig ? earlySessionRead.current : null;
+    if (clientConfig) earlySessionRead.current = null;
     if (!clientConfig) {
       setManagedAuthBootstrapComplete(false);
       return;
@@ -179,11 +211,25 @@ export function useAppBootstrap({
     const controller = new AbortController();
     setManagedAuthBootstrapComplete(false);
     setAuthSession(undefined);
+    let earlySession =
+      early &&
+      early.read === fetchAuthSession &&
+      Date.now() - early.startedAt < EARLY_SESSION_READ_MAX_AGE_MS &&
+      ownsPrincipalTransition(acceptedPrincipal, early.principal)
+        ? early.session
+        : null;
+    const readSession = () => {
+      const started = earlySession;
+      earlySession = null;
+      // A failure from before the configuration answered may be long over, and
+      // a server error would read as signed out: ask again at once.
+      return started ? started.catch(() => fetchAuthSession()) : fetchAuthSession();
+    };
     // During an update the session read fails transiently. That is not
     // "signed out": keep waiting calmly and continue when the API answers.
     void readBootstrap({
       context: "client_configuration",
-      request: fetchAuthSession,
+      request: readSession,
       signal: controller.signal,
       waiting: {
         onWaiting: (error, elapsedMs) => {

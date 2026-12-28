@@ -1,9 +1,10 @@
 import { defineConfig } from "tsup";
 
-// @opengeni/runtime has fourteen public entry points:
+// @opengeni/runtime has fifteen public entry points:
 //   .             -> the full agent loop
 //   ./sandbox     -> the API-safe sandbox leaf
 //   ./skill-library -> immutable bundled skill metadata
+//   ./mcp-list-repair -> drops a malformed tool instead of its server's whole list
 //   ./mcp-network -> the credential-bearing MCP network leaf
 //   ./calling-workspace -> the EU-only calling-workspace header leaf
 //   ./model-call  -> stateless single model calls (no tools, no agent loop)
@@ -23,6 +24,7 @@ export default defineConfig({
     index: "src/index.ts",
     "sandbox/index": "src/sandbox/index.ts",
     "skill-library": "src/skill-library.ts",
+    "mcp-list-repair": "src/mcp-list-repair.ts",
     "mcp-network": "src/mcp-network.ts",
     "calling-workspace": "src/calling-workspace.ts",
     "model-call": "src/model-call.ts",
@@ -34,6 +36,8 @@ export default defineConfig({
     "slack-rest-mcp": "src/slack-rest-mcp.ts",
     "workspace-tool-gateway": "src/workspace-tool-gateway.ts",
     "web-search/index": "src/web-search/index.ts",
+    // Not a public entry point: modal-sdk-loader requires it on first use.
+    "modal-sdk": "src/modal-sdk.ts",
   },
   format: ["esm"],
   target: "es2022",
@@ -42,11 +46,17 @@ export default defineConfig({
   clean: true,
   external: [
     /^@opengeni\//,
+    /^bun:/,
     /^@modelcontextprotocol\/sdk(?:$|\/)/,
     /^debug$/,
     /^openai(?:$|\/)/,
     /^ws$/,
+    /^\.\/modal-sdk\.js$/,
   ],
+  // The Modal wrapper is loaded with a literal require, also under Node.
+  banner: {
+    js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+  },
   // The OpenAI Agents packages require Zod 4 as a peer. Bundle that complete
   // implementation boundary so an embedding host can use another Zod major
   // without changing Agents' runtime schema identity underneath it.

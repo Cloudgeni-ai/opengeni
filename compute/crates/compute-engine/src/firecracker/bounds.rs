@@ -183,6 +183,8 @@ struct State {
     settled: Option<u64>,
     /// What the steps since the latest reset showed of the VM's memory.
     shown: Shown,
+    /// The low of the latest bound applied.
+    low: u64,
 }
 
 /// What a descent's steps showed of a VM's memory since the latest reset.
@@ -194,6 +196,32 @@ struct Shown {
     /// Whether the latest step spent most of its swap on pages zswap
     /// refused.
     refused: bool,
+    /// Whether the steps last showed that what is left does not compress:
+    /// one closed the VM's swap for it, or took next to nothing, and none
+    /// since compressed.
+    incompressible: bool,
+}
+
+/// What one step of a descent showed.
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    /// It spent most of its swap on pages zswap refused.
+    refusing: bool,
+    /// What the kernel freed of what it asked for.
+    freed: Freed,
+    /// It brought the VM down by [`PROGRESS`] or more.
+    progressed: bool,
+}
+
+/// What the kernel freed of what a step asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Freed {
+    /// Less than it asked, and little of that compressed.
+    Little,
+    /// All of it, most of it perhaps cache.
+    Asked,
+    /// At least half of it, compressed.
+    Compressed,
 }
 
 /// What the writer did with a VM's swap (`memory.swap.max`).
@@ -250,6 +278,19 @@ impl Bounds {
         self.lock().descending
     }
 
+    /// Whether the steps last showed that what is left of the VM's memory
+    /// does not compress, so that only its guest can give more of it back.
+    /// Often long before the descent ends: its cache may still go. A VM
+    /// that `held` no more than its low has given back all it borrowed, so
+    /// nothing is known of what it takes next.
+    pub(super) fn incompressible(&self, held: u64) -> bool {
+        let mut state = self.lock();
+        if held <= state.low {
+            state.shown.incompressible = false;
+        }
+        state.shown.incompressible
+    }
+
     /// Applies the latest bound asked, then reclaims down to its high,
     /// until none is left to apply. A bound still wanted was asked after
     /// the latest reset, which drops all asked before it.
@@ -265,6 +306,7 @@ impl Bounds {
                 // Under the lock, so a reset cannot run between the check
                 // and the write. Both writes return as soon as they apply:
                 // the high is never below what the VM holds.
+                state.low = low;
                 let settled = state.settled;
                 match first(group, low, high, settled) {
                     Ok(None) => {
@@ -352,10 +394,21 @@ impl Bounds {
             // By this reclaim or any other, the VM's own included.
             let kept = group.stored().map_or(0, |now| now.saturating_sub(stored));
             let refused = swap_used(group).saturating_sub(slots).saturating_sub(kept);
-            let compressing = took || kept >= asked / 2;
-            let refusing = meters && !closed && refused >= RECLAIM_STEP / 2;
+            let freed = if kept >= asked / 2 {
+                Freed::Compressed
+            } else if took {
+                Freed::Asked
+            } else {
+                Freed::Little
+            };
+            let compressing = freed != Freed::Little;
             let progressed = before.saturating_sub(after) >= PROGRESS;
-            if self.shows_refusal(epoch, refusing, compressing, progressed) {
+            let step = Step {
+                refusing: meters && !closed && refused >= RECLAIM_STEP / 2,
+                freed,
+                progressed,
+            };
+            if self.shows_refusal(epoch, step) {
                 // Most of the step's swap went to pages zswap refused: what
                 // is left of the VM's memory does not compress, or zswap
                 // has no room. Nothing scans it again.
@@ -389,18 +442,19 @@ impl Bounds {
     }
 
     /// Records what a step of the bound of `epoch` showed of the VM's
-    /// memory, and whether that shows its swap should close: it spent most
-    /// of its swap on pages zswap refused (`refusing`), and no step before
-    /// it showed that the VM's memory compresses, the step before it
-    /// refused too, or it brought the VM down by less than [`PROGRESS`].
-    /// Nothing is recorded after a reset.
-    fn shows_refusal(
-        &self,
-        epoch: u64,
-        refusing: bool,
-        compressing: bool,
-        progressed: bool,
-    ) -> bool {
+    /// memory, and whether that shows its swap should close: it was
+    /// `refusing`, and no step before it showed that the VM's memory
+    /// compresses, the step before it refused too, or it did not progress.
+    /// Only a step that compressed most of what it asked for shows that
+    /// memory found not to compress does after all: any other may have
+    /// taken nothing but cache. Nothing is recorded after a reset.
+    fn shows_refusal(&self, epoch: u64, step: Step) -> bool {
+        let Step {
+            refusing,
+            freed,
+            progressed,
+        } = step;
+        let compressing = freed != Freed::Little;
         let mut state = self.lock();
         if state.epoch != epoch {
             return false;
@@ -409,6 +463,11 @@ impl Bounds {
         let close = refusing && (!shown.compresses || shown.refused || !progressed);
         shown.refused = refusing;
         shown.compresses |= compressing && !refusing;
+        if close || !progressed && !compressing {
+            shown.incompressible = true;
+        } else if freed == Freed::Compressed {
+            shown.incompressible = false;
+        }
         close
     }
 
@@ -874,6 +933,48 @@ mod tests {
         assert_eq!(kernel.high, Some(kernel.current));
         drop(kernel);
         never_far_below_what_it_held(&vm);
+    }
+
+    #[test]
+    fn memory_is_found_not_to_compress_until_a_later_step_compresses_it() {
+        let holding = |vm: &Vm, takeable, hiccups: &[usize]| {
+            let new = Vm::new(3 * GIB, takeable);
+            *vm.kernel() = std::mem::take(&mut *new.kernel());
+            vm.kernel().hiccups = hiccups.to_vec();
+        };
+        let vm = Vm::new(3 * GIB, 0);
+        let bounds = Bounds::default();
+        let found = || {
+            apply(&bounds, &vm, GIB, Some(2 * GIB));
+            let found = bounds.incompressible(3 * GIB);
+            // The next bound starts from what the VM holds again.
+            apply(&bounds, &vm, GIB, None);
+            assert_eq!(
+                bounds.incompressible(3 * GIB),
+                found,
+                "whatever it is let hold"
+            );
+            found
+        };
+        assert!(found());
+        // Dropping cache alone says nothing of the rest.
+        vm.kernel().cache = 512 * MIB;
+        assert!(found());
+        // Its program ended, and what it holds now compresses, but for a
+        // run of pages among many that do.
+        holding(&vm, 2 * GIB, &[]);
+        assert!(!found());
+        holding(&vm, 2 * GIB, &[2]);
+        assert!(!found());
+        holding(&vm, 2 * GIB, &[2, 3]);
+        vm.kernel().takeable = 5 * RECLAIM_STEP;
+        assert!(found());
+        assert!(bounds.incompressible(GIB + 1), "it still borrows");
+        assert!(!bounds.incompressible(GIB), "it gave all of it back");
+        assert!(!bounds.incompressible(3 * GIB), "other memory since");
+        assert!(found());
+        bounds.reset(|| Ok(())).unwrap();
+        assert!(!bounds.incompressible(3 * GIB), "other memory since");
     }
 
     #[test]

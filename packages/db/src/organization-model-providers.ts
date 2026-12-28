@@ -29,6 +29,7 @@ export type {
   ConnectedModelListPricing,
   OrganizationModelProviderAuthMethod,
 } from "./schema";
+import { deterministicUuid } from "./deterministic-uuid";
 
 /** Providers whose organization key runs models, with custom models to choose. */
 export type OrganizationModelCatalogProviderKind =
@@ -485,7 +486,7 @@ export async function upsertOrganizationModelProviderConnection(
         providerKind: input.providerKind as "openai" | "azure_openai",
         upstreamModelId,
         // One operation per model of this request, so the save stays replayable.
-        operationId: derivedOperationId(`${input.operationId}:model:${upstreamModelId}`),
+        operationId: deterministicUuid(`${input.operationId}:model:${upstreamModelId}`),
         ...(input.modelListPrices && Object.hasOwn(input.modelListPrices, upstreamModelId)
           ? { listPrice: input.modelListPrices[upstreamModelId]! }
           : {}),
@@ -493,15 +494,6 @@ export async function upsertOrganizationModelProviderConnection(
     }
     return connection;
   });
-}
-
-/** A stable UUID for an operation derived from another one. */
-function derivedOperationId(seed: string): string {
-  const bytes = createHash("sha256").update(seed, "utf8").digest().subarray(0, 16);
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 /** Offer a model unless the organization already offers it. */

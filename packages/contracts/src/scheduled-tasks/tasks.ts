@@ -288,6 +288,11 @@ export const ScheduledTask = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
     temporalScheduleId: primitives.string,
     runMode: ScheduledTaskRunMode,
     overlapPolicy: ScheduledTaskOverlapPolicy,
+    /**
+     * Present and true when a run also takes over from a turn someone else
+     * started. Counts only with `overlapPolicy: "steer"` in a chat it continues.
+     */
+    steersAnyTurn: z.literal(true).optional(),
     action: ScheduledTaskAction.default({ kind: "agent_turn" }),
     agentConfig: ScheduledTaskAgentConfig,
     createdBy: TurnInitiator.default({

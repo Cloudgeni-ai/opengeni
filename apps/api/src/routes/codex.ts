@@ -284,7 +284,7 @@ function registerOrganizationCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
     const organizationId = c.req.param("organizationId");
     requireOrganizationSubscriptionMutationOrigin(c, deps);
     const human = await requireOrganizationSubscriptionAdministrator(c, deps, organizationId);
-    const { state } = (await c.req.json().catch(() => null)) as {
+    const { state } = ((await c.req.json().catch(() => null)) ?? {}) as {
       state?: string;
     };
     const payload = (state
@@ -530,7 +530,7 @@ function registerWorkspaceCodexConnectRoutes(app: Hono, deps: ApiRouteDeps): voi
     const grant = await requireAccessGrant(c, deps, workspaceId, "connections:write");
     const connectingHuman = await managedCookieHuman(c, deps);
     if (connectingHuman) requireSameOriginBrowserMutation(c, deps);
-    const { state } = (await c.req.json()) as { state?: string };
+    const { state } = ((await c.req.json()) ?? {}) as { state?: string };
     const payload = (state
       ? readSignedState(state, githubStateSecret)
       : null) as unknown as CodexConnectState | null;
@@ -730,7 +730,7 @@ function registerWorkspaceCodexAccountRoutes(app: Hono, deps: ApiRouteDeps): voi
     );
     const writer = await codexWorkspaceSettingsWriter(deps, authorization, workspaceId);
 
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = ((await c.req.json().catch(() => null)) ?? {}) as {
       rotationEnabled?: unknown;
       rotationStrategy?: unknown;
     };
@@ -759,7 +759,8 @@ function registerWorkspaceCodexAccountRoutes(app: Hono, deps: ApiRouteDeps): voi
     const grant = await requireAccessGrant(c, deps, workspaceId, "connections:write");
 
     const accountId = c.req.param("accountId");
-    const body = (await c.req.json()) as { label?: string | null };
+    const body = (await c.req.json()) as { label?: string | null } | null;
+    if (body === null) throw new HTTPException(400, { message: "label is required" });
     const label = typeof body.label === "string" ? body.label : null;
 
     return await coreCodexRename(

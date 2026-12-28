@@ -1,7 +1,7 @@
 import { RotateCcwIcon } from "lucide-react";
-import { Button } from "./button";
 import { ErrorMessage } from "./error-message";
 import { apiErrorFacts } from "./api-error";
+import { RetryButton } from "./retry-button";
 
 /** A page or section that could not load, with its server facts and one retry action. */
 export function LoadFailure({
@@ -11,7 +11,7 @@ export function LoadFailure({
 }: {
   title: string;
   error: unknown;
-  onRetry: () => void;
+  onRetry: () => void | Promise<unknown>;
 }) {
   const { status, reference, serverMessage } = apiErrorFacts(error);
   let message = serverMessage ?? "";
@@ -28,10 +28,7 @@ export function LoadFailure({
         { label: "Message", value: message || "Something went wrong. Try again." },
       ]}
       action={
-        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-          <RotateCcwIcon aria-hidden="true" />
-          Try again
-        </Button>
+        <RetryButton shape="plain" onRetry={onRetry} icon={<RotateCcwIcon aria-hidden="true" />} />
       }
     >
       Check your connection, then try again.

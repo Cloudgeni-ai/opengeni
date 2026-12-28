@@ -13,12 +13,11 @@ import {
 import { submitTestHumanPrompt } from "../../../test/integration/helpers/session-control";
 
 /*
- * Appending an event must not rewrite the wide `sessions` row only to move its
- * sequence or activity projection. The event cursor is the sequence authority
- * and carries the activity; a `sessions` update that changes nothing but
- * `last_sequence`, `updated_at` or `activity_xid` is a full non-HOT heap and
- * index rewrite of a wide row (both of the first two are indexed) for no state
- * change.
+ * Appending an event must not rewrite the wide `sessions` row. The event
+ * cursor is the sequence authority and carries the activity (2113 dropped the
+ * old `sessions.last_sequence` projection); a `sessions` update that changes
+ * nothing but `updated_at` or `activity_xid` is a full non-HOT heap and index
+ * rewrite of a wide row for no state change.
  *
  * A row trigger records every `sessions` update with its trigger depth (1 is
  * an application statement, more is a trigger the event insert fired) and
@@ -47,8 +46,8 @@ beforeAll(async () => {
       values (
         new.id,
         pg_trigger_depth(),
-        (to_jsonb(new) - array['last_sequence', 'updated_at', 'activity_xid'])
-          = (to_jsonb(old) - array['last_sequence', 'updated_at', 'activity_xid'])
+        (to_jsonb(new) - array['updated_at', 'activity_xid'])
+          = (to_jsonb(old) - array['updated_at', 'activity_xid'])
       );
       return null;
     end
@@ -93,11 +92,11 @@ async function updatesSince(sessionId: string, afterId: bigint) {
 }
 
 async function sequences(sessionId: string) {
-  const [row] = await shared.admin<Array<{ projection: number; cursor: number; max: number }>>`
-    select s.last_sequence as projection, c.last_sequence as cursor,
-      (select max(sequence) from session_events e where e.session_id = s.id) as max
-    from sessions s join session_event_cursors c on c.session_id = s.id
-    where s.id = ${sessionId}`;
+  const [row] = await shared.admin<Array<{ cursor: number; max: number }>>`
+    select c.last_sequence as cursor,
+      (select max(sequence) from session_events e where e.session_id = c.session_id) as max
+    from session_event_cursors c
+    where c.session_id = ${sessionId}`;
   return row!;
 }
 
@@ -151,10 +150,11 @@ describe("session event appends and the sessions row", () => {
       ]);
     }
     observed = await updatesSince(created.id, mark);
+    // Neither the writer nor the cursor trigger touches the wide row.
     expect(observed.application).toHaveLength(0);
-    // Only the cursor trigger's compatibility projection remains, one per
-    // insert statement, until the contract migration retires it.
-    expect(observed.triggerProjectionOnly).toBeLessThanOrEqual(appends);
+    expect(observed.trigger).toHaveLength(0);
+    const appended = await sequences(created.id);
+    expect(appended.cursor).toBe(appended.max);
     mark = observed.last;
 
     // A writer with a real state change writes it once, without a second
@@ -201,13 +201,9 @@ describe("session event appends and the sessions row", () => {
       expect(current.cursor).toBe(current.max);
     }
     const observed = await updatesSince(created.id, BigInt(start!.mark));
-    // Neither the application nor the cursor trigger touches the wide row:
-    // the compatibility projection simply lags until a semantic event.
+    // Neither the application nor the cursor trigger touches the wide row.
     expect(observed.application).toHaveLength(0);
     expect(observed.trigger).toHaveLength(0);
-    expect((await sequences(created.id)).projection).toBeLessThan(
-      (await sequences(created.id)).cursor,
-    );
   }, 120_000);
 
   test("an event insert that does not continue the cursor is refused", async () => {

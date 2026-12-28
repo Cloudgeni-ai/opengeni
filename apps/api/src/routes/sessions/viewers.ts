@@ -4,6 +4,8 @@ import {
   AcknowledgeStreamRequest,
   AttachViewerRequest,
   type AttachViewerResponse,
+  RenewViewerStreamsRequest,
+  type RenewViewerStreamsResponse,
   type SandboxBackend,
   ViewerHeartbeatRequest,
 } from "@opengeni/contracts";
@@ -51,6 +53,7 @@ import {
   mintDesktopStream,
   mintTerminalStream,
   readGroupLease,
+  renewViewerStreams,
   resolveActiveDesktopTransport,
   viewerHeartbeatIntervalMs,
   viewerIdleDrainMs,
@@ -103,6 +106,36 @@ export function registerViewerRoutes(
     ]);
     const others = ids.filter((id) => id !== session.id);
     return { shared: memberCount > 1 || others.length > 0, sharedSessionIds: others };
+  }
+
+  // What a caller needs for each live plane. Opening a stream and renewing one both
+  // run exactly this, so access that ended also ends at the next renewal.
+  //
+  // Consent gate (P3.2 / addendum E.1): only the explicitly requested, un-redacted
+  // desktop plane needs acknowledgment. Terminal and files retain their independent
+  // permission boundaries.
+  async function requireViewerPlanes(
+    grant: AccessGrant,
+    workspaceId: string,
+    session: { id: string; sandboxGroupId: string },
+    planes: { desktop: boolean; terminal: boolean; files?: boolean },
+  ): Promise<void> {
+    if (planes.desktop) requirePermission(grant, "stream:view");
+    if (planes.terminal) requirePermission(grant, "terminal:attach");
+    if (planes.files) requirePermission(grant, "files:write");
+    if (!planes.desktop) return;
+    const { shared } = await resolveSharedExposure(workspaceId, session);
+    const ack = await getStreamAcknowledgment(db, {
+      workspaceId,
+      sandboxGroupId: session.sandboxGroupId,
+      subjectId: grant.subjectId,
+    });
+    if (!ack?.acknowledgedUnredacted) {
+      throw new HTTPException(409, { message: "stream_acknowledgment_required" });
+    }
+    if (shared && !ack.acknowledgedShared) {
+      throw new HTTPException(409, { message: "shared_acknowledgment_required" });
+    }
   }
 
   // GET .../stream-capabilities — the capability-negotiation read. Returns the
@@ -386,31 +419,11 @@ export function registerViewerRoutes(
         message: "viewer attach requires a live plane",
       });
     }
-    if (wantDesktop) requirePermission(grant, "stream:view");
-    if (wantTerminal) requirePermission(grant, "terminal:attach");
-    if (wantFiles) requirePermission(grant, "files:write");
-
-    // Consent gate (P3.2 / addendum E.1): only the explicitly requested,
-    // un-redacted desktop plane needs acknowledgment. Terminal and files retain
-    // their independent permission boundaries.
-    if (wantDesktop) {
-      const { shared } = await resolveSharedExposure(workspaceId, session);
-      const ack = await getStreamAcknowledgment(db, {
-        workspaceId,
-        sandboxGroupId: session.sandboxGroupId,
-        subjectId: grant.subjectId,
-      });
-      if (!ack?.acknowledgedUnredacted) {
-        throw new HTTPException(409, {
-          message: "stream_acknowledgment_required",
-        });
-      }
-      if (shared && !ack.acknowledgedShared) {
-        throw new HTTPException(409, {
-          message: "shared_acknowledgment_required",
-        });
-      }
-    }
+    await requireViewerPlanes(grant, workspaceId, session, {
+      desktop: wantDesktop,
+      terminal: wantTerminal,
+      files: wantFiles,
+    });
     // SELFHOSTED ACTIVE: when the session's active sandbox is selfhosted, skip
     // attachViewer (it warms the Modal group box — the wrong target). Synthesize a
     // result shaped like ViewerAttachResult and mint relay cells directly.
@@ -423,6 +436,7 @@ export function registerViewerRoutes(
       : null;
     const selfhostedActive = activeSandbox?.kind === "selfhosted";
 
+    const renewal = parsed.renewsStreamTokens ? { renewsStreamTokens: true } : {};
     let stream: DesktopStreamMint | null = null;
     let terminal: TerminalStreamMint | null = null;
 
@@ -448,6 +462,7 @@ export function registerViewerRoutes(
       ) {
         if (wantDesktop && settings.sandboxDesktopEnabled) {
           stream = await mintDesktopStream(viewerServices, {
+            ...renewal,
             accountId: grant.accountId,
             workspaceId,
             resourceSubjectId: grant.subjectId,
@@ -459,6 +474,7 @@ export function registerViewerRoutes(
         }
         if (wantTerminal && settings.sandboxTerminalEnabled) {
           terminal = await mintTerminalStream(viewerServices, {
+            ...renewal,
             accountId: grant.accountId,
             workspaceId,
             resourceSubjectId: grant.subjectId,
@@ -538,6 +554,7 @@ export function registerViewerRoutes(
             // supplies liveness; it is not itself authority for another plane.
             if (wantDesktop && settings.sandboxDesktopEnabled) {
               stream = await mintDesktopStream(viewerServices, {
+                ...renewal,
                 accountId: grant.accountId,
                 workspaceId,
                 resourceSubjectId: grant.subjectId,
@@ -549,6 +566,7 @@ export function registerViewerRoutes(
             }
             if (wantTerminal && settings.sandboxTerminalEnabled) {
               terminal = await mintTerminalStream(viewerServices, {
+                ...renewal,
                 accountId: grant.accountId,
                 workspaceId,
                 resourceSubjectId: grant.subjectId,
@@ -592,6 +610,44 @@ export function registerViewerRoutes(
     } satisfies AttachViewerResponse;
     return c.json(response, 201);
   });
+
+  // POST .../viewers/:viewerId/renew-streams — new tokens for the relay streams this
+  // viewer already has open, after the same access check as opening them. The caller
+  // presents the tokens it holds; the new ones are for exactly those channels. It
+  // does not reach the machine: attaching again would open a second stream there.
+  app.post(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/viewers/:viewerId/renew-streams",
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const grant = await requireAccessGrant(c, deps, workspaceId);
+      requireViewerLifecyclePermission(grant);
+      assertOwnershipEnabled();
+      const sessionId = c.req.param("sessionId");
+      const session = await getSession(db, workspaceId, sessionId);
+      if (!session) {
+        throw new HTTPException(404, { message: "session not found" });
+      }
+      const held = parseRequestBody(
+        RenewViewerStreamsRequest,
+        await c.req.json().catch(() => ({})),
+        { status: 400, message: "stream renewal requires a held stream token" },
+      );
+      await requireViewerPlanes(grant, workspaceId, session, {
+        desktop: held.streamToken !== undefined,
+        terminal: held.terminalToken !== undefined,
+      });
+      const renewed: RenewViewerStreamsResponse = await renewViewerStreams(viewerServices, {
+        accountId: grant.accountId,
+        workspaceId,
+        session,
+        viewerId: c.req.param("viewerId"),
+        subjectId: grant.subjectId,
+        subjectDelegated: grant.metadata?.delegated === true,
+        ...held,
+      });
+      return c.json(renewed);
+    },
+  );
 
   // POST .../viewers/:viewerId/heartbeat — refresh the holder TTL (epoch-fenced).
   // A holder may belong to any exact live plane. Lifecycle control accepts any

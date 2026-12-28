@@ -6,6 +6,8 @@ use opengeni_agent_proto::v1;
 use opengeni_agent_stream::RelayCredential;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Instant;
+use tracing::info;
 
 use super::lanes::{BulkLane, ControlLane};
 use super::signals::ShutdownSignal;
@@ -135,6 +137,11 @@ pub(super) struct WorkspaceLink<P: Platform> {
     pub(super) api_url: Option<String>,
     pub(super) authentication_state: Option<crate::config::AuthenticationState>,
     pub(super) connection_instance_id: String,
+    /// The queue group the current control subscriptions share. A planned
+    /// handover keeps it while both sockets serve; every other dial takes a new
+    /// one, because a server that has not noticed the old socket is dead still
+    /// counts it as a member and would hand it a share of the requests.
+    pub(super) rpc_queue: std::sync::Mutex<String>,
     pub(super) compute: Option<ComputeLink>,
     pub(super) epoch: Arc<EpochCell>,
     pub(super) shutdown: ShutdownSignal,
@@ -157,7 +164,16 @@ pub(super) struct WorkspaceLink<P: Platform> {
     pub(super) desktop_status: std::sync::RwLock<Option<v1::DesktopStatus>>,
 }
 
+fn new_rpc_queue() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 impl<P: Platform> WorkspaceLink<P> {
+    /// Leaves the queue group of a connection that ended.
+    pub(super) fn renew_rpc_queue(&self) {
+        *self.rpc_queue.lock().expect("rpc queue lock") = new_rpc_queue();
+    }
+
     pub(super) fn from_definition(definition: SupervisorLink<P>) -> Self {
         Self {
             connection_id: definition.connection_id,
@@ -168,6 +184,7 @@ impl<P: Platform> WorkspaceLink<P> {
             api_url: definition.api_url,
             authentication_state: definition.authentication_state,
             connection_instance_id: definition.connection_instance_id,
+            rpc_queue: std::sync::Mutex::new(new_rpc_queue()),
             compute: definition.compute,
             epoch: Arc::new(EpochCell::default()),
             shutdown: ShutdownSignal::default(),
@@ -177,6 +194,21 @@ impl<P: Platform> WorkspaceLink<P> {
             uploads: Arc::new(std::sync::Mutex::new(crate::uploads::Uploads::default())),
             replies: Arc::new(std::sync::Mutex::new(crate::rpc_replay::Registry::default())),
             desktop_status: std::sync::RwLock::new(None),
+        }
+    }
+
+    /// Lets go of uploads whose sender is gone. An upload being served holds the
+    /// registry through its filesystem work, so a busy registry waits for a later
+    /// call instead of holding up the connection.
+    pub(super) fn end_abandoned_uploads(&self, now: Instant) {
+        let Ok(mut uploads) = self.uploads.try_lock() else {
+            return;
+        };
+        let ended = uploads.end_abandoned(now);
+        drop(uploads);
+        if !ended.is_empty() {
+            info!(count = ended.len(), "ended uploads their sender abandoned");
+            tokio::task::spawn_blocking(move || drop(ended));
         }
     }
 

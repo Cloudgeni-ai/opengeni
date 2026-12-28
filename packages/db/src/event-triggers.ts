@@ -1,5 +1,6 @@
 export {
   listGitHubEventRoutes,
+  hasEventDelivery,
   type StoredEventInput,
   type EventTriggerMatchInput,
   type EventTriggerMatcher,

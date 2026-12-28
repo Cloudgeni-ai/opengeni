@@ -270,6 +270,16 @@ function fixtures() {
     events,
     turns: [] as Record<string, unknown>[],
     denyAccess: false,
+    accountPermissions: ["account:admin", "workspace:admin"],
+    workspacePermissions: [
+      "workspace:admin",
+      "sessions:read",
+      "sessions:write",
+      "sessions:control",
+      "files:read",
+      "capabilities:read",
+      "connections:read",
+    ],
     failHistory: false,
     emptyHistory: false,
     paginatedHistory: false,
@@ -376,7 +386,7 @@ async function installApi(page: Page, state: ReturnType<typeof fixtures>) {
             accountId,
             subjectId: "fixture",
             role: "owner",
-            permissions: ["account:admin", "workspace:admin"],
+            permissions: state.accountPermissions,
           },
         ],
         workspaceGrants: [
@@ -384,15 +394,7 @@ async function installApi(page: Page, state: ReturnType<typeof fixtures>) {
             workspaceId,
             accountId,
             subjectId: "fixture",
-            permissions: [
-              "workspace:admin",
-              "sessions:read",
-              "sessions:write",
-              "sessions:control",
-              "files:read",
-              "capabilities:read",
-              "connections:read",
-            ],
+            permissions: state.workspacePermissions,
           },
         ],
         defaultAccountId: accountId,
@@ -1226,6 +1228,11 @@ for (const width of [1280, 390]) {
           state.events = [state.events[0]!, ...history.slice(1)];
           state.session.lastSequence = 5000;
           state.gates.stream.release();
+          // Setup, not the claim under test: 5,000 live rows arrive in one burst
+          // and lay out at once, which passes 30 s on a loaded machine.
+          await transcript
+            .getByText("History question 5000", { exact: true })
+            .waitFor({ timeout: 90_000 });
         } else await page.goto(`${base}/workspaces/${workspaceId}/sessions/${sessionId}`);
         await transcript.getByText("History question 5000", { exact: true }).waitFor();
         // The first paint lands at the tip without mounting older turns.
@@ -1260,6 +1267,10 @@ for (const width of [1280, 390]) {
         });
         const oldest = page.getByRole("button", { name: "Jump to start", exact: true });
         await oldest.click();
+        // "Jump to latest" already shows from the scroll up. Until the start
+        // page has landed it only scrolls back down, without the read this test
+        // is about to hold.
+        await transcript.getByText(state.session.initialMessage, { exact: true }).waitFor();
         await page.getByRole("button", { name: "Jump to latest", exact: true }).waitFor();
         state.gates.history = gate();
         await page.getByRole("button", { name: "Jump to latest", exact: true }).click();
@@ -1317,8 +1328,141 @@ for (const width of [1280, 390]) {
         for (const deferred of Object.values(state.gates)) deferred.release();
         await context.close();
       }
-    }, 90_000);
+    }, 180_000);
   }
+
+  test(`Jump to start keeps its place and works while older messages load at ${width}px`, async () => {
+    const context = await browser.newContext({
+      viewport: { width, height: 900 },
+      reducedMotion: "reduce",
+      hasTouch: width === 390,
+    });
+    const page = await context.newPage();
+    const state = fixtures();
+    state.paginatedHistory = true;
+    state.session.initialMessage = "The first question of a long chat.";
+    state.session.lastSequence = 5000;
+    state.events = Array.from({ length: 5000 }, (_, index) => ({
+      id: crypto.randomUUID(),
+      workspaceId,
+      sessionId,
+      turnId: crypto.randomUUID(),
+      sequence: index + 1,
+      type: "user.message",
+      payload: {
+        text: index === 0 ? state.session.initialMessage : `History question ${index + 1}`,
+        resources: [],
+      },
+      occurredAt: state.session.createdAt,
+    }));
+    for (const deferred of Object.values(state.gates)) deferred.release();
+    await installApi(page, state);
+    const capture = (name: string) =>
+      page.screenshot({ path: `${output}/${width}-jump-to-start-${name}.png` });
+    const scroller = page.locator("[data-og-timeline-scroller]");
+    const button = page.getByRole("button", { name: "Jump to start", exact: true });
+    const first = page
+      .locator('[data-testid="timeline-user"]')
+      .getByText(state.session.initialMessage, { exact: true });
+    // A person at the very top, with the older page that starts held back.
+    const scrollToTop = async () => {
+      state.gates.history = gate();
+      await scroller.hover();
+      await page.mouse.wheel(0, -500);
+      await scroller.evaluate((node) => {
+        node.scrollTop = 0;
+      });
+      await state.gates.history.entered;
+      await page.getByText("Loading earlier activity…", { exact: true }).waitFor({
+        state: "attached",
+      });
+      // The wheel's own easing can still be on its way: a place counts once the
+      // scroll has rested at the top.
+      await scroller.evaluate(async (node) => {
+        for (let still = 0; still < 10; still += 1) {
+          await new Promise(requestAnimationFrame);
+          if (node.scrollTop !== 0) still = -1;
+        }
+      });
+      const box = await button.boundingBox();
+      assert.ok(box, "Jump to start stays while the older page loads");
+      return box;
+    };
+    const olderLands = async () => {
+      state.gates.history.release();
+      await page.getByText("History question 4940", { exact: true }).waitFor({ state: "attached" });
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+    };
+    const assertSamePlace = async (before: { x: number; y: number }) => {
+      const after = await button.boundingBox();
+      assert.ok(after, "Jump to start stays when the older page lands");
+      assert(
+        Math.abs(after.x - before.x) <= 1 && Math.abs(after.y - before.y) <= 1,
+        `Jump to start moved: ${JSON.stringify({ before, after })}`,
+      );
+    };
+    const assertAtStart = async () => {
+      await first.waitFor();
+      await page.waitForFunction(
+        () => document.querySelector("[data-og-timeline-scroller]")!.scrollTop === 0,
+      );
+    };
+    const open = async () => {
+      state.gates.history.release();
+      await page.goto(`${base}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      await page.getByText("History question 5000", { exact: true }).waitFor();
+    };
+    try {
+      // Pressed while the older page loads.
+      await open();
+      let box = await scrollToTop();
+      await capture("loading");
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await page.getByText("Jumping to start…", { exact: true }).waitFor();
+      state.gates.history.release();
+      await assertAtStart();
+
+      // The older page lands between pressing and letting go.
+      await open();
+      box = await scrollToTop();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await olderLands();
+      await assertSamePlace(box);
+      await page.mouse.up();
+      await assertAtStart();
+
+      // The older page has landed, and the reader hasn't moved since.
+      await open();
+      box = await scrollToTop();
+      await olderLands();
+      await assertSamePlace(box);
+      await capture("landed");
+      if (width === 390) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      else await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await assertAtStart();
+
+      // Reading on puts it back above the oldest row.
+      await open();
+      await scrollToTop();
+      await olderLands();
+      await scroller.hover();
+      await page.mouse.wheel(0, 120);
+      await page.waitForFunction(() => {
+        const node = document.querySelector("[data-og-jump-to-start]");
+        return !node || node.getBoundingClientRect().bottom < 0;
+      });
+      await capture("reading-on");
+    } catch (error) {
+      await capture("failure");
+      throw error;
+    } finally {
+      for (const deferred of Object.values(state.gates)) deferred.release();
+      await context.close();
+    }
+  }, 90_000);
 
   test(`production contextual prompt navigation ignores the saved queued row at ${width}px`, async () => {
     const context = await browser.newContext({
@@ -2580,3 +2724,84 @@ for (const theme of ["light", "dark"] as const) {
     }, 120_000);
   }
 }
+
+for (const surface of ["new chat", "existing chat"] as const) {
+  test(`someone who may only read sees up front that they can't send: ${surface}`, async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1024, height: 800 },
+      serviceWorkers: "block",
+    });
+    try {
+      const page = await context.newPage();
+      const state = fixtures();
+      state.accountPermissions = [];
+      state.workspacePermissions = ["sessions:read"];
+      state.enableCreate = true;
+      state.created = surface === "existing chat";
+      for (const pending of Object.values(state.gates)) pending.release();
+      await installApi(page, state);
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (/draft|\/sessions$/.test(request.url()) && request.method() !== "GET")
+          writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+      });
+      await page.goto(
+        `${base}/workspaces/${workspaceId}/sessions${surface === "existing chat" ? `/${sessionId}` : ""}`,
+      );
+      const line = page.getByText("You can't send messages here. Ask a workspace admin.");
+      await line.waitFor();
+      const box = page.locator("textarea:not([aria-hidden])");
+      assert.equal(await box.isDisabled(), true);
+      assert.equal(await line.count(), 1);
+      assert.deepEqual(writes, []);
+
+      // An admin lets them in: coming back to the page is enough.
+      state.workspacePermissions = ["sessions:read", "sessions:create", "sessions:control"];
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await line.waitFor({ state: "detached" });
+      await page.locator("textarea:not([aria-hidden]):enabled").waitFor();
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+}
+
+test("a new chat the server refuses explains why once", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1024, height: 800 },
+    serviceWorkers: "block",
+  });
+  try {
+    const page = await context.newPage();
+    const state = fixtures();
+    state.enableCreate = true;
+    for (const pending of Object.values(state.gates)) pending.release();
+    await installApi(page, state);
+    // Access was taken away after the page read it.
+    let refused = 0;
+    await page.route(/\/(new-session-draft|sessions)(\?|$)/, async (route) => {
+      if (route.request().method() === "GET") return await route.fallback();
+      if (/\/sessions$/.test(new URL(route.request().url()).pathname)) refused += 1;
+      const message = "Missing permission: sessions:create";
+      await route.fulfill({
+        status: 403,
+        contentType: "application/json",
+        headers: { "x-opengeni-api-contract": OPENGENI_API_CONTRACT_REVISION },
+        body: JSON.stringify({ message, error: message }),
+      });
+    });
+    await page.goto(`${base}/workspaces/${workspaceId}/sessions`);
+    const box = page.locator("textarea:not([aria-hidden]):enabled");
+    await box.fill("Draft the plan");
+    const line = page.getByText(/don.t have permission|can.t send messages here/i);
+    await line.first().waitFor();
+    // Let the refused draft save settle, then send.
+    await page.waitForTimeout(1_000);
+    await box.press("Enter");
+    await page.waitForTimeout(1_500);
+    assert.ok(refused <= 1);
+    assert.equal(await line.count(), 1);
+  } finally {
+    await context.close();
+  }
+}, 60_000);

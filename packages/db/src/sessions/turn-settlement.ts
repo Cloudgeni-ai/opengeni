@@ -1,6 +1,7 @@
 import {
   CONTINUATION_FAILED_GOAL_PAUSED_REASON,
   CONTINUATION_FAILURE_LIMIT_GOAL_PAUSED_REASON,
+  type DecisionCardPriority,
   GOAL_CONTINUATION_FAILURE_LIMIT,
   GOAL_CONTINUATION_FAILURE_LIMIT_RATIONALE,
   type HumanInputQuestion,
@@ -15,7 +16,8 @@ import {
   stableJson,
   turnFailureRecoveryHint,
 } from "@opengeni/contracts";
-import { and, asc, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
+import type { ProviderRefusal } from "@opengeni/contracts/provider-refusal";
+import { and, asc, desc, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import {
   type InteractionRequestCurrentTarget,
@@ -27,6 +29,7 @@ import { settleSessionMaintenanceInTransaction } from "../browser-auth/maintenan
 import { capacityWaitNoticeWithdrawal } from "../capacity-wait-attention";
 import { childLifecycleNoticesEnabled } from "../child-lifecycle-notices";
 import { type Database, retrySessionActivityRls } from "../database";
+import { setStackRequestPriorityInTransaction } from "../decision-cards/requests";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { runnableQueuedTurnExists } from "../machine-owner-wait";
 import { type SessionTurnAttemptOutcome } from "../session-control/command-receipts";
@@ -122,6 +125,8 @@ export type ApplySessionTurnSettlementInput = {
     reason?: "allowance" | "session_usage_limit" | typeof CONTINUATION_FAILED_GOAL_PAUSED_REASON;
   };
   events: AppendEventInput[];
+  /** Why the provider refused this attempt; stored with it, never on its events. */
+  providerRefusal?: ProviderRefusal;
   /**
    * Apply this settlement only while a Steer is still waiting for the turn
    * (see `hasPendingSteerForTurn`), checked under the session lock. Otherwise
@@ -146,6 +151,8 @@ export type ApplySessionTurnSettlementInput = {
       questions: HumanInputQuestion[];
       allowSkip: boolean;
       expiresAt?: Date | null;
+      /** Where a new one stands in the person's stack of decision cards; 3 when omitted. */
+      priority?: { level: DecisionCardPriority; because: string } | null;
     }>;
     interactionInterventionRequests?: Array<{
       id: string;
@@ -682,9 +689,52 @@ export async function applySessionTurnSettlement(
                 `Human-input request ${request.id} changed contract or settled before re-freeze`,
               );
             }
-            if (persistedRequest.inserted) newHumanInputRequestIds.push(persistedRequest.id);
+            if (persistedRequest.inserted) {
+              newHumanInputRequestIds.push(persistedRequest.id);
+              if (request.priority) {
+                await setStackRequestPriorityInTransaction(
+                  tx as unknown as Database,
+                  {
+                    accountId: session.accountId,
+                    workspaceId,
+                    sessionId: input.sessionId,
+                    kind: "question",
+                    sourceKey: persistedRequest.id,
+                  },
+                  {
+                    subjectId: null,
+                    priority: request.priority.level,
+                    byPerson: false,
+                    reason: { agentSessionId: input.sessionId, because: request.priority.because },
+                  },
+                );
+              }
+            }
           }
         }
+        // A resume that settled only some of the step's calls pauses again
+        // without listing its other questions. They stay open under this pause,
+        // so its generation owns them; an older one could never be answered.
+        const carriedRequests = await tx
+          .update(schema.sessionHumanInputRequests)
+          .set({ turnGeneration: turn.executionGeneration, updatedAt: new Date() })
+          .where(
+            and(
+              eq(schema.sessionHumanInputRequests.workspaceId, workspaceId),
+              eq(schema.sessionHumanInputRequests.sessionId, input.sessionId),
+              eq(schema.sessionHumanInputRequests.turnId, input.turnId),
+              eq(schema.sessionHumanInputRequests.status, "pending"),
+              eq(schema.sessionHumanInputRequests.origin, "tool_call"),
+              lt(schema.sessionHumanInputRequests.turnGeneration, turn.executionGeneration),
+            ),
+          )
+          .returning({
+            id: schema.sessionHumanInputRequests.id,
+            questions: schema.sessionHumanInputRequests.questions,
+            allowSkip: schema.sessionHumanInputRequests.allowSkip,
+            expiresAt: schema.sessionHumanInputRequests.expiresAt,
+          });
+        carriedRequests.sort((left, right) => left.id.localeCompare(right.id));
         for (const request of interactionInterventionRequests) {
           try {
             // A savepoint, so a refused request leaves nothing behind.
@@ -724,6 +774,8 @@ export async function applySessionTurnSettlement(
         // (child, turn, generation), so a same-generation re-freeze after an
         // activity retry dedupes and a later generation is a new notice.
         // A refused request resumes the turn at once, so nobody is waited on.
+        // Carried questions are listed again: one still held for the parent
+        // reaches the person when the parent is done with this notice.
         if (!interactionRefusalEvent) {
           await enqueueChildRequiresActionOutboxTx(
             tx as unknown as Database,
@@ -732,7 +784,7 @@ export async function applySessionTurnSettlement(
             {
               turnId: input.turnId,
               turnGeneration: turn.executionGeneration,
-              humanInputRequests,
+              humanInputRequests: [...humanInputRequests, ...carriedRequests],
               newHumanInputRequestIds,
               pendingApprovals: input.runState.pendingApprovals.filter(undecided),
             },
@@ -864,6 +916,7 @@ export async function applySessionTurnSettlement(
           executionGeneration: turn.executionGeneration,
           outcome: attemptOutcome,
           closedAt: now,
+          ...(input.providerRefusal ? { providerRefusal: input.providerRefusal } : {}),
         });
       }
       if (terminal) {
@@ -1534,6 +1587,7 @@ export async function applySessionTurnSettlement(
           workspaceId,
           session,
           turn,
+          input.events.find((event) => event.type === "turn.failed")?.payload,
         );
       }
       await tx

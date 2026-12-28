@@ -49,8 +49,6 @@ export {
   type ResumedTurnSandbox,
 } from "./sandbox-resume/services";
 export {
-  type SandboxDeadlineRotationCheckpointResult,
-  persistSandboxDeadlineRotationCheckpoint,
   type WarmWorkspaceSnapshotPromise,
   type WarmWorkspaceSnapshotOwner,
   maybePersistWarmWorkspaceSnapshot,

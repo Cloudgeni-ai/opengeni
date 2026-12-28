@@ -202,7 +202,7 @@ export function useRailOverrides({
         if (archiving.current.has(invalidation.sessionId)) return;
         if (invalidation.archived !== undefined)
           preserveArchiveWindow(invalidation.sessionId, invalidation.archived);
-        void refreshSessionPages();
+        void refreshSessionPages(null, [invalidation.sessionId]);
       }),
     [rail.workspaceId, refreshSessionPages, preserveArchiveWindow],
   );

@@ -170,12 +170,15 @@ export function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): 
     if (first && first !== visibleMessage) visibleMessages.unshift(first);
   }
   // A change the person asked to keep that was not saved stays in view beside
-  // the answer, whatever the agent said about it.
+  // the answer, whatever the agent said about it. So does a card it asked with.
   const keptNotices = collected.filter(
     (group) =>
       group.kind === "item" &&
       group.item.kind === "notice" &&
-      (!!group.item.learningRefusal || !!group.item.cardRequired || !!group.item.refusedUpdate),
+      (!!group.item.learningRefusal ||
+        !!group.item.cardRequired ||
+        !!group.item.refusedUpdate ||
+        !!group.item.decisionCard),
   );
   const body = collected.filter(
     (group) => !visibleMessages.includes(group as never) && !keptNotices.includes(group),

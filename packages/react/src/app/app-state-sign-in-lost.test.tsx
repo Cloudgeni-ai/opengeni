@@ -20,10 +20,11 @@ registerDom();
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 const location = { pathname: "/", search: {}, searchStr: "", hash: "", state: {} };
 // The page loads the app afresh to leave a destination: recorded, not followed.
+const navigate = mock(async (_options: unknown) => {});
 const pageAssign = mock((_url: string, _options?: { replace?: boolean }) => {});
 configurePageAppHost({
   navigation: {
-    useNavigate: () => async () => {},
+    useNavigate: () => navigate,
     useLocation: () => location,
     useRouterState: ({ select }: { select: (state: { location: typeof location }) => unknown }) =>
       select({ location }),
@@ -124,6 +125,7 @@ async function signedInApp(fixture: ReturnType<typeof host>) {
 
 beforeEach(() => {
   pageAssign.mockClear();
+  navigate.mockClear();
   window.sessionStorage.clear();
   resetRouteRecoveryNoticeForTests();
 });
@@ -167,6 +169,23 @@ describe("a sign-in lost while the app is open", () => {
       expect(rendered.result.current.appContext).toBeTruthy();
     } finally {
       await rendered.unmount();
+    }
+  });
+});
+
+describe("signing out", () => {
+  test("goes home, or stays where a sign-in request waits for the next person", async () => {
+    for (const stayOnPage of [false, true]) {
+      navigate.mockClear();
+      const rendered = await signedInApp(host([signedIn, null]));
+      try {
+        await actRun(() => rendered.result.current.handleManagedSignOut({ stayOnPage }));
+        expect(rendered.result.current.authSession).toBeNull();
+        expect(navigate.mock.calls).toEqual(stayOnPage ? [] : [[{ to: "/", replace: true }]]);
+        expect(pageAssign).not.toHaveBeenCalled();
+      } finally {
+        await rendered.unmount();
+      }
     }
   });
 });

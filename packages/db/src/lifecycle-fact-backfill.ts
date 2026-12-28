@@ -1,4 +1,5 @@
 import postgres from "postgres";
+import { assertDatabaseUrl } from "@opengeni/config";
 import { databaseBootConnectOptions } from "./boot-connect";
 import {
   databasePasswordFileOptionsFromEnvironment,
@@ -90,6 +91,12 @@ export async function runLifecycleFactBackfillCli(): Promise<void> {
   if (!databaseUrl) {
     throw new Error("Set OPENGENI_MIGRATIONS_DATABASE_URL to the migration owner database URL");
   }
+  assertDatabaseUrl(
+    databaseUrl,
+    migrationsDatabaseUrl === undefined
+      ? "OPENGENI_DATABASE_URL"
+      : "OPENGENI_MIGRATIONS_DATABASE_URL",
+  );
   // The password files hold the runtime login's password, so they apply only
   // when this falls back to the runtime URL.
   const credential = migrationsDatabaseUrl

@@ -173,7 +173,7 @@ test("exact API finds associations beyond 64 editable entries and five Site page
   const page = await listWorkspaceArtifacts(
     client.db,
     f.scope.workspaceId,
-    { subjectId: null },
+    { privateSubject: null },
     {
       sourceSessionId: f.session.id,
       limit: 100,

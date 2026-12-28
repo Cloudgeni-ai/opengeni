@@ -95,6 +95,7 @@ function harness(managedAuthSessionSetMode: "legacy" | "dual" | "broker" = "lega
       headers: requestHeaders(),
       body: JSON.stringify({ name, email, password }),
     });
+    await settleDeferredManagedAuthEmails();
     const sent = verificationMailTo(email, before);
     expect(sent).toHaveLength(1);
     return { response, link: linkIn(sent[0]) };
@@ -209,6 +210,7 @@ describe("email verification keeps the newest sign-up's password", () => {
       headers: requestHeaders(),
       body: JSON.stringify({ name: "Later", email, password: "later-password-789" }),
     });
+    await settleDeferredManagedAuthEmails();
     expect(later.status).toBe(200);
     expect(verificationMailTo(email, before)).toHaveLength(0);
     expect((await h.signIn(email, "later-password-789")).status).toBe(401);

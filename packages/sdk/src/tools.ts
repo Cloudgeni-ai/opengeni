@@ -105,6 +105,13 @@ export type OpenGeniWorkspaceTools<
       options?: {
         operationId?: string;
         signal?: AbortSignal;
+        /**
+         * The account value the person was shown: `accounts[serverId]` from
+         * the `$catalog()` result. By default the one in the catalog this
+         * client last loaded. If a different account is connected, nothing is
+         * approved and `OpenGeniToolReapprovalRequiredError` is thrown.
+         */
+        account?: string | undefined;
       },
     ) => Promise<ToolGatewayApprovalResponse>;
     readonly $declarations: (options?: {
@@ -148,7 +155,7 @@ export class OpenGeniToolsClient implements OpenGeniToolsFacade {
           "GET",
           catalogPath,
           undefined,
-          {},
+          { accounts: "1" },
           // Shared by every waiter: aborted only once all of them abort.
           { signal },
         ),
@@ -268,9 +275,11 @@ export class OpenGeniToolsClient implements OpenGeniToolsFacade {
       options: {
         operationId?: string;
         signal?: AbortSignal;
+        account?: string | undefined;
       } = {},
     ): Promise<ToolGatewayApprovalResponse> => {
       const operationId = options.operationId ?? crypto.randomUUID();
+      let account = options.account;
       const approve = async (current: ToolGatewayCatalog): Promise<ToolGatewayApprovalResponse> => {
         const request: ToolGatewayApprovalRequest = {
           operationId,
@@ -283,7 +292,7 @@ export class OpenGeniToolsClient implements OpenGeniToolsFacade {
             "POST",
             `/v1/workspaces/${encodeURIComponent(normalizedWorkspaceId)}/tools/approvals`,
             request,
-            {},
+            account === undefined ? {} : { account },
             options.signal ? { signal: options.signal } : {},
           );
           approvalBindings.set(response.approvalToken, {
@@ -298,12 +307,25 @@ export class OpenGeniToolsClient implements OpenGeniToolsFacade {
         }
       };
       const initial = await catalog(options.signal ? { signal: options.signal } : {});
+      account ??= initial.accounts?.[identity.serverId];
       try {
         return await approve(initial);
       } catch (error) {
         if (!isCatalogStaleApiError(error)) throw error;
       }
       const refreshed = await catalogAfterStale(initial.digest, options.signal);
+      // A removed tool has no account to ask about: say that it is gone.
+      requireCatalogIdentity(refreshed, identity);
+      // Approve again by itself only for the account the person was shown. A
+      // server that never named one can't be checked, and works as before.
+      if (account !== undefined && refreshed.accounts?.[identity.serverId] !== account)
+        throw new OpenGeniToolReapprovalRequiredError(
+          operationId,
+          initial.digest,
+          refreshed.digest,
+          identity,
+          "account_changed",
+        );
       return await approve(refreshed);
     };
     const invokePath = async (

@@ -68,7 +68,10 @@ export async function settleFailedCompactionCheckpoint(
       ...(notStartedToolCallIds.length > 0 ? { notStartedToolCallIds } : {}),
     }))
   ) {
-    return claimedResult({ status: "cancelled" });
+    return claimedResult({
+      status: "cancelled",
+      exitReason: "compaction_failure_settlement_refused",
+    });
   }
   control.turnMetricOutcome = "failed";
   control.activityStatus = "idle";

@@ -58,12 +58,14 @@ export function inboxRowMeta(t: OpenGeniText, item: InboxEntry, workspace?: stri
   return parts.join(" · ");
 }
 
-/** What VoiceOver reads for a row: title, kind, meta and the long time. */
+/** What VoiceOver reads for a row: title, kind, details, meta and the long time. */
 export function inboxRowSpokenLabel(
   t: OpenGeniText,
   item: InboxEntry,
   meta: string,
   when: string,
+  /** Who an approval reaches, before where it comes from. */
+  details: readonly string[] = [],
 ): string {
   const kind =
     item.kind === "question"
@@ -73,5 +75,5 @@ export function inboxRowSpokenLabel(
         : item.kind === "approval"
           ? t("native.timeline.inbox.approval")
           : "";
-  return [item.title, kind, meta, when].filter(Boolean).join(", ");
+  return [item.title, kind, ...details, meta, when].filter(Boolean).join(", ");
 }

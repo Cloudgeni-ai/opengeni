@@ -3,6 +3,7 @@ import type { ChatClient } from "@opengeni/sdk";
 import type { OwnResourceReachKind, OwnResourceReachWorkspace } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { Button } from "../../ui/button";
+import { ConfirmDialog } from "../../ui/confirm-dialog";
 import { DetailSection } from "../../ui/detail-sheet";
 import { Notice } from "../../ui/notice";
 import { SettingRow, SettingRowGroup } from "../../ui/setting-row";
@@ -50,6 +51,13 @@ export const OWN_WHERE_IT_WORKS_TITLE = "Where it works";
 export const OWN_WHERE_IT_WORKS_DESCRIPTION =
   "Only your own messages use it. In a shared workspace, people see what the agent does with it.";
 
+/** Turning a machine off in a workspace, waiting for the person's yes. */
+type MachineTurnOff = {
+  row: OwnResourceReachWorkspace;
+  /** Null when the chats using it couldn't be checked. */
+  chats: OwnResourceReachWorkspace["chatsUsingIt"] | null;
+};
+
 function notFound(error: unknown): boolean {
   return (
     typeof error === "object" && error !== null && (error as { status?: unknown }).status === 404
@@ -71,6 +79,7 @@ export function useOwnResourceReach({
   );
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
   const [rowErrors, setRowErrors] = useState<Readonly<Record<string, string>>>({});
+  const [turnOff, setTurnOff] = useState<MachineTurnOff | null>(null);
   const [attempt, setAttempt] = useState(0);
   const live = useRef(true);
   // The target the initial rows describe. Any other target, or a retry, reads.
@@ -162,11 +171,43 @@ export function useOwnResourceReach({
     [client, onConnectorTurnedOn, pending, replaceRow, resourceId, resourceKind],
   );
 
+  // Turning a machine off stops the chats there that use it, so they are
+  // counted first. Nothing uses it: it turns off at once, like the rest.
+  const change = useCallback(
+    async (row: OwnResourceReachWorkspace, on: boolean) => {
+      const target = row.workspaceId;
+      if (on || resourceKind !== "connected_machine") return await setOn(row, on);
+      if (pending.has(target)) return;
+      setPending((now) => new Set(now).add(target));
+      let chats: MachineTurnOff["chats"] = null;
+      try {
+        const reach = await client.getOwnResourceReach(workspaceId, { resourceKind, resourceId });
+        chats = reach.workspaces.find((each) => each.workspaceId === target)?.chatsUsingIt ?? null;
+      } catch {
+        // Turning it off must stay possible: the question says it is unknown.
+      }
+      if (!live.current) return;
+      setPending((now) => {
+        const next = new Set(now);
+        next.delete(target);
+        return next;
+      });
+      if (chats?.count === 0) return await setOn(row, false);
+      setTurnOff({ row, chats });
+    },
+    [client, pending, resourceId, resourceKind, setOn, workspaceId],
+  );
+
   return {
     state,
     pending,
     rowErrors,
-    setOn,
+    change,
+    turnOff,
+    confirmTurnOff: () => {
+      if (turnOff) void setOn(turnOff.row, false);
+    },
+    cancelTurnOff: () => setTurnOff(null),
     retry: () => setAttempt((count) => count + 1),
   };
 }
@@ -211,6 +252,25 @@ function disabledReason(row: OwnResourceReachWorkspace): string | undefined {
   return undefined;
 }
 
+/** What turning a machine off stops, for the question before it. */
+export function machineTurnOffDescription(chats: MachineTurnOff["chats"]): string {
+  const again =
+    "Turning it on again later doesn't bring back permissions you gave to single chats.";
+  if (!chats)
+    return `We couldn't check which chats use it there. Any that do lose it, also in the middle of their work. ${again}`;
+  const { count, working } = chats;
+  const using = count === 1 ? "1 chat there loses it" : `${count} chats there lose it`;
+  const now =
+    working === 0
+      ? "None of them is working on it right now."
+      : count === 1
+        ? "It is working on it right now and stops partway."
+        : working === 1
+          ? "1 of them is working on it right now and stops partway."
+          : `${working} of them are working on it right now and stop partway.`;
+  return `${using}. ${count === 1 && working === 0 ? "It isn't working on it right now." : now} ${again}`;
+}
+
 /**
  * The workspace rows, with their loading and error states. Put it under a
  * heading; {@link OwnWhereItWorksSection} does that for detail pages and sheets.
@@ -227,7 +287,7 @@ export function OwnWhereItWorks({
   /** For a login: its connector, which turning the login on also turns on. */
   connector?: OwnLoginConnector | undefined;
 }) {
-  const { state, pending, rowErrors, setOn, retry } = reach;
+  const { state, pending, rowErrors, change, turnOff, retry } = reach;
   if (state.status === "loading") {
     return (
       <SettingRowGroup aria-busy="true" aria-label="Loading where it works">
@@ -257,26 +317,40 @@ export function OwnWhereItWorks({
     );
   }
   return (
-    <SettingRowGroup>
-      {state.workspaces.map((row) => (
-        <SettingRow
-          key={row.workspaceId}
-          label={row.name}
-          description={rowDescription(row, connector)}
-          error={rowErrors[row.workspaceId]}
-          control={
-            <Switch
-              aria-label={`Use ${name} in ${row.name}`}
-              checked={ownReachWorksHere(row)}
-              pending={pending.has(row.workspaceId)}
-              disabled={row.alwaysOn || !row.canChange}
-              disabledReason={disabledReason(row)}
-              onCheckedChange={(next) => void setOn(row, next)}
-            />
-          }
+    <>
+      <SettingRowGroup>
+        {state.workspaces.map((row) => (
+          <SettingRow
+            key={row.workspaceId}
+            label={row.name}
+            description={rowDescription(row, connector)}
+            error={rowErrors[row.workspaceId]}
+            control={
+              <Switch
+                aria-label={`Use ${name} in ${row.name}`}
+                checked={ownReachWorksHere(row)}
+                pending={pending.has(row.workspaceId)}
+                disabled={row.alwaysOn || !row.canChange}
+                disabledReason={disabledReason(row)}
+                onCheckedChange={(next) => void change(row, next)}
+              />
+            }
+          />
+        ))}
+      </SettingRowGroup>
+      {turnOff ? (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) reach.cancelTurnOff();
+          }}
+          title={`Turn off ${name} in ${turnOff.row.name}?`}
+          description={machineTurnOffDescription(turnOff.chats)}
+          confirmLabel="Turn off"
+          onConfirm={reach.confirmTurnOff}
         />
-      ))}
-    </SettingRowGroup>
+      ) : null}
+    </>
   );
 }
 

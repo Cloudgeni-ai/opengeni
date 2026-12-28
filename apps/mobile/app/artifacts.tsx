@@ -14,7 +14,7 @@ import {
   View,
 } from "react-native";
 import { useAccount } from "@/account";
-import { TabScreen, tabHeaderOptions } from "@/app-tab-bar";
+import { TabScreen, useTabHeaderOptions } from "@/app-tab-bar";
 import { ArtifactCard } from "@/artifact-card";
 import { useArtifactCatalog } from "@/artifact-library";
 import {
@@ -47,6 +47,7 @@ function Artifacts({ workspaceId }: { workspaceId: string }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
+  const tabHeader = useTabHeaderOptions(themed);
   const { client } = useAccount();
   const [kind, setKind] = useState<ArtifactKindFilter>("all");
   const [query, setQuery] = useState("");
@@ -152,7 +153,7 @@ function Artifacts({ workspaceId }: { workspaceId: string }) {
           headerStyle: { backgroundColor: c.bg },
           headerTintColor: c.fg,
           headerShadowVisible: false,
-          ...tabHeaderOptions(themed),
+          ...tabHeader,
         }}
       />
       <FlatList

@@ -15,6 +15,7 @@ import { z } from "zod";
 import { hidesCreditUsage } from "../../http/credit-usage-audience";
 import { parseRequestBody, parseRequestQuery } from "../../http/request-body";
 import type { SessionRouteDeps } from "./route-context";
+import { decidesAsSignedInPerson } from "./signed-in-person";
 
 export function registerToolEventRoutes(app: Hono, deps: SessionRouteDeps): void {
   const { db } = deps;
@@ -62,7 +63,11 @@ export function registerToolEventRoutes(app: Hono, deps: SessionRouteDeps): void
       sessionId: c.req.param("sessionId"),
       approvalId: c.req.param("approvalId"),
     };
-    const review = await getToolActionReview(db, { ...input, viewerSubjectId: grant.subjectId });
+    const review = await getToolActionReview(db, {
+      ...input,
+      viewerSubjectId: grant.subjectId,
+      viewerIsSignedInPerson: decidesAsSignedInPerson(deps.settings, grant, auth),
+    });
     if (!review) throw new HTTPException(404, { message: "Review not found" });
     c.header("Cache-Control", "private, no-store");
     return c.json(review);

@@ -2,6 +2,7 @@ import type { VaultItemSummary, VaultItemType, VaultSummary } from "@opengeni/re
 import {
   ArchiveIcon,
   ClockIcon,
+  InboxIcon,
   KeyRoundIcon,
   PencilIcon,
   PlusIcon,
@@ -73,6 +74,8 @@ export interface VaultPageActions {
   openItem: (item: VaultItemSummary) => void;
   rename: () => void;
   editAvailability: () => void;
+  /** Chooses this vault for the secrets this person's agents save, or ends that choice. */
+  takeNewSecrets?: ((take: boolean) => void) | undefined;
   sync: () => Promise<void>;
   /** Opens the connection's renewal page; absent when nobody here can renew it. */
   reconnect?: (() => void) | undefined;
@@ -196,6 +199,14 @@ export function VaultPage({
     health.kind !== "stale" &&
     health.kind !== "syncing";
   const canDelete = vault.canManage && !vault.isDefault && vault.ownerKind !== "task";
+  // Your own connected vault can take what your agents save, instead of Private.
+  const takesNewSecrets = vault.takesNewSecrets === true;
+  const canTakeNewSecrets =
+    actions.takeNewSecrets !== undefined &&
+    isProvider &&
+    vault.ownerKind === "user" &&
+    vault.canManage &&
+    (takesNewSecrets || canAdd);
   const canRename = vault.canManage && vault.ownerKind !== "task" && !isProvider;
   const loaded = items !== null;
   const empty = loaded && all.length === 0;
@@ -223,6 +234,16 @@ export function VaultPage({
       <DropdownMenuItem key="availability" onSelect={actions.editAvailability}>
         <UsersIcon aria-hidden="true" />
         Available in…
+      </DropdownMenuItem>,
+    );
+  if (canTakeNewSecrets)
+    menuItems.push(
+      <DropdownMenuItem
+        key="new-secrets"
+        onSelect={() => actions.takeNewSecrets?.(!takesNewSecrets)}
+      >
+        <InboxIcon aria-hidden="true" />
+        {takesNewSecrets ? "Stop saving new secrets here" : "Save new secrets here"}
       </DropdownMenuItem>,
     );
   if (isProvider)
@@ -444,6 +465,14 @@ export function VaultPage({
           }}
           onReconnect={actions.reconnect}
         />
+        {takesNewSecrets ? (
+          <p className="m-0 text-sm leading-5 text-fg-muted">
+            Your agents save new secrets here instead of in Private.
+            {vault.availability?.allowedWorkspaceIds
+              ? " Where this vault isn't available, they can't save new ones."
+              : ""}
+          </p>
+        ) : null}
         {isProvider && (health.kind === "ok" || health.kind === "stale") ? (
           readOnly ? (
             <p className="m-0 text-sm leading-5 text-fg-muted">

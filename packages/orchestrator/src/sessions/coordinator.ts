@@ -46,6 +46,8 @@ import {
   lostTurnActivityFailure,
 } from "../failure-codec";
 import type { OrchestratorNamedActivity } from "../activity-context";
+import { DatabaseClock } from "./database-clock";
+import { answerWithin, NoDatabaseAnswerError, settleWithin } from "./deadline";
 import type {
   AttachedTurn,
   SessionLoopHost,
@@ -261,6 +263,8 @@ export class PostgresSessionCoordinator {
   private readonly loops = new Map<string, LoopState>();
   private readonly watched = new Map<string, Array<(row: OrchestratorTurnDispatchRow) => void>>();
   private readonly timers: Array<ReturnType<typeof setInterval>> = [];
+  /** Renews the leases; outlives the other timers until every loop ended. */
+  private renewTimer: ReturnType<typeof setInterval> | undefined;
   private readonly lifetime = new AbortController();
   private unsubscribe: (() => void) | undefined;
   private claiming: Promise<void> | null = null;
@@ -295,12 +299,14 @@ export class PostgresSessionCoordinator {
   private started = false;
   private stopping = false;
   private lastError: { atMs: number; message: string } | null = null;
+  /** The last claim got no answer: unready until one answers again. */
+  private claimUnanswered: string | null = null;
   /**
-   * The database clock minus this process's clock, from the last session row
-   * read (claims and renewals return the database's now()). Loop time and
-   * park deadlines use the database clock, which judges when they are due.
+   * The database clock, from every claim, renewal and session read (each
+   * returns its statement's now()). Loop time, park deadlines and the local
+   * wake timer use it, because it judges when they are due.
    */
-  private clockOffsetMs = 0;
+  private readonly dbClock = new DatabaseClock();
   private renewing: Promise<void> | null = null;
   private renewRetry: ReturnType<typeof setTimeout> | undefined;
   /**
@@ -357,8 +363,8 @@ export class PostgresSessionCoordinator {
   }
 
   /**
-   * Readiness: started, not stopping, and no recent process-wide failure
-   * (claims, renewals, sweeps, the wake outbox). One session's failed run or
+   * Readiness: started, not stopping, no claim left unanswered, and no
+   * recent process-wide failure (claims, renewals, sweeps, the wake outbox). One session's failed run or
    * loop is logged and counted (`session_failed`) but does not make the
    * whole control worker unready.
    */
@@ -366,7 +372,7 @@ export class PostgresSessionCoordinator {
     const recentError =
       this.lastError && Date.now() - this.lastError.atMs < this.options.leaseMs
         ? this.lastError.message
-        : undefined;
+        : (this.claimUnanswered ?? undefined);
     return {
       ok: this.started && !this.stopping && recentError === undefined,
       activeLoops: this.loops.size,
@@ -403,7 +409,8 @@ export class PostgresSessionCoordinator {
       arm();
     };
     jittered(this.options.claimPollMs, () => this.kickClaim({ expired: true }));
-    every(this.options.renewEveryMs, () => void this.renewLeases());
+    this.renewTimer = setInterval(() => void this.renewLeases(), this.options.renewEveryMs);
+    this.renewTimer.unref?.();
     every(this.options.dispatchPollMs, () => void this.pollDispatches([...this.watched.keys()]));
     every(this.options.sweepEveryMs, () => void this.sweep());
     every(this.options.statusEveryMs, () => void this.reportStatus());
@@ -419,7 +426,6 @@ export class PostgresSessionCoordinator {
     if (this.stopping) return;
     this.stopping = true;
     for (const timer of this.timers) clearInterval(timer);
-    clearTimeout(this.renewRetry);
     clearTimeout(this.hintClaimTimer);
     clearTimeout(this.wakeTimer);
     // A claim in flight may still start loops: let it finish (it abandons
@@ -427,7 +433,12 @@ export class PostgresSessionCoordinator {
     await this.claiming?.catch(() => undefined);
     const loops = [...this.loops.values()];
     for (const loop of loops) this.stopLoop(loop, "shutdown");
+    // A stopped loop still ends the activity it is running: its lease is
+    // renewed until then, so no other process runs that step beside it.
     await Promise.allSettled(loops.map((loop) => loop.done));
+    clearInterval(this.renewTimer);
+    await this.renewing;
+    clearTimeout(this.renewRetry);
     await this.outboxRunning?.catch(() => undefined);
     // Abandoned leases are due again: let other coordinators hear it now.
     await flushOrchestratorHints(this.db);
@@ -612,16 +623,26 @@ export class PostgresSessionCoordinator {
           // Local lease deadlines use the monotonic clock.
           const requestedAtMs = performance.now();
           this.lastClaimAtMs = requestedAtMs;
-          const { rows, nextDueInMs } = await claimDueOrchestratorSessionsAndNext(this.db, {
-            taskQueue: this.taskQueue,
-            owner: this.owner,
-            leaseMs: this.options.leaseMs,
-            limit,
-            takeoverExpired,
-            // Past the next (jittered, at most 1.2x) poll: later ones are seen by it.
-            lookaheadMs: 2 * this.options.claimPollMs,
-          });
+          // Without a deadline, one lost reply would end all claims of this
+          // process. After a lease the answer is useless.
+          const { rows, nowMs, nextDueInMs } = await answerWithin(
+            claimDueOrchestratorSessionsAndNext(this.db, {
+              taskQueue: this.taskQueue,
+              owner: this.owner,
+              leaseMs: this.options.leaseMs,
+              limit,
+              takeoverExpired,
+              // Past the next (jittered, at most 1.2x) poll: later ones are seen by it.
+              lookaheadMs: 2 * this.options.claimPollMs,
+            }),
+            this.options.leaseMs,
+            (late) => {
+              for (const row of late.rows) void this.abandonClaim(row);
+            },
+          );
+          this.claimUnanswered = null;
           this.dbHealthy();
+          this.dbClock.observe(nowMs, requestedAtMs);
           if (fromWake) {
             this.wakeClaimGapMs =
               rows.length > 0
@@ -629,7 +650,7 @@ export class PostgresSessionCoordinator {
                 : Math.min(WAKE_CLAIM_GAP_MAX_MS, 2 * this.wakeClaimGapMs);
             fromWake = false;
           }
-          if (nextDueInMs !== null) this.armWake(nextDueInMs);
+          if (nextDueInMs !== null) this.armWake(nowMs + nextDueInMs);
           if (fromHint) {
             this.hintClaimFound(rows.length > 0);
             fromHint = false;
@@ -639,6 +660,8 @@ export class PostgresSessionCoordinator {
         } while (this.claimAgain && !this.stopping);
       } catch (error) {
         this.dbFailed("Postgres orchestrator claim failed", error, "claim_error");
+        if (error instanceof NoDatabaseAnswerError)
+          this.claimUnanswered = this.lastError?.message ?? error.message;
       } finally {
         this.claiming = null;
       }
@@ -652,13 +675,20 @@ export class PostgresSessionCoordinator {
    * Coalesced: at least the wake-claim gap after the last claim, plus this
    * process's jitter, so dense timers cost about one claim each across
    * processes rather than one in every process.
+   *
+   * `dueAtMs` is on the database clock, not a delay: the statement that told
+   * of it (a claim or a park) may have answered late, and time spent waiting
+   * for that answer must not be added to the timer.
    */
-  private armWake(inMs: number): void {
+  private armWake(dueAtMs: number): void {
     if (this.stopping) return;
     const nowMs = performance.now();
     // +1 ms: next_wake_at <= now() must hold when the claim runs.
     const atMs =
-      Math.max(nowMs + inMs + 1, this.lastClaimAtMs + this.wakeClaimGapMs) + this.wakeClaimJitterMs;
+      Math.max(
+        nowMs + 1 + Math.max(0, dueAtMs - this.dbNow()),
+        this.lastClaimAtMs + this.wakeClaimGapMs,
+      ) + this.wakeClaimJitterMs;
     if (this.wakeTimer !== undefined && atMs >= this.wakeAtMs) return;
     clearTimeout(this.wakeTimer);
     this.wakeAtMs = atMs;
@@ -688,18 +718,24 @@ export class PostgresSessionCoordinator {
     };
   }
 
+  /** Give a claimed session back without running it. */
+  private async abandonClaim(row: OrchestratorSessionRow, delayMs?: number): Promise<void> {
+    await abandonOrchestratorSessionLease(this.db, {
+      sessionId: row.sessionId,
+      epoch: row.epoch,
+      owner: this.owner,
+      ...(delayMs ? { delayMs } : {}),
+    }).catch(() => undefined);
+  }
+
   private async startLoop(
     row: OrchestratorSessionRow & { takeover?: boolean },
     leaseValidUntilMs: number,
   ): Promise<void> {
-    this.observeDbClock(row);
+    // The claim pass waits for these calls, so they end with the lease.
+    const leaseLeftMs = () => Math.max(0, leaseValidUntilMs - performance.now());
     const abandon = (delayMs?: number) =>
-      abandonOrchestratorSessionLease(this.db, {
-        sessionId: row.sessionId,
-        epoch: row.epoch,
-        owner: this.owner,
-        ...(delayMs ? { delayMs } : {}),
-      }).catch(() => undefined);
+      settleWithin(this.abandonClaim(row, delayMs), leaseLeftMs());
     if (this.stopping) {
       await abandon();
       return;
@@ -716,7 +752,10 @@ export class PostgresSessionCoordinator {
     let attached: AttachedTurn | undefined;
     let attachedSettledAtMs: number | null = null;
     try {
-      const pending = await findUnprocessedOrchestratorTurnDispatch(this.db, row.sessionId);
+      const pending = await answerWithin(
+        findUnprocessedOrchestratorTurnDispatch(this.db, row.sessionId),
+        leaseLeftMs(),
+      );
       if (pending) {
         attached = attachedTurn(pending);
         attachedSettledAtMs = pending.finishedAtMs;
@@ -871,17 +910,14 @@ export class PostgresSessionCoordinator {
   // -------------------------------------------------------------------------
   // Counters
 
-  private observeDbClock(row: Pick<OrchestratorSessionRow, "nowMs">): void {
-    if (Number.isFinite(row.nowMs)) this.clockOffsetMs = row.nowMs - Date.now();
-  }
-
-  /** Now on the database clock (see clockOffsetMs). */
+  /** Now on the database clock (see dbClock). */
   private dbNow(): number {
-    return Date.now() + this.clockOffsetMs;
+    return this.dbClock.now();
   }
 
-  private applyRow(state: LoopState, row: OrchestratorSessionRow): void {
-    this.observeDbClock(row);
+  /** `requestedAtMs` (monotonic): when the statement that returned `row` was sent. */
+  private applyRow(state: LoopState, row: OrchestratorSessionRow, requestedAtMs: number): void {
+    this.dbClock.observe(row.nowMs, requestedAtMs);
     if (row.epoch !== state.epoch || row.leaseOwner !== this.owner || row.backend !== "postgres") {
       this.stopLoop(state, "lease lost");
       return;
@@ -931,13 +967,14 @@ export class PostgresSessionCoordinator {
         do {
           state.refreshAgain = false;
           if (state.stop.signal.aborted) return;
+          const requestedAtMs = performance.now();
           const row = await readOrchestratorSession(this.db, state.sessionId);
           this.dbHealthy();
           if (!row) {
             this.stopLoop(state, "lease lost");
             return;
           }
-          this.applyRow(state, row);
+          this.applyRow(state, row, requestedAtMs);
         } while (state.refreshAgain);
       } catch (error) {
         this.dbFailed("Postgres orchestrator session read failed", error);
@@ -966,8 +1003,8 @@ export class PostgresSessionCoordinator {
   }
 
   private async renewOnce(): Promise<void> {
-    const loops = [...this.loops.values()].filter(
-      (loop) => !loop.stop.signal.aborted && !this.leaseExpired(loop),
+    const loops = [...this.loops.values()].filter((loop) =>
+      loop.stop.signal.aborted ? loop.stop.signal.reason === "shutdown" : !this.leaseExpired(loop),
     );
     if (loops.length === 0) return;
     const requestedAtMs = performance.now();
@@ -975,11 +1012,15 @@ export class PostgresSessionCoordinator {
       // Rows another transaction holds are skipped (busy), not waited on:
       // they keep their old database lease and local deadline and are
       // retried shortly; a loop that never gets through stops at its deadline.
-      const { renewed, busy } = await renewOrchestratorSessionLeases(this.db, {
-        owner: this.owner,
-        leaseMs: this.options.leaseMs,
-        sessions: loops.map((loop) => ({ sessionId: loop.sessionId, epoch: loop.epoch })),
-      });
+      // No answer for half a lease counts as failed, in time to retry.
+      const { renewed, busy } = await answerWithin(
+        renewOrchestratorSessionLeases(this.db, {
+          owner: this.owner,
+          leaseMs: this.options.leaseMs,
+          sessions: loops.map((loop) => ({ sessionId: loop.sessionId, epoch: loop.epoch })),
+        }),
+        Math.floor(this.options.leaseMs / 2),
+      );
       this.dbHealthy();
       const held = new Map(renewed.map((row) => [row.sessionId, row]));
       const skipped = new Set(busy);
@@ -987,7 +1028,7 @@ export class PostgresSessionCoordinator {
         const row = held.get(loop.sessionId);
         if (row) {
           loop.leaseValidUntilMs = requestedAtMs + this.options.leaseMs;
-          this.applyRow(loop, row);
+          this.applyRow(loop, row, requestedAtMs);
         } else if (skipped.has(loop.sessionId)) continue;
         else if (this.loops.get(loop.sessionId) === loop) this.stopLoop(loop, "lease lost");
       }
@@ -999,7 +1040,7 @@ export class PostgresSessionCoordinator {
   }
 
   private retryRenewalSoon(): void {
-    if (this.renewRetry || this.stopping) return;
+    if (this.renewRetry) return;
     this.renewRetry = setTimeout(() => {
       this.renewRetry = undefined;
       void this.renewLeases();
@@ -1440,7 +1481,7 @@ export class PostgresSessionCoordinator {
           // Arm this process's wake-up from its own park (no read needed);
           // the claim lookahead covers deadlines past the next poll.
           if (timeoutMs !== undefined && timeoutMs <= 2 * this.options.claimPollMs)
-            this.armWake(timeoutMs);
+            this.armWake(deadline);
           this.stopLoop(state, "parked");
           throw new SessionLoopParked();
         }

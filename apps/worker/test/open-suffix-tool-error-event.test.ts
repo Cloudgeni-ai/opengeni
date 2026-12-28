@@ -121,6 +121,7 @@ async function resume(
     },
     trigger: { type: "user.approvalDecision", payload: { approvalId: CALL_ID, decision } },
     humanInputResume: null,
+    recordStart: async () => ({ accepted: true, started: true }),
   });
   if (!("resultItem" in outcome)) throw new Error("expected a finished call");
   return outcome;

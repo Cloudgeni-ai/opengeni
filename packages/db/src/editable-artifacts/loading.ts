@@ -29,7 +29,7 @@ export async function loadArtifactRow(
     sql`
     select account_id, workspace_id, id, modality, title, lifecycle_state,
       authorization_revision, head_sequence, causal_frontier, state_hash, current_snapshot_id,
-      created_at, updated_at
+      import_left_out, created_at, updated_at
     from editable_artifacts
     where account_id = ${scope.accountId}::uuid
       and workspace_id = ${scope.workspaceId}::uuid

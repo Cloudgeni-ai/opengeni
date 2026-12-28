@@ -1261,7 +1261,7 @@ export function PresentationEditorCore({
                     "absolute left-0 flex w-full items-start gap-2 px-2 py-2 text-left transition-colors",
                     active
                       ? "bg-og-surface-3 text-og-fg"
-                      : "text-og-fg-muted hover:bg-og-surface-3/70",
+                      : "text-og-fg-muted hover:bg-og-surface-3/70 hover:og-raised",
                   )}
                   style={{ top: index * RAIL_ITEM_HEIGHT, height: 116 }}
                   data-og-slide-index={index}
@@ -1365,7 +1365,7 @@ export function PresentationEditorCore({
                         "absolute left-0 flex min-h-11 w-full items-center gap-2 px-2 text-left",
                         active
                           ? "bg-og-surface-3 text-og-fg"
-                          : "text-og-fg-muted hover:bg-og-surface-3/70",
+                          : "text-og-fg-muted hover:bg-og-surface-3/70 hover:og-raised",
                       )}
                       style={{
                         top: index * MOBILE_RAIL_ITEM_HEIGHT,

@@ -586,6 +586,81 @@ describe("hot-table lock rules", () => {
     expect(hot(shipped1890, sql)).toEqual([]);
   });
 
+  test("the shipped 1941 upgrade is flagged unless the runner locks session_turns first", () => {
+    const file = "1941_session_turn_live_subscription_authority.sql";
+    const sql = readFileSync(join(MIGRATIONS_DIR, file), "utf8");
+    const [flagged] = analyzeMigrationOnlineSafety("5000_authority.sql", sql).filter(
+      (f) => f.rule === "hot-table-lock-upgrade",
+    );
+    expect(flagged?.detail).toContain(
+      "ALTER TABLE waits for ACCESS EXCLUSIVE on session_turns while this file already holds SHARE ROW EXCLUSIVE on it",
+    );
+    expect(hot(file, sql)).toEqual([]);
+  });
+
+  test("DROP … IF EXISTS of an object nothing created does not count as holding its lock", () => {
+    const trigger =
+      "CREATE TRIGGER tr BEFORE INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION f();";
+    const alter = "ALTER TABLE sessions ADD COLUMN x int;";
+    // A missing object is skipped without a lock on the table.
+    for (const drop of [
+      "DROP TRIGGER IF EXISTS tr ON sessions;",
+      "DROP POLICY IF EXISTS p ON sessions;",
+    ])
+      expect(hotRules(`${drop}\n${trigger}\n${alter}`)).toEqual(["hot-table-lock-upgrade"]);
+    // Without IF EXISTS the drop holds ACCESS EXCLUSIVE, or the file fails.
+    expect(hotRules(`DROP TRIGGER tr ON sessions;\n${trigger}\n${alter}`)).toEqual([]);
+    // Replacing a trigger alone, and strongest-first files, stay accepted.
+    expect(hotRules(`DROP TRIGGER IF EXISTS tr ON sessions;\n${trigger}`)).toEqual([]);
+    expect(hotRules(`${alter}\nDROP TRIGGER IF EXISTS tr ON sessions;\n${trigger}`)).toEqual([]);
+    // An object an earlier file created exists, so its drop takes the lock; once
+    // dropped, it no longer does.
+    const directory = mkdtempSync(join(tmpdir(), "online-safety-if-exists-"));
+    try {
+      const replace = `DROP TRIGGER IF EXISTS tr ON sessions;\n${trigger}\n${alter}`;
+      writeFileSync(join(directory, "5000_create.sql"), trigger);
+      writeFileSync(join(directory, "5001_replace.sql"), replace);
+      writeFileSync(join(directory, "5002_drop.sql"), "DROP TRIGGER tr ON sessions;");
+      writeFileSync(join(directory, "5003_again.sql"), replace);
+      expect(
+        analyzeMigrationOnlineSafetyDirectory(directory).map(({ file, rule }) => [file, rule]),
+      ).toEqual([["5003_again.sql", "hot-table-lock-upgrade"]]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+    // Neither does one that was renamed, went with its table, or whose creation
+    // may not have run.
+    for (const before of [
+      `${trigger}\nALTER TRIGGER tr ON sessions RENAME TO other;`,
+      `${trigger}\nDROP TABLE sessions;`,
+      `${trigger}\nALTER TABLE sessions RENAME TO previous;\nCREATE TABLE sessions (id uuid);`,
+      `${trigger.replace("ON sessions", "ON next")}
+       DO $$ BEGIN IF x THEN ALTER TABLE next RENAME TO sessions; END IF; END $$;`,
+      `DO $$ BEGIN IF x THEN EXECUTE '${trigger}'; END IF; END $$;`,
+      `DO $$ BEGIN IF x THEN ${trigger} END IF; END $$;`,
+    ]) {
+      const gone = mkdtempSync(join(tmpdir(), "online-safety-gone-"));
+      try {
+        writeFileSync(join(gone, "5000_before.sql"), before);
+        writeFileSync(
+          join(gone, "5001_replace.sql"),
+          `DROP TRIGGER IF EXISTS tr ON sessions;\n${trigger}\n${alter}`,
+        );
+        expect(
+          analyzeMigrationOnlineSafetyDirectory(gone)
+            .filter(({ file }) => file === "5001_replace.sql")
+            .map(({ rule }) => rule),
+        ).toEqual(["hot-table-lock-upgrade"]);
+      } finally {
+        rmSync(gone, { recursive: true, force: true });
+      }
+    }
+    // When the object exists, the drop still waits for the stronger lock.
+    expect(hotRules(`${trigger}\nDROP TRIGGER IF EXISTS old ON sessions;`)).toEqual([
+      "hot-table-lock-upgrade",
+    ]);
+  });
+
   test("every lock-first entry is a shipped file that needs it, on hot tables", () => {
     for (const [file, tables] of Object.entries(LOCK_FIRST_MIGRATIONS)) {
       expect(existsSync(join(MIGRATIONS_DIR, file))).toBe(true);

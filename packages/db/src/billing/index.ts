@@ -5,6 +5,7 @@ export {
 } from "./credit-balances";
 export {
   billingOriginForAttribution,
+  CreditDebitAmountConflictError,
   applyCreditDebitAfterUse,
   applyByokPlatformFeeDebit,
   hasCreditLedgerEntry,

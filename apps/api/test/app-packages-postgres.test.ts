@@ -457,6 +457,12 @@ test("an exported app installs into another workspace and works there, with empt
   expect(listed.json.rows).toEqual([{ name: "Washers", qty: 3 }]);
 
   // The same request again returns the same app and adds nothing.
+  // The receipt has no icon, like those from before apps had one, so their retries match too.
+  const [receipt] = await shared.admin<{ input: Record<string, unknown> }[]>`
+    select request_input as input from workspace_artifact_events
+    where artifact_id = ${newApp.id} and request_input is not null`;
+  expect(receipt!.input).toHaveProperty("title");
+  expect(receipt!.input).not.toHaveProperty("avatar");
   const replayed = await f.install({ package: pkg, idempotencyKey: key });
   expect(replayed.status, replayed.text).toBe(200);
   expect(replayed.json.replayed).toBe(true);
@@ -475,6 +481,43 @@ test("an exported app installs into another workspace and works there, with empt
   // The original keeps its own data.
   const original = await f.call(f.author, "GET", `${f.appBase(f.source.id, appId)}/data`);
   expect(original.json.collections.find((c: any) => c.name === "tasks").recordCount).toBe(2);
+}, 120_000);
+
+test("a package carries the app's icon; an upgrade keeps the one the app has", async () => {
+  const f = await fixture();
+  const appId = await buildBoard(f);
+  const setIcon = (avatar: unknown) =>
+    f.call(f.author, "PUT", `${f.appBase(f.source.id, appId)}/avatar`, { avatar });
+  const plain = (await f.exportApp(appId)).json.package as AppPackage;
+  expect(plain.app).not.toHaveProperty("avatar");
+  const avatar = { kind: "emoji", emoji: "🗂️", hue: 45 } as const;
+  const set = await setIcon(avatar);
+  expect(set.status, set.text).toBe(200);
+  const pkg = (await f.exportApp(appId)).json.package as AppPackage;
+  expect(pkg.app.avatar).toEqual(avatar);
+  const installed = await f.install({ package: pkg });
+  expect(installed.status, installed.text).toBe(201);
+  expect(installed.json.app.avatar).toEqual(avatar);
+  expect(installed.json.notInstalled).toEqual([]);
+
+  // One this version can't read, or an image from another workspace, is left out.
+  for (const unreadable of [{ kind: "hologram" }, { kind: "image", artifactId: appId }]) {
+    const lenient = await f.install({
+      package: { ...pkg, app: { ...pkg.app, avatar: unreadable } } as never,
+    });
+    expect(lenient.status, lenient.text).toBe(201);
+    expect(lenient.json.app).not.toHaveProperty("avatar");
+  }
+
+  // Someone's own choice stays when the app is upgraded from a package.
+  const mine = { kind: "letters", letters: "TB", hue: 200 };
+  await setIcon(mine);
+  const upgraded = await upgrade(f, appId, {
+    package: { ...pkg, app: { ...pkg.app, html: "<!doctype html><h1>Next</h1>" } } as never,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(upgraded.status, upgraded.text).toBe(200);
+  expect(upgraded.json.app.avatar).toEqual(mine);
 }, 120_000);
 
 test("members-only data is never packaged as demo data", async () => {
@@ -1462,7 +1505,7 @@ test("demo data carries shared files and SQL blob values", async () => {
     (
       await f.call(f.author, "POST", `${base}/sql/migrations`, {
         name: "create_blobs",
-        sql: "CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB);",
+        sql: "CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB, size INTEGER AS (length(data)) STORED);",
       })
     ).status,
   ).toBe(201);
@@ -1478,6 +1521,7 @@ test("demo data carries shared files and SQL blob values", async () => {
       base64: Buffer.from("hello").toString("base64"),
     }),
   ]);
+  // The computed `size` column stays out: the installed app computes it again.
   expect(pkg.demoData?.sqlRows.blobs).toEqual([
     { id: 1, data: { $base64: "AP8Q" } },
     { id: 2, data: null },
@@ -1506,11 +1550,11 @@ test("demo data carries shared files and SQL blob values", async () => {
   });
   expect(JSON.stringify(doc.json)).toContain(newId);
   const blobs = await f.call(f.installer, "POST", `${target}/sql/execute`, {
-    sql: "SELECT id, hex(data) AS hex FROM blobs ORDER BY id",
+    sql: "SELECT id, hex(data) AS hex, size FROM blobs ORDER BY id",
   });
   expect(blobs.json.rows).toEqual([
-    { id: 1, hex: "00FF10" },
-    { id: 2, hex: "" },
+    { id: 1, hex: "00FF10", size: 3 },
+    { id: 2, hex: "", size: null },
   ]);
 }, 120_000);
 
@@ -1924,6 +1968,41 @@ test("an automation with a schedule that can't be saved is reported with its rea
         "schedule.daysOfMonth: Schedules can't run on days of the month yet, so daysOfMonth can't be saved. Use daysOfWeek for a weekly schedule, or an interval.",
     },
   ]);
+});
+
+test("an app's package leaves out an automation somebody else made private", async () => {
+  const f = await fixture();
+  const permissions = [...PERMISSIONS, "documents:manage", "scheduled_tasks:manage"];
+  const owner = await f.person(f.target.id, permissions);
+  const colleague = await f.person(f.target.id, permissions);
+  const installed = await f.install({ package: skilledPackage("1.0.0", "Version one.") }, owner);
+  expect(installed.status, installed.text).toBe(201);
+  const appId = installed.json.app.id as string;
+  const exported = async (who: Who) => {
+    const answer = await f.call(who, "POST", `${f.appBase(f.target.id, appId)}/package`, {});
+    expect(answer.status, answer.text).toBe(200);
+    return {
+      automations: (answer.json.package.automations ?? []).map((entry: any) => entry.name),
+      notExported: answer.json.notExported,
+    };
+  };
+  const everything = { automations: ["Tidy the board"], notExported: [] };
+  expect(await exported(colleague)).toEqual(everything);
+
+  await shared.admin`
+    update scheduled_tasks set visibility = 'user_private', owner_subject_id = ${owner.subjectId}
+    where workspace_id = ${f.target.id} and name = 'Tidy the board'`;
+  expect(await exported(owner)).toEqual(everything);
+  expect(await exported(colleague)).toEqual({
+    automations: [],
+    notExported: [
+      {
+        part: "automation",
+        name: "Tidy the board",
+        reason: "Its owner made it visible only to them",
+      },
+    ],
+  });
 });
 
 test("packages carry Skills and automations; updates show them, and go back", async () => {

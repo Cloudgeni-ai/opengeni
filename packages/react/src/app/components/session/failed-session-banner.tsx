@@ -1,6 +1,10 @@
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
+import { useSessionUiFeature } from "../../lib/session-ui-features";
 import { AlertTriangleIcon } from "lucide-react";
-import { machineAccessNeededMessage } from "@opengeni/contracts/machine-access";
+import {
+  isMachineTurnedOffMessage,
+  machineAccessNeededMessage,
+} from "@opengeni/contracts/machine-access";
 import { Link } from "../../lib/navigation";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Button } from "../../../ui/button";
@@ -147,6 +151,7 @@ export function FailedSessionBanner({
     creditGap,
     stopRefusal,
     showPurchasePrompts,
+    useSessionUiFeature("refusalAdvice"),
   );
   const machineAllow = machineAccess && !structuralFailure ? allowMachine : undefined;
   // A Free organization without a verified card: Add a card is the one
@@ -201,9 +206,11 @@ export function FailedSessionBanner({
       ? codexUsage
       : null;
   const headline = codexUsageFailure
-    ? `Codex usage limit reached. ${codexUsageFailure.resetText}`
+    ? `${codexUsageFailure.headline} ${codexUsageFailure.resetText}`
     : machineAllow
-      ? machineAccessNeededMessage(machineAllow.machineName)
+      ? isMachineTurnedOffMessage(reason)
+        ? t("sessionAdmission.machineOffBody", { machine: machineAllow.machineName })
+        : machineAccessNeededMessage(machineAllow.machineName)
       : freeModelLimit
         ? freeModelDailyLimitReason({
             modelChanged,

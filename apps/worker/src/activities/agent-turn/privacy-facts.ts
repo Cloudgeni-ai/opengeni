@@ -9,8 +9,9 @@ import {
   COMPUTER_SCREENSHOT_RETENTION_MS,
   vertexAiEndpointOf,
   type ModelResidencyV1,
+  resolveWorkspaceSessionArchiveIdleDays,
 } from "@opengeni/contracts";
-import { isWorkspaceEuOnly, type Database } from "@opengeni/db";
+import { getWorkspace, isWorkspaceEuOnly, type Database } from "@opengeni/db";
 import {
   PROVIDER_DATA_POLICIES,
   type ProviderDataPolicy,
@@ -48,6 +49,8 @@ export type PrivacyFactsRoute = {
 export type PrivacyFactsLive = {
   /** True when the deployment or this workspace requires EU-only inference. */
   euOnly: boolean | null;
+  /** Days before this workspace's idle chats move to read-only long-term storage; null: they never do. */
+  sessionArchiveIdleDays: number | null;
 };
 
 export type PrivacyFactsDeployment = {
@@ -60,8 +63,6 @@ export type PrivacyFactsDeployment = {
   dataHostingLocation: string | null;
   /** This chat's sandbox backend (not necessarily the deployment default), and Modal placement regions. */
   sandboxes: { backend: string; regions: readonly string[] | null };
-  /** Idle chats move to read-only long-term storage after this many days. */
-  sessionArchiveIdleDays: number | null;
   /**
    * `OPENGENI_OPENAI_PROVIDER_ITEM_IDS=preserve`: chat turns then keep provider
    * ids and do not ask Azure or OpenAI to skip Responses storage.
@@ -380,8 +381,8 @@ export function renderPrivacyFacts(input: {
     `- ${sandboxSentence(deployment.sandboxes)} Other chats in the workspace may use a different sandbox.`,
     "- Chats, files and Knowledge stay in the workspace until someone deletes them; they are not deleted by age.",
     `- Exception: images kept from tool results in chats (screenshots and images the agent viewed) are deleted ${RETAINED_IMAGE_DAYS} days after they are stored, and the oldest go sooner when the workspace's storage limit for them is reached.`,
-    deployment.sessionArchiveIdleDays !== null
-      ? `- Chats idle for ${deployment.sessionArchiveIdleDays} days, unless marked to stay live, become read-only and move to long-term storage; they are not deleted.`
+    live.sessionArchiveIdleDays !== null
+      ? `- Chats idle for ${live.sessionArchiveIdleDays} ${live.sessionArchiveIdleDays === 1 ? "day" : "days"}, unless marked to stay live, become read-only and move to long-term storage; they are not deleted.`
       : "- Idle chats are not moved to long-term storage on this deployment.",
     "- When a member leaves the organization, an organization admin's setting in organization settings decides whether their content is kept or deleted after a set number of days.",
     `- Privacy policy: ${deployment.privacyPolicyUrl ?? "not configured on this deployment"}`,
@@ -477,7 +478,12 @@ export async function loadPrivacyFactsLive(input: {
   accountId: string;
   workspaceId: string;
   deploymentEuOnly: boolean;
+  /** The deployment's idle archive, or null when it never archives idle chats. */
+  sessionArchive: { idleDays: number; maxIdleDays: number } | null;
+  /** The workspace settings this turn started with, used if the live read fails. */
+  workspaceSettings: unknown;
   isEuOnly?: typeof isWorkspaceEuOnly;
+  readWorkspace?: typeof getWorkspace;
 }): Promise<PrivacyFactsLive> {
   const readEuOnly = input.isEuOnly ?? isWorkspaceEuOnly;
   const euOnly = input.deploymentEuOnly
@@ -486,7 +492,17 @@ export async function loadPrivacyFactsLive(input: {
         accountId: input.accountId,
         workspaceId: input.workspaceId,
       }).catch(() => null);
-  return { euOnly };
+  const readWorkspace = input.readWorkspace ?? getWorkspace;
+  const sessionArchiveIdleDays = input.sessionArchive
+    ? resolveWorkspaceSessionArchiveIdleDays(
+        await readWorkspace(input.db, input.workspaceId).then(
+          (workspace) => workspace?.settings ?? input.workspaceSettings,
+          () => input.workspaceSettings,
+        ),
+        input.sessionArchive,
+      )
+    : null;
+  return { euOnly, sessionArchiveIdleDays };
 }
 
 export function createPrivacyFactsAttemptToolDefinition(input: {

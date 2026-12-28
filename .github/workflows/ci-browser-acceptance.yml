@@ -210,10 +210,7 @@ jobs:
         env:
           OPENGENI_REQUIRE_REAL_DB: "1"
           OPENGENI_SESSION_SEARCH_ARTIFACT_DIR: /tmp/session-search-header-evidence
-        run: >-
-          bun test --max-concurrency=1 --timeout 300000
-          --test-name-pattern 'desktop expanded header keeps icon-only search inline|restores.*focus|mobile result navigation'
-          ./test/e2e/session-search.browser.e2e.ts
+        run: bun test --max-concurrency=1 --timeout 300000 ./test/e2e/session-search.browser.e2e.ts
 
       - name: Queue surface browser acceptance
         if: ${{ matrix.lane == 'interaction' }}
@@ -247,7 +244,8 @@ jobs:
         # bounded suite headroom without changing individual test deadlines.
         # The suite now has 34 serial cases: run 48989450950 passed in ~454s,
         # and run 48996117088 passed all 34 but crossed the old 8m cap by 0.3s
-        # (456s of tests plus setup). Keep the same bounded headroom.
+        # (456s of tests plus setup). Keep the same bounded headroom. It now has
+        # 37 cases, two of them with the sidebar on HTTP/2 as in production.
         timeout-minutes: 10
         env:
           # This browser gate must fail when its real PostgreSQL boundary is unavailable.

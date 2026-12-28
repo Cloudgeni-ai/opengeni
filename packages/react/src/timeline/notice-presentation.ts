@@ -83,6 +83,10 @@ export function noticeDisplayText(
   if (!noticeIsResolvedApproval(item)) return item.text;
   const actions = item.approvalActions ?? [];
   const decided = actions.filter((action) => action.decision !== undefined);
+  const said = (action: ApprovalAction) =>
+    action.declinedSaying
+      ? ` ${t("timeline.noticePresentation.youSaid", { words: action.declinedSaying })}`
+      : "";
   if (decided.length === 0) {
     // Answered by a decision that named none of its actions (an older
     // request): say only that it was answered, and by whom.
@@ -101,27 +105,31 @@ export function noticeDisplayText(
       action,
       title: approvalHistoryTitle(titleOf(action)!),
     }));
-    return titled
-      .map(({ action, title }) => {
-        const alike = titled.filter((other) => other.title === title).map((other) => other.action);
-        const detail = alike.length > 1 ? tellingFact(action, alike) : undefined;
-        if (detail)
-          return action.decision === "approve"
-            ? t("timeline.noticePresentation.youApprovedTitleWithDetail", { title, detail })
-            : action.decision === "reject"
-              ? t("timeline.noticePresentation.youRejectedTitleWithDetail", { title, detail })
-              : t("timeline.noticePresentation.declinedAutomaticallyTitleWithDetail", {
-                  title,
-                  detail,
-                });
+    const line = ({ action, title }: (typeof titled)[number]) => {
+      const alike = titled.filter((other) => other.title === title).map((other) => other.action);
+      const detail = alike.length > 1 ? tellingFact(action, alike) : undefined;
+      if (detail)
         return action.decision === "approve"
-          ? t("timeline.noticePresentation.youApprovedTitle", { title })
+          ? t("timeline.noticePresentation.youApprovedTitleWithDetail", { title, detail })
           : action.decision === "reject"
-            ? t("timeline.noticePresentation.youRejectedTitle", { title })
-            : t("timeline.noticePresentation.declinedAutomaticallyTitle", { title });
-      })
-      .join("\n");
+            ? t("timeline.noticePresentation.youRejectedTitleWithDetail", { title, detail })
+            : t("timeline.noticePresentation.declinedAutomaticallyTitleWithDetail", {
+                title,
+                detail,
+              });
+      return action.decision === "approve"
+        ? t("timeline.noticePresentation.youApprovedTitle", { title })
+        : action.decision === "reject"
+          ? t("timeline.noticePresentation.youRejectedTitle", { title })
+          : t("timeline.noticePresentation.declinedAutomaticallyTitle", { title });
+    };
+    return titled.map((each) => `${line(each)}${said(each.action)}`).join("\n");
   }
+  return `${countedDecisions(t, decided)}${decided.map(said).join("")}`;
+}
+
+/** Answered actions that can't all be named: how many went which way. */
+function countedDecisions(t: OpenGeniText, decided: readonly ApprovalAction[]): string {
   // Declined by Opengeni rather than the person: never say "You".
   const automatic = decided.filter((action) => action.decision === "automatic_reject").length;
   if (automatic === decided.length) return t("timeline.noticePresentation.declinedAutomatically");

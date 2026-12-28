@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
+  appendSessionEventsForTurnAttempt,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
@@ -8,13 +9,20 @@ import {
   getSessionTurn,
   requestSessionCompaction,
   withWorkspaceRls,
+  noteHistoryImages,
+  readActiveSessionHistory,
   recordStartedContextCompaction,
   requestSessionTurnRecovery,
   markSessionAttemptQuiesced,
 } from "@opengeni/db";
 import * as schema from "@opengeni/db/schema";
 import { eq } from "drizzle-orm";
-import { AnthropicSizeRecoveryExhaustedError } from "@opengeni/runtime";
+import {
+  AnthropicSizeRecoveryExhaustedError,
+  CompactionProviderResponseError,
+  compactionProviderFailureDiagnostics,
+} from "@opengeni/runtime";
+import { APIError } from "openai";
 import { agentRunFailurePayload } from "../src/activities/agent-turn/errors/failure-payload";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -23,6 +31,10 @@ import {
   type CompactionSummarizer,
 } from "../src/activities/context-compaction";
 import { buildCompactionPromptInput } from "@opengeni/runtime";
+import {
+  historyImageOmission,
+  omitOlderHistoryImages,
+} from "../src/activities/retained-screenshots/history-omission";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -166,7 +178,7 @@ test("byte recovery checkpoints the fitting prefix and retains the complete late
   ).toBe(true);
   await expect(
     maybeCompactContext(client.db, testSettings(), scope, null, summarize, options),
-  ).rejects.toThrow("one automatic size-recovery");
+  ).rejects.toThrow("too large after making room, and the model has not answered since");
   expect(calls).toBe(1);
   expect(
     (await getActiveSessionHistoryItems(client.db, scope.workspaceId, scope.sessionId)).map(
@@ -274,6 +286,155 @@ test("a recovered attempt cannot spend a second byte recovery and exposes a term
     code: "anthropic_request_size_recovery_exhausted",
     retryable: false,
   });
+}, 60_000);
+
+/** A request of the turn that ended; only subscription turns say whether it had output. */
+async function modelRequest(
+  scope: Awaited<ReturnType<typeof fixture>>["scope"],
+  payload: Record<string, unknown>,
+) {
+  const appended = await appendSessionEventsForTurnAttempt(
+    client.db,
+    scope.workspaceId,
+    scope.sessionId,
+    scope.turnId,
+    scope.executionGeneration,
+    scope.attemptId,
+    [{ type: "agent.model.request", payload }],
+  );
+  expect(appended).toMatchObject({ accepted: true });
+}
+
+test("each answer of the model allows one more size checkpoint in the same turn", async () => {
+  const { scope } = await fixture();
+  const start = async () =>
+    await recordStartedContextCompaction(client.db, {
+      ...scope,
+      expectedExecutionGeneration: scope.executionGeneration,
+      expectedAttemptId: scope.attemptId,
+      trigger: "overflow",
+      requestSizeRecovery: size,
+    });
+  const exhausted = { recorded: false, reason: "request_size_recovery_exhausted" };
+  expect((await start()).recorded).toBe(true);
+  expect(await start()).toEqual(exhausted);
+  // A request that started, failed or came back empty is no progress.
+  await modelRequest(scope, { phase: "started" });
+  await modelRequest(scope, { phase: "failed" });
+  await modelRequest(scope, { phase: "completed", meaningfulOutput: false });
+  expect(await start()).toEqual(exhausted);
+  // An API-key turn doesn't record whether the answer had output.
+  await modelRequest(scope, { phase: "completed" });
+  expect((await start()).recorded).toBe(true);
+  expect(await start()).toEqual(exhausted);
+  await modelRequest(scope, { phase: "completed", meaningfulOutput: true });
+  expect((await start()).recorded).toBe(true);
+  // An answer in another turn of the chat is no progress of this one.
+  const otherTurn = crypto.randomUUID();
+  await shared.admin`insert into session_turns select (jsonb_populate_record(t,
+    jsonb_build_object('id', ${otherTurn}::text, 'position', t.position + 1,
+      'trigger_event_id', gen_random_uuid(), 'active_attempt_id', null,
+      'status', 'completed'))).* from session_turns t where t.id = ${scope.turnId}`;
+  await shared.admin`insert into session_events (account_id, workspace_id, session_id, turn_id,
+      sequence, type, turn_association, payload)
+    select account_id, workspace_id, session_id, ${otherTurn}, last_sequence + 1,
+      'agent.model.request', 'current', '{"phase":"completed"}'::jsonb
+    from session_event_cursors where session_id = ${scope.sessionId}`;
+  expect(await start()).toEqual(exhausted);
+}, 60_000);
+
+test("the history a checkpoint would install is measured with only its stored notes", async () => {
+  const { scope } = await fixture();
+  const image = { type: "input_image", image: "data:image/png;base64,AAAA" };
+  const pictures = Array.from({ length: 25 }, (_, index) => [
+    { type: "function_call", callId: `p-${index}`, name: "view_image", arguments: "{}" },
+    { type: "function_call_result", callId: `p-${index}`, output: [image] },
+  ]).flat();
+  const added = [
+    ...pictures.map((item) => ({ item, turnId: null })),
+    ...[
+      { type: "message", role: "user", content: "Compare the last ones" },
+      { type: "function_call", callId: "last", name: "view_image", arguments: "{}" },
+      { type: "function_call_result", callId: "last", output: [image, image, image, image] },
+    ].map((item) => ({ item, turnId: scope.turnId })),
+  ];
+  await withWorkspaceRls(client.db, scope.workspaceId, async (db) => {
+    await db.insert(schema.sessionHistoryItems).values(
+      added.map(({ item, turnId }, index) => ({
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        sessionId: scope.sessionId,
+        turnId,
+        item,
+        position: 100 + index,
+      })),
+    );
+  });
+  const stored = await readActiveSessionHistory(client.db, scope.workspaceId, scope.sessionId);
+  expect(historyImageOmission(stored.items, scope.turnId).omit).toBe(20);
+  const summary = "The earlier pictures were read.";
+  const summarize: CompactionSummarizer = async () => summary;
+  summarize.measureInputBytes = async (_settings, input) =>
+    Buffer.byteLength(JSON.stringify(input));
+  const replacements: unknown[] = [];
+  const result = await maybeCompactContext(client.db, testSettings(), scope, null, summarize, {
+    force: true,
+    trigger: "overflow",
+    requestSizeRecovery: { maxBytes: 1_000_000, size },
+    materializeHistory: async (items, { historyImages }) => {
+      const view = omitOlderHistoryImages(items, historyImages);
+      if (JSON.stringify(items).includes(summary)) replacements.push(view.at(-1)!.output);
+      else if (items.length > 50) expect(historyImages.omit).toBe(20);
+      return view;
+    },
+  });
+  expect(result.compacted).toBe(true);
+  // The kept step's four pictures: the old count would hide the first.
+  expect(replacements.length).toBeGreaterThan(0);
+  for (const output of replacements) expect(output).toEqual([image, image, image, image]);
+}, 60_000);
+
+test("a trimmed checkpoint keeps the newest step, and its image notes, after a size refusal", async () => {
+  const { scope, suffix } = await fixture();
+  const stored = await readActiveSessionHistory(client.db, scope.workspaceId, scope.sessionId);
+  const newest = stored.items.at(-1)!;
+  expect(await noteHistoryImages(client.db, scope, "too_large", [newest.id])).toBe(1);
+  // A second note, or one from an attempt that lost the turn, changes nothing.
+  expect(await noteHistoryImages(client.db, scope, "older", [newest.id])).toBe(0);
+  expect(
+    await noteHistoryImages(client.db, { ...scope, attemptId: crypto.randomUUID() }, "older", [
+      stored.items[0]!.id,
+    ]),
+  ).toBeNull();
+  const summarize: CompactionSummarizer = async () => {
+    const refusal = APIError.generate(
+      400,
+      { error: { type: "invalid_request_error", message: "refused" } },
+      undefined,
+      new Headers(),
+    );
+    throw new CompactionProviderResponseError(
+      compactionProviderFailureDiagnostics(refusal),
+      refusal,
+    );
+  };
+  summarize.measureInputBytes = async (_settings, input) =>
+    Buffer.byteLength(JSON.stringify(input));
+  const result = await maybeCompactContext(client.db, testSettings(), scope, null, summarize, {
+    force: true,
+    trigger: "overflow",
+    requestSizeRecovery: { maxBytes: 8000, size },
+  });
+  expect(result.compacted).toBe(true);
+  expect(
+    result.events.find((event) => event.type === "session.context.compacted")?.payload,
+  ).toMatchObject({ implementation: "deterministic_trim" });
+  const after = await readActiveSessionHistory(client.db, scope.workspaceId, scope.sessionId);
+  expect(after.items.slice(-suffix.length).map((row) => row.item)).toEqual(suffix);
+  expect(after.items.map((row) => row.imageNote ?? null)).toEqual([
+    ...after.items.slice(1).map(() => null),
+    "too_large",
+  ]);
 }, 60_000);
 
 test("cancellation during summarization fences the replacement and keeps the source intact", async () => {

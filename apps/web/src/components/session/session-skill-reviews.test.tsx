@@ -531,6 +531,59 @@ test("a pending change to a Skill says it isn't applied until approved", async (
   }
 });
 
+test("a change to an organization Skill says so, and only its administrators can approve it", async () => {
+  const update = {
+    ...record,
+    scope: "organization" as const,
+    activeRevisionId: operationId,
+    status: "active" as const,
+  };
+  for (const role of ["admin", "member"] as const) {
+    const f = fixture(update);
+    f.context.client.listWorkspaceSkills = async () => ({ skills: [update], nextCursor: null });
+    (f.context as { accessContext: unknown }).accessContext = {
+      subjectId: "human:a",
+      accountGrants: [
+        {
+          accountId: "account",
+          subjectId: "human:a",
+          permissions: role === "admin" ? ["account:admin"] : ["account:read"],
+        },
+      ],
+      workspaceGrants: [
+        {
+          workspaceId: "workspace",
+          accountId: "account",
+          principalKind: "human_session",
+          permissions: ["workspace:admin"],
+        },
+      ],
+    };
+    const view = await renderComponent(
+      <SessionSkillReviews
+        context={f.context}
+        workspaceId="workspace"
+        sessionId="session"
+        events={[]}
+      />,
+    );
+    try {
+      await flush();
+      expect(view.container.textContent).toContain(
+        "Skill update for the whole organization · Not applied until approved",
+      );
+      expect(button(view.container, "Approve") !== undefined).toBe(role === "admin");
+      expect(button(view.container, "Decline") !== undefined).toBe(role === "admin");
+      await act(async () => details(view.container)!.click());
+      expect(
+        view.container.textContent!.includes("An organization owner or admin can approve it."),
+      ).toBe(role === "member");
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
 test("settled or changed heads cannot be approved from historical receipts", async () => {
   for (const value of [
     { ...record, pendingRevisionIds: [] },

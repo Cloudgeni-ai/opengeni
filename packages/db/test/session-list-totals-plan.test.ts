@@ -265,6 +265,35 @@ test("shallow workspace totals only read cursors contributing to unarchived grou
       });
     }
   }
+  // What the chats that changed add is found from each chat upwards. Among
+  // thousands of small workspaces the planner expects a few chats in each, and
+  // could read this whole one instead of the chats it needs.
+  await shared.admin`alter table sessions alter column workspace_id set (n_distinct = -0.3)`;
+  await shared.admin`analyze sessions`;
+  const changed = await shared.admin<{ id: string }[]>`
+    select id from sessions where workspace_id = ${grant.workspaceId}
+      and parent_session_id is not null and archived_at is null limit 10`;
+  statements = [];
+  await listSessionEntriesForSubject(db, grant.workspaceId, {
+    subjectId: grant.subjectId,
+    parentSessionId: null,
+    limit: 1,
+    includePinned: false,
+    includeTotals: true,
+    counts: { after: new Date().toISOString(), changed: changed.map(({ id }) => id), trees: [] },
+  });
+  const upwards = statements.find(({ query }) => query.includes("upwards(chat_id"));
+  await withWorkspaceSubjectRls(db, grant.workspaceId, grant.subjectId, async (tx) => {
+    const { plans } = await executePrepared(tx, "force_generic_plan", upwards!);
+    let read = 0;
+    const walk = (node: PlanNode) => {
+      const rows = node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0);
+      if (node["Relation Name"]) read += rows * node["Actual Loops"];
+      node.Plans?.forEach(walk);
+    };
+    walk(plans[0]!.Plan);
+    expect(read).toBeLessThanOrEqual(changed.length * 15);
+  });
   if (process.env.OPENGENI_BENCH_SESSION_LIST === "1") {
     const [size] =
       await shared.admin`select pg_relation_size('session_pins_session_subject_idx')::int as bytes`;
@@ -583,7 +612,11 @@ async function executePrepared(
     if (typeof value === "boolean") return value ? "true" : "false";
     if (typeof value === "number" && Number.isFinite(value)) return String(value);
     if (typeof value === "string") return `'${value.replaceAll("'", "''")}'`;
-    if (Array.isArray(value)) return `array[${value.map(literal).join(", ")}]`;
+    // Quoted, it takes its parameter's type; `array[…]` would always be text[].
+    if (Array.isArray(value)) {
+      const items = value.map((item) => (item === null ? "NULL" : JSON.stringify(String(item))));
+      return literal(`{${items.join(",")}}`);
+    }
     throw new Error("Unsupported prepared fixture parameter");
   };
   const argumentsSql = sql.raw(

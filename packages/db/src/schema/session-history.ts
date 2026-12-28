@@ -88,6 +88,9 @@ export const sessionHumanInputRequests = pgTable(
     heldForAgent: boolean("held_for_agent").notNull().default(false),
     respondedAt: timestamp("responded_at", { withTimezone: true }),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
+    /** The answer now being saved in a connected vault, and until when it counts (2236). */
+    savingAnswerId: uuid("saving_answer_id"),
+    savingAnswerUntil: timestamp("saving_answer_until", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -121,6 +124,9 @@ export const sessionHumanInputRequests = pgTable(
     pendingExpiry: index("session_human_input_requests_pending_expiry_idx")
       .on(table.expiresAt, table.id)
       .where(sql`${table.status} = 'pending' and ${table.expiresAt} is not null`),
+    answeredBy: index("session_human_input_requests_answered_by_idx")
+      .on(table.workspaceId, table.respondedBy, table.respondedAt.desc())
+      .where(sql`${table.status} in ('answered', 'skipped')`),
     status: check(
       "session_human_input_requests_status_check",
       sql`${table.status} in ('pending','answered','skipped','expired','cancelled')`,
@@ -182,6 +188,10 @@ export const sessionHistoryItems = pgTable(
     itemCodecVersion: losslessCodecVersion("item_codec_version"),
     pastedTextProjection:
       jsonb("pasted_text_projection").$type<Record<string, "inline" | "receipt" | "file">>(),
+    // This tool result's images are sent as a note: `older` ones were swapped
+    // to make room, `too_large` ones were not shown yet. The item itself
+    // is unchanged. Null: shown, or left to the rule a turn applies at its start.
+    imageNote: text("image_note").$type<"older" | "too_large">(),
     // Live-row flag for client-side context compaction. The read path selects
     // only active rows; a compaction supersedes the summarized prefix (sets this
     // false — never deletes, so the full transcript stays as an audit trail) and
@@ -224,6 +234,13 @@ export const sessionHistoryItems = pgTable(
     scopeTurnToolCallIdx: index("session_history_items_scope_turn_tool_call_idx")
       .on(table.workspaceId, table.sessionId, table.turnId, table.toolCallId)
       .where(sql`${table.toolCallId} IS NOT NULL`),
+    // Migration 2139: context channels are developer messages; a chat has few
+    // of them among many rows (sessions/context-channel-read.ts).
+    developerIdx: index("session_history_items_developer_idx")
+      .on(table.workspaceId, table.sessionId, table.position)
+      .where(
+        sql`${table.toolCallId} IS NULL AND ${table.item}->>'type' = 'message' AND ${table.item}->>'role' = 'developer'`,
+      ),
   }),
 );
 
@@ -271,6 +288,8 @@ export const sessionPendingToolCalls = pgTable(
     resultRecordedAt: timestamp("result_recorded_at", { withTimezone: true }),
     /** Private state of an MCP server question that paused this call; never in events. */
     mcpInputRequest: jsonb("mcp_input_request").$type<Record<string, unknown>>(),
+    /** When a resume started the paused call, set before it runs: it never starts again. */
+    resumeStartedAt: timestamp("resume_started_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({

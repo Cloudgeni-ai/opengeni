@@ -9,6 +9,7 @@ import {
 import { normalizeConnectionLabel } from "@opengeni/contracts/connection-account-label";
 import {
   type ApiRouteDeps,
+  MissingPermissionRefusal,
   assertCompatibleModelBaseUrlAllowed,
   assertCompatibleModelCredentialAllowed,
   discoverCompatibleModelReasoning,
@@ -53,6 +54,7 @@ import {
   assertNotReservedPersonalGitHubMetadata,
   assertNotReservedSlackBotMetadata,
   assertOpperCredential,
+  connectionWriteReach,
   encryptCredentialBundle,
   requireWorkspaceIntegrationAdministration,
   workspaceProviderApiKeyConnectionKind,
@@ -65,10 +67,18 @@ export function registerCreateConnectionRoute(app: Hono, deps: ApiRouteDeps): vo
   const { db, settings } = deps;
   app.post("/v1/workspaces/:workspaceId/connections", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "connections:write");
+    const access = await requireAccessGrantAuthorization(c, deps, workspaceId);
     const grant = access.grant;
+    const reach = connectionWriteReach(grant);
     const beforeCommit = externalContinuationCommitAuthorizer(access);
     const payload = await parseRequestJson(c, CreateConnectionRequest);
+    // The personal permission saves only one's own sign-in (OAuth), never a
+    // key, a shared connection or a model provider.
+    if (
+      reach === "own" &&
+      (payload.kind !== "oauth2" || createConnectionSubjectId(payload, grant.subjectId) === null)
+    )
+      throw new MissingPermissionRefusal("connections:write");
     // The catalogue model a new OpenAI or Azure OpenAI key's model is priced like.
     let detectedListPrice: { basis: "model"; modelId: string } | undefined;
     if (

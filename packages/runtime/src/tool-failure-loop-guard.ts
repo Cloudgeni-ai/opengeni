@@ -38,6 +38,7 @@ import type { Tool } from "@openai/agents";
 import { registerAgentToolDecorator } from "./agent-tool-view";
 import { MCP_ERROR_RESULT_MARKER } from "./mcp-result-custom-data";
 import { REPEATED_CALL_NOTICE } from "./repeated-tool-call-guard";
+import { unavailableToolResult } from "./prompt-epoch";
 import { splitNameAndArgumentText } from "./tool-call-markup";
 
 /**
@@ -208,6 +209,7 @@ export function isFailedToolResult(toolName: string, output: unknown): boolean {
   // which is what a retried or resumed attempt replays from history.
   if (text.startsWith(`Tool ${toolName} not found in agent `)) return true;
   if (text === `Tool '${toolName}' not found.`) return true;
+  if (text === unavailableToolResult(toolName)) return true;
   if (text.startsWith('{"isError":true')) return parsedObject(text)?.isError === true;
   if (toolName === TOOL_INVOKE_NAME && text.startsWith('{"ok":false')) {
     return parsedObject(text)?.ok === false;
@@ -232,6 +234,7 @@ function namesNoTool(toolName: string, output: unknown): boolean {
   if (text === null) return false;
   if (text.startsWith(`Tool ${toolName} not found in agent `)) return true;
   if (text === `Tool '${toolName}' not found.`) return true;
+  if (text === unavailableToolResult(toolName)) return true;
   if (toolName !== TOOL_INVOKE_NAME || !text.startsWith('{"ok":false')) return false;
   const error = parsedObject(text)?.error;
   return isRecord(error) && error.code === "tool_unavailable";

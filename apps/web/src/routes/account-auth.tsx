@@ -8,6 +8,7 @@ import { fetchClientConfig } from "@/api";
 import {
   ManagedAuthDivider,
   ManagedSocialAuthButtons,
+  StableLabel,
   type ManagedSocialProvider,
 } from "@/components/managed-social-auth-buttons";
 import { Button } from "@opengeni/react/ui/button";
@@ -371,7 +372,7 @@ export function AccountAuthRoute({
             {busy ? (
               <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" />
             ) : null}
-            Continue
+            <StableLabel>Continue</StableLabel>
           </Button>
         </div>
       </form>

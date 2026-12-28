@@ -4,6 +4,11 @@ import { mkdir } from "node:fs/promises";
 import { chromium, type Browser, type Page } from "playwright";
 import { freePort } from "@opengeni/testing/compose";
 import { startProcess, type StartedProcess } from "@opengeni/testing/process";
+import {
+  CLAUDE_REFUSAL_MESSAGE,
+  PROVIDER_SAFETY_REFUSAL_CODE,
+  type ProviderRefusal,
+} from "@opengeni/contracts/provider-refusal";
 import { OPENGENI_API_CONTRACT_REVISION, type SandboxRecoveryProjection } from "@opengeni/sdk";
 import { fakeCapabilities } from "../../packages/react/test/sandbox-fixtures";
 
@@ -87,6 +92,41 @@ for (const width of [1440, 390]) {
           path: `${evidenceDir}/knowledge-scope-${width}.png`,
           fullPage: true,
         });
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+}
+
+for (const width of [1440, 390]) {
+  test(`a Claude refusal says what the person can do at ${width}px`, async () => {
+    const page = await browser.newPage({ viewport: { width, height: 960 } });
+    try {
+      await installApi(page, false, [], true, true, null, {
+        code: PROVIDER_SAFETY_REFUSAL_CODE,
+        error: CLAUDE_REFUSAL_MESSAGE,
+        retryable: false,
+        providerRefusal: {
+          category: "synthetic_policy",
+          explanation: "A synthetic explanation of why this request was refused.",
+        },
+      });
+      await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      const banner = page.getByTestId("failed-session-banner");
+      await banner.waitFor({ timeout: 45_000 });
+      expect(await banner.textContent()).toContain(
+        "Claude refused this request. Trying again in this chat is often refused too. Narrow the task, or start a new chat.",
+      );
+      expect(await banner.getByRole("button", { name: "Retry" }).count()).toBe(0);
+      await banner.getByText("Details", { exact: true }).click();
+      const reason = banner.getByText("Claude's reason: A synthetic explanation");
+      await reason.waitFor();
+      expect(await reason.isVisible()).toBe(true);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
+      ).toBeLessThanOrEqual(1);
+      if (evidenceDir)
+        await page.screenshot({ path: `${evidenceDir}/claude-refusal-${width}.png` });
     } finally {
       await page.close();
     }
@@ -454,7 +494,12 @@ async function installApi(
   retainedTurn = true,
   canControl = true,
   automaticLane: "checkpoint" | "fresh_workspace" | null = null,
-  failurePayload?: { code: string; error: string; retryable: boolean },
+  failurePayload?: {
+    code: string;
+    error: string;
+    retryable: boolean;
+    providerRefusal?: ProviderRefusal;
+  },
   /** The failed turn's own events after its message; the last one is its `turn.failed`. */
   turnEvents: Array<{ type: string; payload: Record<string, unknown> }> = [],
 ) {

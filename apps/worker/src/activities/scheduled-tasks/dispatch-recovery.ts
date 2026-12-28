@@ -3,6 +3,7 @@ import {
   type ScheduledTask,
   type ScheduledTaskRun,
   type ScheduledTaskRunAcceptedExecution,
+  type ScheduledTaskRunSteerOutcome,
   type SessionEvent,
   stableJson,
   withSessionUnattendedMetadata,
@@ -66,6 +67,7 @@ import {
   scheduledOccurrencePayloadForRun,
   scheduledSessionExecutionPolicyMetadata,
 } from "./occurrence";
+import { interruptWaitingChat, settleDeliveredRunInTransaction } from "./interrupt-chat";
 import { acceptedScheduledMachineTarget } from "./personal-machine";
 import {
   assertReusableSessionBindingMatches,
@@ -537,6 +539,7 @@ export async function recoverBoundScheduledTaskDispatch(input: {
     !generatedSession && session.agentId === task.agentConfig.agentId
       ? await continuedAgentChatRepositoryResources(input.db, task)
       : [];
+  let steerOutcome: ScheduledTaskRunSteerOutcome | null = null;
   const scheduledUpdate = await addSessionSystemUpdateWithSourceMutation(
     input.db,
     {
@@ -599,6 +602,16 @@ export async function recoverBoundScheduledTaskDispatch(input: {
           triggerEventId: null,
           status: "skipped",
           error,
+        });
+        return;
+      }
+      if (!generatedSession) {
+        steerOutcome = await settleDeliveredRunInTransaction(tx, {
+          accountId: task.accountId,
+          workspaceId: task.workspaceId,
+          runId: input.run.id,
+          sessionId: session.id,
+          triggerEventId: wakeEventId,
         });
         return;
       }
@@ -700,6 +713,12 @@ export async function recoverBoundScheduledTaskDispatch(input: {
       input.acceptedExecution.agentRunUsageIdempotencyKey ??
       `usage:agent_run.created:scheduled:${input.run.id}`,
   });
+  await interruptWaitingChat(input.db, input.bus, {
+    accountId: task.accountId,
+    workspaceId: task.workspaceId,
+    sessionId: session.id,
+    outcome: steerOutcome,
+  });
   const workflowWakeRevision = await enqueueSessionWorkflowWakeIfRunnable(input.db, {
     accountId: task.accountId,
     workspaceId: task.workspaceId,
@@ -730,6 +749,7 @@ export async function recoverBoundScheduledTaskDispatch(input: {
 
 export async function replayScheduledTaskDispatch(input: {
   db: Database;
+  bus: ControlActivityServices["bus"];
   wakeSessionWorkflow: WakeSessionWorkflowSignal | null;
   task: ScheduledTask;
   run: ScheduledTaskRun;
@@ -761,6 +781,12 @@ export async function replayScheduledTaskDispatch(input: {
       `usage:agent_run.created:scheduled:${input.run.id}`,
   });
   const workflowId = workflowIdForSession(sessionId);
+  await interruptWaitingChat(input.db, input.bus, {
+    accountId: input.task.accountId,
+    workspaceId: input.task.workspaceId,
+    sessionId,
+    outcome: input.run.steerOutcome,
+  });
   const workflowWakeRevision = await enqueueSessionWorkflowWakeIfRunnable(input.db, {
     accountId: input.task.accountId,
     workspaceId: input.task.workspaceId,

@@ -7,7 +7,6 @@ import {
   persistWarmSnapshot,
   readLease,
   registerSandboxCheckpointArtifact,
-  reinstateTurnLeaseHolder,
   releaseWorkspaceArchiveCapture,
 } from "@opengeni/db";
 import { sandboxLeaseTelemetryKey } from "@opengeni/observability";
@@ -156,93 +155,6 @@ export function legacyNativeArchiveFromEnvelope(
     sessionState.workspaceArchive,
     existing?.version === 1 ? Date.parse(existing.capturedAt) : Date.now(),
   );
-}
-
-export type SandboxDeadlineRotationCheckpointResult = {
-  /** The exact established epoch still carries a requested rotation and a
-   * complete current-generation archive: the turn may abort orderly. */
-  checkpointed: boolean;
-  /** What the defense-in-depth holder step observed before the capture. */
-  holder: Awaited<ReturnType<typeof reinstateTurnLeaseHolder>>["status"];
-  lease: Awaited<ReturnType<typeof readLease>>;
-};
-
-/**
- * The orderly provider-deadline rotation checkpoint for one running turn. The
- * turn-side lease heartbeat calls this once it observes a rotation-fenced lease
- * at its established epoch/instance; `checkpointed: true` licenses the
- * SandboxDeadlineRotationError abort that hands the same logical turn to the
- * cold successor.
- *
- * Defense in depth: the warm capture claim requires exactly this turn's holder.
- * If that holder was lost while the attempt is still the active writer (a stale
- * release, a reap race), `reinstateTurnLeaseHolder` puts it back under the
- * exact epoch/instance fence before the capture, so a lost holder cannot
- * silently disable the orderly abort and leave the reaper to terminate the box
- * under the running turn. Never captures when the epoch/instance changed.
- */
-export async function persistSandboxDeadlineRotationCheckpoint(
-  services: SandboxResumeServices,
-  ids: {
-    accountId: string;
-    workspaceId: string;
-    sessionId: string;
-    turnId: string;
-    attemptId: string;
-    sandboxGroupId: string;
-  },
-  session: unknown,
-  expected: { leaseEpoch: number; instanceId: string },
-  signal?: AbortSignal,
-): Promise<SandboxDeadlineRotationCheckpointResult> {
-  const { db, settings } = services;
-  // A cancelled attempt must never briefly regain its holder: its eager
-  // cancellation listener may already have released it, and reinstating here
-  // would pin the lease behind an attempt that is being torn down.
-  if (signal?.aborted) {
-    return { checkpointed: false, holder: "attempt_fenced", lease: null };
-  }
-  const reinstated = await reinstateTurnLeaseHolder(db, {
-    accountId: ids.accountId,
-    workspaceId: ids.workspaceId,
-    sandboxGroupId: ids.sandboxGroupId,
-    sessionId: ids.sessionId,
-    attemptId: ids.attemptId,
-    expectedEpoch: expected.leaseEpoch,
-    expectedInstanceId: expected.instanceId,
-    leaseTtlMs: settings.sandboxLeaseTtlMs,
-  });
-  if (reinstated.status === "reinstated") {
-    const message = "sandbox rotation checkpoint reinstated the live turn holder";
-    const fields = {
-      workspaceId: ids.workspaceId,
-      sessionId: ids.sessionId,
-      sandboxGroupId: ids.sandboxGroupId,
-      leaseEpoch: expected.leaseEpoch,
-      liveness: reinstated.lease.liveness,
-    };
-    if (services.observability) services.observability.warn(message, fields);
-    else console.warn(message, fields);
-  }
-  if (reinstated.status !== "present" && reinstated.status !== "reinstated") {
-    return { checkpointed: false, holder: reinstated.status, lease: null };
-  }
-  await maybePersistWarmWorkspaceSnapshot(
-    services,
-    ids,
-    session,
-    expected.leaseEpoch,
-    signal,
-    true,
-  );
-  const lease = await readLease(db, ids.workspaceId, ids.sandboxGroupId);
-  const checkpointed =
-    lease?.leaseEpoch === expected.leaseEpoch &&
-    lease.instanceId === expected.instanceId &&
-    lease.rotationRequestedAt !== null &&
-    lease.archiveComplete &&
-    signal?.aborted !== true;
-  return { checkpointed, holder: reinstated.status, lease };
 }
 
 /**

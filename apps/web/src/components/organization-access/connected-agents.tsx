@@ -41,6 +41,7 @@ import {
   userErrorText,
   userErrorTextWithoutReference,
 } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import {
   MCP_CLIENT_SETUPS,
   mcpClientHint,
@@ -176,7 +177,7 @@ export function ConnectedAgents(props: ConnectedAgentsProps) {
               variant="block"
               title="Couldn't load auto-connect."
               announce
-              action={<RowButton onClick={() => void issuers.refresh()}>Try again</RowButton>}
+              action={<RetryButton onRetry={() => issuers.refresh()} />}
               {...apiErrorDetails(issuers.error)}
             >
               {userErrorTextWithoutReference(issuers.error)}
@@ -263,7 +264,7 @@ export function ConnectedAgents(props: ConnectedAgentsProps) {
         variant="block"
         title="Couldn't load connected agents."
         announce
-        action={<RowButton onClick={() => void refresh()}>Try again</RowButton>}
+        action={<RetryButton onRetry={() => refresh()} />}
         {...apiErrorDetails(error)}
       >
         {userErrorTextWithoutReference(error)}

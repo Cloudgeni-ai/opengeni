@@ -27,11 +27,16 @@ describe("personal-resource direct-read authority", () => {
       new URL("../src/activities/agent-turn/run.ts", import.meta.url),
       "utf8",
     );
-    const authorize = governance.indexOf("await resolveSessionAttemptPersonalResources(db");
-    const rigRead = governance.indexOf("await materializeRigVersionForAttempt(db", authorize);
+    const authorize = governance.indexOf("resolveSessionAttemptPersonalResources(db");
+    // turn-start-read-overlap.test.ts runs this block: the rig is read only
+    // once the fence has passed.
+    const passed = governance.indexOf("await personalResourcesResolved;", authorize);
+    const rigRead = governance.indexOf("await materializeRigVersionForAttempt(db");
     expect(authorize).toBeGreaterThan(0);
-    expect(authorize).toBeLessThan(rigRead);
-    expect(governance.slice(authorize - 240, authorize)).toContain("zero-row no-op");
+    expect(authorize).toBeLessThan(passed);
+    expect(passed).toBeLessThan(rigRead);
+    expect(governance.indexOf("materializeRigVersionForAttempt(db", rigRead + 40)).toBe(-1);
+    expect(governance.slice(authorize - 300, authorize)).toContain("zero-row no-op");
     // W1 (secrets delivery): the turn no longer materializes Variable Sets at all.
     expect(toolEnvironment).not.toContain("loadWorkspaceEnvironmentForRunWithCredentials(");
     expect(toolEnvironment).not.toContain("variableSetAuthority");

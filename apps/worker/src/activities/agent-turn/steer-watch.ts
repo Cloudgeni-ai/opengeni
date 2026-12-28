@@ -1,5 +1,6 @@
 import { hasPendingSteerForTurn, type Database } from "@opengeni/db";
 import { ModelPreemption } from "@opengeni/runtime";
+import type { RunningTurnChecks } from "../running-turn-checks";
 import type { SessionLiveEvents } from "../session-live-events";
 
 /** Session events after which a Steer may be waiting for the running turn. */
@@ -8,7 +9,11 @@ const STEER_EVENT_TYPES = new Set([
   "session.queue.changed",
   "system.update.pending",
 ]);
-/** Safety recheck in case a live event is lost; the bus normally wakes the watch. */
+/**
+ * Safety recheck in case a live event is lost; the bus normally wakes the
+ * watch. It reads nothing while the check shared by this worker's turns is up
+ * to date; that check asks for a read when something waits that may be a Steer.
+ */
 const SAFETY_RECHECK_MS = 10_000;
 /** Recheck cadence while live session events are unavailable. */
 const FALLBACK_RECHECK_MS = 2_000;
@@ -37,10 +42,13 @@ export async function startSteerWatch(input: {
   db: Database;
   /** The session's live events; without them only the fallback cadence runs. */
   events: SessionLiveEvents | null;
+  /** The read shared by this worker's turns; without it the watch rechecks alone. */
+  checks: RunningTurnChecks | null;
   accountId: string;
   workspaceId: string;
   sessionId: string;
   turnId: string;
+  attemptId: string;
   onPending: (pending: boolean) => void;
   onError?: (error: unknown) => void;
 }): Promise<SteerWatch> {
@@ -50,6 +58,7 @@ export async function startSteerWatch(input: {
   let again = false;
   let liveEvents = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastReadAt = Number.NEGATIVE_INFINITY;
 
   const check = async (): Promise<void> => {
     if (closed || controller.signal.aborted) return;
@@ -61,6 +70,7 @@ export async function startSteerWatch(input: {
     checking = (async () => {
       for (;;) {
         again = false;
+        lastReadAt = performance.now();
         try {
           const pending = await hasPendingSteerForTurn(input.db, {
             accountId: input.accountId,
@@ -86,12 +96,21 @@ export async function startSteerWatch(input: {
     return await checking;
   };
 
+  // Something else may wait there for long, such as the next run of an
+  // automation that queues, so it is read no more often than without a check.
+  const shared = input.checks?.watch(input, {
+    onMayHaveSteer: () => {
+      if (performance.now() - lastReadAt >= SAFETY_RECHECK_MS) void check();
+    },
+  });
+
   const schedule = () => {
     if (closed) return;
     clearTimeout(timer);
     timer = setTimeout(
       () => {
-        void check().finally(schedule);
+        if (liveEvents && shared?.current()) schedule();
+        else void check().finally(schedule);
       },
       liveEvents ? SAFETY_RECHECK_MS : FALLBACK_RECHECK_MS,
     );
@@ -142,6 +161,7 @@ export async function startSteerWatch(input: {
       closed = true;
       clearTimeout(timer);
       unsubscribe?.();
+      shared?.close();
       input.onPending(false);
     },
   };

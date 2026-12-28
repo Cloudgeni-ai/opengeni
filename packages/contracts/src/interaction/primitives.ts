@@ -49,10 +49,15 @@ export const boundedUrl = /* @__PURE__ */ defineSchema(() =>
 export const boundedHttpUrl = /* @__PURE__ */ defineSchema(() =>
   boundedUrl.refine(
     (value) => {
-      const url = new URL(value);
-      return (
-        (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password
-      );
+      // Zod runs this check even when `boundedUrl` already refused the value.
+      try {
+        const url = new URL(value);
+        return (
+          (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password
+        );
+      } catch {
+        return false;
+      }
     },
     { message: "URL must use HTTP(S) and cannot contain credentials" },
   ),

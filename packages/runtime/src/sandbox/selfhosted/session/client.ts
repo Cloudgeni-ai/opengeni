@@ -53,6 +53,7 @@ export class SelfhostedSandboxClient {
   private readonly resolveOperationAdmission:
     | (() => Promise<SelfhostedOperationAdmission | null>)
     | undefined;
+  private readonly waitingConnectionInstance: SelfhostedSessionDeps["waitingConnectionInstance"];
   private readonly adoptBackgroundCommand:
     | SelfhostedSessionDeps["adoptBackgroundCommand"]
     | undefined;
@@ -98,6 +99,7 @@ export class SelfhostedSandboxClient {
     runAsSupported?: boolean;
     githubGatewayProxySupported?: boolean;
     resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
+    waitingConnectionInstance?: SelfhostedSessionDeps["waitingConnectionInstance"];
     adoptBackgroundCommand?: SelfhostedSessionDeps["adoptBackgroundCommand"];
     abandonCommand?: SelfhostedSessionDeps["abandonCommand"];
     retainInternalJob?: SelfhostedSessionDeps["retainInternalJob"];
@@ -138,6 +140,7 @@ export class SelfhostedSandboxClient {
     this.runAsSupported = opts.runAsSupported;
     this.githubGatewayProxySupported = opts.githubGatewayProxySupported;
     this.resolveOperationAdmission = opts.resolveOperationAdmission;
+    this.waitingConnectionInstance = opts.waitingConnectionInstance;
     this.adoptBackgroundCommand = opts.adoptBackgroundCommand;
     this.abandonCommand = opts.abandonCommand;
     this.retainInternalJob = opts.retainInternalJob;
@@ -189,6 +192,9 @@ export class SelfhostedSandboxClient {
       githubGatewayProxySupported: this.githubGatewayProxySupported === true,
       ...(this.resolveOperationAdmission !== undefined
         ? { resolveOperationAdmission: this.resolveOperationAdmission }
+        : {}),
+      ...(this.waitingConnectionInstance !== undefined
+        ? { waitingConnectionInstance: this.waitingConnectionInstance }
         : {}),
       ...(this.adoptBackgroundCommand !== undefined
         ? { adoptBackgroundCommand: this.adoptBackgroundCommand }
@@ -322,6 +328,8 @@ export interface SelfhostedSessionBuild {
   githubGatewayProxySupported?: boolean;
   /** Live last-boundary operation admission resolver; see SelfhostedSessionDeps. */
   resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
+  /** The shared check of a request that still waits; see SelfhostedSessionDeps. */
+  waitingConnectionInstance?: SelfhostedSessionDeps["waitingConnectionInstance"];
   adoptBackgroundCommand?: SelfhostedSessionDeps["adoptBackgroundCommand"];
   abandonCommand?: SelfhostedSessionDeps["abandonCommand"];
   retainInternalJob?: SelfhostedSessionDeps["retainInternalJob"];
@@ -384,6 +392,9 @@ export async function buildSelfhostedBackendSession(
     githubGatewayProxySupported: deps.githubGatewayProxySupported === true,
     ...(deps.resolveOperationAdmission !== undefined
       ? { resolveOperationAdmission: deps.resolveOperationAdmission }
+      : {}),
+    ...(deps.waitingConnectionInstance !== undefined
+      ? { waitingConnectionInstance: deps.waitingConnectionInstance }
       : {}),
     ...(deps.adoptBackgroundCommand !== undefined
       ? { adoptBackgroundCommand: deps.adoptBackgroundCommand }

@@ -9,6 +9,7 @@ import { TextInput } from "@opengeni/react/ui/field";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { Loader2Icon, MinusCircleIcon, PlusIcon } from "lucide-react";
 import { useId } from "react";
 import type { ReadOnlyProviderCatalog } from "./provider-status";
@@ -180,18 +181,7 @@ export function ProviderCustomModels({
         {state.customModelsError ? (
           <ErrorMessage
             title="Couldn't load custom models."
-            action={
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={state.modelBusy}
-                onClick={() => void state.refreshCustomModels()}
-                className="rounded-[10px] pointer-coarse:h-11"
-              >
-                Try again
-              </Button>
-            }
+            action={<RetryButton onRetry={() => state.refreshCustomModels()} />}
             {...apiErrorDetails(state.customModelsError)}
           >
             {apiErrorAdvice(state.customModelsError)}

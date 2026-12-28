@@ -723,7 +723,8 @@ describe("structured human-input history", () => {
 
     const text = r.container.textContent ?? "";
     expect(text).toContain("Agent asked");
-    expect(text).toContain("You answered");
+    expect(text).toContain("Answered");
+    expect(text).not.toContain("You answered");
     expect(text).toContain("Environment");
     expect(text).toContain("Customer sandbox eu-42");
     expect(text).toContain("Verification");
@@ -800,7 +801,7 @@ describe("structured human-input history", () => {
       expect(r.container.querySelector("[data-human-input-history]")).toBeNull();
       const text = r.container.textContent ?? "";
       expect(text).not.toContain("Agent answered");
-      expect(text).not.toContain("You answered");
+      expect(text).not.toContain("Answered");
       expect(text).not.toContain("Agent asked");
       expect(text).toContain("Landing it on main and release/2026.10.");
 
@@ -855,7 +856,8 @@ describe("structured human-input history", () => {
         expect(history).not.toBeNull();
         expect(history!.hasAttribute("data-og-agent-answered")).toBe(false);
         expect(history!.textContent).toContain("Agent asked");
-        expect(history!.textContent).toContain("You answered");
+        expect(history!.textContent).toContain("Answered");
+        expect(history!.textContent).not.toContain("You answered");
         expect(history!.textContent).toContain("main and release/2026.10");
         expect(history!.querySelector(".justify-end")).not.toBeNull();
       } finally {
@@ -938,7 +940,7 @@ describe("structured human-input history", () => {
     const row = r.container.querySelector('[data-human-input-history="request-agent"]');
     expect(row?.hasAttribute("data-og-agent-answered")).toBe(true);
     expect(row?.textContent).toContain("Region → eu-north");
-    expect(row?.textContent).not.toContain("You answered");
+    expect(row?.textContent).not.toContain("Answered");
     await r.unmount();
   });
 

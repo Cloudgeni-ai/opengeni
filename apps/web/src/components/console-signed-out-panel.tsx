@@ -1,6 +1,7 @@
 import { ArrowRightIcon, Loader2Icon, UserIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { StableLabel } from "@/components/managed-social-auth-buttons";
 import { Button } from "@opengeni/react/ui/button";
 import { Notice } from "@opengeni/react/ui/notice";
 import {
@@ -99,7 +100,7 @@ export function ConsoleSignedOutPanel(props: {
         ) : (
           <ArrowRightIcon aria-hidden="true" />
         )}
-        {leaving ? "Continuing…" : "Continue"}
+        <StableLabel>{leaving ? "Continuing…" : "Continue"}</StableLabel>
       </Button>
       <Button
         type="button"

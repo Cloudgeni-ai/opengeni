@@ -249,6 +249,11 @@ export type McpCapabilityConnect = {
    * asks once whether to use it.
    */
   offHere: ConnectionMetadata | null;
+  /**
+   * The account a reconnect card signs in to again, once known: the person may
+   * have several, so the card names it.
+   */
+  reconnectAccount: ConnectionMetadata | null;
   waiting: boolean;
   reconciling: boolean;
   busy: boolean;
@@ -275,6 +280,11 @@ export type McpCapabilityConnect = {
   /** Confirm with the host's step-up, then turn it on again; or Try again. */
   confirmStepUp: () => void;
   open: () => void;
+  /**
+   * Open the setup and start the sign-in at once: for reconnecting one exact
+   * account, which leaves nothing to choose first.
+   */
+  reconnect: () => void;
   signIn: () => void;
   addHere: () => void;
   /**
@@ -421,6 +431,10 @@ export function useMcpCapabilityConnect({
   // Offered only while the card would connect the person's own account: a
   // shared connection is not theirs to replace with their login.
   const offHere = ownership === "personal" ? ownLogin : null;
+  const reconnectAccount =
+    (reconnectConnectionId
+      ? accountsRead.data?.find((entry) => entry.id === reconnectConnectionId)
+      : undefined) ?? null;
   const lifetime = useRef<AbortController | null>(null);
   const authorization = useRef<AbortController | null>(null);
   const operation = useRef<AbortController | null>(null);
@@ -948,7 +962,7 @@ export function useMcpCapabilityConnect({
     }
   }
 
-  async function begin(fresh = false) {
+  async function begin(fresh = false, onlyIfLapsed = false) {
     await run(async (active) => {
       if (fresh || (view.attempt && RESTART_STATES.includes(view.attempt.state))) {
         startKey.current = crypto.randomUUID();
@@ -973,16 +987,24 @@ export function useMcpCapabilityConnect({
         // Only a connection this person can see here, for this same endpoint,
         // is reconnected; anything else connects as before (a teammate viewing
         // the card connects their own account).
-        const lapsed = reconnectConnectionId
+        const saved = reconnectConnectionId
           ? (await client.listConnections(workspaceId)).find(
-              (entry) =>
-                entry.id === reconnectConnectionId &&
-                entry.kind === "oauth2" &&
-                entry.status !== "active" &&
-                (typeof entry.metadata.mcpUrl !== "string" || entry.metadata.mcpUrl === mcpUrl),
+              (entry) => entry.id === reconnectConnectionId,
             )
           : undefined;
         if (!active()) return;
+        if (onlyIfLapsed && saved?.status === "active") {
+          // Reconnected somewhere else meanwhile: `load` already shows it connected.
+          await recoverSavedAttempt(active);
+          return;
+        }
+        const lapsed =
+          saved &&
+          saved.kind === "oauth2" &&
+          saved.status !== "active" &&
+          (typeof saved.metadata.mcpUrl !== "string" || saved.metadata.mcpUrl === mcpUrl)
+            ? saved
+            : undefined;
         const beginOwnership: ConnectOwnership = lapsed
           ? lapsed.subjectId === null
             ? "workspace"
@@ -1121,6 +1143,9 @@ export function useMcpCapabilityConnect({
       onClose?.();
       return;
     }
+    // A reconnect card is the account's: its request is found by the account,
+    // once that very account works again (a teammate may connect their own).
+    let reconnected = false;
     if (capability.connectionRef && capability.connectionRef.subjectScope !== "subject") {
       const selected = (await client.listConnections(workspaceId)).find(
         (entry) => entry.id === capability.connectionRef?.connectionId,
@@ -1130,6 +1155,7 @@ export function useMcpCapabilityConnect({
         throw new ConnectCardMessage(
           t("sessionMcpCapabilityCard.thisAccountNeedsReconnectionBefore"),
         );
+      reconnected = selected.id === reconnectConnectionId;
     }
     if (capability.connectionRef?.subjectScope === "subject") {
       const accounts = await client.listOwnConnectionAccounts(workspaceId);
@@ -1142,12 +1168,22 @@ export function useMcpCapabilityConnect({
         throw new ConnectCardMessage(
           t("sessionMcpCapabilityCard.yourAccountNeedsReconnectionBefore"),
         );
+      reconnected = accounts.some(
+        (entry) => entry.id === reconnectConnectionId && entry.status === "active",
+      );
     }
     if (!active()) return;
     await attachSessionCapability(t, client, workspaceId, sessionId, capability, active);
     // Attached: setup is done whether or not this card is still on screen
     // (a remount or a closed chat must not leave the chat waiting on it).
-    continueAfterCapabilitySetup(client, workspaceId, sessionId, capability.id);
+    continueAfterCapabilitySetup(
+      client,
+      workspaceId,
+      sessionId,
+      reconnected && reconnectConnectionId
+        ? { connectionId: reconnectConnectionId }
+        : capability.id,
+    );
     if (!active()) return;
     await onConfigured?.();
     if (!active()) return;
@@ -1226,11 +1262,11 @@ export function useMcpCapabilityConnect({
   }
 
   /** The setup's main button: a fresh sign-in, or the waiting attempt's sign-in. */
-  function signIn() {
-    if (notice || retryFresh) void begin(true);
+  function signIn(onlyIfLapsed = false) {
+    if (notice || retryFresh) void begin(true, onlyIfLapsed);
     else if (view.attempt?.nextAction.type === "authorize" && view.attempt.ownership === ownership)
       void authorize(view.attempt);
-    else void begin();
+    else void begin(false, onlyIfLapsed);
   }
 
   const attempt = view.attempt;
@@ -1254,6 +1290,7 @@ export function useMcpCapabilityConnect({
     complete,
     connected,
     offHere,
+    reconnectAccount,
     waiting,
     reconciling,
     busy,
@@ -1274,7 +1311,11 @@ export function useMcpCapabilityConnect({
     stepUp,
     confirmStepUp: () => void confirmStepUp(),
     open: () => void open(),
-    signIn,
+    reconnect: () => {
+      setExpanded(true);
+      signIn(true);
+    },
+    signIn: () => signIn(),
     addHere: () => void addHere(),
     useHere: () => void useHere(),
     close,

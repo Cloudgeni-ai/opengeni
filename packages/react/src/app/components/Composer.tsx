@@ -10,15 +10,15 @@ import type { ChatComposerMessages } from "../../components/composer";
 import type { ComposerState } from "../../hooks/use-composer/types";
 import type { SlashCommandContext } from "../../hooks/use-slash-commands";
 import type { ComposerQueuedRecall } from "../../hooks/use-queued-prompt-recall";
-import { resolveWorkspaceVoiceInputEnabled } from "@opengeni/sdk/browser";
 import type { EffectiveSessionControl } from "@opengeni/sdk";
-import { useRef, type ComponentProps, type ReactNode } from "react";
-import { useAppContext, type AppContextValue } from "../app-context";
+import { useRef, type ReactNode } from "react";
+import { useAppContext } from "../app-context";
 import { useAppShotTarget } from "./desktop/app-shots";
 import { MessageContextPills } from "./message-context-pills";
 import { ComposerUsageNotice } from "./usage/usage-entry";
-import { inferenceFeatureRestriction } from "../../inference-region";
-import { t } from "../lib/console-text";
+import { composerTranscription } from "../lib/composer-transcription";
+
+export { composerTranscription };
 
 export function useDraftAttachments(
   workspaceId: string,
@@ -29,38 +29,6 @@ export function useDraftAttachments(
   // back when they open New Chat again in this workspace, and uploads again
   // once the chat's audience is known.
   return useFileAttachments({ workspaceId, scope, draftKey: "new-chat", pasteUploadsReady });
-}
-
-/**
- * The composer's mic for this workspace. EU-only without an EU speech-to-text
- * route: the mic stays, switched off, and says "Not supported in EU". Voice
- * input not available here: no mic.
- */
-export function composerTranscription(
-  context: Pick<AppContextValue, "client" | "clientConfig" | "workspaces">,
-  workspaceId: string,
-  sessionId?: string,
-): ComponentProps<typeof ChatComposer>["transcription"] {
-  const restricted = inferenceFeatureRestriction(t, context.clientConfig, "voice_input");
-  if (restricted) {
-    return {
-      client: null,
-      workspaceId,
-      capability: null,
-      workspaceEnabled: false,
-      messages: { unavailable: restricted },
-    };
-  }
-  if (!context.clientConfig.voiceInput?.available) return undefined;
-  const workspace = context.workspaces.find((candidate) => candidate.id === workspaceId);
-  return {
-    client: context.client,
-    workspaceId,
-    // Dictated into an open chat: its agent can listen to the audio.
-    ...(sessionId ? { sessionId } : {}),
-    capability: context.clientConfig.voiceInput,
-    workspaceEnabled: resolveWorkspaceVoiceInputEnabled(workspace?.settings) ?? true,
-  };
 }
 
 export function ConsoleComposer(props: {

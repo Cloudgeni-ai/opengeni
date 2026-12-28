@@ -1,6 +1,11 @@
 import type { FailureOrigin, Observability } from "@opengeni/observability";
 
-export type TurnOutcome = "completed" | "failed" | "cancelled" | "recovering";
+/**
+ * How a turn attempt ended. `waiting_capacity` is an attempt that parked
+ * because no subscription account has capacity for it: it is a wait, not a
+ * retry, so it is neither `recovering` nor in opengeni_turn_recoveries_total.
+ */
+export type TurnOutcome = "completed" | "failed" | "cancelled" | "recovering" | "waiting_capacity";
 
 /**
  * Why a turn attempt ended recovering. A closed set chosen at each recovery
@@ -35,6 +40,7 @@ export const TURN_OUTCOMES: readonly TurnOutcome[] = [
   "failed",
   "cancelled",
   "recovering",
+  "waiting_capacity",
 ];
 
 export const TURN_RECOVERY_CAUSES: readonly TurnRecoveryCause[] = [

@@ -161,17 +161,4 @@ describe("Personal workspace accessibility in Chromium", () => {
     // Seen as a lock tile in place of the initial; heard in the item's name.
     expect(await menuitem.locator("svg.lucide-lock").count()).toBe(1);
   });
-
-  test("resource scope choices are explicit, accessible, and responsive", async () => {
-    await page.setViewportSize({ width: 320, height: 900 });
-
-    const resources = page.locator("#resource-scope-picker");
-    expect(await resources.getByRole("radio", { name: /Organization/ }).count()).toBe(1);
-    expect(await resources.getByRole("radio", { name: /Workspace/ }).isChecked()).toBe(true);
-    expect(await resources.getByRole("radio", { name: /Only me/ }).count()).toBe(1);
-
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-    ).toBe(true);
-  });
 });

@@ -15,7 +15,9 @@ import {
 } from "../../lib/failed-session-retry";
 import { coveredModelChoice, freeCreditGap } from "../../lib/free-credit-gap";
 import { findPickerRow } from "../../lib/model-policy";
+import { usePublishNextTurnModel } from "../../lib/next-turn-model";
 import { useSessionComposerDelivery } from "../../lib/session-composer-readiness";
+import { useSessionUiFeature } from "../../lib/session-ui-features";
 import { bannerFailureEventIds } from "../../lib/timeline-failure-owner";
 import {
   sessionModelMissingFromCatalog,
@@ -95,13 +97,23 @@ export function usePaneModelChoice({
     [context.client, props.session.workspaceId, props.session.id],
   );
   const composerDraftLoading = composer.draftLoading;
+  // The header's account menu follows this choice.
+  usePublishNextTurnModel(
+    props.session.id,
+    composerDraftLoading ? null : (composerPolicy?.model ?? undefined),
+  );
   const setComposerModel = composer.setModel;
   const setComposerReasoningEffort = composer.setReasoningEffort;
   const setComposerLatencyMode = composer.setLatencyMode;
   const hasComposerPolicy = composerPolicy !== null;
   const modelPickerDisabled =
-    composer.sending || composer.draftLoading || !hasComposerPolicy || Boolean(pendingRetryInput);
+    composer.sending ||
+    composer.draftLoading ||
+    !hasComposerPolicy ||
+    Boolean(pendingRetryInput) ||
+    sendState.noPermission === true;
   const canChooseRecoveryModel = !modelPickerDisabled;
+  const refusalAdvice = useSessionUiFeature("refusalAdvice");
   // An own-key or API stop names its one fix; no model choice or free credit fixes it.
   const stopRefusal = props.creditExhausted ? props.creditRefusal : null;
   // The failure events the banner presents, which the timeline then doesn't repeat.
@@ -139,6 +151,7 @@ export function usePaneModelChoice({
         creditGap,
         stopRefusal,
         showPurchasePrompts,
+        refusalAdvice,
       )
     : null;
   const fallbackReason = fallbackCopy
@@ -337,7 +350,7 @@ export function usePaneModelChoice({
   // preparing or the unavailable-model notice or picker already explains it.
   const sendBlocker = composerSendBlocker();
   const visibleSendBlocker =
-    terminal || composerDelivery.preparing
+    terminal || (composerDelivery.preparing && sendBlocker !== "no_permission")
       ? null
       : sendBlocker === "policy" && (unavailableModelNotice || noRunnableModel || !composerPolicy)
         ? null

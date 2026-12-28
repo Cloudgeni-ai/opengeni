@@ -24,6 +24,7 @@ import type { Database } from "../database";
 import { nestedPostgresSqlState } from "../persistence-errors";
 import {
   recordSubscriptionAccountAdministrator,
+  resolveSubscriptionAdministration,
   setSubscriptionAdministrationSubject,
 } from "./account-administrator";
 import { resolveSubscriptionConnectionId } from "../subscription-core-repository";
@@ -167,9 +168,10 @@ export async function withSubscriptionCoreAccessScope<T>(
   target: SubscriptionCoreAccessTarget,
   use: (tx: Database) => Promise<T>,
 ): Promise<T> {
+  const administration = await resolveSubscriptionAdministration(target);
   if (target.workspaceId !== null)
     return await withWorkspaceSubjectRls(db, target.workspaceId, target.subjectId, async (tx) => {
-      await recordSubscriptionAccountAdministrator(tx, target);
+      await recordSubscriptionAccountAdministrator(tx, administration);
       return await use(tx);
     });
   return await withRlsContext(
@@ -181,7 +183,7 @@ export async function withSubscriptionCoreAccessScope<T>(
       // take it before the overview too (not only inside the sharing routine).
       await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended(
         ${`organization-membership:${target.accountId}`}, 0))`);
-      if (!(await setSubscriptionAdministrationSubject(tx, target))) {
+      if (!(await setSubscriptionAdministrationSubject(tx, administration))) {
         await assertOrganizationAdministrationAuthority(tx, target.accountId, target.subjectId);
       }
       return await use(tx);

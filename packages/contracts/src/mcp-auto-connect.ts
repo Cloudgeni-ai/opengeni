@@ -217,22 +217,6 @@ export type ListMcpTrustedIssuerEventsResponse = z.infer<typeof ListMcpTrustedIs
 
 /* ------------------------- Outbound: Opengeni as issuer ------------------------- */
 
-/**
- * The organization's Opengeni issuer: what an outside app needs to trust it.
- * The issuer exists once an admin turns on auto-connect for any connector.
- */
-export const OrganizationIdentityIssuer = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    /** The issuer URL to paste into an app's "ID-JAG issuer" (or "trusted issuer") setting. */
-    issuer: primitives.string,
-    jwksUri: primitives.string,
-    /** Opengeni's client ID: its Client ID Metadata Document URL. */
-    clientId: primitives.string,
-    createdAt: primitives.string,
-  }),
-);
-export type OrganizationIdentityIssuer = z.infer<typeof OrganizationIdentityIssuer>;
-
 /** An organization connector's auto-connect setup: where it redeems and how it last went. */
 export const OrganizationConnectorAutoConnect = /* @__PURE__ */ defineSchema(() =>
   z.object({

@@ -48,14 +48,8 @@ mock.module("@opengeni/react/app/app-context", () => ({
   useAppContext: () => ({ ...appContext, client }),
 }));
 
-const {
-  ConsoleContext,
-  END_USER_UNVERIFIED_NOTE,
-  endUserDisplay,
-  endUserLabel,
-  endUserMatches,
-  formatMicros,
-} = await import("./console-shared");
+const { ConsoleContext, END_USER_UNVERIFIED_NOTE, endUserDisplay, formatMicros } =
+  await import("./console-shared");
 const { ConsoleSessionsRoute } = await import("./sessions");
 const { ConsoleSettingsRoute } = await import("./settings");
 const { ConsoleNewApiKeyRoute } = await import("./api-keys");
@@ -443,31 +437,14 @@ describe("Console end users", () => {
       endUserDisplay({ subjectId: "external_user:1", externalId: "auth0|1", source: "default" }),
     ).toEqual({ primary: "auth0|1", secondary: null, id: "auth0|1", unverified: false });
     expect(
-      endUserLabel({
+      endUserDisplay({
         subjectId: "external_user:0123456789abcdef",
         externalId: null,
         source: null,
         displayName: null,
         email: null,
-      }),
+      })?.primary,
     ).toBe("0123456789ab…");
-    expect(endUserLabel(null)).toBe("—");
-  });
-
-  test("matches searches on name, email and id", () => {
-    const ada = {
-      subjectId: "external_user:1",
-      externalId: "auth0|1",
-      source: "default",
-      displayName: "Ada Lovelace",
-      email: "ada@example.com",
-    };
-    expect(endUserMatches(ada, "lovelace")).toBe(true);
-    expect(endUserMatches(ada, "EXAMPLE.com")).toBe(true);
-    expect(endUserMatches(ada, "auth0|1")).toBe(true);
-    expect(endUserMatches(ada, "grace")).toBe(false);
-    expect(endUserMatches(null, "ada")).toBe(false);
-    expect(endUserMatches(null, " ")).toBe(true);
   });
 });
 

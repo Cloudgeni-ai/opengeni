@@ -26,6 +26,12 @@ export type AppStateHost = Readonly<{
   checkDeploymentRevision?: ((signal: AbortSignal) => Promise<void>) | undefined;
   // Sign-in for `authority: "app"`; hosts with `authority: "host"` never reach them.
   fetchAuthSession: () => Promise<AuthSession | null>;
+  /**
+   * True when the deployment is expected to use managed sign-in, for example
+   * because it did on this browser's last visit. The session is then read
+   * beside the client configuration instead of after it. Absent or false: after it.
+   */
+  managedSignInExpected?: (() => boolean) | undefined;
   signInEmail: (input: {
     email: string;
     password: string;

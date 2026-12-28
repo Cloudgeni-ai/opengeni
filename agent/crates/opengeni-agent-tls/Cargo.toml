@@ -1,0 +1,27 @@
+[package]
+name = "opengeni-agent-tls"
+description = "The root certificates every TLS connection of the Opengeni agent trusts: the bundled ones together with the system's own."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A TLS server with a private root, and test processes whose system store holds
+# it. Only for the tests of the crates that dial.
+test-support = []
+
+[dependencies]
+rustls = { workspace = true, features = ["ring", "tls12"] }
+rustls-native-certs = { workspace = true }
+webpki-roots = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

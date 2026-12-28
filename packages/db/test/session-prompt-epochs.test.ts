@@ -21,6 +21,7 @@ import {
   readActiveSessionHistory,
   readLatestSessionPromptEpoch,
   readSessionPromptEpoch,
+  readSessionPromptEpochs,
   settleSessionPromptEpoch,
   submitHumanPromptInTransaction,
   withWorkspaceSubjectSessionActivityRls,
@@ -174,20 +175,21 @@ async function fixture() {
         skillVersions: JSON.stringify(fresh.skillVersions ?? {}),
       },
     });
-  const read = (modelKey = MODEL) =>
-    readSessionPromptEpoch(client.db, {
+  // Both reads and the one that answers both at once always agree.
+  const readBoth = async (modelKey: string) => {
+    const scope = {
       accountId: grant.accountId,
       workspaceId,
       sessionId: session.id,
       modelKey,
-    });
-  const readLatest = (modelKey = MODEL) =>
-    readLatestSessionPromptEpoch(client.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      sessionId: session.id,
-      modelKey,
-    });
+    };
+    const current = await readSessionPromptEpoch(client.db, scope);
+    const latest = await readLatestSessionPromptEpoch(client.db, scope);
+    expect(await readSessionPromptEpochs(client.db, scope)).toEqual({ current, latest });
+    return { current, latest };
+  };
+  const read = async (modelKey = MODEL) => (await readBoth(modelKey)).current;
+  const readLatest = async (modelKey = MODEL) => (await readBoth(modelKey)).latest;
   const compact = (turn: Turn) =>
     applyContextCompaction(client.db, {
       ...identity(turn),
@@ -331,6 +333,17 @@ test("a fenced-out attempt writes no epoch and reads the stored one", async () =
   await f.epoch(second, { instructions: "Live" });
   await f.settle(second);
   expect((await f.epoch(first, { instructions: "Late" }))?.instructions).toBe("Live");
+});
+
+test("a stored epoch is answered while another write holds the chat's row", async () => {
+  const f = await fixture();
+  const first = await f.claim();
+  await f.epoch(first, { instructions: "Prompt v1" });
+  await shared.admin.begin(async (tx) => {
+    await tx`select 1 from sessions where id = ${first.sessionId} for update`;
+    expect((await f.epoch(first, { instructions: "Prompt v2" }))?.instructions).toBe("Prompt v1");
+  });
+  await f.settle(first);
 });
 
 test("an epoch's tools grow only from its expected list, on the live history, by the live attempt", async () => {

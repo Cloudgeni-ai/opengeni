@@ -285,7 +285,7 @@ export function MetricHistoryChart({
       {/* floating readout */}
       {hoverPt && (
         <div
-          className="pointer-events-none absolute z-10 flex flex-col rounded-og-sm border border-og-border-strong bg-og-surface-3/95 px-2 py-1 shadow-og-md backdrop-blur-sm"
+          className="pointer-events-none absolute z-10 flex flex-col rounded-og-sm border border-og-border-strong bg-og-surface-3/95 og-raised px-2 py-1 shadow-og-md backdrop-blur-sm"
           style={{
             left: Math.min(Math.max(hoverPt.x - 30, 0), w - 78),
             top: Math.max(hoverPt.y - 42, 0),

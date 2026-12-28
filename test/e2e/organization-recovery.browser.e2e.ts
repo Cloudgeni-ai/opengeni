@@ -24,6 +24,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
 
 import { createApp } from "../../apps/api/src/app";
+import { settleDeferredManagedAuthEmails } from "../../apps/api/src/auth/managed-auth-deferred-email";
 import { apiRequestBindingsForTransportPeer } from "../../apps/api/src/http/request-source";
 import {
   dispatchOrganizationRecoveryNotifications,
@@ -491,6 +492,8 @@ async function signUpAccount(input: {
     }),
   });
   expect(signup.status).toBeLessThan(300);
+  // The account is created just after the answer.
+  await settleDeferredManagedAuthEmails();
   const [user] = await owned.admin<{ id: string }[]>`
     update auth_users set email_verified = true where email = ${input.email}
     returning id`;

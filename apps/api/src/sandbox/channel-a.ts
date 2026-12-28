@@ -62,7 +62,7 @@ import {
   waitWhileLeaseWarming,
   withSandboxProviderReadLock,
 } from "@opengeni/db";
-import { appendAndPublishEvents } from "@opengeni/events";
+import { appendAndPublishEvents, publishDurableEventsBySession } from "@opengeni/events";
 import {
   sandboxCaptureWaitMetricObserver,
   sandboxLeaseTelemetryKey,
@@ -80,6 +80,7 @@ import {
   type RoutingSandboxSession,
   SandboxChannelAService,
   SandboxDirectOperationAbandonedError,
+  TurnSandboxCommandCancelledError,
   agentErrorToControlError,
   buildSelfhostedBackendSession,
   establishSandboxSessionFromEnvelope,
@@ -181,87 +182,6 @@ export async function withChannelARead<T>(
 }
 
 /**
- * Reach the Connected Machine a browser or Desktop controller was started on
- * after the task that started it moved elsewhere, only to end that
- * controller. The task no longer routes there, so normal Channel-A routing
- * cannot reach it, yet its processes keep running on that machine until they
- * are ended. Ending needs the same access as any end (see
- * `channelAMachineAuthority`): the owner's access to the machine, not a
- * per-chat permission. The session addresses the enrollment itself (epoch 0),
- * never the task's current route. Returns `reached: false` when that access
- * no longer reaches a live machine; nothing is attempted then.
- */
-export async function withFormerConnectedMachine<T>(
-  services: ChannelAServices,
-  ctx: ChannelAContext & { operation: "browser.end" | "computer.end" },
-  sandboxId: string,
-  fn: (session: ChannelASession) => Promise<T>,
-): Promise<{ reached: true; value: T } | { reached: false }> {
-  const { db, settings, bus } = services;
-  const authority = await channelAMachineAuthority(db, ctx);
-  const sandbox = await getChannelAMachineSandbox(
-    db,
-    { accountId: ctx.accountId, workspaceId: ctx.workspaceId, sessionId: ctx.session.id },
-    authority,
-    sandboxId,
-  );
-  if (sandbox?.kind !== "selfhosted" || !sandbox.enrollmentId) return { reached: false };
-  const enrollment = await resolveChannelAMachineConnection(
-    db,
-    {
-      accountId: ctx.accountId,
-      workspaceId: ctx.workspaceId,
-      sessionId: ctx.session.id,
-      machineWorkspaceId: sandbox.workspaceId,
-      enrollmentId: sandbox.enrollmentId,
-    },
-    authority,
-  );
-  if (
-    !enrollment ||
-    enrollment.status !== "active" ||
-    !enrollment.connectionInstanceId ||
-    !enrollment.workspaceRoot
-  ) {
-    return { reached: false };
-  }
-  ctx.waitSignal?.throwIfAborted();
-  const built = await buildSelfhostedBackendSession({
-    workspaceId: sandbox.workspaceId,
-    agentId: sandbox.enrollmentId,
-    connectionInstanceId: enrollment.connectionInstanceId,
-    workspaceRoot: enrollment.workspaceRoot,
-    relay: relayConfigFromSettings(settings),
-    controlRpcFactory: () => new NatsControlRpc(async () => bus.getRequestConnection()),
-    // The controller generation is the physical fence. Epoch 0 addresses the
-    // enrollment itself instead of the task's (changed) routing epoch.
-    epoch: 0,
-    timeoutMs: settings.sandboxSelfhostedControlTimeoutMs,
-    execTimeoutMs: settings.sandboxSelfhostedExecTimeoutMs,
-    operationResourcePolicy: enrollment.operationPolicy,
-    operationResourcePolicySupported: enrollment.agentCapabilities.operationResourcePolicy === true,
-    operationCpuQuotaSupported: enrollment.agentCapabilities.operationCpuQuota === true,
-    transactionalFsWriteSupported: enrollment.agentCapabilities.transactionalFsWrite === true,
-    transactionalFsWriteMachineSupported:
-      enrollment.agentCapabilities.transactionalFsWriteMachine === true,
-    browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
-    runAsSupported: enrollment.agentCapabilities.runAs === true,
-    ...(enrollment.opStream === true && bus.getOpStreamConnection
-      ? {
-          opStream: {
-            transport: new NatsOpStreamTransport(async () => bus.getOpStreamConnection?.() ?? null),
-            ...(enrollment.agentCapabilities.opRelease === true
-              ? { outputReleaseSupported: true }
-              : {}),
-            connectionGeneration: String(enrollment.connectionGeneration),
-          },
-        }
-      : {}),
-  });
-  return { reached: true, value: await fn(built.session as ChannelASession) };
-}
-
-/**
  * Run a file operation on the machine a `run_on` exec's code runs on, for a
  * tool call that code made through Codemode (its token names the machine).
  * The caller resolves the machine with `resolveRunOnMachine`, the same access
@@ -344,6 +264,10 @@ export async function withRunOnMachine<T>(
  * has since gone idle, or ended from another chat, could never be stopped and
  * would keep its processes alive on the person's machine.
  *
+ * A browser or Desktop on a machine names that machine
+ * (`ctx.machineSandboxId`), so the agent's chat need not be working there. A
+ * personal machine still needs that chat's own permission, as for `run_on`.
+ *
  * Renewing a browser's idle hold (`browser.hold`) has no grant at all: the
  * control plane sends it after the agent's attempt may have ended, as the
  * person who started that session's latest turn, so it uses that person's own
@@ -362,6 +286,7 @@ async function channelAMachineAuthority(
   return {
     subjectId: actor.initiatingHumanSubjectId,
     ownerCleanup: ctx.operation === "browser.end" || ctx.operation === "computer.end",
+    namedMachine: ctx.machineSandboxId !== undefined,
     personalMachineAttempt: {
       turnId: actor.turnId,
       attemptId: actor.attemptId,
@@ -434,10 +359,18 @@ async function withChannelAOperation<T>(
   // such as opening a computer or browser on that machine, follow the same
   // active pointer.
   const machineOnlyHome = session.sandboxBackend === "none";
-  if (machineOnlyHome && !(await readActiveSandbox(db, workspaceId, session.id))?.activeSandboxId) {
+  // A request that names its machine goes there whatever the chat's home or
+  // current route is, and never starts the chat's cloud box to get there.
+  const namedMachineId = ctx.machineSandboxId;
+  if (
+    machineOnlyHome &&
+    !namedMachineId &&
+    !(await readActiveSandbox(db, workspaceId, session.id))?.activeSandboxId
+  ) {
     throw new HTTPException(409, { message: "sandbox not available" });
   }
-  const effectiveBackend = machineOnlyHome ? "selfhosted" : session.sandboxBackend;
+  const effectiveBackend =
+    machineOnlyHome || namedMachineId ? "selfhosted" : session.sandboxBackend;
   const settingsForSession =
     effectiveBackend !== settings.sandboxBackend
       ? { ...settings, sandboxBackend: effectiveBackend }
@@ -495,10 +428,12 @@ async function withChannelAOperation<T>(
       fileSystemAuthority.backendKind === "selfhosted"
         ? fileSystemAuthority.activeEpoch
         : (lease?.leaseEpoch ?? fileSystemAuthority.activeEpoch);
+    const operationSignal = operationSignalFor(ctx.waitSignal, budget);
     const service = new SandboxChannelAService({
       session: scopedSession as ChannelASession,
       workspaceRoot: fileSystemAuthority.root,
       leaseEpoch: fileSystemEpoch,
+      signal: operationSignal,
       ...(fileSystemAuthority.backendKind === "selfhosted"
         ? { providerPathMode: "workspace-relative" as const, fileReadScope: "machine" as const }
         : {}),
@@ -520,6 +455,10 @@ async function withChannelAOperation<T>(
         budget.trackControllerRequest,
         machineControllerFailures,
       ),
+    }).catch((error: unknown) => {
+      // A stopped Git read fails for the reason the request itself stopped.
+      if (error instanceof TurnSandboxCommandCancelledError) operationSignal.throwIfAborted();
+      throw error;
     });
     // The direct request has accepted the result in memory. Finalize every
     // Connected Machine backend the routing proxy reached so a mid-request
@@ -537,7 +476,15 @@ async function withChannelAOperation<T>(
     let delegatedToGroup = false;
     try {
       ctx.waitSignal?.throwIfAborted();
-      const pointer = await readActiveSandbox(db, workspaceId, session.id);
+      const current = await readActiveSandbox(db, workspaceId, session.id);
+      // Epoch 0 addresses the machine's enrollment itself, not a chat's route.
+      const pointer = namedMachineId
+        ? {
+            activeSandboxId: namedMachineId,
+            activeEpoch: 0,
+            workingDir: current?.activeSandboxId === namedMachineId ? current.workingDir : null,
+          }
+        : current;
       if (!pointer?.activeSandboxId || (ctx.managedHome === true && !machineOnlyHome)) {
         if (machineOnlyHome) {
           throw new HTTPException(409, { message: "sandbox not available" });
@@ -592,7 +539,9 @@ async function withChannelAOperation<T>(
         );
         if (sandbox?.kind !== "selfhosted" || !sandbox.enrollmentId) {
           throw new HTTPException(409, {
-            message: "machine-home session points to an unavailable Connected Machine",
+            message: namedMachineId
+              ? "The Connected Machine this runs on is no longer available here."
+              : "machine-home session points to an unavailable Connected Machine",
           });
         }
         const originWorkspaceId = sandbox.workspaceId;
@@ -608,12 +557,12 @@ async function withChannelAOperation<T>(
           requestMachineAuthority,
         );
         if (!enrollment?.connectionInstanceId) {
-          // An agent whose request reaches this machine through another chat's
-          // route is refused there, not offline.
+          // An agent whose chat may not use this personal machine, or whose
+          // request takes another chat's route, is refused, not offline.
           const enrollmentId = sandbox.enrollmentId;
           const refusal = await otherChatRouteRefusal({
             callerSessionId: ctx.grant?.metadata?.["sessionId"],
-            routeSessionId: session.id,
+            routeSessionId: namedMachineId ? null : session.id,
             agentAttempt: requestMachineAuthority.personalMachineAttempt !== null,
             machineSandboxId: activeSandboxId,
             machineConnected: async () =>
@@ -628,6 +577,8 @@ async function withChannelAOperation<T>(
           // project the same bounded `agent_offline` contract as control RPC.
           throw agentErrorToControlError(
             offlineAgentError("Connected Machine has no live runner connection", true),
+            null,
+            enrollmentId,
           );
         }
         if (!enrollment.workspaceRoot) {
@@ -711,6 +662,7 @@ async function withChannelAOperation<T>(
             pinnedSelfhosted: {
               sandboxId: sandbox.id,
               epoch: pointer.activeEpoch,
+              ...(namedMachineId ? { named: true } : {}),
             },
             directRequest: { requestId, holderId },
           },
@@ -853,6 +805,7 @@ async function withChannelAOperation<T>(
               expectedInstanceId: live.instanceId,
             }).catch(() => null);
             if (marked?.status === "marked") {
+              await publishDurableEventsBySession(bus, workspaceId, marked.backgroundCommandEvents);
               await appendAndPublishEvents(db, bus, workspaceId, session.id, [
                 {
                   type: "sandbox.box.lost",
@@ -978,6 +931,7 @@ async function withChannelAOperation<T>(
         expectedInstanceId: live.instanceId!,
       });
       if (marked.status === "marked") {
+        await publishDurableEventsBySession(bus, workspaceId, marked.backgroundCommandEvents);
         await appendAndPublishEvents(db, bus, workspaceId, session.id, [
           {
             type: "sandbox.box.lost",

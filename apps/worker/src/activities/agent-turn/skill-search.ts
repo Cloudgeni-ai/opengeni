@@ -15,9 +15,10 @@ export type WorkspaceSkillSearchEntry = Readonly<{
   source?: "workspace" | "builtin" | "session";
 }>;
 
-export function createSkillSearchAttemptToolDefinition(input: {
-  authorize: () => Promise<void>;
-  listWorkspace: () => Promise<readonly WorkspaceSkillSearchEntry[]>;
+export function createSkillSearchAttemptToolDefinition<Reader>(input: {
+  /** Proves the live attempt for this one call; what it answers is whose private Skills the call may read. */
+  authorize: () => Promise<Reader>;
+  listWorkspace: (reader: Reader) => Promise<readonly WorkspaceSkillSearchEntry[]>;
   publicSearch: PublicSkillSearchClient;
   /** Ids of the readable Skills a search returned, for read telemetry only. */
   onWorkspaceHits?: (ids: readonly string[]) => void;
@@ -49,14 +50,14 @@ export function createSkillSearchAttemptToolDefinition(input: {
     source: "opengeni",
     approval: "none",
     execute: async (args) => {
-      await input.authorize();
+      const reader = await input.authorize();
       const query = String(args.query).trim();
       const scope = args.scope ?? "all";
       const limit = typeof args.limit === "number" ? args.limit : 20;
       const searchText = query.toLowerCase();
       const matches = (entry: { name: string; description: string }) =>
         `${entry.name}\n${entry.description}`.toLowerCase().includes(searchText);
-      const installed = scope === "catalog" ? [] : await input.listWorkspace();
+      const installed = scope === "catalog" ? [] : await input.listWorkspace(reader);
       const workspaceHits = installed
         .filter(matches)
         .slice(0, limit)

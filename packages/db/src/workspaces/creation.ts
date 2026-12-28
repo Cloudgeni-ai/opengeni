@@ -2,7 +2,32 @@ import type { Workspace } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, setRlsContext } from "../database";
+import { nestedPostgresSqlState, safeDatabaseErrorFacts } from "../persistence-errors";
 import { mapWorkspace, workspaceControlProjection, workspaceKindProjection } from "./rows";
+
+export class WorkspaceExternalIdentityConflictError extends Error {
+  constructor() {
+    super("External workspace identity is already in use");
+    this.name = "WorkspaceExternalIdentityConflictError";
+  }
+}
+
+/** Another workspace in the organization already uses the requested slug. */
+export class WorkspaceSlugConflictError extends Error {
+  constructor() {
+    super("Workspace slug is already in use");
+    this.name = "WorkspaceSlugConflictError";
+  }
+}
+
+/** Names the unique value a failed workspace write clashed on; other errors pass through. */
+export function workspaceConflictError(error: unknown): unknown {
+  if (nestedPostgresSqlState(error) !== "23505") return error;
+  const { constraint } = safeDatabaseErrorFacts(error);
+  if (constraint === "workspaces_account_slug_idx") return new WorkspaceSlugConflictError();
+  if (constraint === "workspaces_external_idx") return new WorkspaceExternalIdentityConflictError();
+  return error;
+}
 
 export async function createWorkspace(
   db: Database,
@@ -16,7 +41,7 @@ export async function createWorkspace(
     maxWorkspacesPerAccount?: number | null;
   },
 ): Promise<Workspace> {
-  return await db.transaction(async (tx) => {
+  const create = db.transaction(async (tx) => {
     const transaction = tx as unknown as Database;
     if (workspaceLimitConfigured(input.maxWorkspacesPerAccount)) {
       await setRlsContext(transaction, { accountId: input.accountId, workspaceId: null });
@@ -57,13 +82,9 @@ export async function createWorkspace(
       "shared",
     );
   });
-}
-
-export class WorkspaceExternalIdentityConflictError extends Error {
-  constructor() {
-    super("External workspace identity is already in use");
-    this.name = "WorkspaceExternalIdentityConflictError";
-  }
+  return await create.catch((error: unknown) => {
+    throw workspaceConflictError(error);
+  });
 }
 
 export async function findWorkspaceByExternalIdentity(
@@ -131,6 +152,7 @@ async function assertWorkspaceCapacity(
  * Create an organization workspace exactly once for a stable external tenant
  * identity. The organization-scoped unique index is the concurrency arbiter. A replay never
  * mutates presentation fields supplied by the original create.
+ * A slug another workspace uses is refused with WorkspaceSlugConflictError.
  */
 export async function ensureWorkspaceByExternalIdentity(
   db: Database,
@@ -190,13 +212,8 @@ export async function ensureWorkspaceByExternalIdentity(
         externalId: input.externalId,
         agentInstructions: input.agentInstructions ?? null,
       })
-      .onConflictDoNothing({
-        target: [
-          schema.workspaces.accountId,
-          schema.workspaces.externalSource,
-          schema.workspaces.externalId,
-        ],
-      })
+      // No target: a simultaneous identical call can clash on the slug first.
+      .onConflictDoNothing()
       .returning();
 
     if (inserted) {
@@ -235,6 +252,7 @@ export async function ensureWorkspaceByExternalIdentity(
         ),
       )
       .limit(1);
+    if (!existing && (input.slug ?? null) !== null) throw new WorkspaceSlugConflictError();
     if (!existing || existing.accountId !== input.accountId) {
       throw new WorkspaceExternalIdentityConflictError();
     }

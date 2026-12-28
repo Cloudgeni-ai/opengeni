@@ -1,3 +1,4 @@
+import { EVERY_AZURE_OPENAI_RESOURCE } from "../settings/env-values";
 import type { Settings } from "../settings/schema";
 
 /** The deployment's own Microsoft Entra identity, from the standard Azure SDK variables. */
@@ -69,17 +70,39 @@ export function deploymentAzureOpenAIIdentityCredential(
 }
 
 /**
+ * Whether model calls sign in as the host's Azure managed identity. Then any
+ * process on the host that reaches the instance metadata endpoint can get the
+ * same tokens, so sandboxes must be kept from it.
+ */
+export function usesHostManagedAzureIdentity(
+  settings: Pick<
+    Settings,
+    | "openaiProvider"
+    | "azureOpenaiAuthMode"
+    | "azureOpenaiDeploymentIdentityEnabled"
+    | "azureOpenaiDeploymentIdentityAuth"
+  >,
+): boolean {
+  return (
+    (settings.openaiProvider === "azure" && settings.azureOpenaiAuthMode === "managed_identity") ||
+    (settings.azureOpenaiDeploymentIdentityEnabled &&
+      settings.azureOpenaiDeploymentIdentityAuth === "managed_identity")
+  );
+}
+
+/**
  * Whether the deployment's own identity may serve this organization Azure
- * OpenAI endpoint: true unless the operator listed the resources it may
- * serve and this endpoint's resource is not one of them. An endpoint that
- * names no Azure OpenAI resource is refused while a list is set.
+ * OpenAI endpoint: true when the operator allowed every resource (`*`, or
+ * unset where startup accepts that) or listed this endpoint's resource. An
+ * endpoint that names no Azure OpenAI resource is refused while names are
+ * listed.
  */
 export function deploymentAzureOpenAIIdentityAllowsEndpoint(
   settings: Pick<Settings, "azureOpenaiDeploymentIdentityAllowedResources">,
   endpoint: string | null | undefined,
 ): boolean {
   const allowed = settings.azureOpenaiDeploymentIdentityAllowedResources;
-  if (!allowed) return true;
+  if (!allowed || allowed.includes(EVERY_AZURE_OPENAI_RESOURCE)) return true;
   let host: string;
   try {
     host = new URL(endpoint ?? "").hostname.toLowerCase();

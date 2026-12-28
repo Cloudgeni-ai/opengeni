@@ -8,6 +8,7 @@ import { eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withWorkspaceRls } from "../database";
 import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
+import { workspaceConflictError } from "./creation";
 import { mapWorkspace, workspaceControlProjection, workspaceKindProjection } from "./rows";
 
 export async function updateWorkspace(
@@ -30,7 +31,10 @@ export async function updateWorkspace(
       updatedAt: new Date(),
     })
     .where(eq(schema.workspaces.id, workspaceId))
-    .returning();
+    .returning()
+    .catch((error: unknown) => {
+      throw workspaceConflictError(error);
+    });
   if (!row) {
     throw new Error(`Workspace not found: ${workspaceId}`);
   }

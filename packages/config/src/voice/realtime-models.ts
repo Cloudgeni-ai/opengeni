@@ -4,7 +4,7 @@ import {
   VOICE_ONLY_REALTIME_CAPABILITIES,
   resolveOpenAiLiveModel,
 } from "../realtime-model-capabilities";
-import { AZURE_LIVE_REALTIME_MODEL_ID } from "../realtime-voice-pricing";
+import { isAzureLiveRealtimeModel } from "./azure-live";
 
 export const CODEX_REALTIME_MODEL_ID = "gpt-live-1-boulder-alpha" as const;
 
@@ -214,9 +214,11 @@ const CODEX_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freeze({
 
 const AZURE_LIVE_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freeze({
   ...VOICE_ONLY_REALTIME_CAPABILITIES,
-  // The same /live/sessions wire as OpenAI, serving gpt-live-1 by deployment.
-  // Nothing beyond voice is verified on Azure (no Instant Connect or
-  // pre-negotiated data channel either), so nothing beyond voice is sent.
+  // The same /live/sessions wire as OpenAI, serving gpt-live-1 or
+  // gpt-live-1.2 by deployment. Azure rejects unknown session fields and
+  // documents none for standby, eagerness, Instant Connect or a
+  // pre-negotiated data channel. Video on 1.2 is announced but not in Azure's
+  // API reference and not verified, so nothing beyond voice is sent.
   transport: "webrtc",
 });
 
@@ -232,7 +234,7 @@ const ELEVENLABS_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freez
 export function realtimeModelCapabilities(model: string): RealtimeModelCapabilities {
   const openAiLive = resolveOpenAiLiveModel(model);
   if (openAiLive) return GPT_LIVE_UPSTREAM_CAPABILITIES[openAiLive.upstreamModelId];
-  if (model === AZURE_LIVE_REALTIME_MODEL_ID) return AZURE_LIVE_REALTIME_CAPABILITIES;
+  if (isAzureLiveRealtimeModel(model)) return AZURE_LIVE_REALTIME_CAPABILITIES;
   if (model === CODEX_REALTIME_MODEL_ID) return CODEX_REALTIME_CAPABILITIES;
   if (resolveElevenLabsRealtimeModel(model) !== null) return ELEVENLABS_REALTIME_CAPABILITIES;
   return VOICE_ONLY_REALTIME_CAPABILITIES;

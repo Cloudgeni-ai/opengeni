@@ -2452,6 +2452,82 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     expect(storage.objects.size).toBe(0);
     expect(await run.deleteRecordingMedia(recording.input)).toEqual({ deleted: 0, purged: false });
   });
+
+  /** A recording marked for deletion, whose rows no longer name two of its stored objects. */
+  async function deletingWithStrays(
+    listObjects: (args: {
+      prefix: string;
+      continuationToken?: string;
+    }) => Promise<{ objects: { key: string }[]; nextContinuationToken?: string }>,
+  ) {
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage);
+    const prefix = `workspaces/${recording.input.workspaceId}/recordings/${recording.input.recordingId}/`;
+    const stray = { bytes: new Uint8Array([1]), contentType: "audio/flac" };
+    const strays = [`${prefix}stray-1.flac`, `${prefix}stray-2.flac`];
+    for (const key of strays) storage.objects.set(key, stray);
+    const other = `workspaces/${recording.input.workspaceId}/recordings/${crypto.randomUUID()}/kept.flac`;
+    storage.objects.set(other, stray);
+    Object.assign(storage.storage, { listObjects });
+    await markRecordingDeleting(client!.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    const { activities: run, warnings } = activities(
+      storage,
+      fakeProvider(async () => ({
+        languages: [],
+        audioMilliseconds: 0,
+        diarized: false,
+        words: [],
+      })),
+    );
+    const purge = async () => await run.deleteRecordingMedia(recording.input);
+    return { storage, strays, other, warnings, purge, prefix };
+  }
+
+  test("deletion also removes stored audio the recording's rows no longer name", async () => {
+    if (!client) return;
+    const pages: { prefix: string; continuationToken?: string }[] = [];
+    const fixture = await deletingWithStrays(async (page) => {
+      pages.push(page);
+      // One object per page, and a key outside the prefix that must survive.
+      return page.continuationToken
+        ? { objects: [{ key: fixture.strays[1]! }, { key: fixture.other }] }
+        : { objects: [{ key: fixture.strays[0]! }], nextContinuationToken: "more" };
+    });
+    expect(await fixture.purge()).toMatchObject({ purged: true });
+    expect([...fixture.storage.objects.keys()]).toEqual([fixture.other]);
+    expect(pages).toEqual([
+      { prefix: fixture.prefix },
+      { prefix: fixture.prefix, continuationToken: "more" },
+    ]);
+  });
+
+  test("a deletion waits for storage that cannot be listed right now", async () => {
+    if (!client) return;
+    let reachable = false;
+    const fixture = await deletingWithStrays(async () => {
+      if (!reachable) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+      return { objects: fixture.strays.map((key) => ({ key })) };
+    });
+    await expect(fixture.purge()).rejects.toThrow("reset");
+    reachable = true;
+    expect(await fixture.purge()).toMatchObject({ purged: true });
+    expect([...fixture.storage.objects.keys()]).toEqual([fixture.other]);
+  });
+
+  test("a deletion finishes where storage may not be listed", async () => {
+    if (!client) return;
+    const fixture = await deletingWithStrays(async () => {
+      throw Object.assign(new Error("denied"), {
+        name: "AccessDenied",
+        $metadata: { httpStatusCode: 403 },
+      });
+    });
+    expect(await fixture.purge()).toMatchObject({ purged: true });
+    expect(fixture.warnings).toEqual(["deleted recording's storage could not be listed"]);
+  });
 });
 
 async function capturedDictation(

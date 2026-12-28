@@ -19,7 +19,8 @@ import {
   DropdownMenuTrigger,
 } from "../dropdown-menu";
 import { useMicrophoneAccess } from "../microphone-access";
-import { realtimeErrorText } from "../microphone-failure-text";
+import { useRealtimeBusySecondsLeft } from "../busy-seconds-left";
+import { realtimeBusyRetryParts, realtimeErrorText } from "../microphone-failure-text";
 import {
   CODEX_LIVE_MODEL,
   type RealtimeLoadState,
@@ -54,6 +55,19 @@ import {
   VoiceSettingsTip,
   voiceSettingsErrorText,
 } from "./voice-menus";
+
+/** How long a call reconnects before it says so in words. */
+const RECONNECTING_TEXT_DELAY_MS = 2_000;
+
+/** Microphone failures a call doesn't retry by itself. */
+const MICROPHONE_WAITS_FOR_PERSON: ReadonlySet<SessionRealtimeControllerSnapshot["microphone"]> =
+  new Set(["permission_denied", "device_not_found", "device_unavailable", "acquisition_failed"]);
+
+/**
+ * The longest "End call" that a phone row has room for beside other words, in
+ * characters. A longer translation shows its icon alone there.
+ */
+const LONG_END_LABEL = 12;
 
 export function RealtimeVoiceControl(props: {
   snapshot: SessionRealtimeControllerSnapshot;
@@ -184,12 +198,23 @@ export function RealtimeVoiceControl(props: {
     errorText,
   );
   const modeOwned = props.snapshot.mode?.state === "active";
+  // The voice service is too busy for this call, which keeps trying by itself.
+  // Another try now would only be refused, so the main action cancels.
+  const busy = modeOwned && status.phase === "busy";
+  const busySecondsLeft = useRealtimeBusySecondsLeft(props.snapshot.busyRetry);
+  const busyText = busy ? realtimeBusyRetryParts(t, props.snapshot, busySecondsLeft) : null;
   const retryConnection =
     modeOwned &&
+    !busy &&
     props.snapshot.status !== "stopping" &&
     props.snapshot.status !== "active" &&
     props.snapshot.diagnostic?.recoverable === true;
-  const audioBlocked = props.snapshot.audibleOutput === "blocked" && !props.snapshot.outputMuted;
+  // A lost connection is retried by itself, so the main action still hangs up
+  // and another try is in the menu. Only a microphone the person has to allow
+  // or plug in waits for them: then trying again is the main action.
+  const retryIsMain = retryConnection && MICROPHONE_WAITS_FOR_PERSON.has(props.snapshot.microphone);
+  const audioBlocked =
+    !busy && props.snapshot.audibleOutput === "blocked" && !props.snapshot.outputMuted;
   // A call that ended in a failure keeps its reason on screen, not only in a
   // tooltip or the model menu, until the user starts again or changes model.
   const startFailed = props.snapshot.status === "error" && !modeOwned;
@@ -204,26 +229,23 @@ export function RealtimeVoiceControl(props: {
     props.snapshot.status === "lost_owner" ||
     (!modeOwned && !startable) ||
     (props.snapshot.status === "starting" && !modeOwned);
-  const mainLabel = audioBlocked
-    ? t("realtime.realtimeControl.resumeVoiceAudio")
-    : retryConnection
-      ? t("realtime.realtimeControl.retryVoiceConnection")
-      : modeOwned
-        ? t("realtime.realtimeControl.endVoiceConversation")
-        : !startable && (status.phase === "unavailable" || status.phase === "checking")
-          ? status.detail
-            ? `${status.label}: ${status.detail}`
-            : status.label
-          : startFailed
-            ? t("realtime.realtimeControl.tryVoiceAgain")
-            : t("realtime.realtimeControl.startVoice");
-  const runMainAction = audioBlocked
-    ? props.onRetryAudibleOutput
-    : retryConnection
-      ? props.onRetry
-      : modeOwned
-        ? props.onStop
-        : props.onStart;
+  const cancelsStart = busy && !props.snapshot.busyRetry?.reconnecting;
+  // Blocked replies have their own "Tap to hear replies" beside the main
+  // action, which still hangs up.
+  const mainLabel = retryIsMain
+    ? t("realtime.realtimeControl.retryVoiceConnection")
+    : modeOwned
+      ? cancelsStart
+        ? t("realtime.realtimeControl.cancelCall")
+        : t("realtime.realtimeControl.endVoiceConversation")
+      : !startable && (status.phase === "unavailable" || status.phase === "checking")
+        ? status.detail
+          ? `${status.label}: ${status.detail}`
+          : status.label
+        : startFailed
+          ? t("realtime.realtimeControl.tryVoiceAgain")
+          : t("realtime.realtimeControl.startVoice");
+  const runMainAction = retryIsMain ? props.onRetry : modeOwned ? props.onStop : props.onStart;
   const onPrepare = props.onPrepare;
   const prepareStart = useCallback(() => {
     if (runMainAction !== props.onStart || !startable) return;
@@ -232,12 +254,14 @@ export function RealtimeVoiceControl(props: {
   // While a call is open the main action hangs up. It reads as hanging up (a
   // red, labelled phone), never as a square beside the agent's Stop: ending
   // a call must not look like stopping the work.
-  const endsCall = modeOwned && !audioBlocked && !retryConnection;
+  const endsCall = modeOwned && !retryIsMain;
   const diagnosticsVisible = !settingsOnly && props.showDiagnostics;
   // `context`: no caret. Right-click (or Shift+F10) and a long press on the
   // button open the same voice menu, so the bar keeps one round button.
   const contextModelMenu = modelMenu === "context";
-  const showAttachedModelMenu = modelMenu !== "none" && !contextModelMenu;
+  // While the call waits for a busy service the menu has nothing to offer, and
+  // the reason needs its room.
+  const showAttachedModelMenu = modelMenu !== "none" && !contextModelMenu && !busy;
   const desktopOnlyModelMenu = modelMenu === "split-desktop";
   const menuLabel = t(
     settingsOnly
@@ -263,7 +287,34 @@ export function RealtimeVoiceControl(props: {
   useEffect(() => {
     if (!startFailed) setFailureDismissed(false);
   }, [startFailed]);
-  useComposerFooterSignal("realtime-attention", startFailed && !failureDismissed);
+  // Planned replacements are over within a moment; a call that is really
+  // reconnecting says so in words, not only by its spinner.
+  const reconnecting = modeOwned && !audioBlocked && status.phase === "reconnecting";
+  const [reconnectingShown, setReconnectingShown] = useState(false);
+  useEffect(() => {
+    if (!reconnecting) return;
+    const timer = window.setTimeout(() => setReconnectingShown(true), RECONNECTING_TEXT_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setReconnectingShown(false);
+    };
+  }, [reconnecting]);
+  const showReconnecting = reconnecting && reconnectingShown;
+  // Connected but silent on one side (no microphone sound, or a reply that
+  // never played).
+  const audioFlowIssue =
+    !audioBlocked && props.snapshot.status === "active" && status.phase === "blocked";
+  const showCameraDenied = cameraDenied && modeOwned;
+  // A call that goes on while it says that something is wrong. On a phone the
+  // words need the row, but the person can still be heard: muting stays.
+  const liveNotice = showCameraDenied
+    ? "camera"
+    : modeOwned && (audioBlocked || audioFlowIssue)
+      ? "sound"
+      : undefined;
+  const callHasWords = busy || showReconnecting || liveNotice !== undefined;
+  useComposerFooterSignal("realtime-attention", callHasWords || (startFailed && !failureDismissed));
+  useComposerFooterSignal("realtime-busy", callHasWords);
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!startFailed) return;
@@ -306,6 +357,10 @@ export function RealtimeVoiceControl(props: {
       data-picker-side={props.menuSide ?? "top"}
       data-model-menu={modelMenu}
       data-call-open={modeOwned ? "" : undefined}
+      data-reconnecting={showReconnecting ? "" : undefined}
+      data-live-notice={liveNotice}
+      data-voice-menu-open={pickerOpen ? "" : undefined}
+      data-long-end-label={endsCall && mainLabel.length > LONG_END_LABEL ? "" : undefined}
       className={cn(
         "og-realtime-control inline-flex shrink-0 items-center",
         // The call's own controls (mutes and End call) sit together in one
@@ -323,7 +378,7 @@ export function RealtimeVoiceControl(props: {
         <RealtimeRecordingMark state={props.snapshot.recording} />
       ) : null}
       <AnimatePresence initial={false}>
-        {modeOwned ? (
+        {modeOwned && !busy ? (
           <motion.div
             key="realtime-mute-controls"
             data-testid="realtime-mute-controls"
@@ -347,7 +402,7 @@ export function RealtimeVoiceControl(props: {
                   },
                 })}
             className={cn(
-              "inline-flex shrink-0 items-center overflow-hidden",
+              "og-realtime-mutes inline-flex shrink-0 items-center overflow-hidden",
               props.muteControlsClassName,
             )}
           >
@@ -428,7 +483,7 @@ export function RealtimeVoiceControl(props: {
           }
         />
       ) : null}
-      {cameraDenied && modeOwned ? (
+      {showCameraDenied ? (
         // The call goes on with voice; say why the camera didn't start.
         <span
           role="status"
@@ -436,9 +491,38 @@ export function RealtimeVoiceControl(props: {
           data-testid="realtime-camera-denied"
           className="og-realtime-camera-denied mr-1.5 inline-flex min-w-0 items-center px-1 text-og-xs font-medium leading-tight text-og-status-waiting"
         >
-          <span className="line-clamp-2 max-w-48 text-right">
+          <span className="og-realtime-notice-text line-clamp-2 max-w-48 text-right">
             {t("realtime.realtimeControl.cameraNotAllowed")}
           </span>
+        </span>
+      ) : null}
+      {busyText ? (
+        // Why nothing happens yet, and about how long, in every layout. The
+        // status region below reads the reason out once, without the time.
+        <span
+          data-realtime-attention=""
+          data-testid="realtime-busy"
+          title={status.label}
+          className="mr-1.5 inline-flex min-w-0 items-center justify-end pl-2 text-right text-og-xs font-medium leading-tight text-og-status-waiting"
+        >
+          {/* Two lines, three on a phone. When a long text needs more, the
+              reason gives up its last lines, never the time left. */}
+          <span className="og-realtime-busy-text flex max-h-[2.5em] min-w-0 max-w-64 flex-col">
+            <span className="og-realtime-busy-reason min-h-[1.25em] truncate">
+              {busyText.reason}
+            </span>{" "}
+            <span className="shrink-0">{busyText.action}</span>
+          </span>
+        </span>
+      ) : null}
+      {showReconnecting ? (
+        // The status region below reads it out.
+        <span
+          data-realtime-attention=""
+          data-testid="realtime-reconnecting"
+          className="inline-flex min-w-0 items-center justify-end px-2.5 text-right text-og-xs font-medium leading-tight text-og-status-waiting"
+        >
+          <span className="truncate">{status.label}</span>
         </span>
       ) : null}
       {startFailed && !failureDismissed ? (
@@ -463,23 +547,24 @@ export function RealtimeVoiceControl(props: {
           data-realtime-attention=""
           data-testid="realtime-audio-blocked"
           onClick={() => void props.onRetryAudibleOutput().catch(() => undefined)}
-          className="og-realtime-audio-blocked mr-1.5 inline-flex min-w-0 items-center rounded-og-sm px-1 text-og-xs font-medium leading-tight text-og-status-waiting outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-og-accent/45"
+          className="og-realtime-audio-blocked mr-1.5 inline-flex min-w-0 items-center rounded-og-sm px-1 pointer-coarse:min-h-11 text-og-xs font-medium leading-tight text-og-status-waiting outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-og-accent/45"
         >
-          <span className="line-clamp-2 max-w-40 text-right">
+          <span className="og-realtime-notice-text line-clamp-2 max-w-40 text-right">
             {t("realtime.realtimeControl.tapToHearReplies")}
           </span>
         </button>
       ) : null}
-      {!audioBlocked && props.snapshot.status === "active" && status.phase === "blocked" ? (
-        // Connected but silent on one side (no microphone sound, or a reply
-        // that never played): say so where the person looks.
+      {audioFlowIssue ? (
+        // Say so where the person looks.
         <span
           data-realtime-attention=""
           data-testid="realtime-audio-flow-issue"
           title={status.detail}
           className="og-realtime-audio-flow mr-1.5 inline-flex min-w-0 items-center px-1 text-og-xs font-medium leading-tight text-og-status-waiting"
         >
-          <span className="line-clamp-2 max-w-40 text-right">{status.label}</span>
+          <span className="og-realtime-notice-text line-clamp-2 max-w-40 text-right">
+            {status.label}
+          </span>
         </span>
       ) : null}
       <div className="relative inline-flex shrink-0 items-center">
@@ -558,14 +643,19 @@ export function RealtimeVoiceControl(props: {
               endsCall
                 ? "h-8 gap-1.5 px-3 text-og-sm font-medium pointer-coarse:h-11 pointer-coarse:px-4"
                 : "size-8 pointer-coarse:size-11",
-              showAttachedModelMenu ? "rounded-og-md" : "rounded-full",
+              // In a call the button ends the round capsule and follows its curve.
+              showAttachedModelMenu && !modeOwned ? "rounded-og-md" : "rounded-full",
               "transition-[background-color,border-color,color,box-shadow] duration-200 ease-og-out",
               "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
               "disabled:cursor-not-allowed disabled:opacity-45",
               showAttachedModelMenu &&
                 (desktopOnlyModelMenu
-                  ? "sm:rounded-l-og-md sm:rounded-r-none"
-                  : "rounded-l-og-md rounded-r-none"),
+                  ? modeOwned
+                    ? "sm:rounded-r-none"
+                    : "sm:rounded-l-og-md sm:rounded-r-none"
+                  : modeOwned
+                    ? "rounded-r-none"
+                    : "rounded-l-og-md rounded-r-none"),
               endsCall
                 ? END_CALL_TONE
                 : props.primary === true && status.phase === "idle"
@@ -578,7 +668,6 @@ export function RealtimeVoiceControl(props: {
           >
             <RealtimeActionGlyph
               phase={status.phase}
-              audioBlocked={audioBlocked}
               endsCall={endsCall}
               reduceMotion={reduceMotion === true}
             />
@@ -586,7 +675,7 @@ export function RealtimeVoiceControl(props: {
                 but drop the visible word, so the call never pushes Send out. */}
             {endsCall ? (
               <span aria-hidden className="og-realtime-end-label max-[359.98px]:hidden">
-                {mainLabel}
+                {cancelsStart ? t("composerMessages.cancel") : mainLabel}
               </span>
             ) : null}
           </motion.button>
@@ -613,7 +702,8 @@ export function RealtimeVoiceControl(props: {
                   className={cn(
                     // Keep the split trigger compact on desktop while preserving a
                     // full 44px mobile target independent of pointer-media support.
-                    "og-realtime-model-trigger inline-flex h-11 w-11 items-center justify-center rounded-r-og-md outline-hidden sm:h-8 sm:w-6",
+                    "og-realtime-model-trigger inline-flex h-11 w-11 items-center justify-center outline-hidden sm:h-8 sm:w-6",
+                    modeOwned ? "rounded-r-full" : "rounded-r-og-md",
                     "transition-[background-color,border-color,color] duration-200 ease-og-out",
                     "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
                     desktopOnlyModelMenu && "hidden sm:inline-flex",
@@ -714,7 +804,7 @@ export function RealtimeVoiceControl(props: {
                   onSelect={() => void props.onStop().catch(() => undefined)}
                 >
                   <PhoneOffIcon />
-                  {t("realtime.realtimeControl.endVoiceConversation")}
+                  {endsCall ? mainLabel : t("realtime.realtimeControl.endVoiceConversation")}
                 </DropdownMenuItem>
               ) : null}
 
@@ -727,7 +817,7 @@ export function RealtimeVoiceControl(props: {
       <span className="sr-only" role="status" aria-live="polite">
         {status.detail ? `${status.label}. ${status.detail}` : status.label}
       </span>
-      {errorText ? (
+      {errorText && !busy ? (
         <span className="sr-only" role="alert">
           {errorText}
         </span>

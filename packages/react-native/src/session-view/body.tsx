@@ -13,6 +13,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { useAnswerNotUsedAlert } from "../answer-not-used-alert";
 import { DEFAULT_OPENGENI_NATIVE_LABELS, DEFAULT_OPENGENI_NATIVE_THEME } from "../presentation";
 import { ActionButton } from "./action-button";
 import { OpenGeniNativeAttachmentStrip } from "./attachments";
@@ -41,6 +42,7 @@ export function NativeSessionViewBody({
   testID,
 }: OpenGeniNativeSessionViewProps) {
   const t = useOpenGeniText();
+  useAnswerNotUsedAlert(controller.humanInput);
   const labels = useMemo(
     () => ({ ...DEFAULT_OPENGENI_NATIVE_LABELS(t), ...labelOverrides }),
     [t, labelOverrides],

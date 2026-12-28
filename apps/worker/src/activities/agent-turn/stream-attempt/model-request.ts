@@ -25,7 +25,10 @@ import { publishStartupProgress } from "../model-usage/events";
 import { recordUnsuccessfulModelResponseUsage } from "../model-usage/metrics";
 import { modelResponseContextSignal } from "../model-usage/response-terminal";
 import { subscriptionCoreTurnOf } from "../turn-context";
-import { recordFallbackProviderDispatchAtWire } from "./fallback-provider";
+import {
+  publishFallbackProviderRequestStart,
+  recordFallbackProviderDispatchAtWire,
+} from "./fallback-provider";
 import { type StreamAttempt, enterModelRequestStage } from "./model-stream";
 import {
   onModelRoute,
@@ -359,6 +362,7 @@ export async function runStreamOnce(
           { provider: modelStream.streamProvider, dispatchId },
           clock,
         );
+        publishFallbackProviderRequestStart(modelStream);
       },
       onPromptCacheFingerprint: (fingerprint) => {
         if (isAuxiliaryProviderDispatch()) return;

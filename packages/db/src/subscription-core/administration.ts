@@ -22,7 +22,12 @@ import { withSubscriptionCoreModelIdForms } from "@opengeni/subscriptions";
 import { auditEvents } from "../schema";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { rawRows, setSubjectRlsContext, withRlsContext, type Database } from "../database";
-import { setSubscriptionAdministrationSubject } from "./account-administrator";
+import {
+  resolveSubscriptionAdministration,
+  setSubscriptionAdministrationSubject,
+  subscriptionAdministrationFor,
+  type SubscriptionAdministration,
+} from "./account-administrator";
 import {
   readSubscriptionEffectiveSettings,
   resolveSubscriptionConnectionId,
@@ -30,6 +35,7 @@ import {
   subscriptionConnectionEffectiveStatus,
 } from "../subscription-core-repository";
 import { organizationAdministeredConnection, type SubscriptionCoreAccessAudit } from "./access";
+import { knowsSubscriptionRefreshLeases } from "./refresh-lease";
 import { auditSubscriptionCoreEnabledChange } from "./access-audit";
 import { SubscriptionCoreError } from "./errors";
 import {
@@ -424,6 +430,8 @@ export async function readSubscriptionCoreOrganizationPool(
      * workspace manages), for a route that just changed it.
      */
     connectionId?: string;
+    /** Resolved by a caller that reads inside its own transaction. */
+    administration?: SubscriptionAdministration | undefined;
   },
 ): Promise<{
   rows: SubscriptionCoreConnectionRow[];
@@ -439,14 +447,15 @@ export async function readSubscriptionCoreOrganizationPool(
   rotationMode: "spread" | "primary_first";
 } | null> {
   const providerId = subscriptionCoreProviderId(provider);
+  const administration = await subscriptionAdministrationFor(input.administration, {
+    accountId: input.organizationId,
+    subjectId: input.subjectId,
+  });
   return await withRlsContext(
     db,
     { accountId: input.organizationId, workspaceId: null },
     async (tx) => {
-      await setSubscriptionAdministrationSubject(tx, {
-        accountId: input.organizationId,
-        subjectId: input.subjectId,
-      });
+      await setSubscriptionAdministrationSubject(tx, administration);
       const [admin] = await rawRows<{ admin: boolean }>(
         tx,
         sql`select opengeni_private.subscription_organization_admin(${input.organizationId}::uuid) as admin`,
@@ -702,11 +711,12 @@ async function withAdministration<T>(
   options: { writesSettings?: boolean } = {},
 ): Promise<T> {
   try {
+    const administration = await resolveSubscriptionAdministration(input);
     return await withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (tx) => {
-        await setSubscriptionAdministrationSubject(tx, input);
+        await setSubscriptionAdministrationSubject(tx, administration);
         // A Personal workspace's own settings row admits its verified owner (1233).
         if (input.workspaceId !== null) await declarePersonalWorkspaceOwnerSettings(tx, input);
         // A workspace route that writes the workspace's settings row takes the
@@ -776,8 +786,8 @@ async function visibleSharedConnection(
   if (!connectionId) return null;
   // Management must not accept a stale primary/allocator target after removal.
   // Use the same lifecycle order as disconnect before reading its current row.
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(
-    ${`subscription-refresh:${connectionId}`}, 0))`);
+  await tx.execute(sql`select ${knowsSubscriptionRefreshLeases}, pg_advisory_xact_lock(
+    hashtextextended(${`subscription-refresh:${connectionId}`}, 0))`);
   const [row] = await rawRows<{
     allocator_enabled: boolean;
     allocator_version: number | string;

@@ -21,7 +21,7 @@ import type { SharedActivityServices } from "../types";
 import { compactGeneratedImageHistory } from "../generated-images";
 import { compactRetainedScreenshotHistory } from "../retained-screenshots/run-state";
 import type { turnInput } from "../run-input";
-import { safeErrorDiagnostic } from "./errors/diagnostics";
+import { historyFailureCause, safeErrorDiagnostic } from "./errors/diagnostics";
 import {
   historyRowsToAppend,
   isModelOrToolProgressHistoryItem,
@@ -383,7 +383,10 @@ export class TurnHistorySink {
         // this sink, then surface the original history failure.
         await options.persist(async () => true);
       }
-      console.error("session history persistence failed", safeErrorDiagnostic(persistError));
+      console.error("session history persistence failed", {
+        ...safeErrorDiagnostic(persistError),
+        ...historyFailureCause(persistError),
+      });
       if (options.requireDurable) throw persistError;
     }
   };

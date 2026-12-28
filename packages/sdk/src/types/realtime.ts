@@ -80,6 +80,7 @@ export type PrepareSessionRealtimeConnectionResponse = {
 export type CodexRealtimeWebrtcModel =
   | "gpt-live-1-boulder-alpha"
   | "opengeni-azure/gpt-live-1"
+  | "opengeni-azure/gpt-live-1.2"
   | "opengeni-openai/gpt-live-1.2"
   | "opengeni-openai/gpt-live-1.1"
   | "workspace-openai/gpt-live-1.2"
@@ -164,6 +165,12 @@ export type ActivateCodexRealtimeConnectionRequest = {
   expectedConnectionEpoch: number;
 };
 
+export type ReleaseSessionRealtimeConnectionRequest = {
+  operationId: string;
+  browserInstanceId: string;
+  ownerKey: string;
+};
+
 export type SessionRealtimeLedgerDirection = "provider_in" | "provider_out";
 
 export type SessionRealtimeLedgerKind =
@@ -234,6 +241,7 @@ export type SyncSessionRealtimeLedgerResponse = {
 
 export type SessionRealtimeModel =
   | "opengeni-azure/gpt-live-1"
+  | "opengeni-azure/gpt-live-1.2"
   | "gpt-live-1-boulder-alpha"
   | "opengeni-openai/gpt-live-1.2"
   | "opengeni-openai/gpt-live-1.1"

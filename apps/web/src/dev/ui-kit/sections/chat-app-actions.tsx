@@ -32,17 +32,17 @@ import { ChatFrame, kitEvent, lead, showPart } from "./chat-shared";
    -------------------------------------------------------------------------- */
 
 const WORKSPACE = "3e7157ca-9d54-4c0d-b5fb-135454e3cb35";
-const HERE = { workspaceId: WORKSPACE, sessionId: "1e0d4cf5-93f9-43ff-b452-b7faa5708664" };
+export const HERE = { workspaceId: WORKSPACE, sessionId: "1e0d4cf5-93f9-43ff-b452-b7faa5708664" };
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-type Scene = {
+export type Scene = {
   approval: PendingApproval;
   review: ToolActionReview;
   context: ToolReviewContext;
   title: string;
 };
 
-function scene(
+export function scene(
   callId: string,
   args: Record<string, unknown>,
   targets: AppActionTargets,
@@ -336,7 +336,7 @@ function Surface({ scenes }: { scenes: Scene[] }) {
   );
 }
 
-const asked = (scenes: Scene[]) =>
+export const asked = (scenes: Scene[]) =>
   kitEvent("session.requiresAction", {
     approvals: scenes.map((entry) => ({
       ...entry.approval,

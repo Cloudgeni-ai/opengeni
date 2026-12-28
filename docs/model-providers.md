@@ -77,18 +77,32 @@ timezone. Stale, unknown or already-reset observations never imply a full pool.
 The control worker reads the same forecast every ten minutes for each pool some
 workspace used in the last day (`sweepSubscriptionPoolNotices`), and keeps one inbox
 notice while the weekly allowance runs out within six hours and stays out for two
-hours or more. It says which accounts, about when they run out, when capacity
-returns and what to do; its first opening also sends one phone push. Workspaces
-with the same set of accounts are one pool, and each person gets one notice per
-pool and refill period. It goes to the people who connected the accounts while they
-can still manage them, otherwise to the organization's owners and admins; for a
-person's own accounts, only to them. The notice changes in place when a time moves
-by at least an hour and a quarter of the time left, says so when the pool has run
-out, and closes when capacity returns or the runout moves more than twelve hours
-away. Five-hour limits alone never open one. A few readings per account rule out
-the pools that cannot run out soon, so only the others cost the two weeks of
-history. `decideSubscriptionPoolNotice` in `packages/subscriptions` holds the
-policy, `opengeni_private.subscription_pool_notices` what was last told.
+hours or more. It says which accounts and workspaces, about when they run out, when
+capacity returns and what to do; its first opening also sends one phone push.
+
+A pool is an exact set of accounts, so workspaces that share most of their accounts are
+different pools in one shortage. Each person gets one notice per shortage: their low
+pools of one provider that share accounts, with the first time any of them runs out. A
+pool that joins later updates the notice without another push. When a workspace the
+reader is in runs out, or joins a pool that has, the notice is visible and unread again,
+also after a dismissal, once for each workspace in a shortage and never with a push.
+That holds when two shortages become one, too. A shortage lasts at most until the latest
+refill among the pools it opened with; what is low after that is a new notice, and what
+is low again before it reopens the old one. A pool's notice goes to the people who
+connected the accounts while they can still manage them, otherwise to the organization's
+owners and admins; for a person's own accounts, only to them. It names only workspaces
+the reader is in and counts the others.
+
+The notice changes in place when a time moves by at least an hour and a quarter of the
+time left, says so when a pool has run out, and closes when capacity returns or the
+runout moves more than twelve hours away. Five-hour limits alone never open one. A few
+readings per account rule out the pools that cannot run out soon, so only the others
+cost the two weeks of history. A check takes up to 100 organizations at a time. When a
+batch takes longer than 30 seconds, the next one is smaller, and an organization that is
+too slow alone is logged and left out until the next check. In `packages/subscriptions`,
+`decideSubscriptionPoolNotice` holds the policy for a pool and
+`planSubscriptionShortages` how pools become shortages;
+`opengeni_private.subscription_pool_notices` holds what each person was last told.
 
 `subscription_usage_readings` retains original endpoint/header observations in
 the private schema, including organization Codex inspection without changing
@@ -109,6 +123,17 @@ model calls ran: at most about one reading per window and one total per account
 for every five minutes of activity, plus the changes. The forecast from it
 equals the forecast from every row, except that a total's calls are capped at
 their average size when the forecast damps call-size outliers.
+
+What the read returns can be decided one UTC hour at a time, so worker
+maintenance stores it once per finished hour in `subscription_usage_hours`
+(migration 2277). The read takes stored hours instead of raw rows and returns
+exactly the same. It still reads raw rows for the hours not stored yet (always
+the last one to two), the part of an hour where the 14 days start, the hour of
+each window's newest reading, and hours changed since they were stored. Code
+that writes `subscription_usage_readings` or `subscription_usage_calls` must add
+the changed hour to `subscription_usage_late_hours` in the same transaction when
+the time it records is more than 15 minutes old. `append_usage_reading` and
+`capture_usage_call`, the only writers, do that.
 
 `model_call_facts.connection_id` is the canonical account ID used by Codex and
 Claude Models lists, in both scopes. Facts have no age-based prune job, but writes
@@ -781,7 +806,8 @@ so the Azure connection has an `authMethod`:
   lends one identity to every organization that selects it, so operators
   enable it only where that is intended, and
   `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` (a
-  comma-separated list of resource names) limits the resources it may serve:
+  comma-separated list of resource names, or `*` for every resource; required
+  at startup except in local access mode) limits the resources it may serve:
   saving a connection for another resource is a 422, and the runtime refuses
   an unlisted resource at use time, so removing a name takes effect on the
   next request. Startup fails if it is enabled without an identity (with the
@@ -1827,11 +1853,18 @@ existing fenced recovery path from durable history. This is intentionally
 narrower than blindly replaying every interrupted stream; ordinary partial or
 outcome-unknown provider operations retain their existing safety classification.
 
+A response stream that closes without the provider's sign that the response is
+complete is a lost connection (`connection_lost`), in every wire format: the same
+turn recovers with `provider_unavailable`, the same number of attempts and the
+same delays as after a dropped socket. The sign is a finish reason (Chat), a
+terminal event (Responses) or `message_stop` (Claude). A proxy often turns a
+dropped connection into such a clean close. No tool call of the unfinished
+response runs, and text the person has already seen stays.
+
 The Chat streaming adapter also requires a nonempty finish reason on choice 0
 before accepting the SDK's `response_done`. Clean EOF or `[DONE]` alone cannot
-complete partial text or release assembled tool calls. A missing finish reason
-fails with `provider_incomplete_response` without automatic replay; a provider's
-explicit streamed error keeps its original evidence. Usage-only trailing chunks
+complete partial text or release assembled tool calls; a provider's explicit
+streamed error keeps its original evidence. Usage-only trailing chunks
 do not erase an observed finish reason, and a terminal reason does not require a
 redundant `[DONE]` marker.
 
@@ -2363,8 +2396,8 @@ from any other web-search declaration, or combining the enablement with any
 other drift (including the latency/input-modality subsets) still fails closed.
 
 Credential identity is also not a conversation-history compatibility boundary.
-Changing the selected Codex or SuperGrok subscription does not rewrite canonical history or
-a saved approval `RunState`. Responses providers receive canonical structured
+Changing the selected Codex or SuperGrok subscription does not rewrite canonical history
+or a call waiting for approval. Responses providers receive canonical structured
 items directly. Image-capable Chat Completions models receive attached images
 and `view_image` results. Tool images are delivered in a labelled image envelope
 after their paired tool results because Chat tool messages accept text only.
@@ -3167,7 +3200,9 @@ connections and continuation remain separate. Other providers are unchanged.
 See [design and live measurements](design/codex-cache-affinity.md).
 Each worker process keeps one socket per conversation and handshake identity;
 concurrent cold callers share one handshake and credential changes retire the
-old idle connection. Only explicitly scoped main-turn requests own that pool,
+old idle connection. So does a change of model: a provider can keep answering
+with the model a connection first carried, whatever a later request names, so a
+connection carries requests for one model only. Only explicitly scoped main-turn requests own that pool,
 including on Codex: a session-affinity header alone is not socket ownership.
 Titles explicitly leave the main conversation scope and use HTTP with unchanged
 authentication, affinity, request content and custody. They cannot retire a
@@ -3393,27 +3428,6 @@ deterministic largest-remainder rounding to preserve the total and sets
 `listByClassApprox: true`. Gateway-reported scalar cost has no authoritative
 class attribution and must retain a null split in the writer. Never run this
 forward helper to reprice historical facts lacking captured class costs.
-
-For explicitly approximate historical attribution, use
-`allocateRecordedModelListCostByClass(settings, model, usage, recordedProviderCostMicros)`.
-It returns a nullable four-class split and `listByClassApprox: true` for every
-eligible allocation, including known zero. The caller supplies the stored
-`estimated_provider_cost_micros`; the helper never recalculates that total,
-`listMicros`, priced-call coverage, credits, or actual charges. Current reviewed
-class rates are **weights only**, multiplied by observed class tokens without
-per-class rounding. Integer-only BigInt largest-remainder allocation preserves
-the supplied total exactly; ties resolve in uncached-input/read/write/output order.
-
-Every input/output/read/write counter must be observed. Missing/invalid counters,
-unpriced models, or unavailable positive-class rates keep the split null, even
-when the recorded total is zero. Known zero/free costs can return zero classes;
-zero total weights cannot explain a positive stored cost. Per-request input tiers
-are used when retained; aggregate-only historical input tiers remain approximate.
-Historical cache-write weights use the selected schedule's single TTL rate, not
-an assertion about the original request's TTL. Reasoning remains inside observed
-output, never an extra cost class. Rollups must sum only eligible class coverage
-and must not present that covered portion as all priced usage. This allocation
-does not relax the forward snapshot's provenance or TTL-knownness requirements.
 
 The added Standard rates were reviewed on 2026-10-03 against
 [OpenAI pricing](https://developers.openai.com/api/docs/pricing),
@@ -3797,7 +3811,10 @@ otherwise use WebP with deterministic quality steps. Image payloads never grow.
 Dimension notes describe the transport image; coordinate tools must also account
 for any provider-side resizing. Original uploads, retained artifacts and canonical
 history stay unchanged. Replays produce
-the same projection; URL images keep their existing provider-managed behavior.
+the same projection. A run holds the projected images of its latest request until
+the next one, so a picture is encoded once per run however many other chats share
+the worker; a first request encodes up to four at a time. URL images keep their
+existing provider-managed behavior.
 Usage includes fresh input, cache reads, cache writes and output. Per-response SDK
 usage preserves reported 5-minute and 1-hour creation counts separately; downstream
 durable telemetry and UI currently show aggregate writes. Registry pricing has one
@@ -4031,11 +4048,21 @@ organization from the OAuth profile and sends
 `POST /api/organizations/{organization}/reset_rate_limits` with
 `{ program: "cedar_ember", grant_id, request_id }`. The request id is the caller's
 idempotency key: Claude settles each id once, so an unsettled claim (`retryable`)
-is retried with the same id and can never use two resets. Every claim that reached
-Claude is followed by a usage read past the refresh throttle; a reading below the
-limit ends each stored exhaustion or cooldown whose claimed limits it shows below
-the limit, and waiting turns are woken. Setup tokens cannot claim (no
-`user:profile`).
+is retried with the same id and can never use two resets. Setup tokens cannot claim
+(no `user:profile`).
+
+A `reset` answer is recorded on the stored quota at once: the readings of the
+windows it cleared are forgotten, and each exhaustion or cooldown ends whose claim
+names only those windows and was observed before the reset. A limit the reset did
+not clear, a block without a claim and a later refusal stand. Usage read before the
+reset, however late it arrives, is not merged. Every claim that reached Claude is
+then followed by a usage read past the refresh throttle. That answer leaves out a
+window that has not started again, which in an ordinary reading ends nothing. After
+a claim Claude's own reset status in the same answer decides instead: an older block
+of a limit it does not list as exhausted ends. This also covers `already_used` and a
+claim whose answer was lost, where Claude may have used the grant all the same.
+Waiting turns are woken after every settled claim (`reset` or `already_used`), and
+after any other whose reading ended a block.
 
 Opengeni never claims a grant on its own. Claude Code itself only offers a reset
 to the person at the limit; grants are scarce and expire, and whether one is worth

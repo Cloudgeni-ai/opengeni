@@ -1,4 +1,5 @@
 import { CapabilityCatalogItem, OPENGENI_BROWSER_EXTENSION_URL } from "@opengeni/contracts";
+import { EXCEL_ADDIN_FIRST_PARTY_TOOLS } from "./connector-first-party-tools";
 
 /** How people and agents name the deployment's Chrome extension, and where it is installed. */
 export type BrowserExtension = { name: string; installUrl: string };
@@ -82,7 +83,7 @@ export function excelAddinCatalogItem(addin: ExcelAddin): CapabilityCatalogItem 
       connectorMode: "first_party_excel_addin",
       addinName: addin.name,
       installUrl: addin.installUrl,
-      firstPartyMcpTools: ["excel_run"],
+      firstPartyMcpTools: EXCEL_ADDIN_FIRST_PARTY_TOOLS,
     },
   });
 }

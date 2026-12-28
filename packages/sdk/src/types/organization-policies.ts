@@ -1,3 +1,5 @@
+import type { SessionEvent } from "./session-events";
+
 /**
  * What agents may do in the app for a person, organization-wide.
  * `sessionAdminAccessAllowed`: members may give a session they started their
@@ -144,8 +146,30 @@ export type SessionAdminAccess = {
    * owner or admin, in person, on their own session.
    */
   canGrant: boolean;
-  /** The viewer may turn it off. */
+  /** The viewer may turn it off, here and in the workspace. */
   canRevoke: boolean;
+  /**
+   * Full access in this session's own workspace only: while `active`, changes
+   * there run without asking and everything that reaches further asks. It never
+   * makes `active` above true. Null or absent from an API that doesn't have it.
+   */
+  workspaceAccess?: SessionWorkspaceAccess | null;
+  /**
+   * Full access the viewer gave this session that reached its time limit in the
+   * last seven days, until they dismiss it or give it again.
+   */
+  ended?: { reach: "everywhere" | "workspace"; endedAt: string } | null;
+};
+
+/** Full access in a session's own workspace, as the viewer sees it. */
+export type SessionWorkspaceAccess = {
+  active: boolean;
+  grantedBy: { subjectId: string; name: string | null } | null;
+  grantedAt: string | null;
+  /** While active: when it ends by itself, or null for no time limit. */
+  expiresAt: string | null;
+  /** You may give it with your yes to one waiting action (`approveWithWorkspaceAccess`). */
+  withApproval?: true;
 };
 
 /**
@@ -154,4 +178,40 @@ export type SessionAdminAccess = {
  */
 export type GrantSessionAdminAccessRequest = {
   durationHours?: number | null;
+};
+
+/**
+ * How long a session's full access in its workspace lasts from now: whole hours
+ * from 1 to 720, or null for no time limit, which is also what omitting it means.
+ */
+export type GrantSessionWorkspaceAccessRequest = {
+  durationHours?: number | null;
+};
+
+/**
+ * Approve one waiting action and give the session full access in its workspace.
+ * Send the same `clientEventId` again after a lost answer.
+ */
+export type ApproveWithWorkspaceAccessRequest = {
+  approvalId: string;
+  clientEventId: string;
+};
+
+/** The recorded approval, and the session's full access after it. */
+export type ApproveWithWorkspaceAccessResponse = {
+  event: SessionEvent;
+  access: SessionAdminAccess;
+};
+
+/**
+ * Your own choice for one workspace: whether sessions you start there get full
+ * access in it from the start. `allowed` is the organization's setting.
+ */
+export type SessionAccessDefault = {
+  allowed: boolean;
+  workspaceAccess: boolean;
+};
+
+export type UpdateSessionAccessDefaultRequest = {
+  workspaceAccess: boolean;
 };

@@ -12,6 +12,7 @@ use clap::{Args, Parser, Subcommand};
 use compute_runners::cache::{self, Cache};
 use compute_runners::compute::Compute;
 use compute_runners::github::{App, Credentials, Github, Scope};
+use compute_runners::metrics::Metrics;
 use compute_runners::pool::{self, Pool};
 use compute_runners::warm;
 use tokio::sync::watch;
@@ -144,6 +145,11 @@ struct Serve {
     /// Where the cache and `/healthz` are served.
     #[arg(long, default_value = "0.0.0.0:8080")]
     listen: SocketAddr,
+    /// Where Prometheus scrapes the pool's metrics, `GET /metrics` over
+    /// plain HTTP: apart from `--listen`, which runners reach from outside
+    /// the cluster. Not served when not given.
+    #[arg(long)]
+    metrics_listen: Option<SocketAddr>,
 }
 
 fn name_value(text: &str) -> Result<(String, String), String> {
@@ -252,17 +258,16 @@ async fn run(serve: Serve) -> Result<()> {
         app = app.merge(Arc::clone(&cache).router());
         tasks.spawn(sweep(cache, leading.clone(), stop.clone()));
     }
-    let listener = tokio::net::TcpListener::bind(serve.listen).await?;
-    tracing::info!(listen = %serve.listen, "serving");
-    let served = stop.clone();
-    tasks.spawn(async move {
-        if let Err(error) = axum::serve(listener, app)
-            .with_graceful_shutdown(served.cancelled_owned())
-            .await
-        {
-            tracing::error!(%error, "serving failed");
-        }
-    });
+    tasks.spawn(serving(serve.listen, app, stop.clone()).await?);
+    let metrics = Arc::new(Metrics::new(
+        &serve.name,
+        serve.warm_repo.is_some(),
+        leading.clone(),
+    ));
+    if let Some(listen) = serve.metrics_listen {
+        let app = Arc::clone(&metrics).router();
+        tasks.spawn(serving(listen, app, stop.clone()).await?);
+    }
 
     let (template_tx, template) = watch::channel(serve.template.clone());
     let settings = pool::Settings {
@@ -283,7 +288,7 @@ async fn run(serve: Serve) -> Result<()> {
     );
     if let Some(repo) = &serve.warm_repo {
         tasks.spawn(warm::keep(
-            warm_settings(&serve, &key, repo),
+            warm_settings(&serve, &key, repo, metrics),
             Arc::clone(&github),
             compute,
             pool.room(),
@@ -302,7 +307,7 @@ async fn run(serve: Serve) -> Result<()> {
     result
 }
 
-fn warm_settings(serve: &Serve, key: &str, repo: &str) -> warm::Settings {
+fn warm_settings(serve: &Serve, key: &str, repo: &str, metrics: Arc<Metrics>) -> warm::Settings {
     warm::Settings {
         pool: key.into(),
         base: serve.template.clone(),
@@ -316,7 +321,28 @@ fn warm_settings(serve: &Serve, key: &str, repo: &str) -> warm::Settings {
         every: Duration::from_secs(serve.warm_every_s),
         within: Duration::from_secs(serve.warm_within_s),
         look: warm::LOOK_EVERY,
+        metrics,
     }
+}
+
+/// Listens at `listen`, and returns what serves `app` there until `stop`.
+async fn serving(
+    listen: SocketAddr,
+    app: axum::Router,
+    stop: CancellationToken,
+) -> Result<impl Future<Output = ()> + use<>> {
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .with_context(|| format!("listening at {listen}"))?;
+    tracing::info!(%listen, "serving");
+    Ok(async move {
+        if let Err(error) = axum::serve(listener, app)
+            .with_graceful_shutdown(stop.cancelled_owned())
+            .await
+        {
+            tracing::error!(%error, "serving failed");
+        }
+    })
 }
 
 /// GitHub's client and compute's, which trusts `--compute-ca` too.

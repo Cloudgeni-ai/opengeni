@@ -10,7 +10,6 @@ import {
   decodeNativeSnapshotRef,
   describeNativeSnapshotArchive,
   establishSandboxSessionFromEnvelope as establishRuntimeSandboxSessionFromEnvelope,
-  readWorkspaceArchiveFromEnvelopeSessionState,
   SandboxResumeStateUnavailableError,
   SandboxResumeIdentityMismatchError,
   SandboxProviderContinuityUnavailableError,
@@ -360,18 +359,6 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
     ).rejects.toMatchObject({ status: 404 });
     expect(claims).toBe(1);
     expect(factories).toBe(1);
-  });
-
-  test("readWorkspaceArchiveFromEnvelopeSessionState round-trips base64 → exact bytes", () => {
-    const out = readWorkspaceArchiveFromEnvelopeSessionState({ workspaceArchive: SNAPSHOT_B64 });
-    expect(out).toBeInstanceOf(Uint8Array);
-    expect(new TextDecoder().decode(out!)).toBe(SNAPSHOT_REF);
-  });
-
-  test("readWorkspaceArchiveFromEnvelopeSessionState returns undefined with no archive", () => {
-    expect(readWorkspaceArchiveFromEnvelopeSessionState({})).toBeUndefined();
-    expect(readWorkspaceArchiveFromEnvelopeSessionState({ workspaceArchive: "" })).toBeUndefined();
-    expect(readWorkspaceArchiveFromEnvelopeSessionState(null)).toBeUndefined();
   });
 
   test("decodeModalSnapshotId extracts the image id from a fs-snapshot ref; undefined for tar", () => {

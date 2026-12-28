@@ -1,5 +1,5 @@
 import { OpenGeniApiError } from "@opengeni/sdk";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { userErrorText } from "../../../../ui/api-error";
 import type { AppContextValue } from "../../../app-context";
 import { rememberChats } from "../../../lib/actions/chat-directory";
@@ -7,11 +7,11 @@ import { requestSessionArchive } from "../../../lib/archive-session";
 import type { NavigateFunction } from "../../../lib/navigation";
 import type { RailSession as Session } from "../../../lib/session-list-entry";
 import { notifySessionListChanged } from "../../../lib/session-list-invalidation";
+import { useAppChanges } from "../../../lib/app-pins";
 import { applySessionArchiveProjection } from "../../../lib/session-pagination";
 import { sessionDisplayTitle } from "../../../lib/session-rename";
 import type { SessionSiteOrigin } from "../../../lib/session-site-origin";
 import { type SessionTreeNode, siteRowKey } from "../../../lib/sessions-group";
-import { publishSiteSidebarBridge } from "../../../lib/site-sidebar-bridge";
 import { toast } from "../../../lib/toast";
 import type { Session as SessionDetails } from "../../../types";
 import type { RailContextValue } from "../rail-context";
@@ -46,8 +46,10 @@ export function useRailRowActions({
   context: AppContextValue;
   navigate: NavigateFunction;
 }) {
-  const { appsSection, sidebarApps } = browsing;
+  const { sidebarApps } = browsing;
   const { setArchivedSiteIds, sessionPendingDelete, refreshSessionPages } = pages;
+  // An app's row shows its icon. Not awaited: whoever changed it needn't wait for the list.
+  useAppChanges(rail.workspaceId, () => void refreshSessionPages());
   const { setGroupContinuations, setArchiveOverrides, deletedRootIds, announcePinResult } = windows;
   const {
     fillTargetsRef,
@@ -62,7 +64,7 @@ export function useRailRowActions({
     pendingSessionFocus,
     setFocusRestoreRevision,
   } = overrides;
-  const { workstreamRootsRef, archivedNodes, siteGroups, railSections } = tree;
+  const { workstreamRootsRef, archivedNodes, railSections } = tree;
   const { setCollapsedChannelSections } = projectActions;
 
   const onUpdateAttention = useCallback<UpdateAttentionFn>(
@@ -89,12 +91,12 @@ export function useRailRowActions({
               }
             : current,
         );
-        await refreshSessionPages();
+        await refreshSessionPages(null, [session.id]);
       } catch (attentionError) {
         toast.error("Couldn't update the session status.", {
           description: userErrorText(attentionError),
         });
-        await refreshSessionPages();
+        await refreshSessionPages(null, [session.id]);
       }
     },
     [context, rail.workspaceId, refreshSessionPages],
@@ -132,6 +134,10 @@ export function useRailRowActions({
         settled: false,
       };
       archiving.current.add(session.id);
+      let settle = () => {};
+      const settled = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
       if (archived) preserveArchiveWindow(session.id, true, archiveWindowKeys);
       setArchiveTransitions((current) => new Set(current).add(session.id));
       let archivedResult: Session | undefined;
@@ -142,8 +148,14 @@ export function useRailRowActions({
           archived,
           sessionDisplayTitle(session),
           (next) => {
-            if (!context.ownsWorkspaceInvocation(session.workspaceId, acceptedTransition)) return;
-            void archiveSession({ ...session, archived: !next }, next);
+            const run = () => {
+              if (!context.ownsWorkspaceInvocation(session.workspaceId, acceptedTransition)) return;
+              void archiveSession({ ...session, archived: !next }, next);
+            };
+            // Undo is offered while the lists still refresh after the archive:
+            // it runs once they have, instead of being dropped as a repeat.
+            if (archiving.current.has(session.id)) void settled.then(run);
+            else run();
           },
         );
         if (!updated) return;
@@ -168,13 +180,13 @@ export function useRailRowActions({
         // Recent chats drop it now too, not on a later read.
         rememberChats(context.accessContext.subjectId, [updated]);
         archivedResult = updated;
-        await refreshSessionPages();
+        await refreshSessionPages(null, [session.id]);
       } catch (archiveError) {
         if (!context.ownsWorkspaceInvocation(session.workspaceId, acceptedTransition)) return;
         toast.error(archived ? "Couldn't archive the chat." : "Couldn't undo the archive.", {
           description: userErrorText(archiveError),
         });
-        await refreshSessionPages();
+        await refreshSessionPages(null, [session.id]);
       } finally {
         if (archived && !archivedResult) preserveArchiveWindow(session.id, false);
         archiving.current.delete(session.id);
@@ -191,6 +203,7 @@ export function useRailRowActions({
           next.delete(session.id);
           return next;
         });
+        settle();
       }
     },
     [
@@ -208,8 +221,9 @@ export function useRailRowActions({
       setFocusRestoreRevision,
     ],
   );
-  // Site rows pin and archive for this person only, like sessions: a pin
-  // moves the row to Pinned and archive only hides it from this sidebar.
+  // A Site row's pin and archive are about its chats, for this person only: a
+  // pin moves the row to Pinned and archive hides it. The app's own pin is
+  // elsewhere (app-pins.ts), and neither of these touches it.
   const sitePinOperation = useRef(0);
   const onPinSite = useCallback(
     async (origin: SessionSiteOrigin, nextPinned: boolean) => {
@@ -237,10 +251,10 @@ export function useRailRowActions({
         setOverride(updated.pinned, updated.pinnedAt);
         await refreshSessionPages();
         if (!context.ownsWorkspaceInvocation(rail.workspaceId, acceptedTransition)) return;
-        announcePinResult(`${nextPinned ? "Pinned" : "Unpinned"} ${origin.title}.`);
+        announcePinResult(`${nextPinned ? "Pinned" : "Unpinned"} the chats of ${origin.title}.`);
       } catch (pinError) {
         if (!context.ownsWorkspaceInvocation(rail.workspaceId, acceptedTransition)) return;
-        toast.error(nextPinned ? "Couldn't pin the app." : "Couldn't unpin the app.", {
+        toast.error(nextPinned ? "Couldn't pin the chats." : "Couldn't unpin the chats.", {
           description: userErrorText(pinError),
         });
       } finally {
@@ -305,11 +319,10 @@ export function useRailRowActions({
         if (!context.ownsWorkspaceInvocation(rail.workspaceId, acceptedTransition)) return;
         await refreshSessionPages();
         if (!context.ownsWorkspaceInvocation(rail.workspaceId, acceptedTransition)) return;
-        toast.success(archived ? "App archived" : "App restored", {
+        toast.success(archived ? "Chats hidden" : "Chats shown again", {
           ...(archived
             ? {
-                // The Site stays published; only this sidebar changes.
-                description: "Hidden from your sidebar only.",
+                description: `Only from your own list. Opening ${origin.title} shows them again.`,
                 duration: 8000,
                 action: {
                   label: "Undo",
@@ -325,7 +338,7 @@ export function useRailRowActions({
       } catch (archiveError) {
         if (!context.ownsWorkspaceInvocation(rail.workspaceId, acceptedTransition)) return;
         setArchived(!archived);
-        toast.error(archived ? "Couldn't archive the app." : "Couldn't restore the app.", {
+        toast.error(archived ? "Couldn't hide the chats." : "Couldn't show the chats.", {
           description: userErrorText(archiveError),
         });
       } finally {
@@ -400,17 +413,7 @@ export function useRailRowActions({
       // An embed's older client may predate Site sidebar state.
       typeof context.client.updateSiteSidebarState === "function"
         ? {
-            // With apps in a section of their own, pinning puts the app in the
-            // person's sidebar above (Customize does the same), and unpinning
-            // it there brings it back here.
-            pin: (origin, nextPinned) => {
-              if (nextPinned && appsSection && sidebarApps) {
-                sidebarApps.add(origin.siteId);
-                announcePinResult(`Pinned ${origin.title} to the sidebar.`);
-                return;
-              }
-              void onPinSite(origin, nextPinned);
-            },
+            pin: (origin, nextPinned) => void onPinSite(origin, nextPinned),
             archive: (origin) => void onArchiveSite(origin, true),
             ...(typeof context.client.updateSiteProject === "function"
               ? {
@@ -418,39 +421,11 @@ export function useRailRowActions({
                     void onMoveSite(origin, from, to),
                 }
               : {}),
-            // Pin already does "Add to sidebar" there.
-            ...(sidebarApps && !appsSection ? { sidebar: sidebarApps } : {}),
+            ...(sidebarApps ? { sidebar: sidebarApps } : {}),
           }
         : null,
-    [
-      announcePinResult,
-      appsSection,
-      context.client,
-      onArchiveSite,
-      onMoveSite,
-      onPinSite,
-      sidebarApps,
-    ],
+    [context.client, onArchiveSite, onMoveSite, onPinSite, sidebarApps],
   );
-  // The open Site's page offers the same Pin and Archive as its row.
-  const pinnedSiteIds = useMemo(
-    () =>
-      new Set(
-        (siteGroups ?? [])
-          .filter((group) => "pinned" in group && group.pinned === true)
-          .map((group) => group.siteId),
-      ),
-    [siteGroups],
-  );
-  useEffect(() => {
-    if (!siteRowActions) return;
-    return publishSiteSidebarBridge({
-      workspaceId: rail.workspaceId,
-      pinnedSiteIds,
-      pin: siteRowActions.pin,
-      archive: siteRowActions.archive,
-    });
-  }, [pinnedSiteIds, rail.workspaceId, siteRowActions]);
   const onDeleteSession = useCallback(async (): Promise<boolean> => {
     if (!sessionPendingDelete) return false;
     try {
@@ -589,12 +564,16 @@ async function deleteStoppingIfRunning(
   }
 }
 
-/** Only "still running" (or a box still shutting down) is worth stopping the chat and retrying for. */
+/** Only "still running" (its own turn or an automation's open run, or a box still shutting down) is worth stopping the chat and retrying for. */
 export function isStillRunningDeleteRefusal(error: unknown): boolean {
   if (!(error instanceof OpenGeniApiError) || error.status !== 409) return false;
   const code = error.details?.code;
   if (typeof code === "string") {
-    return code === "session_delete_active_sessions" || code === "session_delete_live_sandboxes";
+    return (
+      code === "session_delete_active_sessions" ||
+      code === "session_delete_unfinished_automation_run" ||
+      code === "session_delete_live_sandboxes"
+    );
   }
   // Servers before structured refusal codes: keep the old behaviour only for the running case.
   return /still running|still shutting down/i.test(error.message);

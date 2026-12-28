@@ -74,7 +74,7 @@ export function sandboxStartupPhaseObserver(input: {
       if (input.publishInBackground) {
         // Delivery failures never failed the operation; now they also never
         // hold up the next startup step.
-        input.publishInBackground(events, { measureDelivery });
+        input.publishInBackground(events, { measureDelivery, startupReceipt: true });
         return;
       }
       try {

@@ -101,4 +101,5 @@ export {
 export {
   initializeWorkerOutcomeMetrics,
   recordWorkerDeathRecoveryMetrics,
+  recordReturnedAttemptMetrics,
 } from "./observability-metrics/worker-outcomes";

@@ -2,6 +2,7 @@ import type {
   ChatLineageNode as LineageNode,
   McpElicitationAnswer,
   SessionRealtimeModel,
+  ToolReviewEdits,
 } from "@opengeni/sdk";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApprovalSurfaceProps } from "../../../components/approval-surface";
@@ -22,6 +23,7 @@ import type { ComposerLaunchSearch } from "../../lib/composer-launch";
 import type { ConnectionLogos } from "../../lib/connection-logos";
 import { OPEN_CONVERSATION_FIND_EVENT } from "../../lib/conversation-find-event";
 import type { summarizeSessionFailure } from "../../lib/events";
+import { useFindChords } from "../../lib/actions/custom-shortcuts";
 import { useFindShortcut } from "../../lib/find-shortcut";
 import { PaneEventTarget } from "../../lib/pane-ui-events";
 import type { SessionRoutePlacement } from "../../lib/session-route-placement";
@@ -106,7 +108,11 @@ export type SessionChatPaneProps = {
    * person can't, or for a sub-chat. Resolves whether a restore started.
    */
   onRestoreArchived?: (() => Promise<boolean>) | undefined;
-  onApprove: (approvalId: string, answer?: McpElicitationAnswer) => Promise<void>;
+  onApprove: (
+    approvalId: string,
+    answer?: McpElicitationAnswer,
+    edits?: ToolReviewEdits,
+  ) => Promise<void>;
   onReject: (approvalId: string) => Promise<void>;
   onReconnect: AuthNeededRecoveryHandler;
   /** Asks a provider for access an action's account lacks, before approving it. */
@@ -233,10 +239,11 @@ export function usePaneSearch({
       paneWindow instanceof PaneEventTarget ? (event: Event) => paneWindow.hears(event) : undefined,
     [paneWindow],
   );
+  const findChords = useFindChords();
   useFindShortcut(
     props.placement === "panel" && !sidePane
-      ? { scope: panelRoot, hears: findHears }
-      : { scope: portalContainer ?? findKeyEvents, hears: findHears },
+      ? { scope: panelRoot, hears: findHears, chords: findChords }
+      : { scope: portalContainer ?? findKeyEvents, hears: findHears, chords: findChords },
     openFind,
   );
 

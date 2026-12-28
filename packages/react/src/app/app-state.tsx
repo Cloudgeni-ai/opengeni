@@ -48,6 +48,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     fetchAuthSession,
     fetchClientConfig,
     getStoredAccessKey,
+    managedSignInExpected,
     setStoredAccessKey,
     signInEmail,
     signOutManaged,
@@ -174,6 +175,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     checkDeploymentRevision,
     fetchAuthSession,
     fetchClientConfig,
+    managedSignInExpected: host.authority === "app" ? managedSignInExpected : undefined,
     subscribeSignInLost,
   });
   const workspaceTools = useWorkspaceTools({ fields, auth });
@@ -302,11 +304,18 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     [slackLink, setSlackLinkContinuationWorkspaceId, setSlackLinkLinkedWorkspaceId],
   );
 
+  // Its own memo: a new session or connection state must not give every reader
+  // of the configuration a new object.
+  const openWorkspaceClientConfig = useMemo(
+    () => (clientConfig ? withWorkspaceClientConfig(clientConfig, workspaceConfig) : null),
+    [clientConfig, workspaceConfig],
+  );
+
   const appContext = useMemo<AppContextValue | null>(() => {
-    return clientConfig && accessContext
+    return openWorkspaceClientConfig && accessContext
       ? ({
           client,
-          clientConfig: withWorkspaceClientConfig(clientConfig, workspaceConfig),
+          clientConfig: openWorkspaceClientConfig,
           refreshWorkspaceConfig,
           authSession: authSession ?? null,
           accessContext,
@@ -421,8 +430,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     clearSlackLinkContinuation,
     completeSlackLinkContinuation,
     client,
-    clientConfig,
-    workspaceConfig,
+    openWorkspaceClientConfig,
     refreshWorkspaceConfig,
     connectionState,
     contextAddManualRepository,

@@ -115,7 +115,7 @@ describe("model request capture", () => {
         const dispatch = captureProviderRequestBody("test", "https://example.test/responses", {
           body: '{"input":"wire"}',
         });
-        await dispatch.captured;
+        await dispatch.inspect();
         return await super.getResponse(request);
       }
 
@@ -125,7 +125,7 @@ describe("model request capture", () => {
         const dispatch = captureProviderRequestBody("test", "https://example.test/responses", {
           body: '{"input":"wire"}',
         });
-        await dispatch.captured;
+        await dispatch.inspect();
         yield* super.getStreamedResponse(request);
       }
     }
@@ -203,7 +203,7 @@ describe("final HTTP body capture", () => {
         body: new Blob([bytes]).stream(),
       });
       expect(new Uint8Array(await new Response(capture.init?.body).arrayBuffer())).toEqual(bytes);
-      await capture.captured;
+      await capture.inspect();
     });
     expect(receipts).toEqual([
       { body: null, reason: "The provider body could not be read as UTF-8." },
@@ -237,7 +237,7 @@ describe("final HTTP body capture", () => {
         body: stream,
       });
       expect(await new Response(result.init?.body).text()).toBe(body);
-      await result.captured;
+      await result.inspect();
     });
     expect(observed).toBe(body);
   });
@@ -258,7 +258,7 @@ describe("final HTTP body capture", () => {
         body: new Blob([body]).stream(),
       });
       expect((await new Response(result.init?.body).text()).length).toBe(body.length);
-      await result.captured;
+      await result.inspect();
     });
     expect(observed).toBeNull();
     expect(reason).toContain("4 MiB");
@@ -275,7 +275,7 @@ describe("final HTTP body capture", () => {
       const init = { body: '{"input":"unchanged"}' };
       const result = captureProviderRequestBody("test", "https://example.test/responses", init);
       expect(result.init).toBe(init);
-      await result.captured;
+      await result.inspect();
     });
   });
 });
@@ -297,7 +297,7 @@ test("failed uploads cancel a stalled diagnostic read without waiting for persis
       });
       const result = captureProviderRequestBody("test", "https://example.test/responses", { body });
       result.cancel();
-      await result.captured;
+      await result.inspect();
       expect(captured).toBe(false);
       void (result.init!.body as ReadableStream).cancel();
     },

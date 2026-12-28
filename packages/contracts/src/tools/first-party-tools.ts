@@ -61,6 +61,9 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "notification_withdraw",
   "inbox_tidy",
   "call_user",
+  "decision_card",
+  "task_set",
+  "task_read",
   "goal_set",
   "goal_update",
   "goal_progress",
@@ -344,6 +347,12 @@ export const FirstPartyMcpToolName = /* @__PURE__ */ defineSchema(() =>
 
 export type FirstPartyMcpToolName = z.infer<typeof FirstPartyMcpToolName>;
 
+/** The tools of tasks between chats (docs/design/agent-tasks.md). */
+export const AGENT_TASK_TOOL_NAMES = [
+  "task_set",
+  "task_read",
+] as const satisfies readonly FirstPartyMcpToolName[];
+
 /**
  * First-party interaction tools executed inside the frozen attempt rather than
  * registered on the remote `opengeni` MCP server. They still belong to the
@@ -492,15 +501,12 @@ export function currentAgentLearningToolSelection(
   for (const [retired, successor] of Object.entries(RETIRED_TOOL_SUCCESSORS)) {
     if (selected.has(retired as FirstPartyMcpToolName)) selected.add(successor);
   }
-  // Only already-selected legacy confirmations survive for paused turn recovery.
-  // New defaults never advertise this tool and it cannot create proposals.
   return [...selected].filter(
     (name) =>
-      name === "remember_confirm" ||
-      (!retiredLearningTools.has(name) &&
-        !retiredSecretTools.has(name) &&
-        !retiredSessionTools.has(name) &&
-        firstPartyMcpToolAliasTarget(name) === undefined),
+      !retiredLearningTools.has(name) &&
+      !retiredSecretTools.has(name) &&
+      !retiredSessionTools.has(name) &&
+      firstPartyMcpToolAliasTarget(name) === undefined,
   );
 }
 
@@ -572,6 +578,12 @@ export const SESSION_APP_ACTION_TOOL_NAME_SET: ReadonlySet<string> = new Set<str
   SESSION_APP_ACTION_TOOL_NAMES,
 );
 
+/** @deprecated Renamed to SESSION_APP_ACTION_TOOL_NAMES; these tools no longer need full access. */
+export const SESSION_ADMIN_ACCESS_TOOL_NAMES = SESSION_APP_ACTION_TOOL_NAMES;
+
+/** @deprecated Renamed to SESSION_APP_ACTION_TOOL_NAME_SET. */
+export const SESSION_ADMIN_ACCESS_TOOL_NAME_SET = SESSION_APP_ACTION_TOOL_NAME_SET;
+
 /**
  * Connector-wide tools are explicit-only except prepared bot sending and the
  * channel and people lists it needs to choose a destination. Ordinary chats may
@@ -599,6 +611,8 @@ export const DEFAULT_FIRST_PARTY_MCP_TOOLS = FIRST_PARTY_MCP_TOOL_NAMES.filter(
     !name.startsWith("slack_agent_") &&
     // Only a ready-made agent's setup chat lists it, whatever the selection.
     name !== "agent_setup_plan_save" &&
+    // Only a workspace that turned tasks on has them, whatever the selection.
+    !(AGENT_TASK_TOOL_NAMES as readonly string[]).includes(name) &&
     !name.startsWith("fiken_") &&
     !name.startsWith("atlassian_"),
 ) satisfies readonly FirstPartyMcpToolName[];

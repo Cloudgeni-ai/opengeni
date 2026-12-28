@@ -19,6 +19,7 @@ import {
   provisionSandbox,
   requireLiveAgentAttemptAuthorization,
   runOnSandbox,
+  runOnToolResult,
   swapActiveSandbox,
   userSetupCardPayload,
 } from "@opengeni/core";
@@ -28,6 +29,7 @@ import {
   authorizePersonalMachineForAttempt,
   getSandbox,
   getSessionTurnSurfaces,
+  getEnrollment,
   listEnrollments,
   removeEnrollment,
   requireSession,
@@ -50,7 +52,12 @@ import {
   connectedMachineCardReadyMessage,
   personConnectedMachines,
 } from "./connected-machine-card";
-import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
+import {
+  ToolArgumentError,
+  ToolRefusal,
+  isSecretReferenceRefusal,
+  markToolRefusal,
+} from "./tool-refusal";
 import {
   type JsonResult,
   UUID_TARGET,
@@ -58,6 +65,32 @@ import {
   exactAgentCommandContext,
 } from "./tool-support";
 import { type UserSetupCardPost, sessionChatUrl, withUserSetupCard } from "./user-setup-card";
+
+const sandboxAttachInput = { target: z4.string().min(1) };
+
+const sandboxSwapInput = { target: z4.string().min(1) };
+
+const runOnInput = {
+  target: z4.string().min(1),
+  op: z4.discriminatedUnion("kind", [
+    z4.object({
+      kind: z4.literal("exec"),
+      cmd: z4.string().min(1),
+      workdir: z4.string().optional(),
+    }),
+    z4.object({ kind: z4.literal("read"), path: z4.string().min(1) }),
+    z4.object({
+      kind: z4.literal("write"),
+      path: z4.string().min(1),
+      content: z4.string(),
+    }),
+  ]),
+};
+
+const sandboxProvisionInput = {
+  kind: z4.enum(["selfhosted", "modal"]),
+  name: z4.string().min(1).max(120).optional(),
+};
 
 export function registerFleetTools(
   server: McpServer,
@@ -221,7 +254,7 @@ export function registerFleetTools(
     {
       description:
         'Attach this session to a sandbox for subsequent sandbox operations. The target must be owned and verified ready. A managed-home session currently running on a Connected Machine crosses a safe attempt boundary when attached back to home: the platform checkpoints completed work and continues the same logical turn on home without another user message. A same-target attach is a repair request: it revalidates readiness and advances the route epoch rather than returning unchanged success. Recovery-in-progress/degraded/unrecoverable outcomes are typed. Use a sandboxes_list `id`, or "session"/"default" for the session\'s own managed sandbox when the deployment has one.',
-      inputSchema: { target: z4.string().min(1) },
+      inputSchema: sandboxAttachInput,
     },
     async ({ target }) =>
       json(
@@ -237,7 +270,7 @@ export function registerFleetTools(
     {
       description:
         'Swap the active sandbox for this session mid-conversation: commands, files, computer_open and browser_open then work on that machine. Staying on it is a fine end state; there is no need to swap back. Validates ownership and verified readiness, then advances the route epoch. A managed-home session currently running on a Connected Machine crosses a safe attempt boundary when swapped back to home: the platform checkpoints completed work and continues the same logical turn on home without another user message. Same-target swaps also revalidate and fence stale route caches. An operation that encountered provider disappearance is not replayed; retry only after a typed recovery-ready result. Use a sandboxes_list `id`, or "session"/"default" for the session\'s own managed sandbox when the deployment has one.',
-      inputSchema: { target: z4.string().min(1) },
+      inputSchema: sandboxSwapInput,
     },
     async ({ target }) =>
       json(
@@ -253,22 +286,7 @@ export function registerFleetTools(
     {
       description:
         "Run a ONE-OFF op on a SPECIFIC enrolled selfhosted machine WITHOUT changing this session's active sandbox (a side-channel to another machine). Ops: exec (run a command), read (read a file), write (write a file). Exec returns exact exitCode plus typed timedOut and the effective deadlineMs. Long-running agent calls return state:running and a retained commandId: use command_read or command_wait rather than starting the command again. The observation wait does not stop the process. A deadline kill or a result without terminal proof or retained command ownership is never ok:true, and an ambiguous transport loss is not replayed. `target` = a selfhosted sandboxes_list `id`. To make a machine the active sandbox instead, use sandbox_swap.",
-      inputSchema: {
-        target: z4.string().min(1),
-        op: z4.discriminatedUnion("kind", [
-          z4.object({
-            kind: z4.literal("exec"),
-            cmd: z4.string().min(1),
-            workdir: z4.string().optional(),
-          }),
-          z4.object({ kind: z4.literal("read"), path: z4.string().min(1) }),
-          z4.object({
-            kind: z4.literal("write"),
-            path: z4.string().min(1),
-            content: z4.string(),
-          }),
-        ]),
-      },
+      inputSchema: runOnInput,
     },
     async ({ target, op }) => {
       try {
@@ -284,7 +302,7 @@ export function registerFleetTools(
                   vaultProviderRegistryFor(deps, { workspaceId: grant.workspaceId, subjectId }),
               )
             : null;
-        return json(
+        return runOnToolResult(
           await withUserSetupCard(
             await runOnSandbox(services, await fleetContext(), target, typedOp, {
               transientExecEnvironment: () => oneOffExecEnvironment(typedOp, target),
@@ -303,10 +321,15 @@ export function registerFleetTools(
             }),
             userSetupCard("run_on", target),
           ),
+          json,
         );
       } catch (error) {
         if (isSecretReferenceError(error)) {
-          return { isError: true, content: [{ type: "text", text: error.toModelOutput() }] };
+          const result = {
+            isError: true,
+            content: [{ type: "text" as const, text: error.toModelOutput() }],
+          };
+          return isSecretReferenceRefusal(error) ? markToolRefusal(result) : result;
         }
         throw error;
       }
@@ -318,10 +341,7 @@ export function registerFleetTools(
     {
       description:
         "Provision a new sandbox for the fleet. kind=selfhosted posts the Connected Machine card in this chat: the person sets up their own computer from the card and chooses it for this chat; once it is connected, the card also offers the Chrome browser extension. When you can already run commands on the target machine, install it yourself with connected_machine_enroll_token instead. kind=modal creates a named Modal sandbox record, but it is NOT yet attachable as a swap target: routing a session onto a second Modal box is not supported yet, so sandbox_swap to its id is rejected. Use the session's own box (the default) or attach a Connected Machine instead.",
-      inputSchema: {
-        kind: z4.enum(["selfhosted", "modal"]),
-        name: z4.string().min(1).max(120).optional(),
-      },
+      inputSchema: sandboxProvisionInput,
     },
     async ({ kind, name }) => {
       if (kind === "selfhosted" && exactAgentAttemptClaims(grant)) {
@@ -375,6 +395,16 @@ export function registerFleetTools(
   );
 }
 
+const connectedMachineEnrollTokenInput = { allowScreenControl: z4.boolean().optional() };
+
+const connectedMachineEnableScreenControlInput = { target: z4.string().min(1) };
+
+const connectedMachineRemoveInput = {
+  enrollmentId: z4.string().uuid(),
+  expectedUpdatedAt: z4.string().datetime({ offset: true }).optional(),
+  idempotencyKey: z4.string().trim().min(1).max(200).optional(),
+};
+
 // Enrollment-management surface for creating tokens and removing machines. This is
 // deliberately separate from the session-scoped fleet tools: a worker can list,
 // attach, or run on a machine only with session authority, while removal requires
@@ -396,7 +426,7 @@ export function registerConnectedMachineTools(
         " extension (" +
         browserExtension(deps.settings).installUrl +
         ") after the machine is connected.",
-      inputSchema: { allowScreenControl: z4.boolean().optional() },
+      inputSchema: connectedMachineEnrollTokenInput,
     },
     async ({ allowScreenControl }) => {
       if (sessionId) {
@@ -432,7 +462,7 @@ export function registerConnectedMachineTools(
         " extension (" +
         browserExtension(deps.settings).installUrl +
         ") on that machine.",
-      inputSchema: { target: z4.string().min(1) },
+      inputSchema: connectedMachineEnableScreenControlInput,
     },
     async ({ target }) => {
       if (sessionId) {
@@ -506,11 +536,7 @@ export function registerConnectedMachineTools(
     {
       description:
         "Remove one enrolled self-hosted machine while it is offline. Access is revoked, future heartbeat/reconnect credentials are rejected, and session, route, lease, archive, and audit history is retained. Sessions that point at the machine are detached atomically, including ones whose turn is queued, paused or recovering (their next attempt uses no machine); machine-home sessions become compute-less (backend none) until another sandbox is selected. Only a live machine lease or pending lease recovery blocks removal, with a typed outcome that explains what must settle before retrying. Pass the enrollmentId from the Machines surface, never a Modal sandbox id. Reconnecting later requires fresh enrollment through device approval or an authorized enrollment token.",
-      inputSchema: {
-        enrollmentId: z4.string().uuid(),
-        expectedUpdatedAt: z4.string().datetime({ offset: true }).optional(),
-        idempotencyKey: z4.string().trim().min(1).max(200).optional(),
-      },
+      inputSchema: connectedMachineRemoveInput,
     },
     async ({ enrollmentId, expectedUpdatedAt, idempotencyKey }) => {
       const resourceGrant =
@@ -522,9 +548,7 @@ export function registerConnectedMachineTools(
                   .initiatingHumanSubjectId ?? grant.subjectId,
             }
           : grant;
-      const enrollment = (await listEnrollments(deps.db, resourceGrant, { status: "active" })).find(
-        (candidate) => candidate.id === enrollmentId,
-      );
+      const enrollment = await getEnrollment(deps.db, resourceGrant, enrollmentId);
       if (!enrollment) {
         throw new ToolArgumentError("machine enrollment not found in this access scope");
       }
@@ -534,6 +558,7 @@ export function registerConnectedMachineTools(
       const result = await removeEnrollment(deps.db, {
         accountId: grant.accountId,
         workspaceId: enrollment.workspaceId,
+        callerWorkspaceId: grant.workspaceId,
         enrollmentId,
         operationKey: idempotencyKey?.trim() || randomUUID(),
         ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),

@@ -2,6 +2,7 @@ import * as z4 from "zod/v4";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   allowedFirstPartyMcpToolsForSession,
+  withAgentTaskTools,
   resolveFirstPartyMcpToolPolicy,
 } from "@opengeni/config";
 import {
@@ -13,7 +14,7 @@ import {
 import {
   type ApiRouteDeps,
   hasPermission,
-  scheduledTaskViewerForGrant,
+  privateSubjectForGrant,
   siteViewerForGrant,
 } from "@opengeni/core";
 import { listWorkspaceArtifacts } from "@opengeni/db";
@@ -34,7 +35,9 @@ import { registerExcelTools } from "./excel-tools";
 import { registerFikenTools } from "./fiken-tools";
 import { registerGitHubConnectTool, registerGitHubRepositoryTools } from "./github-tools";
 import { registerGoalTools } from "./goal-tools";
+import { agentTaskReach, registerAgentTaskTools } from "./agent-task-tools";
 import { registerKnowledgeEntryTools } from "./knowledge-entries";
+import { registerDecisionCardTool } from "./decision-card-tool";
 import { registerConnectedMachineTools, registerFleetTools } from "./machine-tools";
 import { registerMeetingTools } from "./meeting-tools";
 import { registerNotificationTools } from "./notification-tools";
@@ -80,7 +83,6 @@ export {
   assertGoalReactivationAllowed,
   WAIT_FOR_INPUT_DESCRIPTION,
 } from "./goal-tools";
-export * from "./memory-slack-publication-actor";
 export * from "./policy-server";
 export { repositoryWithScheduledTaskResource } from "./scheduled-task-tool-inputs";
 export * from "./server-options";
@@ -125,6 +127,11 @@ export function isOpenGeniMcpProtocolOnlyMessage(message: unknown): boolean {
   return method.startsWith("notifications/") && !("id" in message);
 }
 
+const setSessionTitleInput = {
+  title: z4.string().min(1).max(200).optional(),
+  ...sessionProfileToolInputShape,
+};
+
 export function buildOpenGeniMcpServer(
   deps: ApiRouteDeps,
   grant: AccessGrant,
@@ -152,14 +159,17 @@ export function buildOpenGeniMcpServer(
     | FirstPartyMcpToolName[]
     | undefined;
 
-  const selectedTools =
-    sessionId !== null
-      ? new Set(
-          signedSelection === undefined
-            ? []
-            : allowedFirstPartyMcpToolsForSession(deps.settings, signedSelection),
-        )
-      : null;
+  const allowedTools = allowedFirstPartyMcpToolsForSession(deps.settings, signedSelection ?? []);
+
+  // The tools of tasks need both the worker's word and the workspace's setting now.
+  const taskTools = withAgentTaskTools(
+    deps.settings,
+    allowedTools,
+    { agentTasksEnabled: options.agentTasks === true },
+    sessionId ?? "",
+  ).filter((tool) => signedSelection?.includes(tool));
+
+  const selectedTools = sessionId !== null ? new Set([...allowedTools, ...taskTools]) : null;
 
   const nestedAgentDepth = grant.metadata?.["nestedAgentDepth"];
 
@@ -203,7 +213,9 @@ export function buildOpenGeniMcpServer(
           grant,
           sessionId,
           turnId: attemptClaims.turnId,
+          attemptId: attemptClaims.attemptId,
           access: appActions.access,
+          inWorkspaceOnly: appActions.inWorkspaceOnly === true,
           authorize: async () => {
             await authorizeFirstPartySession(
               deps,
@@ -220,8 +232,6 @@ export function buildOpenGeniMcpServer(
       server,
       db: deps.db,
       grant,
-      sessionId,
-      attempt: { turnId: attemptClaims.turnId, attemptId: attemptClaims.attemptId },
       reach: sessionAdminReach,
     });
   }
@@ -234,10 +244,7 @@ export function buildOpenGeniMcpServer(
       "set_session_title",
       {
         description: `Name this chat. Once a new chat has a task, question or subject (not while it holds only a greeting or small talk), give it a concise 3-7 word topic label in the language the person writes in: a stable noun phrase about the actual task or subject, never a quote/prefix of a prompt, greeting, request boilerplate, URL, identifier, credential, token, or other sensitive value. After that, rename it only when the topic materially changes or the person asks, never as routine setup after a continuation, resume, or interruption, or merely to reassert the same title. ${SESSION_PROFILE_TOOL_GUIDANCE}`,
-        inputSchema: {
-          title: z4.string().min(1).max(200).optional(),
-          ...sessionProfileToolInputShape,
-        },
+        inputSchema: setSessionTitleInput,
       },
       async (input) => {
         await authorizeFirstPartySession(deps, grant, sessionId, "session.title.write");
@@ -277,7 +284,8 @@ export function buildOpenGeniMcpServer(
       wake: () => sessionLinkWake,
       wakeTarget: async (link) =>
         await sessionLinkGitHubWakeTarget(deps, grant.workspaceId, link, async () => {
-          const { subjectId } = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
+          // A personal GitHub connection is its owner's alone.
+          const subjectId = await privateSubjectForGrant(deps.db, grant);
           return subjectId ? { accountId: grant.accountId, subjectId } : null;
         }),
       json,
@@ -324,6 +332,36 @@ export function buildOpenGeniMcpServer(
       },
       attempt: () => exactAgentCommandContext(grant, sessionId),
       json,
+    });
+  }
+
+  // What the agent needs its person for, in their decision stack
+  // (decision-card-tool.ts); only where the workspace has it on.
+  if (sessionId !== null && attemptClaims !== null && options.decisionCards === true) {
+    registerDecisionCardTool({
+      server,
+      deps,
+      grant,
+      sessionId,
+      authorize: async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
+      attempt: () => exactAgentCommandContext(grant, sessionId),
+      reach: sessionAdminReach,
+      json,
+    });
+  }
+
+  // Work the chats of this workspace give each other (agent-task-tools.ts).
+  if (sessionId !== null && attemptClaims !== null && options.agentTasks === true) {
+    registerAgentTaskTools({
+      server,
+      deps,
+      grant,
+      authorize: async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
+      attempt: () => exactAgentCommandContext(grant, sessionId),
     });
   }
 
@@ -512,9 +550,9 @@ export function buildOpenGeniMcpServer(
   // Only where an Opengeni Slack bot is installed or shared: elsewhere the
   // tools can only fail, and listing them hides the Slack Connect card.
   if (options.slackBotAvailable !== false)
-    registerSlackBotTools(server, deps, grant, sessionId, json);
+    registerSlackBotTools(server, deps, grant, sessionId, json, options.onAccountUse);
 
-  registerFikenTools(server, deps, grant, sessionId, json);
+  registerFikenTools(server, deps, grant, sessionId, json, options.onAccountUse);
 
   // Orchestration, secret, and GitHub status tools are permission-gated
   // at registration: a grant without the permission does not see the tool.
@@ -544,6 +582,13 @@ export function buildOpenGeniMcpServer(
     appActions?.fullAccess === true ? sessionAdminReach : null,
     options.organizationAuthority,
     options.drain,
+    // A chat it starts gets a task (session-create-tool.ts).
+    sessionId !== null && attemptClaims !== null && taskTools.includes("task_set")
+      ? {
+          attempt: () => exactAgentCommandContext(grant, sessionId),
+          reach: agentTaskReach(deps, grant),
+        }
+      : null,
   );
 
   registerProjectTools(server, deps, grant, can, json);

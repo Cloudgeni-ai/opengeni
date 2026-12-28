@@ -34,21 +34,7 @@ export function resolveCatalogTool(
   reference: string,
   options: { readonly allowPlainName?: boolean } = {},
 ): CatalogToolResolution {
-  const levels: ReadonlyArray<(entry: AttemptToolCatalogEntry) => boolean> = [
-    (entry) =>
-      entry.codemodePath.join(".") === reference ||
-      entry.modelName === reference ||
-      `${entry.identity.serverId}.${entry.identity.toolName}` === reference,
-    (entry) =>
-      [entry.codemodePath[0], entry.identity.serverId].some(
-        (prefix) =>
-          `${prefix}.${entry.identity.toolName}` === reference ||
-          `${prefix}__${entry.identity.toolName}` === reference,
-      ),
-    ...(options.allowPlainName === false
-      ? []
-      : [(entry: AttemptToolCatalogEntry) => plainNameMatches(entry, reference)]),
-  ];
+  const levels = referenceLevels(reference).slice(0, options.allowPlainName === false ? 2 : 3);
   for (const matches of levels) {
     const found = catalog.entries.filter(matches);
     if (found.length === 1) return { entry: found[0]! };
@@ -81,6 +67,50 @@ export function resolveCatalogTool(
     }
   }
   return { error: "unknown", reference, candidates: closestCatalogTools(catalog, reference) };
+}
+
+/** The three ways a reference can name an entry, most specific first. */
+function referenceLevels(
+  reference: string,
+): ReadonlyArray<(entry: AttemptToolCatalogEntry) => boolean> {
+  return [
+    (entry) =>
+      entry.codemodePath.join(".") === reference ||
+      entry.modelName === reference ||
+      `${entry.identity.serverId}.${entry.identity.toolName}` === reference,
+    (entry) =>
+      [entry.codemodePath[0], entry.identity.serverId].some(
+        (prefix) =>
+          `${prefix}.${entry.identity.toolName}` === reference ||
+          `${prefix}__${entry.identity.toolName}` === reference,
+      ),
+    (entry) => plainNameMatches(entry, reference),
+  ];
+}
+
+/**
+ * The part of a catalog in which every reference resolves as it does in the
+ * whole one: each entry a reference matches at any level, so the same level
+ * decides and an ambiguity keeps all its candidates. A tool's former name, or
+ * a reference that matches nothing and is told the closest paths, needs the
+ * whole catalog.
+ * The digest stays that of the whole catalog, which a call must name, so the
+ * result does not verify against it.
+ */
+export function catalogForReferences(
+  catalog: AttemptToolCatalog,
+  references: readonly string[],
+): AttemptToolCatalog {
+  if (references.length === 0) return catalog;
+  const wanted = new Set<AttemptToolCatalogEntry>();
+  for (const reference of new Set(references)) {
+    if (currentFirstPartyToolReference(reference) !== undefined) return catalog;
+    const levels = referenceLevels(reference);
+    const matching = catalog.entries.filter((entry) => levels.some((matches) => matches(entry)));
+    if (matching.length === 0) return catalog;
+    for (const entry of matching) wanted.add(entry);
+  }
+  return { ...catalog, entries: catalog.entries.filter((entry) => wanted.has(entry)) };
 }
 
 function plainNameMatches(entry: AttemptToolCatalogEntry, reference: string): boolean {

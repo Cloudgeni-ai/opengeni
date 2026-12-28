@@ -1,4 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
+import { setDecisionCardsArchivedInTransaction } from "../decision-cards/write";
 import * as schema from "../schema";
 import {
   type Database,
@@ -171,6 +172,11 @@ export async function restoreArchivedSessionContent(
           counts[table] = await restoreTableRows(tx, scope, table, input.rows(table));
         }
         await copyRestoredUpdateAuthority(tx, scope);
+        await setDecisionCardsArchivedInTransaction(tx, {
+          workspaceId: scope.workspaceId,
+          sessionIds: [scope.sessionId],
+          archived: false,
+        });
         return { status: "restored" as const, rows: counts };
       }),
   );
@@ -237,6 +243,8 @@ async function restoreTableRows(
  * The columns to restore: the table's own writable columns that the bundle
  * carries. A column added after the bundle was written takes its default,
  * one dropped since is ignored, and generated columns are computed again.
+ * The file a code call's answer was in is never restored: the bundle holds the
+ * answer itself.
  * Also the table's primary key, which every bundle row must carry.
  */
 async function restorableColumns(
@@ -254,7 +262,9 @@ async function restorableColumns(
         and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
       order by a.attnum`,
   );
-  const names = rows.filter((row) => row.carried).map((row) => row.name);
+  const names = rows
+    .filter((row) => row.carried && row.name !== "result_file_id")
+    .map((row) => row.name);
   if (!names.includes("workspace_id") || !names.includes("session_id")) {
     throw new Error(`session archive restore: ${table} rows carry no session scope`);
   }

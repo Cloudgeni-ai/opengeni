@@ -19,13 +19,11 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
 });
 
-/** A port nothing listens on: bound once, then released. */
-function closedPort(): number {
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
-  const port = server.port as number;
-  server.stop(true);
-  return port;
-}
+/**
+ * A port nothing listens on. A released random port can be handed to the next server
+ * that asks for one; port 1 is below the range those are picked from.
+ */
+const CLOSED_PORT = 1;
 
 function serve(status: () => number): number {
   const server = Bun.serve({
@@ -124,7 +122,7 @@ describe("development stack supervision", () => {
     const ports = {
       OPENGENI_API_PORT: serve(ok),
       OPENGENI_WORKER_HTTP_PORT: serve(() => 503),
-      OPENGENI_TURN_WORKER_HTTP_PORT: closedPort(),
+      OPENGENI_TURN_WORKER_HTTP_PORT: CLOSED_PORT,
       OPENGENI_ARTIFACT_MATERIALIZER_HTTP_PORT: serve(ok),
       OPENGENI_ARTIFACT_OUTBOX_HTTP_PORT: serve(ok),
       OPENGENI_WEB_PORT: serve(ok),
@@ -178,7 +176,7 @@ ${waitCommand}`,
   });
 
   test("an exited service stops the wait at once", async () => {
-    const ports = Object.fromEntries(PORT_VARIABLES.map((name) => [name, closedPort()])) as Record<
+    const ports = Object.fromEntries(PORT_VARIABLES.map((name) => [name, CLOSED_PORT])) as Record<
       PortVariable,
       number
     >;

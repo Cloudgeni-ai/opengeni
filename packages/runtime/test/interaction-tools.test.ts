@@ -2300,6 +2300,45 @@ describe("interaction attempt tools", () => {
     });
   });
 
+  const REMOVED_UNUSED =
+    "BrowserSession is not active: it was last used on 2026-01-02 and was removed on 2026-02-03, with its tabs and sign-ins, because it had gone unused. Open a new browser instead.";
+
+  test.each([
+    ["browser_open", {}, REMOVED_UNUSED],
+    ["browser_observe", {}, REMOVED_UNUSED],
+    ["browser_tabs", { operation: "list" }, REMOVED_UNUSED],
+    // Any other ended browser opens as before: the session, without tabs.
+    ["browser_open", {}, null],
+  ] as const)("%s on a browser removed as unused says so (%o)", async (tool, args, removed) => {
+    const ended = discoveredBrowserSession(browserSessionId, sessionId);
+    ended.lifecycle = "ended";
+    const refuse = async () => {
+      throw new OpenGeniApiError(409, removed ?? "BrowserSession is not active");
+    };
+    const definitions = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        getBrowserSession: async () => ended,
+        listBrowserTargets: refuse,
+        observeBrowserTarget: refuse,
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: [tool],
+      permissions: ["sessions:read", "sessions:control"],
+    });
+    const result = await definitions[0]!.execute(
+      { browserSessionId, ...args },
+      { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
+    );
+    if (removed === null) {
+      expect(result.isError).toBeFalsy();
+      return;
+    }
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as { error: { message: string } };
+    expect(error.message).toContain(removed);
+  });
+
   /** A session in the person's own Chrome that the server marked lost when
    * that Chrome reconnected with a new extension generation. */
   const reconnectedAttachedBrowser = (deviceId: string) => {

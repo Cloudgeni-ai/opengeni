@@ -146,6 +146,8 @@ export interface SecretReferenceFailure {
   message: string;
   /** ambiguous: ready references to choose from (Q-49). */
   candidates?: string[];
+  /** provider_rate_limited: this turn's own request limit, not the provider's. */
+  attemptLimit?: number;
 }
 
 export const SECRET_REFERENCE_ERROR_CODE = "secret_reference_error" as const;

@@ -32,6 +32,7 @@ import { publishDurableSessionEvents } from "@opengeni/events";
 import { HTTPException } from "hono/http-exception";
 import { requirePermission } from "../../access";
 import { requireLimit } from "../../billing/limits";
+import { assertReasoningEffortOffered } from "../../default-session-model";
 import type { ApiRouteDeps } from "../../dependencies";
 import { withDeveloperSetupCredentialRestriction } from "../../developer-setup-credential-ceiling";
 import { requireSessionAuthorization } from "../../session-authorization";
@@ -131,6 +132,7 @@ export async function setSessionModel(
               canonicalConfiguredModel(settings, input.model);
               await assertWorkspaceModelPolicyAllows(tx, settings, grant.workspaceId, model);
             }
+            assertReasoningEffortOffered(settings, model, input.reasoningEffort);
             try {
               // Validate fresh selection/provider and preserved latency exactly as
               // prompt admission does; never silently clamp requested settings.

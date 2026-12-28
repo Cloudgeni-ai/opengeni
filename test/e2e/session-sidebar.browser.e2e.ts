@@ -634,6 +634,87 @@ test("an off-page project's first-read error exposes retry and recovers only fou
   expect(calls.map((call) => call.options.cursor)).toEqual([undefined, undefined, "4"]);
 }, 30_000);
 
+for (const hints of [false, true])
+  test(`Only mine hides other people's chats in every project, hints ${hints ? "on" : "off"}`, async () => {
+    await openActive(hints ? "?hints=1" : "");
+    if (hints) {
+      // A hint naming one Bugfixes chat says nothing about the other projects.
+      await page.waitForFunction(() =>
+        window.sessionSidebarQa.listCalls.some((call) => call.options.counts === "all"),
+      );
+      const beforeHint = (await listCalls()).length;
+      await page.evaluate(() =>
+        window.sessionSidebarQa.hintRemotely(["00000000-0000-4000-9000-000000000201"], []),
+      );
+      await page.waitForFunction(
+        ({ count, channelId }) =>
+          window.sessionSidebarQa.listCalls
+            .slice(count)
+            .some((call) => call.options.channelId === channelId && call.outcome === "success"),
+        { count: beforeHint, channelId: bugfixesId },
+      );
+    }
+    const toggleOnlyMine = async () => {
+      await page.getByRole("button", { name: /^Session view/ }).click();
+      await page.getByRole("menuitemcheckbox", { name: "Only mine", exact: true }).press("Enter");
+      await page.keyboard.press("Escape");
+    };
+    await toggleOnlyMine();
+    // Default holds one of Alex's chats; the rest are Jamie's.
+    await waitForRows("Default", 1);
+    expect(await rows(group("Default")).textContent()).toContain("Workspace planning");
+    await waitForRows("Website redesign", 4);
+    await toggleOnlyMine();
+    await waitForRows("Default", 4);
+    if (!hints) return;
+    // The switch read each project once; it did not replay the earlier hint.
+    const mineReads = (await listCalls()).filter(
+      ({ options }) => options.mineOnly && options.channelId !== undefined && !options.cursor,
+    );
+    expect(mineReads.filter(({ options }) => options.channelId === bugfixesId)).toHaveLength(1);
+    expect(mineReads.filter(({ options }) => options.channelId === null)).toHaveLength(1);
+  }, 45_000);
+
+test("chats are counted here only while hints name the ones that change", async () => {
+  const counts = async () =>
+    (await listCalls())
+      .filter((call) => call.options.includeTotals)
+      .map((call) => call.options.counts);
+  await openActive();
+  expect(new Set(await counts())).toEqual(new Set([undefined]));
+  // The first hint says the stream is up.
+  await openActive("?hints=1");
+  await page.waitForFunction(() =>
+    window.sessionSidebarQa.listCalls.some((call) => call.options.counts === "all"),
+  );
+  expect((await counts()).at(-1)).toBe("all");
+}, 30_000);
+
+test("a hint's chats, also those inside a Site, are the ones counted again", async () => {
+  await openActive("?hints=1&counts=1");
+  await page.waitForFunction(() =>
+    window.sessionSidebarQa.listCalls.some((call) => call.options.counts === "all"),
+  );
+  const changedId = "00000000-0000-4000-9000-000000000201";
+  const insideSiteId = "00000000-0000-4000-9000-00000000ffff";
+  const beforeHint = (await listCalls()).length;
+  await page.evaluate(
+    ([id, siteChatId]) => window.sessionSidebarQa.hintRemotely([id!], [siteChatId!]),
+    [changedId, insideSiteId],
+  );
+  await page.waitForFunction(
+    (count) =>
+      window.sessionSidebarQa.listCalls
+        .slice(count)
+        .some((call) => call.options.counts !== undefined),
+    beforeHint,
+  );
+  const counted = (await listCalls())
+    .slice(beforeHint)
+    .flatMap((call) => (call.options.counts ? [call.options.counts] : []));
+  expect(counted[0]).toEqual({ after: "preview", changed: [changedId, insideSiteId], trees: [] });
+}, 30_000);
+
 test("a commit hint while Retry is shown rereads the loaded window once Retry succeeds", async () => {
   await openActive("?hints=1");
   const bugfixes = group("Bugfixes");
@@ -692,6 +773,35 @@ test("a commit hint while Retry is shown rereads the loaded window once Retry su
     ),
   ).toEqual(["201", "202", "203", "204", "205", "207", "208", "209"]);
   expect(await retry.count()).toBe(0);
+}, 30_000);
+
+test("Show more during a quiet refresh does not leave an archived chat behind", async () => {
+  await openActive("?hints=1");
+  const bugfixes = group("Bugfixes");
+  await page.waitForFunction(() =>
+    window.sessionSidebarQa.listCalls.some((call) => call.options.counts === "all"),
+  );
+  const archivedId = "00000000-0000-4000-9000-000000000202";
+  const archived = bugfixes.locator(`a[data-session-row="${archivedId}"]`);
+  await archived.waitFor();
+  // Another device archives the chat; the reread for its hint is held open.
+  await page.evaluate(
+    ({ channelId, id }) => {
+      window.sessionSidebarQa.holdChannelId = channelId;
+      window.sessionSidebarQa.holdChannelCursor = null;
+      window.sessionSidebarQa.heldPageStarted = false;
+      window.sessionSidebarQa.archiveRemotely(id);
+    },
+    { channelId: bugfixesId, id: archivedId },
+  );
+  await page.waitForFunction(() => window.sessionSidebarQa.heldPageStarted);
+
+  await showMore("Bugfixes").click();
+  await archived.waitFor({ state: "detached" });
+  await waitForRows("Bugfixes", 8);
+  await page.evaluate(() => window.sessionSidebarQa.releaseHeldPage());
+  await waitForRows("Bugfixes", 8);
+  expect(await archived.count()).toBe(0);
 }, 30_000);
 
 test("a failed quiet refresh retried during an explicit read rereads the window once that read settles", async () => {
@@ -1774,7 +1884,7 @@ async function openRowActions() {
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 }
 
-test("every row shows Pin and Archive over its time on hover or focus, without moving", async () => {
+test("every row shows Pin and Archive (or Hide) over its time on hover or focus, without moving", async () => {
   await openRowActions();
   const targets = [
     {
@@ -1791,7 +1901,7 @@ test("every row shows Pin and Archive over its time on hover or focus, without m
     {
       box: siteRowBox(usageSiteId),
       actions: siteRowBox(usageSiteId).locator("[data-site-quick-actions]"),
-      names: ["Pin app", "Archive app"],
+      names: ["Pin chats: Opengeni usage", "Hide chats: Opengeni usage"],
     },
   ];
   for (const row of targets) {
@@ -1817,8 +1927,10 @@ test("every row shows Pin and Archive over its time on hover or focus, without m
   }
 
   // Tooltips name each action.
-  await siteRowBox(usageSiteId).getByRole("button", { name: "Pin app", exact: true }).hover();
-  expect((await page.getByRole("tooltip").first().innerText()).trim()).toBe("Pin");
+  await siteRowBox(usageSiteId)
+    .getByRole("button", { name: "Pin chats: Opengeni usage", exact: true })
+    .hover();
+  expect((await page.getByRole("tooltip").first().innerText()).trim()).toBe("Pin chats");
   await capture("row-actions-site-hover");
 
   // Keyboard: focus alone reveals them, and Tab reaches each one.
@@ -1831,19 +1943,21 @@ test("every row shows Pin and Archive over its time on hover or focus, without m
   );
   await page.keyboard.press("Tab");
   expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe(
-    "Pin app",
+    "Pin chats: Opengeni usage",
   );
   await page.keyboard.press("Tab");
   expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe(
-    "Archive app",
+    "Hide chats: Opengeni usage",
   );
 }, 30_000);
 
-test("Pin moves a Site row and a spawned row into Pinned and back", async () => {
+test("Pin moves an app's chats and a spawned row into Pinned and back", async () => {
   await openRowActions();
   const pinned = () => group("Pinned");
   await siteRowBox(usageSiteId).hover();
-  await siteRowBox(usageSiteId).getByRole("button", { name: "Pin app", exact: true }).click();
+  await siteRowBox(usageSiteId)
+    .getByRole("button", { name: "Pin chats: Opengeni usage", exact: true })
+    .click();
   await pinned()
     .getByRole("link", { name: /^Open Opengeni usage\. App\. Pinned/u })
     .waitFor();
@@ -1852,7 +1966,7 @@ test("Pin moves a Site row and a spawned row into Pinned and back", async () => 
     window.sessionSidebarQa.siteSidebarCalls.some((call) => call.pinned === true),
   );
   // The toggle names its next action instead of also announcing a state.
-  const unpin = pinned().getByRole("button", { name: "Unpin app", exact: true });
+  const unpin = pinned().getByRole("button", { name: "Unpin chats: Opengeni usage", exact: true });
   expect(await unpin.getAttribute("aria-pressed")).toBeNull();
 
   // A spawned chat is pinned as its own shortcut, by keyboard.
@@ -1872,12 +1986,16 @@ test("Pin moves a Site row and a spawned row into Pinned and back", async () => 
     .waitFor();
 }, 30_000);
 
-test("Archive hides a Site row for this person with Undo; a spawned row archives its workstream", async () => {
+test("Hide chats hides an app's row for this person with Undo; a spawned row archives its workstream", async () => {
   await openRowActions();
   await siteRowBox(usageSiteId).hover();
-  await siteRowBox(usageSiteId).getByRole("button", { name: "Archive app", exact: true }).click();
-  await page.getByText("App archived", { exact: true }).waitFor();
-  await page.getByText("Hidden from your sidebar only.", { exact: true }).waitFor();
+  await siteRowBox(usageSiteId)
+    .getByRole("button", { name: "Hide chats: Opengeni usage", exact: true })
+    .click();
+  await page.getByText("Chats hidden", { exact: true }).waitFor();
+  await page
+    .getByText("Only from your own list. Opening Opengeni usage shows them again.", { exact: true })
+    .waitFor();
   expect(await siteRow("Opengeni usage").count()).toBe(0);
   // Its conversations leave with it.
   expect(await railConversation("Time filters across all graphs").count()).toBe(0);
@@ -1890,10 +2008,10 @@ test("Archive hides a Site row for this person with Undo; a spawned row archives
     ),
   ).toEqual([true, false]);
 
-  // Archiving from the right-click menu hands focus to the next row, not <body>.
+  // Hiding from the right-click menu hands focus to the next row, not <body>.
   await siteRowBox(usageSiteId).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Archive", exact: true }).click();
-  await page.getByText("App archived", { exact: true }).waitFor();
+  await page.getByRole("menuitem", { name: "Hide chats", exact: true }).click();
+  await page.getByText("Chats hidden", { exact: true }).waitFor();
   await page.waitForFunction((siteId) => {
     const active = document.activeElement;
     return Boolean(
@@ -1958,10 +2076,10 @@ test("a Site row moves to another project or Default like a chat row, by menu or
   expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual([
     "Copy link",
     "Copy title",
-    "Pin",
+    "Pin in list",
     "Duplicate",
     "App details",
-    "Archive",
+    "Hide from list",
     "Default",
     "Website redesign",
     "Bugfixes",
@@ -2026,14 +2144,14 @@ test("a Site row moves to another project or Default like a chat row, by menu or
   expect(await siteInProject("Bugfixes", pricingSiteId).count()).toBe(0);
 }, 30_000);
 
-test("right-click and the touch overflow menu offer Pin, Archive and Move on every row", async () => {
+test("right-click and the touch overflow menu offer Pin, Archive or Hide, and Move on every row", async () => {
   await openRowActions();
   for (const target of [
-    { row: siteRowBox(usageSiteId), archive: "Archive" },
-    { row: sessionRowBox(childId), archive: "Archive workstream" },
+    { row: siteRowBox(usageSiteId), pin: "Pin chats", archive: "Hide chats" },
+    { row: sessionRowBox(childId), pin: "Pin", archive: "Archive workstream" },
   ]) {
     await target.row.locator("a").first().click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Pin", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: target.pin, exact: true }).waitFor();
     await page.getByRole("menuitem", { name: target.archive, exact: true }).waitFor();
     await page.keyboard.press("Escape");
   }
@@ -2048,8 +2166,8 @@ test("right-click and the touch overflow menu offer Pin, Archive and Move on eve
     await row.waitFor();
     expect(await row.locator("[data-site-quick-actions]").isVisible()).toBe(false);
     await row.getByRole("button", { name: "Actions for Opengeni usage", exact: true }).click();
-    await touchPage.getByRole("menuitem", { name: "Pin", exact: true }).waitFor();
-    await touchPage.getByRole("menuitem", { name: "Archive", exact: true }).waitFor();
+    await touchPage.getByRole("menuitem", { name: "Pin chats", exact: true }).waitFor();
+    await touchPage.getByRole("menuitem", { name: "Hide chats", exact: true }).waitFor();
     // And the same Move to project list as a chat row's.
     await touchPage.getByRole("menu").getByText("Move to project", { exact: true }).waitFor();
     expect(

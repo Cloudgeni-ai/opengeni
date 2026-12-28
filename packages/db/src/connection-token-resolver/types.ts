@@ -17,7 +17,10 @@ import type {
   AcceptedConnectionUseContext,
   AcceptedConnectionUseResolution,
 } from "../connection-authority";
-import type { withConnectionRefreshLock } from "../connection-refresh-lock";
+import type {
+  ConnectionRefreshLease,
+  withConnectionRefreshLease,
+} from "../connection-refresh-lease";
 import type { Database } from "../database";
 import type { encryptEnvironmentValue } from "../environment-crypto";
 import type { OAuthGrantLookup, OAuthGrantSibling } from "../oauth-grant-siblings";
@@ -44,6 +47,12 @@ export type ConnectionTokenRefreshInput = {
   metadata?: Record<string, unknown>;
   lastRefreshAt: Date;
   subjectId?: string | null;
+  /**
+   * The claim this answer was obtained under. The write then requires that
+   * claim, on the credential it covered, instead of the version read: a
+   * diagnostic saved meanwhile must not discard a rotated token.
+   */
+  lease?: ConnectionRefreshLease;
 };
 
 export type ConnectionStatusGuard = {
@@ -91,6 +100,17 @@ export type ResolveConnectionCredentialResult =
        * Present only while one is saved, so a healthy connection writes nothing.
        */
       clearMcpSetupFailure?: () => Promise<boolean>;
+      /**
+       * Record that the connector's server refused this exact credential while
+       * MCP setup used it. The first refusal is only saved as a setup
+       * diagnostic. A second one at least ten minutes later, with no working
+       * setup in between, moves the connection to `needs_reauth`: nothing sends
+       * the credential again until it is reconnected, and the owner is told
+       * once, as after a refused refresh. True only for that move. Present for
+       * a key the connection holds itself and a person added; never for one an
+       * embedding product set up.
+       */
+      reportMcpCredentialRefused?: (status: number) => Promise<boolean>;
       /** Actual provider grants; never inferred from requested connection scopes. */
       grantedScopes?: string[];
       /** Metadata-only owner attribution from the immediate pre-use fence. */
@@ -200,9 +220,20 @@ export type ConnectionBrokerDeps = {
     guard: ConnectionStatusGuard,
     replacing?: string | null,
   ) => Promise<boolean>;
+  /**
+   * Save that the server refused the credential of the exact active connection
+   * version, and stop it when that confirms an earlier refusal; true when it
+   * did. Absent: a refused credential stays in use.
+   */
+  recordCredentialRefusal?: (
+    db: Database,
+    workspaceId: string,
+    refusal: { status: number; reauthError: string; at: Date },
+    guard: ConnectionStatusGuard,
+  ) => Promise<boolean>;
   refresh: typeof refreshOAuthConnectionCredential;
-  /** Test/adapter seam; standalone defaults to the database-backed refresh lock. */
-  withRefreshLock?: typeof withConnectionRefreshLock;
+  /** Test/adapter seam; standalone defaults to the database-backed refresh lease. */
+  withRefreshLease?: typeof withConnectionRefreshLease;
   /**
    * Deployment-wide lookup of the other active connections that may share a
    * grant the provider just refused (migration 1611), each then confirmed with
@@ -261,7 +292,7 @@ export type ConnectionTokenResolverOptions = {
   onTransientRefreshFailure?: (failure: { connectionId: string }) => void;
   /**
    * Called once, when this resolve is the one that moved an active connection
-   * to `needs_reauth` because its provider rejected the stored grant. A later
+   * to `needs_reauth` because its provider rejected the stored grant or key. A later
    * resolve of the already-broken connection, a transient failure or a lost
    * status race never calls it, so the owner can be told exactly once.
    */
@@ -321,5 +352,3 @@ export type ConnectionNeedsReauth = {
 };
 
 export const inflight = new Map<string, Promise<ConnectionCredentialForBroker>>();
-
-export const REFRESH_WINDOW_MS = 60_000;

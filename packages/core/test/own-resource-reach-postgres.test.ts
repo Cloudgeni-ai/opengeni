@@ -2,9 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   connectSubscriptionCoreCodexConnection,
   createDb,
+  createSession,
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
   withSessionRlsActorContext,
+  setActiveSandbox,
   type DbClient,
 } from "@opengeni/db";
 import {
@@ -16,6 +18,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
 import type { AccessGrantAuthorization } from "../src/access";
 import {
+  countOwnMachineChatsHere,
   getOwnResourceHere,
   listOwnResourcesHere,
   nameOwnResources,
@@ -263,6 +266,91 @@ describe("where your own things work (real PostgreSQL)", () => {
     expect(await set(f.origin, true)).toMatchObject({ on: true });
     expect(await set(f.other, false)).toMatchObject({ on: false });
     await agree({ [f.personal]: false, [f.origin]: true, [f.other]: false });
+  }, 180_000);
+
+  test("the chats a machine works for are counted, wherever it was connected", async () => {
+    const f = await fixture();
+    const resourceId = await connectMachine(f);
+    const [row] = await shared.admin<{ sandbox: string }[]>`
+      select id as sandbox from sandboxes where enrollment_id = ${resourceId}`;
+    const resource = { resourceKind: "connected_machine" as const, resourceId };
+    const count = (workspaceId: string) =>
+      countOwnMachineChatsHere(deps(), f.authorization(workspaceId), workspaceId, resourceId);
+    await setOwnResourceHere(deps(), f.authorization(f.other), f.other, { ...resource, on: true });
+    for (const workspaceId of [f.origin, f.other]) {
+      expect(await count(workspaceId)).toEqual({ count: 0, working: 0 });
+      const session = await createSession(client.db, {
+        accountId: f.accountId,
+        workspaceId,
+        initialMessage: "",
+        resources: [],
+        metadata: {},
+        createdBy: { kind: "subject", subjectId: f.owner },
+        model: "test-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      });
+      expect(
+        await setActiveSandbox(client.db, {
+          accountId: f.accountId,
+          workspaceId,
+          sessionId: session.id,
+          subjectId: f.owner,
+          expectedEpoch: session.activeEpoch,
+          targetSandboxId: row!.sandbox,
+        }),
+      ).toMatchObject({ swapped: true });
+      expect(await count(workspaceId)).toEqual({ count: 1, working: 0 });
+    }
+    // Someone else's machine is never "no chats".
+    expect(
+      await countOwnMachineChatsHere(
+        deps(),
+        f.authorization(f.origin),
+        f.origin,
+        crypto.randomUUID(),
+      ),
+    ).toBeNull();
+  }, 180_000);
+
+  test("turning a machine off also takes back a standing grant given meanwhile", async () => {
+    const f = await fixture();
+    const resourceId = await connectMachine(f);
+    const resource = { resourceKind: "connected_machine" as const, resourceId };
+    const set = (on: boolean) =>
+      setOwnResourceHere(deps(), f.authorization(f.origin), f.origin, { ...resource, on });
+    await set(true);
+    // Another tab turns it on again right after the first grant is taken back.
+    let raced = false;
+    const racing = {
+      settings,
+      db: new Proxy(client.db, {
+        get(target, key, receiver) {
+          const value = Reflect.get(target, key, receiver) as unknown;
+          if (key !== "transaction" || typeof value !== "function") return value;
+          return async (...args: unknown[]) => {
+            const result = await (value as (...input: unknown[]) => Promise<unknown>).apply(
+              target,
+              args,
+            );
+            if (!raced && !(await sqlMachineOn(f, resourceId, f.origin))) {
+              raced = true;
+              await set(true);
+            }
+            return result;
+          };
+        },
+      }),
+    };
+    expect(
+      await setOwnResourceHere(racing, f.authorization(f.origin), f.origin, {
+        ...resource,
+        on: false,
+      }),
+    ).toMatchObject({ on: false });
+    expect(raced).toBe(true);
+    expect(await sqlMachineOn(f, resourceId, f.origin)).toBe(false);
   }, 180_000);
 
   test("a login is always on in Personal and on in a shared workspace where it is turned on", async () => {

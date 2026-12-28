@@ -71,9 +71,9 @@ import {
   authorizationHoldsOrganizationPermission,
   hasPermission,
   requirePermission,
-  workspaceSettingsAuthorized,
 } from "../../access";
-import { turnAppActionGrant } from "../../app-action-turn-grant";
+import { resolveTurnAppActionGrant } from "../../app-action-turn-grant";
+import { sessionAccessDefaultPerson } from "../../session-access-default";
 import { externalContinuationCommitAuthorizer } from "../../application/external-continuation";
 import { prepareExternalLinkTurnAdmission } from "../../application/external-link-work-admission";
 import { requirePersonalWorkspaceOpenToNewWork } from "../../application/organization-privacy";
@@ -83,6 +83,7 @@ import { resolveTurnBillingOrigin } from "../../billing-origin";
 import { requireLimit } from "../../billing/limits";
 import {
   admissibleWorkspaceModel,
+  assertReasoningEffortOffered,
   fitInheritedReasoningEffort,
   resolveCallerWorkspaceModelSelections,
   resolveDefaultSessionModel,
@@ -130,6 +131,7 @@ import {
 } from "../personal-workspace-connectors";
 import {
   normalizeResources,
+  personalGitHubRepositoryResources,
   validateFileResources,
   validateGitHubRepositorySelection,
   validateToolRefs,
@@ -226,6 +228,11 @@ export type SessionCreateRequestOptions = {
    * changes nothing else about the create. Trusted entry points only.
    */
   organizationAuthority?: AccessGrantAuthorization;
+  /**
+   * Runs in the transaction that queues the first turn; if it throws, the chat
+   * isn't started. Trusted entry points only.
+   */
+  onFirstTurn?: (tx: Database, turn: { sessionId: string; turnId: string }) => Promise<void>;
 };
 
 /** Vault IDs are compared as lowercase text in SQL. */
@@ -339,14 +346,10 @@ async function createSessionForRequestInFileScope(
   }
   // What the first message may do through app actions, frozen with its turn.
   // Computed from the request's own grant once it is valid.
-  const initialAppActionGrant = turnAppActionGrant({
+  const initialAppActionGrant = await resolveTurnAppActionGrant(unresolvedDeps, {
     grant,
     authorization,
-    delegatedSignInChangesEnabled:
-      unresolvedDeps.settings.delegatedSignInAppActionChangesEnabled === true,
-    workspaceSettings:
-      authorization !== undefined &&
-      (await workspaceSettingsAuthorized(unresolvedDeps, authorization, workspaceId)),
+    workspaceId,
   });
   const db = unresolvedDeps.db;
   const visibilityProvided = hasOwnProperty(rawPayload, "visibility");
@@ -1217,6 +1220,9 @@ async function createSessionForRequestInFileScope(
       }
     }
   });
+  // A keyed repair keeps what its shell already accepted.
+  if (retainedKeyedShellModel === null)
+    assertReasoningEffortOffered(settings, model, payload.reasoningEffort);
   // An inherited effort belongs to another model (the parent's) or to no model
   // (the deployment default), so fit it to the model this session runs.
   const inheritedReasoningEffort = fitInheritedReasoningEffort(
@@ -1346,6 +1352,15 @@ async function createSessionForRequestInFileScope(
       // An account picked from a list loaded earlier may have stopped
       // working since: start without it instead of refusing the message.
       unusableSelections: "omit",
+      // A child that only inherits its parent's repositories starts as the
+      // parent's own turn runs: without Git for those it can't use.
+      unusablePersonalRepositories:
+        parentSession &&
+        !hasOwnProperty(rawPayload, "resources") &&
+        personalGitHubRepositoryResources(resources).length ===
+          personalGitHubRepositoryResources(submittedResources).length
+          ? "omit"
+          : "reject",
     }),
   );
   const connectionAccountIntent = withLapsedConnectorPicks(
@@ -1429,6 +1444,7 @@ async function createSessionForRequestInFileScope(
     effectiveVisibility,
     sessionScope,
     deps,
+    accessDefaultPerson: parentSessionId ? null : sessionAccessDefaultPerson(grant, authorization),
   });
   let createOutcome: CreateSessionOutcome;
   try {
@@ -1528,6 +1544,7 @@ async function createSessionForRequestInFileScope(
                   subjectId: attachmentOwner,
                   resources,
                 });
+              await requestOptions.onFirstTurn?.(tx, { sessionId, turnId });
             },
           }
         : {}),

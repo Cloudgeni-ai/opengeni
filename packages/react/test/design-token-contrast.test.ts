@@ -17,6 +17,39 @@ function block(selector: string): Map<string, string> {
   return values;
 }
 
+/** An `oklch()` colour as sRGB hex. */
+function oklchHex(lightness: number, chroma: number, hue: number): string {
+  const a = chroma * Math.cos((hue * Math.PI) / 180);
+  const b = chroma * Math.sin((hue * Math.PI) / 180);
+  const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return `#${[
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ]
+    .map((linear) => {
+      const value = linear <= 0.0031308 ? 12.92 * linear : 1.055 * linear ** (1 / 2.4) - 0.055;
+      return Math.round(255 * Math.min(1, Math.max(0, value)))
+        .toString(16)
+        .padStart(2, "0");
+    })
+    .join("")}`;
+}
+
+/** Every solid colour of a theme as hex, with the `oklch()` ones converted. */
+function colors(selector: string): Map<string, string> {
+  const values = block(selector);
+  const start = tokens.indexOf(`\n${selector} {`);
+  for (const [, token, l, c, h] of tokens
+    .slice(start, tokens.indexOf("\n}", start + 1))
+    .matchAll(/--og-color-([a-z0-9-]+):\s*oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)\s*;/g)) {
+    values.set(token!, oklchHex(Number(l), Number(c), Number(h)));
+  }
+  return values;
+}
+
 function luminance(hex: string): number {
   const channels = [1, 3, 5].map((index) => {
     const value = Number.parseInt(hex.slice(index, index + 2), 16) / 255;
@@ -88,8 +121,20 @@ for (const [name, values] of Object.entries(themes)) {
           expect([text, ground, ratio >= 4.5]).toEqual([text, ground, true]);
         }
       }
+      // Raised fills: Surface 3, the selected row, and the hover wash over any
+      // surface. Subtle text takes the muted step there (raised-surface-text).
+      const wash = name === "dark" ? 0.08 : 0.06;
+      const raised = {
+        "surface-3": read("surface-3"),
+        selection: read("selection"),
+        ...Object.fromEntries(
+          grounds.map((ground) => [`hovered ${ground}`, over(read("fg"), wash, read(ground))]),
+        ),
+      };
       for (const text of ["fg", "fg-label", "fg-muted"]) {
-        expect([text, contrast(read(text), read("selection")) >= 4.5]).toEqual([text, true]);
+        for (const [where, ground] of Object.entries(raised)) {
+          expect([text, where, contrast(read(text), ground) >= 4.5]).toEqual([text, where, true]);
+        }
       }
     });
 
@@ -124,6 +169,74 @@ for (const [name, values] of Object.entries(themes)) {
     });
   });
 }
+
+// Text on a wash of a tone, such as a status badge or the red confirm button.
+// Reads the classes the components really use, so a stronger wash or a fainter
+// ink fails here.
+describe("text on a tinted fill", async () => {
+  const tones = "accent|danger|status-[a-z]+";
+  const root = `${import.meta.dir}/../src`;
+  const pairs = new Map<string, { ink: string; tone: string; alpha: number }>();
+  const faded: string[] = [];
+  // Icons only: WCAG asks 3:1 of them.
+  const icons = new Set(["realtime/realtime-control/call-buttons.tsx"]);
+  for await (const path of new Bun.Glob("**/*.{ts,tsx}").scan({ cwd: root })) {
+    for (const [, classes] of (await Bun.file(`${root}/${path}`).text()).matchAll(
+      /"([^"\n]*\bog-[^"\n]*)"/g,
+    )) {
+      const names = classes!.split(/\s+/);
+      const inks = names.flatMap(
+        (name) =>
+          name.match(new RegExp(`^text-og-(fg|fg-label|fg-muted|fg-subtle|${tones})$`))?.[1] ?? [],
+      );
+      faded.push(
+        ...names
+          .filter((name) => new RegExp(`^text-og-(${tones})/\\d+$`).test(name))
+          .map((name) => `${path}: ${name}`),
+      );
+      if (icons.has(path)) continue;
+      for (const name of names) {
+        const wash = name.match(new RegExp(`^(?:hover:)?bg-og-(${tones})/(\\d+)$`));
+        if (!wash) continue;
+        for (const ink of inks) {
+          const pair = { ink, tone: wash[1]!, alpha: Number(wash[2]) / 100 };
+          pairs.set(`${ink} on ${pair.tone}/${wash[2]}`, pair);
+        }
+      }
+    }
+  }
+
+  test("finds the washes the components use", () => {
+    expect([...pairs.keys()]).toEqual(
+      expect.arrayContaining([
+        "status-failed on status-failed/15",
+        "status-waiting on status-waiting/10",
+        "fg-muted on status-cancelled/10",
+      ]),
+    );
+  });
+
+  test("never fades a coloured text, which also sits on washes of its colour", () => {
+    expect(faded).toEqual([]);
+  });
+
+  for (const [theme, selector] of [
+    ["dark", ":root"],
+    ["light", ".og-light"],
+  ] as const) {
+    test(`${theme}: meets WCAG AA on every surface`, () => {
+      const values = colors(selector);
+      const tooFaint = [...pairs].flatMap(([label, { ink, tone, alpha }]) =>
+        grounds.flatMap((ground) => {
+          const fill = over(values.get(tone)!, alpha, values.get(ground)!);
+          const ratio = contrast(values.get(ink)!, fill);
+          return ratio >= 4.5 ? [] : [`${label}, ${ground}: ${ratio.toFixed(2)}`];
+        }),
+      );
+      expect(tooFaint).toEqual([]);
+    });
+  }
+});
 
 // The workspace switcher's initial (ScopeSwitcherTrigger's AvatarFallback) sits
 // on a 25% `bg-og-accent-deep` tile inside a tinted trigger. Axe cannot judge

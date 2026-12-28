@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isSharedJson, jsonTextBytes, sharedJson } from "@opengeni/tool-gateway";
 
 /**
  * Remote MCP tool lists kept across turns in this worker process.
@@ -14,7 +15,10 @@ import { createHash } from "node:crypto";
  * An entry is served as is while it is fresh. Older than `refreshAfterMs`, it
  * is still served and the caller refreshes it in the background over its own
  * live connection. Older than `maxAgeMs`, it is gone and the caller lists live.
- * Reads return copies, so a turn can never change what another turn reads.
+ * Every read returns the one stored list, deeply frozen: turns hold it for as
+ * long as they run, and none can change what another reads. Its tools are the
+ * process's shared ones (`sharedJson`), so a refresh that finds the same tools
+ * leaves the turns before and after it holding the same objects.
  */
 export type McpToolListCacheOptions = {
   refreshAfterMs: number;
@@ -41,7 +45,7 @@ type Entry = {
 };
 
 export type McpToolListCacheHit = {
-  tools: unknown[];
+  tools: readonly unknown[];
   /** Past `refreshAfterMs`: serve it, and refresh it in the background. */
   refreshDue: boolean;
 };
@@ -63,7 +67,7 @@ export class McpToolListCache {
     return this.entries.size;
   }
 
-  /** A copy of the list stored under exactly this key, or null. */
+  /** The list stored under exactly this key, or null. */
   get(key: string): McpToolListCacheHit | null {
     const entry = this.entries.get(key);
     if (!entry) return null;
@@ -76,18 +80,23 @@ export class McpToolListCache {
     this.entries.delete(key);
     this.entries.set(key, entry);
     return {
-      tools: structuredClone(entry.tools) as unknown[],
+      tools: entry.tools,
       refreshDue: age >= this.options.refreshAfterMs && !entry.refreshing,
     };
   }
 
-  /** Store a copy of a list a live tools/list returned. Too large a list is not kept. */
+  /** Store the list a live tools/list returned, never the caller's own objects. Too large a list is not kept. */
   set(key: string, tools: readonly unknown[]): void {
     let bytes: number;
-    let copy: unknown[];
+    let copy: readonly unknown[];
     try {
-      bytes = Buffer.byteLength(JSON.stringify(tools), "utf8");
-      copy = structuredClone(tools) as unknown[];
+      copy = Object.freeze(
+        tools.map((tool) => {
+          const shared = sharedJson(tool);
+          return isSharedJson(shared) ? shared : frozenCopy(tool);
+        }),
+      );
+      bytes = jsonTextBytes(copy);
     } catch {
       this.delete(key);
       return;
@@ -239,4 +248,14 @@ export class McpToolListCredentialRecorder {
       this.listing -= 1;
     }
   }
+}
+
+function frozenCopy(value: unknown): unknown {
+  return deepFreeze(structuredClone(value));
+}
+
+function deepFreeze(value: unknown): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  for (const child of Object.values(value)) deepFreeze(child);
+  return Object.freeze(value);
 }

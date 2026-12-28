@@ -11,6 +11,7 @@ import { MEETING_CARD_HTML, MEETING_CARD_MARGIN } from "./card-page";
 import { ENGLISH_MEETING_WORDS, type MeetingWords } from "./words";
 import {
   FLOATING_PAGE_ANSWER_MS,
+  floatingPageThrottled,
   pageAnswer,
   showOrRebuild,
   warnFloatingWindow,
@@ -196,7 +197,7 @@ export class MeetingPromptCard implements MeetingPromptView {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
-        backgroundThrottling: false,
+        backgroundThrottling: floatingPageThrottled(platform),
         spellcheck: false,
       },
     });

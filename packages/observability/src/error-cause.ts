@@ -1,6 +1,7 @@
 import {
   interactionDriverErrorClass,
   interactionDriverFrame,
+  interactionDriverReason,
   parseInteractionDriverDiagnostic,
   redactInteractionDriverMessage,
 } from "@opengeni/contracts";
@@ -140,6 +141,7 @@ export type ErrorCauseAttributes = {
   causeFenceCode?: string;
   causeDriverClass?: string;
   causeDriverFrame?: string;
+  causeDriverReason?: string;
   causeDriverMessage?: string;
   causeAgentCode?: number;
   causeStatus?: number;
@@ -218,6 +220,9 @@ export function projectErrorCauseAttributes(
   const causeDriverFrame = driverDiagnosed
     ? interactionDriverFrame(attributes.causeDriverFrame)
     : null;
+  const causeDriverReason = driverDiagnosed
+    ? interactionDriverReason(attributes.causeDriverReason)
+    : null;
   const causeDriverMessage =
     (driverFailed || causeDriverClass !== null) &&
     typeof attributes.causeDriverMessage === "string" &&
@@ -239,6 +244,7 @@ export function projectErrorCauseAttributes(
       : {}),
     ...(causeDriverClass ? { causeDriverClass } : {}),
     ...(causeDriverFrame ? { causeDriverFrame } : {}),
+    ...(causeDriverReason ? { causeDriverReason } : {}),
     ...(causeDriverMessage ? { causeDriverMessage } : {}),
     ...(typeof causeAgentCode === "number" &&
     Number.isInteger(causeAgentCode) &&
@@ -288,6 +294,7 @@ function classify(error: object, name: string | null): ErrorCauseAttributes {
     if (diagnostic) {
       result.causeDriverClass = diagnostic.errorClass;
       if (diagnostic.frame) result.causeDriverFrame = diagnostic.frame;
+      if (diagnostic.reason) result.causeDriverReason = diagnostic.reason;
     }
     if (code === "driver_failed" || diagnostic) {
       const message = ownValue(interactionError, "message");

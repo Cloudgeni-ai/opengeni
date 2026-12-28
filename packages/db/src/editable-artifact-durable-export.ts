@@ -401,6 +401,11 @@ export class PostgresEditableArtifactDurableExportStore {
             materializationJobId: selectedJobId,
           },
         });
+        // This receipt starts a failed export over when its check runs. Run it
+        // now, not at commit, so the answer already shows the reopened job.
+        await tx.execute(
+          sql`set constraints editable_artifact_idempotency_receipts_projection_guard immediate`,
+        );
         const loaded = await loadJob(tx, request.scope, request.artifactId, selectedJobId, false);
         if (!loaded) throw contractViolation("Inserted materialization job is missing");
         return Object.freeze({

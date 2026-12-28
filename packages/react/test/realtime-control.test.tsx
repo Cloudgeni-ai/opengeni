@@ -531,6 +531,79 @@ describe("ordinary session Codex realtime control", () => {
     expect(capturedContext?.()).toBe("second");
   });
 
+  test("a new call can start right after hanging up, before the server's end arrives", async () => {
+    const realtimeId = "33333333-3333-4333-8333-333333333333";
+    const started: SessionEvent = {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      workspaceId: "11111111-1111-4111-8111-111111111111",
+      sessionId: "22222222-2222-4222-8222-222222222222",
+      sequence: 10,
+      type: "session.realtime.started",
+      payload: {
+        realtimeId,
+        operationId: "44444444-4444-4444-8444-444444444444",
+        model: "gpt-live-1-boulder-alpha",
+        version: 1,
+        connectionEpoch: 1,
+        leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      occurredAt: "2026-07-29T07:00:00.000Z",
+    };
+    const events = [started];
+    const client = {} as OpenGeniClient;
+    const factory: SessionRealtimeControllerFactory = () => {
+      let current = { ...idle, status: "active" as const, realtimeId } as typeof idle;
+      const listeners = new Set<(snapshot: typeof idle) => void>();
+      return {
+        snapshot: () => current,
+        subscribe(listener) {
+          listeners.add(listener);
+          listener(current);
+          return () => listeners.delete(listener);
+        },
+        start: async () => undefined,
+        observeLifecycle: async () => undefined,
+        heartbeat: async () => undefined,
+        flush: async () => undefined,
+        ingestProviderEvent: async () => undefined,
+        retry: async () => undefined,
+        retryAudibleOutput: async () => true,
+        setInputMuted: () => undefined,
+        setOutputMuted: () => undefined,
+        // Ended for the person at once; the server is never told.
+        stop: () => {
+          current = idle;
+          for (const listener of listeners) listener(current);
+          return new Promise<void>(() => undefined);
+        },
+        close: () => undefined,
+      };
+    };
+    let realtime!: ReturnType<typeof useSessionRealtime>;
+    function Harness() {
+      realtime = useSessionRealtime({
+        client,
+        workspaceId: "11111111-1111-4111-8111-111111111111",
+        sessionId: "22222222-2222-4222-8222-222222222222",
+        sessionStatus: "idle",
+        effectiveControl,
+        events,
+        eventsReady: true,
+        codexConnected: true,
+        controllerFactory: factory,
+      });
+      return null;
+    }
+    await act(async () => root.render(<Harness />));
+    for (let attempt = 0; attempt < 20 && realtime.snapshot.status !== "active"; attempt += 1) {
+      await act(async () => await new Promise((resolve) => setTimeout(resolve, 0)));
+    }
+    expect(realtime.lifecycleActive).toBe(true);
+    await act(async () => void realtime.stop());
+    expect(realtime.lifecycleActive).toBe(false);
+    expect(realtime.canStart).toBe(true);
+  });
+
   test("a shared camera shows live in a floating tile whose X stops sharing like the call bar's button", async () => {
     const mediaDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
     Object.defineProperty(navigator, "mediaDevices", {
@@ -1103,10 +1176,14 @@ describe("ordinary session Codex realtime control", () => {
         );
       });
     const note = () => container.querySelector('[data-testid="realtime-audio-flow-issue"]');
+    const notice = () =>
+      container.querySelector("[data-call-open]")?.getAttribute("data-live-notice");
     await render(null);
     expect(note()).toBeNull();
+    expect(notice()).toBeNull();
     await render("no_input_audio");
     expect(note()?.textContent).toBe("No sound from your microphone");
+    expect(notice()).toBe("sound");
     expect(
       container
         .querySelector('[data-testid="realtime-primary-action"]')
@@ -1195,12 +1272,246 @@ describe("ordinary session Codex realtime control", () => {
     ).not.toContain("max-sm:hidden");
   });
 
+  test.each(["split", "settings-only", "context", "none"] as const)(
+    "a call a busy service makes wait says why, once, and its button cancels it (%s)",
+    async (modelMenu) => {
+      const pressed: string[] = [];
+      const render = (snapshot: SessionRealtimeControllerSnapshot) =>
+        act(async () =>
+          root.render(
+            <TooltipProvider>
+              <RealtimeVoiceControl
+                modelMenu={modelMenu}
+                snapshot={snapshot}
+                canStart={false}
+                modelAvailable
+                selectedModel={settingsModel}
+                models={[settingsModel]}
+                onStart={async () => void pressed.push("start")}
+                onStop={async () => void pressed.push("stop")}
+                onRetry={async () => void pressed.push("retry")}
+                onRetryAudibleOutput={async () => undefined}
+                onSetInputMuted={() => undefined}
+                onSetOutputMuted={() => undefined}
+              />
+            </TooltipProvider>,
+          ),
+        );
+      const busy = (
+        reconnectAttempt: number,
+        reconnecting: boolean,
+        retryAt: number | null = null,
+      ) => ({
+        ...idle,
+        status: "recovering" as const,
+        realtimeId: activeMode.id,
+        mode: activeMode,
+        microphone: "active" as const,
+        reconnectAttempt,
+        error: "Hosted voice connection was rejected",
+        failureCode: "rate_limited" as const,
+        busyRetry: { reconnecting, retryAt },
+        diagnostic: {
+          kind: "negotiation_failure" as const,
+          message: "Hosted voice connection was rejected",
+          recoverable: true,
+          connectionGeneration: 1,
+          attempt: reconnectAttempt,
+        },
+      });
+      const button = () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="realtime-primary-action"]')!;
+      const reason = () =>
+        container
+          .querySelector('[data-testid="realtime-busy"]')
+          ?.textContent?.replaceAll("\u00a0", " ");
+
+      await render(busy(1, false));
+      expect(reason()).toBe("Voice calls are busy. Trying again…");
+      expect(button().getAttribute("aria-label")).toBe("Cancel call");
+      const region = container.querySelector('[role="status"]')!;
+      expect(region.textContent).toBe("Voice calls are busy. Trying again…");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      const read: string[] = [];
+      const observer = new MutationObserver(() => read.push(region.textContent ?? ""));
+      observer.observe(region, { childList: true, characterData: true, subtree: true });
+      await render(busy(2, false));
+      // The time left shows, but changing it isn't read out.
+      await render(busy(3, false, Date.now() + 58_000));
+      expect(reason()).toBe("Voice calls are busy. Trying again in about 60 s");
+      await render(busy(4, false, Date.now() + 5_050));
+      expect(reason()).toBe("Voice calls are busy. Trying again in about 10 s");
+      await act(async () => await new Promise((resolve) => setTimeout(resolve, 120)));
+      expect(reason()).toBe("Voice calls are busy. Trying again in about 5 s");
+      await render(busy(4, false, Date.now() - 1));
+      expect(reason()).toBe("Voice calls are busy. Trying again…");
+      expect(read).toEqual([]);
+      observer.disconnect();
+      expect(document.body.textContent).not.toContain("rejected");
+
+      await act(async () => button().click());
+      expect(pressed).toEqual(["stop"]);
+
+      await render(busy(1, true));
+      expect(reason()).toBe("Voice calls are busy. Reconnecting…");
+      await render(busy(1, true, Date.now() + 29_000));
+      expect(reason()).toBe("Voice calls are busy. Reconnecting in about 30 s");
+      expect(button().getAttribute("aria-label")).toBe("End call");
+
+      await render({ ...idle, status: "error", error: "x", failureCode: "rate_limited" });
+      expect(reason()).toBeUndefined();
+      expect(container.textContent).toContain(
+        "Voice calls are busy right now. Try again in a minute.",
+      );
+    },
+  );
+
+  test("a call that is reconnecting says so in words after a moment, and stops when it is back", async () => {
+    const render = async (snapshot: SessionRealtimeControllerSnapshot) =>
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <RealtimeVoiceControl
+              snapshot={snapshot}
+              canStart
+              modelAvailable
+              selectedModel={settingsModel}
+              models={[settingsModel]}
+              onStart={async () => undefined}
+              onStop={async () => undefined}
+              onRetry={async () => undefined}
+              onRetryAudibleOutput={async () => undefined}
+              onSetInputMuted={() => undefined}
+              onSetOutputMuted={() => undefined}
+            />
+          </TooltipProvider>,
+        ),
+      );
+    const wait = async (ms: number) =>
+      await act(async () => await new Promise((resolve) => setTimeout(resolve, ms)));
+    const text = () =>
+      container.querySelector('[data-testid="realtime-reconnecting"]')?.textContent;
+    const live = { ...idle, realtimeId: activeMode.id, mode: activeMode };
+    await render({ ...live, status: "active" });
+    expect(text()).toBeUndefined();
+    await render({ ...live, status: "recovering" });
+    await wait(500);
+    expect(text()).toBeUndefined();
+    await render({ ...live, status: "recovering", reconnectAttempt: 1 });
+    await wait(1_700);
+    expect(text()).toBe("Reconnecting…");
+    // What the stylesheet needs to make room for it in a narrow composer.
+    expect(container.querySelector("[data-reconnecting] .og-realtime-mutes")).not.toBeNull();
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("Reconnecting…");
+    await render({ ...live, status: "active" });
+    expect(text()).toBeUndefined();
+    // The next drop waits its moment again.
+    await render({ ...live, status: "recovering" });
+    expect(text()).toBeUndefined();
+  });
+
+  test.each(["split", "context", "settings-only", "none"] as const)(
+    "while a call reconnects its button hangs up, and trying again is in the menu (%s)",
+    async (modelMenu) => {
+      const pressed: string[] = [];
+      const render = async (microphone: SessionRealtimeControllerSnapshot["microphone"]) =>
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <RealtimeVoiceControl
+                modelMenu={modelMenu}
+                snapshot={{
+                  ...idle,
+                  status: "recovering",
+                  realtimeId: activeMode.id,
+                  mode: activeMode,
+                  microphone,
+                  reconnectAttempt: 1,
+                  diagnostic: {
+                    kind: "reconnect",
+                    message: "The connection was lost",
+                    recoverable: true,
+                    connectionGeneration: 1,
+                    attempt: 1,
+                  },
+                }}
+                canStart
+                modelAvailable
+                selectedModel={settingsModel}
+                models={[settingsModel]}
+                onStart={async () => void pressed.push("start")}
+                onStop={async () => void pressed.push("stop")}
+                onRetry={async () => void pressed.push("retry")}
+                onRetryAudibleOutput={async () => undefined}
+                onSetInputMuted={() => undefined}
+                onSetOutputMuted={() => undefined}
+              />
+            </TooltipProvider>,
+          ),
+        );
+      const button = () =>
+        container.querySelector<HTMLButtonElement>('[data-testid="realtime-primary-action"]')!;
+
+      // `track_ended`: the call looks for another microphone by itself.
+      for (const microphone of ["active", "acquiring", "track_ended"] as const) {
+        await render(microphone);
+        expect(button().getAttribute("aria-label")).toBe("End call");
+        expect(button().hasAttribute("data-ends-call")).toBe(true);
+        // A phone, not a spinner: it must look like what it does.
+        expect(button().querySelector(".lucide-phone-off")).not.toBeNull();
+        expect(button().querySelector(".animate-og-spin")).toBeNull();
+        await act(async () => button().click());
+        expect(pressed.splice(0)).toEqual(["stop"]);
+      }
+
+      // The call waits until the person allows or plugs in a microphone.
+      for (const microphone of [
+        "permission_denied",
+        "device_not_found",
+        "device_unavailable",
+        "acquisition_failed",
+      ] as const) {
+        await render(microphone);
+        expect(button().getAttribute("aria-label")).toBe("Retry voice connection");
+        expect(button().hasAttribute("data-ends-call")).toBe(false);
+        await act(async () => button().click());
+        expect(pressed.splice(0)).toEqual(["retry"]);
+      }
+
+      if (modelMenu === "none") return;
+      await render("active");
+      await act(async () => {
+        if (modelMenu === "context")
+          button().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+        else
+          container
+            .querySelector('[aria-haspopup="menu"]')!
+            .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+      const item = (label: string) =>
+        [...document.body.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-item"]')].find(
+          (node) => node.textContent === label,
+        );
+      expect(item("End call")).toBeDefined();
+      await act(async () => item("Retry connection")!.click());
+      expect(pressed).toEqual(["retry"]);
+    },
+  );
+
   test("a call counts as on (the host hides Stop) only while live or reconnecting", async () => {
     const live = { ...idle, realtimeId: activeMode.id, mode: activeMode };
     expect(realtimeCallLive(idle)).toBe(false);
     expect(realtimeCallLive({ ...idle, status: "starting" })).toBe(false);
     expect(realtimeCallLive({ ...live, status: "active" })).toBe(true);
     expect(realtimeCallLive({ ...live, status: "recovering" })).toBe(true);
+    // Waiting for a busy service: a dropped call is still on, a first one never was.
+    const waiting = { ...live, status: "recovering" as const };
+    expect(realtimeCallLive({ ...waiting, busyRetry: { reconnecting: true, retryAt: null } })).toBe(
+      true,
+    );
+    expect(
+      realtimeCallLive({ ...waiting, busyRetry: { reconnecting: false, retryAt: null } }),
+    ).toBe(false);
     expect(realtimeCallLive({ ...live, status: "stopping" })).toBe(false);
     expect(realtimeCallLive({ ...live, status: "lost_owner" })).toBe(false);
     expect(realtimeCallLive({ ...idle, status: "error" })).toBe(false);
@@ -1749,6 +2060,16 @@ describe("ordinary session Codex realtime control", () => {
         picked: codex,
         models: [model(codex), model(max, { organizationDefault: true })],
       },
+      // A pick the person can't use here doesn't: the workspace's choice starts.
+      {
+        expected: mini,
+        picked: max,
+        models: [
+          model(codex),
+          model(max, { available: false }),
+          model(mini, { workspaceDefault: true }),
+        ],
+      },
     ];
     for (const [index, { expected, models, picked }] of cases.entries()) {
       const workspaceId = `77777777-7777-4777-8777-77777777777${index}`;
@@ -2221,13 +2542,17 @@ describe("ordinary session Codex realtime control", () => {
       "Audio output blocked",
     );
     const resume = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Resume voice audio"]',
+      '[data-testid="realtime-audio-blocked"]',
     );
-    expect(resume?.disabled).toBe(false);
+    expect(resume?.textContent).toBe("Tap to hear replies");
     await act(async () => resume?.click());
     expect(calls).toEqual(["audio"]);
     expect(container.querySelector('button[aria-label="Start voice"]')).toBeNull();
-    expect(container.querySelector('button[aria-label="Resume voice audio"]')).not.toBeNull();
+    // The call is live: the button beside the words still hangs up.
+    const endCall = container.querySelector<HTMLButtonElement>('button[aria-label="End call"]');
+    expect(endCall?.hasAttribute("data-ends-call")).toBe(true);
+    await act(async () => endCall?.click());
+    expect(calls).toEqual(["audio", "stop"]);
   });
 
   test("names the voice action without the model, and a host can name it", async () => {
@@ -2995,7 +3320,7 @@ describe("voice replies in an open chat", () => {
         '[data-testid="realtime-audio-blocked"]',
       );
       expect(prompt?.textContent).toBe("Tap to hear replies");
-      expect(primary()?.getAttribute("aria-label")).toBe("Resume voice audio");
+      expect(primary()?.getAttribute("aria-label")).toBe("End call");
 
       await act(async () => prompt?.click());
       await settle();

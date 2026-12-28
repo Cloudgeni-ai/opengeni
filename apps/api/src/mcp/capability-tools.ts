@@ -212,6 +212,89 @@ function looksLikeMicrosoftDynamicsPage(address: string): boolean {
   }
 }
 
+const capabilityCatalogSearchInput = {
+  query: z4.string().min(1).max(500),
+  limit: z4.number().int().min(1).max(20).optional(),
+};
+
+const capabilityAuthorizationRequestInput = {
+  capabilityId: z4.string().min(1).max(512),
+  rationale: z4.string().min(1).max(2000),
+  connectionId: z4
+    .string()
+    .uuid()
+    .optional()
+    .describe(
+      "When setup.reconnect lists accounts that stopped working: the connectionId of the one to reconnect. The card then reconnects that same account.",
+    ),
+  inputs: z4
+    .record(z4.string().min(1).max(64), z4.string().max(2048))
+    .optional()
+    .describe(
+      "When setup.connectInputs lists values the card asks for: those the person already gave, by id. The card shows them filled in.",
+    ),
+};
+
+const customMcpSetupRequestInput = {
+  name: z4.string().trim().min(1).max(256),
+  endpointUrl: z4
+    .string()
+    .url()
+    .max(2048)
+    .refine((url) => {
+      // An unreadable Dynamics address is answered with what to paste instead.
+      if (microsoftDynamicsMcpEndpoint(url) || microsoftDynamicsAddressProblem(url)) return true;
+      const parsed = new URL(url);
+      return (
+        parsed.protocol === "https:" &&
+        !parsed.username &&
+        !parsed.password &&
+        !parsed.hash &&
+        !parsed.search
+      );
+    }),
+  rationale: z4.string().trim().min(1).max(2000),
+  ownership: z4.enum(["personal", "workspace"]).optional(),
+  mcpSetup: z4
+    .object({
+      name: z4.string().trim().min(1).max(256),
+      endpointUrl: z4.string().url().max(2048),
+      headers: z4
+        .array(
+          z4.union([
+            z4
+              .object({
+                name: z4.string().min(1).max(256),
+                value: z4.string().min(1).max(16_384),
+              })
+              .strict(),
+            z4
+              .object({
+                name: z4.string().min(1).max(256),
+                secret: z4.string().min(1).max(64),
+                prefix: z4.string().max(16_384).optional(),
+                suffix: z4.string().max(16_384).optional(),
+              })
+              .strict(),
+          ]),
+        )
+        .min(1)
+        .max(32),
+      secretFields: z4
+        .array(
+          z4
+            .object({
+              id: z4.string().min(1).max(64),
+              label: z4.string().min(1).max(256),
+            })
+            .strict(),
+        )
+        .max(32),
+    })
+    .strict()
+    .optional(),
+};
+
 export function registerCapabilityDiscoveryTools(
   server: McpServer,
   deps: ApiRouteDeps,
@@ -503,10 +586,7 @@ export function registerCapabilityDiscoveryTools(
     {
       description:
         "Find integrations in the reviewed workspace catalog when the user asks to add one or needed access is missing. Search by integration name or task outcome; names are matched with typo tolerance, and a match with approximate: true matched only by a near spelling. Matches with kind plugin are plugins: bundles of Skills and MCP servers that the person installs for the workspace from the card. Results describe setup status and provide setup.nextAction when human setup can be requested. Use available tools directly for ready candidates. When matches is empty, suggestions lists the closest catalog names: check whether one is what the user meant (or ask) before saying an integration does not exist. This reads metadata only and does not connect or authorize anything.",
-      inputSchema: {
-        query: z4.string().min(1).max(500),
-        limit: z4.number().int().min(1).max(20).optional(),
-      },
+      inputSchema: capabilityCatalogSearchInput,
     },
     async ({ query, limit }) => {
       await authorize();
@@ -647,23 +727,7 @@ export function registerCapabilityDiscoveryTools(
         (secretsSelected
           ? ' For a single password, API key or code for a service with no connector here, ask with a kind: "secret" question in request_human_input instead; you get a saved reference back.'
           : ""),
-      inputSchema: {
-        capabilityId: z4.string().min(1).max(512),
-        rationale: z4.string().min(1).max(2000),
-        connectionId: z4
-          .string()
-          .uuid()
-          .optional()
-          .describe(
-            "When setup.reconnect lists accounts that stopped working: the connectionId of the one to reconnect. The card then reconnects that same account.",
-          ),
-        inputs: z4
-          .record(z4.string().min(1).max(64), z4.string().max(2048))
-          .optional()
-          .describe(
-            "When setup.connectInputs lists values the card asks for: those the person already gave, by id. The card shows them filled in.",
-          ),
-      },
+      inputSchema: capabilityAuthorizationRequestInput,
     },
     async ({ capabilityId, rationale, connectionId, inputs }, extra) => {
       // No values is the same as no inputs.
@@ -953,66 +1017,7 @@ export function registerCapabilityDiscoveryTools(
     {
       description:
         "Prepare a remote HTTPS MCP connection when the person has the missing key. Search the catalog first and reuse available connections. Use only an endpoint supplied by the user or reliable documentation. For API-key or bearer auth, include explicit personal/workspace ownership and the complete non-secret mcpSetup (matching name and endpointUrl, fixed non-secret headers, secret references with any prefix/suffix, and labeled secret fields). The inline card asks only for those secret values; never put credentials in these tool arguments or chat. If you already have the key and delegated connections:read, connections:write and capabilities:manage, use environmentCodemodeClient().sessionRequest with the native /v1/workspaces/site-host/connect/attempts begin/advance lifecycle and the same mcpSetup; supply values only in that protected credential request, not a tool call. No human card is needed for that authorized path. Omit ownership/mcpSetup for a legacy server-review or OAuth setup. Posting this card does not contact or connect the server.",
-      inputSchema: {
-        name: z4.string().trim().min(1).max(256),
-        endpointUrl: z4
-          .string()
-          .url()
-          .max(2048)
-          .refine((url) => {
-            // An unreadable Dynamics address is answered with what to paste instead.
-            if (microsoftDynamicsMcpEndpoint(url) || microsoftDynamicsAddressProblem(url))
-              return true;
-            const parsed = new URL(url);
-            return (
-              parsed.protocol === "https:" &&
-              !parsed.username &&
-              !parsed.password &&
-              !parsed.hash &&
-              !parsed.search
-            );
-          }),
-        rationale: z4.string().trim().min(1).max(2000),
-        ownership: z4.enum(["personal", "workspace"]).optional(),
-        mcpSetup: z4
-          .object({
-            name: z4.string().trim().min(1).max(256),
-            endpointUrl: z4.string().url().max(2048),
-            headers: z4
-              .array(
-                z4.union([
-                  z4
-                    .object({
-                      name: z4.string().min(1).max(256),
-                      value: z4.string().min(1).max(16_384),
-                    })
-                    .strict(),
-                  z4
-                    .object({
-                      name: z4.string().min(1).max(256),
-                      secret: z4.string().min(1).max(64),
-                      prefix: z4.string().max(16_384).optional(),
-                      suffix: z4.string().max(16_384).optional(),
-                    })
-                    .strict(),
-                ]),
-              )
-              .min(1)
-              .max(32),
-            secretFields: z4
-              .array(
-                z4
-                  .object({
-                    id: z4.string().min(1).max(64),
-                    label: z4.string().min(1).max(256),
-                  })
-                  .strict(),
-              )
-              .max(32),
-          })
-          .strict()
-          .optional(),
-      },
+      inputSchema: customMcpSetupRequestInput,
     },
     async ({ name, endpointUrl: suppliedEndpointUrl, rationale, ownership, mcpSetup }) => {
       await authorize();

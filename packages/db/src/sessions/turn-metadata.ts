@@ -688,6 +688,28 @@ export function readWorkerDeathRedispatchMetadata(
   return { kind: "valid", count: raw };
 }
 
+/** Consecutive attempts of a turn whose activity returned without settling it. */
+export const RETURNED_ATTEMPTS_METADATA_KEY = "returnedAttempts";
+
+/**
+ * How many attempts right before `executionGeneration` returned without
+ * settling the turn. A record of any older generation is another episode.
+ */
+export function consecutiveReturnedAttempts(
+  metadata: Record<string, unknown> | null | undefined,
+  executionGeneration: number,
+): number {
+  const value = metadata?.[RETURNED_ATTEMPTS_METADATA_KEY];
+  if (!value || typeof value !== "object") return 0;
+  const recorded = value as { count?: unknown; executionGeneration?: unknown };
+  return recorded.executionGeneration === executionGeneration - 1 &&
+    typeof recorded.count === "number" &&
+    Number.isSafeInteger(recorded.count) &&
+    recorded.count > 0
+    ? recorded.count
+    : 0;
+}
+
 /**
  * The claim's half of the pause-response rule: the candidate resumes the
  * paused turn only if it is an answer recorded for that turn after its

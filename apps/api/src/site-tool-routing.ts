@@ -52,6 +52,8 @@ export type SiteToolAccount = {
   /** The canonical connector the route belongs to. */
   canonicalServerId: string;
   connectionId: string;
+  /** Changes when a different account is connected to the same connection. */
+  connectionGeneration?: number | undefined;
   /** The connection is shared with the workspace rather than the viewer's own. */
   shared?: boolean;
   /** Where a personal login's tool choices are kept: the workspace it was connected from. */
@@ -233,6 +235,7 @@ export async function readSiteToolAccountInventory(
         account,
         canonicalServerId: binding.canonicalServerId,
         connectionId: binding.connectionId,
+        connectionGeneration: binding.connectionAuthorityGeneration,
         shared: binding.subjectScope === "workspace",
         ...(binding.subjectScope === "subject"
           ? { choicesWorkspaceId: binding.originWorkspaceId }
@@ -261,6 +264,7 @@ export async function readSiteToolAccountInventory(
         account: personalGitHub.login,
         canonicalServerId: PERSONAL_GITHUB_TOOLS_SERVER_ID,
         connectionId: personalGitHub.connectionId,
+        connectionGeneration: personalGitHub.connectionAuthorityGeneration,
         shared: false,
       });
   }
@@ -399,6 +403,11 @@ export function routeSiteTool(
         account: own.account,
         canonicalServerId: own.canonicalServerId,
         connectionId: own.connectionId,
+        // Consent compares this with what the person was shown, whichever
+        // identity the call names.
+        ...(own.connectionGeneration === undefined
+          ? {}
+          : { connectionGeneration: own.connectionGeneration }),
         ...(own.shared === undefined ? {} : { shared: own.shared }),
         ...(own.choicesWorkspaceId ? { choicesWorkspaceId: own.choicesWorkspaceId } : {}),
       },

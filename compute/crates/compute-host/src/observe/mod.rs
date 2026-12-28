@@ -17,14 +17,17 @@ use tokio::sync::{mpsc, oneshot};
 use export::Message;
 
 pub mod canary;
+mod ended;
 mod event;
 mod export;
 mod metrics;
 pub(crate) mod notes;
 mod otlp;
+mod refused;
 pub(crate) mod served;
 mod trace;
 
+pub use ended::{CommandsRun, EndedBy};
 pub use event::{Event, Severity, Value, unix_nanos_now};
 pub use export::ExportConfig;
 pub use metrics::{

@@ -153,13 +153,14 @@ export function nangoDriveMetadataUrl(fileId: string): URL {
   return url;
 }
 
-export function nangoDrivePermissionsUrl(fileId: string): URL {
+export function nangoDrivePermissionsUrl(fileId: string, nextPage?: string): URL {
   const url = new URL(`${API}files/${fileId}/permissions`);
   url.searchParams.set("supportsAllDrives", "true");
   url.searchParams.set(
     "fields",
-    "permissions(id,type,role,emailAddress,domain,displayName,allowFileDiscovery,deleted)",
+    "nextPageToken,permissions(id,type,role,emailAddress,domain,displayName,allowFileDiscovery,deleted)",
   );
+  if (nextPage) url.searchParams.set("pageToken", nextPage);
   return url;
 }
 

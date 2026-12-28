@@ -28,6 +28,16 @@ export class SessionControlConflictError extends Error {
   }
 }
 
+/** The session has no goal for the requested goal change. */
+export class SessionGoalNotFoundError extends Error {
+  readonly code = "SESSION_GOAL_NOT_FOUND";
+
+  constructor() {
+    super("this session has no goal");
+    this.name = "SessionGoalNotFoundError";
+  }
+}
+
 export class SessionCommandIdempotencyError extends Error {
   readonly code = "IDEMPOTENCY_KEY_REUSED";
 

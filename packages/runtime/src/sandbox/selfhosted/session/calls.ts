@@ -13,6 +13,7 @@ import {
 } from "@opengeni/agent-proto";
 import type { ShellDialect } from "@opengeni/vaults";
 import { shellDialectFor } from "../../secret-delivery";
+import type { ConnectionCurrent } from "../control-replay";
 import {
   type ControlRpc,
   SelfhostedControlError,
@@ -96,6 +97,7 @@ export class SelfhostedCalls {
   private readonly connectionInstanceId: string;
   private readonly resolveOperationAdmission: SelfhostedSessionDeps["resolveOperationAdmission"];
   private readonly liveConnectionInstance: (() => Promise<string | null>) | undefined;
+  private readonly waitingConnectionInstance: (() => Promise<string | null>) | undefined;
   protected readonly adoptBackgroundCommand:
     | SelfhostedSessionDeps["adoptBackgroundCommand"]
     | undefined;
@@ -180,6 +182,7 @@ export class SelfhostedCalls {
       (resolveAdmission
         ? async () => (await resolveAdmission())?.connectionInstanceId ?? null
         : undefined);
+    this.waitingConnectionInstance = deps.waitingConnectionInstance;
     this.adoptBackgroundCommand = deps.adoptBackgroundCommand;
     const adopt = deps.adoptBackgroundCommand;
     this.abandonCommand =
@@ -285,6 +288,11 @@ export class SelfhostedCalls {
     }
   }
 
+  /** A person's own machine, or null for a compute sandbox. */
+  private connectedMachineId(): string | null {
+    return this.backendId === "selfhosted" ? this.agentId : null;
+  }
+
   protected async admitOperation(
     commandPolicy: boolean,
     noWake = false,
@@ -332,6 +340,7 @@ export class SelfhostedCalls {
         reason: "agent_offline",
         retryable: false,
         agentOffline: true,
+        offlineConnectedMachineId: this.connectedMachineId(),
       });
     }
     if (!connectedMachineWorkspaceRootsEqual(resolved.workspaceRoot, this.workspaceRoot)) {
@@ -448,11 +457,12 @@ export class SelfhostedCalls {
    * ControlRpc). Unknown counts as current. A static session cannot tell. */
   protected connectionCurrentFor(admission: {
     connectionInstanceId: string;
-  }): (() => Promise<boolean>) | undefined {
+  }): ConnectionCurrent | undefined {
     const live = this.liveConnectionInstance;
     if (!live) return undefined;
-    return async () => {
-      const instance = await live().catch(() => null);
+    const waiting = this.waitingConnectionInstance ?? live;
+    return async (options) => {
+      const instance = await (options?.waiting ? waiting : live)().catch(() => null);
       return instance === null || instance === admission.connectionInstanceId;
     };
   }
@@ -580,7 +590,7 @@ export class SelfhostedCalls {
         return res.result;
       }
       const error = res.error
-        ? agentErrorToControlError(res.error, req.requestId)
+        ? agentErrorToControlError(res.error, req.requestId, this.connectedMachineId())
         : agentErrorToControlError(
             {
               code: 7, // ERROR_CODE_PROTOCOL — an empty result is a protocol violation

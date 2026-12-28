@@ -122,6 +122,8 @@ export function chatModelProviderAccountRefusal(error: unknown): ProviderAccount
 export function classifyContextWindowOverflowError(
   error: unknown,
 ): { message: string; code?: string; detail?: string } | null {
+  // A tool's own provider says nothing about the size of the chat's request.
+  if (isFunctionToolProviderFailure(error)) return null;
   const failure = classifyModelProviderFailure(error);
   if (failure?.failureClass !== "context_overflow") return null;
   const message = errorMessage(error);

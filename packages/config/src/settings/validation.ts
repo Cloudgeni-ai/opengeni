@@ -45,7 +45,7 @@ import { computeSettingsIssues } from "./compute-gateway";
 import { parseConnectResultPageTextJson } from "./connect-pages";
 import { DEFAULT_MANAGED_EMAIL_FROM } from "./default-values";
 import { SMTP_DELIVERY_ENV_NAMES, resolveSmtpDeliverySettings } from "./email";
-import { optionalEnvironmentValue, splitCsv } from "./env-values";
+import { environmentValue, optionalEnvironmentValue, splitCsv } from "./env-values";
 import { environmentsEncryptionKeyBytes } from "./environment-access";
 import { parseIntegrationsOauthClientsJson, parseSocialOauthClientsJson } from "./oauth-clients";
 import { validateObjectStorageSettings } from "./object-storage";
@@ -375,7 +375,10 @@ export function validateSettings(
   // The retired MCP-only name must never be ignored silently: a deployment
   // that trusted forwarded addresses would fall back to the transport peer.
   // "0" (the old .env.example value) means the same as the new default.
-  const retiredTrustedProxyHops = source.OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS?.trim();
+  const retiredTrustedProxyHops = environmentValue(
+    "OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS",
+    source,
+  )?.trim();
   if (retiredTrustedProxyHops && retiredTrustedProxyHops !== "0") {
     throw new Error(
       "OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS was renamed to OPENGENI_API_TRUSTED_PROXY_HOPS, which now sets the client address for every API rate limit and auth session; rename the variable",
@@ -761,6 +764,19 @@ export function validateSettings(
   ) {
     throw new Error(
       "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES has no effect without OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true",
+    );
+  }
+  // Only local access is limited to one organization: configured access takes a
+  // host's signed tokens and organization keys, and managed access has sign-ups.
+  if (
+    settings.azureOpenaiDeploymentIdentityEnabled &&
+    settings.productAccessMode !== "local" &&
+    !settings.azureOpenaiDeploymentIdentityAllowedResources
+  ) {
+    throw new Error(
+      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true needs OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES when more than one organization can connect " +
+        `(OPENGENI_PRODUCT_ACCESS_MODE=${settings.productAccessMode}). Set it to the Azure OpenAI resource names organizations may use as this deployment's identity, separated by commas (contoso-ai for contoso-ai.openai.azure.com), ` +
+        "or to * to let every organization use every resource the identity can reach",
     );
   }
   // The Modal token is a both-or-neither pair regardless of the active backend

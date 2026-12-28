@@ -41,7 +41,7 @@ pub fn claim_inherited_fd(fd: RawFd) -> std::io::Result<OwnedFd> {
 #[cfg(test)]
 mod tests {
     use std::io::{Read as _, Write as _};
-    use std::os::fd::IntoRawFd as _;
+    use std::os::fd::{AsRawFd as _, IntoRawFd as _};
 
     use super::*;
 
@@ -79,10 +79,14 @@ mod tests {
     #[test]
     fn a_closed_descriptor_is_refused() {
         let (reader, writer) = pipe();
-        let raw = writer.into_raw_fd();
+        // New descriptors take the lowest free number. A high one stays closed
+        // instead of being reused by a test running at the same time.
+        // SAFETY: duplicates a descriptor this test owns.
+        let raw = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 200) };
+        assert!(raw >= 200);
         drop(claim_inherited_fd(raw).unwrap());
         assert!(claim_inherited_fd(raw).is_err());
         assert!(claim_inherited_fd(-1).is_err());
-        drop(reader);
+        drop((reader, writer));
     }
 }

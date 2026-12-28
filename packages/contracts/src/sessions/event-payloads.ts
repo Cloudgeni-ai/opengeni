@@ -15,6 +15,8 @@ export const ToolAuthNeededPayload = /* @__PURE__ */ defineSchema(() =>
       canonicalServerId: z.string().min(1).optional(),
       /** Scope of the exact failed account, not the canonical catalog default. */
       connectionSubjectScope: z.enum(["workspace", "subject"]).optional(),
+      /** The failed account as people know it (its email address), for the card. */
+      accountLabel: z.string().min(1).optional(),
       toolName: z.string().min(1).nullable().optional(),
       providerDomain: primitives.nonEmptyString,
       provider: z.string().min(1).max(128).optional(),

@@ -5,7 +5,6 @@ import {
   bindConnectorDocumentDestination,
   connectorDestinationDocumentAuthority,
   connectorDocumentDestinationCollectionId,
-  resolveConnectorDocumentDestination,
 } from "../src/connector-destinations";
 
 const accountId = "00000000-0000-4000-8000-000000000156";
@@ -38,44 +37,6 @@ describe("connector document destinations", () => {
       });
     },
   );
-
-  test("fails closed on mismatched tenant, workspace, and personal subjects", () => {
-    const personal = bindConnectorDocumentDestination(
-      { authorityKind: "personal", collectionId: null },
-      { accountId, workspaceId, initiatingSubjectId: subjectId },
-    );
-    expect(() =>
-      resolveConnectorDocumentDestination(personal, {
-        accountId: "00000000-0000-4000-8000-000000000999",
-        workspaceId,
-        connectionSubjectId: subjectId,
-      }),
-    ).toThrow("organization authority mismatch");
-    expect(() =>
-      resolveConnectorDocumentDestination(personal, {
-        accountId,
-        workspaceId: "00000000-0000-4000-8000-000000000998",
-        connectionSubjectId: subjectId,
-      }),
-    ).toThrow("workspace authority mismatch");
-    expect(() =>
-      resolveConnectorDocumentDestination(personal, {
-        accountId,
-        workspaceId,
-        connectionSubjectId: "user:other",
-      }),
-    ).toThrow("personal authority mismatch");
-  });
-
-  test("defaults missing legacy config to the current workspace without collection authority", () => {
-    expect(resolveConnectorDocumentDestination(undefined, { accountId, workspaceId })).toEqual({
-      authorityKind: "workspace",
-      authorityAccountId: accountId,
-      authorityWorkspaceId: workspaceId,
-      authoritySubjectId: null,
-      collectionId: null,
-    });
-  });
 
   test("keeps optional collection organization separate from document authority", () => {
     const collectionId = "00000000-0000-4000-8000-000000000158";

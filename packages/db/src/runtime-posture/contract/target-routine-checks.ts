@@ -34,6 +34,7 @@ import {
   PERSONAL_GITHUB_REPOSITORY_AUTHORITY_TABLES,
   PREFERENCE_KNOWLEDGE_PROPOSAL_AUTHORITY_TABLES,
   PREFERENCE_KNOWLEDGE_PROPOSAL_ROUTINE,
+  RETIRING_SCOPED_KNOWLEDGE_ROUTINES,
   RETIRING_SUBSCRIPTION_TARGET_ROUTINES,
   RETIRING_VARIABLE_SET_ROUTINES,
   SCOPED_COMPUTE_AUTHORITY_ROUTINES,
@@ -72,6 +73,7 @@ export function checkTargetRoutines({
   violations,
   retiringSubscriptionPresent,
   retiringVariableSetsPresent,
+  retiringScopedKnowledgePresent,
   expectedRole,
   targetSchema,
   targetSchemaCapabilityRoutines,
@@ -131,6 +133,12 @@ export function checkTargetRoutines({
       matches.length === 0 &&
       !retiringSubscriptionPresent &&
       RETIRING_SUBSCRIPTION_TARGET_ROUTINES.has(expectedRoutine)
+    )
+      continue;
+    if (
+      matches.length === 0 &&
+      !retiringScopedKnowledgePresent &&
+      RETIRING_SCOPED_KNOWLEDGE_ROUTINES.has(expectedRoutine)
     )
       continue;
     if (matches.length !== 1) {

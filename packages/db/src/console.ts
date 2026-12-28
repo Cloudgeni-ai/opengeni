@@ -11,7 +11,9 @@
  * - only workspaces marked in `organization_managed_workspaces`;
  * - only root sessions that are shared, or private to an end user of the
  *   product (`external_user:` owner). A private ("Only me") chat of an
- *   Opengeni account is never selected, in any workspace;
+ *   Opengeni account is never selected, in any workspace, and neither is a
+ *   private Slack conversation (a direct message with the bot), which is
+ *   stored as a shared session but belongs to one person;
  * - nothing at all when the review level is `off`, and no content (title,
  *   messages, comments, events) when it is `metadata`.
  *
@@ -33,11 +35,21 @@ import { fromPostgresLosslessText } from "./lossless-json";
 /**
  * The private-visibility predicate every Console session read uses. Site
  * conversations are excluded: a visitor's Site chat is theirs alone, even when
- * it is stored as workspace-shared.
+ * it is stored as workspace-shared. So is an Opengeni account's private Slack
+ * conversation, whose privacy lives on `slack_interactions`: those rows are
+ * readable only in their own workspace's RLS scope, so every read using this
+ * must have scoped itself to the session's workspace first.
  */
 export const CONSOLE_REVIEWABLE_SESSION_SQL = (alias: string): SQL =>
   sql.raw(
-    `(${alias}.site_access_root_id is null and (${alias}.visibility = 'workspace_shared' or (${alias}.visibility = 'user_private' and ${alias}.owner_subject_id like 'external_user:%')))`,
+    `(${alias}.site_access_root_id is null and (${alias}.visibility = 'workspace_shared' or (${alias}.visibility = 'user_private' and ${alias}.owner_subject_id like 'external_user:%'))
+      and not exists (
+        select 1 from slack_interactions private_slack
+        where private_slack.workspace_id = ${alias}.workspace_id
+          and private_slack.session_reservation_id = ${alias}.root_session_id
+          and private_slack.visibility = 'private'
+          and coalesce(private_slack.owning_subject_id, '') not like 'external_user:%'
+      ))`,
   );
 
 /** Metered spend of a ledger row, in micro-USD (the credit the organization was charged). */

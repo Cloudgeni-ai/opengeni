@@ -154,6 +154,7 @@ export function maybeInstallLazyToolTransport(
           ...(route.kind ? { kind: route.kind } : {}),
           ...(route.providerDomain ? { providerDomain: route.providerDomain } : {}),
           ...(route.defaultAccount ? { isDefault: route.defaultAccount === route.model } : {}),
+          missingAccess: (name) => server.missingToolAccess(name),
         };
         for (const name of server.modelToolNames()) accounts.set(name, account);
       }

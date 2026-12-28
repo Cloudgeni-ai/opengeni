@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
+import type { WorkspaceArtifactViewer } from "./workspace-artifacts";
 
 /**
  * Apps installed or upgraded from a package (migration 1669,
@@ -161,14 +162,15 @@ export async function relinkAppPackageSkill(
 
 /**
  * Apps installed from a package that the viewer can see (every workspace app
- * plus their own Only me ones; a null subject sees workspace apps only),
- * including ones installed before installs were recorded, with their latest
- * saved state not yet gone back to. At most 500, most recently changed first.
+ * plus their own Only me ones; without a private subject workspace apps
+ * only), including ones installed before installs were recorded, with their
+ * latest saved state not yet gone back to. At most 500, most recently changed
+ * first.
  */
 export async function listAppPackageInstalls(
   db: Database,
   workspaceId: string,
-  viewer: { subjectId: string | null },
+  viewer: WorkspaceArtifactViewer,
 ): Promise<AppPackageInstallListing[]> {
   return await withWorkspaceRls(db, workspaceId, async (tx) => {
     const rows = await rawRows<
@@ -197,7 +199,8 @@ export async function listAppPackageInstalls(
         where a.workspace_id = ${workspaceId}::uuid
           and (i.artifact_id is not null or a.package_id is not null)
           and (a.visibility = 'workspace_shared'
-            or (${viewer.subjectId}::text is not null and a.owner_subject_id = ${viewer.subjectId}::text))
+            or (${viewer.privateSubject}::text is not null
+              and a.owner_subject_id = ${viewer.privateSubject}::text))
         order by a.updated_at desc, a.id desc
         limit 500`,
     );

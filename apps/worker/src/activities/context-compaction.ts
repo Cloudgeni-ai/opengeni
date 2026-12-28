@@ -3,10 +3,12 @@ import { readReasoningConfiguration } from "@opengeni/codex";
 import {
   applyContextCompaction,
   getFiles,
+  openAgentTasksItem,
   readActiveSessionHistory,
   recordSkippedContextCompaction,
   recordStartedContextCompaction,
   type Database,
+  type HistoryImageNote,
 } from "@opengeni/db";
 import {
   EmptyCompactionSummaryError,
@@ -58,7 +60,10 @@ import {
   withAttachmentOccurrence,
   type AttachmentOccurrence,
 } from "./run-input";
-import { historyImagesToOmitForTurn } from "./retained-screenshots/history-omission";
+import {
+  historyImageOmission,
+  type HistoryImageOmission,
+} from "./retained-screenshots/history-omission";
 import { TurnAttemptFencedError } from "./turn-attempt-fenced";
 import {
   compactionTrimFallbackReason,
@@ -296,7 +301,7 @@ export async function maybeCompactContext(
     /** Materialize retained screenshot receipts only in the attempt-local model view. */
     materializeHistory?: (
       items: CompactionItem[],
-      options: { historyImagesToOmit: number },
+      options: { historyImages: HistoryImageOmission },
     ) => Promise<CompactionItem[]>;
     /** Turn-scoped attachment/modality view; canonical persisted rows stay untouched. */
     projectModelInput?: (items: CompactionItem[]) => Promise<CompactionItem[]>;
@@ -418,10 +423,13 @@ export async function maybeCompactContext(
   // references array. Use that identity, not text or a file id: two copies
   // of the very same paste may have different admissions.
   const attachmentSources = new Map<unknown, AttachmentOccurrence>();
+  // A kept step stays as it was sent, its stored image notes included.
+  const imageNotes = new Map<unknown, HistoryImageNote>();
   for (const row of active) {
     for (const item of projectRejectedProviderArtifacts([row])) {
       canonicalItems.push(item as CompactionItem);
       canonicalTurnIds.push(row.turnId ?? null);
+      if (row.imageNote) imageNotes.set(item, row.imageNote);
       const refs = item[MODEL_ATTACHMENT_REFS_FIELD];
       // A portable rebuild joins many superseded epochs, potentially far
       // more than one transport budget. Allocate once for the checkpoint
@@ -436,8 +444,8 @@ export async function maybeCompactContext(
     }
   }
   // Computed once: projection runs again for every retained message and fit.
-  const historyImagesToOmit = historyImagesToOmitForTurn(active, undefined, scope.turnId);
-  const projectForWire = async (canonical: CompactionItem[]): Promise<CompactionItem[]> => {
+  const historyImages = historyImageOmission(active, scope.turnId);
+  const projectForWire: WireProjector = async (canonical, projection) => {
     const input = options.projectModelInput
       ? canonical.map((item) => {
           const row = attachmentSources.get(item[MODEL_ATTACHMENT_REFS_FIELD]);
@@ -446,7 +454,10 @@ export async function maybeCompactContext(
       : canonical;
     const materialized = options.materializeHistory
       ? // The turn's requests omit the same images, so this one reads their cache.
-        await options.materializeHistory(input, { historyImagesToOmit })
+        await options.materializeHistory(input, {
+          // A replacement is a new history: only stored notes still apply to it.
+          historyImages: projection?.replacement ? { ...historyImages, omit: 0 } : historyImages,
+        })
       : input;
     return sanitizeHistoryItemsForModel(
       options.projectModelInput ? await options.projectModelInput(materialized) : materialized,
@@ -574,7 +585,13 @@ export async function maybeCompactContext(
     items,
     decision,
     summarize,
-    { ...options, inputRecoveryPayload: recoveryPayload, portableModelSwitch, attachmentSources },
+    {
+      ...options,
+      inputRecoveryPayload: recoveryPayload,
+      portableModelSwitch,
+      attachmentSources,
+      imageNotes,
+    },
     projectForWire,
   );
   if (portableModelSwitch && !outcome.compacted) {
@@ -587,6 +604,12 @@ export async function maybeCompactContext(
   }
   return prependCompactionEvents(started.events, outcome);
 }
+
+/** The model's view of canonical items; `replacement` marks a history a checkpoint would install. */
+type WireProjector = (
+  canonical: CompactionItem[],
+  projection?: { replacement: boolean },
+) => Promise<CompactionItem[]>;
 
 type SummarizedCheckpoint = {
   summaryBody: string;
@@ -633,7 +656,13 @@ async function summarizeTranscriptInBoundedRequests(
       ...(summaryBody === undefined ? [] : [buildSummaryItem(summaryBody)]),
       ...(await projectForWire(items.slice(from, end))),
     ];
-    if (!summarize.measureInputBytes) return prepareCompactionPromptInput(history, trimTo);
+    if (!summarize.measureInputBytes) {
+      return prepareCompactionPromptInput(
+        history,
+        trimTo,
+        settings.modelToolOutputTruncationTokens,
+      );
+    }
     const input = buildCompactionPromptInput(
       omitOpaqueArtifactsFromPortableCompactionHistory(history),
     );
@@ -899,7 +928,10 @@ async function compactContextRemoteV2(
     },
   );
   const replacementHistory = replacement.history;
-  const estimatedTokensAfter = estimateTokens(await projectForWire(replacementHistory));
+  const openTasks = await openAgentTasksItem(db, scope);
+  const estimatedTokensAfter = estimateTokens(
+    await projectForWire([...replacementHistory, ...(openTasks ? [openTasks] : [])]),
+  );
   const replacementFingerprint = compactionReplacementFingerprint(replacementHistory);
   const summaryIndex =
     replacementHistory.length -
@@ -921,9 +953,10 @@ async function compactContextRemoteV2(
     attachmentSources: options.attachmentSources,
     replacementItems: replacementHistory.slice(0, summaryIndex),
     replacementTurnIds: replacement.turnIds.slice(0, summaryIndex),
-    ...(replacementHistory.length > summaryIndex + 1
-      ? { trailingItems: replacementHistory.slice(summaryIndex + 1) }
-      : {}),
+    trailingItems: [
+      ...replacementHistory.slice(summaryIndex + 1),
+      ...(openTasks ? [openTasks] : []),
+    ],
     summaryItem: tailItem as Record<string, unknown>,
     ...(options.clearRequestedCompaction ? { clearRequestedCompaction: true } : {}),
     ...foldedAgentPromptRevision(canonicalItems, options.agentPrompt),
@@ -1006,11 +1039,12 @@ async function compactContextPortable(
     inputRecoveryPayload?: CompactionInputRecoveryPayload;
     /** Rebuilding a Codex remote_v2 chat's context from its stored transcript. */
     portableModelSwitch?: boolean;
+    imageNotes: ReadonlyMap<unknown, HistoryImageNote>;
     agentPrompt?: AgentPromptCompaction;
     cancellationSignal?: AbortSignal;
     observability?: CompactionObservability;
   },
-  projectForWire: (items: CompactionItem[]) => Promise<CompactionItem[]>,
+  projectForWire: WireProjector,
 ): Promise<MaybeCompactResult> {
   const estimatedTokensBefore = estimateTokens(items);
   const prefixTokens = Math.max(0, Math.ceil(summarize.estimatePrefixTokens?.() ?? 0));
@@ -1106,9 +1140,16 @@ async function compactContextPortable(
     const reason = compactionTrimFallbackReason(error, options.cancellationSignal);
     if (!reason) throw error;
     fallback = { reason, error };
-    summarizedItems = canonicalItems;
-    deferredItems = [];
+    // A size recovery still never drops the newest step: the model hasn't seen
+    // its results.
+    const cut = options.requestSizeRecovery
+      ? (compactionPrefixCuts(canonicalItems).at(-1) ?? canonicalItems.length)
+      : canonicalItems.length;
+    summarizedItems = canonicalItems.slice(0, cut);
+    deferredItems = canonicalItems.slice(cut);
   }
+  const openTasks = await openAgentTasksItem(db, scope);
+  const afterCheckpoint = [...(openTasks ? [openTasks] : []), ...deferredItems];
   const retainedTokens = await retentionTokenCounts(canonicalItems, projectForWire);
   const retainedItemTokens = (item: CompactionItem) =>
     retainedTokens.get(item) ?? estimateTokens([item]);
@@ -1122,6 +1163,7 @@ async function compactContextPortable(
       summarized
         ? buildSummaryItem(summarized.summaryBody)
         : buildTrimmedContextCheckpointItem(summarizedItems, turnContext),
+      ...(openTasks ? [openTasks] : []),
     ]);
     const retainedBudget = Math.min(
       outputReserve,
@@ -1144,7 +1186,9 @@ async function compactContextPortable(
           uploadTimes,
           turnContext,
         );
-    const tokensAfter = estimateTokens(await projectForWire([...built.history, ...deferredItems]));
+    const tokensAfter = estimateTokens(
+      await projectForWire([...built.history, ...afterCheckpoint], { replacement: true }),
+    );
     return { replacement: built, estimatedTokensAfter: tokensAfter };
   };
   let { replacement, estimatedTokensAfter } = await buildReplacement();
@@ -1231,8 +1275,11 @@ async function compactContextPortable(
     attachmentSources: options.attachmentSources,
     replacementItems: replacementHistory.slice(0, summaryIndex),
     replacementTurnIds: replacement.turnIds.slice(0, summaryIndex),
-    ...(replacementHistory.length > summaryIndex + 1 || deferredItems.length > 0
-      ? { trailingItems: [...replacementHistory.slice(summaryIndex + 1), ...deferredItems] }
+    ...(replacementHistory.length > summaryIndex + 1 || afterCheckpoint.length > 0
+      ? {
+          trailingItems: [...replacementHistory.slice(summaryIndex + 1), ...afterCheckpoint],
+          imageNotes: options.imageNotes,
+        }
       : {}),
     summaryItem: summaryItem as Record<string, unknown>,
     ...(options.clearRequestedCompaction ? { clearRequestedCompaction: true } : {}),
@@ -1348,7 +1395,11 @@ export async function summarizeWithCodexOverflowTrimming(
   );
   const prefixTokens = Math.max(0, Math.ceil(summarize.estimatePrefixTokens?.() ?? 0));
   const initialBudget = Math.max(0, structuralBudget - prefixTokens);
-  let preparation = prepareCompactionPromptInput(activeHistory, initialBudget);
+  let preparation = prepareCompactionPromptInput(
+    activeHistory,
+    initialBudget,
+    settings.modelToolOutputTruncationTokens,
+  );
   // A checkpoint prompt without source history cannot summarize that history.
   // Do not let a plausible-sounding reply replace durable active context.
   const requireHistory = () => {
@@ -1377,7 +1428,11 @@ export async function summarizeWithCodexOverflowTrimming(
     const retryBudget = Math.floor(
       Math.min(initialBudget * 0.4, preparation.estimatedInputTokens * 0.4),
     );
-    preparation = prepareCompactionPromptInput(activeHistory, retryBudget);
+    preparation = prepareCompactionPromptInput(
+      activeHistory,
+      retryBudget,
+      settings.modelToolOutputTruncationTokens,
+    );
     requireHistory();
     return {
       summaryBody: await summarize(settings, preparation.input),

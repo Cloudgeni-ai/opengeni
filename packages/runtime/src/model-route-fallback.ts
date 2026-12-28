@@ -65,6 +65,9 @@ type Attempt = { route: ModelRoute };
 /** A probe this turn claimed and has not settled yet. */
 type InFlightProbe = { settled: Promise<void>; settle: () => void };
 
+/** The probes one call holds, by route. */
+type ClaimedProbes = Map<string, InFlightProbe>;
+
 /**
  * One turn's route fallback: the chosen route first, then the eligible
  * fallback routes in order. Shared by every model call of the turn (the
@@ -121,7 +124,7 @@ export class ModelRouteFallback {
     onRoute?: (route: ModelRoute) => void,
   ): Promise<T> {
     let refusal: unknown;
-    const claimed = new Set<string>();
+    const claimed: ClaimedProbes = new Map();
     try {
       for (const { route } of await this.attempts(claimed)) {
         onRoute?.(route);
@@ -163,7 +166,7 @@ export class ModelRouteFallback {
     onRoute?: (route: ModelRoute) => void,
   ): AsyncIterable<E> {
     let refusal: unknown;
-    const claimed = new Set<string>();
+    const claimed: ClaimedProbes = new Map();
     try {
       for (const { route } of await this.attempts(claimed)) {
         onRoute?.(route);
@@ -219,7 +222,7 @@ export class ModelRouteFallback {
    * claims are added to `claimed`, and the caller settles each one as soon
    * as its outcome is known (or once the call no longer needs it).
    */
-  async attempts(claimed: Set<string> = new Set()): Promise<Attempt[]> {
+  async attempts(claimed: ClaimedProbes = new Map()): Promise<Attempt[]> {
     await this.load();
     const usable: Attempt[] = [];
     const skipped: Attempt[] = [];
@@ -309,26 +312,30 @@ export class ModelRouteFallback {
     }
   }
 
-  private startProbe(routeId: string, claimed: Set<string>): void {
+  private startProbe(routeId: string, claimed: ClaimedProbes): void {
     let settle!: () => void;
     const settled = new Promise<void>((resolve) => {
       settle = resolve;
     });
-    this.probes.set(routeId, { settled, settle });
-    claimed.add(routeId);
+    const probe = { settled, settle };
+    this.probes.set(routeId, probe);
+    claimed.set(routeId, probe);
   }
 
   /** The probe of `routeId` the call claimed has its outcome (or will not be sent). */
-  private settleProbe(routeId: string, claimed: Set<string>): void {
-    if (!claimed.delete(routeId)) return;
-    const probe = this.probes.get(routeId);
-    this.probes.delete(routeId);
-    probe?.settle();
+  private settleProbe(routeId: string, claimed: ClaimedProbes): void {
+    const probe = claimed.get(routeId);
+    if (!probe) return;
+    claimed.delete(routeId);
+    // Two calls can claim the same route when their claims overlap; each
+    // settles its own probe, and never removes the other's.
+    if (this.probes.get(routeId) === probe) this.probes.delete(routeId);
+    probe.settle();
   }
 
   /** Every probe the call still holds: it was served, or it ended. */
-  private settleProbes(claimed: Set<string>): void {
-    for (const routeId of [...claimed]) this.settleProbe(routeId, claimed);
+  private settleProbes(claimed: ClaimedProbes): void {
+    for (const routeId of [...claimed.keys()]) this.settleProbe(routeId, claimed);
   }
 }
 

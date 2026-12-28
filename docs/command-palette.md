@@ -266,7 +266,7 @@ re-vendored `@opengeni/{sdk,react}` at `5762d58` via PR **#22** (merged at
   `chat-composer-palette.test.tsx` (end-to-end composer UX incl. the
   click-dispatch and ArrowDown+Enter cases).
 - Contracts: `packages/contracts/test/contracts.test.ts` covers
-  `ClearSessionContextRequest` and the `isClearedRunStateBlob` sentinel.
+  `ClearSessionContextRequest`.
 - SDK: `packages/sdk/test/client.test.ts` covers `clearSessionContext` /
   `compactSessionContext` (path, body, confirm).
 - Runtime: `runtime.test.ts` + `context-compaction.test.ts` cover the cleared-

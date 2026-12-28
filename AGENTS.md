@@ -72,7 +72,7 @@ These need no Temporal, NATS, Postgres, sandbox or model credentials. For one fi
 ### Model request changes
 
 Preserve the prompt-cache prefix: each successive request must repeat the previous request byte for byte and only append; never change text an earlier request already sent.
-Omitting, trimming or re-rendering history an earlier request sent is allowed only where the cache is already lost: at compaction, or after an idle gap longer than the provider's cache lifetime.
+Omitting, trimming or re-rendering history an earlier request sent is allowed only where the cache is already lost, at compaction or after an idle gap longer than the provider's cache lifetime, or where the request can't be sent at all: older images become stored notes when it is too large in bytes (`image_note` in [`docs/context-compaction.md`](docs/context-compaction.md#claude-request-bytes-and-image-heavy-recovery)).
 Cover model request changes in `apps/worker/test/prompt-prefix-invariant.test.ts`.
 Its transitions run on a history with screenshots (some already omitted after an idle gap), large text tool output and model reasoning; when a change handles another kind of history item, add that item to the fixture's history.
 In the PR description, state what the model sees differently and what that means for the prompt cache.

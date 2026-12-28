@@ -21,6 +21,24 @@ import type { PgTransactionConfig } from "drizzle-orm/pg-core";
  * values. One that reads a search text, or a date window whose size decides
  * between two indexes, needs its values to plan and must stay out.
  */
-export type PlanFamily = "session-list" | "agent-step";
+export type PlanFamily =
+  | "session-list"
+  | "agent-step"
+  /** Reads of a chat, its access or its running turn, every row found by id. */
+  | "session-read"
+  /** What chats hear of their agent tasks: few rows by id, under dear policies. */
+  | "agent-tasks"
+  /** The integrations installed in a workspace: a dozen tables, dear to plan. */
+  | "integration-list";
 
-export type RlsTransactionConfig = PgTransactionConfig & { planFamily?: PlanFamily };
+export type RlsTransactionConfig = PgTransactionConfig & {
+  planFamily?: PlanFamily;
+  /**
+   * The callback only reads, a few rows by their keys, and nothing it does
+   * depends on having the transaction to itself: no settings, no locks, no
+   * savepoints. A read others would have to wait for stays out. Inside
+   * `withSharedReads` it may then share one with other such reads of the same
+   * scope (see database/shared-reads.ts).
+   */
+  sharedRead?: boolean;
+};

@@ -119,6 +119,8 @@ export class OpenGeniSlackBotClient extends SlackBotHistory {
     text: string;
     blocks?: SlackMessageBlock[];
     requireActiveNonSharedChannel?: boolean;
+    /** Lets a retry whose content changed finish the post an earlier attempt began. */
+    acceptChangedContent?: boolean;
     /** A bot chat's own name and picture, from {@link sessionIdentity}. */
     identity?: SlackBotPostIdentity;
   }) {
@@ -158,6 +160,7 @@ export class OpenGeniSlackBotClient extends SlackBotHistory {
         targetKind,
         targetId,
         requestDigest,
+        ...(input.acceptChangedContent ? { acceptChangedContent: true } : {}),
         claimHolderId,
         claimLeaseMs: SLACK_POST_CLAIM_LEASE_MS,
       });
@@ -180,7 +183,8 @@ export class OpenGeniSlackBotClient extends SlackBotHistory {
           operationId: input.operationId,
           channelId,
           ...(input.threadTimestamp ? { threadTimestamp: input.threadTimestamp } : {}),
-          text: input.text,
+          // Content that changed since then says nothing about the post Slack has.
+          ...(claim.operation.requestDigest === requestDigest ? { text: input.text } : {}),
         });
         const completed = await completeSlackBotPostOperation(this.db, {
           accountId: this.context.accountId,
@@ -577,7 +581,7 @@ export class OpenGeniSlackBotClient extends SlackBotHistory {
     operationId: string;
     channelId: string;
     threadTimestamp?: string;
-    text: string;
+    text?: string;
   }): Promise<{ timestamp: string }> {
     const method = input.threadTimestamp ? "conversations.replies" : "conversations.history";
     const headers = await this.headersFor("message.post");
@@ -602,7 +606,10 @@ export class OpenGeniSlackBotClient extends SlackBotHistory {
         const threadMatches = input.threadTimestamp
           ? threadTimestamp === input.threadTimestamp
           : !threadTimestamp || threadTimestamp === timestamp;
-        if (slackString(message.text) !== input.text || !threadMatches) {
+        if (
+          (input.text !== undefined && slackString(message.text) !== input.text) ||
+          !threadMatches
+        ) {
           throw new SlackBotProviderError("post_reconciliation_mismatch");
         }
         if (matchedTimestamp && matchedTimestamp !== timestamp) {

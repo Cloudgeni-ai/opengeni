@@ -24,6 +24,7 @@ import {
   buildCreateParams,
   mapItemFields,
   planFileChanges,
+  renamesSaved,
   toProviderItemMeta,
 } from "./mapping";
 import {
@@ -394,6 +395,7 @@ export function createOnePasswordVaultProvider(
       const itemId = write.externalItemId;
       forgetItem(ctx, externalVaultId, itemId);
       let saved: SdkItem;
+      let before: SdkItem;
       for (let attempt = 0; ; attempt += 1) {
         const current = await call(ctx, "read", "itemsGet", (client) =>
           client.items.get(externalVaultId, itemId),
@@ -408,6 +410,7 @@ export function createOnePasswordVaultProvider(
             `1Password item "${current.title}" changed (version ${current.version}, expected ${write.expectedVersion}); reload and retry`,
           );
         }
+        before = current;
         const next = applyWrite(current, write);
         // Checked before anything is sent.
         planFileChanges(next, write);
@@ -426,6 +429,12 @@ export function createOnePasswordVaultProvider(
         } finally {
           forgetItem(ctx, externalVaultId, itemId);
         }
+      }
+      if (!renamesSaved(before, saved, write)) {
+        throw new VaultProviderError(
+          "provider_outcome_unknown",
+          "1Password saved the item but kept a renamed field's old name; check the item before trying again",
+        );
       }
       const changes = planFileChanges(saved, write);
       try {

@@ -138,22 +138,6 @@ export const ListWorkspaceWebhooksResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type ListWorkspaceWebhooksResponse = z.infer<typeof ListWorkspaceWebhooksResponse>;
 
-/**
- * Organization webhooks fan out session and recording events; usage and agent
- * call events are per-workspace.
- */
-export const OrganizationWebhookEventType = WorkspaceWebhookEventType.exclude([
-  "usage.threshold_reached",
-  "usage.exhausted",
-  "usage.period_reset",
-  "session.agentCall.ringing",
-  "session.agentCall.settled",
-  "app.record.added",
-  "app.record.changed",
-  "app.record.removed",
-  "app.sql.changed",
-]);
-export type OrganizationWebhookEventType = z.infer<typeof OrganizationWebhookEventType>;
 const OrganizationEventTypes = /* @__PURE__ */ defineSchema(() =>
   z
     .array(WorkspaceWebhookEventType)

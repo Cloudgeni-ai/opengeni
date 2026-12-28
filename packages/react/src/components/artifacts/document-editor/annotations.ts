@@ -1,10 +1,11 @@
 import type { CSSProperties } from "react";
+import { displayFontFamily } from "./display-style";
 import type { DocumentProjectionTextStyle } from "./types";
 import type { DocumentViewParagraph } from "./view-model";
 
 export function toRunStyle(style: DocumentProjectionTextStyle): CSSProperties {
   return {
-    fontFamily: style.fontFamily,
+    fontFamily: displayFontFamily(style.fontFamily),
     fontSize: style.fontSizePt ? `${style.fontSizePt}pt` : undefined,
     color: style.color,
     fontWeight: style.bold ? 700 : undefined,

@@ -108,18 +108,6 @@ export const SessionBackgroundCommand = /* @__PURE__ */ defineSchema(() =>
 
 export type SessionBackgroundCommand = z.infer<typeof SessionBackgroundCommand>;
 
-export const CommandReadInput = /* @__PURE__ */ (() =>
-  z
-    .object({
-      commandId: primitives.uuid,
-      cursor: z.string().max(128).optional(),
-      waitSeconds: z.number().int().min(0).max(50).optional(),
-      maxOutputBytes: z.number().int().min(4).max(65_536).optional(),
-    })
-    .strict())();
-
-export type CommandReadInput = z.infer<typeof CommandReadInput>;
-
 export const CommandReadResult = /* @__PURE__ */ (() =>
   z
     .object({

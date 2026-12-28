@@ -215,7 +215,11 @@ export async function settleCoreSubscriptionRefusal(
       const settled = await failOverCoreSubscriptionTurn(
         deps,
         core,
-        { kind: outcome.kind, unbounded: false },
+        {
+          kind: outcome.kind,
+          unbounded: false,
+          ...("modelId" in outcome && outcome.modelId ? { modelId: outcome.modelId } : {}),
+        },
         binding.failover,
       );
       if (settled) return { result: settled, failure: null };

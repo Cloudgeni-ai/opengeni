@@ -80,6 +80,7 @@ import { type EventBus, publishDurableSessionEvents } from "@opengeni/events";
 import { HTTPException } from "hono/http-exception";
 import { requirePermission } from "../../access";
 import { requireLimit } from "../../billing/limits";
+import { assertReasoningEffortOffered, fitSavedReasoningEffort } from "../../default-session-model";
 import type { ApiRouteDeps, SessionWorkflowClient } from "../../dependencies";
 import { withDeveloperSetupCredentialRestriction } from "../../developer-setup-credential-ceiling";
 import {
@@ -1089,12 +1090,15 @@ export async function retryFailedSession(
   );
   const model = canonicalConfiguredModel(settings, request.model ?? retainedModel)!;
   await assertWorkspaceModelPolicyAllows(deps.db, settings, workspaceId, model);
+  assertReasoningEffortOffered(settings, model, request.reasoningEffort);
   const executionPolicy = withDeveloperSetupCredentialRestriction(
     resolveTurnExecutionPolicyV1(settings, {
       modelId: model,
       requestedModelId: request.model ?? null,
       modelSource: request.model === undefined ? "session" : "explicit",
-      reasoningEffort: request.reasoningEffort ?? turn?.reasoningEffort ?? session.reasoningEffort,
+      reasoningEffort:
+        request.reasoningEffort ??
+        fitSavedReasoningEffort(settings, model, turn?.reasoningEffort ?? session.reasoningEffort),
       reasoningSource: request.reasoningEffort === undefined ? "session" : "explicit",
       latencyMode: request.latencyMode ?? turn?.latencyMode ?? session.latencyMode,
       latencyModeSource: request.latencyMode === undefined ? "session" : "explicit",

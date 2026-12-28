@@ -1,4 +1,5 @@
 import { CodexStreamingTerminalError } from "@opengeni/codex";
+import { XAI_STREAM_INTERRUPTED_CODE } from "@opengeni/xai-subscription";
 import { agentRunFailurePayload } from "../errors/failure-payload";
 import type { CodexSubscriptionCoreTurn } from "../turn-context";
 import { findInCauseChain, hasErrorCodeInCauseChain } from "./error-causes";
@@ -6,14 +7,15 @@ import { findInCauseChain, hasErrorCodeInCauseChain } from "./error-causes";
 /**
  * Failure codes that mean the response stream broke (ended without its
  * terminal event, or went silent after it began) rather than a provider
- * answer. Each provider classifies them as terminal on their own; with this
- * attempt's own settled request as the only obstacle they are recovered.
+ * answer. Most are terminal on their own; with this attempt's own settled
+ * request as the only obstacle they are recovered.
  */
 const INTERRUPTED_RESPONSE_CODES = new Set([
   "invalid_sse_terminal",
   "codex_response_timeout",
   "xai_response_stream_idle_timeout",
   "xai_hosted_tool_continuation_stalled",
+  XAI_STREAM_INTERRUPTED_CODE,
   "antigravity_stream_interrupted",
   "anthropic_stream_interrupted",
 ]);

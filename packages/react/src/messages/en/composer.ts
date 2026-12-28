@@ -51,6 +51,7 @@ export const composerMessages = {
   "composerMessages.confirmStop": "Confirm stop",
   "composerMessages.downloadName": "Download {name}",
   "composerMessages.dropFilesToAttach": "Drop files to attach",
+  "composerMessages.emptyFile": "File is empty",
   "composerMessages.fileSlice": "File {slice}",
   "composerMessages.hidePauseDetails": "Hide pause details",
   "composerMessages.keepMine": "Keep mine",
@@ -141,6 +142,8 @@ export const composerMessages = {
     "No sound came from the microphone. Try again.",
   "composerTranscriptionControl.noSpeechHeard": "No speech was heard. Try again.",
   "composerTranscriptionControl.pauseAutomaticRetry": "Pause automatic retry",
+  "composerTranscriptionControl.recordingCutShort":
+    "Recording stopped early, so some of it may be missing.",
   "composerTranscriptionControl.recordingIsTooLargeTry":
     "Recording is too large. Try a shorter message.",
   "composerTranscriptionControl.recordingPressEscapeToDiscard": "Recording.",
@@ -603,6 +606,7 @@ export const composerMessages = {
   "realtime.realtimeControl.billedToYourElevenlabs": "Billed to your ElevenLabs account",
   "realtime.realtimeControl.billedToYourOpenai": "Billed to your OpenAI account",
   "realtime.realtimeControl.bridgeError": "bridge error",
+  "realtime.realtimeControl.cancelCall": "Cancel call",
   "realtime.realtimeControl.chatgptCodexPlan": "ChatGPT / Codex plan",
   "realtime.realtimeControl.checkingVoice": "Checking voice",
   "realtime.realtimeControl.chooseAnotherVoiceModel": "Choose another voice model.",
@@ -654,7 +658,6 @@ export const composerMessages = {
   "realtime.realtimeControl.resumeAudio": "Resume audio",
   "realtime.realtimeControl.resumeAudioToHearThe":
     "Your browser didn't let the replies play. Tap to hear them.",
-  "realtime.realtimeControl.resumeVoiceAudio": "Resume voice audio",
   "realtime.realtimeControl.retryConnection": "Retry connection",
   "realtime.realtimeControl.retryVoiceConnection": "Retry voice connection",
   "realtime.realtimeControl.returnToTheBrowserThat":
@@ -726,6 +729,11 @@ export const composerMessages = {
   "realtime.sessionRealtime.voiceIsAlreadyActiveFor": "Voice is already active for this session.",
   "realtime.sessionRealtime.waitForTheCurrentSession":
     "Wait for the current session transition to finish.",
+  "realtime.busyRetry.busy": "Voice calls are busy.",
+  "realtime.busyRetry.reconnecting": "Reconnecting…",
+  "realtime.busyRetry.reconnectingIn": "Reconnecting in about {seconds} s",
+  "realtime.busyRetry.tryingAgain": "Trying again…",
+  "realtime.busyRetry.tryingAgainIn": "Trying again in about {seconds} s",
   "realtime.startFailure.accountUnavailable":
     "This voice model's account isn't available. Check the connection in settings, or choose another voice model.",
   "realtime.startFailure.alreadyActive":

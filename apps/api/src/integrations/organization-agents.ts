@@ -19,14 +19,6 @@ import { namedSubjectIsActiveOrganizationMember, type Database } from "@opengeni
  * workspace's members can see what they say.
  */
 
-/** Whether anyone in the organization may use this agent, beyond its workspace. */
-export function agentOpenToOrganization(agent: {
-  visibility: string;
-  organizationAccess: boolean;
-}): boolean {
-  return agent.visibility === "workspace" && agent.organizationAccess;
-}
-
 /** Why a person the integration lets through can't use an organization agent, or null. */
 export type OrganizationAgentPersonRefusal = "not_linked" | "not_organization_member";
 

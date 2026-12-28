@@ -62,9 +62,7 @@ describe("Helm database upgrade contract", () => {
       expect(workload).not.toContain('name: {{ include "opengeni.migrationSecretName" . }}');
     }
 
-    const restrictedRuntime = helpers.indexOf(
-      "{{- if $root.Values.postgres.runtime.existingSecret }}",
-    );
+    const restrictedRuntime = helpers.indexOf("{{- if .Values.postgres.runtime.existingSecret }}");
     const ownerPassword = helpers.indexOf("- name: OPENGENI_POSTGRES_PASSWORD");
     expect(restrictedRuntime).toBeGreaterThan(-1);
     expect(ownerPassword).toBeGreaterThan(restrictedRuntime);

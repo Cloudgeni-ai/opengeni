@@ -252,6 +252,8 @@ export class DocumentParagraph {
   readonly kind = "paragraph" as const;
   readonly id: string;
   private readonly runStorage: DocumentTextRun[];
+  /** The text of all runs, kept until they change. */
+  private textValue: string | undefined;
   readonly runs: readonly DocumentTextRun[];
   private styleValue: DocumentParagraphStyle;
 
@@ -284,7 +286,13 @@ export class DocumentParagraph {
   }
 
   get text(): string {
-    return this.runs.map((run) => run.text).join("");
+    this.textValue ??= this.runStorage.map((run) => run.text).join("");
+    return this.textValue;
+  }
+  private replaceRuns(runs: readonly DocumentTextRun[]): void {
+    this.runStorage.length = 0;
+    this.runStorage.push(...runs);
+    this.textValue = undefined;
   }
   get style(): DocumentParagraphStyle {
     return this.styleValue;
@@ -325,8 +333,7 @@ export class DocumentParagraph {
     this.document.assertTextLengthDelta(textDelta);
     this.document.assertRunDelta(runDelta);
     this.document.assertCanChange();
-    this.runStorage.length = 0;
-    this.runStorage.push(...nextRuns);
+    this.replaceRuns(nextRuns);
     this.document.commitTextLengthDelta(textDelta, DOCUMENT_INTERNAL_ACCESS);
     this.document.commitRunDelta(runDelta, DOCUMENT_INTERNAL_ACCESS);
     for (let index = edits.length - 1; index >= 0; index -= 1) {
@@ -400,8 +407,7 @@ export class DocumentParagraph {
     this.document.assertTextLengthDelta(textDelta);
     this.document.assertRunDelta(runDelta);
     if (markChanged) this.document.assertCanChange();
-    this.runStorage.length = 0;
-    this.runStorage.push(...nextRuns);
+    this.replaceRuns(nextRuns);
     this.document.commitTextLengthDelta(textDelta, DOCUMENT_INTERNAL_ACCESS);
     this.document.commitRunDelta(runDelta, DOCUMENT_INTERNAL_ACCESS);
     this.document.rebaseParagraphAnchors(
@@ -439,8 +445,7 @@ export class DocumentParagraph {
     const runDelta = nextRuns.length - this.runs.length;
     this.document.assertRunDelta(runDelta);
     this.document.assertCanChange();
-    this.runStorage.length = 0;
-    this.runStorage.push(...nextRuns);
+    this.replaceRuns(nextRuns);
     this.document.commitRunDelta(runDelta, DOCUMENT_INTERNAL_ACCESS);
     this.document.changed(DOCUMENT_INTERNAL_ACCESS);
   }

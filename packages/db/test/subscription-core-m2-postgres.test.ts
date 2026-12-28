@@ -106,6 +106,10 @@ async function verifySubscriptionLifecycleRlsAsNonBypassOwner(connectionId: stri
       await tx.unsafe(
         `grant execute on function opengeni_private.subscription_people_designation_visible(uuid,uuid,uuid) to ${probeRole}`,
       );
+      // ... and the refresh lease's policy (migration 2162).
+      await tx.unsafe(
+        `grant execute on function opengeni_private.subscription_refresh_lease_readable(uuid) to ${probeRole}`,
+      );
       await tx.unsafe(`set local role ${probeRole}`);
       await tx.unsafe("set local search_path = pg_catalog, public, opengeni_private, pg_temp");
       const [attributes] = await tx<{ rolsuper: boolean; rolbypassrls: boolean }[]>`
@@ -126,6 +130,9 @@ async function verifySubscriptionLifecycleRlsAsNonBypassOwner(connectionId: stri
       await tx.unsafe("reset role");
       await tx.unsafe(`revoke usage on schema public, opengeni_private from ${probeRole}`);
       await tx.unsafe(`revoke select, delete on subscription_connections from ${probeRole}`);
+      await tx.unsafe(
+        `revoke execute on function opengeni_private.subscription_refresh_lease_readable(uuid) from ${probeRole}`,
+      );
       await tx.unsafe(
         `revoke execute on function opengeni_private.subscription_connection_visible(uuid,uuid,uuid,text,text,uuid,text,text) from ${probeRole}`,
       );
@@ -1297,9 +1304,11 @@ describe("shared subscription core M2 PostgreSQL contracts", () => {
         ),
       );
       expect(finalized).toEqual({ subscriptions: "1", claude: "0" });
-      const [remaining] = await shared!.admin<{ count: number }[]>`
-      select count(*)::int as count from subscription_connections where id = ${connectionId}::uuid`;
-      expect(remaining?.count).toBe(0);
+      // Emptied, as when its owner disconnects it: other people's usage refers to it.
+      const [remaining] = await shared!.admin`
+      select status, credential_encrypted as credential, disconnected_at is not null as disconnected
+      from subscription_connections where id = ${connectionId}::uuid`;
+      expect(remaining).toEqual({ status: "disabled", credential: "", disconnected: true });
       const [revokedAuthority] = await shared!.admin<{ status: string }[]>`
       select status from organization_user_resource_authorities where id = ${authorityId}::uuid`;
       expect(revokedAuthority?.status).toBe("revoked");

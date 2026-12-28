@@ -35,8 +35,10 @@ mod connection;
 mod handover;
 mod lanes;
 mod links;
+mod liveness;
 mod presence;
 mod requests;
+mod retired;
 mod signals;
 
 use crate::uploads::update_drain::UpdateDrain;
@@ -51,7 +53,7 @@ use futures::StreamExt as _;
 use opengeni_agent_platform::Platform;
 use opengeni_agent_proto::v1;
 use thiserror::Error;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 pub(crate) use self::connection::rejected_bearer_reconnect_command;
 use self::connection::PreparedNats;
@@ -62,6 +64,7 @@ use self::links::WorkspaceLink;
 pub use self::links::{ComputeLink, SupervisorLink};
 use self::presence::{housekeeping_loop, sampled_capacity, HOUSEKEEPING_TICK};
 use self::requests::{ReplyJournal, ReplyScope, UploadActivity};
+use self::retired::RetiredControl;
 pub use self::signals::{ReconnectSignal, ShutdownSignal};
 use crate::backoff::Backoff;
 use crate::browser_bridge::BrowserBridgeInventory;
@@ -74,6 +77,14 @@ use crate::engine::Engine;
 /// The control plane may later override it via the [`HelloAck`](v1::HelloAck)
 /// (M-later); the connect path holds this cadence today.
 const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(5);
+
+/// How long a refused machine waits before it presents the same credentials
+/// once more. The control plane lets one agent process hold a machine's
+/// connection, and keeps it for a process that vanished without saying goodbye
+/// until 20 seconds after its last heartbeat. A new process started meanwhile
+/// gets the same answer as a rejected login. Up to an eleventh is added at
+/// random, so machines that restarted together do not all dial at once.
+const REFUSED_RETRY_WAIT: Duration = Duration::from_secs(22);
 
 /// Errors that abort the supervisor's *current connection* (it then backs off and
 /// retries). Both variants are transient — a deliberate stop is a clean shutdown,
@@ -137,6 +148,8 @@ pub struct Supervisor<P: Platform> {
     /// Asks every link to reconnect at once (a compute sandbox whose host lost
     /// its connections).
     reconnect: ReconnectSignal,
+    /// [`REFUSED_RETRY_WAIT`], shortened by tests.
+    refused_retry_wait: Duration,
     /// Process-global update admission fence + idempotency key. One binary backs
     /// every workspace link, so concurrent per-link updates cannot be independent.
     update_drain: Arc<UpdateDrain>,
@@ -236,6 +249,7 @@ impl<P: Platform + 'static> Supervisor<P> {
             screen_control_off: false,
             shutdown: ShutdownSignal::default(),
             reconnect: ReconnectSignal::default(),
+            refused_retry_wait: REFUSED_RETRY_WAIT,
             update_drain: Arc::new(UpdateDrain::default()),
             upload_activity: Arc::default(),
             update_steps: Arc::default(),
@@ -512,9 +526,23 @@ impl<P: Platform + 'static> Supervisor<P> {
         }
     }
 
-    /// Runs one workspace link's dial → serve → reconnect loop until a clean
-    /// shutdown is requested.
+    /// Serves one workspace link until a clean shutdown is requested. Sockets
+    /// retired by a planned swap finish answering beside their successor; what
+    /// is left of them closes when the link stops.
     async fn run_link(&self, link: &WorkspaceLink<P>) {
+        let (retire, retired) = tokio::sync::mpsc::unbounded_channel();
+        tokio::select! {
+            () = self.serve_link(link, &retire) => {},
+            () = self.finish_retired(link, retired) => {},
+        }
+    }
+
+    /// Runs one link's dial → serve → reconnect loop.
+    async fn serve_link(
+        &self,
+        link: &WorkspaceLink<P>,
+        retired: &tokio::sync::mpsc::UnboundedSender<RetiredControl>,
+    ) {
         if link.authentication_state.is_some() {
             // Keep the frame/reply scope alive. Returning would make the outer
             // reconciler respawn this same rejected link in a tight loop.
@@ -522,7 +550,10 @@ impl<P: Platform + 'static> Supervisor<P> {
             info!(connection_id = %link.connection_id, "paused connection stopped or updated");
             return;
         }
-        let mut backoff = Backoff::standard();
+        let mut redials = Redials {
+            backoff: Backoff::standard(),
+            refused: None,
+        };
         let mut reconnect = self.reconnect.subscribe();
         let mut credentials = link.nats_bearer.subscribe();
         let mut prepared: Option<Box<PreparedNats>> = None;
@@ -554,7 +585,7 @@ impl<P: Platform + 'static> Supervisor<P> {
             reconnect.mark_unchanged();
             credentials.mark_unchanged();
             match self
-                .serve_one_connection(link, &mut backoff, &mut reconnect, prepared.take())
+                .serve_one_connection(link, &mut redials, &mut reconnect, prepared.take(), retired)
                 .await
             {
                 ConnectionOutcome::CleanShutdown => return,
@@ -564,27 +595,20 @@ impl<P: Platform + 'static> Supervisor<P> {
                     if *credentials.borrow() != bearer {
                         continue;
                     }
-                    // The file watcher adopts recovery state and later renewed
-                    // credentials without discarding retained work. If the disk
-                    // is temporarily unwritable, retry only that local write,
-                    // never the rejected network credential.
-                    loop {
-                        match crate::credential_renewal::record_authentication_rejection(
-                            &link.connection_id,
+                    let resumed = if redials.refused.as_ref() == Some(&bearer) {
+                        self.pause_until_renewed(
+                            link,
                             &bearer,
-                        ) {
-                            Ok(()) => break,
-                            Err(error) => warn!(connection_id = %link.connection_id, %error,
-                                "could not persist authentication recovery; transport retries remain paused"),
-                        }
-                        tokio::select! {
-                            () = self.link_stop_notified(link) => return,
-                            () = tokio::time::sleep(backoff.next_delay()) => {}
-                        }
-                    }
-                    tokio::select! {
-                        () = self.link_stop_notified(link) => return,
-                        Ok(()) = credentials.changed() => {}
+                            &mut credentials,
+                            &mut redials.backoff,
+                        )
+                        .await
+                    } else {
+                        redials.refused = Some(bearer);
+                        self.wait_for_previous_process(link, &mut credentials).await
+                    };
+                    if !resumed {
+                        return;
                     }
                 }
                 ConnectionOutcome::CredentialRotation => {
@@ -593,7 +617,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                         "NATS user credential rotated; reconnecting immediately"
                     );
                 }
-                ConnectionOutcome::RotateTo(next) => {
+                ConnectionOutcome::RotateTo { next, .. } => {
                     info!(connection_id = %link.connection_id, "rotating NATS sockets before credential expiry");
                     prepared = Some(next);
                 }
@@ -604,10 +628,10 @@ impl<P: Platform + 'static> Supervisor<P> {
                     );
                 }
                 ConnectionOutcome::Disconnected(reason) => {
-                    let delay = backoff.next_delay();
+                    let delay = redials.backoff.next_delay();
                     warn!(
                         connection_id = %link.connection_id,
-                        attempt = backoff.attempt(),
+                        attempt = redials.backoff.attempt(),
                         delay_ms = millis_u64(delay),
                         reason = %reason,
                         "connection lost; backing off before reconnect"
@@ -623,6 +647,66 @@ impl<P: Platform + 'static> Supervisor<P> {
                     }
                 }
             }
+        }
+    }
+
+    /// Waits until the server has given up on a process that held this machine's
+    /// connection and vanished, or until new credentials arrive. False when the
+    /// link stops first.
+    async fn wait_for_previous_process(
+        &self,
+        link: &WorkspaceLink<P>,
+        credentials: &mut tokio::sync::watch::Receiver<String>,
+    ) -> bool {
+        let wait = self.refused_retry_wait;
+        let delay = wait + wait.mul_f64(rand::random::<f64>() / 11.0);
+        warn!(
+            connection_id = %link.connection_id,
+            delay_ms = millis_u64(delay),
+            "control plane refused this connection; a previous agent process may still hold it, so trying once more"
+        );
+        tokio::select! {
+            () = self.link_stop_notified(link) => false,
+            Ok(()) = credentials.changed() => true,
+            () = tokio::time::sleep(delay) => true,
+        }
+    }
+
+    /// Records that the control plane rejected `bearer`, and dials no more until
+    /// new credentials arrive. False when the link stops first.
+    async fn pause_until_renewed(
+        &self,
+        link: &WorkspaceLink<P>,
+        bearer: &str,
+        credentials: &mut tokio::sync::watch::Receiver<String>,
+        backoff: &mut Backoff,
+    ) -> bool {
+        // Renewal runs independently and the file watcher adopts fresh
+        // credentials. Explicit reconnect is recovery only when the existing
+        // grant/key cannot authorize automatic renewal.
+        let reconnect_command =
+            rejected_bearer_reconnect_command(link.api_url.as_deref(), &link.creds.workspace_id);
+        error!(
+            connection_id = %link.connection_id,
+            "control plane rejected this connection's credentials; transport retries paused pending renewal. Inspect `opengeni-agent connections`; if reconnect is required, use `{reconnect_command}`"
+        );
+        // The file watcher adopts recovery state and later renewed credentials
+        // without discarding retained work. If the disk is temporarily
+        // unwritable, retry only that local write, never the rejected network
+        // credential.
+        while let Err(error) =
+            crate::credential_renewal::record_authentication_rejection(&link.connection_id, bearer)
+        {
+            warn!(connection_id = %link.connection_id, %error,
+                "could not persist authentication recovery; transport retries remain paused");
+            tokio::select! {
+                () = self.link_stop_notified(link) => return false,
+                () = tokio::time::sleep(backoff.next_delay()) => {}
+            }
+        }
+        tokio::select! {
+            () = self.link_stop_notified(link) => false,
+            Ok(()) = credentials.changed() => true,
         }
     }
 
@@ -655,6 +739,21 @@ impl<P: Platform + 'static> Supervisor<P> {
     }
 }
 
+/// What a link remembers about its failed dials until one connects.
+struct Redials {
+    backoff: Backoff,
+    /// The refused bearer that has had its one extra try.
+    refused: Option<String>,
+}
+
+impl Redials {
+    /// Starts afresh after a connection that worked.
+    fn reset(&mut self) {
+        self.backoff.reset();
+        self.refused = None;
+    }
+}
+
 /// The outcome of one connection generation.
 enum ConnectionOutcome {
     /// Stop transport attempts until the connection store resolves authority.
@@ -664,7 +763,11 @@ enum ConnectionOutcome {
     /// An older server expired the NATS user credential. Reconnect immediately.
     CredentialRotation,
     /// A proactive rotation already authenticated and subscribed its successor.
-    RotateTo(Box<PreparedNats>),
+    /// The replaced pair works until `expires_at`.
+    RotateTo {
+        next: Box<PreparedNats>,
+        expires_at: tokio::time::Instant,
+    },
     /// A reconnect was asked for ([`ReconnectSignal`]): dial again at once.
     Reconnect,
     /// A clean shutdown was requested; the run loop should exit.
@@ -675,7 +778,7 @@ impl ConnectionOutcome {
     fn reason(&self) -> &'static str {
         match self {
             Self::CleanShutdown => "shutdown",
-            Self::CredentialRotation | Self::RotateTo(_) => "credential_rotation",
+            Self::CredentialRotation | Self::RotateTo { .. } => "credential_rotation",
             Self::Reconnect => "reconnect",
             Self::AuthenticationRejected(_) => "authentication_rejected",
             Self::Disconnected(_) => "disconnect",

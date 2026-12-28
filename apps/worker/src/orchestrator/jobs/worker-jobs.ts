@@ -1,6 +1,7 @@
 import type { OrchestratorEngines, Settings } from "@opengeni/config";
 import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import type { Database } from "@opengeni/db";
+import type { EventBus } from "@opengeni/events";
 import {
   ORCHESTRATOR_JOB_QUEUES,
   orchestratorScopedWorkflowFacade,
@@ -106,6 +107,7 @@ export type PostgresWorkerJobs = {
    */
   startInternalSchedules(input: {
     observability: Observability;
+    bus?: EventBus | undefined;
     documentServices?: DocumentServices;
   }): Promise<{ close: () => Promise<void> }>;
   close(): Promise<void>;
@@ -212,7 +214,7 @@ export async function openPostgresWorkerJobs(input: {
         },
       });
     },
-    startInternalSchedules: async ({ observability, documentServices }) => {
+    startInternalSchedules: async ({ observability, bus, documentServices }) => {
       if (!primary) {
         await unregisterPostgresInternalSchedules(runtime.boss);
         return { close: async () => undefined };
@@ -222,6 +224,7 @@ export async function openPostgresWorkerJobs(input: {
         settings: input.settings,
         observability,
         db: input.db,
+        bus,
         ...(documentServices ? { documentServices } : {}),
         workflow: runtime.workflow as unknown as WorkflowStarter,
       });

@@ -88,9 +88,9 @@ import {
 import {
   type FrozenTurnInitiator,
   frozenInitiatorForCommandActor,
-  initiatorColumns,
   initiatorFromStorage,
   sameTurnSender,
+  usageInitiatorColumns,
 } from "../turn-initiator";
 import { acceptTurnPersonalResourceAttachmentInTransaction } from "../user-resource-authority";
 import {
@@ -1486,7 +1486,7 @@ export async function submitHumanPromptInTransaction(
         sourceResourceId: turnId,
         sessionId: input.sessionId,
         turnId,
-        ...initiatorColumns(frozenInitiator),
+        ...usageInitiatorColumns(frozenInitiator),
         origin: input.source,
         idempotencyKey: `agent_run.created:${input.workspaceId}:${turnId}`,
         occurredAt: now,

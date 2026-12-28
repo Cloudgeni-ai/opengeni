@@ -1,3 +1,5 @@
+import type { WithdrawEarlierRunCredentials } from "./earlier-run-credentials";
+import type { RewriteRunFilesOnReplacement } from "./replaced-sandbox-run-files";
 import type { TurnHeartbeatDetails } from "../../op-journal";
 import type { AppActionApprovalCard } from "./app-action-confirmation";
 import type { Settings } from "@opengeni/config";
@@ -34,7 +36,7 @@ import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
 import type { SessionLiveEvents } from "../session-live-events";
 import type { createRuntimeBatcher } from "../streaming";
 import { createTurnHeartbeat, type TurnHeartbeat } from "../turn-heartbeat";
-import type { RunAgentTurnResult } from "../types";
+import type { ClaimedTurnEnd, RunAgentTurnResult } from "../types";
 import type { ModelRequestPreDispatchStage } from "../../observability-metrics/streaming";
 import type { TurnOutcome, TurnRecoveryCause } from "../../observability-metrics/turn-lifecycle";
 import type { ResumedTurnSandbox, TurnSandboxLeaseHolderId } from "../../sandbox-resume/services";
@@ -44,12 +46,7 @@ import type { TurnSandboxProvisioner } from "./sandbox-provision";
 import { InitialModelWireDispatchClock } from "./model-wire-dispatch";
 
 /** Stamps the claimed turn/attempt ids onto a phase's own outcome. */
-export type ClaimedResult = (
-  result: Omit<
-    Extract<RunAgentTurnResult, { status: Exclude<RunAgentTurnResult["status"], "unclaimed"> }>,
-    "turnId" | "attemptId"
-  >,
-) => RunAgentTurnResult;
+export type ClaimedResult = (result: ClaimedTurnEnd) => RunAgentTurnResult;
 
 export type TurnSettleInput = {
   events: Array<Omit<AppendEventInput, "producerId" | "producerSeq" | "turnId">>;
@@ -63,6 +60,8 @@ export type TurnSettleInput = {
     | "requires_action";
   sessionStatus: SessionStatus;
   activeTurnId: string | null;
+  /** Why the provider refused the failed attempt; see `ApplySessionTurnSettlementInput`. */
+  providerRefusal?: ApplySessionTurnSettlementInput["providerRefusal"];
   suppressGoalContinuation?: boolean;
   allowanceGoalPause?: ApplySessionTurnSettlementInput["allowanceGoalPause"];
   consumeRequestedCompactionFailure?: boolean;
@@ -186,6 +185,20 @@ export type SandboxRuntimeState = {
   // resolves, so milestones recorded before then fall back to the turn's own
   // recorded backend and later ones report the effective route.
   startupMilestoneBackend: Settings["sandboxBackend"] | null;
+  /**
+   * Removes the run credential files an earlier turn left in a box, before
+   * this turn runs anything there. Set for a turn without credentials of its
+   * own (see earlier-run-credentials.ts).
+   */
+  withdrawEarlierRunCredentials?: WithdrawEarlierRunCredentials;
+  /**
+   * Gives a box restored from a whole-machine image this turn's own files, in
+   * place of those the image brought back, and publishes the box once they are
+   * there (see replaced-sandbox-run-files.ts).
+   */
+  rewriteRunFilesOnReplacement?: RewriteRunFilesOnReplacement;
+  /** Renewals that hold `previous` write through `session` from now on. */
+  runFilesFollowSession?: (previous: unknown, session: object) => void;
 };
 
 export type RenewalState = {
@@ -295,6 +308,12 @@ export type SubscriptionCoreTurn = {
    * write so far and is true when one ended a stored exhaustion.
    */
   quota?: { settled(): Promise<boolean> };
+  /**
+   * Starts loading the credential of the request being admitted, so that it
+   * is ready when the admission is; that request takes it (a failure too).
+   * Resolves once the load has ended, never with its failure.
+   */
+  loadNextCredential?: () => Promise<void>;
 };
 
 /** A Codex chat turn running on the shared subscription core (M3 name). */

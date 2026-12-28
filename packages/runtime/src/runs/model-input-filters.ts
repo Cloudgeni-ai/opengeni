@@ -12,6 +12,7 @@ import { lazyToolRuntimeForAgent } from "../lazy-tool-transport";
 import {
   buildModelContextSnapshotFromRequest,
   buildProviderRequestCapture,
+  createProviderRequestItemMemo,
 } from "../model-context-inspector";
 import { incrementalModelInputProjectionFilter } from "../model-input";
 import {
@@ -106,12 +107,14 @@ export function bindModelVisibleContextCapture(
     );
   };
   capture.nextProviderRequestIndex = () => nextModelContextCaptureIndex(agent);
+  const itemMemo = createProviderRequestItemMemo();
   capture.onProviderRequest = async (provider, body, unavailableReason, index) => {
     const { snapshot, contextParts } = buildProviderRequestCapture({
       provider,
       body,
       ...(unavailableReason ? { unavailableReason } : {}),
       requestIndex: index ?? nextModelContextCaptureIndex(agent),
+      itemMemo,
       persistentLayers: persistentAgentInstructionInspectionFor(agent).layers,
       genesisTitleDirective: GENESIS_TITLE_DIRECTIVE,
     });

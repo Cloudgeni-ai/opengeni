@@ -7,6 +7,15 @@ export type WorkspaceToolGatewayAuthorization =
   | AccessGrantAuthorization
   | PublishedSiteToolAuthorization;
 
+/**
+ * One account behind a server's tools. A connection keeps its id when a
+ * different account is connected to it; its generation then changes.
+ */
+export type WorkspaceToolGatewayAccount = {
+  connectionId: string;
+  connectionAuthorityGeneration: number | null;
+};
+
 export type PreparedWorkspaceToolGateway = Pick<
   PreparedWorkspaceToolGatewayTools,
   "toolGateway" | "toolGatewayCatalog" | "close"
@@ -20,6 +29,10 @@ export type PreparedWorkspaceToolGateway = Pick<
    * on one of them is answered as "try again", not as a tool that isn't there.
    */
   unreachable?: ReadonlySet<string>;
+  /** The account a server's tools use in this preparation; null without one. */
+  connectedAccount?: (serverId: string) => WorkspaceToolGatewayAccount | null;
+  /** That account's name for the person approving a call; null when it has none. */
+  accountName?: (serverId: string) => string | null;
   /**
    * The provider's own review of exact arguments (for Gmail, the message as it
    * would be sent), read through the same fenced connection. Empty when the

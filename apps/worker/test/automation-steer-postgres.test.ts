@@ -16,6 +16,7 @@ import {
   createSession,
   getActiveSessionHistoryItemsPaged,
   hasPendingSteerForTurn,
+  readRunningTurnSignals,
   initializeSessionStartAtomically,
   listScheduledTaskRuns,
   listSessionEvents,
@@ -224,8 +225,13 @@ async function runTurn(ctx: Ctx, runtime: OpenGeniRuntime) {
 
 async function turns(sessionId: string) {
   return await shared.admin<
-    Array<{ id: string; status: string; scheduled_task_run_id: string | null }>
-  >`select id, status, scheduled_task_run_id from session_turns
+    Array<{
+      id: string;
+      status: string;
+      scheduled_task_run_id: string | null;
+      active_attempt_id: string | null;
+    }>
+  >`select id, status, scheduled_task_run_id, active_attempt_id from session_turns
      where session_id = ${sessionId} order by created_at`;
 }
 
@@ -456,6 +462,17 @@ test("a paused steer automation no longer hands its running turn over", async ()
         turnId: automationTurn!.id,
       });
     expect(await pending()).toBe(true);
+    // The read shared by a worker's turns sees it too, so a lost live event
+    // still leads to the exact check above.
+    expect(
+      await readRunningTurnSignals(app.db, {
+        accountId: ctx.accountId,
+        workspaceId: ctx.workspaceId,
+        attemptIds: [automationTurn!.active_attempt_id!],
+      }),
+    ).toEqual([
+      { attemptId: automationTurn!.active_attempt_id!, ended: false, mayHaveSteer: true },
+    ]);
     // Let the steer watch notice the waiting run before the pause, so the
     // turn has to listen again rather than cut every later request short.
     await Bun.sleep(300);

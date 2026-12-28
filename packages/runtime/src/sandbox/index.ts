@@ -38,7 +38,6 @@ export {
   workspaceArchiveDownloadTemporaryDirectory,
 } from "./host-archive-temporary";
 export type { DockerHostWorkspaceRelease } from "./providers/docker-workspace-drain";
-export { reduceModalRawOutputPage } from "./providers/modal-command-raw-page";
 export {
   isInSandboxSupervisedProcess,
   SUPERVISED_STOP_KILL_AFTER_SECONDS,
@@ -68,7 +67,6 @@ export {
   type WorkspaceTarStreamSession,
 } from "./workspace-tar-stream";
 export {
-  currentSandboxOperationPurpose,
   instrumentSandboxClientSessionOperations,
   instrumentSandboxSessionOperations,
   SANDBOX_OPERATION_PURPOSES,
@@ -90,6 +88,7 @@ export {
 } from "./materialization-verification-error";
 export { sendCommandInput, type CommandInputSession } from "./command-input";
 export { OpStreamExecClient } from "./selfhosted/op-stream";
+export { OpReadCheckpoints } from "./selfhosted/op-stream/read-checkpoints";
 export { type OpStreamOutputFrame } from "./selfhosted/op-stream/types";
 export {
   replayConnectedCommandOutput,
@@ -185,6 +184,7 @@ export {
   withCommandNotStartedCallProof,
 } from "./tool-call-command-not-started";
 export { ensureModalRegistryImage } from "./providers/modal/registry-images";
+export { prepareModalSdk } from "../modal-sdk-loader";
 export {
   deleteModalCheckpointSnapshot,
   MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
@@ -204,7 +204,6 @@ export {
   isModalCommandStartOutcomeUnknownError,
 } from "./providers/modal/exec-errors";
 export {
-  modalSandboxAttributionEnvironment,
   modalSandboxAttributionTags,
   tagModalSandbox,
   type ModalSandboxAttribution,
@@ -310,7 +309,6 @@ export {
   BrowserControlServerUnsupportedError,
   buildBrowserControlServerScript,
   ensureBrowserControlServer,
-  tearDownBrowserControlServer,
   type EnsureBrowserControlServerOptions,
   type EnsureBrowserControlServerResult,
 } from "./browser-control-server";
@@ -372,6 +370,9 @@ export {
   materializeBackgroundRunCredentials,
   renewableRunCredentialMaterial,
   clearRunCredentials,
+  clearRunCredentialsExceptLive,
+  runCredentialFilesRemain,
+  RunCredentialCommandFailedError,
   clearRunCredentialsForAttempt,
   withRunCredentialEnvironment,
   withRunCredentialsSession,
@@ -554,6 +555,7 @@ export {
 } from "./channel-a/errors";
 export { stripExecBanner } from "./channel-a/framing";
 export { assertSafeRelPath } from "./channel-a/workspace-paths";
+export { truncateOutput } from "./output-truncation";
 export {
   parsePorcelainV2,
   parseNumstatZ,
@@ -692,6 +694,7 @@ export {
   type SelfhostedRetryDecision,
 } from "./selfhosted/retry-policy";
 export { SelfhostedSession } from "./selfhosted/session";
+export { withBoundedOutputText } from "./selfhosted/session/paths";
 export {
   SelfhostedWorkspaceRootChangedError,
   SELFHOSTED_RELAY_STREAM_PATH,
@@ -918,14 +921,12 @@ export {
   sandboxProviderInstanceIdFromEnvelope,
   assertConsistentSandboxProviderIdentity,
   withoutSandboxProviderIdentity,
-  hasPersistableSandboxProviderIdentity,
 } from "./provider-identity";
 export * from "./session-establishment";
 export {
   sandboxStateEntryFromRunState,
   sandboxEntryWithConstantEnvironment,
   restoredSandboxSessionStateFromEntry,
-  readWorkspaceArchiveFromEnvelopeSessionState,
   decodeModalSnapshotId,
   deserializeSandboxSessionStateEnvelope,
 } from "./session-state-entry";

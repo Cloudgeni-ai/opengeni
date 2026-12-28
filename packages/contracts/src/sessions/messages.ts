@@ -6,6 +6,7 @@ import {
 } from "../access/user-resources";
 import { McpConnectionAccountSelections } from "../connections/mcp-accounts";
 import { defineSchema } from "../define-schema";
+import { ToolReviewEdits } from "../tool-review-edits";
 import { ResourceRef } from "../files/resources";
 import { McpElicitationContent } from "../mcp-elicitation";
 import { LatencyMode } from "../models/latency";
@@ -92,6 +93,12 @@ export const ClientSessionEvent = /* @__PURE__ */ defineSchema(() =>
          * server's current one.
          */
         elicitationRound: z.number().int().positive().optional(),
+        /**
+         * The person's own version of an action whose review has `editable`,
+         * only with `approve`: exactly it runs. Refused for an older
+         * `actionDigest`, another field, or a decision a person didn't press.
+         */
+        edits: ToolReviewEdits.optional(),
         // Write-only header rotation committed with the response before resume.
         mcpCredentialUpdates: z.array(SessionMcpCredentialUpdateInput).optional(),
       }),
@@ -150,26 +157,6 @@ export const SteerSessionMessageRequest = /* @__PURE__ */ defineSchema(() =>
 );
 
 export type SteerSessionMessageRequest = z.infer<typeof SteerSessionMessageRequest>;
-
-export const SteerSessionMessageResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    accepted: SessionEvent,
-    turn: SessionTurn,
-    receipt: SessionCommandReceipt,
-    routing: SessionPromptRouting,
-    interruptionCount: primitives.nonnegativeInteger,
-    /**
-     * The chat runs on another person's personal machine, so the message
-     * waits for its owner instead of steering: the owner's next message
-     * brings it to the agent, or it runs once the chat moves to a machine
-     * the sender may use. Older servers omit it.
-     */
-    waitsForMachineOwner: primitives.boolean.optional(),
-    replay: primitives.boolean,
-  }),
-);
-
-export type SteerSessionMessageResponse = z.infer<typeof SteerSessionMessageResponse>;
 
 export const SubmitComposerDraftResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({

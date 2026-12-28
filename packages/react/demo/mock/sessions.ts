@@ -229,7 +229,7 @@ export class DemoSessions {
     );
   }
 
-  async getSessionConfiguration(workspaceId: string, sessionId: string) {
+  async getSessionConfiguration(workspaceId: string, sessionId: string): Promise<Session> {
     const session = await this.getSession(workspaceId, sessionId);
     return { ...session, instructions: session.instructions ?? null, skills: session.skills ?? [] };
   }

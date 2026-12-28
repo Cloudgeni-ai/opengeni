@@ -383,8 +383,8 @@ for (const failed of [0, 1]) {
   });
 }
 
-test("accepted-policy fence and trigger overlap both reads; every scope joins on failure", async () => {
-  const reads = Array.from({ length: 4 }, deferred);
+test("the trigger overlaps both reads, an accepted policy needs none; every scope joins on failure", async () => {
+  const reads = Array.from({ length: 3 }, deferred);
   const calls: string[] = [];
   const policy = { marker: "immutable accepted policy" };
   const turn = {
@@ -414,21 +414,13 @@ test("accepted-policy fence and trigger overlap both reads; every scope joins on
       calls.push("capabilities");
       return reads[1]!.promise;
     },
-    installOrReadTurnExecutionPolicyForAttempt: (actualDb: unknown, actual: unknown) => {
-      expect(actualDb).toBe(db);
-      expect(actual).toEqual({
-        ...input,
-        turnId: turn.id,
-        executionGeneration: 4,
-        policyForAbsent: policy,
-      });
-      calls.push("policy");
-      return reads[2]!.promise;
+    installOrReadTurnExecutionPolicyForAttempt: () => {
+      throw new Error("the claim already returned the accepted policy");
     },
     getSessionEvent: (actualDb: unknown, workspaceId: string, eventId: string) => {
       expect([actualDb, workspaceId, eventId]).toEqual([db, input.workspaceId, "trigger"]);
       calls.push("trigger");
-      return reads[3]!.promise;
+      return reads[2]!.promise;
     },
     afterReads: () => {
       continued = true;
@@ -440,13 +432,12 @@ test("accepted-policy fence and trigger overlap both reads; every scope joins on
     return error;
   });
   try {
-    expect(calls).toEqual(["session", "capabilities", "policy", "trigger"]);
+    expect(calls).toEqual(["session", "capabilities", "trigger"]);
     reads[0]!.resolve({});
     reads[1]!.reject(failure);
-    reads[3]!.resolve({});
     await flush();
     expect(settled).toBe(false);
-    reads[2]!.resolve({ accepted: true, policy });
+    reads[2]!.resolve({});
     expect(await running).toBe(failure);
     expect(continued).toBe(false);
   } finally {

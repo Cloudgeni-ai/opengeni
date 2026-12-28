@@ -141,14 +141,11 @@ async function resolveBareFirstPartyToolCall(
  * `opengeni__site_data_query` for `app_data_query`) runs the current tool.
  * Like a bare-name call, the call is renamed to the current model name before
  * dispatch, so history, events, display and approvals show the tool that runs.
- * With `keepName` (a stored call bound under its original name) the tool is
- * returned under the alias instead.
  */
 async function resolveFirstPartyAliasToolCall(
   agent: Agent<any, any>,
   input: { name: string; toolCall?: unknown },
   resolveCurrent: ReturnType<typeof createResolveMissingFunctionTool> | null,
-  keepName: boolean,
 ) {
   const modelName = firstPartyAliasModelToolName(input.name);
   if (modelName === undefined) return null;
@@ -158,7 +155,6 @@ async function resolveFirstPartyAliasToolCall(
         (candidate) => candidate.type === "function" && candidate.name === modelName,
       );
   if (!tool || tool.type !== "function" || tool.name !== modelName) return null;
-  if (keepName) return { ...tool, name: input.name };
   const call = input.toolCall;
   if (
     call &&
@@ -227,6 +223,18 @@ async function currentNameOfFormerMcpTool(
 }
 
 /**
+ * The current model name of the tool a stored call names by a former name (one
+ * that awaited approval when tools were renamed): the same tool, on the same
+ * account. Undefined when the name is no listed tool's former name.
+ */
+export async function currentNameOfStoredToolCall(
+  agent: Agent<any, any>,
+  name: string,
+): Promise<string | undefined> {
+  return firstPartyAliasModelToolName(name) ?? (await currentNameOfFormerMcpTool(agent, name));
+}
+
+/**
  * The result of calling a tool by its former name: which name to call now.
  * Nothing runs; the model calls the tool again by its current name.
  */
@@ -248,12 +256,9 @@ function renamedToolNotice(formerName: string, currentName: string) {
  * returned the tool, the call binds that same object, since the runner stops
  * the turn when one tool name maps to two objects.
  */
-export function missingToolResolverForAgent(
-  agent: Agent<any, any>,
-  formerNames: "bind" | "explain" = "explain",
-): ResolveMissingFunctionTool {
+export function missingToolResolverForAgent(agent: Agent<any, any>): ResolveMissingFunctionTool {
   const lazyRuntime = lazyToolRuntimeForAgent(agent);
-  const resolve = agentToolViewResolver(agent, mcpToolResolverForAgent(agent, formerNames));
+  const resolve = agentToolViewResolver(agent, mcpToolResolverForAgent(agent));
   return async (input: { name: string; toolCall?: unknown }) => {
     const tool = await resolve(input);
     return tool && lazyRuntime ? lazyRuntime.issuedToolFor(tool) : tool;
@@ -262,15 +267,10 @@ export function missingToolResolverForAgent(
 
 /**
  * Resolves a call to a name the agent does not list: a remembered deferred
- * tool, a first-party tool by its bare name, or a tool's former name. A call
- * stored under a former name (one awaiting approval when tools were renamed)
- * binds to the same tool when `formerNames` is "bind"; a new call by a former
- * name runs nothing and returns the current name ("explain").
+ * tool, a first-party tool by its bare name, or a tool's former name. A call by
+ * a connector tool's former name runs nothing and returns the current name.
  */
-function mcpToolResolverForAgent(
-  agent: Agent<any, any>,
-  formerNames: "bind" | "explain" = "explain",
-) {
+function mcpToolResolverForAgent(agent: Agent<any, any>) {
   const lazyRuntime = lazyToolRuntimeForAgent(agent);
   const resolveCurrent = lazyRuntime ? createResolveMissingFunctionTool(lazyRuntime) : null;
   return async (input: { name: string; toolCall?: unknown }) => {
@@ -279,12 +279,7 @@ function mcpToolResolverForAgent(
     const bare = await resolveBareFirstPartyToolCall(agent, input, resolveCurrent);
     if (bare) return bare;
     try {
-      const alias = await resolveFirstPartyAliasToolCall(
-        agent,
-        input,
-        resolveCurrent,
-        formerNames === "bind",
-      );
+      const alias = await resolveFirstPartyAliasToolCall(agent, input, resolveCurrent);
       if (alias) return alias as FunctionTool<any, any, any>;
     } catch {
       // The current tool cannot be listed; keep the not-found result.
@@ -297,14 +292,6 @@ function mcpToolResolverForAgent(
       return null;
     }
     if (renamed === undefined) return null;
-    if (formerNames === "explain") {
-      return renamedToolNotice(input.name, renamed) as unknown as FunctionTool<any, any, any>;
-    }
-    const tool = resolveCurrent
-      ? await resolveCurrent({ name: renamed })
-      : (await agent.getMcpTools(new RunContext())).find(
-          (candidate) => candidate.type === "function" && candidate.name === renamed,
-        );
-    return tool?.type === "function" ? { ...tool, name: input.name } : null;
+    return renamedToolNotice(input.name, renamed) as unknown as FunctionTool<any, any, any>;
   };
 }

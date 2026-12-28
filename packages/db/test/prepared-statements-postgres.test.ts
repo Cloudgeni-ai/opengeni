@@ -1,3 +1,4 @@
+import { heapStats } from "bun:jsc";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
@@ -187,4 +188,42 @@ describe("connection reuse", () => {
       await pool.close();
     }
   });
+});
+
+describe("statement texts", () => {
+  test("connections that prepared one long statement share its text", async () => {
+    // A row insert builds its text from thousands of pieces. Every connection
+    // kept those pieces for as long as it kept the statement prepared.
+    const cells = 4_000;
+    const strings = () => {
+      Bun.gc(true);
+      return heapStats().objectTypeCounts.string ?? 0;
+    };
+    const pool = createDb(shared.appUrl, { max: 6 });
+    try {
+      const run = () =>
+        Promise.all(
+          Array.from({ length: 6 }, () =>
+            rawRows<{ total: number }>(
+              pool.db,
+              sql`select pg_sleep(0.2), ${sql.join(
+                Array.from({ length: cells }, (_, index) => sql`${index}::int`),
+                sql` + `,
+              )} as total`,
+            ),
+          ),
+        );
+      await pool.db.execute(sql`select 1`);
+      const before = strings();
+      const expected = (cells * (cells - 1)) / 2;
+      // The second round runs what each connection prepared in the first.
+      for (let round = 0; round < 2; round += 1) {
+        for (const [row] of await run()) expect(row!.total).toBe(expected);
+      }
+      await Bun.sleep(10);
+      expect(strings() - before).toBeLessThan(cells);
+    } finally {
+      await pool.close();
+    }
+  }, 60_000);
 });

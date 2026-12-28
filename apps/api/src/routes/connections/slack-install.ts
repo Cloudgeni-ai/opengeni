@@ -3,10 +3,12 @@ import {
   OPENGENI_SLACK_BOT_CREDENTIAL_ROLE,
   OpenGeniSlackBotInstallRequest,
   assertOrganizationIntegrationAllowed,
+  oauthSignInToFinishPath,
 } from "@opengeni/contracts";
 import { ExternalActorContinuation } from "@opengeni/contracts/external-identities";
 import {
   type ApiRouteDeps,
+  externalActorContinuationForAuthorization,
   isOpenGeniSlackBotConnection,
   openGeniSlackBotMetadata,
   requireAccessGrantAuthorization,
@@ -42,6 +44,13 @@ import {
   requireLegacyOAuthActor,
 } from "../../connection-ownership";
 import { parseRequestJson } from "../../http/request-body";
+import {
+  oauthBrowserBindingForStart,
+  oauthCallbackBrowser,
+  oauthCallbackBrowserOutcome,
+  oauthStateBrowserBinding,
+  type OAuthStateBrowserBinding,
+} from "../../integrations/oauth-browser-binding";
 import { integrationBaseUrl, oauthStateFailureReturn } from "../../integrations/oauth-client/state";
 import {
   oauthStateTtlMs,
@@ -71,7 +80,7 @@ type OpenGeniSlackInstallState = {
   connectionVersion?: number;
   nonce: string;
   iat: number;
-};
+} & Partial<OAuthStateBrowserBinding>;
 
 export function registerSlackInstallRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings } = deps;
@@ -97,6 +106,9 @@ export function registerSlackInstallRoutes(app: Hono, deps: ApiRouteDeps): void 
               subjectId: grant.subjectId,
               personalOwnershipAllowed: isPersonalConnectionOwnerPrincipal(access),
               requestUrl: c.req.url,
+              browserBinding: oauthBrowserBindingForStart(c, settings, access, {
+                externalContinuation: externalActorContinuationForAuthorization(access),
+              }),
               ...(payload.connectionId ? { connectionId: payload.connectionId } : {}),
             },
           ),
@@ -115,6 +127,32 @@ export function registerSlackInstallRoutes(app: Hono, deps: ApiRouteDeps): void 
     try {
       fullState = await resolveOAuthStateReference(db, settings, c.req.query("state"));
       state = readOpenGeniSlackInstallState(fullState, settings);
+      // Before any attempt is claimed: a consent finished in someone else's
+      // browser leaves the starter's attempt untouched.
+      const browser = oauthCallbackBrowserOutcome(
+        state,
+        await oauthCallbackBrowser(c, deps),
+        Boolean(c.req.query("code") && !c.req.query("error")),
+      );
+      if (browser === "sign_in")
+        return c.redirect(
+          `${settings.webBaseUrl?.replace(/\/+$/u, "") ?? baseUrl}${oauthSignInToFinishPath(c.req.url)}`,
+          302,
+        );
+      if (browser !== "accepted")
+        return c.redirect(
+          slackInstallReturnUrl(
+            baseUrl,
+            state.returnPath,
+            "error",
+            browser === "browser_mismatch"
+              ? browser
+              : c.req.query("error")
+                ? "provider_denied"
+                : "missing_code",
+          ),
+          302,
+        );
       if (state.connectAttemptId) {
         const stored = await getConnectAttempt(db, state, state.connectAttemptId);
         if (stored.attempt.providerId !== "slack-bot" || stored.attempt.ownership !== "workspace")
@@ -472,6 +510,7 @@ function readOpenGeniSlackInstallState(
     // failing closed in a Personal workspace.
     personalOwnerVerified: personalOwnerVerifiedInState(payload),
     returnPath,
+    ...oauthStateBrowserBinding(payload),
     ...(typeof payload.connectAttemptId === "string"
       ? { connectAttemptId: payload.connectAttemptId }
       : {}),

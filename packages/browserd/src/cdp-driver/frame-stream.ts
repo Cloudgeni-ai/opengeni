@@ -46,8 +46,9 @@ import { BrowserViewport, VIEWPORT_PAGE_BUSY_MESSAGE } from "./viewport";
 // background target never produces screencast events.
 const FRAME_FALLBACK_INTERVAL_MS = 100;
 
-/** How long a viewport change waits for the page to finish its resize work
- * before it reports the page busy instead of checking the size. */
+/** How long a viewport change waits, from sending the size, for the page to
+ * finish its resize work before it reports the page busy instead of checking
+ * the size. */
 const VIEWPORT_LAYOUT_TIMEOUT_MS = 10_000;
 
 const CONNECTED_CHROME_CAPTURE_ASK_AGAIN_MS = 1_000;
@@ -294,26 +295,56 @@ export class BrowserFrameStream extends BrowserViewport {
     while (state.capturesRunning.size > 0) await Promise.all(state.capturesRunning.keys());
   }
 
+  /** Sends the command that sets or clears the tab's emulated size and returns
+   * when the page must be done with it. The browser applies the size itself,
+   * but its answer can wait for the page's resize work, so no answer by then
+   * is a busy page, for applyViewportChange to report. */
+  protected async sendSize(
+    state: TargetState,
+    method: "Emulation.setDeviceMetricsOverride" | "Emulation.clearDeviceMetricsOverride",
+    params: Readonly<Record<string, unknown>> = {},
+    onSent?: () => void,
+  ): Promise<number> {
+    const deadline = Date.now() + VIEWPORT_LAYOUT_TIMEOUT_MS;
+    try {
+      await this.sendActionTarget(state, method, params, {
+        timeoutMs: VIEWPORT_LAYOUT_TIMEOUT_MS,
+        ...(onSent ? { onSent } : {}),
+      });
+    } catch (error) {
+      if (!(error instanceof CdpCommandTimeoutError)) throw error;
+      return Date.now();
+    }
+    return deadline;
+  }
+
   /** Sends a viewport change and checks that the page took it, sending it
-   * once more when it did not. The change is already sent when this fails,
-   * so the tab's size is then unknown rather than unchanged. */
+   * once more when it did not. `send` returns the deadline of sendSize. The
+   * change is already sent when this fails, so the tab's size is then unknown
+   * rather than unchanged. */
   protected async applyViewportChange(
     state: TargetState,
-    send: () => Promise<void>,
+    send: () => Promise<number>,
     took: (measured: MeasuredViewport) => boolean,
     failure: string,
   ): Promise<void> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      await send();
       // A page still laying itself out at the new size can be read only once
-      // that is done. Sending the change again meanwhile would wait on it too.
-      if (!(await this.presentFrame(state, VIEWPORT_LAYOUT_TIMEOUT_MS)))
-        throw new InteractionOutcomeUnknownDriverError(
-          "outcome_unknown",
-          VIEWPORT_PAGE_BUSY_MESSAGE,
-        );
+      // that is done, and one that starts its resize work a moment later can
+      // draw a frame first and then not answer the read. Sending the change
+      // again meanwhile would wait on it too.
+      const deadline = await send();
+      let measured: MeasuredViewport | "busy" | null;
+      do {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0 || !(await this.presentFrame(state, remaining)))
+          throw new InteractionOutcomeUnknownDriverError(
+            "outcome_unknown",
+            VIEWPORT_PAGE_BUSY_MESSAGE,
+          );
+        measured = await this.measureViewport(state);
+      } while (measured === "busy");
       // An unreadable page does not confirm the change either.
-      const measured = await this.measureViewport(state);
       if (measured && took(measured)) return;
       // A capture still running would put its emulation back over a resend.
       await this.capturesSettled(state);

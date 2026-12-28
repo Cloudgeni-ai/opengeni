@@ -89,8 +89,6 @@ test("reading one command's output does not walk the session's other command out
           'streamFidelity', 'separate', 'chunk', 'target ' || n || E'\n'),
         ${commandOutputClientEventIdPrefix(commandId)} || gen_random_uuid()::text || ':stdout:0'
       from generate_series(1, ${TARGET_CHUNKS}) n`;
-    await tx`update sessions set last_sequence = ${start + OTHER_CHUNKS + TARGET_CHUNKS}
-      where id = ${session.id}::uuid`;
   });
   await shared.admin`analyze session_events`;
 

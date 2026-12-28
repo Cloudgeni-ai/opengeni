@@ -25,7 +25,9 @@ if (rootProject.findProject(':expo-notifications') != null) {
       repositories {
         maven { url = uri(new File(config.parentFile, publication.repository ?: 'local-maven-repo')) }
       }
-      expoNotifications = "${publication.groupId}:${publication.artifactId}:${publication.version}"
+      // From Expo SDK 58 the publication names no version: it is the package's own.
+      def version = publication.version ?: new groovy.json.JsonSlurper().parse(new File(resolved)).version
+      expoNotifications = "${publication.groupId}:${publication.artifactId}:${version}"
     }
   } catch (Exception ignored) {
     expoNotifications = null
@@ -61,6 +63,10 @@ dependencies {
   implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
   // JVM tests of the foreground service start rules (src/test).
   testImplementation 'junit:junit:4.13.2'
+  // React Native's headless tasks (BackgroundTimers). No version: React
+  // Native's Gradle plugin pins react-android to the app's own version, as it
+  // does for expo-modules-core.
+  compileOnly 'com.facebook.react:react-android'
   // The app already has both; this links the same ones.
   if (expoNotifications != null) {
     implementation expoNotifications
@@ -68,9 +74,6 @@ dependencies {
   }
   if (rootProject.findProject(':react-native-webrtc') != null) {
     // The app links both; this compiles against the same ones (and org.webrtc).
-    // No version: React Native's Gradle plugin pins react-android to the
-    // app's own React Native version, as it does for expo-modules-core.
     compileOnly project(':react-native-webrtc')
-    compileOnly 'com.facebook.react:react-android'
   }
 }

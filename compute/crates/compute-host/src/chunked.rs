@@ -59,13 +59,13 @@ use crate::image::{Hash, ZERO, chunk_count, chunk_range};
 use crate::lanes::Lanes;
 use crate::protocol::{Id, ImageId};
 use crate::store::{
-    Archive, Claimed, FetchInto, FetchedMemory, MadeAt, Owned, OwnerEpoch, Prefilled, Receipt,
-    SavedFiles, Stamp, Store,
+    Archive, Claimed, DiskChunks, FetchInto, FetchedMemory, ImageSize, JailedFile, MadeAt, NoSeed,
+    Owned, OwnerEpoch, Prefilled, Receipt, SavedFiles, Stamp, Store,
 };
 use crate::threads::Threads;
 use crate::working_set::{self, WakeProfile};
 use confirmed::{Confirmed, ImageChunks};
-use files::{Earlier, reusable};
+use files::{Earlier, Known, reusable};
 use seeds::{Identity, Seed, Seeds};
 
 /// Chunk uploads in flight per file.
@@ -262,9 +262,9 @@ impl Chunked {
         parse_head(operation, &bytes).map(Some)
     }
 
-    /// The chunk hashes of `path` as it is now. `None` if it cannot be
-    /// read: fetching then downloads everything.
-    async fn seed(&self, path: &Path) -> Option<Arc<Seed>> {
+    /// The chunk hashes of `path` as it is now, or why it cannot be used:
+    /// fetching then downloads everything.
+    async fn seed(&self, path: &Path) -> Result<Arc<Seed>, NoSeed> {
         self.seeds.get(path, Seed::compute).await
     }
 
@@ -683,7 +683,10 @@ impl Chunked {
             files.disk.path(),
             files.disk.open(),
             disk_before,
-            None,
+            files
+                .disk_chunks
+                .clone()
+                .map_or(Known::Nothing, Known::Part),
             packing,
             cancel,
         );
@@ -698,7 +701,7 @@ impl Chunked {
                     &image.state,
                     File::open(&image.state),
                     state_before,
-                    None,
+                    Known::Nothing,
                     packing,
                     cancel
                 ),
@@ -706,7 +709,7 @@ impl Chunked {
                     &image.memory,
                     File::open(&image.memory),
                     memory_before,
-                    image.chunks.clone(),
+                    image.chunks.clone().map_or(Known::Nothing, Known::All),
                     packing,
                     cancel,
                 ),
@@ -811,6 +814,16 @@ impl Store for Chunked {
         archived
     }
 
+    async fn unchanged_chunks(
+        &self,
+        disk: &JailedFile,
+        image: &Path,
+        hold: impl Send + 'static,
+        cancel: &CancellationToken,
+    ) -> Option<DiskChunks> {
+        self.in_same_blocks(disk, image, hold, cancel).await
+    }
+
     async fn verify(&self, id: Id, receipt: &Receipt) -> Result<bool, EngineError> {
         let now = self.chunks.now();
         let holds = self.holds(id, receipt).await;
@@ -845,10 +858,14 @@ impl Store for Chunked {
         };
         let disk = async {
             let seed = match &into.seed {
-                Some(path) => self.seed(path).await,
-                None => None,
+                Ok(path) => self.seed(path).await,
+                Err(why) => Err(*why),
             };
-            self.get_file(&head.disk, &into.disk, seed.as_deref()).await
+            let filled = self
+                .get_file(&head.disk, &into.disk, seed.as_deref().ok())
+                .await?;
+            filled.report(id, seed.err());
+            Ok::<_, EngineError>(())
         };
         let profile = async {
             if let Some(reference) = &head.profile {
@@ -918,8 +935,8 @@ impl Store for Chunked {
         })))
     }
 
-    async fn image_len(&self, image: ImageId) -> Result<Option<u64>, EngineError> {
-        self.rootfs_len(image).await
+    async fn image_size(&self, image: ImageId) -> Result<Option<ImageSize>, EngineError> {
+        self.rootfs_size(image).await
     }
 
     async fn fetch_image(
@@ -929,7 +946,7 @@ impl Store for Chunked {
         seed: Option<&Path>,
     ) -> Result<bool, EngineError> {
         let seed = match seed {
-            Some(seed) => self.seed(seed).await,
+            Some(seed) => self.seed(seed).await.ok(),
             None => None,
         };
         self.get_rootfs(image, path, seed.as_deref()).await
@@ -1155,8 +1172,10 @@ fn storage_error(operation: &'static str, error: StorageError) -> EngineError {
 
 mod confirmed;
 mod files;
+mod fill;
 mod packed;
 mod rootfs;
+mod same_blocks;
 mod seeds;
 pub(crate) use rootfs::file_id;
 #[cfg(test)]

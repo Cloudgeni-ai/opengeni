@@ -1,7 +1,10 @@
 import type { ExecResponse, OpExit, OperationResourcePolicy } from "@opengeni/agent-proto";
+import type { BoundedOutput } from "../../output-truncation";
+import type { ConnectionCurrent } from "../control-replay";
 import type { ControlRpc } from "../control-rpc";
 import type { OpStreamTransport } from "../op-transport";
 import type { SelfhostedRetryClock } from "../retry-policy";
+import type { OpReadCheckpoints } from "./read-checkpoints";
 
 /**
  * The durable-resume journal the worker adapts onto Temporal (design delta Δ1:
@@ -58,7 +61,10 @@ export interface OpStreamExecClientDeps {
   /** Whether the pinned connection instance is still the agent's live one;
    * see ControlRpc. Once it is not, another agent process holds the
    * connection, and the op's outcome is unknown to this client. */
-  connectionCurrent?: () => Promise<boolean>;
+  connectionCurrent?: ConnectionCurrent;
+  /** Where running reads keep how far they got. A caller that builds a client
+   * per read passes one that outlives them (see `OpReadCheckpoints`). */
+  readCheckpoints?: OpReadCheckpoints;
   /** The runner serves `OpRelease` (`capabilities.op_release`; every compute
    * agent does): a durably stored op is released in one answered exchange.
    * Without it the op is released by a final ACK. */
@@ -69,10 +75,17 @@ export interface OpStreamExecClientDeps {
   connectionGeneration?: string;
 }
 
+/** A command's output as its consumer holds it when its caller shows only a
+ *  shortened text: the size of this does not grow with what is printed. */
+export type OpStreamBoundedOutput = { stdout: BoundedOutput; stderr: BoundedOutput };
+
 /** A completed op-stream exec: the SDK-facing response plus the healing
  *  telemetry the session folds into its op observation. */
 export interface OpStreamExecOutcome {
   response: ExecResponse;
+  /** Set for an exec with a bounded output, instead of the response's stdout
+   *  and stderr, which are then empty. */
+  boundedOutput?: OpStreamBoundedOutput;
   /** Verified retained exit, for collectors; never projected into shell output. */
   terminalExit?: OpExit;
   /** Runner transport failure is independent of the process exit code. */
@@ -93,11 +106,15 @@ export type OpStreamExecResult =
       opId: string;
       stdout: Uint8Array;
       stderr: Uint8Array;
+      /** As in `OpStreamExecOutcome`. */
+      boundedOutput?: OpStreamBoundedOutput;
       heals: number;
       startRetries: number;
       replyBytes: number;
       /** Terminal proof may race durable adoption. The caller must settle the
-       * adopted command but still return only its background receipt. */
+       * adopted command but still return only its background receipt. Absent
+       * when not all of the output was captured: the command's next read or
+       * its collector proves the end then. */
       terminal?: {
         outcome: OpStreamExecOutcome;
         exitSeq: string;

@@ -11,6 +11,13 @@ const RECOVERY_MS = CONTROL_REPLY_RECOVERY_MS;
 /** How often a request still waiting for its reply checks that its agent
  * connection was not replaced. It reads Opengeni's own state, never the agent. */
 const REPLACEMENT_CHECK_MS = 1_000;
+
+/** Whether the agent connection a request's subject names is still the
+ * enrollment's live one; see ControlRpc. `waiting` marks the recurring check of
+ * a request that still waits for its reply: a machine that answers slowly has
+ * many of those at once, so they may share one read of the connection, as long
+ * as it starts after the check asked. */
+export type ConnectionCurrent = (options?: { waiting?: boolean }) => Promise<boolean>;
 /** The fraction by which a delivery understates its elapsed offset. Elapsed
  * clocks on two hosts tick at slightly different rates, because time
  * synchronization steers each host's frequency on its own (Linux bounds that
@@ -157,7 +164,7 @@ export class ControlReplyRecovery {
     payload: Uint8Array,
     timeoutMs: number,
     /** False once the subject's connection was replaced; see ControlRpc. */
-    connectionCurrent?: () => Promise<boolean>,
+    connectionCurrent?: ConnectionCurrent,
   ): Promise<{ data: Uint8Array }> {
     if (!conn.supportsHeaders) {
       return await attempt(conn, subject, payload, timeoutMs, connectionCurrent);
@@ -180,16 +187,36 @@ export class ControlReplyRecovery {
       return pool.tokens.shift();
     };
     let token = take();
+    let renegotiating = false;
     while (!token) {
-      const invalid = await this.refill(
-        conn,
-        subject,
-        pool,
-        timeoutMs,
-        lifetimeMs,
-        readySubject,
-        connectionCurrent,
-      );
+      const joined = pool.refill !== undefined;
+      let invalid: { data: Uint8Array } | undefined;
+      try {
+        invalid = await this.refill(
+          conn,
+          subject,
+          pool,
+          timeoutMs,
+          lifetimeMs,
+          readySubject,
+          connectionCurrent,
+          renegotiating ? deadline : undefined,
+        );
+      } catch (error) {
+        // A shared refill ends when the call that started it stops waiting.
+        // A call that only joined it was never sent, so it negotiates again
+        // unless its own connection was replaced too.
+        if (
+          joined &&
+          error instanceof ControlConnectionReplacedError &&
+          performance.now() < deadline &&
+          (!connectionCurrent || (await connectionCurrent().catch(() => true)))
+        ) {
+          renegotiating = true;
+          continue;
+        }
+        throw error;
+      }
       if (invalid) {
         try {
           const response = ControlResponse.decode(invalid.data);
@@ -262,7 +289,9 @@ export class ControlReplyRecovery {
     timeoutMs: number,
     lifetimeMs: number,
     readySubject: string | undefined,
-    connectionCurrent?: () => Promise<boolean>,
+    connectionCurrent?: ConnectionCurrent,
+    /** Set when the caller already spent part of its time on a joined refill. */
+    callerDeadline = Infinity,
   ): Promise<{ data: Uint8Array } | undefined> {
     if (pool.refill) return pool.refill;
     const pending = this.fetchBatch(
@@ -273,6 +302,7 @@ export class ControlReplyRecovery {
       lifetimeMs,
       readySubject,
       connectionCurrent,
+      callerDeadline,
     );
     pool.refill = pending;
     void pending
@@ -290,7 +320,9 @@ export class ControlReplyRecovery {
     timeoutMs: number,
     lifetimeMs: number,
     readySubject: string | undefined,
-    connectionCurrent?: () => Promise<boolean>,
+    connectionCurrent?: ConnectionCurrent,
+    /** Set when the caller already spent part of its time on a joined refill. */
+    callerDeadline = Infinity,
   ): Promise<{ data: Uint8Array } | undefined> {
     const startedAt = performance.now();
     const windowMs = lifetimeMs * 2;
@@ -309,7 +341,7 @@ export class ControlReplyRecovery {
       subject,
       probe,
       timeoutMs,
-      startedAt + lifetimeMs,
+      Math.min(startedAt + lifetimeMs, callerDeadline),
       readySubject,
       connectionCurrent,
     );
@@ -380,7 +412,7 @@ export class ControlReplyRecovery {
     timeoutMs: number,
     deadline: number,
     readySubject: string | undefined,
-    connectionCurrent?: () => Promise<boolean>,
+    connectionCurrent?: ConnectionCurrent,
   ): ReturnType<NatsRequestConnection["request"]> {
     let uncertain: unknown;
     // Only a request that can wake its sandbox elsewhere asks to be told.
@@ -458,7 +490,7 @@ async function attempt(
   subject: string,
   payload: Uint8Array,
   timeout: number,
-  connectionCurrent: (() => Promise<boolean>) | undefined,
+  connectionCurrent: ConnectionCurrent | undefined,
   /** The agent's reconnect notification: the same delivery is resent on it. */
   resendOn?: string,
   headers?: Record<string, string>,
@@ -485,7 +517,7 @@ async function awaitReply(
   subject: string,
   payload: Uint8Array,
   timeout: number,
-  connectionCurrent: (() => Promise<boolean>) | undefined,
+  connectionCurrent: ConnectionCurrent | undefined,
   resendOn: string | undefined,
   headers: Record<string, string> | undefined,
 ): ReturnType<NatsRequestConnection["request"]> {
@@ -500,7 +532,7 @@ async function awaitReply(
   const replaced = new Promise<never>((_, reject) => {
     const check = async () => {
       if (done) return;
-      if (!(await connectionCurrent().catch(() => true))) {
+      if (!(await connectionCurrent({ waiting: true }).catch(() => true))) {
         reject(new ControlConnectionReplacedError(false));
         return;
       }

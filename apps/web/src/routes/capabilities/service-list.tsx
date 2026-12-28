@@ -1,4 +1,3 @@
-import type { IntegrationViewModel } from "@opengeni/react/app/components/capabilities/integration-view-model";
 import {
   type IntegrationClass,
   useIntegrationConnectJourney,
@@ -10,30 +9,6 @@ import {
 } from "@opengeni/react/connect";
 import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import type { ComponentProps } from "react";
-
-/**
- * True while this integration has a real mutation in flight, from the adapter's
- * own footer state - never inferred from a chip label.
- */
-export function integrationRowBusy(model: Pick<IntegrationViewModel, "footer">): boolean {
-  return model.footer.kind !== "locked" && model.footer.busy === true;
-}
-
-/**
- * The row-icon quick-connect action for an integration: only when it is
- * genuinely not connected, its adapter offers a one-click setup, and that
- * setup is neither disabled nor already running. Guarding on `busy` here is
- * what stops a double click from starting two OAuth redirects with two
- * different minted instance keys.
- */
-export function integrationQuickConnect(
-  model: Pick<IntegrationViewModel, "chip" | "footer">,
-): (() => void) | undefined {
-  const { chip, footer } = model;
-  if (chip.tone !== "idle" || footer.kind !== "setup") return undefined;
-  if (footer.disabled === true || footer.busy === true) return undefined;
-  return footer.onSetup;
-}
 
 /**
  * Connections you have, in the same rows as the catalog under them: logo,

@@ -1,5 +1,26 @@
 //! Leader election and short-lived demand shared by all placement replicas.
-use super::{LEADER_LOCK, PostgresLead, PostgresStore, Result, corrupt, database};
+use compute_fleet::{Demand, HostId};
+use compute_protocol::host::Id;
+
+use deadpool_postgres::ClientWrapper;
+
+use super::{HostRow, LEADER_LOCK, PostgresStore, Result, corrupt, database};
+use crate::store::Arriving;
+
+/// The first key of the advisory lock a drain of a host holds, the second
+/// being the host. Postgres keeps two-key locks apart from [`LEADER_LOCK`]'s
+/// kind.
+const DRAIN_LOCK: i32 = 7_231_403;
+
+/// The leader's own connection, which holds the advisory lock; dropping it
+/// closes the connection and so releases the lock.
+#[derive(Debug)]
+pub struct PostgresLead(pub(super) ClientWrapper);
+
+/// A drain's own connection, which holds its host's advisory lock as
+/// [`PostgresLead`] holds the leader's.
+#[derive(Debug)]
+pub struct PostgresDrain(#[expect(dead_code, reason = "held for its lock")] ClientWrapper);
 
 #[async_trait::async_trait]
 impl crate::store::SlotClaims for PostgresStore {
@@ -111,6 +132,23 @@ impl PostgresStore {
         // request.
         Ok(Some(PostgresLead(deadpool_postgres::Object::take(client))))
     }
+
+    /// Takes the lock on a connection of its own, as [`Self::try_lead_now`]
+    /// does. Two hosts whose ids hash alike share a lock, which at worst
+    /// refuses the drain of one while the other's runs.
+    pub(super) async fn try_drain_now(&self, host: HostId) -> Result<Option<PostgresDrain>> {
+        let client = self.client().await?;
+        let host = i64::try_from(host.0).map_err(corrupt)?;
+        let taken: bool = client
+            .query_one(
+                "select pg_try_advisory_lock($1::int4, hashint8($2::int8))",
+                &[&DRAIN_LOCK, &host],
+            )
+            .await
+            .map_err(database)?
+            .get(0);
+        Ok(taken.then(|| PostgresDrain(deadpool_postgres::Object::take(client))))
+    }
 }
 
 impl crate::store::PlacementStore for PostgresStore {
@@ -121,6 +159,27 @@ impl crate::store::PlacementStore for PostgresStore {
         let (write, live) = self.insert_for(row, None, true).await?;
         Ok(live.then_some(write))
     }
+
+    async fn keep_place(
+        &self,
+        host: HostId,
+        demand: &Demand,
+        place: Arriving,
+        now_ms: u64,
+    ) -> Result<Option<HostRow>> {
+        self.keep_place_now(host, demand, place, now_ms).await
+    }
+
+    async fn give_up_place(&self, sandbox: Id, until_ms: u64) -> Result<()> {
+        self.change_places(sandbox, move |row| row.give_up_place(sandbox, until_ms))
+            .await
+    }
+
+    async fn end_place(&self, sandbox: Id, until_ms: u64) -> Result<()> {
+        self.change_places(sandbox, move |row| row.end_place(sandbox, until_ms))
+            .await
+    }
+
     async fn request_capacity(
         &self,
         key: &str,

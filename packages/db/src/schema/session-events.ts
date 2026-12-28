@@ -59,6 +59,11 @@ export const sessionEventCursors = pgTable(
     // automation it is a run of), set when the cursor is created and copied
     // by a sessions trigger on every change. Never written directly.
     scheduledTaskId: text("scheduled_task_id"),
+    // Migration 2175: the project list this chat shows in (its project, plus
+    // its owner when private), or null when no active project list shows it.
+    // Kept from sessions by triggers. It only orders reads; access is always
+    // decided on the session row. Never written directly.
+    projectListKey: text("project_list_key"),
     // Migration 2114: every model response up to this event has its ledger
     // writes (see sessions/model-usage-settlements.ts).
     usageSettledSequence: integer("usage_settled_sequence").notNull().default(0),
@@ -102,6 +107,18 @@ export const sessionEventCursors = pgTable(
         table.sessionId.desc(),
       )
       .where(sql`${table.scheduledTaskId} is not null`),
+    // Migration 2180 (concurrent): one project's chats, newest activity first,
+    // ordinary chats apart from each automation's runs.
+    projectList: index("session_event_cursors_project_list_idx")
+      .on(
+        table.workspaceId,
+        table.projectListKey,
+        table.scheduledTaskId,
+        table.activityXid.desc(),
+        table.activityAt.desc(),
+        table.sessionId.desc(),
+      )
+      .where(sql`${table.projectListKey} is not null`),
     sequenceValid: check("session_event_cursors_sequence_check", sql`${table.lastSequence} >= 0`),
     meaningfulSequenceValid: check(
       "session_event_cursors_meaningful_sequence_check",

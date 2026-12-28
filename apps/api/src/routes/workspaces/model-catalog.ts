@@ -1,5 +1,6 @@
 import {
   AI_GATEWAY_REALTIME_MODELS,
+  AZURE_LIVE_REALTIME_MODELS,
   CLAUDE_CONNECTION_KINDS,
   CODEX_REALTIME_MODEL_ID,
   type ClaudeConnectionCatalog,
@@ -9,6 +10,7 @@ import {
   type Settings,
   canonicalizeConfiguredModelId,
   creditBillingActive,
+  isAzureLiveRealtimeModel,
   openAiLiveRouteCapabilities,
   realtimeModelCapabilities,
   resolveFirstPartyDelegationVerificationSecrets,
@@ -76,7 +78,6 @@ import {
 } from "@opengeni/db";
 import type { Hono } from "hono";
 import { billingOriginForAccessGrant } from "../../access-grant-rls";
-import { AZURE_LIVE_MODEL_ID } from "../../azure-live";
 import {
   isNativeIosRequest,
   purchaseRefusalMessage,
@@ -476,18 +477,20 @@ export function registerRealtimeModelCatalogRoutes(app: Hono, deps: ApiRouteDeps
     // (on the OpenAI API or Azure) replaces the managed Gateway choices when
     // configured.
     const hostedGptLive = (id: string) =>
-      id === AZURE_LIVE_MODEL_ID || resolveOpenAiLiveModel(id)?.funding === "deployment";
+      isAzureLiveRealtimeModel(id) || resolveOpenAiLiveModel(id)?.funding === "deployment";
     const managedCandidates = [
       ...openAiLiveModels.map((model) => ({
         id: model.managedModelId,
         label: model.label,
         description: model.description,
       })),
-      {
-        id: AZURE_LIVE_MODEL_ID,
-        label: "GPT Live 1",
+      // Version 1 stays first where both are offered: apps built before 1.2
+      // don't know its id and fall back to the first model listed.
+      ...AZURE_LIVE_REALTIME_MODELS.map((model) => ({
+        id: model.id,
+        label: model.label,
         description: "Realtime voice with session delegation",
-      },
+      })),
       ...gatewayModels.map((model) => ({
         id: model.managedModelId,
         label: model.label,

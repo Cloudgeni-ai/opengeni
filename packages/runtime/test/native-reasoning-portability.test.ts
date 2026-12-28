@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { expect, test } from "bun:test";
 import { Agent, Runner, type Model, type ModelRequest } from "@openai/agents";
 import { getOrCreateTrace } from "@openai/agents-core";
@@ -149,6 +150,7 @@ for (const sourceApi of ["responses", "anthropic-messages"] as const) {
             { type: "message", role: "user", content: "Continue" },
           ]),
         ).map(canonicalizePersistedHistoryItem),
+        DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
       );
       const before = JSON.stringify(history);
       const requests: Record<string, any>[] = [];

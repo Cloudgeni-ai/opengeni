@@ -222,7 +222,8 @@ export async function completeTurn(
           },
         ],
       });
-      if (!appended) return claimedResult({ status: "cancelled" });
+      if (!appended)
+        return claimedResult({ status: "cancelled", exitReason: "tool_failure_stop_refused" });
     }
   }
   // Op-stream durability fence: the tool outputs are now durably in the
@@ -286,7 +287,7 @@ export async function completeTurn(
         : {}),
     }))
   ) {
-    return claimedResult({ status: "cancelled" });
+    return claimedResult({ status: "cancelled", exitReason: "turn_completion_refused" });
   }
   control.turnMetricOutcome = "completed";
   await recordUsageEvent(db, {

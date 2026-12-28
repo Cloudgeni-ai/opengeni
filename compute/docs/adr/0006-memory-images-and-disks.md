@@ -118,8 +118,14 @@ restore depend on every earlier link.
   shared block's page to a new copy-on-write extent (128 KiB by default).
   Pages that write calls dirty count twice, a bound for a window of
   milliseconds. Space a guest freed before the free-space reading is then
-  booked as its own whatever it writes after, and a disk that cannot be
-  read that way books its whole length for that reading. A pause has the
+  booked as its own whatever it writes after. A disk not read in time, as
+  one in a hundred thousand pieces never is, goes by its latest reading,
+  and what its file's allocated blocks fell by since: a block the guest
+  gave up leaves the file, and one it took meanwhile takes as much off what
+  the disk may grow by as it hides of that fall, so the fall bounds the
+  rise. A disk with no such reading since a step of its sandbox ended, or
+  whose file cannot be read at all or whose VMM's writes do not return in
+  time, books its whole length for that reading. A pause has the
   guest trim first and holds the VM, so no reading of its disk comes while
   it runs: from a pause's start until a reading measures the disk again,
   the sandbox books its disk's whole length. Once the pause succeeds, the

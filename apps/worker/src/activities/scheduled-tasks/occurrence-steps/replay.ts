@@ -106,6 +106,7 @@ export async function replayEarlierDelivery({
       return {
         exit: await replayScheduledTaskDispatch({
           db,
+          bus,
           wakeSessionWorkflow,
           task: acceptedExecution.task,
           run: priorRun,

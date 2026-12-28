@@ -74,6 +74,9 @@ import {
 import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
 import { registerSiteDataTools } from "../../api/src/mcp/site-data-tools";
 import { registerSiteSqlTools } from "../../api/src/mcp/site-sql-tools";
+import { registerScheduledTaskTools } from "../../api/src/mcp/scheduled-task-tools";
+import { registerAgentTaskTools } from "../../api/src/mcp/agent-task-tools";
+import { registerDecisionCardTool } from "../../api/src/mcp/decision-card-tool";
 import beforeAudiencesDefinitions from "./fixtures/app-data-tools-before-audiences.json";
 
 /**
@@ -161,7 +164,7 @@ function secretDeleteDefinition(): Promise<Record<string, unknown>> {
 }
 
 /**
- * The configs the API registers its Site Data and Site SQL tools with, read
+ * The configs the API registers its Site Data, Site SQL and decision card tools with, read
  * from its own registration functions (nothing is served or called).
  */
 function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]> {
@@ -177,7 +180,66 @@ function apiToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]>
   const deps = { settings: testSettings() } as never;
   registerSiteDataTools(server, deps, grant, async () => {}, json);
   registerSiteSqlTools(server, deps, grant, async () => {}, json);
+  registerDecisionCardTool({
+    server,
+    deps,
+    grant,
+    sessionId: "",
+    authorize: async () => {},
+    attempt: () => ({}) as never,
+    reach: null,
+    json,
+  });
+  registerAgentTaskTools({
+    server,
+    deps,
+    grant,
+    authorize: async () => {},
+    attempt: () => ({}) as never,
+  });
   return configs;
+}
+
+/** The configs the API registers its automation tools with, as a chat's agent gets them. */
+function scheduleToolConfigs(): Map<string, Parameters<McpServer["registerTool"]>[1]> {
+  const configs = new Map<string, Parameters<McpServer["registerTool"]>[1]>();
+  registerScheduledTaskTools(
+    {
+      registerTool: (name: string, config: Parameters<McpServer["registerTool"]>[1]) =>
+        configs.set(name, config),
+      holdsSelectableTool: () => true,
+    } as never,
+    { settings: testSettings() } as never,
+    {} as never,
+    {} as never,
+    () => true,
+    "33333333-3333-4333-8333-333333333333",
+    (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }] }),
+  );
+  return configs;
+}
+
+/** How the schedule tools describe the choice this release adds to overlapPolicy. */
+const INTERRUPT_CHOICE = "interrupt: like steer, but whoever started the busy turn";
+const SCHEDULE_TOOLS_WITH_INTERRUPT = [
+  "opengeni__scheduled_tasks_create",
+  "opengeni__scheduled_tasks_update",
+];
+
+/** An automation tool as the release before overlapPolicy interrupt listed it. */
+function beforeInterrupt<T extends { parameters?: unknown }>(tool: T): T {
+  const parameters = structuredClone(tool.parameters) as {
+    properties: { overlapPolicy: { enum: string[]; description: string } };
+  };
+  const { overlapPolicy } = parameters.properties;
+  expect(overlapPolicy.enum.at(-1)).toBe("interrupt");
+  expect(overlapPolicy.description).toContain(INTERRUPT_CHOICE);
+  overlapPolicy.enum = overlapPolicy.enum.slice(0, -1);
+  overlapPolicy.description = overlapPolicy.description.replace(
+    /interrupt: .*?instead\. (?=buffer_one)/u,
+    "",
+  );
+  return { ...tool, parameters };
 }
 
 /** A tool's definition as this release's API registers it and the model gets it. */
@@ -472,6 +534,17 @@ export const TRANSITIONS: readonly Transition[] = [
   { name: "the session's instructions are removed", after: { sessionInstructions: null } },
   { name: "the chat gets a title", before: { titled: false }, after: { titled: true } },
   { name: "the chat is switched to work unattended", after: { unattendedNow: true } },
+  { name: "full access is turned on", after: { permissionMode: "full_access" } },
+  {
+    name: "full access is turned off",
+    before: { permissionMode: "full_access" },
+    after: { permissionMode: "approvals" },
+  },
+  {
+    name: "full access ends where nobody can confirm a change",
+    before: { permissionMode: "full_access" },
+    after: { permissionMode: "nobody_confirms" },
+  },
   { name: "the workspace turns off agent questions", after: { humanInputEnabled: false } },
   { name: "the workspace turns Knowledge learning off", after: { knowledgeLearning: "off" } },
 ];
@@ -491,13 +564,9 @@ const KNOWN_BREAKS: Readonly<Record<string, string>> = {};
  * with that decision recorded, and remove it when the design changes.
  */
 const ACCEPTED_CHANGES: Readonly<Record<string, string>> = {
-  // Background-command tools and their sentence follow whether this turn has
-  // compute (#3516), so attaching or detaching a machine changes both.
+  // Background-command tools follow whether this turn has compute (#3516), so
+  // attaching a machine adds them. Detaching it keeps them listed.
   "a Connected Machine is attached": "background-command tools follow compute",
-  "the Connected Machine is detached": "background-command tools follow compute",
-  // request_human_input follows the workspace setting at each turn. Its
-  // system-prompt clause stays as the epoch sent it; the tool itself does not.
-  "the workspace turns off agent questions": "request_human_input follows the setting",
 };
 
 /** How a case is expected to end: passing, a known break or an accepted change. */
@@ -689,6 +758,88 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("a tool that goes and comes back, also reworded, never changes the tool list before the next epoch", async () => {
+      const QUESTION_TOOL = "request_human_input";
+      const EARLIER = "Ask the person. (an earlier release's text)";
+      const epochs = new Map<string, SessionPromptEpoch>();
+      const chat = prefixChat(wire, { epochs });
+      const off = { ...INITIAL_STATE, humanInputEnabled: false };
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const rendered = sentTool(chat.requests.at(-1)!, QUESTION_TOOL)!;
+      expect(rendered).toBeDefined();
+      // The chat's epoch was stored by a release that worded the tool otherwise,
+      // so this release's text for it is changed text.
+      for (const [key, epoch] of epochs) {
+        const tools = (JSON.parse(epoch.tools) as PromptEpochTool[]).map((tool) =>
+          tool.name === QUESTION_TOOL ? { ...tool, description: EARLIER } : tool,
+        );
+        epochs.set(key, { ...epoch, tools: JSON.stringify(tools) });
+      }
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const first = chat.requests.length - 1;
+      expect(sentTool(chat.requests[first]!, QUESTION_TOOL)).toContain(EARLIER);
+      await chat.turn(off, MESSAGE); // gone
+      await chat.turn(off, MESSAGE); // still gone
+      await chat.turn(INITIAL_STATE, MESSAGE); // back, with this release's text
+      await chat.turn(off, MESSAGE); // gone again
+      for (let index = first + 1; index < chat.requests.length; index++) {
+        expect(prefixBreaks(chat.requests[index - 1]!, chat.requests[index]!)).toEqual([]);
+      }
+      const kept = chat.requests.at(-1)!.prefix.tools;
+
+      // Another model starts its own epoch, which never held the tool; the
+      // first model's epoch still does when the chat switches back. A provider
+      // with one model stays in the same epoch.
+      await chat.turn({ ...off, model: 1 }, MESSAGE);
+      if (wire.modelIds[1] !== wire.modelIds[0]) {
+        expect(sentTool(chat.requests.at(-1)!, QUESTION_TOOL)).toBeUndefined();
+      } else {
+        expect(chat.requests.at(-1)!.prefix.tools).toEqual(kept);
+      }
+      await chat.turn(off, MESSAGE);
+      expect(chat.requests.at(-1)!.prefix.tools).toEqual(kept);
+
+      // Compaction starts the next epoch: the tool leaves the list, and comes
+      // back with this release's text.
+      chat.compact();
+      await chat.turn(off, MESSAGE);
+      expect(sentTool(chat.requests.at(-1)!, QUESTION_TOOL)).toBeUndefined();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(sentTool(chat.requests.at(-1)!, QUESTION_TOOL)).toBe(rendered);
+    }, 60_000);
+    test("permission mode: one appended line when the chat starts, when it changes and after a compaction", async () => {
+      const chat = prefixChat(wire);
+      const modes = [
+        "approvals",
+        "approvals",
+        "nobody_confirms",
+        "full_access",
+        "full_access",
+        "nobody_confirms",
+        "nobody_confirms",
+        "approvals",
+      ] as const;
+      for (const permissionMode of modes) {
+        await chat.turn({ ...INITIAL_STATE, permissionMode }, MESSAGE);
+      }
+      for (let index = 1; index < chat.requests.length; index++) {
+        expect(prefixBreaks(chat.requests[index - 1]!, chat.requests[index]!)).toEqual([]);
+      }
+      const lines = () =>
+        chat.requests
+          .at(-1)!
+          .prefix.items.join("\n")
+          .match(/\[Opengeni permissions\] (?:Approvals are on|Full access is (?:on|off))/g);
+      expect(lines()).toEqual([
+        "[Opengeni permissions] Approvals are on",
+        "[Opengeni permissions] Full access is on",
+        "[Opengeni permissions] Full access is off",
+        "[Opengeni permissions] Approvals are on",
+      ]);
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(lines()).toEqual(["[Opengeni permissions] Approvals are on"]);
+    }, 60_000);
     test("recorded calls: the notice is one new item once per chat, and the recording tools are never listed", async () => {
       const chat = prefixChat(wire);
       const noticeMarker = "[Opengeni recordings]";
@@ -1034,6 +1185,43 @@ for (const wire of WIRES) {
         "An earlier image was omitted",
       );
     }, 60_000);
+    test("a request too large in bytes changes older images once, and later requests only append", async () => {
+      const chat = prefixChat(wire);
+      const text = (index: number) => chat.requests.at(index)!.prefix.items.join("\n");
+      const screenshots = (step: string, count: number) => {
+        for (let index = 0; index < count; index++) chat.addToolImage(`call-${step}-${index}`);
+      };
+      const next = async () => {
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        return prefixBreaks(chat.requests.at(-2)!, chat.requests.at(-1)!);
+      };
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Check the page." });
+      screenshots("first", 14);
+      expect(await next()).toEqual([]);
+      expect(text(-1)).not.toContain("An earlier image was omitted");
+      expect(chat.noteOlderImages()).toBeGreaterThan(0);
+      expect(await next()).not.toEqual([]);
+      expect(text(-1)).toContain("An earlier image was omitted");
+      // The same request again, as a fresh worker builds it, then more steps.
+      expect(await next()).toEqual([]);
+      screenshots("second", 14);
+      expect(await next()).toEqual([]);
+      // Room is made a second time in the same turn.
+      expect(chat.noteOlderImages()).toBeGreaterThan(0);
+      expect(await next()).not.toEqual([]);
+      screenshots("third", 2);
+      expect(await next()).toEqual([]);
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(prefixBreaks(chat.requests.at(-2)!, chat.requests.at(-1)!)).toEqual([]);
+      // After an idle gap the turn's own rule may omit more, but a stored note stays.
+      const noted = () =>
+        chat.requests.at(-1)!.prefix.items.filter((item) => item.includes("An earlier image was"));
+      const stored = noted();
+      chat.wait(10 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(noted().slice(0, stored.length)).toEqual(stored);
+    }, 60_000);
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous
     // request, so the checkpoint reads the cache the chat already warmed.
@@ -1154,6 +1342,28 @@ for (const wire of WIRES) {
           { role: "user", content: COMPACTION_PROMPT },
           { role: "user", content: PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION },
         ]);
+      }, 60_000);
+    }
+    if (["codex-subscription", "openai", "azure-openai", "xai-subscription"].includes(wire.name)) {
+      test("a Responses checkpoint changes nothing in the previous body but appended input and the answer's settings", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const [previous, checkpoint] = chat.requests.slice(-2).map((request) => request.body);
+        // How the answer is produced and returned, not what the model reads:
+        // the tools stay declared and none may be called.
+        const answer = ["max_output_tokens", "tool_choice", "stream", "store"];
+        const changed = [...new Set([...Object.keys(previous!), ...Object.keys(checkpoint!)])]
+          .filter((key) => JSON.stringify(previous![key]) !== JSON.stringify(checkpoint![key]))
+          .filter((key) => !answer.includes(key));
+        expect(changed).toEqual(["input"]);
+        expect(checkpoint!.tool_choice).toBe("none");
+        const before = previous!.input as unknown[];
+        expect(JSON.stringify((checkpoint!.input as unknown[]).slice(0, before.length))).toBe(
+          JSON.stringify(before),
+        );
       }, 60_000);
     }
     for (const [name, earlierPrompt] of [
@@ -1417,6 +1627,158 @@ for (const wire of WIRES) {
       expect(audienceLoad).toContain("app_data_set_audience");
       expect(audienceLoad).toContain("widening to app only while the target is empty");
     }, 60_000);
+    test("automations that interrupt: a chat whose tools are listed repeats its prefix across the release", async () => {
+      // One more value for a field they have only widens the tools, so the
+      // epoch keeps sending what the release before sent.
+      const listed = { lazyToolSearch: false, firstPartyToolConfigs: scheduleToolConfigs() };
+      const [key, epoch] = await epochFor(wire, listed);
+      const stored = JSON.parse(epoch.tools) as PromptEpochTool[];
+      const earlier = stored.map((tool) =>
+        SCHEDULE_TOOLS_WITH_INTERRUPT.includes(tool.name) ? beforeInterrupt(tool) : tool,
+      );
+      // No other tool carries it.
+      expect(JSON.stringify(earlier)).not.toContain(INTERRUPT_CHOICE);
+      const chat = prefixChat(wire, {
+        ...listed,
+        epochs: new Map([[key, { ...epoch, tools: JSON.stringify(earlier) }]]),
+      });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("tasks-list-1", "scheduled_tasks_list", '{"tasks":[]}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      for (const name of SCHEDULE_TOOLS_WITH_INTERRUPT) {
+        expect(sentTool(first!, name)).toBeDefined();
+        expect(sentTool(first!, name)).not.toContain(INTERRUPT_CHOICE);
+      }
+      // The next epoch, after compaction, lists the choice.
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      for (const name of SCHEDULE_TOOLS_WITH_INTERRUPT)
+        expect(sentTool(chat.requests.at(-1)!, name)).toContain(INTERRUPT_CHOICE);
+    }, 60_000);
+    test("automations that interrupt: with tool search, tools loaded before the release replay as loaded", async () => {
+      const configs = scheduleToolConfigs();
+      const now = (name: string) => firstPartyDefinition(name, configs.get(name)!);
+      const chat = prefixChat(wire, { firstPartyToolConfigs: configs });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolLoad("load-create-before", [
+        beforeInterrupt(await now("scheduled_tasks_create")),
+      ]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolLoad("load-update-now", [await now("scheduled_tasks_update")]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const requests = chat.requests;
+      for (let at = 1; at < requests.length; at++)
+        expect(prefixBreaks(requests[at - 1]!, requests[at]!)).toEqual([]);
+      const [first, before, loaded] = requests;
+      expect(first!.prefix.tools.join("\n")).not.toContain(INTERRUPT_CHOICE);
+      expect(before!.prefix.items.join("\n")).not.toContain(INTERRUPT_CHOICE);
+      expect(loaded!.prefix.items.slice(before!.prefix.items.length).join("\n")).toContain(
+        INTERRUPT_CHOICE,
+      );
+    }, 60_000);
+    test("decision cards: a workspace that turns them on appends one tool, and without it nothing changes", async () => {
+      const without = DEFAULT_FIRST_PARTY_MCP_TOOLS.filter((name) => name !== "decision_card");
+      const [key, epoch] = await epochFor(wire, listedAppTools(without));
+      const start = { ...listedAppTools(without), epochs: new Map([[key, epoch]]) };
+      const off = prefixChat(wire, start);
+      await off.turn(INITIAL_STATE, MESSAGE);
+      const before = off.requests[0]!;
+      expect(before.prefix.tools.map(sentToolName).join(" ")).not.toContain("decision_card");
+      const chat = prefixChat(wire, {
+        ...listedAppTools("workspace_default"),
+        epochs: new Map([[key, epoch]]),
+      });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("card-1", "decision_card", '{"ok":true,"cardId":"c1","position":1}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests;
+      expect(prefixBreaks(before, first!)).toEqual([
+        `tools changed at position ${before.prefix.tools.length}; added opengeni__decision_card`,
+      ]);
+      expect(first!.prefix.tools.slice(0, -1)).toEqual(before.prefix.tools);
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+    }, 60_000);
+    test("decision cards: turning them on or off leaves the question tool a chat began with", async () => {
+      const on = { ...INITIAL_STATE, decisionCards: true };
+      const question = (request: CapturedRequest | undefined) =>
+        JSON.stringify(sentTool(request!, "request_human_input"));
+      const tools = {
+        firstPartyToolConfigs: apiToolConfigs(),
+        firstPartyMcpTools: "workspace_default" as const,
+      };
+      const chat = prefixChat(wire, tools);
+      const born = prefixChat(wire, tools);
+      await born.turn(on, MESSAGE);
+      await born.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(on, MESSAGE);
+      expect(question(chat.requests[0])).toContain("questions");
+      expect(question(chat.requests[0])).not.toContain("decision_card");
+      expect(question(chat.requests[1])).toBe(question(chat.requests[0]));
+      // Where to ask stands in the system prompt, which a chat keeps the same way.
+      const asksOnCard = (request: CapturedRequest | undefined) =>
+        systemPrompt(request!).includes("ask with decision_card");
+      expect(chat.requests.map(asksOnCard)).toEqual([false, false]);
+      expect(born.requests.map(asksOnCard)).toEqual([true, true]);
+      expect(prefixBreaks(chat.requests[0]!, chat.requests[1]!)).toEqual([]);
+      // A chat that starts with them on is told, and keeps that when they go off.
+      expect(question(born.requests[0])).toContain("decision_card");
+      expect(prefixBreaks(born.requests[0]!, born.requests[1]!)).toEqual([]);
+    }, 60_000);
+    test("decision cards: with tool search the tool reaches a chat only when loaded, after delivered items", async () => {
+      const chat = prefixChat(wire, {
+        firstPartyToolConfigs: apiToolConfigs(),
+        firstPartyMcpTools: "workspace_default",
+      });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(sentTool(chat.requests[0]!, "opengeni__decision_card")).toBeUndefined();
+      chat.addToolLoad("load-decision-card", [await apiToolDefinition("decision_card")]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("card-1", "decision_card", '{"ok":true,"cardId":"c1","position":1}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const requests = chat.requests;
+      for (let at = 1; at < requests.length; at++) {
+        expect(prefixBreaks(requests[at - 1]!, requests[at]!)).toEqual([]);
+        expect(requests[at]!.prefix.tools).toEqual(requests[0]!.prefix.tools);
+      }
+      expect(
+        requests[1]!.prefix.items.slice(requests[0]!.prefix.items.length).join("\n"),
+      ).toContain("decision_card");
+    }, 60_000);
+    test("tasks: a chat that starts with them has both tools first, and one already going finds them by search", async () => {
+      const on = { ...INITIAL_STATE, agentTasks: true };
+      const tools = {
+        firstPartyToolConfigs: apiToolConfigs(),
+        firstPartyMcpTools: "workspace_default" as const,
+      };
+      const names = ["opengeni__task_set", "opengeni__task_read"];
+      const first = (request: CapturedRequest | undefined) =>
+        names.filter((name) => sentTool(request!, name) !== undefined);
+      const born = prefixChat(wire, tools);
+      await born.turn(on, MESSAGE);
+      await born.turn(on, MESSAGE);
+      expect(born.requests.map(first)).toEqual([names, names]);
+      expect(prefixBreaks(born.requests[0]!, born.requests[1]!)).toEqual([]);
+
+      const chat = prefixChat(wire, tools);
+      const never = prefixChat(wire, tools);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await never.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(on, MESSAGE);
+      await never.turn(INITIAL_STATE, MESSAGE);
+      expect(chat.requests.map(first)).toEqual([[], []]);
+      expect(chat.requests[1]!.prefix).toEqual(never.requests[1]!.prefix);
+      expect(prefixBreaks(chat.requests[0]!, chat.requests[1]!)).toEqual([]);
+      // Its next epoch starts with them.
+      chat.compact();
+      await chat.turn(on, MESSAGE);
+      expect(first(chat.requests.at(-1))).toEqual(names);
+    }, 60_000);
     test("file transfer progress and failure results append after delivered items", async () => {
       // Each result is built from the texts the tools really send.
       const results: [string, string, string][] = [
@@ -1575,6 +1937,37 @@ for (const wire of WIRES) {
       await chat.turn(INITIAL_STATE, MESSAGE);
       expect(offersRequestKind(chat.requests.at(-1)!)).toBe(true);
     }, 60_000);
+    test("a release that adds an optional argument to a tool keeps a live chat's listed tool until its next epoch", async () => {
+      // The previous release's browser_debug: this one's without one argument.
+      const added = "limit";
+      const [key, epoch] = await renderedEpoch(wire);
+      const tools = JSON.parse(epoch.tools) as PromptEpochTool[];
+      const at = tools.findIndex((tool) => tool.name === BROWSER_DEBUG);
+      const parameters = structuredClone(tools[at]!.parameters) as {
+        properties: Record<string, unknown>;
+        required?: string[];
+      };
+      expect(parameters.required ?? []).not.toContain(added);
+      expect(parameters.properties).toHaveProperty(added);
+      delete parameters.properties[added];
+      tools[at] = { ...tools[at]!, description: "Read what one browser tab reported.", parameters };
+      const earlier = new Map([[key, { ...epoch, tools: JSON.stringify(tools) }]]);
+      const chat = prefixChat(wire, { ...LISTED_INTERACTION_TOOLS, epochs: earlier });
+      const offersArgument = (request: CapturedRequest) =>
+        request.prefix.tools
+          .find((entry) => entry.includes(BROWSER_DEBUG))!
+          .includes(`"${added}":{`);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("call-debug-1", BROWSER_DEBUG, '{"entries":[]}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect([first!, second!].map(offersArgument)).toEqual([false, false]);
+      expect(JSON.parse(earlier.get(key)!.tools)[at]).toEqual(tools[at]);
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(offersArgument(chat.requests.at(-1)!)).toBe(true);
+    }, 60_000);
     test("browser_debug loaded before its request kind replays as it was loaded", async () => {
       // With lazy tool search the definition reaches the model in history,
       // where it was stored when it was loaded.
@@ -1617,6 +2010,40 @@ for (const wire of WIRES) {
         expect(first!.prefix.tools.some((tool) => tool.includes('"tool_result_read"'))).toBe(true);
       }, 60_000);
     }
+    // 35,000 tokens: above what the default limit of 25,000 lets through, and
+    // below the 40,000 this model allows.
+    const longOutput = Array.from({ length: 14_000 }, (_, line) =>
+      `row ${String(line).padStart(5, "0")}`.padEnd(10),
+    ).join("");
+    const sentWhole = (request: CapturedRequest) =>
+      request.prefix.items.join("\n").includes(longOutput);
+    test("an output within the model's larger limit is replayed whole on every later turn", async () => {
+      const chat = prefixChat(wire, { toolOutputTruncationTokens: 40_000 });
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+      chat.addToolResult("call-long-result", "knowledge_search", longOutput);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Use the rows." });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [second, third] = chat.requests.slice(-2);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      expect(sentWhole(second!)).toBe(true);
+      expect(sentWhole(third!)).toBe(true);
+    }, 60_000);
+    test("an epoch that already sent the shorter copy keeps it until its next epoch", async () => {
+      const epochs = new Map<string, SessionPromptEpoch>();
+      const chat = prefixChat(wire, { toolOutputTruncationTokens: 40_000, epochs });
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+      for (const epoch of epochs.values()) epoch.historyProjectionRevision = 1;
+      chat.addToolResult("call-long-result", "knowledge_search", longOutput);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Use the rows." });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [second, third] = chat.requests.slice(-2);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      expect(sentWhole(second!)).toBe(false);
+      expect(sentWhole(third!)).toBe(false);
+      epochs.clear();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(sentWhole(chat.requests.at(-1)!)).toBe(true);
+    }, 60_000);
   });
 }
 

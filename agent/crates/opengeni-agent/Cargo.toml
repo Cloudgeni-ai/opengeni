@@ -31,6 +31,7 @@ opengeni-agent-proto = { path = "../opengeni-agent-proto" }
 opengeni-agent-engine = { path = "../opengeni-agent-engine" }
 opengeni-agent-platform = { path = "../opengeni-agent-platform" }
 opengeni-agent-stream = { path = "../opengeni-agent-stream" }
+opengeni-agent-tls = { path = "../opengeni-agent-tls" }
 opengeni-agent-update = { path = "../opengeni-agent-update" }
 
 prost = { workspace = true }
@@ -92,5 +93,8 @@ opengeni-agent-windows-ffi = { path = "../opengeni-agent-windows-ffi" }
 blake3 = { workspace = true }
 
 [dev-dependencies]
+opengeni-agent-tls = { path = "../opengeni-agent-tls", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros"] }
 tempfile = { workspace = true }
+# The WebSocket half of a NATS server that speaks wss.
+tokio-tungstenite = { workspace = true }

@@ -12,6 +12,7 @@ import {
 import { capabilityStateChip, connectionHealth } from "@opengeni/react/app/lib/capabilities";
 import { Button } from "@opengeni/react/ui/button";
 import { CapabilityMark } from "@opengeni/react/ui/capability-page";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { catalogConnectHref } from "../enable/enable-setup";
 
 // Match the curated endpoints, never a similarly named user-defined connection.
@@ -96,10 +97,7 @@ export function ExternalKnowledge({ workspaceId }: { workspaceId: string }) {
       </p>
       {catalog.loadError ? (
         <div role="alert">
-          Couldn’t load sources.{" "}
-          <Button variant="outline" onClick={() => void catalog.refresh()}>
-            Try again
-          </Button>
+          Couldn’t load sources. <RetryButton onRetry={() => catalog.refresh()} />
         </div>
       ) : catalog.loading ? (
         <p role="status">Loading sources…</p>

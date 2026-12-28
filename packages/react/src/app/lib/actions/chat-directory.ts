@@ -274,6 +274,7 @@ export function chatStatusKey(row: SessionListRow | null): string {
     row.hasUpcomingSchedules ?? null,
     row.hasSchedules ?? null,
     row.effectiveControl?.state ?? null,
+    row.retention?.keepLive ?? null,
     "inputWait" in row ? Boolean(row.inputWait) : null,
     row.createdBy?.subjectId ?? null,
     row.parentSessionId,

@@ -43,17 +43,3 @@ export function acceptsPromptCacheKeyForTurn(
     resolvedModel.provider.api === "anthropic-messages"
   );
 }
-
-/**
- * True once the lifetime last confirmed by Postgres is no longer trustworthy.
- * A missing or malformed deadline fails closed for a holder that claims to be
- * leased; callers check this before accepting an in-flight heartbeat promise.
- */
-export function codexCredentialLeaseDeadlineExpired(
-  confirmedUntilMs: number | null,
-  nowMs: number = performance.now(),
-): boolean {
-  return (
-    confirmedUntilMs === null || !Number.isFinite(confirmedUntilMs) || confirmedUntilMs <= nowMs
-  );
-}

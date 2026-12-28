@@ -113,6 +113,8 @@ export function createAiConsentGate(api: AiConsentApi): AiConsentGate {
   const listeners = new Set<() => void>();
   let pending: Promise<boolean> | null = null;
   let answer: ((allowed: boolean) => void) | null = null;
+  /** The server refused what the known state allowed, so its text may be another by now. */
+  let outdated = false;
 
   const set = (patch: Partial<AiConsentSnapshot>) => {
     if (closed) return;
@@ -127,7 +129,29 @@ export function createAiConsentGate(api: AiConsentApi): AiConsentGate {
   };
   const allowed = (status: AiConsentStatus | null) => status !== null && !status.required;
 
+  const question = (disclosure: AiConsentDisclosure) =>
+    new Promise<boolean>((resolve) => {
+      answer = resolve;
+      set({ prompt: { disclosure, changed: false, granting: false, error: null } });
+    });
+
   const ask = async (): Promise<boolean> => {
+    if (state.status?.required && !outdated) {
+      // Known to be missing: the question opens at once, however slow the connection.
+      // A text that is no longer today's is refused when they allow it, and shown again.
+      const answered = question(state.status.disclosure);
+      const mine = answer;
+      void api.read().then(
+        (status) => {
+          // Allowed on another device since: nothing left to ask.
+          if (status.required || answer !== mine) return;
+          set({ status });
+          settle(true);
+        },
+        () => undefined,
+      );
+      return await answered;
+    }
     let status: AiConsentStatus;
     try {
       // Fresh, so the question shows today's text (or none, if it was allowed elsewhere).
@@ -141,14 +165,10 @@ export function createAiConsentGate(api: AiConsentApi): AiConsentGate {
       // and that refusal asks again. Nothing is remembered from this.
       return true;
     }
+    outdated = false;
     set({ status, supported: true });
     if (!status.required || closed) return !closed;
-    return await new Promise<boolean>((resolve) => {
-      answer = resolve;
-      set({
-        prompt: { disclosure: status.disclosure, changed: false, granting: false, error: null },
-      });
-    });
+    return await question(status.disclosure);
   };
 
   const gate: AiConsentGate = {
@@ -172,6 +192,7 @@ export function createAiConsentGate(api: AiConsentApi): AiConsentGate {
       // What was known is out of date: permission was withdrawn or the text changed.
       if (state.status) set({ status: { ...state.status, required: true, consent: null } });
       set({ supported: true });
+      outdated = true;
       return gate.ensure();
     },
     allow: () => {
@@ -215,6 +236,7 @@ export function createAiConsentGate(api: AiConsentApi): AiConsentGate {
     refresh: async () => {
       try {
         const status = await api.read();
+        outdated = false;
         set({ status, supported: true });
         return status;
       } catch (error) {
@@ -237,6 +259,7 @@ export function createAiConsentGate(api: AiConsentApi): AiConsentGate {
     },
     withdraw: async () => {
       const status = await api.withdraw();
+      outdated = false;
       set({ status });
     },
     close: () => {

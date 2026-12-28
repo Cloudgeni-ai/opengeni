@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
 import { Agent, tool } from "@openai/agents";
 import { z } from "zod";
@@ -41,11 +42,9 @@ describe("open suffix resume helpers", () => {
       status: "completed",
       output: { type: "text", text: '{"requestId":"req"}' },
     };
-    expect(openSuffixHistoryItems(row, resultItem)).toEqual([
-      row.tiedReasoningItems[0],
-      row.callItem,
-      resultItem,
-    ]);
+    expect(
+      openSuffixHistoryItems(row, resultItem, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS),
+    ).toEqual([row.tiedReasoningItems[0], row.callItem, resultItem]);
   });
 
   test("executes one member and withholds remaining parallel approvals from the model", () => {
@@ -172,6 +171,7 @@ describe("open suffix resume helpers", () => {
       row,
       trigger: { type: "user.approvalDecision", payload: { approvalId: "call_question" } },
       humanInputResume: null,
+      recordStart: async () => ({ accepted: true, started: true }),
     });
     expect(outcome).toEqual({ open: true });
   });
@@ -232,6 +232,7 @@ describe("open suffix resume helpers", () => {
         payload: { approvalId: "call_attach", decision: "approve" },
       },
       humanInputResume: null,
+      recordStart: async () => ({ accepted: true, started: true }),
     });
     expect(seen).toEqual(["opengeni__github_repository_attach"]);
     expect(outcome).toMatchObject({
@@ -303,8 +304,13 @@ describe("open suffix approval results", () => {
       kind?: OpenSuffixPendingToolCall["interruptionKind"];
       output?: string;
       error?: Error;
+      toolName?: string;
+      question?: OpenSuffixPendingToolCall["mcpInputRequest"];
+      recordStart?: () => Promise<{ accepted: boolean; started: boolean }>;
+      startRecorded?: boolean;
     } = {},
   ) {
+    const log: string[] = [];
     const calls: Array<{ title: string }> = [];
     const agent = new Agent({
       name: "approval-result-test",
@@ -315,6 +321,7 @@ describe("open suffix approval results", () => {
           parameters: z.object({ title: z.string() }),
           errorFunction: null,
           execute: async (args) => {
+            log.push("ran");
             calls.push(args);
             if (input.error) {
               throw input.error;
@@ -330,17 +337,25 @@ describe("open suffix approval results", () => {
       callItem: {
         type: "function_call",
         callId: "call_proposed_title",
-        name: "change_article_title",
+        name: input.toolName ?? "change_article_title",
         arguments: '{"title":"Proposed title"}',
       },
       interruptionKind: input.kind ?? "approval",
       tiedReasoningItems: [],
       resultItem: null,
       modelToolOutputTruncationTokens: null,
+      ...(input.question ? { mcpInputRequest: input.question } : {}),
+      ...(input.startRecorded ? { startRecorded: true } : {}),
     } satisfies OpenSuffixPendingToolCall;
     return {
       calls,
-      resume: (decision: string | undefined, message?: unknown, refusal?: unknown) =>
+      log,
+      resume: (
+        decision: string | undefined,
+        message?: unknown,
+        refusal?: unknown,
+        messageBy?: string,
+      ) =>
         resultItemForOpenSuffixMember({
           agent,
           row,
@@ -351,15 +366,20 @@ describe("open suffix approval results", () => {
               decision,
               message,
               ...(refusal !== undefined ? { refusal } : {}),
+              ...(messageBy ? { messageBy } : {}),
             },
           },
           humanInputResume: null,
+          recordStart: async () => {
+            log.push("start recorded");
+            return (await input.recordStart?.()) ?? { accepted: true, started: true };
+          },
         }),
     };
   }
 
   function finished(result: Awaited<ReturnType<typeof resultItemForOpenSuffixMember>>) {
-    if ("asked" in result || "open" in result) throw new Error("expected a finished call");
+    if (!("resultItem" in result)) throw new Error("expected a finished call");
     return result;
   }
 
@@ -395,6 +415,89 @@ describe("open suffix approval results", () => {
     expect(result.resultItem.status).toBe("incomplete");
   }
 
+  const question = {
+    server: "Files",
+    round: 1,
+    requests: [{ id: "ok", message: "Go?", requestedSchema: { type: "object", properties: {} } }],
+    requestState: "one",
+  };
+
+  test("a start is recorded right before the tool runs, and only when it runs", async () => {
+    const approved = fixture();
+    await approved.resume("approve");
+    expect(approved.log).toEqual(["start recorded", "ran"]);
+    const declined = fixture({ question });
+    await declined.resume("reject");
+    expect(declined.log).toEqual(["start recorded", "ran"]);
+    const refused = fixture();
+    await refused.resume("reject");
+    expect(refused.log).toEqual([]);
+    // Its tool only returns what the person did, so it may be read again.
+    const handedOver = fixture({ kind: "interaction_intervention" });
+    await handedOver.resume("approve");
+    expect(handedOver.log).toEqual(["ran"]);
+    // Nothing starts when the tool is gone, so nothing says that it did.
+    const missing = fixture({ toolName: "removed_tool" });
+    expect(finished(await missing.resume("approve")).eventOutput).toMatchObject({ isError: true });
+    expect(missing.log).toEqual([]);
+  });
+
+  test("a start that is not granted runs nothing", async () => {
+    const replaced = fixture({ recordStart: async () => ({ accepted: false, started: false }) });
+    expect(await replaced.resume("approve")).toEqual({ cancelled: true });
+    const startedBefore = fixture({
+      recordStart: async () => ({ accepted: true, started: false }),
+    });
+    expect(finished(await startedBefore.resume("approve")).recovery).toMatchObject({
+      outcome: "unknown",
+    });
+    // An error says nothing about the call, so it is not the call's result.
+    const lost = fixture({
+      recordStart: async () => {
+        throw new Error("connection lost");
+      },
+    });
+    await expect(lost.resume("approve")).rejects.toThrow("connection lost");
+    expect([...replaced.calls, ...startedBefore.calls, ...lost.calls]).toEqual([]);
+  });
+
+  test("a call whose tool is gone says it was not run only when no attempt started it", async () => {
+    const eventText = async (each: ReturnType<typeof fixture>, decision: string) => {
+      const result = finished(await each.resume(decision));
+      return { text: JSON.stringify(result), recovery: result.recovery };
+    };
+    const never = await eventText(fixture({ toolName: "removed_tool" }), "approve");
+    expect(never.text).toContain("This call was not run, so nothing was sent or changed.");
+    const startedBefore = await eventText(
+      fixture({
+        toolName: "removed_tool",
+        startRecorded: true,
+        recordStart: async () => ({ accepted: true, started: false }),
+      }),
+      "approve",
+    );
+    expect(startedBefore.text).not.toContain("This call was not run");
+    expect(startedBefore.recovery).toMatchObject({ outcome: "unknown" });
+    // The record proves the provider was never reached, so nothing happened.
+    const neverBegan = await eventText(
+      fixture({ toolName: "removed_tool", startRecorded: true }),
+      "approve",
+    );
+    expect(neverBegan.text).toContain("This call was not run");
+    // Its server ran up to a question: only its end is certain.
+    for (const decision of ["approve", "reject"]) {
+      const asked = await eventText(fixture({ toolName: "removed_tool", question }), decision);
+      expect(asked.text).toContain("This call could not continue.");
+      expect(asked.text).not.toContain("This call was not run");
+    }
+    const replaced = fixture({
+      toolName: "removed_tool",
+      startRecorded: true,
+      recordStart: async () => ({ accepted: false, started: false }),
+    });
+    expect(await replaced.resume("approve")).toEqual({ cancelled: true });
+  });
+
   test("explicit ordinary rejection states only that this proposed call was not executed", async () => {
     const { resume, calls } = fixture();
     expectPairedResult(await resume("reject"), rejectedDefault);
@@ -405,6 +508,15 @@ describe("open suffix approval results", () => {
     const { resume, calls } = fixture();
     const reason = "  Keep the original title.\nAnother call may already have run.  ";
     expectInterruptedResult(await resume("reject", reason), reason);
+    expect(calls).toEqual([]);
+  });
+
+  test("a person's own words read as theirs, and the call as not executed", async () => {
+    const { resume, calls } = fixture();
+    expectPairedResult(
+      await resume("reject", " Say Thursday instead. ", undefined, "person"),
+      "This tool call was not executed. The person declined it and said: Say Thursday instead.",
+    );
     expect(calls).toEqual([]);
   });
 

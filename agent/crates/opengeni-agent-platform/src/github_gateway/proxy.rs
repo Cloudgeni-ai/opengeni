@@ -455,24 +455,21 @@ pub(super) fn forward(
     }
 
     let head_request = method == reqwest::Method::HEAD;
-    let mut builder = client.request(method, url).headers(headers);
-    if chunked {
-        builder = builder.body(reqwest::Body::wrap(RequestBody::spawn(
-            ChunkedReader::new(reader),
-            None,
-        )?));
-    } else if let Some(length) = content_length {
-        if length > 0 {
-            builder = builder
+    let body = request_body(reader, content_length, chunked)?;
+    let request = || {
+        let builder = client
+            .request(method.clone(), url.clone())
+            .headers(headers.clone());
+        match (&body, content_length) {
+            (Some(body), Some(length)) => builder
                 .header(reqwest::header::CONTENT_LENGTH, length)
-                .body(reqwest::Body::wrap(RequestBody::spawn(
-                    reader.take(length),
-                    Some(length),
-                )?));
-        } else {
-            builder = builder.body(Vec::<u8>::new());
+                .body(reqwest::Body::wrap(body.clone())),
+            (Some(body), None) => builder.body(reqwest::Body::wrap(body.clone())),
+            (None, Some(_)) => builder.body(Vec::<u8>::new()),
+            (None, None) => builder,
         }
-    }
+        .send()
+    };
     // The wait for the answer includes sending the body, so an upload gets
     // long enough for a large asset over a slow link.
     let limit = if host == "uploads.github.com" {
@@ -480,7 +477,10 @@ pub(super) fn forward(
     } else {
         UPSTREAM_IDLE_TIMEOUT
     };
-    let Some(Ok(response)) = state.upstream(limit, builder.send()) else {
+    let sent = state.upstream(limit, opengeni_agent_tls::retry_untrusted(request));
+    // The answer may come before the whole body was read: stop reading it.
+    drop(body);
+    let Some(Ok(response)) = sent else {
         return respond_error(writer, 502, UNREACHABLE_MESSAGE);
     };
     // The gateway refusing the pass gets the reason gh can act on; every
@@ -489,6 +489,21 @@ pub(super) fn forward(
         return answer_unauthorized(writer, response, state);
     }
     write_response(writer, response, head_request, state)
+}
+
+/// The body that follows the head `gh` sent, or `None` when there is none.
+fn request_body(
+    reader: BufReader<Connection>,
+    content_length: Option<u64>,
+    chunked: bool,
+) -> io::Result<Option<RequestBody>> {
+    match content_length {
+        _ if chunked => RequestBody::spawn(ChunkedReader::new(reader), None).map(Some),
+        Some(length) if length > 0 => {
+            RequestBody::spawn(reader.take(length), Some(length)).map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The next piece of an upstream answer's body: `None` at its end. An error
@@ -510,9 +525,12 @@ pub(super) fn next_chunk(
 }
 
 /// A request body `gh` sends, read on its own thread while the upstream
-/// request runs, and passed on as it arrives.
+/// request runs, and passed on as it arrives. A clone goes on where the others
+/// are: a request refused in the TLS handshake has read nothing, so its body can
+/// still be sent whole.
+#[derive(Clone)]
 pub(super) struct RequestBody {
-    pub(super) chunks: tokio::sync::mpsc::Receiver<io::Result<bytes::Bytes>>,
+    pub(super) chunks: Arc<Mutex<tokio::sync::mpsc::Receiver<io::Result<bytes::Bytes>>>>,
     pub(super) length: Option<u64>,
 }
 
@@ -550,7 +568,10 @@ impl RequestBody {
                     }
                 }
             })?;
-        Ok(Self { chunks, length })
+        Ok(Self {
+            chunks: Arc::new(Mutex::new(chunks)),
+            length,
+        })
     }
 }
 
@@ -559,10 +580,12 @@ impl http_body::Body for RequestBody {
     type Error = io::Error;
 
     fn poll_frame(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<http_body::Frame<bytes::Bytes>, io::Error>>> {
         self.chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .poll_recv(cx)
             .map(|chunk| chunk.map(|chunk| chunk.map(http_body::Frame::data)))
     }

@@ -99,7 +99,8 @@ for making them yourself.
    replica that has read no hosts from the database for three renewal
    intervals (10 s) cannot tell which hosts renew: it answers creates and wakes 503
    `unavailable` ("has not read its hosts from the store"), not
-   `no_capacity`.
+   `no_capacity`. Once it reads them again it places on them at once:
+   the time it read nothing does not count as a host's silence.
 2. **Its keys.** API keys are `team key` lines in a Secret
    (`computeControl.keys.existingSecret`, entry `keys`); the service
    stores their digests at every start. Make one key for Opengeni's team
@@ -241,7 +242,8 @@ for making them yourself.
    (Opengeni's never does) is checkpointed to the store after every ten
    minutes it runs: losing its host costs it what it did since its newest
    copy (ADR 18). A checkpoint copies the disk alone and never pauses the
-   VM (ADR 34). Memory is saved nowhere by default: an idle sandbox stays
+   VM (ADR 34), and ends early when a wake or create needs the disk it
+   books (ADR 52). Memory is saved nowhere by default: an idle sandbox stays
    paused in host RAM, its VM process ends when the host needs the memory,
    and its next wake boots from its files. Memory is saved for a sandbox
    in use that is handed off, for an explicit sleep, and for one created
@@ -439,6 +441,14 @@ installs three units:
   and `systemctl set-environment` are not part of what is recorded: after
   changing only those, restart the agent yourself.
 
+  While the agent is away, programs in running sandboxes go on, but what
+  the agent does for them waits or ends. A name lookup waits and is
+  answered after the restart, up to 5 s later with glibc's resolver
+  ([ADR 11](adr/0011-fixed-guest-network.md)). Connections through the
+  agent (commands, terminals, file access, previews, and those a guest
+  opens to a port of its host) end and must be opened again. Connections
+  to the internet do not pass through it and go on.
+
 #### A machine going down
 
 A planned power-off or restart of the machine (a `systemctl reboot`, an
@@ -622,6 +632,51 @@ some sandboxes need** under Network): give that pool a team of its own and
 grant the team the offer (`--team-reach TEAM=NAME`). Its sandboxes, created
 through the front door, reach every offer their team is given and go only
 to hosts that offer them; other pools' teams reach none.
+
+#### A runner pool without a leader
+
+With `computeRunners.metrics.port` set (and `observability.serviceMonitor`
+and `observability.prometheusRule` enabled), `OpenGeniRunnerPoolNoLeader`
+fires when for 15 minutes no replica of a pool has said that it leads
+(`compute_runners_leader`). Either none holds the pool's session with
+GitHub, so no runner starts and jobs wait: the pods' logs say why. Or
+Prometheus reaches none of them, and the pool's other alerts cannot fire
+either: with `networkPolicy.enabled`, check that `networkPolicy.monitoring`
+names the scraper.
+
+#### A warm template that is old
+
+A warm template whose refreshes fail stays in use, and jobs only get
+slower. With the same settings, each pool that keeps one has three more
+alerts, all after twice its `warm.everySeconds` plus its
+`warm.withinSeconds`:
+
+- `OpenGeniRunnerTemplateOld`: the template in use has lacked commits of
+  its branch for that long
+  (`compute_runners_warm_template_behind_seconds`). On a branch that does
+  not move it stays 0, however old the template is.
+- `OpenGeniRunnerTemplateMissing`: the pool has had no warm template for
+  that long (`compute_runners_warm_template_missing`), so its runners
+  start from the base template.
+- `OpenGeniRunnerBranchUnread`: GitHub has not let the pool read its branch
+  for that long (`compute_runners_warm_branch_unread`), so nobody knows
+  whether the template is old, and no refresh starts. The pool's log has
+  GitHub's answer. Its token or app may have lost `contents: read`, or the
+  repository or the branch may have been renamed.
+
+The first two say how the refreshes in that time ended
+(`compute_runners_warm_refreshes_total`), which tells where to look:
+
+- `failed`: the clone, the prepare command or the save failed, or took
+  longer than `warm.withinSeconds`. The pool's log has the last lines of
+  what it ran. A prepare command that has grown too slow needs a larger
+  `withinSeconds`, or less to do.
+- `not_started`: compute had no room for the builder's sandbox. It is
+  asked for again every minute, and each time counts.
+- `cut_short`: the replica stopped leading while it built, as when it
+  keeps losing its session with GitHub.
+- none started: every place of the pool is taken by jobs, so the builder
+  never gets one; raise `max`. Or the service cannot read the branch.
 
 **Refreshing the runner image.** Everything in
 `docker/github-runner.Dockerfile` is pinned, so a new runner release or
@@ -865,9 +920,17 @@ stored image names that build.
   goes with its files alone and boots there, unless it keeps its memory
   (ADR 36). The answer counts
   those `moved` and those `left` (held awake, or the host did not answer):
-  drain again until none are left. Some never let go: a desktop someone
-  keeps open, a program that never stops working. Once the sandboxes
-  that go to sleep have gone, drain with `{"awake": true}` as the body:
+  drain again until none are left, or let their wakes move them. Once a
+  drain or a wake found one in use, the host stores it as soon as it
+  sleeps, and the next wake after that moves it to another host with room;
+  until then it wakes where it is, as it does while no other host has
+  room. One woken too often to be stored is moved at a wake after half an
+  hour, which waits up to two minutes for its upload (ADR 51). `a wake
+  moved a sandbox off a draining host` in the service's log says how long
+  each was paused. A second drain of the host is refused as busy while one
+  runs. Some never let go: a desktop someone keeps open, a program that
+  never stops working. Once the sandboxes that go to sleep have gone,
+  drain with `{"awake": true}` as the body:
   each sandbox still awake then has its holds and any wake asked of it
   ended and is paused, saved and archived where it stands, memory and
   all, and carries on where its next wake places it after a pause of
@@ -884,10 +947,11 @@ stored image names that build.
   A drain also clears a sandbox its host owns but never took (an adopt
   that never landed), once no adopt can still land there.
   `POST /v1/hosts/<name>/undrain` takes the host
-  back. A drained host stays drained until then, even if it is given up
-  on meanwhile (its lease lapsed, or it was fenced) and registers again:
-  it comes back draining, so a host on its way out never takes new
-  sandboxes.
+  back and tells it that its sandboxes stay; if the log says that it could
+  not be told, undrain it again. A drained host stays drained until then,
+  even if it is given up on meanwhile (its lease lapsed, or it was fenced)
+  and registers again: it comes back draining, so a host on its way out
+  never takes new sandboxes.
 - **Resizing a sandbox.** A deployment that creates sandboxes at a new
   shape leaves older ones at theirs. `POST /v1/sandboxes/<id>/resize`
   with any of `vcpus`, `memory_mib`, `memory_request_mib`,
@@ -1383,16 +1447,22 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     certificate does (`host.name`, which the host sets to its name in the
     fleet), and passes on only the metrics hosts send (the list in
     `compute-protocol`'s `host_metrics`): each with its kind, cumulative
-    counters, exactly its labels with their listed values, plain values
+    counters, its labels with their listed values or `other`, plain values
     and the shared histogram bounds, under the host's own name and with
     no resource attributes but the service's name and the host's. A host
     cannot pass off the control service's or the fleet's series, another
     host's, or labels of its own, and cannot add series by varying what it
     says about itself: its zone, memory profile and CPU template come from
     its registration, on the leader's `compute_fleet_host_info`. Data
-    points left out are answered as an OTLP partial
-    success and counted in
-    `compute_control_host_metric_points_left_out_total`. It passes them on to `--host-metrics-to`
+    points that are not as hosts send them are left out, answered as an
+    OTLP partial success and counted in
+    `compute_control_host_metric_points_left_out_total`.
+    A host may run a newer release than the service, so what the service
+    merely does not know is not refused: a label value goes on as `other`,
+    a label is taken off, and a metric is left out. Such data points are
+    counted in `compute_control_host_metric_points_unknown_total`, and what
+    was unknown is logged once per host. The host does not count them as
+    dropped. The service passes the metrics on to `--host-metrics-to`
     (`computeControl.metrics.hostsTo`): Prometheus's OTLP receiver,
     `/api/v1/otlp/v1/metrics`, which `deploy/observability`'s
     `values.compute.yaml` turns on with `host.name` promoted to the
@@ -1492,10 +1562,14 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   subtracting worst-case sandbox growth and the host's reserve from available
   space, not the filesystem's free bytes. Placement also counts
   `compute_fleet_host_disk_reclaimable_bytes`: saved idle copies and unused
-  caches it can safely release. Both remain useful capacity diagnostics.
+  caches it can safely release. When no host has room with both, it also
+  uses `compute_fleet_host_disk_from_checkpoints_bytes`, what running
+  checkpoints book, which then start over. All remain useful capacity
+  diagnostics.
   A small unbooked fraction on one host does not prove a full filesystem or
   failed fleet placement, so it does not alert by itself.
   `OpenGeniComputeNoCapacity` still alerts on sustained actual fleet refusals;
+  a wake that found no room until its deadline counts there too;
   host alarms and unhealthy-sandbox alerts remain.
   `compute_fleet_host_disk_available_bytes` measures the state filesystem's
   available bytes before bookings and reserve. Hosts keep idle copies,
@@ -1574,6 +1648,25 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     in a minute`).
   - `compute.step.oldest_age` above the step's usual time, for example
     ten minutes for an archive.
+  - `compute.checkpoint.overdue` (seconds) above two checkpoint intervals,
+    20 minutes by default: some sandbox's checkpoint gets no room for the
+    disk it books, though after three intervals it gives way to nothing
+    any more ([ADR 52](adr/0052-a-checkpoint-gives-way.md)), or it keeps
+    failing.
+    Losing the host now would cost it its work since. The
+    `compute.checkpoint.late` events name the sandbox, how overdue it is
+    (`compute.checkpoint.overdue_us`), how many of its checkpoints gave
+    way since the last one done (`compute.checkpoint.gave_way`) and what
+    the last gave way to (`compute.checkpoint.gave_way_to`: `wake` or
+    `create`). Many of them say the host's disk is too small for what it
+    runs.
+  - `compute.wake.refused` rising: the host refuses wakes, its own
+    sandboxes' and those of sandboxes to bring here, because it is full.
+    `compute.reason` says what was short: `memory`, `disk`, `inodes`,
+    `cpu`, or `late_checkpoint` for a wake that would fit but for the disk
+    a checkpoint three intervals late keeps
+    ([ADR 52](adr/0052-a-checkpoint-gives-way.md)). Each time it is refused
+    counts, so a caller that tries again counts again.
   - `compute.sandbox.unhealthy` above zero: sandboxes broken, blocked or
     unsavable need a person. A sandbox blocked as `not recovered, tried
     again later` after an agent restart is tried again on its own, about
@@ -1593,10 +1686,17 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     up) for ten minutes: sandboxes that spend most of their time waiting
     on memory. Two alarms belong to the memory rule
     ([ADR 24](adr/0024-busy-sandboxes-are-slowed-never-frozen.md)):
-    `ended_for_memory`, a VM ended because its guest could not be shrunk
-    while the host was short, and `oom_killed`, the kernel ending VM
+    `ended_for_memory`, a VM ended because its guest could not be shrunk,
+    or not before the VMs' wall would have been reached, while the host was
+    short, and `oom_killed`, the kernel ending VM
     processes at the VMs' wall. Either should be rare; repeated ones mean
     requests too low for the work or a host packed too tightly.
+  - any increase of `compute.memory.vms.ended` with `compute.ended.by`
+    `pressure` and `compute.commands` `running`: memory pressure ended a VM
+    whose guest had said it runs a command, which it does only to one put
+    to sleep on request
+    ([ADR 4](adr/0004-memory-pressure-evicts.md)). Each VM ended is also in
+    the log, with its sandbox.
 - **Tune requests and packing from the memory metrics.** With the memory
   rule on (4 KiB pages, zswap and a swap device), each host reports what
   running sandboxes requested, borrowed above that, compressed and keep
@@ -1610,9 +1710,9 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   then, slow to start because it ages a VM's pages before it compresses
   any (`compute.memory.bringing_down`; a sandbox counts there for up to a
   minute without coming down before it counts over its bound and its
-  guest is shrunk), what sandboxes being put to sleep and
-  spares ending are giving back (`compute.memory.relief`, which the levels
-  count as available), the shortfall even with everyone at their request
+  guest is shrunk, or until the room left will not last), what sandboxes
+  being put to sleep and spares ending are giving back
+  (`compute.memory.relief`, which the levels count as available), the shortfall even with everyone at their request
   and that counted, which guests are shrunk for
   (`compute.memory.shortfall`), and the guest shrinks by answer,
   what they freed and the programs they ended (`compute.memory.shrink.*`,
@@ -1623,7 +1723,11 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   runs, or `over_bound`, a sandbox the kernel could not hold to its bound,
   which says that sandbox's memory does not compress. The log line asking
   the guest names the same cause, with the shortfall or what it holds over
-  its bound. Each running
+  its bound, and a VM ended because that guest did not free enough in time
+  names it again. An `over_mib` near 0 there means that many sandboxes were
+  each hardly above their bound and together left no room: the host is too
+  full of borrowers, whatever that one's memory is like. Before a guest is asked, the host drops page cache the VMs
+  keep, if there is enough of it, and logs that. Each running
   sandbox's summary carries its peak use, request, compressed and swapped
   memory and its stall: a kind of job that keeps peaking far above its
   request, or stalling, wants a larger request. A sandbox that only stalls
@@ -1642,7 +1746,32 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   for the week rule, `sleep` for a sandbox's own sleep policy. Many
   `relief` events say the host's disk is too small for what it runs, and
   templates removed that way are built again by the next create of their
-  shape.
+  shape. Running checkpoints give way after all of these, and show as
+  cancelled `checkpoint` steps
+  ([ADR 52](adr/0052-a-checkpoint-gives-way.md)). What they would free is
+  in the status apart (`disk.from_checkpoints`) and in the lease report
+  (`disk_from_checkpoints_mib`), and placement sends a sandbox there for it
+  only when no host has room without.
+- **Disks fetched over their image** ([ADR 8](adr/0008-lazy-wake-with-a-working-set.md)):
+  a sandbox woken from object storage starts its disk as a clone of the
+  image it was created from, and writes only what differs. Each fetch logs
+  `disk fetched` with the bytes `downloaded` (decoded), `written` and
+  `shared` with the image, and what the disk started as (`start`), also on
+  the step's event (`compute.disk.start`): `image`; `image_copy`, a full
+  copy, where the file system shares no extents; or why there was none:
+  `missing` (the host does not have it, disk relief having removed it or
+  it never having been here), `arriving` (still being fetched), `leaving`
+  (being removed), `unreadable` or `changed`. Such a fetch writes the
+  whole disk. `compute.step.moved` counts the last two by kind (`written`,
+  `shared`); many `missing` fetches beside many `relief` removals of kind
+  `image` say the host gives up images its wakes need.
+- **What a copy reads** ([ADR 34](adr/0034-a-checkpoint-copies-the-disk-alone.md)):
+  `compute.step.moved` counts what checkpoints and archives read of the
+  host's own files, `read` to find what changed and `reread` to store
+  chunks out of sparse packs again. Chunks that still lie in the image's
+  blocks are not read, so `read` far above `uploaded` means disks that hold
+  much in blocks of their own: files written since, or a disk fetched
+  without its image (`missing` above).
 - **Find a slow sandbox** by querying `compute.step` and `compute.request`
   events for its `compute.sandbox.id`. Steps carry time per phase, bytes,
   cause and the host-side pressure the sandbox saw since its previous
@@ -1829,7 +1958,16 @@ just filesystem space, for a disk refusal.
   Its schema has versions (table `compute_schema`): each replica, as it
   starts, applies the versions it knows and the database lacks, in order,
   in one transaction under an advisory lock, so two starting replicas
-  never both migrate. A released version is never changed; a schema change
+  never both migrate. A replica with nothing to apply waits for neither
+  that lock nor a table. A version waits three seconds for each lock on a
+  table it changes, since every read and write of the table, the hosts'
+  renewals too, queues behind it meanwhile. If something holds the table
+  longer, such as a `pg_dump`, nothing is applied and the starting replica
+  exits with `the schema stays at version …`; the running ones carry on.
+  Kubernetes starts it again, less often each time, until the table is
+  free. `select pid, relation::regclass, mode from pg_locks where granted
+  and relation::regclass::text like 'compute_%'` shows what holds it.
+  A released version is never changed; a schema change
   is a new version that keeps what the previous release reads, so old
   replicas keep working beside new ones during a rollout, and a rollback
   to the previous image starts (it logs that the schema is newer than it

@@ -1637,6 +1637,11 @@ test("CSV import builds each row in one pass and caps width and rows before buil
   const csv = `${header}\n${Array.from({ length: 1000 }, () => row).join("\n")}`;
   const started = performance.now();
   const records = siteDataCsvRecords(csv);
+  // Excel starts a UTF-8 file with a byte-order mark, quoted header or not.
+  for (const first of ["name", '"name"'])
+    expect(siteDataCsvRecords(`\uFEFF${first},domain\nInitech,initech.com\n`)).toEqual([
+      { name: "Initech", domain: "initech.com" },
+    ]);
   const elapsed = performance.now() - started;
   expect(records).toHaveLength(1000);
   expect(elapsed).toBeLessThan(5_000);

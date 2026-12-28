@@ -1,4 +1,5 @@
 import {
+  currentAgentLearningToolSelection,
   resolveWorkspaceAgentDefaults,
   resolveWorkspaceSessionToolDefaults,
 } from "@opengeni/contracts";
@@ -90,9 +91,12 @@ export function useNewChatContext({
   );
   const defaultFirstPartyMcpTools = useMemo(
     () =>
-      configuredToolDefaults?.firstPartyMcpTools?.filter((tool) =>
-        firstPartyMcpToolPolicy.allowed.includes(tool),
-      ) ?? firstPartyMcpToolPolicy.default,
+      // Old names in a saved list become today's, as the server reads it.
+      configuredToolDefaults?.firstPartyMcpTools
+        ? currentAgentLearningToolSelection(configuredToolDefaults.firstPartyMcpTools).filter(
+            (tool) => firstPartyMcpToolPolicy.allowed.includes(tool),
+          )
+        : firstPartyMcpToolPolicy.default,
     [configuredToolDefaults, firstPartyMcpToolPolicy],
   );
   const defaultSandboxBackend = context.clientConfig.defaultSandboxBackend;

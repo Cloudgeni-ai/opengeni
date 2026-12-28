@@ -54,26 +54,19 @@ export const delegatedHumanContexts = new WeakMap<AccessContext, DelegatedHumanA
 /** Exact-workspace proofs for external users (see stampWorkspacePersonAuthorization). */
 export const workspaceExternalPersonProofs = new WeakSet<DelegatedHumanAuthorization>();
 
+/**
+ * What a person does from their own chat (see stampDelegatedHumanAuthorization).
+ * Its workspace scope says which workspace grants the turn carries; it is not a
+ * limit the person chose for a credential (see workspace-limit.ts).
+ */
+export const inChatPersonProofs = new WeakSet<DelegatedHumanAuthorization>();
+
 const delegatedHumanProfileSchema = z.object({
   id: z.string(),
   name: z.string().nullable(),
   email: z.string(),
   emailVerified: z.boolean().optional(),
 });
-
-export type VerifiedDelegatedHumanContext = Readonly<{
-  /** Native identity projection only, never a browser/auth session. Absence of
-   * emailVerified means the native lookup did not prove email verification. */
-  user: Readonly<z.infer<typeof delegatedHumanProfileSchema>>;
-  subjectId: string;
-  authorization: DelegatedHumanAuthorization;
-  context: AccessContext;
-}>;
-
-export const delegatedHumanProfiles = new WeakMap<
-  AccessContext,
-  VerifiedDelegatedHumanContext["user"]
->();
 
 export const verifiedDelegatedHumanAuthorizations = new WeakMap<
   AccessGrantAuthorization,
@@ -96,11 +89,14 @@ export const verifiedDelegatedHumanAuthorizations = new WeakMap<
  * The resolver reloads the real native person's live access on this request
  * (and on fresh reauthorization); no session or cached grant is fabricated or
  * transplanted. This proof never becomes managed-cookie/person-present proof.
+ *
+ * `personInChat` marks an action the person takes from their own chat, whose
+ * changes they confirm one by one.
  */
 export function stampDelegatedHumanAuthorization(
   request: Request,
   input: DelegatedHumanAuthorization,
-  options: { outsideAgent?: OutsideAgentReach } = {},
+  options: { outsideAgent?: OutsideAgentReach; personInChat?: boolean } = {},
 ): void {
   if (delegatedHumanRequests.has(request) || accessResolvedRequests.has(request)) {
     throw new HTTPException(403, { message: "request access authorization already resolved" });
@@ -124,6 +120,7 @@ export function stampDelegatedHumanAuthorization(
   };
   Object.freeze(proof.permissions);
   if (options.outsideAgent) outsideAgentProofs.set(proof, frozenReach(options.outsideAgent));
+  if (options.personInChat) inChatPersonProofs.add(proof);
   delegatedHumanRequests.set(request, Object.freeze(proof));
 }
 
@@ -335,6 +332,22 @@ export function delegatedHumanAccessSetting(
   return delegatedHumanContexts.get(context) ?? null;
 }
 
+/**
+ * TRUSTED VERIFIED CALLER ONLY, on the same terms as
+ * {@link stampDelegatedHumanAuthorization}: the person's own live grants, their
+ * Personal workspace's among them, as a request stamped with this proof would
+ * get them. Nobody but a native person has any here.
+ */
+export async function verifiedPersonWorkspaceGrants(
+  deps: AccessDeps,
+  input: DelegatedHumanAuthorization,
+): Promise<readonly AccessGrant[]> {
+  const proof = delegatedHumanAuthorizationSchema.safeParse(input);
+  if (!proof.success || deps.settings.productAccessMode === "local") return [];
+  return (await resolveDelegatedHumanAccessContext(deps, Object.freeze(proof.data)))
+    .workspaceGrants;
+}
+
 export async function resolveDelegatedHumanAccessContext(
   deps: AccessDeps,
   proof: DelegatedHumanAuthorization,
@@ -509,6 +522,5 @@ export async function resolveDelegatedHumanAccessContext(
   Object.freeze(context.workspaceGrants);
   Object.freeze(context);
   delegatedHumanContexts.set(context, proof);
-  delegatedHumanProfiles.set(context, Object.freeze(profile));
   return context;
 }

@@ -196,6 +196,14 @@ export class FakeOpRunner implements ControlRpc {
     this.scripts.set(opId, script);
   }
 
+  /** A started op went on: `script` is everything it has retained by now. */
+  advance(opId: string, script: FakeOpScript): void {
+    const run = this.runs.get(opId);
+    if (!run) throw new Error(`no started op ${opId}`);
+    const { frames, exitSeq, exit } = this.buildRun(opId, script, run.connectionInstanceId);
+    Object.assign(run, { script, frames, exitSeq, exit });
+  }
+
   private onAck(payload: Uint8Array): void {
     let ack: OpAck;
     try {

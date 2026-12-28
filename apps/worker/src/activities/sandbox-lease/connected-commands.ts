@@ -26,6 +26,7 @@ import {
   NatsControlRpc,
   NatsOpStreamTransport,
   type NatsRequestConnection,
+  OpReadCheckpoints,
   OpStreamExecClient,
   SelfhostedControlError,
   agentNotAnsweredReason,
@@ -116,16 +117,26 @@ export function recordConnectedCommandReconciliation(
   });
 }
 
-/** Settlement reasons a lost connected command is counted under; anything
- *  else counts as `other`, so the label stays bounded. */
-const CONNECTED_COMMAND_LOSS_REASONS = [
+/** Reasons a runner's own report settles a command lost under. */
+const CONNECTED_COMMAND_REPORTED_LOSS_REASONS = [
   "op_lost_evicted",
   "op_lost_agent_restarted",
   "op_lost_machine_restarted",
   "op_lost_unspecified",
 ] as const;
 
-export type ConnectedCommandLossReason = (typeof CONNECTED_COMMAND_LOSS_REASONS)[number];
+export type ConnectedCommandLossReason = (typeof CONNECTED_COMMAND_REPORTED_LOSS_REASONS)[number];
+
+/** Settlement reasons a lost connected command is counted under; anything
+ *  else counts as `other`, so the label stays bounded. The last three are
+ *  recorded by the database when it claims a command whose runner can never
+ *  answer for it again (`claim_connected_machine_background_commands`). */
+export const CONNECTED_COMMAND_LOSS_REASONS = [
+  ...CONNECTED_COMMAND_REPORTED_LOSS_REASONS,
+  "op_enrollment_revoked",
+  "op_connection_replaced",
+  "op_connection_stopped",
+] as const;
 
 const CONNECTED_COMMAND_LOSS_REASON_SET: ReadonlySet<string> = new Set(
   CONNECTED_COMMAND_LOSS_REASONS,
@@ -137,7 +148,7 @@ function recordConnectedCommandLoss(
 ): void {
   observability.incrementCounter({
     name: "opengeni_connected_background_command_lost_total",
-    help: "Connected Machine background commands settled lost, by why the runner lost them.",
+    help: "Connected Machine background commands settled lost, by why they were lost.",
     labels: { reason: CONNECTED_COMMAND_LOSS_REASON_SET.has(reason) ? reason : "other" },
   });
 }
@@ -232,6 +243,11 @@ function connectedCommandControlOptions(
   };
 }
 
+/** How far this process has read each running command, kept from one pass to the
+ * next: a pass then receives what a command produced since the last one, not
+ * everything since it began. */
+const runningCommandReads = new OpReadCheckpoints();
+
 /** Reconcile commands only against the immutable physical locator copied at
  * adoption. A successor enrollment connection is intentionally irrelevant: no
  * query or cancellation is ever rebound to it.
@@ -258,6 +274,7 @@ export async function reconcileConnectedMachineBackgroundCommands(
   controlRpcOverride?: ControlRpc,
   runnerModeOverride?: typeof connectedRunnerReleaseMode,
   wakeSessionWorkflow?: ActivityServices["wakeSessionWorkflow"],
+  readCheckpoints: OpReadCheckpoints = runningCommandReads,
 ): Promise<void> {
   const wake = backgroundCommandWakeSender(wakeSessionWorkflow);
   const dueBefore = new Date();
@@ -374,6 +391,7 @@ export async function reconcileConnectedMachineBackgroundCommands(
               ),
               retryClock: defaultSelfhostedRetryClock,
               journal: { attachGeneration: () => String(Date.now()), persistSettled: () => {} },
+              readCheckpoints,
             });
             outputReplay = await replayConnectedCommandOutput(
               client,
@@ -576,6 +594,8 @@ export function connectedCommandLostReason(lostReason: OpLostReason): ConnectedC
       return "op_lost_agent_restarted";
     case OpLostReason.OP_LOST_REASON_MACHINE_RESTARTED:
       return "op_lost_machine_restarted";
+    // The server already released this output; no reason of its own is recorded.
+    case OpLostReason.OP_LOST_REASON_RELEASED:
     default:
       return "op_lost_unspecified";
   }

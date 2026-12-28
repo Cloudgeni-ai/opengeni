@@ -17,9 +17,10 @@ async function setUpConnector(
   credential: {
     reportMcpSetupFailure: (status: number) => Promise<boolean>;
     clearMcpSetupFailure?: () => Promise<boolean>;
+    reportMcpCredentialRefused?: (status: number) => Promise<boolean>;
   },
   failing?: string,
-  options: { sessions?: boolean } = {},
+  options: { sessions?: boolean; refusal?: () => Response; callTool?: boolean } = {},
 ) {
   // A 2025-era server: the client probes `server/discover`, falls back to
   // `initialize`, then lists its tools. With sessions, one stateful server.
@@ -59,7 +60,7 @@ async function setUpConnector(
       });
     }
     if (typeof status === "number" && (failing === undefined || method === failing)) {
-      return new Response("unavailable", { status });
+      return options.refusal?.() ?? new Response("unavailable", { status });
     }
     return await fetch(`http://127.0.0.1:${server.port}/mcp`, init);
   });
@@ -92,6 +93,8 @@ async function setUpConnector(
     );
     try {
       const tools = await prepared.mcpServers[0]?.listTools().catch(() => null);
+      if (options.callTool)
+        await prepared.mcpServers[0]!.callTool(tools![0]!.name, {}).catch(() => null);
       return { network, tools: tools?.length ?? null };
     } finally {
       await prepared.close();
@@ -130,6 +133,105 @@ test("a server that answers setup with an error is saved for connection settings
   const reportMcpSetupFailure = mock(async (_status: number) => true);
   await setUpConnector(401, { reportMcpSetupFailure });
   expect(reportMcpSetupFailure).not.toHaveBeenCalled();
+});
+
+/** What each callback was told when setup got this answer. */
+async function setupRefusal(status: number, refusal: () => Response, failing?: string) {
+  const reportMcpSetupFailure = mock(async (_status: number) => true);
+  const reportMcpCredentialRefused = mock(async (_status: number) => true);
+  await setUpConnector(status, { reportMcpSetupFailure, reportMcpCredentialRefused }, failing, {
+    refusal,
+  });
+  return {
+    refused: [...new Set(reportMcpCredentialRefused.mock.calls.flat())],
+    diagnosed: [...new Set(reportMcpSetupFailure.mock.calls.flat())],
+  };
+}
+
+test("a server that refuses the credential during setup stops the connection", async () => {
+  for (const failing of [undefined, "initialize", "tools/list"]) {
+    // 401 needs no explanation, and never becomes a server diagnostic.
+    expect(await setupRefusal(401, () => new Response(null, { status: 401 }), failing)).toEqual({
+      refused: [401],
+      diagnosed: [],
+    });
+    expect(
+      await setupRefusal(
+        403,
+        () => Response.json({ error: "This API key has been revoked" }, { status: 403 }),
+        failing,
+      ),
+    ).toEqual({ refused: [403], diagnosed: [] });
+  }
+  for (const refusal of [
+    () =>
+      Response.json(
+        { error: "API keys are not available for this organization", code: "FORBIDDEN" },
+        { status: 403 },
+      ),
+    () => Response.json({ error: { code: "invalid_api_key" } }, { status: 403 }),
+    () => new Response("Token is invalid", { status: 403 }),
+    () =>
+      new Response(null, {
+        status: 403,
+        headers: { "www-authenticate": 'Bearer error="invalid_token"' },
+      }),
+  ])
+    expect(await setupRefusal(403, refusal)).toEqual({ refused: [403], diagnosed: [] });
+});
+
+test("any other refusal or outage keeps the connection in use", async () => {
+  for (const refusal of [
+    () => new Response(null, { status: 403 }),
+    () => new Response("Forbidden", { status: 403 }),
+    () => Response.json({ error: "API key rate limit exceeded" }, { status: 403 }),
+    () => Response.json({ error: "API key not allowed from this IP address" }, { status: 403 }),
+    () => Response.json({ error: "Credentials can't be checked, try again" }, { status: 403 }),
+    () => new Response("Service unavailable: could not verify access token", { status: 403 }),
+    () => new Response("Unable to reach the service that checks credentials", { status: 403 }),
+    () => new Response("The access token could not be verified: JWKS failed", { status: 403 }),
+    // What an API gateway says about a path that doesn't exist.
+    () => Response.json({ message: "Missing Authentication Token" }, { status: 403 }),
+    // A firewall's page, whatever it says, and an answer too long to be one.
+    () =>
+      new Response("<p>Invalid token</p>", {
+        status: 403,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      }),
+    () => new Response(`invalid api key ${"x".repeat(20_000)}`, { status: 403 }),
+  ])
+    expect(await setupRefusal(403, refusal)).toEqual({ refused: [], diagnosed: [403] });
+  expect(await setupRefusal(503, () => new Response("invalid API key", { status: 503 }))).toEqual({
+    refused: [],
+    diagnosed: [503],
+  });
+  // A missing scope asks for more access instead.
+  const scope = await setupRefusal(
+    403,
+    () =>
+      new Response("invalid token", {
+        status: 403,
+        headers: { "www-authenticate": 'Bearer error="insufficient_scope", scope="read"' },
+      }),
+  );
+  expect(scope.refused).toEqual([]);
+});
+
+test("one tool's refusal never stops the connection", async () => {
+  for (const status of [401, 403]) {
+    const reportMcpCredentialRefused = mock(async (_status: number) => true);
+    const { network, tools } = await setUpConnector(
+      status,
+      { reportMcpSetupFailure: async () => true, reportMcpCredentialRefused },
+      "tools/call",
+      { callTool: true, refusal: () => new Response("This API key is invalid", { status }) },
+    );
+    expect(tools).toBe(1);
+    expect(network.mock.calls.some(([, init]) => String(init?.body).includes("tools/call"))).toBe(
+      true,
+    );
+    expect(reportMcpCredentialRefused).not.toHaveBeenCalled();
+  }
 });
 
 test("listing the server's tools clears a saved setup diagnostic", async () => {

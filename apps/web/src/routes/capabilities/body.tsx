@@ -56,6 +56,7 @@ import {
   nativeIntegrationVisible,
   nativeProviderAvailable,
 } from "@opengeni/react/app/components/capabilities/native-connect-readiness";
+import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 import { performCapabilityAction } from "@opengeni/react/app/components/capabilities/perform-capability-action";
 import {
   type CapabilityFormState,
@@ -147,6 +148,7 @@ export function CapabilitiesBody({
   const dialogs = useCapabilitiesDialogs({ workspaceCatalog, navigation });
   const {
     captureCatalogScroll,
+    rememberOpener,
     sheetOpenerRef,
     integrationOpenerRef,
     setSheetError,
@@ -191,6 +193,14 @@ export function CapabilitiesBody({
     workspaceId,
     "documents:manage",
   );
+
+  const canUpdateOrganizationSkills = canAdministerOrganization({
+    accessContext: context.accessContext,
+    clientConfig: context.clientConfig,
+    accountId: context.accessContext.workspaceGrants.find(
+      (grant) => grant.workspaceId === workspaceId,
+    )?.accountId,
+  });
 
   // One adapter per integration maps its own data onto the shared view-model.
   // The row and the sheet know nothing provider-specific.
@@ -300,8 +310,7 @@ export function CapabilitiesBody({
     });
   };
   const openIntegrationFrom = () => {
-    integrationOpenerRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    rememberOpener(integrationOpenerRef);
     captureCatalogScroll();
   };
   const allConnectionServices = mergeConnectionServices([
@@ -589,9 +598,7 @@ export function CapabilitiesBody({
   // snapshot until persisted); the add-custom flow passes it explicitly for a
   // just-created item whose row may not be in `items` yet.
   function openItem(item: CapabilityCatalogItem, registry = false, snapshotFallback = registry) {
-    const active = document.activeElement;
-    sheetOpenerRef.current =
-      active instanceof HTMLElement && active !== document.body ? active : null;
+    rememberOpener(sheetOpenerRef);
     setSheetError(null);
     captureCatalogScroll();
     setSelected({ id: item.id, registry, snapshotFallback, snapshot: item });
@@ -885,6 +892,7 @@ export function CapabilitiesBody({
       connectionsRetryable={connectionsRetryable}
       integrationAccess={integrationAccess}
       canManageSkills={canManageSkills}
+      canUpdateOrganizationSkills={canUpdateOrganizationSkills}
       teamsBot={teamsBot}
       slackBotMode={slackBotMode}
       integrations={integrations}

@@ -44,6 +44,8 @@ test("return paths stay on this app", () => {
     "https://evil.example/x",
     "//evil.example/x",
     "/\\evil.example",
+    "/settings/..//evil.example/x",
+    "/.//evil.example/x",
     "settings",
   ]) {
     expect(safeReturnPath(unsafe)).toBe("/");

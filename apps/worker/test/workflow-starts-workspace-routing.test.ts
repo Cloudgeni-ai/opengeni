@@ -85,10 +85,17 @@ describe("worker starts routed by workspace", () => {
       versionId: crypto.randomUUID(),
       contentHash: "hash",
     });
+    await starts.startDocumentIndexRound!({
+      workspaceId: moved,
+      workflowId: "document-index-1:round-1",
+      delayMs: 10_000,
+      input: { accountId: moved, workspaceId: moved, documentId: "1" },
+    });
 
     expect(postgres.started.map((start) => start.type)).toEqual([
       "backgroundCommandCredentialsWorkflow",
       "rigVerificationWorkflow",
+      "documentIndexWorkflow",
     ]);
     expect(temporal.started.map((start) => start.type)).toEqual([
       "backgroundCommandCredentialsWorkflow",
@@ -98,7 +105,7 @@ describe("worker starts routed by workspace", () => {
     engineRunning = false;
     await starts.startBackgroundCommandCredentialRenewal!(renewal(moved));
     expect(temporal.started).toHaveLength(2);
-    expect(postgres.started).toHaveLength(2);
+    expect(postgres.started).toHaveLength(3);
   });
 
   test("every start but the box-wide sandbox reaper is routed by workspace", () => {

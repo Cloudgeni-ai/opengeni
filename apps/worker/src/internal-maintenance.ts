@@ -7,6 +7,8 @@ import {
   SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_TYPE,
 } from "@opengeni/core";
 import {
+  type AgentTaskScope,
+  agentTaskSearchesAvailable,
   automaticSessionTitleFanoutDue,
   automationRunCounterCompactionDue,
   compactAutomationRunCounters,
@@ -17,24 +19,34 @@ import {
   maintainWorkspaceAllowances,
   maintainActivityHours,
   browserDeadlineCheckpointDue,
+  checkUsageAllowanceBalances,
+  decisionCardAssumptionsAvailable,
+  type DueDecisionCard,
   knowledgeIndexDue,
   knowledgeSearchWindowPruneAvailable,
+  listAgentTaskSearches,
+  listDueDecisionCards,
   maintainSubscriptionPlans,
   pruneKnowledgeSearchWindows,
   sandboxIdleCheckpointDue,
   sandboxLeaseReaperDue,
   sandboxMaintenanceDue,
+  searchAndSendAgentTaskNews,
   sessionWorkflowWakesDue,
+  settleDueDecisionCard,
   siteAuthMaintenanceDue,
   subscriptionPoolNoticesAvailable,
   sweepSubscriptionPoolNotices,
   subscriptionPlanMaintenanceDue,
   subscriptionUsageHistoryPruneDue,
   pruneSubscriptionUsageHistory,
+  usageAllowanceBalanceCheckAvailable,
   workspacePauseTimerDue,
   type Database,
+  type UsageAllowanceBalanceState,
 } from "@opengeni/db";
 import type { DocumentServices } from "@opengeni/documents";
+import { type EventBus, publishDurableSessionEvents } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
 import {
   Connection,
@@ -86,6 +98,19 @@ export const INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS = 3_000;
  * never waits for this; it bounds the backlog and notification delay.
  */
 export const USAGE_ALLOWANCE_FOLD_PERIOD_MS = 1_000;
+/**
+ * How often a control worker reads the age of the allowance queue and the
+ * state of the balance check, and carries on the check's hourly round.
+ */
+export const USAGE_ALLOWANCE_BALANCE_CHECK_PERIOD_MS = 30_000;
+
+/** How late a decision card may close after the time its agent named. */
+export const DECISION_CARD_ASSUMPTIONS_PERIOD_MS = 10_000;
+const DECISION_CARD_ASSUMPTIONS_PER_TICK = 100;
+
+/** How soon after a task or its chat has changed a search for who must hear of it starts. */
+export const AGENT_TASK_NEWS_PERIOD_MS = 1_000;
+const AGENT_TASK_SEARCHES_PER_TICK = 100;
 /** Expired Knowledge search windows are deleted within this long of expiring. */
 export const KNOWLEDGE_SEARCH_WINDOW_SWEEP_PERIOD_MS = 10 * 60_000;
 
@@ -104,7 +129,10 @@ export const INTERNAL_MAINTENANCE_JOBS = [
   "automation-run-counter-compaction",
   "insights-usage-charge-fold",
   "usage-allowance-fold",
+  "usage-allowance-balance-check",
   "insights-activity-hours",
+  "decision-card-assumptions",
+  "agent-task-news",
   "knowledge-search-window-sweep",
 ] as const;
 export type InternalMaintenanceJob = (typeof INTERNAL_MAINTENANCE_JOBS)[number];
@@ -185,6 +213,53 @@ function embeddingDestination(embedder: { local?: boolean; endpoint?: string }):
   }
 }
 
+// 10 s is a bucket bound: OpenGeniUsageAllowanceFoldSlow compares with it.
+const USAGE_ALLOWANCE_FOLD_DURATION_BUCKETS = [0.005, 0.025, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60];
+
+function reportUsageAllowanceRoundAge(observability: Observability, seconds: number): void {
+  observability.setGauge({
+    name: "opengeni_usage_allowance_balance_round_age_seconds",
+    help: "Time since every allowance balance was last checked against the credit ledger.",
+    value: seconds,
+  });
+}
+
+/**
+ * The state is the deployment's, read from the database, so every control
+ * worker exports the same values and alerts take their maximum.
+ */
+export function reportUsageAllowanceBalances(
+  observability: Observability,
+  state: UsageAllowanceBalanceState,
+): void {
+  observability.setGauge({
+    name: "opengeni_usage_allowance_oldest_pending_seconds",
+    help: "Age of the oldest allowance usage not folded into its balance yet; 0 with none.",
+    value: state.oldestPendingSeconds,
+  });
+  observability.setGauge({
+    name: "opengeni_usage_allowance_drifted_workspaces",
+    help: "Workspaces whose allowance balance did not match the credit ledger when last checked.",
+    value: state.drifted,
+  });
+  observability.setGauge({
+    name: "opengeni_usage_allowance_drift_micros",
+    help: "How far those balances are from the ledger in all, in USD micros.",
+    value: state.driftMicros,
+  });
+  if (state.roundAgeSeconds !== null) {
+    reportUsageAllowanceRoundAge(observability, state.roundAgeSeconds);
+  }
+  for (const drift of state.found) {
+    observability.error("Allowance balance does not match the credit ledger", { ...drift });
+  }
+  if (state.failed > 0) {
+    observability.warn("Allowance balances of some organizations could not be checked", {
+      organizations: state.failed,
+    });
+  }
+}
+
 /**
  * Build the work-checked cadences for the deployment-wide dispatchers. Each
  * tick runs one cheap read-only check and touches Temporal only when the check
@@ -195,6 +270,8 @@ export async function internalMaintenanceCadences(input: {
   observability: Observability;
   db: Database;
   workflow: WorkflowStarter;
+  /** Tells open clients what a job wrote in a chat; without it they read it on their next catch-up. */
+  bus?: EventBus | undefined;
   documentServices?: DocumentServices;
   jobs?: readonly InternalMaintenanceJob[];
 }): Promise<MaintenanceCadence[]> {
@@ -209,7 +286,121 @@ export async function internalMaintenanceCadences(input: {
       // The definer returns at once when nothing is queued or due.
       hasWork: async () => true,
       start: async () => {
-        await maintainWorkspaceAllowances(db, { limit: 100 });
+        const startedAt = performance.now();
+        try {
+          await maintainWorkspaceAllowances(db, { limit: 100 });
+        } finally {
+          // Failed passes too: one that ran into its timeout was the slowest.
+          observability.observeHistogram({
+            name: "opengeni_usage_allowance_fold_duration_seconds",
+            help: "Duration of one pass that folds queued allowance usage into the balances.",
+            buckets: USAGE_ALLOWANCE_FOLD_DURATION_BUCKETS,
+            value: (performance.now() - startedAt) / 1_000,
+          });
+        }
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("decision-card-assumptions")) {
+    // Until a release grants the list (DEFERRED_RUNTIME_PRIVATE_ROUTINES), a
+    // card closes without an answer only when its agent says so.
+    // The list also has decisions that still wait where cards were turned off.
+    let available = false;
+    let due: DueDecisionCard[] = [];
+    cadences.push({
+      job: "decision-card-assumptions",
+      periodMs: DECISION_CARD_ASSUMPTIONS_PERIOD_MS,
+      hasWork: async () => {
+        available ||= await decisionCardAssumptionsAvailable(db);
+        due = available ? await listDueDecisionCards(db, DECISION_CARD_ASSUMPTIONS_PER_TICK) : [];
+        return due.length > 0;
+      },
+      start: async () => {
+        for (const card of due) {
+          try {
+            const events = await settleDueDecisionCard(db, card);
+            if (input.bus && events && events.length > 0) {
+              await publishDurableSessionEvents(
+                input.bus,
+                card.workspaceId,
+                card.sessionId,
+                events,
+              );
+            }
+          } catch (error) {
+            // One chat's trouble must not hold back the others; the next tick tries again.
+            observability.warn("A decision card could not be closed", {
+              workspaceId: card.workspaceId,
+              sessionId: card.sessionId,
+              cardId: card.cardId,
+              error: errorMessage(error),
+            });
+          }
+        }
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("agent-task-news")) {
+    // Until a release grants the list (DEFERRED_RUNTIME_PRIVATE_ROUTINES), no
+    // chat hears of a task. The list has only workspaces with tasks turned on.
+    let available = false;
+    let due: AgentTaskScope[] = [];
+    cadences.push({
+      job: "agent-task-news",
+      periodMs: AGENT_TASK_NEWS_PERIOD_MS,
+      hasWork: async () => {
+        available ||= await agentTaskSearchesAvailable(db);
+        due = available ? await listAgentTaskSearches(db, AGENT_TASK_SEARCHES_PER_TICK) : [];
+        return due.length > 0;
+      },
+      start: async () => {
+        for (const scope of due) {
+          const warn = (sessionId: string | null, error: unknown) =>
+            observability.warn("News of agent tasks could not be sent", {
+              workspaceId: scope.workspaceId,
+              ...(sessionId === null ? {} : { sessionId }),
+              error: errorMessage(error),
+            });
+          try {
+            await searchAndSendAgentTaskNews(db, scope, warn);
+          } catch (error) {
+            // One workspace's trouble must not hold back the others. What wasn't
+            // sent is found again by the next search.
+            warn(null, error);
+          }
+        }
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("usage-allowance-balance-check")) {
+    // Nothing to do until a release grants the definer
+    // (DEFERRED_RUNTIME_PRIVATE_ROUTINES).
+    let available = false;
+    // A check that throws reports nothing itself, so its age keeps growing here.
+    let completedAt: number | null = null;
+    cadences.push({
+      job: "usage-allowance-balance-check",
+      periodMs: USAGE_ALLOWANCE_BALANCE_CHECK_PERIOD_MS,
+      hasWork: async () => {
+        available ||= await usageAllowanceBalanceCheckAvailable(db);
+        return available;
+      },
+      start: async () => {
+        completedAt ??= Date.now();
+        let state: UsageAllowanceBalanceState;
+        try {
+          state = await checkUsageAllowanceBalances(db);
+        } catch (error) {
+          reportUsageAllowanceRoundAge(observability, (Date.now() - completedAt) / 1_000);
+          throw error;
+        }
+        if (state.roundAgeSeconds !== null) {
+          completedAt = Date.now() - state.roundAgeSeconds * 1_000;
+        }
+        reportUsageAllowanceBalances(observability, state);
         return "started";
       },
     });
@@ -572,6 +763,7 @@ export async function startInternalMaintenanceCadences(input: {
   settings: Settings;
   observability: Observability;
   db: Database;
+  bus?: EventBus | undefined;
   documentServices?: DocumentServices;
   jobs?: readonly InternalMaintenanceJob[];
   scheduler?: TelemetryScheduler;

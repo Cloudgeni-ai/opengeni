@@ -4,7 +4,16 @@ import type {
   ReviewSampleIcon,
 } from "@opengeni/react/approval-review-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentRef,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   PanResponder,
   type PanResponderInstance,
@@ -22,22 +31,72 @@ import { LabelText } from "../label-text";
 import { withAlpha } from "../primitives";
 import { fontStyle, useNativeTimelineTheme } from "../theme";
 import { TEXT_CONTROL_SLOP } from "../touch-target";
+import { CaretScrollProvider, offsetShowingLine } from "./caret-in-view";
+
+/** Under this much room the words would crowd out the review; the thumb still shows. */
+const CUE_MIN_ROOM_PX = 96;
+/** The cue takes its room from the review, so it grows only so far with the text size. */
+const CUE_MAX_TEXT_SCALE = 1.5;
 
 /**
  * The scrolling part of an approval card. It is as tall as the review and
  * gives up height only when the card would not fit the room it is given (the
  * space between the chat header and the composer, keyboard included); then it
- * scrolls. The cue belongs to the scroll frame, not its content: on a short
+ * scrolls. The cues belong to the scroll frame, not its content: on a short
  * screen, even a field's "Show all" link can be below the fold.
+ *
+ * As on the web, each edge with more to read says so outside the scrolling
+ * area: a line at the top while some of the review is above, and a line with
+ * "More below" before the buttons while some is below. While the review
+ * scrolls both keep their room at either end, so reaching the end moves
+ * nothing. The cues take their room from the review, so whether it scrolls is
+ * decided against the room it has with them (`room`), never its own frame.
+ *
+ * `editing` swaps the review for its form and back: both open at the start,
+ * where the recipients are and where the card says what the person changed.
  */
-export function ReviewBody({ children }: { children: ReactNode }) {
-  const { colors } = useNativeTimelineTheme();
+export function ReviewBody({
+  editing = false,
+  children,
+}: {
+  editing?: boolean;
+  children: ReactNode;
+}) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const { colors } = theme;
   const ios = Platform.OS === "ios";
-  // Android's persistentScrollbar stays visible. UIKit's indicator fades,
-  // so use the measured viewport and content to keep a cue at rest on iOS.
+  const [room, setRoom] = useState(0);
   const [frame, setFrame] = useState(0);
   const [content, setContent] = useState(0);
   const [offset, setOffset] = useState(0);
+  const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
+  const wasEditing = useRef(editing);
+  useLayoutEffect(() => {
+    if (wasEditing.current === editing) return;
+    wasEditing.current = editing;
+    scroller.current?.scrollTo({ y: 0, animated: false });
+  }, [editing]);
+  const fields = useRef<ComponentRef<typeof View>>(null);
+  // As scrolled now: the state above follows a frame later.
+  const at = useRef({ offset: 0, frame: 0 });
+  const reveal = useCallback(
+    (node: ComponentRef<typeof View> | null, line: { height: number; below: number }) => {
+      if (!node || !fields.current) return;
+      node.measureLayout(fields.current, (_x, y, _width, height) => {
+        const bottom = y + height - line.below;
+        const next = offsetShowingLine({ top: bottom - line.height, bottom, ...at.current });
+        if (next !== null) scroller.current?.scrollTo({ y: next, animated: true });
+      });
+    },
+    [],
+  );
+  const scrolls = room > 0 && content - room > 1;
+  const cues = scrolls && room >= CUE_MIN_ROOM_PX;
+  const above = offset > 1;
+  const below = content - frame - offset > 1;
+  // Android's persistentScrollbar stays visible. UIKit's indicator fades,
+  // so use the measured viewport and content to keep a cue at rest on iOS.
   const overflow = content - frame;
   const showIndicator = ios && frame > 0 && overflow > 1;
   const thumbHeight = showIndicator ? Math.min(frame, Math.max(14, (frame * frame) / content)) : 0;
@@ -45,51 +104,107 @@ export function ReviewBody({ children }: { children: ReactNode }) {
     ? (frame - thumbHeight) * Math.min(1, Math.max(0, offset / overflow))
     : 0;
   return (
-    <View style={SHRINK}>
-      <ScrollView
-        style={SHRINK}
-        contentContainerStyle={{ gap: 12 }}
-        keyboardShouldPersistTaps="handled"
-        nestedScrollEnabled
-        persistentScrollbar
-        showsVerticalScrollIndicator={!ios}
-        {...(ios
-          ? {
-              onLayout: ({ nativeEvent }) => setFrame(nativeEvent.layout.height),
-              onContentSizeChange: (_width, height) => setContent(height),
-              onScroll: ({ nativeEvent }) => setOffset(Math.round(nativeEvent.contentOffset.y)),
-              scrollEventThrottle: 16,
-            }
-          : null)}
-      >
-        {children}
-      </ScrollView>
-      {showIndicator ? (
+    <View
+      testID="og-review-room"
+      style={SHRINK}
+      onLayout={({ nativeEvent }) => setRoom(nativeEvent.layout.height)}
+    >
+      {cues ? (
         <View
+          testID="og-review-above"
+          style={{ height: 1, backgroundColor: above ? colors.border : "transparent" }}
+        />
+      ) : null}
+      <View style={SHRINK}>
+        <ScrollView
+          ref={scroller}
+          style={SHRINK}
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+          persistentScrollbar
+          showsVerticalScrollIndicator={!ios}
+          onLayout={({ nativeEvent }) => {
+            at.current.frame = nativeEvent.layout.height;
+            setFrame(nativeEvent.layout.height);
+          }}
+          onContentSizeChange={(_width, height) => setContent(height)}
+          onScroll={({ nativeEvent }) => {
+            at.current.offset = nativeEvent.contentOffset.y;
+            setOffset(Math.round(nativeEvent.contentOffset.y));
+          }}
+          scrollEventThrottle={16}
+        >
+          <View ref={fields} collapsable={false} style={{ gap: 12 }}>
+            <CaretScrollProvider frame={frame} reveal={reveal}>
+              {children}
+            </CaretScrollProvider>
+          </View>
+        </ScrollView>
+        {showIndicator ? (
+          <View
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            style={{
+              position: "absolute",
+              top: 0,
+              bottom: 0,
+              right: -8,
+              width: 3,
+              borderRadius: 2,
+              backgroundColor: withAlpha(colors.fg, 0.08),
+            }}
+          >
+            <View
+              testID="og-review-scroll-thumb"
+              style={{
+                position: "absolute",
+                top: thumbTop,
+                height: thumbHeight,
+                left: 0,
+                right: 0,
+                borderRadius: 2,
+                backgroundColor: colors["fg-muted"],
+              }}
+            />
+          </View>
+        ) : null}
+      </View>
+      {cues ? (
+        // A screen reader reads what is below in place; the cue is visual.
+        <View
+          testID="og-review-below"
           pointerEvents="none"
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
           style={{
-            position: "absolute",
-            top: 0,
-            bottom: 0,
-            right: -8,
-            width: 3,
-            borderRadius: 2,
-            backgroundColor: withAlpha(colors.fg, 0.08),
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 4,
+            borderTopWidth: 1,
+            borderTopColor: colors.border,
+            paddingTop: 6,
+            opacity: below ? 1 : 0,
           }}
         >
-          <View
-            testID="og-review-scroll-thumb"
+          <Text
+            numberOfLines={1}
+            maxFontSizeMultiplier={CUE_MAX_TEXT_SCALE}
             style={{
-              position: "absolute",
-              top: thumbTop,
-              height: thumbHeight,
-              left: 0,
-              right: 0,
-              borderRadius: 2,
-              backgroundColor: colors["fg-muted"],
+              ...fontStyle(theme),
+              flexShrink: 1,
+              fontSize: theme.size.xs,
+              lineHeight: 18,
+              color: colors["fg-muted"],
             }}
+          >
+            {t("humanInputModel.moreBelow")}
+          </Text>
+          <Icon
+            name="chevron-down"
+            size={14}
+            scaleWithText={CUE_MAX_TEXT_SCALE}
+            color={colors["fg-muted"]}
           />
         </View>
       ) : null}

@@ -127,8 +127,6 @@ export {
   type LeaseHolderHeartbeatRenewal,
   heartbeatLeaseHolderStatus,
   heartbeatSessionViewerHolderStatus,
-  type ReinstateTurnLeaseHolderResult,
-  reinstateTurnLeaseHolder,
   touchLeaseHolder,
   reapStaleLeaseHolders,
 } from "./lease-holders";

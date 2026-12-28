@@ -40,6 +40,7 @@ import {
 } from "playwright";
 
 import { createApp } from "../../apps/api/src/app";
+import { settleDeferredManagedAuthEmails } from "../../apps/api/src/auth/managed-auth-deferred-email";
 import { withAccountMenuAxeDiagnostics } from "./browser-account-axe-diagnostics";
 import { createAccountReadDiagnostics } from "./browser-account-read-diagnostics";
 import {
@@ -844,6 +845,8 @@ async function createActualUser(input: {
     }),
   });
   expect(signUp.status).toBeLessThan(300);
+  // The account is created just after the answer.
+  await settleDeferredManagedAuthEmails();
   await owned.admin`update auth_users set email_verified = true where email = ${input.email}`;
   return {
     displayName: input.displayName,
@@ -1452,7 +1455,13 @@ async function settlePendingRequestFailureChecks(problems: BrowserProblems): Pro
 }
 
 async function expectNoBrowserProblems(problems: BrowserProblems): Promise<void> {
-  await settlePendingRequestFailureChecks(problems);
+  // An idle page can start a routine read between the caller's own wait and
+  // this snapshot. Let it finish: one that fails is still reported below, and
+  // one that never finishes fails the wait.
+  do {
+    await waitForFiniteReadQuiescence(problems);
+    await settlePendingRequestFailureChecks(problems);
+  } while (problems.pendingFiniteReads.size > 0);
   expect({
     actorFenceResponses: problems.actorFenceResponses,
     actorTransitionResponses: problems.actorTransitionResponses,
@@ -2519,7 +2528,14 @@ async function openResponsiveAccountMenu(
   return opened;
 }
 
-async function closeResponsiveAccountMenu(page: Page, width: number): Promise<void> {
+async function closeResponsiveAccountMenu(
+  page: Page,
+  problems: BrowserProblems,
+  width: number,
+): Promise<void> {
+  // The open menu reads the person's usage, and closing it cancels that read
+  // on purpose. Let it finish first, so any aborted request is a real problem.
+  await waitForFiniteReadQuiescence(problems);
   await page.keyboard.press("Escape");
   if (width < 1_024) {
     await page.getByRole("button", { name: "Close navigation" }).click();
@@ -2989,6 +3005,25 @@ async function captureResponsiveEvidence(
   }
 }
 
+/**
+ * Open the signed-in start page and wait until its own usage read is answered.
+ * Startup has gaps longer than the quiet window, so quiescence alone can pass
+ * before the page mounts. A menu opened then repeats the composer's usage read,
+ * which the app cancels once the first answer says there is no limit.
+ */
+async function openEvidenceStartPage(page: Page): Promise<void> {
+  const usageRead = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/v1/workspaces/${alpha.workspaceId}/usage/me`,
+  );
+  await Promise.all([
+    usageRead,
+    page.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
+      waitUntil: "domcontentloaded",
+    }),
+  ]);
+}
+
 async function captureResponsiveEvidenceInBrowser(
   browser: Browser,
   storageState: Awaited<ReturnType<BrowserContext["storageState"]>>,
@@ -3015,9 +3050,7 @@ async function captureResponsiveEvidenceInBrowser(
     const evidenceProblems = observeBrowser(evidencePage);
     setBrowserPhase(evidenceProblems, "responsive-evidence-bootstrap");
     try {
-      await evidencePage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-        waitUntil: "domcontentloaded",
-      });
+      await openEvidenceStartPage(evidencePage);
       await evidencePage.evaluate((theme) => {
         document.documentElement.setAttribute("data-og-theme", theme);
       }, capture.scheme);
@@ -3039,7 +3072,7 @@ async function captureResponsiveEvidenceInBrowser(
         fullPage: true,
       });
       expect(screenshot.readUInt32BE(16)).toBe(capture.width);
-      await closeResponsiveAccountMenu(evidencePage, capture.width);
+      await closeResponsiveAccountMenu(evidencePage, evidenceProblems, capture.width);
       // Menu open/close and accessibility inspection can trigger ordinary
       // routed refreshes after the initial bootstrap has already settled.
       // Close that second finite-read window before applying the strict final
@@ -3063,9 +3096,7 @@ async function captureResponsiveEvidenceInBrowser(
   const forcedColorsProblems = observeBrowser(forcedColorsPage);
   setBrowserPhase(forcedColorsProblems, "responsive-evidence-bootstrap");
   try {
-    await forcedColorsPage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-      waitUntil: "domcontentloaded",
-    });
+    await openEvidenceStartPage(forcedColorsPage);
     await forcedColorsPage.evaluate(() => {
       document.documentElement.setAttribute("data-og-theme", "light");
     });
@@ -3087,7 +3118,7 @@ async function captureResponsiveEvidenceInBrowser(
       fullPage: true,
     });
     expect(forcedColorsScreenshot.readUInt32BE(16)).toBe(768);
-    await closeResponsiveAccountMenu(forcedColorsPage, 768);
+    await closeResponsiveAccountMenu(forcedColorsPage, forcedColorsProblems, 768);
     await waitForFiniteReadQuiescence(forcedColorsProblems);
     await expectNoBrowserProblems(forcedColorsProblems);
   } finally {
@@ -3103,9 +3134,7 @@ async function captureResponsiveEvidenceInBrowser(
   const zoomPage = await zoom.newPage();
   const zoomProblems = observeBrowser(zoomPage);
   setBrowserPhase(zoomProblems, "responsive-evidence-bootstrap");
-  await zoomPage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await openEvidenceStartPage(zoomPage);
   await waitForFiniteReadQuiescence(zoomProblems);
   await openResponsiveAccountMenu(zoomPage, alpha.displayName, 384);
   await expectNoHorizontalOverflow(zoomPage);
@@ -3131,9 +3160,7 @@ async function captureResponsiveEvidenceInBrowser(
   const touchPage = await touch.newPage();
   const touchProblems = observeBrowser(touchPage);
   setBrowserPhase(touchProblems, "responsive-evidence-bootstrap");
-  await touchPage.goto(`${publicOrigin}/workspaces/${alpha.workspaceId}`, {
-    waitUntil: "domcontentloaded",
-  });
+  await openEvidenceStartPage(touchPage);
   await waitForFiniteReadQuiescence(touchProblems);
   const touchTrigger = accountMenuTrigger(touchPage, alpha.displayName);
   await touchPage.getByRole("button", { name: "Open navigation" }).tap();
@@ -3194,11 +3221,13 @@ async function delayedWorkspaceResponse(page: Page, oldActorEpoch: string) {
     }
     await route.continue();
   };
-  await page.route("**/v1/workspaces", handler);
+  // The list is read in pages, so the address carries query parameters.
+  const workspaceList = (url: URL) => url.pathname === "/v1/workspaces";
+  await page.route(workspaceList, handler);
   return {
     intercepted,
     release,
-    dispose: () => page.unroute("**/v1/workspaces", handler),
+    dispose: () => page.unroute(workspaceList, handler),
   };
 }
 

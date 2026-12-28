@@ -1,5 +1,9 @@
 import { EDITABLE_ARTIFACT_NATIVE_RECEIPT_MAX_BYTES } from "@opengeni/contracts/editable-artifact-serialized-commit";
-import { EDITABLE_ARTIFACT_INTENT_PROTOCOL_VERSION } from "@opengeni/contracts/editable-artifacts";
+import {
+  EDITABLE_ARTIFACT_INTENT_PROTOCOL_VERSION,
+  type EditableArtifactImportFormulaValues,
+  parseEditableArtifactImportFormulaValues,
+} from "@opengeni/contracts/editable-artifacts";
 import { createHash } from "node:crypto";
 import { corrupt } from "./errors";
 import type { CommittedTransactionRow } from "./rows";
@@ -47,6 +51,8 @@ export function validateOriginalImport(
     byteSize: number;
     contentHash: string;
     mimeType: string;
+    leftOut?: readonly string[];
+    formulaValues?: EditableArtifactImportFormulaValues;
   }>,
   modality: PersistedEditableArtifact["modality"],
 ): Readonly<{
@@ -56,6 +62,8 @@ export function validateOriginalImport(
   byteSize: number;
   contentHash: string;
   mimeType: string;
+  leftOut?: readonly string[];
+  formulaValues?: EditableArtifactImportFormulaValues;
 }> {
   if (
     typeof input.fileId !== "string" ||
@@ -84,7 +92,28 @@ export function validateOriginalImport(
     ),
     contentHash: validateHash(input.contentHash, "original import content hash"),
     mimeType: expectedMimeType,
+    ...(input.leftOut?.length ? { leftOut: validateImportLeftOut(input.leftOut) } : {}),
+    ...(input.formulaValues ? { formulaValues: validateFormulaValues(input.formulaValues) } : {}),
   });
+}
+
+export function isImportLeftOutKind(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(value);
+}
+
+function validateFormulaValues(
+  value: EditableArtifactImportFormulaValues,
+): EditableArtifactImportFormulaValues {
+  const values = parseEditableArtifactImportFormulaValues(value);
+  if (!values) throw new TypeError("Import formula cells must be bounded lists of cells");
+  return values;
+}
+
+function validateImportLeftOut(value: readonly string[]): readonly string[] {
+  if (value.length > 32 || !value.every(isImportLeftOutKind)) {
+    throw new TypeError("Import left-out content must be a bounded list of short codes");
+  }
+  return Object.freeze([...value]);
 }
 
 export function validateReplicaId(value: unknown): string {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import * as primitives from "../primitives";
+import { SessionAvatar } from "../bots";
 import { defineSchema } from "../define-schema";
 import { SessionAutomationWaitSummary } from "../event-triggers";
 import { defineSkillContractSchema } from "../installed-skills/session-skills";
@@ -8,6 +9,7 @@ import { SESSION_ACTIVITIES } from "../session-activity";
 import { SessionStatus } from "../session-topology-primitives";
 import { SessionScopeSubjectId } from "./authorization";
 import { SessionTurnStatus } from "./lifecycle";
+import { SessionListCounts } from "./list-counts";
 import { Session } from "./sessions";
 
 export type SessionSummary = Session;
@@ -83,6 +85,10 @@ export const SiteConversationGroup = /* @__PURE__ */ defineSkillContractSchema((
     /** This person pinned the Site in their sidebar. Absent when not pinned. */
     pinned: z.literal(true).optional(),
     pinnedAt: z.string().datetime().nullable().optional(),
+    /** The app's icon. Absent when it has none, or the viewer cannot read the app. */
+    get avatar() {
+      return SessionAvatar.optional();
+    },
   }),
 );
 
@@ -109,6 +115,8 @@ export const SessionListResponse = /* @__PURE__ */ defineSkillContractSchema(() 
     /** Explicit receipt for the `sessionIds` selection; older servers ignore it. */
     sessionIdsApplied: z.literal(true).optional(),
     totals: SessionListTotals.optional(),
+    /** Instead of `totals`, for a request with `counts` on a plain active root page. */
+    counts: SessionListCounts.optional(),
     /** Effective server ordering; name uses ASCII-space trim, ASCII case fold,
      * UTF-8 byte order, then id ASC. Date keys and their id ties use DESC. */
     sortBy: z.enum(["updatedAt", "createdAt", "name", "archivedAt"]).optional(),
@@ -250,6 +258,28 @@ export const SessionListEntryResponse = /* @__PURE__ */ defineSkillContractSchem
 );
 
 export type SessionListEntryResponse = z.infer<typeof SessionListEntryResponse>;
+
+/**
+ * The newest chats of several projects (`view=project_chats`), in the order
+ * asked for. Each project's rows are the first of its own list with
+ * `parentSessionId=null`, `scheduledRuns=group` and `includePinned=false`.
+ */
+export const SessionProjectChatsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** False: not offered here (yet) or to this caller; list each project instead. */
+    available: z.boolean(),
+    projects: z.array(
+      z.object({
+        channelId: z.string().uuid(),
+        sessions: z.array(SessionListEntry),
+        /** Continues the project's own list after these rows; null when it has no more. */
+        nextCursor: z.string().nullable(),
+      }),
+    ),
+  }),
+);
+
+export type SessionProjectChatsResponse = z.infer<typeof SessionProjectChatsResponse>;
 
 /**
  * Organization session queries may filter a canonical scope subject and lifecycle

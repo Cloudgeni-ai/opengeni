@@ -11,6 +11,11 @@ import {
   MICROSOFT_DYNAMICS_CONNECTION_NAME,
 } from "@opengeni/contracts/microsoft-dynamics";
 import { PERSONAL_GITHUB_CAPABILITY_ID } from "@opengeni/contracts/personal-github";
+import {
+  CONNECTED_MACHINE_FIRST_PARTY_TOOLS,
+  GITHUB_APP_FIRST_PARTY_TOOLS,
+  PERSONAL_GITHUB_FIRST_PARTY_TOOLS,
+} from "./connector-first-party-tools";
 import { type BrowserExtension, CONNECTED_MACHINE_CAPABILITY_ID } from "./user-setup";
 
 /**
@@ -174,11 +179,7 @@ export function nativeConnectionCapabilityRecommendations(
       actions: ["connect", "inspect"],
       metadata: {
         endpointPath: "/v1/workspaces/{workspaceId}/github/app",
-        firstPartyMcpTools: [
-          "github_connect_link",
-          "github_repositories_list",
-          "github_repository_attach",
-        ],
+        firstPartyMcpTools: GITHUB_APP_FIRST_PARTY_TOOLS,
         recommendationOnly: true,
       },
     }),
@@ -221,7 +222,7 @@ export function nativeConnectionCapabilityRecommendations(
         },
         actions: ["connect", "inspect"],
         metadata: {
-          firstPartyMcpTools: ["github_connect_link"],
+          firstPartyMcpTools: PERSONAL_GITHUB_FIRST_PARTY_TOOLS,
           recommendationOnly: true,
         },
       }),
@@ -273,13 +274,7 @@ export function nativeConnectionCapabilityRecommendations(
         },
         actions: ["connect", "inspect"],
         metadata: {
-          firstPartyMcpTools: [
-            "sandboxes_list",
-            "sandbox_swap",
-            "run_on",
-            "connected_machine_enroll_token",
-            "connected_machine_enable_screen_control",
-          ],
+          firstPartyMcpTools: CONNECTED_MACHINE_FIRST_PARTY_TOOLS,
           browserExtensionUrl: extensionUrl,
           recommendationOnly: true,
         },

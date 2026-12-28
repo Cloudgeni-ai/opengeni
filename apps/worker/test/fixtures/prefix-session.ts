@@ -78,7 +78,15 @@ import { withRecordingExcerptAudioForSdk } from "../../../../packages/runtime/sr
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
 import { portableCompactionUsesPreparedPrefix } from "../../src/activities/agent-turn/compaction-prep";
 import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
-import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
+import {
+  createPromptEpochBinding,
+  replayedToolOutputTruncationTokens,
+} from "../../src/activities/agent-turn/prompt-epoch";
+import {
+  permissionModeLine,
+  type PermissionMode,
+} from "../../src/activities/agent-turn/permission-mode";
+import { startTurnStartReads } from "../../src/activities/agent-turn/turn-start-reads";
 import {
   modelInputFileMediaTypesForTurn,
   recordingAudioReplayForTurn,
@@ -91,7 +99,8 @@ import {
   withAttachmentOccurrence,
 } from "../../src/activities/run-input";
 import { compactRetainedScreenshotHistory } from "../../src/activities/retained-screenshots/run-state";
-import { historyImagesToOmitForTurn, omitOlderHistoryImages } from "../../src/activities/retained-screenshots/history-omission";
+import { historyImageOmission, omitOlderHistoryImages } from "../../src/activities/retained-screenshots/history-omission";
+import { olderImageRowsToNote } from "../../src/activities/retained-screenshots/request-size-notes";
 import { materializeRetainedScreenshotHistory } from "../../src/activities/retained-screenshots/history";
 import { prepareTurnToolPolicy } from "../../src/activities/agent-turn/tool-environment/policy";
 import { prepareTurnToolRuntime, type PrepareTurnToolRuntimeDeps } from "../../src/activities/agent-turn/tool-environment/runtime";
@@ -520,12 +529,18 @@ export type SessionState = {
   agentInstructions: string;
   /** The "Work without me" switch, now. */
   unattendedNow: boolean;
+  /** How the chat's app-action changes run (`resolveSessionPermissionMode`). */
+  permissionMode: PermissionMode;
   /** The chat has used tool search before. */
   toolRouterInHistory: boolean;
   /** The chat has a title. */
   titled: boolean;
   /** The workspace lets agents ask people questions. */
   humanInputEnabled: boolean;
+  /** The workspace has decision cards on. */
+  decisionCards: boolean;
+  /** The workspace lets its chats give each other tasks. */
+  agentTasks: boolean;
   /** Knowledge learning mode; Off drops the save guidance from the prompt. */
   knowledgeLearning: "automatic" | "off";
   /** The session's own instructions (`sessions.instructions`); null when it has none. */
@@ -547,9 +562,12 @@ export const INITIAL_STATE: SessionState = {
   personalInstructions: "Keep answers short.",
   agentInstructions: "You help the team ship.",
   unattendedNow: false,
+  permissionMode: "approvals",
   toolRouterInHistory: false,
   titled: true,
   humanInputEnabled: true,
+  decisionCards: false,
+  agentTasks: false,
   knowledgeLearning: "automatic",
   sessionInstructions: "Track the database migration.",
 };
@@ -838,6 +856,8 @@ export function prefixChat(
     promptEpochs?: boolean;
     epochs?: Map<string, db.SessionPromptEpoch>;
     lazyToolSearch?: boolean;
+    /** The model's tool output limit, as deployment settings carry it. */
+    toolOutputTruncationTokens?: number;
     interactionTools?: boolean;
     /** The OpenAI wire runs as a workspace's own OpenAI connection. */
     directOpenAi?: boolean;
@@ -861,7 +881,10 @@ export function prefixChat(
   /** The history and channels as the latest turn found them, for an attempt restart. */
   let turnStart = { history: [] as AgentInputItem[], channels: new Map<string, string>() };
   /** The stored row of each history item: its turn and when it was written. */
-  const rows = new WeakMap<object, { turnId: string; createdAt: Date }>();
+  const rows = new WeakMap<
+    object,
+    { turnId: string; createdAt: Date; imageNote?: db.HistoryImageNote }
+  >();
   /**
    * The recording excerpts the chat keeps, as their retained rows and stored
    * bytes: the projection reads them back on every request until they expire.
@@ -1100,6 +1123,9 @@ export function prefixChat(
     const settings: Settings = {
       ...wire.settings(),
       openaiModel: modelId,
+      ...(chatOptions.toolOutputTruncationTokens !== undefined
+        ? { modelToolOutputTruncationTokens: chatOptions.toolOutputTruncationTokens }
+        : {}),
       lazyToolSearchEnabled: chatOptions.lazyToolSearch ?? true,
       ...(chatOptions.interactionTools ? { delegationSecret: "fixture-delegation-secret" } : {}),
       allowedFirstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
@@ -1260,7 +1286,16 @@ export function prefixChat(
             ),
           ]
         : []),
-      spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
+      spyOn(db, "getExternalLinkTurnSnapshot").mockResolvedValue(null),
+      // The stored epochs, as a turn reads them at its start: the live
+      // history's, and the newest one on the model whatever its history.
+      spyOn(db, "readSessionPromptEpochs").mockImplementation(async (_db, read) => ({
+        current: epochs.get(epochKey(read.modelKey)) ?? null,
+        latest:
+          [...epochs.values()]
+            .filter((epoch) => epoch.modelKey === read.modelKey)
+            .sort((a, b) => b.generation - a.generation)[0] ?? null,
+      })),
       ...(typeof db.sessionHasToolRouterHistory === "function"
         ? [spyOn(db, "sessionHasToolRouterHistory").mockResolvedValue(state.toolRouterInHistory)]
         : []),
@@ -1330,6 +1365,7 @@ export function prefixChat(
       sandboxBackend: "none",
       mcpServers: state.connectors.map((id) => ({ id })),
       nestedAgentDepth: 0,
+      parentSessionId: null,
       effectiveMaxNestedAgentDepth: 3,
     } as unknown as BuildTurnAgentDeps["session"];
     const human =
@@ -1404,6 +1440,17 @@ export function prefixChat(
       workspaceId: SCOPE.workspaceId,
       sessionId: SCOPE.sessionId,
     });
+    const turnStartReads = startTurnStartReads({
+      db: {} as db.Database,
+      accountId: SCOPE.accountId,
+      workspaceId: SCOPE.workspaceId,
+      turnId,
+      session,
+      executionGeneration: 1,
+      attemptId,
+      modelKey: contracts.promptEpochModelKey(turnExecutionPolicy),
+      privateSubject: null,
+    });
     const promptEpoch = promptEpochs
       ? createPromptEpochBinding({
           db: {} as db.Database,
@@ -1430,7 +1477,8 @@ export function prefixChat(
             epochs.set(key, epoch);
             return epoch;
           },
-          read: async (_db, readInput) => epochs.get(epochKey(readInput.modelKey)) ?? null,
+          // Every request before the first settle reads the turn's early answer.
+          read: async () => (await turnStartReads.promptEpochs.take()).current,
         })
       : null;
     const credentialId = `fixture-${state.credential}-credential`;
@@ -1495,6 +1543,11 @@ export function prefixChat(
         codeSearchEnabled: false,
         throwIfWorkerShuttingDown: () => {},
         throwIfTurnCancelled: () => {},
+        turnStartReads,
+        workspaceSettings: {
+          ...(state.decisionCards ? { decisionCardsEnabled: true } : {}),
+          ...(state.agentTasks ? { agentTasksEnabled: true } : {}),
+        },
       } as PrepareTurnToolRuntimeDeps);
       recordingTools = toolRuntime.recordingMediaToolNames;
       const built = await buildTurnAgent({
@@ -1515,6 +1568,7 @@ export function prefixChat(
         media: {} as BuildTurnAgentDeps["media"],
         turn: turnRow,
         session,
+        turnStartReads,
         runSettings: settings,
         capabilitySettings: settings,
         nativeImageProviderBinding: null,
@@ -1616,6 +1670,20 @@ export function prefixChat(
                 turnId,
               ),
             });
+      const permissionLine =
+        options.resume || trigger.kind === "answer"
+          ? undefined
+          : await permissionModeLine({
+              rows: history.map((item) => ({
+                turnId: rows.get(item)?.turnId ?? null,
+                item: item as Record<string, unknown>,
+              })),
+              turnId,
+              offersAppActions: toolRuntime.selectsAppActions,
+              mode: async () => state.permissionMode,
+              besideOtherNotes: recordingContext !== undefined,
+            });
+      const internalContext = [recordingContext, permissionLine].filter(Boolean).join("\n\n");
 
       const api =
         resolvedModel.provider.api === "anthropic-messages"
@@ -1624,10 +1692,11 @@ export function prefixChat(
             ? "chat"
             : "responses";
       // Older tool-result images are omitted as the worker does, from the rows.
-      const omit = historyImagesToOmitForTurn(
+      const historyImages = historyImageOmission(
         history.map((item) => ({
           turnId: rows.get(item)?.turnId ?? null,
           createdAt: rows.get(item)?.createdAt ?? null,
+          imageNote: rows.get(item)?.imageNote ?? null,
           item: item as Record<string, unknown>,
         })),
       );
@@ -1660,19 +1729,23 @@ export function prefixChat(
         } as unknown as Parameters<typeof materializeRetainedScreenshotHistory>[0]["objectStorage"],
         workspaceId: SCOPE.workspaceId,
         sessionId: SCOPE.sessionId,
-        history: projectHistoryForProvider(omitOlderHistoryImages(marked, { omit }), api) as Array<
+        history: projectHistoryForProvider(omitOlderHistoryImages(marked, historyImages), api) as Array<
           Record<string, unknown>
         >,
         now: new Date(clock),
         audioInput: recordingAudioReplayForTurn(resolvedModel),
       });
-      const prepared = await prepareRunInput(built.agent, {
+      const prepared = await prepareRunInput(built.agent, { 
+        toolOutputTruncationTokens: await replayedToolOutputTruncationTokens(
+          settings.modelToolOutputTruncationTokens,
+          promptEpoch,
+        ),
         kind: "message",
         historyItems: projectModelInputForCapabilities(await projector(materialized), {
           supportsImageInput: true,
           inputFileMediaTypes: modelInputFileMediaTypesForTurn([], resolvedModel),
         }) as AgentInputItem[],
-        ...(recordingContext ? { internalContext: recordingContext } : {}),
+        ...(internalContext ? { internalContext } : {}),
         modelInputAlreadyProjected: true,
       });
       const first = requests.length;
@@ -1797,6 +1870,25 @@ export function prefixChat(
     requests,
     addToolBatch,
     turn,
+    /** The chat's durable history, in stored order. */
+    historyItems(): AgentInputItem[] {
+      return [...history];
+    },
+    /**
+     * Replace the durable history with the same items read back from
+     * storage, one for one: each keeps the turn and write time of the item it
+     * stands for, so only the items' own bytes can change the next request.
+     */
+    replaceHistory(items: readonly AgentInputItem[]) {
+      if (items.length !== history.length) {
+        throw new Error(`read back ${items.length} history items for ${history.length}`);
+      }
+      history = items.map((item, index) => {
+        const row = rows.get(history[index]!);
+        if (row) rows.set(item, row);
+        return item;
+      });
+    },
     /** Name the transition applied before the next turn. */
     transition(name: string) {
       transition = name;
@@ -1886,6 +1978,23 @@ export function prefixChat(
           output: `data:image/png;base64,${Buffer.from(callId).toString("base64")}`,
         } as AgentInputItem,
       );
+    },
+    /**
+     * A request grew too large in bytes: the worker's own rule stores a note
+     * on the rows of older images. Returns how many results it noted.
+     */
+    noteOlderImages() {
+      const noted = olderImageRowsToNote(
+        history.map((item, index) => ({
+          id: String(index),
+          turnId: rows.get(item)?.turnId ?? null,
+          createdAt: rows.get(item)?.createdAt ?? null,
+          imageNote: rows.get(item)?.imageNote ?? null,
+          item: item as Record<string, unknown>,
+        })),
+      );
+      for (const id of noted) rows.get(history[Number(id)]!)!.imageNote = "older";
+      return noted.length;
     },
     /** Time passes before the next turn. */
     wait(ms: number) {

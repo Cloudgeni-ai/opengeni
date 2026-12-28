@@ -1,8 +1,12 @@
 import { expect, mock, test } from "bun:test";
-import type { WorkspaceInstructionPolicyListResponse } from "@opengeni/sdk";
+import type {
+  PersonalInstructionHistory,
+  WorkspaceInstructionPolicyListResponse,
+} from "@opengeni/sdk";
 
 mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => ({}) }));
 const { instructionRevisions } = await import("./knowledge-instructions");
+const { personalInstructionRevisions } = await import("./personal-instructions-pages");
 
 const target = { kind: "policy", scope: "global", roleKey: null } as const;
 function revision(id: string, content: string, source = "human") {
@@ -64,6 +68,23 @@ test("history lists every activated version, newest first, in plain words", () =
     ["Created the instructions", "You", "r1"],
   ]);
   expect(history[1]?.content).toContain("Link the Linear issue.");
+});
+
+test("your own history tells an agent's Undo from your own", () => {
+  const undo = { content: "", source: "undo", status: "applied", createdAt: "2026-01-01" };
+  const history = {
+    currentRevisionId: "b",
+    revisions: [
+      { ...undo, id: "b", undoneByAgent: true },
+      { ...undo, id: "a" },
+    ],
+  } as unknown as PersonalInstructionHistory;
+  expect(
+    personalInstructionRevisions(history).map(({ author, summary }) => [author, summary]),
+  ).toEqual([
+    ["Opengeni", "An agent undid a change"],
+    ["You", "Undid a change"],
+  ]);
 });
 
 test("history names a saved empty version as clearing the instructions", () => {

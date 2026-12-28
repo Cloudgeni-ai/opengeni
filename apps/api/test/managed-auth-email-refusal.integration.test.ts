@@ -103,8 +103,10 @@ function harness(options: { requireEmailVerification: boolean }) {
     bus: new MemoryEventBus(),
     workflowClient: {} as never,
   });
-  const signUp = (email: string) =>
-    app.request(
+  // A sign-up that requires verification creates the account and sends its
+  // email after the answer; each call waits for that.
+  const signUp = async (email: string) => {
+    const response = await app.request(
       "/v1/auth/sign-up/email",
       {
         method: "POST",
@@ -113,6 +115,9 @@ function harness(options: { requireEmailVerification: boolean }) {
       },
       fromNewClient(),
     );
+    await settleDeferredManagedAuthEmails();
+    return response;
+  };
   const resend = async (email: string, cookie?: string) => {
     const startedAt = performance.now();
     const response = await app.request(
@@ -232,8 +237,8 @@ describe("signed-out verification email the provider does not accept", () => {
       let repeated: Response;
       let calls: unknown[][];
       try {
-        // Signed out and not deferred: Better Auth sends this one inline,
-        // through onExistingUserSignUp, and passes on no error.
+        // Sent after the answer, through onExistingUserSignUp, which passes
+        // on no error.
         repeated = await signUp(existing);
         await settleDeferredManagedAuthEmails();
         // Read before mockRestore, which clears them.

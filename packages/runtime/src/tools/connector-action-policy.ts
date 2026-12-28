@@ -14,6 +14,7 @@ import {
   type ConnectorActionPolicyPreparation,
   type ConnectorActionToolCall,
 } from "./connector-action-hooks";
+import { installMcpToolWrapper } from "./mcp-tool-wrappers";
 import { preparedServerHasModelToolName } from "./tool-families";
 import { runWithModelToolInvocation } from "./tool-invocation";
 
@@ -71,20 +72,17 @@ function modelToolIdentity(
  * only carries the exact approved SDK call id into that host-only lifecycle.
  */
 export function installAttemptConnectorActionPolicy(
-  agent: ApprovalCapableAgent,
+  target: ApprovalCapableAgent,
   bindings: readonly AttemptConnectorActionBinding[],
   connectorActionPolicy?: ConnectorActionPolicyHooks,
   approvedToolCallIds: ReadonlySet<string> = NO_APPROVED_TOOL_CALLS,
 ): void {
   if (bindings.length === 0) return;
-  const approvalRequiredCallIds = new Set<string>();
-  const preparations = new Map<string, ConnectorActionPolicyPreparation>();
   const byIdentity = connectorActionBindingsByIdentity(bindings);
-  const listMcpTools = agent.getMcpTools.bind(agent);
-  agent.getMcpTools = async (resolutionContext: unknown) => {
-    const tools = await listMcpTools(resolutionContext);
-    return tools.map((tool) => {
-      if (tool.type !== "function") return tool;
+  installMcpToolWrapper(target, (agent) => {
+    const approvalRequiredCallIds = new Set<string>();
+    const preparations = new Map<string, ConnectorActionPolicyPreparation>();
+    return () => (tool) => {
       const identity = modelToolIdentity(agent.mcpServers ?? [], tool.name);
       const binding = identity ? byIdentity.get(toolIdentityKey(identity)) : undefined;
       if (!binding) return tool;
@@ -152,21 +150,8 @@ export function installAttemptConnectorActionPolicy(
           );
         },
       };
-    });
-  };
-  const originalClone = agent.clone?.bind(agent);
-  if (originalClone) {
-    agent.clone = (config: unknown) => {
-      const cloned = originalClone(config);
-      installAttemptConnectorActionPolicy(
-        cloned,
-        bindings,
-        connectorActionPolicy,
-        approvedToolCallIds,
-      );
-      return cloned;
     };
-  }
+  });
 }
 
 export function connectorActionOutcome(error: unknown): "not_executed" | "uncertain" {

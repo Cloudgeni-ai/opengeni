@@ -22,6 +22,10 @@
       "types": "./src/organization-agents.ts",
       "default": "./src/organization-agents.ts"
     },
+    "./provider-refusal": {
+      "types": "./src/provider-refusal.ts",
+      "default": "./src/provider-refusal.ts"
+    },
     "./machine-access": {
       "types": "./src/machine-access.ts",
       "default": "./src/machine-access.ts"
@@ -49,6 +53,14 @@
     "./billing-credit-notifications": {
       "types": "./src/billing-credit-notifications.ts",
       "default": "./src/billing-credit-notifications.ts"
+    },
+    "./approvable-unseen": {
+      "types": "./src/approvable-unseen.ts",
+      "default": "./src/approvable-unseen.ts"
+    },
+    "./tool-review-reach": {
+      "types": "./src/tool-review-reach.ts",
+      "default": "./src/tool-review-reach.ts"
     },
     "./inbox-attention": {
       "types": "./src/inbox-attention.ts",
@@ -85,6 +97,10 @@
     "./connection-account-label": {
       "types": "./src/connection-account-label.ts",
       "default": "./src/connection-account-label.ts"
+    },
+    "./external-member-defaults": {
+      "types": "./src/external-member-defaults.ts",
+      "default": "./src/external-member-defaults.ts"
     },
     "./personal-integration-setup": {
       "types": "./src/personal-integration-setup.ts",
@@ -142,6 +158,10 @@
       "types": "./src/claude-cite-tags.ts",
       "default": "./src/claude-cite-tags.ts"
     },
+    "./spoken-text": {
+      "types": "./src/spoken-text.ts",
+      "default": "./src/spoken-text.ts"
+    },
     "./provider-citation-handles": {
       "types": "./src/provider-citation-handles.ts",
       "default": "./src/provider-citation-handles.ts"
@@ -193,6 +213,14 @@
     "./analytics-consent-report": {
       "types": "./src/analytics-consent-report.ts",
       "default": "./src/analytics-consent-report.ts"
+    },
+    "./keyboard-shortcuts": {
+      "types": "./src/keyboard-shortcuts.ts",
+      "default": "./src/keyboard-shortcuts.ts"
+    },
+    "./keyboard-shortcut-settings": {
+      "types": "./src/keyboard-shortcut-settings.ts",
+      "default": "./src/keyboard-shortcut-settings.ts"
     },
     "./appearance": {
       "types": "./src/appearance.ts",
@@ -374,6 +402,10 @@
       "types": "./src/secret-use-approval-question.ts",
       "default": "./src/secret-use-approval-question.ts"
     },
+    "./tool-review-text": {
+      "types": "./src/tool-review-text.ts",
+      "default": "./src/tool-review-text.ts"
+    },
     "./tool-review-presentation": {
       "types": "./src/tool-review-presentation.ts",
       "default": "./src/tool-review-presentation.ts"
@@ -393,6 +425,14 @@
     "./app-actions": {
       "types": "./src/app-actions.ts",
       "default": "./src/app-actions.ts"
+    },
+    "./app-action-access-within": {
+      "types": "./src/app-action-access-within.ts",
+      "default": "./src/app-action-access-within.ts"
+    },
+    "./app-action-workspace-access": {
+      "types": "./src/app-action-workspace-access.ts",
+      "default": "./src/app-action-workspace-access.ts"
     },
     "./app-action-current-values": {
       "types": "./src/app-action-current-values.ts",
@@ -474,6 +514,10 @@
       "types": "./src/session-list-entries.ts",
       "default": "./src/session-list-entries.ts"
     },
+    "./session-list-counts": {
+      "types": "./src/session-list-counts.ts",
+      "default": "./src/session-list-counts.ts"
+    },
     "./workspace-control-event": {
       "types": "./src/workspace-control-event.ts",
       "default": "./src/workspace-control-event.ts"
@@ -531,12 +575,12 @@
   "dependencies": {
     "@noble/hashes": "^1.8.0",
     "entities": "^7.0.1",
-    "yaml": "2.9.0",
+    "yaml": "2.9.1",
     "zod": "^4.2.1"
   },
   "devDependencies": {
     "tsup": "^8.5.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": ">=18"

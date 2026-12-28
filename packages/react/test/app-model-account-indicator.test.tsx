@@ -463,9 +463,9 @@ test("retains account identity, plan, source, and the reason an inactive account
     expect(choices).toBe(0);
     expect(document.querySelector('[role="progressbar"]')).toBeNull();
     expect(document.body.textContent).not.toContain("% remaining");
-    expect(document.body.textContent).toContain(
-      "Applies next turn. The current turn keeps its account.",
-    );
+    // The chat isn't running on one of these accounts.
+    expect(document.body.textContent).toContain("Applies next turn.");
+    expect(document.body.textContent).not.toContain("The current turn keeps its account.");
   } finally {
     await view.cleanup();
   }

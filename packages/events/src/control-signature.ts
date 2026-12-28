@@ -38,9 +38,17 @@ export interface ControlRequestSigner {
 }
 
 function ed25519PrivateKey(pem: string): KeyObject {
-  const key = createPrivateKey({ key: pem, format: "pem" });
-  if (key.asymmetricKeyType !== "ed25519") {
-    throw new Error("The control signing key must be an Ed25519 private key (PKCS#8 PEM)");
+  let key: KeyObject | undefined;
+  try {
+    key = createPrivateKey({ key: pem, format: "pem" });
+  } catch {
+    // The parser's own error names no setting. It is left out, so nothing
+    // about the key's content reaches a log.
+  }
+  if (key?.asymmetricKeyType !== "ed25519") {
+    throw new Error(
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY must be an Ed25519 private key (PKCS#8 PEM)",
+    );
   }
   return key;
 }

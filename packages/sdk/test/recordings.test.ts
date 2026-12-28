@@ -813,6 +813,34 @@ describe("RecordingUploader", () => {
     expect(server.state.deleted).toBe(true);
   });
 
+  test("discarding again deletes what the server couldn't delete the first time", async () => {
+    const server = fakeServer();
+    const { uploader, store } = uploaderFor(server);
+    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    for (let attempt = 0; attempt < 20 && server.state.created === 0; attempt += 1) {
+      await new Promise((done) => setTimeout(done, 1));
+    }
+    const deleteRecording = server.client.deleteRecording.bind(server.client);
+    const asked: string[] = [];
+    let offline = true;
+    server.client.deleteRecording = async (...args: Parameters<typeof deleteRecording>) => {
+      asked.push(`${args[0]}/${args[1]}`);
+      if (offline) throw new TypeError("Failed to fetch");
+      return await deleteRecording(...args);
+    };
+    await expect(uploader.discard(RECORDING)).rejects.toThrow("Failed to fetch");
+    expect(await store.getRecording(RECORDING)).toBeNull();
+    await expect(uploader.discard(RECORDING)).rejects.toThrow("Failed to fetch");
+    expect(server.state.deleted).toBe(false);
+    offline = false;
+    await uploader.discard(RECORDING);
+    expect(server.state.deleted).toBe(true);
+    // Deleted now, so there is nothing more to ask.
+    await uploader.discard(RECORDING);
+    expect(asked).toEqual(Array(3).fill(`${WORKSPACE}/${RECORDING}`));
+  });
+
   test("discard waits for a change being written, so the recording stays gone", async () => {
     const server = fakeServer();
     const memory = createMemoryRecordingChunkStore();

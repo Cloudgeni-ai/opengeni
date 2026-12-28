@@ -10,9 +10,15 @@ import {
   OrganizationUserSetupPreviewWorkspace,
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
 
 import type { Database } from "./database";
 import { rawRows, setSubjectRlsContext, withRlsContext } from "./database";
+import {
+  signupMailDomainKey,
+  signupMailDomainKind,
+  signupMailDomainProvider,
+} from "./signup-mail-domains";
 
 export async function getSelfServiceOrganizationOnboardingState(
   db: Database,
@@ -117,6 +123,30 @@ export async function setSignupMailSignalForSetup(
 }
 
 /**
+ * Hands the setup trigger the class of the owner's mail domain
+ * (signup-mail-domains.ts, migration 2163) for this transaction. The trigger
+ * uses it only for the domain of the owner's stored address, named here by its
+ * SHA-256; without it the database's own lists decide.
+ */
+export async function setSignupMailDomainForSetup(
+  txDb: Database,
+  ownerEmail: string | null | undefined,
+): Promise<void> {
+  const domain = signupMailDomainKey(ownerEmail?.split("@")[1]);
+  const value = domain
+    ? JSON.stringify({
+        domainSha256: createHash("sha256").update(domain).digest("hex"),
+        kind: signupMailDomainKind(domain),
+        provider: signupMailDomainProvider(domain),
+      })
+    : "";
+  await rawRows(
+    txDb,
+    sql`select pg_catalog.set_config('opengeni.signup_owner_mail_domain', ${value}, true)`,
+  );
+}
+
+/**
  * Hands the setup receipt trigger the signup network (migration 1354) for
  * this transaction. Every route that can create a self-serve organization
  * must call it before the receipt is written, so the network rate limit and
@@ -184,6 +214,8 @@ export async function completeSelfServiceOrganizationSetupWithSignupNetwork(
     trialCreditModelIds?: string[] | undefined;
     signupNetwork?: SignupNetworkSource | null;
     signupMailSignal?: SignupMailSignal | null;
+    /** The signed-in owner's address; only its mail domain's class is used. */
+    ownerEmail?: string | null;
   },
 ): Promise<{
   setup: CompleteSelfServiceOrganizationSetupResponseType;
@@ -212,6 +244,7 @@ export async function completeSelfServiceOrganizationSetupWithSignupNetwork(
     );
     await setSignupNetworkSourceForSetup(txDb, input.signupNetwork);
     await setSignupMailSignalForSetup(txDb, input.signupMailSignal);
+    await setSignupMailDomainForSetup(txDb, input.ownerEmail);
     const [row] = await rawRows<{ result: unknown }>(
       txDb,
       sql`select complete_self_service_organization_setup(

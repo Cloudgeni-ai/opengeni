@@ -22,6 +22,7 @@ import type {
   OnePasswordVaultProviderFactory,
 } from "@opengeni/core";
 import type { BackgroundCommandCredentialsState } from "../background-command-credentials-contract";
+import type { DocumentIndexWait } from "../document-index-contract";
 import type { TurnFailureDetail } from "../turn-failure-detail";
 
 // Signal (start-if-needed) a session's Temporal workflow so a queued turn it
@@ -84,6 +85,14 @@ export type StartRecordingWorkflow = (input: {
   ownerSubjectId: string;
 }) => Promise<"started" | "already_running">;
 
+/** Start the next round of a document that went back in line, after the delay. */
+export type StartDocumentIndexRound = (input: {
+  workspaceId: string;
+  workflowId: string;
+  delayMs: number;
+  input: IndexDocumentInput;
+}) => Promise<"started" | "already_running">;
+
 /**
  * Start the clean-replay verification that rebuilds a sandbox environment
  * version's provider image for the deployment's current base image. The
@@ -96,6 +105,13 @@ export type StartRigProviderImageRefresh = (input: {
   versionId: string;
   contentHash: string;
 }) => Promise<"started" | "already_running">;
+
+/**
+ * Whether a sandbox environment verification run is still open on any engine it
+ * could run on. "ended" also covers a run no engine knows; an engine that
+ * cannot answer throws.
+ */
+export type InspectRigVerificationRun = (workflowId: string) => Promise<"running" | "ended">;
 
 /** Exact activity-owned proof that the hard sandbox/tool fence physically
  * drained. This is delivery evidence only: the workflow still validates the
@@ -147,6 +163,9 @@ export type SharedActivityServices = {
   startSessionTitleWorkflow?: StartSessionTitleWorkflow | null;
   startRecordingWorkflow?: StartRecordingWorkflow | null;
   startRigProviderImageRefresh?: StartRigProviderImageRefresh | null;
+  /** Without it, a document waits for its turn in the worker for as long as it takes. */
+  startDocumentIndexRound?: StartDocumentIndexRound | null;
+  inspectRigVerificationRun?: InspectRigVerificationRun | null;
   /** Hosts without it remove run credentials when the turn ends, as before. */
   startBackgroundCommandCredentialRenewal?: StartBackgroundCommandCredentialRenewal | null;
   // §7.5 P3 — host-entitlements port, the WORKER half of the same seam the API
@@ -228,8 +247,6 @@ export type CodexCapacityWaitRef = {
   wakeRevision: number;
 };
 
-export type XaiCapacityWaitRef = CodexCapacityWaitRef & { provider: "xai" };
-
 export type GetCodexCapacityWaitInput = {
   workspaceId: string;
   sessionId: string;
@@ -251,8 +268,6 @@ export type ReconcileCodexCapacityWaitResult =
   | { action: "resumed" | "paused" | "superseded" | "stale" };
 
 export type ActivityDependencies = Partial<ActivityServices>;
-export type ControlActivityDependencies = Partial<ControlActivityServices>;
-export type TurnActivityDependencies = Partial<TurnActivityServices>;
 
 export type RunAgentTurnInput = {
   accountId: string;
@@ -439,6 +454,12 @@ export type RecoverDispatchInput = {
   sessionId: string;
   attemptId: string;
   timeoutType: "HEARTBEAT" | "SCHEDULE_TO_START";
+  /**
+   * Set when the activity returned "cancelled" instead of timing out: no worker
+   * died. `timeoutType` still says HEARTBEAT then, for the control workers of
+   * an earlier release, which know only that recovery.
+   */
+  returned?: { exitReason: string };
 };
 
 export type RecoverDispatchResult =
@@ -660,7 +681,10 @@ type HistoricalDocumentIndexAuthority = {
 };
 
 export type IndexDocumentInput = DocumentIndexIdentity &
-  (CurrentDocumentIndexAuthority | HistoricalDocumentIndexAuthority);
+  (CurrentDocumentIndexAuthority | HistoricalDocumentIndexAuthority) & {
+    /** Absent from a request's first run. */
+    wait?: DocumentIndexWait;
+  };
 
 type ClaimedRunAgentTurnResult = {
   // "recovering": this attempt ended after durably preserving the same current
@@ -668,6 +692,9 @@ type ClaimedRunAgentTurnResult = {
   status: "idle" | "requires_action" | "failed" | "cancelled" | "recovering" | "waiting_capacity";
   turnId: string;
   attemptId: string;
+  // Where a "cancelled" attempt ended without settling its turn. Results of
+  // workers of an earlier release carry none.
+  exitReason?: string;
   // Provider backpressure pacing: when set on an idle or recovering result, the
   // session workflow holds the loop this long before admitting the next attempt.
   continueDelayMs?: number;
@@ -696,3 +723,10 @@ export type RunAgentTurnResult =
       status: "unclaimed";
       reason: "gate-closed" | "no-work" | "stale-approval" | "control-pending" | "dispatch-expired";
     };
+
+/** How an attempt ends once its turn is claimed; a "cancelled" end always says where. */
+export type ClaimedTurnEnd =
+  | (Omit<ClaimedRunAgentTurnResult, "turnId" | "attemptId" | "status" | "exitReason"> & {
+      status: Exclude<ClaimedRunAgentTurnResult["status"], "cancelled">;
+    })
+  | { status: "cancelled"; exitReason: string };

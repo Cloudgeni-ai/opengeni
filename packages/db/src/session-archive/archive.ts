@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { setDecisionCardsArchivedInTransaction } from "../decision-cards/write";
 import * as schema from "../schema";
 import {
   type Database,
@@ -12,6 +13,7 @@ import {
   SessionArchiveFinalError,
   type SessionArchiveRequest,
   lockSessionTree,
+  nameBlockers,
   readActiveSubChats,
 } from "./blockers";
 import {
@@ -156,6 +158,12 @@ export async function requestSessionArchive(
      * refuses while any sub-chat in use is not listed here.
      */
     confirmActiveSubChats?: readonly string[];
+    /**
+     * Chats marked keep-live that a person asked to archive anyway. The mark
+     * stays until someone turns it off. Archive refuses while any other one
+     * is marked.
+     */
+    confirmKeepLive?: readonly string[];
   },
   now: Date = new Date(),
 ): Promise<SessionArchiveRequest | null> {
@@ -169,6 +177,7 @@ export async function requestSessionArchive(
         const rows = await tx
           .select({
             id: schema.sessions.id,
+            title: schema.sessions.title,
             keepLive: schema.sessions.keepLive,
             imported: schema.sessions.importedArchiveImportId,
             archivedAt: schema.sessions.archivedAt,
@@ -199,8 +208,10 @@ export async function requestSessionArchive(
         }
         const live = rows.filter((row) => row.contentArchiveState === null);
         const blockers: SessionArchiveBlocker[] = [];
+        const confirmedKeepLive = new Set(scope.confirmKeepLive ?? []);
         for (const row of live) {
-          if (row.keepLive) blockers.push({ kind: "keep_live", sessionId: row.id });
+          if (row.keepLive && !confirmedKeepLive.has(row.id))
+            blockers.push({ kind: "keep_live", sessionId: row.id, title: row.title });
           if (row.imported !== null) blockers.push({ kind: "imported", sessionId: row.id });
         }
         const liveIds = live.map((row) => row.id);
@@ -224,7 +235,7 @@ export async function requestSessionArchive(
                 where task.workspace_id = ${scope.workspaceId}::uuid and task.deleted_at is null
                   and task.reusable_session_id in (${ids})
                   and not (task.run_mode = 'existing_session' and (
-                    settings.once
+                    coalesce(settings.once, false)
                     or (settings.task_id is null and task.schedule ->> 'type' = 'once')))
               union
               select distinct maintenance_session_id, 'site_sign_in'
@@ -246,7 +257,8 @@ export async function requestSessionArchive(
           // Every one is named again, so one confirmation can cover them all.
           if (active.some((row) => !confirmed.has(row.sessionId))) blockers.push(...active);
         }
-        if (blockers.length > 0) throw new SessionArchiveBlockedError(blockers);
+        if (blockers.length > 0)
+          throw new SessionArchiveBlockedError(await nameBlockers(tx, scope.workspaceId, blockers));
         await tx
           .update(schema.sessions)
           .set({ archivedAt: now, archiveRequestedBy: scope.subjectId })
@@ -257,6 +269,11 @@ export async function requestSessionArchive(
               isNull(schema.sessions.archivedAt),
             ),
           );
+        await setDecisionCardsArchivedInTransaction(tx, {
+          workspaceId: scope.workspaceId,
+          sessionIds: liveIds,
+          archived: true,
+        });
         return {
           sessionIds,
           archivedAt: now,
@@ -305,7 +322,7 @@ export async function undoSessionArchive(
         const windowEnds = root.archivedAt.getTime() + SESSION_ARCHIVE_STORE_AFTER_SECONDS * 1_000;
         if (now.getTime() > windowEnds) throw new SessionArchiveFinalError();
         // Only what this Archive marked: a sub-chat stored on its own stays so.
-        await tx
+        const restored = await tx
           .update(schema.sessions)
           .set({ archivedAt: null, archiveRequestedBy: null })
           .where(
@@ -315,7 +332,13 @@ export async function undoSessionArchive(
               eq(schema.sessions.archivedAt, root.archivedAt),
               isNull(schema.sessions.contentArchiveState),
             ),
-          );
+          )
+          .returning({ id: schema.sessions.id });
+        await setDecisionCardsArchivedInTransaction(tx, {
+          workspaceId: scope.workspaceId,
+          sessionIds: restored.map((session) => session.id),
+          archived: false,
+        });
         return true;
       }),
   );

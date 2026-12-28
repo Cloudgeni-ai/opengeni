@@ -174,9 +174,19 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
       defaultForNewSessions: false,
       capabilities: [],
     }),
-    /** Idle-session archive, present only when this deployment archives idle sessions. */
+    /**
+     * Idle-session archive, present only when this deployment archives idle
+     * sessions. `idleDays` is the deployment's standard; a workspace may set its
+     * own time (`settings.sessionArchiveIdleDays`) up to `maxIdleDays`. Resolve
+     * a workspace's time with `resolveWorkspaceSessionArchiveIdleDays`. Older
+     * servers omit `maxIdleDays` and have no workspace setting.
+     */
     sessionArchive: z
-      .object({ enabled: z.literal(true), idleDays: primitives.positiveInteger })
+      .object({
+        enabled: z.literal(true),
+        idleDays: primitives.positiveInteger,
+        maxIdleDays: primitives.positiveInteger.optional(),
+      })
       .optional(),
     /**
      * Present when this server records and enforces per-task usage limits.

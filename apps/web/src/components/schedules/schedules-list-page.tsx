@@ -35,6 +35,7 @@ import { MoreMenu } from "@opengeni/react/ui/page-actions";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Switch } from "@opengeni/react/ui/switch";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { markScheduledTaskAttentionSeen } from "@/components/rail/use-scheduled-task-attention";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { isPersonalWorkspace } from "@opengeni/react/app/lib/managed-self-context";
@@ -469,17 +470,7 @@ export function SchedulesListPage({
             align="center"
             title="Couldn't load automations"
             details={loadError ? [{ label: "Error", value: loadError.message }] : undefined}
-            action={
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void refresh()}
-                className="pointer-coarse:h-11"
-              >
-                Try again
-              </Button>
-            }
+            action={<RetryButton onRetry={() => refresh()} />}
           >
             Check your connection, then try again. Your automations keep running either way.
           </ErrorMessage>

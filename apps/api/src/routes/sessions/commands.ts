@@ -1,7 +1,9 @@
+import { environmentsEncryptionKeyBytes } from "@opengeni/config";
 import {
   type AccessGrant,
   ClientSessionEvent,
   HumanInputRequestStatus,
+  SECRET_ANSWER_NOT_SAVED_CODE,
   SessionControlRequest,
   SessionRetryRequest,
   SteerSessionMessageRequest,
@@ -21,16 +23,13 @@ import {
   requireSessionAuthorization,
   retryFailedSession,
   submitComposerDraftForRequest,
-  turnAppActionGrant,
   validateSessionMcpCredentialUpdates,
   workflowIdForSession,
 } from "@opengeni/core";
 import {
   HumanInputResponseValidationError,
-  SessionApprovalAnswerError,
   SessionRetryConflictError,
   SkillHumanResponseError,
-  acceptSessionApprovalDecision,
   acceptSessionHumanInputResponse,
   getSession,
   getSessionHumanInputRequest,
@@ -44,7 +43,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { recordAcceptedApiAdmission } from "../../admission-trace";
-import { approvalForbiddenHttpError } from "../../http/api-error";
+import { ApiHttpError } from "../../http/api-error";
 import {
   SESSION_SEQUENCE_HEADER,
   assertSessionExists,
@@ -56,27 +55,20 @@ import {
   humanSecretWriteContext,
   isSignedInSecretAnswerer,
   prepareSecretAnswers,
+  refusedAfterSaveMessage,
   projectSecretAnswerTargets,
+  saveAnswersInChosenVault,
   splitSecretAnswers,
 } from "../../secret-answers";
 import { withOptionalSiteCommandOrigin } from "../../site-session-origin";
 import { requireAiProcessingConsent } from "../ai-processing-consent";
+import { vaultProviderRegistryFor } from "../vault-providers";
+import {
+  acceptApprovalDecision,
+  childRequiresActionRespondedByKindForGrant,
+} from "./approval-decision";
 import { commandConflictResponse, sessionAuthorizationHttpError } from "./http-responses";
 import type { SessionRouteDeps, SessionRouteHelpers } from "./route-context";
-
-/**
- * Bounded responder kind recorded on a child's requires-action resolution
- * notice for its parent: a key principal is `api`, a signed agent attempt is
- * `agent_attempt`, and every other HTTP caller is a human. Never a subject id.
- */
-function childRequiresActionRespondedByKindForGrant(
-  grant: Pick<AccessGrant, "principalKind">,
-): "human" | "api" | "agent_attempt" | "system" {
-  if (grant.principalKind === "api_key" || grant.principalKind === "configured_key") return "api";
-  if (grant.principalKind === "agent_attempt") return "agent_attempt";
-  if (grant.principalKind === "service") return "system";
-  return "human";
-}
 
 export function registerSessionCommandRoutes(
   app: Hono,
@@ -328,58 +320,16 @@ export function registerSessionCommandRoutes(
     }
 
     if (event.type === "user.approvalDecision") {
-      const { mcpCredentialUpdates: _writeOnlyCredentials, ...payload } = event.payload;
-      let accepted;
-      try {
-        accepted = await acceptSessionApprovalDecision(db, {
-          accountId: grant.accountId,
-          workspaceId,
-          sessionId,
-          subjectId: grant.subjectId,
-          respondedByKind: childRequiresActionRespondedByKindForGrant(grant),
-          // The same rule that decides whether a message may confirm app-action
-          // changes: the app's own sign-in, or an embed the deployment opted in.
-          // A key, chat integration or other token with this identity can't.
-          decidedBySignedInPerson:
-            turnAppActionGrant({
-              grant,
-              authorization,
-              delegatedSignInChangesEnabled:
-                settings.delegatedSignInAppActionChangesEnabled === true,
-              // Only `changes` is read here; nothing is frozen.
-              workspaceSettings: false,
-            })?.changes === "confirm",
-          payload,
-          mcpCredentialUpdates,
-          clientEventId: event.clientEventId ?? null,
-        });
-      } catch (error) {
-        if (error instanceof Error && error.message.startsWith("Unknown session MCP server")) {
-          throw new HTTPException(422, { message: error.message });
-        }
-        if (error instanceof SessionApprovalAnswerError) {
-          throw new HTTPException(422, { message: error.message });
-        }
-        const forbidden = approvalForbiddenHttpError(error);
-        if (forbidden) throw forbidden;
-        throw error;
-      }
-      if (accepted.action === "conflict") {
-        // A still-undecided approval is never refused while the session
-        // resumes; what is left is a decision that cannot change anything.
-        throw new HTTPException(409, { message: accepted.message });
-      }
-      await publishDurableSessionEvents(bus, workspaceId, sessionId, accepted.events);
-      const workflowId = workflowIdForSession(sessionId);
-      await workflowClient.signalApprovalDecision({
-        accountId: grant.accountId,
+      const { mcpCredentialUpdates: _writeOnlyCredentials, edits, ...payload } = event.payload;
+      const accepted = await acceptApprovalDecision(deps, authorization, {
         workspaceId,
         sessionId,
-        eventId: accepted.event.id,
-        workflowId,
-        workflowWakeRevision: accepted.workflowWakeRevision,
+        payload,
+        ...(edits ? { edits } : {}),
+        mcpCredentialUpdates,
+        clientEventId: event.clientEventId ?? null,
       });
-      return c.json(accepted.event, 202);
+      return c.json(accepted, 202);
     }
 
     if (event.type === "user.humanInputResponse") {
@@ -391,8 +341,25 @@ export function registerSessionCommandRoutes(
         event.payload.secretAnswers,
       );
       let accepted;
+      let saved: Awaited<ReturnType<typeof saveAnswersInChosenVault>>["saved"] = [];
+      let done = async () => {};
       try {
-        const secretAnswers = prepareSecretAnswers(settings, rawSecretAnswers, "human");
+        // Answers for the connected vault this person chose are saved there first.
+        const chosenVault = await saveAnswersInChosenVault(
+          {
+            db,
+            encryptionKey: environmentsEncryptionKeyBytes(settings) ?? null,
+            providers: vaultProviderRegistryFor(deps, { workspaceId, subjectId: grant.subjectId }),
+          },
+          authorization,
+          { sessionId, requestId: event.payload.requestId, response, answers: rawSecretAnswers },
+        );
+        ({ saved, done } = chosenVault);
+        const order = rawSecretAnswers.map((answer) => answer.questionId);
+        const secretAnswers = [
+          ...saved,
+          ...prepareSecretAnswers(settings, chosenVault.remaining, "human"),
+        ].sort((a, b) => order.indexOf(a.questionId) - order.indexOf(b.questionId));
         accepted = await acceptSessionHumanInputResponse(db, {
           accountId: grant.accountId,
           workspaceId,
@@ -448,12 +415,20 @@ export function registerSessionCommandRoutes(
         if (vaultError) {
           const body: VaultApiError = {
             error: vaultError.code,
-            message: vaultError.message,
-            ...(vaultError.details ? { details: vaultError.details } : {}),
+            message: saved.length
+              ? refusedAfterSaveMessage(saved, vaultError.message)
+              : vaultError.message,
+            ...(saved.length
+              ? { details: { ...vaultError.details, code: SECRET_ANSWER_NOT_SAVED_CODE } }
+              : vaultError.details
+                ? { details: vaultError.details }
+                : {}),
           };
           return c.json(body, VAULT_ERROR_HTTP_STATUS[vaultError.code] as ContentfulStatusCode);
         }
         throw error;
+      } finally {
+        await done();
       }
       if (accepted.action === "not_found") {
         throw new HTTPException(404, {
@@ -472,6 +447,13 @@ export function registerSessionCommandRoutes(
         });
       }
       if (accepted.action === "conflict") {
+        if (saved.length)
+          throw new ApiHttpError(409, {
+            code: "conflict",
+            message: refusedAfterSaveMessage(saved, "this question can't be answered right now"),
+            retryable: false,
+            details: { code: SECRET_ANSWER_NOT_SAVED_CODE },
+          });
         throw new HTTPException(409, {
           message: "human-input request is not currently actionable",
         });

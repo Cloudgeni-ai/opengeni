@@ -581,6 +581,17 @@ export const SessionSystemUpdatePayload = /* @__PURE__ */ defineSchema(() =>
             finishedAt: primitives.string.datetime({ offset: true }),
           })
           .optional(),
+        // Present when the wait was a decision card nobody answered: what the
+        // card said the agent goes on with (docs/decision-cards.md).
+        decisionCard: z
+          .object({
+            cardId: primitives.uuid,
+            key: primitives.nonEmptyString,
+            revision: primitives.positiveInteger,
+            pick: primitives.nonEmptyString,
+            choiceId: primitives.nullableString,
+          })
+          .optional(),
       })
       .passthrough(),
     z

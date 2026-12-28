@@ -141,10 +141,6 @@ export async function receiverSubscriptionAuthorityV2InTransaction(
   return EMPTY_SUBSCRIPTION_AUTHORITY_V2;
 }
 
-/** The Codex name of the receiver's v2 value (kept for existing callers). */
-export const receiverCodexSubscriptionAuthorityV2InTransaction =
-  receiverSubscriptionAuthorityV2InTransaction;
-
 async function receiverAuthoritySourceInTransaction(
   db: Database,
   input: { workspaceId: string; sessionId: string },

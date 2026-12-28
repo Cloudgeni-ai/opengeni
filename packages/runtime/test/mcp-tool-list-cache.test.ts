@@ -87,15 +87,19 @@ describe("mcpRequestCredentialDigest", () => {
 });
 
 describe("McpToolListCache", () => {
-  test("serves copies, so a reader cannot change what another reads", () => {
+  test("a reader cannot change what another reads, nor can whoever stored it", () => {
     const cache = new McpToolListCache();
-    const tools = [{ name: "a", inputSchema: { type: "object" } }];
+    const tools = [{ name: "a", inputSchema: { type: "object", properties: { id: {} } } }];
+    const stored = structuredClone(tools);
     cache.set("k", tools);
     tools[0]!.name = "changed";
-    const first = cache.get("k")!.tools as { name: string }[];
-    first[0]!.name = "mutated";
-    first.push({ name: "extra" });
-    expect(cache.get("k")!.tools).toEqual([{ name: "a", inputSchema: { type: "object" } }]);
+    const first = cache.get("k")!.tools as typeof tools;
+    expect(() => (first[0]!.name = "mutated")).toThrow(TypeError);
+    expect(() => delete (first[0]!.inputSchema.properties as { id?: object }).id).toThrow(
+      TypeError,
+    );
+    expect(() => first.push(tools[0]!)).toThrow(TypeError);
+    expect(cache.get("k")!.tools).toEqual(stored);
   });
 
   test("is fresh, then due for refresh, then gone", () => {

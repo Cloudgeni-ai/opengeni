@@ -15,6 +15,13 @@ export const FORCE_RLS_TABLES = [
   "agent_revisions",
   "agent_run_states",
   "agent_slack_installs",
+  "agent_task_counters",
+  "agent_task_groups",
+  "agent_task_log",
+  "agent_task_needs",
+  "agent_task_searches",
+  "agent_task_told",
+  "agent_tasks",
   "agent_workspace_access",
   "agents",
   "ai_processing_consents",
@@ -122,6 +129,12 @@ export const FORCE_RLS_TABLES = [
   "credit_ledger_account_totals",
   "credit_ledger_entries",
   "custom_api_oauth_apps",
+  "decision_card_alerts",
+  "decision_card_answers",
+  "decision_card_places",
+  "decision_card_settings",
+  "decision_cards",
+  "decision_request_priorities",
   // 1871_deleted_session_usage_identity: turns of deleted sessions.
   "deleted_session_turns",
   // 1871_deleted_session_usage_identity: sessions a workspace deleted.
@@ -433,9 +446,12 @@ export const FORCE_RLS_TABLES = [
   "session_attempt_personal_resource_snapshots",
   "session_attempt_tool_catalogs",
   "session_background_commands",
+  "session_codemode_answer_files",
   "session_command_receipts",
   "session_content_blobs",
   "session_event_cursors",
+  "session_event_files",
+  "session_event_storage",
   "session_events",
   "session_goal_revisions",
   "session_goals",
@@ -480,6 +496,8 @@ export const FORCE_RLS_TABLES = [
   "session_work_claim_write_capabilities",
   "session_work_claims",
   "session_workflow_wake_outbox",
+  "session_workspace_access",
+  "session_workspace_access_defaults",
   "sessions",
   "sidebar_layouts",
   "site_abuse_reports",
@@ -606,6 +624,7 @@ export const FORCE_RLS_TABLES = [
   "turn_timing_profiles",
   "usage_events",
   "user_appearance_preferences",
+  "user_keyboard_shortcuts",
   "user_model_picker_preferences",
   "vault_field_versions",
   // 2060_vault_item_chat_origins: reached only through the vault routines.
@@ -708,6 +727,12 @@ export const RUNTIME_FULL_DML_TABLES = [
   "agent_run_states",
   // 1243_agents: the agent directory and its Slack installations.
   "agent_slack_installs",
+  "agent_task_counters",
+  "agent_task_groups",
+  "agent_task_needs",
+  "agent_task_searches",
+  "agent_task_told",
+  "agent_tasks",
   "agent_workspace_access",
   "agents",
   "api_keys",
@@ -772,6 +797,12 @@ export const RUNTIME_FULL_DML_TABLES = [
   "credit_ledger_entries",
   // 2076: custom API OAuth sign-in apps per workspace and provider domain.
   "custom_api_oauth_apps",
+  "decision_card_alerts",
+  "decision_card_answers",
+  "decision_card_places",
+  "decision_card_settings",
+  "decision_cards",
+  "decision_request_priorities",
   "device_enrollment_requests",
   "document_bases",
   "document_chunks",
@@ -923,8 +954,11 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_admin_access",
   "session_attempt_interruptions",
   "session_background_commands",
+  "session_codemode_answer_files",
   "session_command_receipts",
   "session_event_cursors",
+  "session_event_files",
+  "session_event_storage",
   "session_events",
   "session_goals",
   "session_history_items",
@@ -959,6 +993,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_turn_credit_totals",
   "session_turns",
   "session_workflow_wake_outbox",
+  "session_workspace_access",
+  "session_workspace_access_defaults",
   "sessions",
   // 1518: sidebar layouts (workspace default and personal changes).
   "sidebar_layouts",
@@ -1192,6 +1228,8 @@ export const RUNTIME_UPDATE_COLUMNS: Readonly<Record<string, readonly string[]>>
 export const RUNTIME_READ_INSERT_TABLES = [
   // 1243_agents: immutable agent revisions.
   "agent_revisions",
+  // 2285_agent_tasks: what happened to a task.
+  "agent_task_log",
   // 1543_app_webhooks_and_notifications: app notifications, delivered by an owner trigger.
   "app_notifications",
   // 2088_app_data_audience_and_server_grants: server code granted to the app's principal.
@@ -1337,6 +1375,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "slack_user_link_access_requests",
   // 1722: a person's own appearance settings, upserted, never deleted by the runtime.
   "user_appearance_preferences",
+  // 2155: a person's own keyboard shortcuts, upserted, never deleted by the runtime.
+  "user_keyboard_shortcuts",
   // 1998: a person's own model picker choice, upserted, never deleted by the runtime.
   "user_model_picker_preferences",
   "workspace_interaction_revisions",

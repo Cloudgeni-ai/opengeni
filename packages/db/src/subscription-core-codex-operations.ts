@@ -28,6 +28,7 @@ import {
   type SubscriptionCoreConnectionCredential,
   type SubscriptionCoreConnectionCredentialLoad,
   type SubscriptionCoreConnectionRefreshDeps,
+  type SubscriptionCoreConnectionRefreshOutcome,
   type SubscriptionCoreOperationLeaseRef,
   type SubscriptionCoreOperationScope,
 } from "./subscription-core/operations";
@@ -80,8 +81,6 @@ export const renewSubscriptionCoreCodexOperationLease = core.renewSubscriptionCo
 export const releaseSubscriptionCoreCodexOperationLease =
   core.releaseSubscriptionCoreOperationLease;
 export const recordSubscriptionCoreCodexModelCatalog = core.recordSubscriptionCoreModelCatalog;
-export const recordSubscriptionCoreCodexUsageObservation =
-  core.recordSubscriptionCoreUsageObservation;
 export const resolveSubscriptionCoreCodexConnectionId = core.resolveSubscriptionCoreConnectionId;
 
 export type SubscriptionCoreCodexConnectionCredential = {
@@ -140,20 +139,16 @@ export async function loadSubscriptionCoreCodexConnectionCredential(
 
 export type SubscriptionCoreCodexConnectionRefreshOutcome =
   | { kind: "refreshed"; accessToken: string; refreshGeneration: number }
-  | { kind: "superseded" }
-  | { kind: "relogin"; message: string; marked: boolean }
-  | { kind: "refused" }
-  | { kind: "error"; error: unknown };
+  | Exclude<SubscriptionCoreConnectionRefreshOutcome, { kind: "refreshed" }>;
 
 export type SubscriptionCoreCodexConnectionRefreshDeps = SubscriptionCoreConnectionRefreshDeps & {
   refresh?: typeof refreshCodexToken;
 };
 
 /**
- * Rotate the connection's refresh token under the per-connection advisory
- * key. Authorization (live operation lease, scope, enabled cutover) happens
- * in begin, before the provider call; the rotated token is persisted
- * immediately after it returns.
+ * Rotate the connection's refresh token under its refresh lease.
+ * Authorization (live operation lease, scope) happens when the lease is
+ * claimed, before the provider call; the rotated token is stored on that lease.
  */
 export async function refreshSubscriptionCoreCodexConnectionCredential(
   db: Database,

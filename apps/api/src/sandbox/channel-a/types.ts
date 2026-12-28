@@ -93,6 +93,10 @@ export type ChannelAContext = {
    * reaches that box even while it routes to a Connected Machine, exactly as
    * it does when no machine is selected. */
   managedHome?: boolean | undefined;
+  /** The callback addresses this exact Connected Machine (the one a browser or
+   * Desktop was started on), not the session's current route. It is reached
+   * with the caller's own access, and the session's moves do not affect it. */
+  machineSandboxId?: string | undefined;
 };
 
 export type ChannelAOperationFailureReason =

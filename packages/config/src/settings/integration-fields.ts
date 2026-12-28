@@ -213,7 +213,6 @@ export const integrationFields = {
   slackAppManifestSetupEnabled: EnvBoolean.default(false),
   fikenClientId: z.string().optional(),
   fikenClientSecret: z.string().optional(),
-  googleDriveWorkspaceEventsEnabled: EnvBoolean.optional(),
   // Undefined is meaningful: the migration boundary persists the product
   // default of 3 when no deployment override is supplied.
   maxNestedAgentDepth: z.coerce.number().int().nonnegative().max(MAX_NESTED_AGENT_DEPTH).optional(),

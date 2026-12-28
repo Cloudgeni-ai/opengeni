@@ -9,6 +9,7 @@ import {
   type EditableArtifactOutboxDispatcherStorePort,
   type EditableArtifactLiveOutboxRecord,
 } from "@opengeni/core";
+import { assertDatabaseUrl } from "@opengeni/config";
 import {
   PostgresEditableArtifactStore,
   createDb,
@@ -300,11 +301,13 @@ export function dedicatedDispatcherDatabaseUrl(raw: string): string {
   if (typeof raw !== "string" || raw.length > 8_192 || raw.trim() !== raw) {
     throw new TypeError(`${EDITABLE_ARTIFACT_OUTBOX_DATABASE_URL_ENV} is malformed`);
   }
+  assertDatabaseUrl(raw, EDITABLE_ARTIFACT_OUTBOX_DATABASE_URL_ENV);
   let url: URL;
   try {
     url = new URL(raw);
-  } catch (cause) {
-    throw new TypeError(`${EDITABLE_ARTIFACT_OUTBOX_DATABASE_URL_ENV} is malformed`, { cause });
+  } catch {
+    // The parser's own error repeats the URL, password included.
+    throw new TypeError(`${EDITABLE_ARTIFACT_OUTBOX_DATABASE_URL_ENV} is malformed`);
   }
   if (
     (url.protocol !== "postgres:" && url.protocol !== "postgresql:") ||

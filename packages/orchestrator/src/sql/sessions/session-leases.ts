@@ -154,18 +154,22 @@ type ClaimDueOrchestratorSessionsInput = {
 
 /**
  * claimDueOrchestratorSessions, plus in the same statement how soon (ms from
- * the database's now) the earliest unleased row of the queue falls due within
- * `lookaheadMs`, read from the due index: a parked durable timer the caller
- * arms locally so it does not wait for the next claim poll.
+ * `nowMs`, the statement's now()) the earliest unleased row of the queue falls
+ * due within `lookaheadMs`, read from the due index: a parked durable timer
+ * the caller arms locally so it does not wait for the next claim poll. The
+ * answer can arrive well after `nowMs` (a claim waits for its commit), so
+ * never count the delay from the answer.
  */
 export async function claimDueOrchestratorSessionsAndNext(
   db: Database,
   input: ClaimDueOrchestratorSessionsInput,
 ): Promise<{
   rows: Array<OrchestratorSessionRow & { takeover: boolean }>;
+  /** The statement's now() on the database clock. */
+  nowMs: number;
   nextDueInMs: number | null;
 }> {
-  if (input.limit <= 0) return { rows: [], nextDueInMs: null };
+  if (input.limit <= 0) return { rows: [], nowMs: Number.NaN, nextDueInMs: null };
   // Unleased due rows come from the due index, which holds no leased row, so
   // a poll never walks the sessions other loops are running. Expired leases
   // come from the leased index (keyed on the queue only, so renewals stay HOT)
@@ -179,7 +183,9 @@ export async function claimDueOrchestratorSessionsAndNext(
         for update skip locked`
     : sql`select session_id, now() as due_at from orchestrator_sessions where false`;
   // FOR UPDATE is not allowed in a UNION branch, so each path locks in its own CTE.
-  const rows = await rawRows<SessionSqlRow & { takeover: boolean; next_due_in_ms: number | null }>(
+  const rows = await rawRows<
+    SessionSqlRow & { takeover: boolean; claim_now_ms: number; next_due_in_ms: number | null }
+  >(
     db,
     sql`with unleased as (
       select session_id, next_wake_at as due_at from orchestrator_sessions
@@ -203,17 +209,19 @@ export async function claimDueOrchestratorSessionsAndNext(
       from due where s.session_id = due.session_id
       returning ${SESSION_COLUMNS}, due.takeover),
     next_due as (
-      select (extract(epoch from min(next_wake_at) - now()) * 1000)::float8 as next_due_in_ms
+      select (extract(epoch from now()) * 1000)::float8 as claim_now_ms,
+        (extract(epoch from min(next_wake_at) - now()) * 1000)::float8 as next_due_in_ms
       from orchestrator_sessions
       where backend = 'postgres' and task_queue = ${input.taskQueue}
         and lease_owner is null and next_wake_at > now()
         and next_wake_at <= now() + ${input.lookaheadMs ?? 0} * interval '1 millisecond')
-    select claimed.*, next_due.next_due_in_ms from next_due left join claimed on true`,
+    select claimed.*, next_due.claim_now_ms, next_due.next_due_in_ms from next_due left join claimed on true`,
   );
   return {
     rows: rows
       .filter((row) => row.session_id !== null)
       .map((row) => ({ ...sessionRow(row), takeover: row.takeover === true })),
+    nowMs: Number(rows[0]?.claim_now_ms),
     nextDueInMs: rows[0]?.next_due_in_ms ?? null,
   };
 }

@@ -34,9 +34,6 @@ beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("claim-decision");
   if (!acquired) throw new Error("Real PostgreSQL is required");
   shared = acquired;
-  // The harness installs pgcrypto in public. Accepting a person's connection
-  // resolves its digest in the product schema.
-  await shared.admin.unsafe(`alter extension pgcrypto set schema ${shared.schema}`);
   client = createDb(shared.appUrl, { searchPath: shared.schema });
 }, 600_000);
 afterAll(async () => {
@@ -391,7 +388,9 @@ test("a claim that ends an abandoned voice call numbers its events after the cal
     "turn.superseded",
   ]);
   const [session] = await shared.admin`
-    select status, active_turn_id, last_sequence::int from sessions where id = ${chat.sessionId}`;
+    select session.status, session.active_turn_id, cursor.last_sequence::int
+    from sessions session join session_event_cursors cursor on cursor.session_id = session.id
+    where session.id = ${chat.sessionId}`;
   expect(session).toEqual({
     status: "running",
     active_turn_id: newest,

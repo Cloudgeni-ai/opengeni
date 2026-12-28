@@ -1,5 +1,6 @@
 import { Entitlements, StaticUsageLimits } from "@opengeni/contracts";
 import { errorMessage } from "@opengeni/contracts/values";
+import { namingSetting } from "../settings/env-values";
 import type { Settings } from "../settings/schema";
 
 export type StaticUsageLimitsConfig = StaticUsageLimits;
@@ -41,7 +42,7 @@ export function parseStaticUsageLimitsJson(raw: string): StaticUsageLimitsConfig
       cause: error,
     });
   }
-  return StaticUsageLimits.parse(parsed);
+  return namingSetting("OPENGENI_STATIC_USAGE_LIMITS_JSON", () => StaticUsageLimits.parse(parsed));
 }
 
 export function parseStaticEntitlementsJson(raw: string): EntitlementsConfig {
@@ -57,5 +58,5 @@ export function parseStaticEntitlementsJson(raw: string): EntitlementsConfig {
       cause: error,
     });
   }
-  return Entitlements.parse(parsed);
+  return namingSetting("OPENGENI_STATIC_ENTITLEMENTS_JSON", () => Entitlements.parse(parsed));
 }

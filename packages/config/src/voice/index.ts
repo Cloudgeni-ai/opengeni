@@ -35,3 +35,14 @@ export {
   resolveAiGatewayRealtimeModel,
   realtimeModelCapabilities,
 } from "./realtime-models";
+export {
+  type AzureLiveAuth,
+  type AzureLiveRealtimeModelId,
+  type AzureLiveSettings,
+  AZURE_LIVE_REALTIME_MODELS,
+  azureLiveAuth,
+  azureLiveModelConfigured,
+  azureLiveRoute,
+  configuredAzureLiveModels,
+  isAzureLiveRealtimeModel,
+} from "./azure-live";

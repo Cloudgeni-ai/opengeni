@@ -49,6 +49,7 @@ import {
   listComputerSessions,
   prepareComputerSessionCreate,
   prepareComputerSessionEnd,
+  recordBrowserSignIn,
   recordLeaseControllerDataPlaneUrl,
 } from "@opengeni/db";
 import {
@@ -82,11 +83,6 @@ import {
   translateZoomedComputerAction,
 } from "../computer-frame-zoom";
 import { controllerCachedUrlIsUsable, withCachedController } from "../controller-data-plane";
-import {
-  recordSourcePlacementMove,
-  retireFormerPlacementControllers,
-  retireSourceFormerPlacements,
-} from "../former-placement-retirement";
 import { validateInteractionRequestOrigin } from "../http/cors";
 import { requireInteractionAttachmentAccess } from "../http/interaction-attachment";
 import { interactionControlApiError } from "../http/interaction-control-error";
@@ -112,6 +108,7 @@ import {
   type InteractionSecretsPort,
   collectStringsDeep,
   resolveInteractionSecretValues,
+  usesSecretValues,
 } from "../interaction-secrets";
 import {
   sandboxActingPerson,
@@ -136,6 +133,7 @@ import {
   MODEL_COMPUTER_FRAME_MAX_BYTES,
   authorizeSourceSession,
   computerRouteError,
+  computerRouteSession,
   controllerAuthorityRoot,
   controllerRequestTracking,
   interactionHolderId,
@@ -494,7 +492,9 @@ function registerComputerCollectionRoutes(
       throw sandboxComputeRefusal(error) ?? error;
     });
     if (acquired.role === "blocked" || acquired.role === "fenced") {
-      throw new ComputerSessionStateError("ComputerSession placement is transitioning; retry");
+      throw new ComputerSessionStateError("ComputerSession placement is transitioning; retry", {
+        rejectionReason: "controller_stale",
+      });
     }
     if (
       acquired.role === "spawner" ||
@@ -507,7 +507,9 @@ function registerComputerCollectionRoutes(
         computerSessionId,
         placement.placement,
       ).catch(() => undefined);
-      throw new ComputerSessionStateError("ComputerSession placement fence changed; retry");
+      throw new ComputerSessionStateError("ComputerSession placement fence changed; retry", {
+        rejectionReason: "controller_stale",
+      });
     }
     await renewSandboxProviderExpiration({
       backend: acquired.lease.backend as ApiRouteDeps["settings"]["sandboxBackend"],
@@ -782,6 +784,14 @@ function registerComputerActionRoutes(
               record.session.placement,
             ),
           });
+          if (usesSecretValues(secretValues)) {
+            // Typed into whatever has focus: it may sign in a browser on this desktop.
+            await recordBrowserSignIn(deps.db, {
+              accountId: grant.accountId,
+              workspaceId,
+              computerSessionId,
+            });
+          }
           return await sessionClient.nativeCall(
             ComputerNativeCommand.parse({
               ...commandFields,
@@ -858,6 +868,14 @@ function registerComputerActionRoutes(
                   record.session.placement,
                 ),
               });
+              if (usesSecretValues(secretValues)) {
+                // Typed into whatever has focus: it may sign in a browser on this desktop.
+                await recordBrowserSignIn(deps.db, {
+                  accountId: grant.accountId,
+                  workspaceId,
+                  computerSessionId,
+                });
+              }
               return await sessionClient.action(
                 ComputerActionCommand.parse({
                   ...commandFields,
@@ -1091,8 +1109,7 @@ function registerComputerLifecycleRoutes(
   placements: ComputerPlacements,
   controllers: ActiveComputerControllers,
 ): void {
-  const { channelServices, withComputerPlacement, releaseInteractionHolder, routePreamble } =
-    placements;
+  const { withComputerPlacement, releaseInteractionHolder, routePreamble } = placements;
   const { withActiveComputerController } = controllers;
   app.post(
     "/v1/workspaces/:workspaceId/computer-sessions/:computerSessionId/heartbeat",
@@ -1133,61 +1150,12 @@ function registerComputerLifecycleRoutes(
       const startedAtMs = performance.now();
       const origin = requestOrigin(context, deps.settings);
       try {
-        let before = await getComputerSessionControlRecord(deps.db, {
+        const before = await getComputerSessionControlRecord(deps.db, {
           accountId: grant.accountId,
           workspaceId,
           computerSessionId,
         });
         await authorizeSourceSession(deps, grant, before.sourceSessionId, "session.control");
-        // Still live on a machine its task has since moved away from: record
-        // the move now, so the retirement below ends it there in this call.
-        if (
-          before.session.lifecycle !== "lost" &&
-          before.session.controller &&
-          before.session.placement.kind === "connected_machine" &&
-          (await recordSourcePlacementMove(channelServices, {
-            grant,
-            sourceSessionId: before.sourceSessionId,
-            connectedSandboxId: before.session.placement.sandboxId,
-          }))
-        ) {
-          before = await getComputerSessionControlRecord(deps.db, {
-            accountId: grant.accountId,
-            workspaceId,
-            computerSessionId,
-          });
-        }
-        if (
-          before.session.lifecycle === "lost" &&
-          before.session.failureCode === "source_placement_changed" &&
-          before.session.controller &&
-          before.session.placement.kind === "connected_machine"
-        ) {
-          // The task moved away, so its route no longer reaches the machine
-          // this Desktop controller still runs on. Stop it there first; the
-          // end below then has no controller left to reach.
-          const retirement = await retireFormerPlacementControllers(channelServices, {
-            grant,
-            sourceSessionId: before.sourceSessionId,
-            connectedSandboxId: before.session.placement.sandboxId,
-            browserSessionIds: [],
-            computerSessionIds: [computerSessionId],
-            origin,
-            waitSignal: context.req.raw.signal,
-          });
-          if (retirement.remaining.length > 0) {
-            throw new ComputerSessionStateError(
-              "This computer session still runs on the Connected Machine its task moved away from, and that machine could not stop it now. Try again when the machine is online.",
-            );
-          }
-          // The machine is reachable again: end anything else this task left
-          // on it too, without making this request wait.
-          void retireSourceFormerPlacements(channelServices, {
-            grant,
-            sourceSessionId: before.sourceSessionId,
-            origin: null,
-          });
-        }
         if (before.session.controller) controllerAuthorityRoot(deps);
         const prepared = await prepareComputerSessionEnd(deps.db, {
           accountId: grant.accountId,
@@ -1251,7 +1219,13 @@ function registerComputerLifecycleRoutes(
           return context.json(parsed, 200);
         }
 
-        const sourceSession = await requireSourceSession(deps, workspaceId, record.sourceSessionId);
+        const sourceSession = await computerRouteSession(
+          deps,
+          grant,
+          record,
+          await requireSourceSession(deps, workspaceId, record.sourceSessionId),
+          "session.control",
+        );
         const response = await withComputerPlacement(
           sourceSession,
           grant,

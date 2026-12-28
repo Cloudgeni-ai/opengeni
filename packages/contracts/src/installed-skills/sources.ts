@@ -54,6 +54,8 @@ export const SkillImportPreview = /* @__PURE__ */ defineSchema(() =>
     warnings: z.array(z.string().min(1).max(500)).max(32).default([]),
     installed: primitives.boolean.default(false),
     installationVersion: z.number().int().positive().nullable().default(null),
+    /** The installed Skill belongs to the whole organization: its owners and admins update it. */
+    belongsToOrganization: primitives.boolean.optional(),
   }),
 );
 
@@ -138,6 +140,8 @@ export const InstalledSkillSummary = /* @__PURE__ */ defineSchema(() =>
       installedAt: primitives.string.datetime({ offset: true }),
       updatedAt: primitives.string.datetime({ offset: true }),
       owners: z.array(CapabilityComponentOwner).min(1),
+      /** The Skill belongs to the whole organization: its owners and admins update it. */
+      belongsToOrganization: primitives.boolean.optional(),
     })
     .strict(),
 );

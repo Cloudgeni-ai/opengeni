@@ -321,12 +321,35 @@ keeps the built apps and screenshots as run artifacts. Before archiving a store
 release, run it on the release commit (Actions → Mobile release check → Run
 workflow) and check that it passes.
 
-## Privacy and account controls on iOS
+## Build for Google Play
 
-- **Hosted pages.** Every deployment page the iOS app opens itself (Settings
+Use a clean checkout and the same two installs as above, with the Android SDK
+and a JDK. The Play app is `ai.opengeni.app`.
+
+```sh
+cd apps/mobile
+export EXPO_PUBLIC_OPENGENI_URL=https://app.opengeni.ai
+export OPENGENI_GOOGLE_SERVICES_FILE='<path to google-services.json>'
+export OPENGENI_ANDROID_VERSION_CODE='<unused-positive-version-code>'
+CI=1 bun run prebuild:android
+(cd android && ./gradlew bundleRelease)
+```
+
+The generated project signs Release with its debug key, which Play refuses. Sign
+the bundle with your upload key, for example with a Gradle init script that sets
+the release signing config, and keep the key and its password out of the
+checkout. `blockedPermissions` in `app.json` drops permissions that libraries
+add and the app never uses, so Play does not ask you to justify them. Every
+upload needs a higher version code. Before promoting a release, install it from
+an internal testing track and verify sign-in, notifications and an incoming call
+on a device.
+
+## Privacy and account controls
+
+- **Hosted pages.** Every deployment page the phone app opens itself (Settings
   links, the organization row, Open on the web, chats and artifacts shown in a
-  web view) carries `client=ios`, so the hosted pages show their in-app
-  context without purchase prompts. It is added where the app opens the page
+  web view) carries `client=ios` (on Android too), so the hosted pages show
+  their in-app context without purchase prompts. It is added where the app opens the page
   (`markHostedUrl` and `hostedUrl` in `src/web-links.ts`), never in `webUrl`,
   which also builds the app's own API requests and the links people share.
 - **AI providers.** Before the first Send, call, dictation, recording or audio

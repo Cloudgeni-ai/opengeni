@@ -84,7 +84,7 @@ the rollout. TODO: relax the inert prefix only after forward-compatible
 readiness is already running in production, not when first deploying that fix.
 
 Only rolling migrations accepted by the concurrent-index or batched-backfill
-parser can be eligible. Non-unique concurrent indexes are eligible automatically.
+parser can be eligible. Non-unique concurrent indexes, and concurrent drops, are eligible automatically.
 A unique concurrent index or batched backfill needs `-- opengeni:post-release`;
 add it **only when the new code tolerates the index being absent or the backfill
 being incomplete**. Never mark ordinary DDL, tables, columns, grants, functions,
@@ -167,6 +167,21 @@ receipt; already committed migration receipts are used on retry.
    why the previous release is unaffected (for example a fill trigger covers
    its writes).
 
+When skipping releases would break the one still running, also name the last
+migration it must have applied, in the leading comment block:
+
+```sql
+-- requires-earlier-release: 2207_history_readers_use_ordered_item.sql
+```
+
+If that migration is still pending when the run starts, the release in use is
+older than it. The runner then refuses before it applies anything, and
+`--plan` reports `requiresDrain: true`. It goes ahead when the database has no
+chats, when nothing else has been connected to the database for ten seconds, or
+when `OPENGENI_MIGRATION_SERVICES_STOPPED=true` (`servicesStopped` for a
+programmatic run) says that every service is stopped. The named migration must
+not be pre-release eligible, or a phased upgrade would count it as run.
+
 A step that only adds is safe in the same release as the code that uses it. A
 contract step must ship in a release **after** the release whose code stopped
 using the old shape: the release that drops a column can only follow a release
@@ -196,6 +211,10 @@ and parseable, but does not bound these waits. Ordinary migration DDL uses the
 runner's short lock waits (below). A failed or interrupted concurrent build is never
 treated as applied: the next attempt drops an invalid index concurrently and
 rebuilds it before the migration receipt is written. No reader is cancelled.
+To drop an index of a hot table, put `DROP INDEX CONCURRENTLY IF EXISTS` for that
+one index, without a schema, under the same directive. An ordinary `DROP INDEX`
+takes `ACCESS EXCLUSIVE` on the table, so traffic queues behind it while it waits
+for open transactions.
 
 **Ordinary migrations retry short lock waits.** An ordinary file runs as one
 transaction with its ledger row. Each lock waits at most 300 ms; a file that
@@ -223,10 +242,12 @@ the table and then writes it. After row changes (UPDATE, DELETE, upsert,
 transaction that wrote another row. PostgreSQL aborts whichever transaction
 closes the cycle: the application's write or the migration. Order the strongest
 statement before the foreign key, trigger or row change, or split them into
-separate files. Shipped 1890 has this shape on
-`sessions`; its bytes are frozen, so `LOCK_FIRST_MIGRATIONS` in
-`packages/db/src/migration-lock-plans.ts` makes the runner take `ACCESS
-EXCLUSIVE` on `sessions` first. Never add an unshipped file there.
+separate files. `DROP TRIGGER` or `DROP POLICY … IF EXISTS` takes no lock on
+the table when the object is missing, so putting it before a new trigger does
+not take the strongest lock first. Shipped 1890 has this shape on `sessions`
+and 1941 on `session_turns`; their bytes are frozen, so `LOCK_FIRST_MIGRATIONS`
+in `packages/db/src/migration-lock-plans.ts` makes the runner take `ACCESS
+EXCLUSIVE` on the table first. Never add an unshipped file there.
 
 **Rename a column or table.** Prefer not to: names are cheap, outages are not.
 If you must, add the new column (or table), keep both in sync with a trigger or
@@ -401,6 +422,15 @@ and 1499 grants them; 1499 ships in the release after the one that contains 1487
 grants them; 2081 merges only once the pinned previous release and
 production contain 2036 (2050, which replaces the observing definer in place,
 keeps it withheld and shipped before).
+2174 created the list of agents' unused browsers withheld, with the same
+caller check: until a later migration grants it, the browser clean-up removes
+nothing, also where it is turned on. That migration must first mark every
+browser created before it as a person's, because processes of the release before
+2174 did not record a person's use while 2174 rolled out.
+2246 created the list of organizations automatic top-up has work for withheld,
+with the same caller check: until a later migration grants it, every
+organization is checked in turn, 50 a minute, as before. Where the runtime role
+owns the function, the list is used at once.
 Pin only the binary production really runs
 (its healthz `deploymentRevision`), never one that merely reached staging.
 
@@ -457,6 +487,14 @@ add a GUC-gated owner policy arm in the expand migration, run the backfill with
 `-- opengeni:batched-backfill` and give it a closed, per-file transaction-local setting in the batched-backfill
 path of `packages/db/src/migrate.ts`, then validate in a separate migration.
 
+**Routines in an installation's own schema.** The application's tables are in
+`public` only by default; an installation can keep them in a schema of its own.
+Never write `public` in a routine's `search_path` or body. Build the routine in a
+`DO` block from `current_schema()`, with `format()` and `%I`, and leave everything
+else pinned: `SET search_path = pg_catalog, %I, pg_temp`. The check in
+`packages/db/test/schema-isolation.test.ts` migrates into a schema of its own and
+fails for a routine that looks in `public` instead.
+
 ## When maintenance is justified
 
 Only when old and new binaries cannot both be correct against any intermediate
@@ -490,9 +528,10 @@ steps (drain, roles, image pinning) in `docs/deployment.md` or a note under
 
 `RETIRING_FEATURE_TABLES` in `packages/db/src/runtime-posture.ts` is the explicit
 release-N inventory for the removed Variable Sets, subscription pools, first
-automation API, PR Review and resumable-transcription features, and for
+automation API, PR Review and resumable-transcription features, for
 migration 2011's GitHub webhook delivery state (`github_webhook_delivery_states`,
-replaced by 2023). (The agents
+replaced by 2023), and for the first Knowledge store (`scopedKnowledge`, unread
+since 2152). (The agents
 legacy drop removed `bot_templates` and `slack_agents`, and with them their
 `agentsLegacy` entry.) Readiness permits
 those tables to be absent but retains their exact ownership, grants and RLS

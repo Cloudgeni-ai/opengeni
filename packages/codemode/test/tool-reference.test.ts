@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
-import type { AttemptToolCatalogEntry } from "@opengeni/contracts";
-import { catalogToolResolutionMessage, resolveCatalogTool } from "../src/index";
+import type { AttemptToolCatalog, AttemptToolCatalogEntry } from "@opengeni/contracts";
+import {
+  catalogForReferences,
+  catalogToolResolutionMessage,
+  resolveCatalogTool,
+} from "../src/index";
 
 function entry(
   serverId: string,
@@ -102,29 +106,87 @@ test("a call never resolves a plain name: it names the tool's server and is told
 });
 
 test("a first-party tool's hidden alias (its former name) resolves to the current tool", () => {
-  const firstParty = {
-    entries: [
-      entry(
-        "opengeni",
-        "app_data_query",
-        ["opengeni", "app_data_query"],
-        "opengeni__app_data_query",
-      ),
-      entry("other", "site_data_query", ["other", "site_data_query"], "other__site_data_query"),
-    ],
-  };
-  const resolve = (reference: string, allowPlainName?: boolean) => {
-    const resolution = resolveCatalogTool(
-      firstParty,
-      reference,
-      allowPlainName === undefined ? {} : { allowPlainName },
-    );
-    return "entry" in resolution ? resolution.entry.codemodePath.join(".") : resolution;
-  };
   for (const reference of ["opengeni.site_data_query", "opengeni__site_data_query"]) {
-    expect(resolve(reference)).toBe("opengeni.app_data_query");
-    expect(resolve(reference, false)).toBe("opengeni.app_data_query");
+    expect(firstPartyPath(reference)).toBe("opengeni.app_data_query");
+    expect(firstPartyPath(reference, false)).toBe("opengeni.app_data_query");
   }
   // Another server's own tool of that name is still that tool.
-  expect(resolve("other.site_data_query")).toBe("other.site_data_query");
+  expect(firstPartyPath("other.site_data_query")).toBe("other.site_data_query");
+});
+
+const firstParty = {
+  entries: [
+    entry("opengeni", "app_data_query", ["opengeni", "app_data_query"], "opengeni__app_data_query"),
+    entry("other", "site_data_query", ["other", "site_data_query"], "other__site_data_query"),
+  ],
+};
+
+function firstPartyPath(reference: string, allowPlainName?: boolean) {
+  const resolution = resolveCatalogTool(
+    firstParty,
+    reference,
+    allowPlainName === undefined ? {} : { allowPlainName },
+  );
+  return "entry" in resolution ? resolution.entry.codemodePath.join(".") : resolution;
+}
+
+test("the part of a catalog for some references resolves each as the whole one does", () => {
+  const whole = {
+    version: 1,
+    digest: "d".repeat(64),
+    entries: [
+      ...catalog.entries,
+      ...firstParty.entries,
+      // Names that match one entry by its path and another by its own name.
+      entry("odd", "mail.send_message", ["odd", "mail_send_message"], "odd__mail_send_message"),
+      // Another server's own tool, named like a former name of ours.
+      entry("odd", "opengeni__site_data_query", ["odd", "former"], "odd__former"),
+      entry("nested", "tool", ["nested", "tool"], "chat__send"),
+      entry("chat", "send", ["chat", "send"], "chat__send_2"),
+    ],
+  } as unknown as AttemptToolCatalog;
+  const references = [
+    ...whole.entries.flatMap(({ identity, modelName, codemodePath }) => [
+      codemodePath.join("."),
+      modelName,
+      `${identity.serverId}.${identity.toolName}`,
+      `${identity.serverId}__${identity.toolName}`,
+      `${codemodePath[0]}.${identity.toolName}`,
+      identity.toolName,
+      codemodePath[1]!,
+    ]),
+    "opengeni.site_data_query",
+    "opengeni__site_data_query",
+    "site_data_query",
+    "orders.swap",
+    "nothing",
+    "",
+  ];
+  const sizes = new Set<number>();
+  const agrees = (asked: string[]) => {
+    const part = catalogForReferences(whole, asked);
+    sizes.add(part.entries.length);
+    expect(part.digest).toBe(whole.digest);
+    for (const reference of asked) {
+      for (const allowPlainName of [true, false]) {
+        expect(resolveCatalogTool(part, reference, { allowPlainName })).toEqual(
+          resolveCatalogTool(whole, reference, { allowPlainName }),
+        );
+      }
+    }
+  };
+  for (const first of references) {
+    agrees([first]);
+    for (const second of references) agrees([first, second]);
+  }
+  expect(Math.min(...sizes)).toBe(1);
+  expect(catalogForReferences(whole, ["mail.send_message"]).entries).toEqual([
+    whole.entries[2]!,
+    whole.entries[6]!,
+  ]);
+  // Nothing asked, a miss and a former name need the whole catalog.
+  for (const asked of [[], ["nothing"], ["mail.send_message", "nothing"]]) {
+    expect(catalogForReferences(whole, asked)).toBe(whole);
+  }
+  expect(catalogForReferences(whole, ["opengeni.site_data_query"])).toBe(whole);
 });

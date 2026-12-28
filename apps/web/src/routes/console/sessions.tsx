@@ -262,7 +262,7 @@ export function ConsoleSessionsRoute() {
           ))}
         </RowList>
         {sessions.moreError ? (
-          <ConsoleLoadError error={sessions.moreError} onRetry={() => void sessions.loadMore()} />
+          <ConsoleLoadError error={sessions.moreError} onRetry={() => sessions.loadMore()} />
         ) : sessions.nextCursor ? (
           <div className="flex justify-center">
             <Button

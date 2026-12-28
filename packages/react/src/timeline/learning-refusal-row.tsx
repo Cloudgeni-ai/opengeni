@@ -1,4 +1,3 @@
-import type { LearningRefusal } from "@opengeni/sdk/learning-refusal";
 import { BrainCircuitIcon } from "lucide-react";
 import { createContext, useContext, type ReactNode } from "react";
 
@@ -8,13 +7,13 @@ import { useEntranceAnimation } from "./entrance";
 import {
   learningRefusalBody,
   learningRefusalPlace,
-  learningRefusalPlaceLabel,
   learningRefusalTitle,
   type LearningRefusalPlace,
+  type ShownLearningRefusal,
 } from "./learning-refusal-copy";
 
 export type LearningRefusalActions = {
-  /** Opens the place where the person can make the change themselves. */
+  /** Opens the settings where the person can turn Agent learning on. */
   onOpen?: ((place: LearningRefusalPlace) => void) | undefined;
 };
 
@@ -33,11 +32,11 @@ export function LearningRefusalActionsProvider({
 
 /**
  * A change the agent tried to save to Skills, workspace instructions, or
- * Knowledge was refused. It stays outside the folded work row so the person
- * learns their request was not kept, says why in plain words, and links to
- * where they can still make it. Calm by design: nothing broke.
+ * Knowledge was refused because Agent learning is Off. It stays outside the
+ * folded work row so the person learns their request was not kept, says why in
+ * plain words, and links to where they can turn it on. Calm by design: nothing broke.
  */
-export function LearningRefusalRow({ refusal }: { refusal: LearningRefusal }) {
+export function LearningRefusalRow({ refusal }: { refusal: ShownLearningRefusal }) {
   const t = useOpenGeniText();
   const enter = useEntranceAnimation();
   const { onOpen } = useContext(LearningRefusalActionsContext);
@@ -61,7 +60,7 @@ export function LearningRefusalRow({ refusal }: { refusal: LearningRefusal }) {
             className="mt-1.5 -ml-1 rounded-og-sm px-1 py-0.5 font-medium text-og-fg underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-og-accent"
             onClick={() => onOpen(place)}
           >
-            {learningRefusalPlaceLabel(t, place)}
+            {t("timeline.learningRefusal.agentLearningSettings")}
           </button>
         ) : null}
       </div>

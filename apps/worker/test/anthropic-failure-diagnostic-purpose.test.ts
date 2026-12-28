@@ -1,7 +1,7 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
 import { inspect } from "node:util";
 import * as opengeniDb from "@opengeni/db";
-import { AnthropicRequestError } from "@opengeni/runtime";
+import { AnthropicProviderRejection, AnthropicRequestError } from "@opengeni/runtime";
 import * as parentWake from "../src/activities/parent-wake";
 import {
   agentRunFailurePayload,
@@ -198,6 +198,43 @@ describe("Anthropic failure diagnostic purpose", () => {
     };
     expect(agentRunRecoveryFailurePayload(error, failure)).toBe(failure);
   });
+});
+
+test("a Claude refusal settles with its reason beside the events, not in them", async () => {
+  const refusal = { category: "synthetic_policy", explanation: "synthetic explanation" };
+  const error = new AnthropicProviderRejection(
+    "content_policy_violation",
+    200,
+    "req_refusal",
+    undefined,
+    {},
+    false,
+    false,
+    refusal,
+  );
+  const parentDelivery = spyOn(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(
+    undefined,
+  );
+  const { deps, settle } = failureDeps(error);
+  try {
+    expect(await settleTurnFailure(deps)).toMatchObject({ status: "failed" });
+    expect(settle).toHaveBeenCalledTimes(1);
+    const [settlement] = settle.mock.calls[0] as unknown as [
+      { events: unknown[]; providerRefusal?: unknown },
+    ];
+    expect(settlement.providerRefusal).toEqual(refusal);
+    expect(settlement.events[0]).toEqual({
+      type: "turn.failed",
+      payload: agentRunFailurePayload(error),
+    });
+    expect(JSON.stringify(settlement.events)).not.toContain("synthetic");
+    // The chat that started this one reads only the failure as before.
+    expect(JSON.stringify(parentDelivery.mock.calls.map((call) => call.slice(1)))).not.toContain(
+      "synthetic",
+    );
+  } finally {
+    parentDelivery.mockRestore();
+  }
 });
 
 test("a refused Claude reasoning replay settles with the generic message and keeps the provider text as detail", () => {

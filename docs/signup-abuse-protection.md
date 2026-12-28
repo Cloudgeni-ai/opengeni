@@ -548,13 +548,29 @@ four digits and Stripe's card fingerprint). Prepaid cards and cards whose
 security code check failed are refused; the webhook logs such a refusal and
 acknowledges the event, since retrying would not change it. A late webhook
 for an older SetupIntent never replaces a newer card.
+
+Card attempts are bounded, so the page can't be used to find out which stolen
+cards work (`apps/api/src/routes/billing-card-attempts.ts`). In a day an
+organization, and a person across all their organizations, may start a checkout
+or have a card declined 15 times together. All declined cards from one network
+address are bounded at 60 a day; started checkouts don't count there, so people
+who share an address don't stop each other. Over a limit setup answers 429 with
+`Retry-After`, and the decline that reaches it closes the customer's open card
+checkouts. The counts live in `auth_rate_limits`; the network is a keyed hash,
+which also travels in the SetupIntent's metadata. Declines arrive with the
+`setup_intent.setup_failed` webhook event: subscribe the Stripe endpoint to it
+([Deployment](deployment.md)), otherwise only started checkouts count.
+
 `GET /v1/billing/card-verification` says whether an organization needs one
 and whether the caller (its owner) can add it. The console shows one Add a
 card action where a box was refused and continues the refused chat once the
 card is added; other members are asked to have the owner add it. Billing
 shows the same action (Verify your card) while the organization still needs
 one, because a card saved under Payment details, in Stripe's portal, is not a
-verified card.
+verified card. An owner who verified a card in another organization is asked for
+nothing in chats (`required` is false), but `ownCardMissing` is true, and
+Billing alone shows them the action: other members' work, and work with no
+acting person (an API key's), needs this organization's own card. The same card can be verified in both.
 
 When an agent's own tool is refused for the card (opening a browser or a
 computer, for example), the chat shows Add a card at that step right away.
@@ -659,6 +675,82 @@ bun scripts/operator/promotion-decisions.ts --network-velocity-set --card-verifi
 Rollback: `--card-verification-mode off`. Recorded cards and claims stay; with
 the gate off nothing reads them.
 
+## Clearing a hold with a card
+
+Migration `2161_verified_card_clears_signup_hold.sql` adds a deployment-wide
+setting, off until an operator turns it on. While it is on, an automatic hold
+asks for a card instead of leaving the person to wait for a review:
+
+- The rules match exactly as before, but the decision is stored as
+  `verification_required` with the same rule and evidence in history. Free
+  credit is held as with `held`. Starting a sandbox box needs the card
+  (`sandbox_card_required`), without a card trial.
+- A card verified by the owner (see
+  [Card verification](#card-verification)) clears it: `eligible`, actor
+  `service:card-verification`, rule `card-verified-v1`, with the cleared rule in
+  the evidence. That happens when the card is recorded. If that attempt fails,
+  the next model call or Free issuance tries again. A card that was there first
+  clears the hold as it is made.
+- The card's own number must have been entered. Apple Pay, Google Pay and Link
+  can give one card several fingerprints, so such a card doesn't clear a hold,
+  and the notice asks for the physical card. The same goes for a card recorded
+  before this release, which doesn't say how it was entered.
+- It doesn't clear while the person who verified the card, or an owner of the
+  organization, owns or administers another one that is denied or that an
+  operator holds.
+- A card that is recorded on a denied organization clears nothing, whoever adds
+  it (migration 2163).
+- Known limits: a past owner of a denied organization isn't recognized, because
+  only current memberships are compared, and neither is a card the denied
+  organization has since replaced. Each try still costs a card, since one card
+  clears one organization.
+- Farm signals are looked at right before clearing, not only every six hours.
+- After that only farm signals hold the organization again.
+
+These stay as they are, whatever card is added:
+
+- farm signals (`farm-signals-v1`) and machine rotation
+  (`machine-rotation-v1`), which are about what the organization does;
+- denied email domains (`email-denied-domain-v1`);
+- linked-owner holds (`linked-owner-v1`), which follow a denial or a remaining
+  hold of the same person. When the hold they follow is cleared later, the linked
+  one still needs a review;
+- denials and every other decision an operator made.
+
+One card and one person clear one organization. The claims are the same as for
+the Free grant (`opengeni_private.free_trial_card_claims`), so a card or person
+that already gave another organization Free credit doesn't clear a hold here. The
+notice then says so and points to buying credit or a review. Two organizations
+that verify the same card at once are taken one after the other, and only the
+first is cleared.
+
+An open request for a card counts for the denied-network rule as the hold did,
+until the card clears it. Its signup network record is kept as long as it waits.
+
+The person sees that Free credit is on hold and that their own card lifts it
+without a charge, or that the owner has to add one. The notice never says which
+check matched.
+
+Turn it on after the release that carries it has finished rolling out (an older
+console shows the support text instead of the card). One command changes the
+setting and converts the automatic holds that exist, or converts open requests
+back. Try `--dry-run` first: it prints how many holds of each rule would change,
+how many of those have a card already, and how many stay held, and changes
+nothing. The command is safe to run again, in both directions, and should be: a
+signup checked while the setting changed can still have the old form, and an
+organization decided meanwhile is skipped. The output says how many `remaining`
+there are. A run with nothing left changes nothing.
+
+```sh
+bun scripts/operator/promotion-decisions.ts --card-clears-holds on --dry-run \
+  --operator <operator-id> --reason 'Let a card clear signup holds'
+bun scripts/operator/promotion-decisions.ts --card-clears-holds on \
+  --operator <operator-id> --reason 'Let a card clear signup holds'
+```
+
+Rollback: the same command with `off`. Organizations a card has cleared stay
+cleared.
+
 ## Heedeo shadow scoring
 
 [Heedeo](https://docs.heedeo.com) scores each new account, mostly by matching
@@ -706,6 +798,14 @@ How it works:
   takes at most `OPENGENI_HEEDEO_TIMEOUT_MS`, retrying a 5xx once within it. A
   timeout, network error, 4xx (including 401/403 and 429), 5xx or malformed
   answer fails open in every mode and is stored as `error`.
+- Where email verification is required, an email sign-up is answered before
+  its address is looked up and its account is created after the answer
+  (docs/deployment.md), so the answer can't show whether the address already
+  has an account. Its `signup` event is therefore sent in the request, after
+  the same refusals, for every such sign-up, including a repeated one for an
+  address that already has an account; a `block` in `enforce` gets the same
+  generic refusal whatever the address. The verdict is stored against the
+  account once it is created; a repeated sign-up stores none unless refused.
 
 Stored: `opengeni_private.signup_heedeo_evaluations`, one row per evaluated,
 skipped or refused signup while the mode is on, kept 180 days (each API process deletes older rows at most every ten
@@ -752,7 +852,9 @@ enforce can refuse each of them. Turn it on only after the release has rolled
 out everywhere (older processes don't score), and after reviewing shadow
 verdicts. Privacy: the script reads the browser on Heedeo's full collection
 profile (its default), and Heedeo receives the email and address of each new
-signup; mention Heedeo in the privacy policy before turning it on.
+signup, and of each repeated email sign-up for an existing address where email
+verification is required; mention Heedeo in the privacy policy before turning
+it on.
 
 ## Farm signals
 
@@ -873,8 +975,9 @@ that usage may consume held Free credit. This is intentional.
 Legacy unrestricted signup amounts that cannot be distinguished safely from paid
 funds are left untouched. Scoped signup grants and identifiable legacy Free plan
 period funding are covered. The billing UI shows available funds and free credit
-on hold, with a support path; there is no automated appeal or phone/card verification
-flow. `verification_required` is an operator-review status.
+on hold, with a support path. `verification_required` set by an operator is a
+review status. Set by an automatic rule it asks for a card, which clears it (see
+[Clearing a hold with a card](#clearing-a-hold-with-a-card)).
 
 ### Customer access and mistaken restrictions
 
@@ -954,6 +1057,103 @@ verification-required and undecided organizations are unaffected, and so is ever
 organization while enforcement is off. Only an operator denies: the automatic
 rules only hold, so a paid, Enterprise or embedded organization is affected only
 when an operator denies it explicitly. An unreadable decision admits (fail open).
+
+## Where the rules run
+
+Network velocity, denied network and email clusters run in the service:
+`packages/db/src/signup-rules.ts` holds the rules as pure functions,
+`signup-mail-domains.ts` the mail domain lists and `signup-decisions.ts` applies
+them (`2163_signup_rules_in_the_service.sql`). The database keeps the facts, the
+settings and the decisions. The shared-machine rule, additional-organization
+holds and farm signals stay in SQL.
+
+Before each model call and each Free issuance the service asks
+`signup_rule_facts_v1` whether there is something to decide. The answer is the
+facts, or nothing. It hands the matches to `record_signup_rule_matches_v1`, which
+stores the observations, places a hold unless another decision stands, and keeps
+the evaluation (`opengeni_private.signup_rule_evaluations`).
+
+A kept evaluation stands for at most 6 hours, and ends at once when something it
+depends on changes:
+
+- a signup, a newly recorded sign-in, a denial or a hold with the same network,
+  network prefix, mail domain or relay;
+- the first model call of an organization with the same mail domain;
+- the owner's own newer sign-in, or a changed setting.
+
+So a signup that pushes its network or domain over a limit stops the others at
+their next model call, as before. Changes are appended to
+`signup_rule_changes` with their transaction, and an evaluation remembers the
+snapshot it read: a change it could not have seen ends it, in whichever order the
+two commit. No organization's row is written on behalf of another, so signups
+and model calls never wait for each other here. Only the count of unrelated
+signups in the same seconds, which holds nobody, can be up to 6 hours old in
+evidence.
+
+`free_plan_credit_eligible` skips the SQL rules while an evaluation stands and
+runs them otherwise. They decide when the service couldn't store its result, for
+callers inside the database, for a previous release during a rolling update, and
+as long as the two routines are withheld from the runtime role, which they are
+until a later release grants them. `signup-rules-postgres.test.ts` runs both on
+the same signups and requires the same evidence and holds, so change a rule or a
+threshold in both places until the SQL rules are removed.
+
+To let the SQL rules decide again after the grant, revoke only the storing
+routine as the owner. Running processes follow at their next evaluation, without
+a restart; evaluations already kept stand until they end as above. Don't revoke
+`signup_rule_facts_v1`: processes that have used it would fail their model calls.
+
+```sql
+REVOKE EXECUTE ON FUNCTION
+  opengeni_private.record_signup_rule_matches_v1(uuid, text, bigint, jsonb, jsonb)
+  FROM opengeni_app;
+```
+
+After a dump and restore, or a move to a new database cluster, empty the kept
+evaluations as the owner before the service starts. Transaction ids can start
+lower there, so a new change could look already seen for up to 6 hours.
+
+```sql
+DELETE FROM opengeni_private.signup_rule_evaluations;
+```
+
+Once granted, the two routines let the runtime role do two things beyond its own
+organization's rows. `signup_rule_facts_v1` returns, for the organizations it is
+compared with, their account ids, shortened hashes, times and decisions, never an
+address, an email or a name. `record_signup_rule_matches_v1` believes the matches
+it is given for the organization in scope, so a faulty service could hold that
+organization, mark it as evaluated or end its slow domain hold. It can't change
+any other hold, a denial or an operator's decision.
+
+## Replaying the rules
+
+Before a rule or its settings change, replay the rules on the stored signups to
+see how many real customers they stop:
+
+```sh
+OPENGENI_MIGRATIONS_DATABASE_URL=<owner url> bun scripts/operator/signup-replay.ts
+```
+
+It prints counts only: no organization, address or mail domain. Everything is read
+in one owner transaction that is rolled back, so nothing changes. It uses the
+settings in force now and covers what is still stored: signup networks for 90 days,
+mail domains for 45 days. The rules are `packages/db/src/signup-rules.ts` (network
+velocity, denied network and email clusters) with the mail domain lists in
+`signup-mail-domains.ts`. Additional-organization holds, farm signals and the
+shared-machine rule are not replayed.
+
+- `held` and `heldByRule`: organizations an enforced rule holds. `realCustomers`
+  among them pay, bought credit or were released by an operator, and are not
+  denied: those holds were wrong. Compare with `all`. A held organization can
+  seldom become a customer, so the count is a lower bound.
+- `observedByRule`: matches of a rule that does not hold.
+- `comparedWithStored`: the replay against the first hold these rules placed.
+  Differences come from changed settings (`underOtherSettings`), records that
+  expired since, and later sign-ins.
+- `withCardClearing`: how many of them stay held if a card had cleared every
+  automatic hold it can clear, so that those no longer count against others on
+  their network. An unanswered request still counts, so this is the most that
+  asking for a card frees this way.
 
 ## Free credit signup cutoff
 

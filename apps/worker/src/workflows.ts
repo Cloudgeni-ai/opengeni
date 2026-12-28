@@ -1,5 +1,9 @@
 export { knowledgeIndexingWorkflow } from "./workflows/knowledge-indexing";
 export { accountDeletionWorkflow } from "./workflows/account-deletion";
+export {
+  knowledgeFileReadWorkflow,
+  type KnowledgeFileReadWorkflowInput,
+} from "./workflows/knowledge-file-read";
 export { documentIndexWorkflow, type DocumentIndexWorkflowInput } from "./workflows/document-index";
 export {
   transientObjectDeletionWorkflow,

@@ -1,8 +1,8 @@
 //! A disposable `opengeni-agent run` child with hand-written credentials.
 //!
 //! This never touches the machine's real enrollment. Each agent gets its own
-//! `$OPENGENI_CONFIG_DIR` (a temp dir) holding a `credentials.json` matching the
-//! agent's `StoredCredentials` serde shape, so the `run` command loads them and
+//! `$OPENGENI_CONFIG_DIR` (a temp dir) holding one connection file matching the
+//! agent's `StoredConnection` serde shape, so the `run` command loads it and
 //! serves immediately (no device-flow enrollment). The bearer is a throwaway
 //! string a no-auth local server accepts.
 
@@ -23,7 +23,7 @@ pub struct DisposableAgent {
     agent_id: String,
     nats_url: String,
     log_level: String,
-    /// The `$OPENGENI_CONFIG_DIR` holding `credentials.json` (kept alive here so
+    /// The `$OPENGENI_CONFIG_DIR` holding the connection file (kept alive here so
     /// it is not deleted until the agent is dropped).
     config_dir: tempfile::TempDir,
     /// The agent's cwd == its reported `workspace_root` (fs ops resolve here).
@@ -236,30 +236,40 @@ impl Drop for DisposableAgent {
     }
 }
 
-/// Writes a `credentials.json` matching the agent's `StoredCredentials` serde
-/// shape into `config_dir`. Field names/types mirror
+/// Writes `connections/<id>.json` matching the agent's `StoredConnection` serde
+/// shape into `config_dir`. Field names/types and the id derivation mirror
 /// `opengeni-agent/src/config.rs`; the bearer is a throwaway a no-auth server
-/// accepts, and `relay_url` is a dead loopback port that is never dialed (no
-/// pty/desktop ops are issued).
+/// accepts, and the API and relay URLs are a dead loopback port (no pty/desktop
+/// ops are issued).
 fn write_credentials(config_dir: &Path, agent_id: &str, nats_url: &str) -> Result<(), String> {
-    let creds = serde_json::json!({
-        "agent_id": agent_id,
-        "workspace_id": WORKSPACE_ID,
-        "nats_bearer": "hx-token",
-        "nats_urls": [nats_url],
-        "relay_url": "http://127.0.0.1:9",
-        "relay_token": "",
-        "update_pubkey": "",
-        "consented_whole_machine": true,
-        "consented_screen_control": false,
-        "update_channel": "stable",
-        "resume_token": "",
-        "last_known_epoch": 0
+    const API_URL: &str = "http://127.0.0.1:9";
+    let digest = blake3::hash(format!("{API_URL}\0{WORKSPACE_ID}").as_bytes()).to_hex();
+    let connection_id = &digest[..20];
+    let connection = serde_json::json!({
+        "schema_version": 1,
+        "connection_id": connection_id,
+        "api_url": API_URL,
+        "credentials": {
+            "agent_id": agent_id,
+            "workspace_id": WORKSPACE_ID,
+            "nats_bearer": "hx-token",
+            "nats_urls": [nats_url],
+            "relay_url": API_URL,
+            "relay_token": "",
+            "update_pubkey": "",
+            "consented_whole_machine": true,
+            "consented_screen_control": false,
+            "update_channel": "stable",
+            "resume_token": "",
+            "last_known_epoch": 0
+        }
     });
-    let path = config_dir.join("credentials.json");
+    let connections = config_dir.join("connections");
+    std::fs::create_dir_all(&connections).map_err(|e| format!("create connections: {e}"))?;
+    let path = connections.join(format!("{connection_id}.json"));
     std::fs::write(
         &path,
-        serde_json::to_vec_pretty(&creds).expect("creds serialize"),
+        serde_json::to_vec_pretty(&connection).expect("connection serializes"),
     )
-    .map_err(|e| format!("write credentials.json: {e}"))
+    .map_err(|e| format!("write {}: {e}", path.display()))
 }

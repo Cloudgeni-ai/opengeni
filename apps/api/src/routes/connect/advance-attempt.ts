@@ -188,7 +188,16 @@ export function registerAdvanceConnectAttemptRoute(app: Hono, deps: ApiRouteDeps
             await requireConnectOwnerAuthority(tx, scope, installationPermission, origin);
           },
           execute: async (attempt) =>
-            prepareGitHubAppConnectAction(deps, scope, c.req.url, attempt, action),
+            prepareGitHubAppConnectAction(
+              deps,
+              scope,
+              c.req.url,
+              oauthBrowserBindingForStart(c, deps.settings, authorization, {
+                externalContinuation: continuation,
+              }),
+              attempt,
+              action,
+            ),
         }),
       );
     }
@@ -646,6 +655,14 @@ export function registerAdvanceConnectAttemptRoute(app: Hono, deps: ApiRouteDeps
     ) {
       if (action.type !== "credentials")
         throw new HTTPException(422, { message: "MCP OAuth requires a server URL" });
+      // A reconnect asks for no address: it goes back to the account's own.
+      const reconnectAddress =
+        before.providerId === "mcp-oauth" &&
+        before.account &&
+        Object.keys(action.values).length === 0
+          ? (await getConnectionMetadata(deps.db, workspaceId, before.account.id, scope.subjectId))
+              ?.metadata.mcpUrl
+          : undefined;
       const values =
         before.providerId === "slack-personal"
           ? { mcpUrl: OPENGENI_PERSONAL_SLACK_MCP_URL }
@@ -658,7 +675,11 @@ export function registerAdvanceConnectAttemptRoute(app: Hono, deps: ApiRouteDeps
                 : z
                     .object({ mcpUrl: z.string().url().max(4096) })
                     .strict()
-                    .parse(action.values);
+                    .parse(
+                      typeof reconnectAddress === "string"
+                        ? { mcpUrl: reconnectAddress }
+                        : action.values,
+                    );
       return c.json(
         await executeConnectOperation({
           db: deps.db,

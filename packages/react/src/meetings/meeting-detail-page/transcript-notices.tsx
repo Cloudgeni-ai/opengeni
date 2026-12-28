@@ -20,13 +20,15 @@ import {
   transcriptFixModel,
   transcriptNeedsCredits,
   uploadWait,
+  versionSummary,
 } from "../../recordings";
 import { Button } from "../../ui/button";
 import { Notice } from "../../ui/notice";
 import type { MeetingRecorder } from "../recorder-context";
-import { RecordingBar, useOnline } from "../recorder-panel";
+import { RecordingBar, uploadFailureReason, useOnline } from "../recorder-panel";
+import { useShowTranscriptionModels } from "../transcription-model-names";
 import { defaultText } from "./dialogs";
-import { errorText } from "./errors";
+import { startErrorText } from "./errors";
 import type { ModelAbout } from "./share-menu";
 
 export const SPINNER = (
@@ -51,7 +53,9 @@ export type TranscriptFixes = {
 /**
  * A failed transcript's actions: one direct fix (another model that works
  * here, else adding credits or connecting a model), then Transcribe again,
- * which tries once more with any model once the cause is fixed.
+ * which tries once more with any model once the cause is fixed. Where the host
+ * hides models there is no other one to offer: Transcribe again takes the
+ * default.
  */
 function FailedTranscriptActions({
   version,
@@ -69,9 +73,10 @@ function FailedTranscriptActions({
 }) {
   const msg = useOpenGeniText();
   const showPurchasePrompts = useShowPurchasePrompts();
+  const showModels = useShowTranscriptionModels();
   const [running, setRunning] = useState(false);
   const code = version?.errorCode ?? null;
-  const switchTo = transcriptFixModel(code, version, fixes.models);
+  const switchTo = showModels ? transcriptFixModel(code, version, fixes.models) : null;
   const connect =
     !switchTo &&
     (code === "missing_provider_key" || code === "provider_unauthorized") &&
@@ -96,7 +101,7 @@ function FailedTranscriptActions({
               .onTranscribeWith(switchTo)
               .catch((error: unknown) => {
                 toast.error(msg("meetings.detailPage.couldnTStartTranscribing"), {
-                  description: errorText(error),
+                  description: startErrorText(error, { msg, showModels, showPurchasePrompts }),
                 });
               })
               .finally(() => setRunning(false));
@@ -112,7 +117,11 @@ function FailedTranscriptActions({
         </Button>
       ) : connect ? (
         <Button type="button" size="sm" onClick={connect}>
-          {msg("meetings.detailPage.connectAModel")}
+          {msg(
+            showModels
+              ? "meetings.detailPage.connectAModel"
+              : "meetings.detailPage.connectTranscription",
+          )}
         </Button>
       ) : null}
       <Button type="button" size="sm" variant="outline" disabled={running} onClick={onRetry}>
@@ -127,13 +136,16 @@ function uploadFailureText(
   failure: { code: string; message: string } | null,
   msg: OpenGeniText,
   showPurchasePrompts: boolean,
+  showModels: boolean,
 ): string {
   if (!failure) return msg("meetings.detailPage.theAudioCouldnTBeUploaded");
   if (
     transcriptNeedsCredits(failure.code) ||
     (!showPurchasePrompts && failure.code === "subscription_plan_required")
   )
-    return transcriptErrorText(failure.code, msg, null, showPurchasePrompts);
+    return transcriptErrorText(failure.code, msg, null, showPurchasePrompts, showModels);
+  // The server's own reason can name a model or its provider.
+  if (!showModels) return uploadFailureReason(failure.message, msg, false);
   // The notice's title already says the upload failed; the server's reason
   // reads as the first sentence of its text.
   const reason = failure.message.trim();
@@ -166,6 +178,7 @@ export function PhaseNotice({
 }) {
   const msg = useOpenGeniText();
   const showPurchasePrompts = useShowPurchasePrompts();
+  const showModels = useShowTranscriptionModels();
   const online = useOnline();
   const phase = meetingPhase(recording);
   if (phase.kind === "uploading" && recorder && (here === "recording" || here === "paused")) {
@@ -211,6 +224,7 @@ export function PhaseNotice({
             meetingUploadFailure(recorder, recording.id),
             msg,
             showPurchasePrompts,
+            showModels,
           ),
         })}
       </Notice>
@@ -276,7 +290,7 @@ export function PhaseNotice({
           ) : undefined
         }
       >
-        {transcriptErrorText(phase.errorCode, msg, about, showPurchasePrompts)}
+        {transcriptErrorText(phase.errorCode, msg, about, showPurchasePrompts, showModels)}
       </Notice>
     );
   }
@@ -287,10 +301,14 @@ export function versionLine(
   version: RecordingTranscriptVersion,
   modelName: (version: RecordingTranscriptVersion) => string,
   msg: OpenGeniText = defaultText,
+  showModels = true,
 ): string {
   const parts = [
     msg("meetings.detailPage.versionVersionnumber", { versionNumber: version.versionNumber }),
-    modelName(version),
+    // Without its model, when it was made tells one version from another.
+    ...(showModels
+      ? [modelName(version)]
+      : versionSummary({ ...version, languages: [] }, null, msg.locale, msg, false)),
   ];
   if (version.state === "queued" || version.state === "processing")
     parts.push(msg("meetings.detailPage.transcribing"));
@@ -322,6 +340,7 @@ export function RerunNotice({
 }) {
   const msg = useOpenGeniText();
   const showPurchasePrompts = useShowPurchasePrompts();
+  const showModels = useShowTranscriptionModels();
   const newest = versions.reduce<RecordingTranscriptVersion | null>(
     (best, entry) => (!best || entry.versionNumber > best.versionNumber ? entry : best),
     null,
@@ -330,9 +349,11 @@ export function RerunNotice({
   if (newest.state === "queued" || newest.state === "processing") {
     return (
       <Notice tone="waiting" icon={SPINNER} live="polite">
-        {msg("meetings.detailPage.transcribingAgainWithModelnameThis", {
-          modelName: modelName(newest),
-        })}
+        {showModels
+          ? msg("meetings.detailPage.transcribingAgainWithModelnameThis", {
+              modelName: modelName(newest),
+            })
+          : msg("meetings.detailPage.transcribingAgainNewVersion")}
       </Notice>
     );
   }
@@ -359,6 +380,7 @@ export function RerunNotice({
             msg,
             modelOf(newest),
             showPurchasePrompts,
+            showModels,
           ),
         })}
       </Notice>

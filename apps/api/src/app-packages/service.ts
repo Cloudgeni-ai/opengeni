@@ -204,6 +204,7 @@ export async function exportAppPackage(
     app: {
       title: artifact.title,
       description: artifact.description,
+      ...(artifact.avatar ? { avatar: artifact.avatar } : {}),
       html: content.html,
       // An HTML-only app has no retained source of its own.
       ...(ref.sourceKey && withFiles ? { source: content.source } : {}),
@@ -494,9 +495,15 @@ async function exportDemoData(
           maxBytes: Math.max(1, Math.min(budget, 4 * 1024 * 1024)),
         });
         const parsed = JSON.parse(exported.content) as {
-          tables: Record<string, { rows: unknown[] }>;
+          tables: Record<
+            string,
+            { generatedColumns?: string[]; rows: Array<Record<string, unknown>> }
+          >;
         };
         const rows = parsed.tables[name]?.rows ?? [];
+        // The installed app's database computes these again and refuses them in an INSERT.
+        for (const column of parsed.tables[name]?.generatedColumns ?? [])
+          for (const row of rows) delete row[column];
         const kept: AppPackageSqlRow[] = [];
         let invalid = false;
         for (const row of rows) {
@@ -773,6 +780,8 @@ export async function installAppPackage(
       requestedSlug: null,
       title,
       description: pkg.app.description,
+      // Left out without one, so a retry matches receipts from before apps had icons.
+      ...(pkg.app.avatar ? { avatar: pkg.app.avatar } : {}),
       ...(await prepareWorkspaceArtifactPublication(deps, grant, {
         html: pkg.app.html,
         ...(pkg.app.source ? { source: pkg.app.source } : {}),

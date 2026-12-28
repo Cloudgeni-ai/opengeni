@@ -1,5 +1,6 @@
 import {
   COMPACTION_SUMMARY_MARKER,
+  isOpenAgentTasksContext,
   MODEL_ATTACHMENT_CATALOG_MARKER,
   readAgentInstructionsContext,
   readKnowledgeHintsContext,
@@ -121,7 +122,12 @@ export function isRemoteCompactionItem(item: unknown): item is CompactionItem {
 
 /** Messages retained beside a remote v2 compaction blob (user + system + developer). */
 export function isRetainedRemoteV2Message(item: unknown): boolean {
-  if (isCompactionSummary(item) || isAttachmentCatalog(item) || itemType(item) === "compaction") {
+  if (
+    isCompactionSummary(item) ||
+    isAttachmentCatalog(item) ||
+    itemType(item) === "compaction" ||
+    isOpenAgentTasksContext(item as CompactionItem)
+  ) {
     return false;
   }
   const role = itemRole(item);

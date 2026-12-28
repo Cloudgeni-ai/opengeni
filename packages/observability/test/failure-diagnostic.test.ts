@@ -13,6 +13,22 @@ import { createObservability } from "../src";
 import { RUNTIME_SOURCE_FILES } from "../src/runtime-source-files";
 
 const sentinel = "SECRET_CANARY_481FA";
+test("a fatal database error names its SQLSTATE, wrapped or not, and never its text", () => {
+  const driver = Object.assign(new Error(sentinel), { name: "PostgresError", code: "42704" });
+  const wrapped = Object.assign(new Error(sentinel, { cause: driver }), {
+    name: "DrizzleQueryError",
+  });
+  const logged = (error: unknown) => fatalErrorLogCause(error, new Map());
+  expect(logged(driver)).toMatchObject({ kind: "PostgresError", code: "42704" });
+  expect(logged(wrapped)).toMatchObject({ kind: "DrizzleQueryError", code: "42704" });
+  for (const error of [
+    Object.assign(new Error(sentinel), { code: "42704" }),
+    Object.assign(new Error(sentinel), { name: "PostgresError", code: sentinel }),
+  ]) {
+    expect(logged(error).code).toBe("unknown");
+    expect(JSON.stringify(logged(error))).not.toContain(sentinel);
+  }
+});
 test("only the exact reviewed permission rejection receives a machine-owner reason", () => {
   const known = {
     name: "PostgresError",

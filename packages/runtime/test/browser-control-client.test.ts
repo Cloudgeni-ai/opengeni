@@ -54,6 +54,7 @@ describe("BrowserControlClient", () => {
             `/v1/browser-sessions/${reference.browserSessionId}/passkeys/sync`,
           );
           expect(url.searchParams.get("backupFlags")).toBe("1");
+          expect(url.searchParams.get("credentialsTag")).toBe("1");
           expect(await request.json()).toEqual({
             protocolVersion: 1,
             ...reference,
@@ -64,7 +65,7 @@ describe("BrowserControlClient", () => {
             ...reference,
             authenticators: 0,
             events: [],
-            ...(modern ? { supportsBackupFlags: true } : {}),
+            ...(modern ? { supportsBackupFlags: true, credentialsTag: null } : {}),
           });
         },
       });
@@ -83,11 +84,39 @@ describe("BrowserControlClient", () => {
             acknowledgeEventIds: [],
           });
         expect(response.supportsBackupFlags).toBe(modern ? true : undefined);
+        expect(response.credentialsTag).toBe(modern ? null : undefined);
       } finally {
         server.stop(true);
       }
     });
   }
+  test("sends the tag of a passkey set in the body, never in the URL", async () => {
+    const reference = { browserSessionId: randomUUID(), controllerGeneration: "controller-1" };
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        expect(request.url).not.toContain("set-1");
+        const { credentialsTag } = (await request.json()) as { credentialsTag: string };
+        return success({ ...reference, authenticators: 0, events: [], credentialsTag });
+      },
+    });
+    const placement = await localPlacement();
+    try {
+      const client = new BrowserControlClient(placement.session, { adminToken, port: server.port });
+      const response = await client
+        .sessionClient({ reference, controlToken, viewToken })
+        .passkeySync({
+          protocolVersion: 1,
+          ...reference,
+          credentials: [],
+          acknowledgeEventIds: [],
+          credentialsTag: "set-1",
+        });
+      expect(response.credentialsTag).toBe("set-1");
+    } finally {
+      server.stop(true);
+    }
+  });
   test("names the passkey owner in the query, which older controllers ignore", async () => {
     const reference = { browserSessionId: randomUUID(), controllerGeneration: "controller-1" };
     const owner = randomUUID();

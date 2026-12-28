@@ -83,10 +83,28 @@ export function readXml(context: ImportContext, partName: string): PptxXmlElemen
   const cached = context.xmlCache.get(partName);
   if (cached) return cached;
   const bytes = readPartBytes(context, partName);
+  const nodesBefore = context.xmlBudget.totalNodes;
   const parsed = parsePptxXmlPart(bytes, partName, context.xmlBudget);
+  context.xmlNodeCounts.set(partName, context.xmlBudget.totalNodes - nodesBefore);
   context.xmlCache.set(partName, parsed);
   context.bytesCache.delete(partName);
   return parsed;
+}
+
+/**
+ * Reads a part that several others can show, such as a chart or a notes page. Its content is
+ * built again for each of them, so every use after the first counts toward the node limit.
+ */
+export function readSharedXml(context: ImportContext, partName: string): PptxXmlElement {
+  const root = readXml(context, partName);
+  if (context.projectedParts.has(partName)) {
+    context.xmlBudget.totalNodes += context.xmlNodeCounts.get(partName) ?? 0;
+    if (context.xmlBudget.totalNodes > context.limits.xmlNodes) {
+      throw pptxSecurity("PPTX exceeds its XML node limit", "limit-exceeded", partName);
+    }
+  }
+  context.projectedParts.add(partName);
+  return root;
 }
 
 export function readPartBytes(context: ImportContext, partName: string): Uint8Array {
@@ -573,6 +591,7 @@ const KNOWN_RELATIONSHIP_SUFFIXES = new Set([
   "diagramLayout",
   "diagramColors",
   "diagramQuickStyle",
+  "thumbnail",
 ]);
 
 const ACTIVE_RELATIONSHIP_SUFFIX =
@@ -595,6 +614,14 @@ const ALLOWED_EXACT_RELATIONSHIPS = new Set([
   "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
   "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties",
   "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties",
+  "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail",
+  // Inert parts current PowerPoint adds outside the OOXML namespaces. They are kept as source-only.
+  "http://schemas.microsoft.com/office/2011/relationships/chartStyle",
+  "http://schemas.microsoft.com/office/2011/relationships/chartColorStyle",
+  "http://schemas.microsoft.com/office/2015/10/relationships/revisionInfo",
+  "http://schemas.microsoft.com/office/2016/11/relationships/changesInfo",
+  "http://schemas.microsoft.com/office/2018/10/relationships/authors",
+  "http://schemas.microsoft.com/office/2018/10/relationships/comments",
 ]);
 
 const KNOWN_DEFAULT_CONTENT_TYPES = new Set([
@@ -617,6 +644,7 @@ const KNOWN_PPTX_PART_PATTERNS: readonly RegExp[] = [
   /^\[Content_Types\]\.xml$/,
   /^_rels\/\.rels$/,
   /^docProps\/(?:app|core|custom)\.xml$/,
+  /^docProps\/thumbnail\.(?:jpe?g|png)$/i,
   /^ppt\/presentation\.xml$/,
   /^ppt\/(?:presProps|viewProps|tableStyles)\.xml$/,
   /^ppt\/(?:_rels\/presentation\.xml|slides\/_rels\/slide\d+\.xml|slideMasters\/_rels\/slideMaster\d+\.xml|slideLayouts\/_rels\/slideLayout\d+\.xml|notesSlides\/_rels\/notesSlide\d+\.xml|notesMasters\/_rels\/notesMaster\d+\.xml|charts\/_rels\/chart\d+\.xml)\.rels$/,

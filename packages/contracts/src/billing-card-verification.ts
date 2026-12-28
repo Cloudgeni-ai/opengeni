@@ -40,12 +40,17 @@ export const CARD_VERIFICATION_RETURN_QUERY = {
  * verification"). `required`: the gate is on and this unpaid organization
  * needs a verified card before it starts a sandbox or gets Free credit.
  * `canVerify`: the caller is the organization's owner, who alone adds its card.
+ * `ownCardMissing`: nothing is required of the caller only because they verified
+ * a card in another organization; other members' work, and work with no acting
+ * person (an API key's), still needs this organization's own. Absent from an
+ * earlier API.
  */
 export const BillingCardVerificationStatus = z.object({
   accountId: primitives.uuid,
   required: z.boolean(),
   verified: z.boolean(),
   canVerify: z.boolean(),
+  ownCardMissing: z.boolean().optional(),
   card: z.object({ brand: z.string(), last4: z.string().regex(/^[0-9]{4}$/u) }).nullable(),
 });
 export type BillingCardVerificationStatus = z.infer<typeof BillingCardVerificationStatus>;

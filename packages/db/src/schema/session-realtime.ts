@@ -5,6 +5,7 @@ import type {
 } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   check,
   foreignKey,
   index,
@@ -112,6 +113,7 @@ export const sessionRealtimeModes = pgTable(
       "session_realtime_modes_model_check",
       sql`${table.model} in (
         'opengeni-azure/gpt-live-1',
+        'opengeni-azure/gpt-live-1.2',
         'gpt-live-1-boulder-alpha',
         'opengeni-openai/gpt-live-1.2',
         'opengeni-openai/gpt-live-1.1',
@@ -182,6 +184,12 @@ export const sessionRealtimeConnections = pgTable(
     }),
     negotiatedAt: timestamp("negotiated_at", { withTimezone: true }),
     closedAt: timestamp("closed_at", { withTimezone: true }),
+    // Migration 2286. List price of the minutes used without a credit charge
+    // so far; it only grows, and each growth counts toward usage allowances.
+    unbilledCostUsdMicros: bigint("unbilled_cost_usd_micros", { mode: "number" }),
+    // Migration 2287. List price of every started minute of this connection,
+    // charged to the caller or not; it only grows and nothing charges from it.
+    providerCostUsdMicros: bigint("provider_cost_usd_micros", { mode: "number" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

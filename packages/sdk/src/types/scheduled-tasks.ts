@@ -33,6 +33,20 @@ export type ScheduledTaskRunAs = "creator" | "workspace";
 
 export type ScheduledTaskOverlapPolicy = "allow_concurrent" | "skip" | "buffer_one" | "steer";
 
+/**
+ * What a run of an automation that interrupts its chat (`steersAnyTurn`) did
+ * there. `interrupts`: it reaches the chat at its next model step whoever
+ * started the turn. The others wait for a turn someone else started: the
+ * automation may not steer the chat (`waits_no_access`), the chat runs on
+ * someone else's personal machine (`waits_personal_machine`), or this chat
+ * itself caused every event of the run (`waits_own_event`).
+ */
+export type ScheduledTaskRunSteerOutcome =
+  | "interrupts"
+  | "waits_no_access"
+  | "waits_personal_machine"
+  | "waits_own_event";
+
 export type ScheduledTaskDayOfWeek =
   | "SUNDAY"
   | "MONDAY"
@@ -243,6 +257,11 @@ export type ScheduledTask = {
   temporalScheduleId: string;
   runMode: ScheduledTaskRunMode;
   overlapPolicy: ScheduledTaskOverlapPolicy;
+  /**
+   * Present and true when a run also takes over from a turn someone else
+   * started. Counts only with `overlapPolicy: "steer"` in a chat it continues.
+   */
+  steersAnyTurn?: true | undefined;
   action: ScheduledTaskAction;
   agentConfig: ScheduledTaskAgentConfig;
   createdBy?: TurnInitiator | undefined;
@@ -533,6 +552,11 @@ export type CreateAgentScheduledTaskRequest = {
   /** Skip an occurrence instead of running without an unusable pinned account. */
   pinnedAccountsRequired?: boolean | undefined;
   overlapPolicy?: ScheduledTaskOverlapPolicy | undefined;
+  /**
+   * With `steer`, for runs that continue a chat: a run also takes over from a
+   * turn someone else started, at its next model step.
+   */
+  steersAnyTurn?: boolean | undefined;
   agentConfig: ScheduledTaskAgentConfigInput;
   /** Event triggers and the event run policy. Use schedule `{ type: "manual" }` for an event-only automation. */
   events?: ScheduledTaskEventsInput | undefined;
@@ -583,6 +607,8 @@ export type CreateSessionScheduledTaskRequest = {
   visibility?: SessionVisibility | undefined;
   runMode?: "existing_session" | undefined;
   overlapPolicy?: ScheduledTaskOverlapPolicy | undefined;
+  /** Also take over from a turn someone else started; see the agent-task request. */
+  steersAnyTurn?: boolean | undefined;
   status?: ScheduledTaskStatus | undefined;
   /** Event triggers that also post into the chat; `once` makes this a "wake me when". */
   events?: ScheduledTaskEventsInput | undefined;
@@ -614,6 +640,8 @@ export type UpdateScheduledTaskRequest = {
   /** Skip occurrences instead of running without an unusable pinned account. */
   pinnedAccountsRequired?: boolean | undefined;
   overlapPolicy?: ScheduledTaskOverlapPolicy | undefined;
+  /** With `steer`: a run also takes over from a turn someone else started. */
+  steersAnyTurn?: boolean | undefined;
   action?: ScheduledTaskAction | undefined;
   agentConfig?: ScheduledTaskAgentConfigInput | undefined;
   /** Lossless model defaults patch; cannot be combined with agentConfig replacement.
@@ -696,6 +724,8 @@ export type ScheduledTaskRun = {
   scheduledAt: string | null;
   firedAt: string;
   sessionId: string | null;
+  /** The run worked in a chat that has since been deleted. Absent otherwise. */
+  sessionDeleted?: true | undefined;
   triggerEventId: string | null;
   actionKind: "agent_turn" | "knowledge_source_sync" | "app_sync";
   knowledgeSyncRunId: string | null;
@@ -759,6 +789,8 @@ export type ScheduledTaskRun = {
    * every occurrence is refused until the task or a resource it names changes.
    */
   admissionRefusal?: ScheduledTaskAdmissionRefusal | null | undefined;
+  /** Only for an automation that interrupts its chat: what this run did there. */
+  steerOutcome?: ScheduledTaskRunSteerOutcome | undefined;
   /**
    * This dispatched run's own turn is waiting on a person (tool approval or
    * structured question) since `since`; `expiresAt` is when the task's

@@ -13,6 +13,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
 import { signupNetworkSource, SIGNUP_NETWORK_RATE_LIMIT_MESSAGE } from "../src/auth/signup-network";
 import { apiRequestBindingsForTransportPeer } from "../src/http/request-source";
+import { settleDeferredManagedAuthEmails } from "../src/auth/managed-auth-deferred-email";
 
 // Documentation-range addresses only (RFC 5737 / RFC 3849).
 let shared: SharedTestDatabase | null = null;
@@ -73,6 +74,7 @@ async function signedInUser(): Promise<string> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ name: "Network Owner", email, password }),
   });
+  await settleDeferredManagedAuthEmails();
   expect(signup.status).toBe(200);
   await shared!
     .admin`update auth_users set email_verified = true where lower(email) = lower(${email})`;

@@ -36,6 +36,11 @@ import {
   subscriptionCoreProviderId,
   type SubscriptionCoreProvider,
 } from "./subscription-core/provider";
+import {
+  claimSubscriptionRefresh,
+  type SubscriptionRefreshClaimOutcome,
+  type SubscriptionRefreshClaimRequest,
+} from "./subscription-core/refresh-lease";
 
 const CORE_SUBSCRIPTION_SUBJECT = "service:subscription-core";
 
@@ -82,19 +87,6 @@ export type SubscriptionCoreAcceptedTurnIdentity = Pick<
 export type SubscriptionCoreAcceptedTurnAccessResult<T> =
   | { status: "not_visible" }
   | { status: "completed"; value: T };
-
-export type SubscriptionCoreRefreshResult<T> =
-  | { status: "not_visible" }
-  | { status: "lease_lost" }
-  | { status: "refused" }
-  | { status: "completed"; value: T };
-
-/** The credential a refresh callback rotates, read under the refresh lock. */
-export type SubscriptionCoreRefreshCredential = {
-  refreshGeneration: number;
-  credentialEncrypted: string;
-  expiresAt: Date | null;
-};
 
 type SessionPlacementRow = {
   owner_subject_id: string | null;
@@ -416,85 +408,75 @@ export async function withSubscriptionCoreAcceptedTurn<T>(
 }
 
 /**
- * Serialize one connection's credential refresh under the canonical
- * per-connection lock, while requiring both exact accepted-turn access and
- * its live lease generation in the same RLS transaction.
- *
- * Authorization happens once, before the callback's provider call, through
- * begin_subscription_core_refresh. The callback receives the credential to
- * rotate and must call persistSubscriptionCoreRefresh as soon as the
- * provider returns, before any other fallible work: a rolled-back
- * transaction discards the rotated credential. Persistence no longer depends
- * on the lease or visibility surviving the provider call.
+ * Claim the refresh lease of the connection a chat turn holds, requiring both
+ * exact accepted-turn access and its live turn lease in the same RLS
+ * transaction, under the canonical per-connection lock. The transaction
+ * commits before the provider is called.
  */
-export async function withSubscriptionCoreRefreshLock<T>(
+export async function claimSubscriptionCoreTurnRefresh(
   db: Database,
   provider: SubscriptionCoreProvider,
-  request: SubscriptionCoreAcceptedTurnIdentity & {
+  identity: SubscriptionCoreAcceptedTurnIdentity & {
     connectionId: string;
     holderId: string;
     generation: number;
   },
-  operation: (tx: Database, credential: SubscriptionCoreRefreshCredential) => Promise<T>,
-): Promise<SubscriptionCoreRefreshResult<T>> {
+  request: SubscriptionRefreshClaimRequest,
+): Promise<SubscriptionRefreshClaimOutcome> {
   const providerId = subscriptionCoreProviderId(provider);
-  const access = await withSubscriptionCoreAcceptedTurn(db, request, async (tx) => {
-    const leaseIsCurrent = await assertSubscriptionTurnLeaseCurrent(tx, {
-      accountId: request.accountId,
-      workspaceId: request.workspaceId,
-      sessionId: request.sessionId,
-      turnId: request.turnId,
-      provider: providerId,
-      connectionId: request.connectionId,
-      holderId: request.holderId,
-      generation: request.generation,
-    });
-    if (!leaseIsCurrent) return { status: "lease_lost" } as const;
-    await tx.execute(sql`set local lock_timeout = '30s'`);
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(
-        hashtextextended(${`subscription-refresh:${request.connectionId}`}, 0)
-      )`,
-    );
-    const leaseStillCurrent = await assertSubscriptionTurnLeaseCurrent(tx, {
-      accountId: request.accountId,
-      workspaceId: request.workspaceId,
-      sessionId: request.sessionId,
-      turnId: request.turnId,
-      provider: providerId,
-      connectionId: request.connectionId,
-      holderId: request.holderId,
-      generation: request.generation,
-    });
-    if (!leaseStillCurrent) return { status: "lease_lost" } as const;
-    const [credential] = await rawRows<{
-      refresh_generation: number | string;
-      credential_encrypted: string;
-      expires_at: Date | string | null;
-    }>(
-      tx,
-      sql`select refresh_generation, credential_encrypted, expires_at
-        from opengeni_private.begin_subscription_core_refresh(${providerId},
-          ${request.accountId}::uuid, ${request.workspaceId}::uuid,
-          ${request.sessionId}::uuid, ${request.turnId}::uuid,
-          ${request.sessionOwnerSubjectId}, ${request.initiatingHumanSubjectId},
-          ${request.connectionId}::uuid, ${request.holderId}, ${request.generation}::bigint
-        )`,
-    );
-    if (!credential) return { status: "refused" } as const;
-    return {
-      status: "locked",
-      value: await operation(tx, {
-        refreshGeneration: Number(credential.refresh_generation),
-        credentialEncrypted: credential.credential_encrypted,
-        expiresAt: credential.expires_at === null ? null : new Date(credential.expires_at),
-      }),
-    } as const;
-  });
-  if (access.status === "not_visible") return access;
-  if (access.value.status === "lease_lost") return access.value;
-  if (access.value.status === "refused") return access.value;
-  return { status: "completed", value: access.value.value };
+  const access = await withSubscriptionCoreAcceptedTurn(
+    db,
+    identity,
+    async (tx): Promise<SubscriptionRefreshClaimOutcome> => {
+      const turnLeaseIsCurrent = () =>
+        assertSubscriptionTurnLeaseCurrent(tx, {
+          accountId: identity.accountId,
+          workspaceId: identity.workspaceId,
+          sessionId: identity.sessionId,
+          turnId: identity.turnId,
+          provider: providerId,
+          connectionId: identity.connectionId,
+          holderId: identity.holderId,
+          generation: identity.generation,
+        });
+      if (!(await turnLeaseIsCurrent())) return { status: "refused", reason: "lease_lost" };
+      let leaseLost = false;
+      const claim = await claimSubscriptionRefresh(tx, request, async () => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(
+            hashtextextended(${`subscription-refresh:${identity.connectionId}`}, 0)
+          )`,
+        );
+        if (!(await turnLeaseIsCurrent())) {
+          leaseLost = true;
+          return null;
+        }
+        const [credential] = await rawRows<{
+          refresh_generation: number | string;
+          credential_encrypted: string;
+        }>(
+          tx,
+          sql`select refresh_generation, credential_encrypted
+            from opengeni_private.begin_subscription_core_refresh(${providerId},
+              ${identity.accountId}::uuid, ${identity.workspaceId}::uuid,
+              ${identity.sessionId}::uuid, ${identity.turnId}::uuid,
+              ${identity.sessionOwnerSubjectId}, ${identity.initiatingHumanSubjectId},
+              ${identity.connectionId}::uuid, ${identity.holderId}, ${identity.generation}::bigint
+            )`,
+        );
+        return credential
+          ? {
+              refreshGeneration: Number(credential.refresh_generation),
+              credentialEncrypted: credential.credential_encrypted,
+            }
+          : null;
+      });
+      return leaseLost ? { status: "refused", reason: "lease_lost" } : claim;
+    },
+  );
+  return access.status === "completed"
+    ? access.value
+    : { status: "refused", reason: access.status };
 }
 
 type SessionModelAllowlistRow = Pick<

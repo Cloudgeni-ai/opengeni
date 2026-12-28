@@ -1,6 +1,5 @@
 import { formatSessionUsageMicros } from "@opengeni/sdk/session-usage-limits";
 import type { AllowanceExhaustedRefusal } from "@opengeni/sdk";
-import type { LearningRefusal } from "@opengeni/sdk/learning-refusal";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { TimelineItem } from "@opengeni/react/session";
 import {
@@ -19,14 +18,15 @@ import {
   isAgentMember,
   learningRefusalBody,
   learningRefusalTitle,
-  MACHINE_INPUT_META,
   machineInputBatchLabel,
+  machineInputMemberLabel,
   machineInputSummaryIsUseful,
   readableMachineInputSource,
   refusedUpdateText,
   workerCompletionPresentation,
   workerCompletionSections,
   type AgentTitleParts,
+  type ShownLearningRefusal,
 } from "@opengeni/react/timeline-model";
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -411,7 +411,7 @@ function MachineInputRow({ member }: { member: MachineInputMember }) {
       />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={{ ...fontStyle(theme, 500), fontSize: theme.size.sm, color: c["fg-muted"] }}>
-          {MACHINE_INPUT_META(t)[member.kind]}
+          {machineInputMemberLabel(t, member)}
           {source ? (
             <Text style={{ ...fontStyle(theme), color: c["fg-subtle"] }}>
               {`  ${t("messageTimeline.fromSource", { source })}`}
@@ -782,8 +782,8 @@ export function NativeSessionUsageLimitRow({
   );
 }
 
-/** A change the agent tried to save to Skills, instructions or Knowledge was refused. */
-export function NativeLearningRefusalRow({ refusal }: { refusal: LearningRefusal }) {
+/** A change to Skills, instructions or Knowledge was refused because Agent learning is Off. */
+export function NativeLearningRefusalRow({ refusal }: { refusal: ShownLearningRefusal }) {
   const t = useOpenGeniText();
   return (
     <CalmNotice

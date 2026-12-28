@@ -364,6 +364,17 @@ table inet {HOST_TABLE} {{
     /// blocked addresses; everything else gets ICMP admin-prohibited. The
     /// guest may reach the namespace itself only for its name server.
     ///
+    /// The name server's own refusals never reach the guest. The agent
+    /// answers there ([`dns`]), so while it restarts nothing listens and
+    /// the kernel refuses each query, which a resolver takes as final: the
+    /// lookup fails at once. Unanswered instead, it asks again and is
+    /// answered by the next agent. Only that port's closing makes the
+    /// kernel send a port unreachable here (every other port is refused
+    /// above, as prohibited), and only a refused connection's reset has
+    /// sequence number 0: a connection the old agent had open still ends
+    /// at once. A reset in the name of a blocked address, port 53 or not,
+    /// is this firewall's own refusal and passes.
+    ///
     /// IPv4 TCP that carries IP options is dropped first, coming in and
     /// passing through: such a SYN to a listening socket is what
     /// CVE-2026-98432 (a use-after-free in the host kernel) needs, and the
@@ -402,6 +413,8 @@ table inet {SANDBOX_TABLE} {{
     }}
     chain output {{
         type filter hook output priority filter; policy drop;
+        oifname \"{TAP}\" icmp type destination-unreachable icmp code port-unreachable drop
+        oifname \"{TAP}\" ip saddr {GATEWAY_IP} tcp sport {dns} tcp flags & (rst | ack) == rst | ack tcp sequence 0 drop
         ct state related accept
         oifname \"{TAP}\" ip saddr {GATEWAY_IP} ct state established accept
         oifname \"{TAP}\" tcp flags rst accept

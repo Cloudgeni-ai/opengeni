@@ -229,12 +229,24 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "owned_suffix",
   },
+  "packages/db/src/agent-tasks/deliver.ts#refreshAgentTaskNews": {
+    inserts: 1,
+    contract: "owned_suffix",
+  },
+  "packages/db/src/agent-tasks/goal.ts#append": {
+    inserts: 1,
+    contract: "owned_suffix",
+  },
   "packages/db/src/sessions/claim/compaction-turn.ts#claimCompactionTurn": {
     inserts: 1,
     contract: "owned_suffix",
   },
   "packages/db/src/sessions/claim/machine-input-turn.ts#claimMachineInputTurn": {
-    inserts: 2,
+    inserts: 1,
+    contract: "owned_suffix",
+  },
+  "packages/db/src/sessions/claim/machine-input-turn.ts#startNone": {
+    inserts: 1,
     contract: "owned_suffix",
   },
   "packages/db/src/sessions/claim/queued-turn.ts#claimQueuedTurn": {
@@ -416,9 +428,9 @@ const expectedWriters: Record<string, ExpectedWriter> = {
       inserts: 1,
       contract: "canonical",
     },
-  "packages/db/src/session-queue-commands/agent-messages.ts#sendAgentMessageInTransaction": {
+  "packages/db/src/session-queue-commands/agent-messages.ts#announceAgentMessagesInTransaction": {
     inserts: 1,
-    contract: "canonical",
+    contract: "owned_suffix",
   },
   "packages/db/src/session-queue-commands/agent-messages.ts#steerAgentSessionInTransaction": {
     inserts: 1,
@@ -552,13 +564,16 @@ const expectedCancelledChildOutboxCallers = ["cancelSessionSubtreeInTransaction"
  */
 const expectedChildLifecycleNoticeWrappers = [
   "settleSessionIdleWithParentOutbox",
+  "keepResultReportedTx",
   "enqueueFailedChildOutboxTx",
+  "enqueueChildAdmissionBlockedOutboxTx",
   "enqueueChildRequiresActionOutboxTx",
   "enqueueChildRequiresActionResolvedOutboxTx",
   "enqueueChildWaitingCapacityOutboxTx",
   "enqueueChildProgressOutboxTx",
 ];
 const expectedChildLifecycleNoticeProducers: Record<string, string[]> = {
+  enqueueChildAdmissionBlockedOutboxTx: ["blockSessionWorkBeforeAttemptClaim"],
   enqueueChildRequiresActionOutboxTx: ["applySessionTurnSettlement"],
   enqueueChildRequiresActionResolvedOutboxTx: [
     "acceptSessionApprovalDecision",
@@ -573,6 +588,8 @@ const expectedChildLifecycleNoticeProducers: Record<string, string[]> = {
     "reconcileSubscriptionCoreCapacityWait",
   ],
   enqueueChildProgressOutboxTx: ["recordSessionGoalProgressWithEvent"],
+  // The continuation locks the parent too when the goal is the server's own.
+  keepResultReportedTx: ["materializeGoalContinuation", "settleSessionIdleWithParentOutbox"],
 };
 const expectedControlPlaneChildOutboxWrappers: Record<string, string[]> = {
   enqueueCancelledChildOutboxInTransaction: ["cancelSessionSubtreeInTransaction"],

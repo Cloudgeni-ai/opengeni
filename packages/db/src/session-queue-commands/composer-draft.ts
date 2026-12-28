@@ -13,7 +13,7 @@ import * as schema from "../schema";
 import type { Database, SessionActivityDatabase } from "../database";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
-import { effectiveSessionPolicyQuery } from "../session-execution-policy";
+import { readEffectiveSessionPolicies } from "../session-execution-policy";
 import { notifyActorDraftChanged } from "../session-list-notifications";
 import { QueueCommandConflictError } from "./errors";
 import { lockSession } from "./steer-supersession";
@@ -191,7 +191,7 @@ export async function withEffectiveComposerDraftPolicy(
   draft: ComposerDraftRow | null,
 ): Promise<ComposerDraftRow | null> {
   if (!draft?.policyFollowsSession) return draft;
-  const [policy] = await effectiveSessionPolicyQuery(db, draft.workspaceId, [draft.sessionId]);
+  const [policy] = await readEffectiveSessionPolicies(db, draft.workspaceId, [draft.sessionId]);
   if (!policy) return draft;
   return {
     ...draft,
@@ -253,7 +253,7 @@ export async function saveComposerDraftInTransaction(
     input.model !== undefined ||
     input.reasoningEffort !== undefined ||
     input.latencyMode !== undefined;
-  const [sessionPolicy] = await effectiveSessionPolicyQuery(db, input.workspaceId, [
+  const [sessionPolicy] = await readEffectiveSessionPolicies(db, input.workspaceId, [
     input.sessionId,
   ]);
   if (!sessionPolicy) throw new Error(`Session not found: ${input.sessionId}`);

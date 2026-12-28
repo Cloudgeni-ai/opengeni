@@ -82,6 +82,9 @@ import {
   SessionSkillReviews,
   SubagentTree,
 } from "./lazy-parts";
+import { ChatCards, useChatCards } from "./chat-cards";
+import type { PendingApproval } from "../../../approvals";
+import { SessionAccessEndedNotice } from "../../components/session/session-admin-access";
 import type { PaneApprovals } from "./pane-approvals";
 import type { PaneDelivery } from "./pane-delivery";
 import type { PaneLaunch } from "./pane-launch";
@@ -92,6 +95,12 @@ import type { PaneSearch, SessionChatPaneProps } from "./pane-search";
 import type { PaneSending } from "./pane-sending";
 import type { PaneTools } from "./pane-tools";
 import type { PaneUsage } from "./pane-usage";
+
+/** One empty list, so a chat with nothing waiting never re-renders for it. */
+const NO_APPROVALS: PendingApproval[] = [];
+
+/** One object for every render: a new one would redraw the whole conversation. */
+const TURN_SUMMARY = { rolling: true };
 
 /** The chat itself. */
 export function SessionChatPaneView({
@@ -201,9 +210,13 @@ export function SessionChatPaneView({
     loadRecordedToolReview,
     viewToolReviewDetails,
     decideApproval,
+    adminAccess,
+    standingApproval,
     timelineRef,
     needsYou,
+    needsYouIds,
   } = approvals;
+  const chatCards = useChatCards(props.session.id, needsYouIds);
   const {
     attachments,
     composerAttachments,
@@ -229,6 +242,7 @@ export function SessionChatPaneView({
   const {
     loadSkillReview,
     personalAttachment,
+    composerLocked,
     showPurchasePrompts,
     canBuyCredits,
     composer,
@@ -287,7 +301,10 @@ export function SessionChatPaneView({
     failureRecovery,
     creditRefusalNotice,
     modelRecoveryNotice,
+    answerNotUsedNotice,
+    showAnswerNotUsed,
     reviewDetailPane,
+    humanInputError,
   } = notices;
 
   return createElement(
@@ -406,23 +423,30 @@ export function SessionChatPaneView({
                                       )}
                                     </div>
                                   ) : null}
-                                  {props.approvals.length > 0 &&
-                                    approvalsDecidable(props.session.status) && (
-                                      <ApprovalSurface
-                                        approvals={props.approvals}
-                                        selectedApprovalId={selectedApprovalId}
-                                        onSelectedApprovalChange={setSelectedApprovalId}
-                                        loadReview={loadToolReview}
-                                        onViewDetails={viewToolReviewDetails}
-                                        onAllowAccess={props.onAllowAccess}
-                                        onApprove={(approval, answer) =>
-                                          decideApproval(approval.id, "approve", answer)
-                                        }
-                                        onReject={(approval) =>
-                                          decideApproval(approval.id, "reject")
-                                        }
-                                      />
-                                    )}
+                                  {/* Also with nothing waiting: it says when a version of
+                        the person's own wasn't sent. */}
+                                  <ApprovalSurface
+                                    unsentEditsScope={props.session.id}
+                                    approvals={
+                                      approvalsDecidable(props.session.status)
+                                        ? props.approvals
+                                        : NO_APPROVALS
+                                    }
+                                    selectedApprovalId={selectedApprovalId}
+                                    onSelectedApprovalChange={setSelectedApprovalId}
+                                    loadReview={loadToolReview}
+                                    onViewDetails={viewToolReviewDetails}
+                                    onAllowAccess={props.onAllowAccess}
+                                    accessAllowedIn="here"
+                                    onApprove={(approval, answer) =>
+                                      decideApproval(approval.id, "approve", answer)
+                                    }
+                                    onApproveEdited={(approval, edits) =>
+                                      decideApproval(approval.id, "approve", undefined, edits)
+                                    }
+                                    onReject={(approval) => decideApproval(approval.id, "reject")}
+                                    standingApproval={standingApproval}
+                                  />
                                   <LazyPart fallback={null}>
                                     <SessionSkillReviews
                                       key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}
@@ -474,7 +498,7 @@ export function SessionChatPaneView({
                                           )}
                                           requests={props.humanInput.requests}
                                           respondingRequestId={props.humanInput.respondingRequestId}
-                                          error={props.humanInput.mutationError?.message}
+                                          error={humanInputError}
                                           onSubmit={async (requestId, response) => {
                                             // A failed send resolves null. Reject so the card
                                             // keeps what was typed (including a secret) to retry.
@@ -492,7 +516,7 @@ export function SessionChatPaneView({
                                   ) : null}
                                 </>
                               }
-                              turnSummary={{ rolling: true }}
+                              turnSummary={TURN_SUMMARY}
                               key={props.session.id}
                               className="h-full"
                               floatingControls={phoneTouch}
@@ -607,6 +631,7 @@ export function SessionChatPaneView({
           {repositories.removalDialog}
 
           {phoneTouch ? null : modelRecoveryNotice}
+          {phoneTouch ? null : answerNotUsedNotice}
 
           {/* One slim status row above the composer: the agent's wait, queue,
           goal and activity. Hides entirely when there are no signals. */}
@@ -618,6 +643,7 @@ export function SessionChatPaneView({
             <div className={cn("mx-auto w-full max-w-3xl", phoneTouch && "relative")}>
               {/* On a phone the retry notice joins the row, so the chips float above it. */}
               {phoneTouch ? modelRecoveryNotice : null}
+              {phoneTouch ? answerNotUsedNotice : null}
               {/* Here, not in the conversation: it continues (and offers
               Continue) even while the conversation shows nothing. */}
               {cardContinue}
@@ -740,6 +766,7 @@ export function SessionChatPaneView({
                       onResumingChange={onSubSessionResumingChange}
                       refreshSignal={props.descendantRefreshSignal}
                       onAllowAccess={props.onAllowAccess}
+                      onAnswerNotUsed={showAnswerNotUsed}
                       loadSkillReview={loadSkillReview}
                       allowedSaveTo={secretSaveTargets(
                         context.accessContext,
@@ -749,9 +776,17 @@ export function SessionChatPaneView({
                   </OpenGeniLinkProvider>
                 </LazyPart>
               ) : null}
+              <ChatCards
+                sessionId={props.session.id}
+                open={chatCards.open}
+                onClose={chatCards.onClose}
+                composer={composerRegionRef}
+              />
               <SessionChrome
                 sessionStatus={props.session.status}
-                needsYou={needsYou}
+                waitingCards={chatCards.waiting}
+                // Unless it is one of the person's cards: another's is not.
+                needsYou={chatCards.covers ? null : needsYou}
                 // Same rule as the header's Waiting badge, plus the merged admission control.
                 wait={admissionControl.state === "active" ? sessionInputWait(props.session) : null}
                 onOpenSession={props.onOpenSession}
@@ -800,7 +835,7 @@ export function SessionChatPaneView({
             <div className="mx-auto w-full max-w-3xl">
               <PersonalResourceAttachmentSurface
                 controller={personalAttachment}
-                disabled={terminal || composer.sending}
+                disabled={composerLocked || composer.sending}
                 compact
               />
               <ConsoleComposer
@@ -823,7 +858,7 @@ export function SessionChatPaneView({
                   sessionHref: (sessionId) =>
                     `/workspaces/${props.session.workspaceId}/sessions/${sessionId}`,
                 }}
-                disabled={terminal}
+                disabled={composerLocked}
                 header={
                   ownLoginsHeadsUp ||
                   unavailableModelNotice ||
@@ -834,6 +869,7 @@ export function SessionChatPaneView({
                   usageLimitNotice ||
                   creditRefusalNotice ||
                   sendBlockerNotice ||
+                  adminAccess?.state.ended ||
                   showMachineAccess ? (
                     <>
                       {!sessionAdmissionNeedsDifferentMachine(
@@ -855,6 +891,7 @@ export function SessionChatPaneView({
                           }
                         />
                       ) : null}
+                      {adminAccess ? <SessionAccessEndedNotice control={adminAccess} /> : null}
                       {unavailableModelNotice}
                       {pinnedAccountWaitNotice}
                       {codexUsageNotice}
@@ -893,7 +930,7 @@ export function SessionChatPaneView({
                           accessDenied: connectionAccounts.accessDenied,
                           onRefresh: () => void connectionAccounts.refresh(),
                           disabled:
-                            terminal ||
+                            composerLocked ||
                             composer.sending ||
                             durableToolsSaving ||
                             !durableToolsHydrated,
@@ -911,14 +948,17 @@ export function SessionChatPaneView({
                           : undefined
                       }
                       workspaceId={props.session.workspaceId}
-                      disabled={terminal || composer.sending}
+                      disabled={composerLocked || composer.sending}
                       fileUploadsEnabled={context.clientConfig.fileUploads.enabled === true}
                       servers={selectableSessionMcpServers}
                       firstPartyTools={firstPartyToolOptions}
                       selection={durableToolSelection}
                       toolsSaving={durableToolsSaving}
                       toolsDisabled={
-                        composer.sending || terminal || durableToolsSaving || !durableToolsHydrated
+                        composer.sending ||
+                        composerLocked ||
+                        durableToolsSaving ||
+                        !durableToolsHydrated
                       }
                       connectorCustomizing={connectorCustomizing}
                       onConnectorCustomizingChange={(next) => {
@@ -947,7 +987,7 @@ export function SessionChatPaneView({
                                   disabled={terminal}
                                   loading={sessionSecrets.loading}
                                   error={sessionSecrets.error}
-                                  onRetry={() => void sessionSecrets.refresh()}
+                                  onRetry={() => sessionSecrets.refresh()}
                                   onPolicyChange={async (policy) => {
                                     await sessionSecrets.api.setSessionVaultPolicy(
                                       props.session.id,
@@ -975,7 +1015,7 @@ export function SessionChatPaneView({
                         : {})}
                       repositories={{
                         selectedCount: repositories.selectionCount,
-                        disabled: terminal || composer.sending,
+                        disabled: composerLocked || composer.sending,
                         panel: <FollowUpRepositoryMenuBody {...repositoryPickerProps} />,
                       }}
                       {...(runsOn.hasChoices ||
@@ -999,7 +1039,7 @@ export function SessionChatPaneView({
                   </>
                 }
                 actionsEnd={
-                  !terminal ? (
+                  !composerLocked ? (
                     <LazyPart onLoadFailure="hide" fallback={null}>
                       <LazyCodexRealtimeControl
                         client={realtimeClient}
@@ -1027,7 +1067,7 @@ export function SessionChatPaneView({
                 // Voice sits beside Send (so a live voice session keeps its
                 // control); with nothing to send, Send hides and voice is the
                 // one filled button, as on Home.
-                idleAction={terminal ? undefined : null}
+                idleAction={composerLocked ? undefined : null}
                 placeholder={chatComposerPlaceholder({
                   archived: readOnlyArchive !== null,
                   cancelled,

@@ -14,6 +14,7 @@ import * as catalog from "../src/model-catalog";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   sessionEffectiveToolProjectionInput,
+  sessionListsDecisionCards,
   sessionWithEffectiveToolPolicy,
   workspaceSessionEffectiveToolsContext,
   type SessionEffectiveToolsContext,
@@ -314,6 +315,48 @@ describe("response-page model resolution", () => {
 });
 
 describe("server effectiveTools environment projection", () => {
+  test("decision_card is there exactly where the API lists it", () => {
+    for (const parentSessionId of [null, "44444444-4444-4444-8444-444444444444"]) {
+      for (const workspaceSettings of [{}, { decisionCardsEnabled: true }]) {
+        const { tools } = projected(
+          session("all", { parentSessionId }),
+          context({ workspaceSettings }),
+        ).effectiveTools!;
+        const has = tools.some((tool) => tool.name === "opengeni__decision_card");
+        expect(has).toBe(sessionListsDecisionCards({ parentSessionId, workspaceSettings }));
+        expect(has).toBe(parentSessionId === null && "decisionCardsEnabled" in workspaceSettings);
+      }
+    }
+  });
+
+  test("the tools of tasks are there where the workspace has tasks on and the chat has goals", () => {
+    const names = ["opengeni__task_set", "opengeni__task_read"];
+    const tasks = (row: Session, workspaceSettings: Record<string, unknown>) =>
+      projected(row, context({ workspaceSettings })).effectiveTools!.tools.filter((tool) =>
+        names.includes(tool.name),
+      );
+    const on = { agentTasksEnabled: true };
+    for (const parentSessionId of [null, "44444444-4444-4444-8444-444444444444"]) {
+      const row = session("all", { parentSessionId });
+      expect(tasks(row, {})).toEqual([]);
+      expect(tasks(row, on).map((tool) => tool.name)).toEqual(names);
+      expect(new Set(tasks(row, on).map((tool) => tool.visibility))).toEqual(new Set(["upfront"]));
+    }
+    expect(tasks(session("all", { firstPartyMcpTools: ["session_get"] }), on)).toEqual([]);
+    // With a list, the top-level chat decides.
+    const root = "44444444-4444-4444-8444-444444444444";
+    const child = session("all", { parentSessionId: root });
+    for (const [agentTasksChats, has] of [
+      [[root], true],
+      [[child.id], false],
+    ] as const) {
+      const workspaceSettings = { ...on, agentTasksChats };
+      const env = context({ workspaceSettings, agentTaskRoots: new Map([[child.id, root]]) });
+      const { tools } = projected(child, env).effectiveTools!;
+      expect(tools.some(({ name }) => names.includes(name))).toBe(has);
+    }
+  });
+
   test.each([true, false])("interaction entries stay upfront with lazy=%s", (lazy) => {
     const env = context({ settings: { ...settings, lazyToolSearchEnabled: lazy } });
     const row = session("all", {

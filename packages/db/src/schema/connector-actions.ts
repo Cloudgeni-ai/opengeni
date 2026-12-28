@@ -178,6 +178,12 @@ export const connectorActionRequests = pgTable(
      */
     agentRule: jsonb("agent_rule").$type<import("@opengeni/contracts").ToolReviewAgentRule>(),
     actionFingerprint: text("action_fingerprint").notNull(),
+    // 2263: what a person changed before approving, and the fingerprint of the
+    // agent's own call. Set together; `actionFingerprint` is then the approved
+    // version's, so a release that can't run the edits refuses the action.
+    approvedEdits:
+      jsonb("approved_edits").$type<import("@opengeni/contracts").ToolReviewEditedFields>(),
+    callFingerprint: text("call_fingerprint"),
     reviewArguments: text("review_arguments"),
     reviewContext: jsonb("review_context").$type<import("@opengeni/contracts").ToolReviewContext>(),
     status: text("status")
@@ -266,6 +272,9 @@ export const connectorActionRequests = pgTable(
       table.createdAt.desc(),
       table.id.desc(),
     ),
+    decidedBy: index("connector_action_requests_decided_by_idx")
+      .on(table.workspaceId, table.decisionBySubjectId, table.decidedAt.desc())
+      .where(sql`${table.decisionBySubjectId} is not null`),
     policyDecisionValid: check(
       "connector_action_requests_policy_decision_chk",
       sql`${table.policyDecision} in ('allow', 'ask', 'block')`,

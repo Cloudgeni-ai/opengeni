@@ -254,8 +254,8 @@ and other integrations (Teams) read the same way.
   active, full member of the agent's organization, read live. They are told
   once that the workspace's members can see what they say, and their chat
   runs as the agent's read-only service principal. The integration-neutral
-  checks are in `apps/api/src/integrations/organization-agents.ts`
-  (`agentOpenToOrganization`, `organizationAgentAskerPerson`); Slack's own
+  check is in `apps/api/src/integrations/organization-agents.ts`
+  (`organizationAgentAskerPerson`); Slack's own
   team and conversation check stays in `slack-open-agents.ts`.
 - Storage: `agents.organization_access` (migration 1379, default false) on a
   `workspace` agent, the only source since 1448

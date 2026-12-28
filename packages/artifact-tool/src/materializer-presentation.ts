@@ -26,6 +26,7 @@ import {
   pptxBubbleSeriesName,
 } from "./presentation-pptx";
 import type { ArtifactKernelRuntime } from "./runtime";
+import { keepPptxText } from "./zip-text";
 
 /**
  * Native presentation -> PPTX export for durable materialization. Each slide
@@ -208,6 +209,7 @@ export async function exportProjectedPresentationPptx(
       if (notes.length > 0) slide.addNotes(notes);
     }
   }
+  keepPptxText(pptx);
   const output = await pptx.write({ outputType: "uint8array" });
   if (!(output instanceof Uint8Array)) throw unsupported();
   return await canonicalizeGeneratedPptx(output, {

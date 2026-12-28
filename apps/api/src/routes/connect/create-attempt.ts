@@ -310,6 +310,9 @@ export function registerCreateConnectAttemptRoute(app: Hono, deps: ApiRouteDeps)
               connectAttemptId: id,
               requestUrl: c.req.url,
               payload: { provider: input.providerId, ownership: input.ownership },
+              browserBinding: oauthBrowserBindingForStart(c, deps.settings, authorization, {
+                externalContinuation: continuation,
+              }),
             },
           );
           if (!started.authorizationUrl)
@@ -353,10 +356,20 @@ export function registerCreateConnectAttemptRoute(app: Hono, deps: ApiRouteDeps)
                 "GitHub App setup requires workspace ownership and explicit installation selection",
             });
           // Repairing a linked installation goes straight to its fix.
+          const browserBinding = oauthBrowserBindingForStart(c, deps.settings, authorization, {
+            externalContinuation: continuation,
+          });
           const navigation = input.reconnectAccountId
-            ? await githubAppRepairNavigation(deps, scope, id, c.req.url, input.reconnectAccountId)
+            ? await githubAppRepairNavigation(
+                deps,
+                scope,
+                id,
+                c.req.url,
+                browserBinding,
+                input.reconnectAccountId,
+              )
             : {
-                ...githubAppConnectNavigation(deps, scope, id, c.req.url, "discover"),
+                ...githubAppConnectNavigation(deps, scope, id, c.req.url, browserBinding),
                 account: undefined,
               };
           return beginConnectAttempt(tx, scope, {
@@ -582,7 +595,11 @@ export function registerCreateConnectAttemptRoute(app: Hono, deps: ApiRouteDeps)
                       }))
                     : ["slack-personal", "gmail", "google-drive", "google-calendar"].includes(
                           input.providerId,
-                        )
+                        ) ||
+                        // A reconnect goes back to the account's own server:
+                        // nobody is asked for an address Opengeni has.
+                        (input.providerId === "mcp-oauth" &&
+                          typeof existing?.metadata.mcpUrl === "string")
                       ? []
                       : input.providerId === "fiken-token"
                         ? [
@@ -677,6 +694,9 @@ export function registerCreateConnectAttemptRoute(app: Hono, deps: ApiRouteDeps)
                     personalOwnershipAllowed: isPersonalConnectionOwnerPrincipal(authorization),
                     requestUrl: c.req.url,
                     connectAttemptId: id,
+                    browserBinding: oauthBrowserBindingForStart(c, deps.settings, authorization, {
+                      externalContinuation: continuation,
+                    }),
                     ...(input.reconnectAccountId ? { connectionId: input.reconnectAccountId } : {}),
                   },
                 )
@@ -688,6 +708,9 @@ export function registerCreateConnectAttemptRoute(app: Hono, deps: ApiRouteDeps)
                       personalOwnershipAllowed: isPersonalConnectionOwnerPrincipal(authorization),
                       requestUrl: c.req.url,
                       connectAttemptId: id,
+                      browserBinding: oauthBrowserBindingForStart(c, deps.settings, authorization, {
+                        externalContinuation: continuation,
+                      }),
                       payload: input.reconnectAccountId
                         ? { connectionId: input.reconnectAccountId }
                         : {},

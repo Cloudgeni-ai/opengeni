@@ -49,7 +49,7 @@ describe("principal transition contract", () => {
     expect(sourceOf("async function handleManagedAuth(")).toContain(
       "invalidatePrincipalWorkspaceState({",
     );
-    expect(sourceOf("async function handleManagedSignOut()")).toContain(
+    expect(sourceOf("async function handleManagedSignOut(")).toContain(
       "invalidatePrincipalWorkspaceState();",
     );
 
@@ -87,7 +87,7 @@ describe("principal transition contract", () => {
     for (const unrelatedTransition of [
       sourceOf("function saveAccessKey()"),
       sourceOf("function forgetAccessKey()"),
-      sourceOf("async function handleManagedSignOut()"),
+      sourceOf("async function handleManagedSignOut("),
     ]) {
       expect(unrelatedTransition).not.toContain("preservePendingSlackLink");
     }
@@ -254,7 +254,7 @@ describe("principal transition contract", () => {
   });
 
   test("ambiguous managed sign-out reconciles the cookie before access reload", () => {
-    const signOut = sourceOf("async function handleManagedSignOut()");
+    const signOut = sourceOf("async function handleManagedSignOut(");
     expect(signOut).not.toContain("previousAuthSession");
     expect(signOut).toContain("signOutWithAuthoritativeReconciliation<AuthSession>");
     expect(signOut).toContain("readSession: fetchAuthSession");

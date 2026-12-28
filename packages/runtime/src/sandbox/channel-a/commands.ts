@@ -6,7 +6,11 @@ import type {
 import { createHash } from "node:crypto";
 import type { SandboxChannelAService } from "../channel-a";
 import { parseExecBannerExitCode, parseExecBannerSessionId } from "../exec-banner";
-import { gitCommandCapture } from "../git-command-capture";
+import {
+  GIT_CAPTURE_STOPPED,
+  gitCaptureCancellation,
+  gitCommandCapture,
+} from "../git-command-capture";
 import {
   isRoutingMutationOutcomeUnknownError,
   isRoutingMutationOutputRejectedError,
@@ -30,6 +34,7 @@ import {
 } from "./errors";
 import { GIT_COMMAND_CHUNK_BYTES, GIT_MEASURE_FRAME, stripExecBanner } from "./framing";
 import { parseConfinedCommandStdout, parseGitChunkCapture } from "./git-captures";
+import { type GitReadLimits, remainingSeconds } from "./git-limits";
 import type { PrivateGitIndex } from "./git-types";
 import {
   PORTABLE_REALPATH_EXISTING_FUNCTION,
@@ -362,7 +367,9 @@ export class ChannelACommands {
     measurement: { sizeBytes: number; sha256: string },
     prefixByteLength = measurement.sizeBytes,
     initialBytes: Buffer = Buffer.alloc(0),
-  ): Promise<Buffer> {
+    limits?: GitReadLimits,
+    step: "transfer" | "status" = "transfer",
+  ): Promise<{ bytes: Buffer; complete: boolean }> {
     if (
       !Number.isSafeInteger(prefixByteLength) ||
       prefixByteLength < 0 ||
@@ -388,6 +395,11 @@ export class ChannelACommands {
       offset < prefixByteLength;
       offset += GIT_COMMAND_CHUNK_BYTES
     ) {
+      if (limits) {
+        if (this.signal?.aborted) throw new TurnSandboxCommandCancelledError(this.signal.reason);
+        if (remainingSeconds(limits, step) <= 0)
+          return { bytes: Buffer.concat(chunks), complete: false };
+      }
       const expected = Math.min(GIT_COMMAND_CHUNK_BYTES, prefixByteLength - offset);
       const chunk = await this.runInConfinedDirectory(repo, {
         cmd: gitCommandCapture({
@@ -436,18 +448,54 @@ export class ChannelACommands {
         "Workspace Git data changed during capture. Retry the operation.",
       );
     }
-    return bytes;
+    return { bytes, complete: true };
   }
 
+  /** Runs a bounded capture and, if the caller goes away meanwhile, stops it in
+   * the sandbox. The capture is always joined, so it is gone when this returns. */
+  private async runCancellableCapture(
+    repo: string,
+    name: string,
+    args: ChannelAExecArgs,
+  ): ReturnType<SandboxChannelAService["run"]> {
+    const request = async (action: "cancel" | "release") => {
+      // Best effort: without a reachable sandbox, the capture's own time limit
+      // still stops it there.
+      await this.runInConfinedDirectory(repo, {
+        cmd: gitCaptureCancellation(name, action),
+        maxOutputTokens: 1_024,
+      }).catch(() => undefined);
+    };
+    let cancelling: Promise<void> | undefined;
+    const cancel = () => {
+      cancelling = request("cancel");
+    };
+    this.signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await this.runInConfinedDirectory(repo, args);
+    } finally {
+      this.signal?.removeEventListener("abort", cancel);
+      if (cancelling) {
+        await cancelling;
+        await request("release");
+      }
+    }
+  }
+
+  /** With `bounded`, output past a limit is not an error: the read returns what
+   * it has as `truncated`, and `partialEnd` says the last record may be cut. */
   protected async readConfinedCommandBytes(
     repo: string,
     command: string,
     maxBytes: number,
-  ): Promise<{ bytes: Buffer; sizeBytes: number; truncated: boolean }> {
+    bounded?: { limits: GitReadLimits; sectionBytes?: number; step?: "capture" | "status" },
+  ): Promise<{ bytes: Buffer; sizeBytes: number; truncated: boolean; partialEnd?: boolean }> {
     // A cancelled review must not start the next queued file. Finish collection
     // and exact spool cleanup for reads already dispatched; cancellation alone
     // is neither provider exit proof nor permission to abandon their output.
     if (this.signal?.aborted) throw new TurnSandboxCommandCancelledError(this.signal.reason);
+    const seconds = bounded ? remainingSeconds(bounded.limits, bounded.step ?? "capture") : 0;
+    if (bounded && seconds <= 0) return { bytes: Buffer.alloc(0), sizeBytes: 0, truncated: true };
     // A private, unpredictable spool belongs to this read only. Small results
     // are removed by the producer; multi-chunk results live until the finally.
     const name = `opengeni-git-capture-${crypto.randomUUID()}`;
@@ -457,18 +505,33 @@ export class ChannelACommands {
       // Measure and return the first safe chunk in one provider operation. The
       // previous measure-then-read protocol reran every Git command even when its
       // complete output fit in one chunk, doubling latency on remote sandboxes.
-      const captured = await this.runInConfinedDirectory(repo, {
+      const capture = {
         cmd: gitCommandCapture({
           name,
           action: "capture",
           command,
           maxBytes,
           chunkBytes: GIT_COMMAND_CHUNK_BYTES,
+          ...(bounded
+            ? {
+                bounded: {
+                  seconds,
+                  ...(bounded.sectionBytes === undefined
+                    ? {}
+                    : { sectionBytes: bounded.sectionBytes }),
+                },
+              }
+            : {}),
         }),
         maxOutputTokens: Math.ceil((GIT_COMMAND_CHUNK_BYTES * 4) / 3) + 1_024,
-      });
+      };
+      const captured = bounded
+        ? await this.runCancellableCapture(repo, name, capture)
+        : await this.runInConfinedDirectory(repo, capture);
       identity = /__OPENGENI_GIT_SPOOL__(\d+:\d+)/.exec(captured.stdout)?.[1];
       needsCleanup = identity !== undefined;
+      if (bounded && this.signal?.aborted)
+        throw new TurnSandboxCommandCancelledError(this.signal.reason);
       if (captured.exitCode !== 0) {
         throw new ChannelAUnavailableError(
           "Workspace Git data is temporarily unavailable. Retry the operation.",
@@ -508,17 +571,17 @@ export class ChannelACommands {
       if (needsCleanup && !identity)
         throw new ChannelAUnavailableError("Workspace Git capture identity is unavailable.");
       const measurement = { sizeBytes, sha256: parsed.sha256 };
-      return {
-        bytes: await this.readConfinedCommandPrefix(
-          repo,
-          { name, identity: identity ?? "" },
-          measurement,
-          sizeBytes,
-          initialBytes,
-        ),
+      const { bytes, complete } = await this.readConfinedCommandPrefix(
+        repo,
+        { name, identity: identity ?? "" },
+        measurement,
         sizeBytes,
-        truncated: false,
-      };
+        initialBytes,
+        bounded?.limits,
+        bounded?.step === "status" ? "status" : "transfer",
+      );
+      const stopped = bounded !== undefined && captured.stdout.includes(GIT_CAPTURE_STOPPED);
+      return { bytes, sizeBytes, truncated: stopped || !complete, partialEnd: !complete };
     } finally {
       // Only these two exact owned entries are removable, never a recursive
       // directory or an arbitrary provider-returned path. The helper bounds

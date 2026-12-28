@@ -87,6 +87,7 @@ const CHANGE_LABELS: Readonly<Record<string, string>> = {
   editAccess: "Who can edit it",
   runMode: "Where it runs",
   overlapPolicy: "If the last run is still going",
+  steersAnyTurn: "Interrupt whoever started the turn",
   "agentConfig.prompt": "Prompt",
   "agentConfigPatch.prompt": "Prompt",
   layout: "Sidebar",
@@ -220,7 +221,8 @@ function itemText(value: unknown, key = ""): string {
 }
 
 function changeText(value: unknown, key: string): { text: string | null; list: boolean } {
-  if (value === null || value === undefined) return { text: null, list: false };
+  // An emptied text is no value, like one never set.
+  if (value === null || value === undefined || value === "") return { text: null, list: false };
   // A schedule reads as when it runs ("Mondays at 08:00 (Europe/Oslo)").
   const schedule = key === "schedule" ? scheduleSummary(value) : undefined;
   if (schedule) return { text: schedule, list: false };
@@ -413,6 +415,44 @@ export function toolReviewChangeSummary(change: ToolReviewChange): string {
 export const TOOL_REVIEW_CHANGED = "Changed";
 /** What a value whose change is only in a secret part of it reads as before. */
 export const TOOL_REVIEW_HIDDEN = "Hidden";
+
+/** At most this many added, and as many removed, addresses are named on a card. */
+const NAMED_ADDRESSES_MAX = 10;
+// Characters nobody sees, or that turn text around, could disguise an address.
+const ONE_ADDRESS =
+  /^[^\s\p{C}\p{Default_Ignorable_Code_Point}\u2800@,<>…]{1,128}@[^\s\p{C}\p{Default_Ignorable_Code_Point}\u2800@,<>…]{1,255}$/u;
+
+/**
+ * Whom a list of addresses gains and loses, one per line so each reads on its
+ * own wherever the text is split ("Added ann@x.com"). Undefined when the
+ * change isn't only about addresses, or is too long to read whole. For the
+ * viewer who may see the change; it never belongs in a saved line.
+ */
+export function toolReviewAddressChange(change: ToolReviewChange): string | undefined {
+  if (change.format !== "list") return undefined;
+  // Cut text ends inside its last address.
+  if (change.before?.endsWith("…") || change.after?.endsWith("…")) return undefined;
+  // Two different masked addresses can read the same.
+  if (`${change.before}\n${change.after}`.includes("[Protected value]")) return undefined;
+  const entries = (text: string | null) => new Set(text ? text.split("\n") : []);
+  const before = entries(change.before);
+  const after = entries(change.after);
+  const added = [...after].filter((entry) => !before.has(entry));
+  const removed = [...before].filter((entry) => !after.has(entry));
+  if (added.length + removed.length === 0) return undefined;
+  if (![...added, ...removed].every((entry) => ONE_ADDRESS.test(entry))) return undefined;
+  const lines = (verb: string, all: string[]) => {
+    // Never "1 more" where that one would fit.
+    const shown = all.length > NAMED_ADDRESSES_MAX + 1 ? all.slice(0, NAMED_ADDRESSES_MAX) : all;
+    return [
+      ...shown.map((entry) => `${verb} ${entry}`),
+      ...(shown.length < all.length
+        ? [`${verb} ${(all.length - shown.length).toLocaleString("en-US")} more`]
+        : []),
+    ];
+  };
+  return [...lines("Added", added), ...lines("Removed", removed)].join("\n");
+}
 
 /**
  * The card's lines for the changes: at most `limit`, the rest counted.

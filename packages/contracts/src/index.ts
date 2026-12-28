@@ -1,6 +1,7 @@
 export * from "./model-inference";
 export * from "./ai-processing-consent";
 export type * from "./appearance";
+export type * from "./keyboard-shortcuts";
 export type * from "./decision-types";
 export * from "./billing-credit-notifications";
 export * from "./billing-credit-spend";
@@ -76,7 +77,6 @@ export {
   AGENT_PROMPT_MODULE_IDS,
   AgentPromptModuleId,
   AGENT_PROMPT_MODULE_TITLES,
-  AGENT_CAPABILITY_PROMPT_MODULES,
 } from "./agent-config/capability-descriptions";
 export {
   agentConfigFirstPartyMcpTools,
@@ -119,7 +119,6 @@ export {
   ClientAgentConfig,
   AgentConfigErrorCode,
   AgentConfigError,
-  isAgentConfigError,
 } from "./agent-config/config";
 export {
   type AgentConfigDeploymentLimits,
@@ -150,7 +149,6 @@ export {
   AGENT_SKILL_READ_TOOL_NAMES,
   AGENT_SKILL_MANAGE_TOOL_NAMES,
   AGENT_BUILTIN_MCP_SERVER_CAPABILITIES,
-  firstPartyMcpToolCapability,
   type AgentToolEnvironment,
   AGENT_RUNTIME_MECHANIC_TOOL_NAMES,
   HARNESS_CONTROL_FIRST_PARTY_TOOLS,
@@ -386,6 +384,7 @@ export {
   BrowserDownloadSaveRequest,
   BrowserDownloadSaveResponse,
   BrowserDownloadSaveProgress,
+  browserDownloadNotSaveable,
   browserDownloadSaveProgressMessage,
   BrowserDownloadSaveToolProgress,
   BrowserDownloadSaveToolResult,
@@ -479,8 +478,6 @@ export {
   AttachedBrowserDevice,
   AttachedBrowserBridge,
   AttachedBrowserDeviceListResponse,
-  AttachedBrowserTab,
-  AttachedBrowserTabListResponse,
 } from "./interaction/attached-browsers";
 export * from "./interaction-action-deadline";
 export * from "./interaction-driver-diagnostic";
@@ -529,6 +526,8 @@ export {
   SiteSidebarStateResponse,
   UpdateSiteProjectRequest,
   UpdateSiteSidebarStateRequest,
+  UpdateWorkspaceArtifactAvatarRequest,
+  UpdateWorkspaceArtifactAvatarResponse,
   UpdateWorkspaceArtifactVisibilityRequest,
   UpdateWorkspaceArtifactVisibilityResponse,
   WorkspaceArtifact,
@@ -629,6 +628,7 @@ export {
   type RetainedSessionMediaKind,
   type RetainedRecordingExcerptInput,
   type RetainedArtifactUnavailable,
+  type RetainedOutputAvailableEvidence,
   type RetainedOutputEvidence,
   type RetainedOutputRangeResolution,
   type RetainedOutputResolvedRange,
@@ -733,6 +733,7 @@ export * from "./mcp-catalog-limits";
 export * from "./slack-rest-mcp";
 export * from "./skill-catalog-context";
 export * from "./knowledge-hints-context";
+export * from "./open-agent-tasks-context";
 export * from "./workspace-governance-context";
 export * from "./personal-instructions";
 export * from "./organization-instruction-policies";

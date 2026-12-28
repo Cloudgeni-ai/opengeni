@@ -502,6 +502,45 @@ fn uploads_go_to_the_upload_route_with_a_chunked_body() {
     assert!(response.starts_with("HTTP/1.1 200 OK"));
 }
 
+/// The upload's body is a stream that can't be read twice, and the first request
+/// of a process is the one that finds the root.
+#[test]
+fn an_upload_arrives_whole_at_a_gateway_whose_root_only_the_system_trusts() {
+    let Some(trusted) =
+        opengeni_agent_tls::testing::in_processes_with_and_without_the_root(concat!(
+            "github_gateway::tests::",
+            "an_upload_arrives_whole_at_a_gateway_whose_root_only_the_system_trusts"
+        ))
+    else {
+        return;
+    };
+    let (sender, seen) = mpsc::channel();
+    let origin = opengeni_agent_tls::testing::serve_https(move |_, body| {
+        sender.send(body.to_vec()).expect("seen");
+        (200, b"{}".to_vec())
+    });
+    let mut upstream = gateway("127.0.0.1", "pass-u");
+    if let Upstream::Gateway { base, .. } = &mut upstream {
+        *base = base.replace("http://127.0.0.1", &origin);
+    }
+    let guard = started(upstream);
+    let body: Vec<u8> = (0..=250).cycle().take(300_000).collect();
+    let mut request = format!(
+        "POST /repos/o/r/releases/1/assets HTTP/1.1\r\nHost: uploads.github.com\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    request.extend_from_slice(&body);
+    let response = send(&guard, &request);
+    if trusted {
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        assert!(seen.recv().expect("upload") == body, "sent once and whole");
+    } else {
+        assert!(response.starts_with("HTTP/1.1 502 "), "{response}");
+    }
+    assert!(seen.try_recv().is_err());
+}
+
 #[test]
 fn a_sized_body_is_forwarded_and_expect_continue_answered() {
     let (address, seen) = upstream(OK_RESPONSE);
@@ -1081,18 +1120,6 @@ fn a_gh_check_s_helpers_end_with_it_on_windows() {
     // PowerShell also runs a gh.ps1 beside a gh it could run: an old one
     // there fails the command closed.
     let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-    // The first PowerShell start on a cold, busy CI machine can take
-    // longer than the check allows, so it would end before the script
-    // ran. This test is about which gh runs, not about that start: start
-    // PowerShell once, untimed, before the timed checks.
-    let _ = std::process::Command::new(
-        Path::new(&system).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
-    )
-    .args(["-NoProfile", "-NonInteractive", "-Command", "exit"])
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
-    .status();
     // A script the command's execution policy refuses isn't run, and
     // can't use the command's login: the current gh.cmd decides.
     for (script_version, policy, guard) in [

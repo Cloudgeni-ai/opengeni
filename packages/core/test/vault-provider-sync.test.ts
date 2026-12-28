@@ -242,6 +242,44 @@ describe("provider mirror planning", () => {
     expect([...providerSecretName(long)].length).toBe(120);
   });
 
+  test("text PostgreSQL cannot store is replaced; everything else is planned as before", () => {
+    const half = "\ud83d";
+    const plan = planProviderMirror(
+      [
+        meta(1, {
+          externalItemId: `bad\0${half}`,
+          name: `Bad${half}\0`,
+          websites: [`https://a.example/${half}`],
+          version: half,
+          fields: [
+            { externalFieldId: `f${half}`, name: `one${half}`, kind: "concealed" },
+            { externalFieldId: "f\ud83e", name: "password", kind: "concealed" },
+          ],
+          passkeys: [
+            { credentialId: "aaaa", rpId: `x${half}.test`, userName: "a" },
+            { credentialId: "bbbb", rpId: "y.test", userName: `${"u".repeat(511)}\u{1f600}` },
+          ],
+        }),
+        meta(2),
+      ],
+      "\0",
+    );
+    // `providerName` keeps the raw name in memory only; it is cleaned where it is used.
+    const json = JSON.stringify(plan, (key, value) => (key === "providerName" ? undefined : value));
+    expect(json).not.toMatch(/\\u0000|\\ud[89a-f]/u);
+    expect(plan.contentVersion).toBeNull();
+    const [bad, good] = plan.items;
+    expect(bad!.fields.map((field) => field.name)).toEqual(["one\ufffd", "password"]);
+    // Stand-ins stay apart, are the same on every sync, and stay linked.
+    const ids = bad!.fields.map((field) => field.externalFieldId);
+    expect(new Set(ids).size).toBe(2);
+    expect(bad!.primaryExternalFieldId).toBe(ids[1]!);
+    expect(bad!.passkeys).toEqual([
+      { credentialId: "bbbb", rpId: "y.test", userName: "u".repeat(511) },
+    ]);
+    expect(good).toMatchObject({ externalItemId: "item-2", name: "Item 2", version: "1" });
+  });
+
   test("a vault above the native item limit is refused whole, never mirrored as its first items", () => {
     const item = (index: number): ProviderItemMeta => ({
       externalItemId: `item-${index}`,

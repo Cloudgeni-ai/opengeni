@@ -19,6 +19,11 @@ describe("isStillRunningDeleteRefusal", () => {
       ),
     ).toBe(true);
     expect(
+      isStillRunningDeleteRefusal(
+        refusal("session_delete_unfinished_automation_run", "An automation's run hasn't finished."),
+      ),
+    ).toBe(true);
+    expect(
       isStillRunningDeleteRefusal(refusal("session_delete_live_sandboxes", "still shutting down")),
     ).toBe(true);
   });

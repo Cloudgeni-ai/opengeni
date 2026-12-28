@@ -271,7 +271,7 @@ export function registerInsightsUsageRoutes(app: Hono, deps: ApiRouteDeps): void
         accountId: grant.accountId,
         workspaceId,
         query,
-        viewerSubjectId: viewer.subjectId,
+        viewerSubjectId: viewer.privateSubject,
       }),
     );
     c.header("cache-control", "private, no-store");

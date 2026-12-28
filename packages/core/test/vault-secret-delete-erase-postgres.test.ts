@@ -285,6 +285,62 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       expect(await w.row(path)).toBeNull();
     });
 
+    test("a passkey is archived and moved by its name, without naming a field", async () => {
+      const w = await world();
+      const team = await createVault(w.db, w.person, { name: "Team", ownerKind: "workspace" });
+      await createVault(w.db, w.person, { name: "Other", ownerKind: "workspace" });
+      const a = await w.chat();
+      const passkey = (name: string) => ({
+        item: name,
+        type: "passkey",
+        fields: [
+          { name: "rpId", kind: "text", value: "example.test" },
+          { name: "credentialId", kind: "text", value: "AAAA" },
+          { name: "privateKey", kind: "concealed", value: "AAAA" },
+        ],
+      });
+      for (const name of ["Key one", "Key two", "Key three"]) {
+        await w.service.saveForAgent(
+          a.principal,
+          SecretSaveInput.parse({ ...passkey(name), vault: team.name }),
+        );
+      }
+      // Reading or using a value still needs a field, and nothing changes.
+      await expect(
+        w.service.readForAgent(a.principal, { reference: "Team/Key one" }, ["secrets:read"]),
+      ).rejects.toMatchObject({ failures: [{ code: "no_primary_field" }] });
+      expect(await a.remove("Team/Key one")).toEqual({
+        archived: true,
+        restoreHint: "A person can restore Key one from the vault's archived items.",
+      });
+      expect(await w.row("Team/Key one")).toMatchObject({ archived: true });
+      expect(await w.row("Team/Key two")).toMatchObject({ archived: false });
+      // Passkeys are never erased by an agent (2060), so erase archives them too.
+      expect(await a.remove("Team/Key two", true)).toEqual({
+        archived: true,
+        restoreHint: NOT_ERASED("Key two"),
+      });
+      expect(await w.row("Team/Key two")).toMatchObject({ archived: true });
+      await w.service.moveForAgent(a.principal, {
+        reference: "Team/Key three",
+        toVault: "Other",
+      });
+      expect(await w.row("Other/Key three")).toMatchObject({ archived: false });
+
+      // The person's own passkey in the task vault, with only the personal grant.
+      const own = await w.service.saveForAgent(
+        a.principal,
+        SecretSaveInput.parse({ ...passkey("Task key"), saveTo: "task" }),
+      );
+      expect(
+        await w.service.deleteForAgent(
+          a.principal,
+          { reference: `id:${own.item.id}` },
+          { permissions: ["secrets:personal"] },
+        ),
+      ).toMatchObject({ archived: true });
+    });
+
     test("a moved item is only archived", async () => {
       const w = await world();
       await createVault(w.db, w.person, { name: "Team", ownerKind: "workspace" });

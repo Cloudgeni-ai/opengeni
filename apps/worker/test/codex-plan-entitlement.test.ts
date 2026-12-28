@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { CODEX_TRANSPORT_ERROR_HEADER } from "@opengeni/codex";
 import {
   CodexPlanEntitlementError,
-  assessCodexPlanEntitlement,
   codexAccountDisplayLabel,
   codexPlanEntitlementAdmissionBlock,
   codexPlanEntitlementFailurePayload,
@@ -26,19 +25,6 @@ const expiredFreeExclusion = {
     },
   ],
 };
-
-function recheck(overrides: Record<string, unknown> = {}) {
-  return {
-    previousPlanType: "pro",
-    planType: "pro",
-    source: "usage" as const,
-    credentialVersion: 1,
-    planChangedFrom: null,
-    planChangedAt: null,
-    exclusion: null,
-    ...overrides,
-  } as Parameters<typeof assessCodexPlanEntitlement>[1];
-}
 
 function account(id: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -125,129 +111,7 @@ describe("Codex plan entitlement copy", () => {
   });
 });
 
-describe("Codex plan entitlement assessment", () => {
-  test("a Free re-check explains an empty 400 and records whether the plan moved", () => {
-    expect(
-      assessCodexPlanEntitlement(
-        { status: 400, evidence: "empty_body" },
-        recheck({
-          planType: "free",
-          credentialVersion: 4,
-          planChangedFrom: "pro",
-          planChangedAt: now,
-        }),
-        model,
-      ),
-    ).toEqual({
-      kind: "entitlement_lost",
-      planType: "free",
-      planObserved: true,
-      planChanged: true,
-      credentialVersion: 4,
-    });
-  });
-
-  test("a downgrade another observer recorded first still explains an empty 400", () => {
-    // Pro -> Plus was seen by a usage read before the turn: the re-check reads
-    // Plus again (previous == current), but the recorded change remains.
-    expect(
-      assessCodexPlanEntitlement(
-        { status: 400, evidence: "empty_body" },
-        recheck({
-          previousPlanType: "plus",
-          planType: "plus",
-          planChangedFrom: "pro",
-          planChangedAt: now,
-        }),
-        model,
-      ),
-    ).toMatchObject({
-      kind: "entitlement_lost",
-      planType: "plus",
-      planChanged: true,
-    });
-  });
-
-  test("a fresh observation that differs from the recorded plan is evidence even unpersisted", () => {
-    expect(
-      assessCodexPlanEntitlement(
-        { status: 400, evidence: "empty_body" },
-        recheck({ previousPlanType: "pro", planType: "plus", planChangedFrom: null }),
-        model,
-      ),
-    ).toMatchObject({ kind: "entitlement_lost", planType: "plus", planChanged: true });
-  });
-
-  test("an expired refusal of the same plan and model stays evidence", () => {
-    expect(
-      assessCodexPlanEntitlement(
-        { status: 400, evidence: "empty_body" },
-        recheck({
-          planType: "plus",
-          previousPlanType: "plus",
-          exclusion: {
-            ...expiredFreeExclusion,
-            planType: "plus",
-          },
-        }),
-        model,
-      ),
-    ).toMatchObject({
-      kind: "entitlement_lost",
-      planType: "plus",
-      planChanged: false,
-    });
-    expect(
-      assessCodexPlanEntitlement(
-        { status: 400, evidence: "empty_body" },
-        recheck({
-          planType: "plus",
-          previousPlanType: "plus",
-          exclusion: {
-            ...expiredFreeExclusion,
-            planType: "plus",
-          },
-        }),
-        "codex/gpt-6-luna",
-      ).kind,
-    ).toBe("unexplained");
-  });
-
-  test("an unchanged paid plan, an upgrade, or an unknown plan leaves an empty 400 unexplained", () => {
-    expect(
-      assessCodexPlanEntitlement({ status: 400, evidence: "empty_body" }, recheck(), model),
-    ).toEqual({ kind: "unexplained", planType: "pro" });
-    expect(
-      assessCodexPlanEntitlement(
-        { status: 400, evidence: "empty_body" },
-        recheck({ planChangedFrom: "plus", planChangedAt: now }),
-        model,
-      ).kind,
-    ).toBe("unexplained");
-    expect(
-      assessCodexPlanEntitlement(
-        { status: 400, evidence: "empty_body" },
-        recheck({ planType: null, source: null, planChangedFrom: "pro" }),
-        model,
-      ).kind,
-    ).toBe("unexplained");
-  });
-
-  test("explicit evidence without a fresh plan binds to the recorded plan but is not named", () => {
-    const assessment = assessCodexPlanEntitlement(
-      { status: 403, evidence: "plan_entitlement" },
-      recheck({ planType: null, source: null }),
-      model,
-    );
-    expect(assessment).toEqual({
-      kind: "entitlement_lost",
-      planType: "pro",
-      planObserved: false,
-      planChanged: false,
-      credentialVersion: 1,
-    });
-  });
-});
+describe("Codex plan entitlement assessment", () => {});
 
 describe("Codex plan entitlement admission", () => {
   const base = {

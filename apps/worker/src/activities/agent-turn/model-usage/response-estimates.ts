@@ -71,6 +71,39 @@ export function estimateUnreportedModelCallUsage(input: {
   };
 }
 
+/**
+ * Usage of an interrupted response whose provider had reported part of it
+ * (Claude reports a request's input when it starts): that usage plus the
+ * streamed output it does not count, on the request that was interrupted.
+ */
+export function addStreamedOutputEstimate(
+  usage: ModelCallUsageInput,
+  streamedText: string,
+): ModelCallUsageInput {
+  const added = streamedText ? estimateSerializedValueTokens(streamedText) : 0;
+  if (added === 0) return usage;
+  const add = (count: unknown) => (typeof count === "number" ? count : 0) + added;
+  const entries = usage.requestUsageEntries;
+  const last = entries?.at(-1);
+  return {
+    ...usage,
+    outputTokens: add(usage.outputTokens),
+    totalTokens: add(usage.totalTokens),
+    ...(entries && last
+      ? {
+          requestUsageEntries: [
+            ...entries.slice(0, -1),
+            {
+              ...last,
+              outputTokens: add(last.outputTokens),
+              totalTokens: add(last.totalTokens),
+            },
+          ],
+        }
+      : {}),
+  };
+}
+
 /** Text a preempted response streamed: what it kept and what was cut off. */
 export function preemptedResponseStreamedText(event: unknown): string {
   const output = (event as { response?: { output?: unknown } }).response?.output;

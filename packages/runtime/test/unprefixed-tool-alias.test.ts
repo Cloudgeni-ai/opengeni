@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { ScriptedModel, functionCall } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import type { FirstPartyMcpToolName, ToolRef } from "@opengeni/contracts";
-import { buildOpenGeniAgent, prepareAgentTools, runAgentStream } from "../src/index";
+import {
+  buildOpenGeniAgent,
+  invokePreparedAgentTool,
+  prepareAgentTools,
+  runAgentStream,
+} from "../src/index";
 
 // Claude has called first-party tools by the bare names the agent instructions
 // use (`command_wait` instead of `opengeni__command_wait`). These tests drive
@@ -216,8 +221,6 @@ describe("bare first-party tool names at dispatch", () => {
     });
   }
 
-  // Without progressive disclosure the SDK raises on an unknown tool and the
-  // whole turn fails, so the bare name matters even more there.
   test("a bare harness tool name runs without progressive disclosure", async () => {
     const f = await fixture(["lookup"]);
     try {
@@ -229,12 +232,11 @@ describe("bare first-party tool names at dispatch", () => {
     }
   });
 
-  test("an ambiguous bare name still fails without progressive disclosure", async () => {
+  test("an ambiguous bare name stays unresolved without progressive disclosure", async () => {
     const f = await fixture(["command_wait"]);
     try {
-      await expect(runCall(f, undefined, "command_wait")).rejects.toThrow(
-        "Tool command_wait not found",
-      );
+      const run = await runCall(f, undefined, "command_wait");
+      expect(run.resultText).toContain("Tool 'command_wait' not found.");
       expect(f.calls).toEqual([]);
     } finally {
       await f.prepared.close();
@@ -286,6 +288,21 @@ describe("first-party tool aliases at dispatch", () => {
       const run = await runCall(f, undefined, "opengeni__site_data_query");
       expect(run.resultText).toContain("opengeni:app_data_query ran");
       expect(run.historyCallName).toBe("opengeni__app_data_query");
+    } finally {
+      await f.prepared.close();
+    }
+  });
+
+  test("a stored call by a former name runs the current tool", async () => {
+    const f = await fixture(["lookup"]);
+    try {
+      const { output } = await invokePreparedAgentTool({
+        agent: buildOpenGeniAgent(f.settings, [], { mcpServers: f.prepared.mcpServers }),
+        toolName: "opengeni__site_data_query",
+        argumentsJson: JSON.stringify({ commandId: "cmd-1" }),
+        callId: "stored-call",
+      });
+      expect(JSON.stringify(output)).toContain("opengeni:app_data_query ran");
     } finally {
       await f.prepared.close();
     }

@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   FIRST_PARTY_MCP_TOOL_CAPABILITIES,
+  signDelegatedAccessToken,
   type AccessGrant,
   type FirstPartyMcpToolName,
 } from "@opengeni/contracts";
@@ -42,6 +44,7 @@ afterAll(async () => {
   await shared?.release();
 });
 
+const DELEGATION_SECRET = "scheduled-run-creator-selection-secret";
 const noop = async () => undefined;
 const memberPermissions = [
   "workspace:read",
@@ -73,7 +76,11 @@ async function host() {
   const app = createApp({
     db: db.db,
     bus,
-    settings: testSettings({ productAccessMode: "configured", sandboxBackend: "none" }),
+    settings: testSettings({
+      productAccessMode: "configured",
+      delegationSecret: DELEGATION_SECRET,
+      sandboxBackend: "none",
+    }),
     workflowClient: {
       signalUserMessage: noop,
       wakeSessionWorkflow: noop,
@@ -154,7 +161,7 @@ async function host() {
     const session = await getSession(db.db, workspace.id, result.sessionId);
     return { result, accepted: accepted!, session: session! };
   }
-  async function notifyFromRun(started: Awaited<ReturnType<typeof run>>) {
+  async function claimRun(started: Awaited<ReturnType<typeof run>>) {
     const attemptId = crypto.randomUUID();
     const claim = await claimSessionWorkForAttempt(db.db, workspace.id, {
       sessionId: started.session.id,
@@ -165,6 +172,49 @@ async function host() {
       trigger: { kind: "next" },
     });
     if (claim.action !== "claimed") throw new Error(JSON.stringify(claim));
+    return { attemptId, turn: claim.turn };
+  }
+  /** One tool call by the run's agent, with its own credential. */
+  async function agentOf(started: Awaited<ReturnType<typeof run>>) {
+    const { attemptId, turn } = await claimRun(started);
+    const credential = await signDelegatedAccessToken(DELEGATION_SECRET, {
+      accountId,
+      workspaceId: workspace.id,
+      subjectId: "worker:first-party-mcp",
+      permissions: started.session.firstPartyMcpPermissions ?? [
+        ...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+      ],
+      principalKind: "agent_attempt",
+      sessionId: started.session.id,
+      turnId: turn.id,
+      attemptId,
+      executionGeneration: turn.executionGeneration,
+      firstPartyMcpTools: started.session.firstPartyMcpTools,
+      exp: Math.floor(Date.now() / 1000) + 3_600,
+    });
+    return async (name: string, args: Record<string, unknown> = {}) => {
+      const response = await app.request(`/v1/workspaces/${workspace.id}/mcp`, {
+        method: "POST",
+        headers: {
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${credential}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      });
+      const body = (await response.json()) as {
+        result: { isError?: boolean; content: { text: string }[] };
+      };
+      return { isError: body.result.isError === true, text: body.result.content[0]!.text };
+    };
+  }
+  async function notifyFromRun(started: Awaited<ReturnType<typeof run>>) {
+    const { attemptId, turn } = await claimRun(started);
     type Handler = (args: Record<string, unknown>) => Promise<{ content: { text: string }[] }>;
     const handlers = new Map<string, Handler>();
     const grant = {
@@ -186,9 +236,9 @@ async function host() {
       sessionId: started.session.id,
       authorize: async () => requirePermission(grant, "sessions:control"),
       attempt: () => ({
-        callerTurnId: claim.turn.id,
+        callerTurnId: turn.id,
         callerAttemptId: attemptId,
-        callerExecutionGeneration: claim.turn.executionGeneration,
+        callerExecutionGeneration: turn.executionGeneration,
       }),
       json: (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }] }),
     });
@@ -199,7 +249,7 @@ async function host() {
     });
     return JSON.parse(out.content[0]!.text) as { delivered?: boolean };
   }
-  return { app, tasksUrl, service, asUser, identity, create, run, notifyFromRun };
+  return { app, tasksUrl, service, asUser, identity, create, run, notifyFromRun, agentOf };
 }
 
 async function storedTask(taskId: string) {
@@ -305,3 +355,59 @@ test("the selection is set at creation, within the creator's own access", async 
   expect(await update.text()).toContain("firstPartyMcpTools");
   expect((await storedTask(task.id)).creator_first_party_mcp_tools).toEqual(["goal_set"]);
 }, 120_000);
+
+test("a schedule follows what its person may do when it runs", async () => {
+  const { create, run, agentOf, asUser, service, identity } = await host();
+  const goal = { text: "Check the open orders" };
+  const removed =
+    "The person this turn works for doesn't have permission to manage goals in this workspace, so nothing was done. A workspace admin can change that. Don't retry it in this turn.";
+  const task = (await (await create(asUser)).json()) as { id: string };
+  const before = await agentOf(await run(task.id));
+  expect(await before("goal_set", goal)).toMatchObject({ isError: false });
+
+  await shared.admin`update workspace_memberships
+    set permissions = permissions - 'goals:manage' where subject_id = ${identity.subjectId}`;
+  // The run already going, and every later one.
+  expect(await before("goal_resume")).toEqual({
+    isError: true,
+    text: removed,
+  });
+  const after = await agentOf(await run(task.id));
+  expect(await after("goal_set", goal)).toEqual({ isError: true, text: removed });
+  expect(await after("scheduled_tasks_list")).toMatchObject({ isError: false });
+
+  // A schedule of the service itself works for nobody and stays as it was.
+  const serviceTask = (await (await create(service)).json()) as { id: string };
+  const forService = await agentOf(await run(serviceTask.id));
+  expect(await forService("goal_set", goal)).toMatchObject({ isError: false });
+}, 240_000);
+
+test("a schedule an agent makes follows its person, both ways", async () => {
+  const { create, run, agentOf, asUser, identity } = await host();
+  const goal = { text: "Check the open orders" };
+  const setPermissions = (held: string[]) =>
+    shared.admin`update workspace_memberships set permissions = ${shared.admin.json(held)}
+      where subject_id = ${identity.subjectId}`;
+  const own = (await (await create(asUser)).json()) as { id: string };
+  const agent = await agentOf(await run(own.id));
+
+  await setPermissions(memberPermissions.filter((held) => held !== "goals:manage"));
+  const made = await agent("scheduled_tasks_create", {
+    name: "Evening check",
+    runMode: "new_session_per_run",
+    schedule: { type: "interval", everySeconds: 3600 },
+    agentConfig: { prompt: "Check the open orders" },
+  });
+  expect(made.isError).toBe(false);
+  const [task] = await shared.admin`select id from scheduled_tasks where name = 'Evening check'`;
+  // It keeps what its agent was given, not today's limit, and has the person.
+  const stored = await storedTask(task!.id);
+  expect(stored.creator_first_party_mcp_permissions).toContain("goals:manage");
+  expect(stored.owner_subject_id).toBe(identity.subjectId);
+  const limited = await agentOf(await run(task!.id));
+  expect((await limited("goal_set", goal)).text).toContain("permission to manage goals");
+
+  await setPermissions(memberPermissions);
+  const again = await agentOf(await run(task!.id));
+  expect(await again("goal_set", goal)).toMatchObject({ isError: false });
+}, 240_000);

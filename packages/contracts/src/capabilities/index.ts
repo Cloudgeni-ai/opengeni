@@ -70,7 +70,6 @@ export {
   ListInstalledPluginsResponse,
   PluginUninstallComponentImpact,
   PluginUninstallPreview,
-  PluginUninstallPreviewConflict,
   UninstallPluginRequest,
   UninstallPluginResult,
 } from "./plugins";

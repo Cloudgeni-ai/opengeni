@@ -27,7 +27,10 @@ import {
 import { sql } from "drizzle-orm";
 
 import { rawRows, withRlsContext, type Database } from "./database";
-import { setSubscriptionAdministrationSubject } from "./subscription-core/account-administrator";
+import {
+  resolveSubscriptionAdministration,
+  setSubscriptionAdministrationSubject,
+} from "./subscription-core/account-administrator";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import {
   declarePersonalWorkspaceOwnerSettings,
@@ -237,14 +240,15 @@ async function withOrganizationAdministrator<T>(
   input: { organizationId: string; actorSubjectId: string },
   use: (tx: Database) => Promise<T>,
 ): Promise<T> {
+  const administration = await resolveSubscriptionAdministration({
+    accountId: input.organizationId,
+    subjectId: input.actorSubjectId,
+  });
   return await withRlsContext(
     db,
     { accountId: input.organizationId, workspaceId: null },
     async (tx) => {
-      await setSubscriptionAdministrationSubject(tx, {
-        accountId: input.organizationId,
-        subjectId: input.actorSubjectId,
-      });
+      await setSubscriptionAdministrationSubject(tx, administration);
       if (!(await isOrganizationAdministrator(tx, input.organizationId))) {
         throw new SubscriptionSettingsForbiddenError(
           "Only organization owners and admins can manage organization model account settings",
@@ -622,11 +626,12 @@ async function withWorkspaceSubject<T>(
   input: WorkspaceSubjectInput,
   use: (tx: Database) => Promise<T>,
 ): Promise<T> {
+  const administration = await resolveSubscriptionAdministration(input);
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (tx) => {
-      await setSubscriptionAdministrationSubject(tx, input);
+      await setSubscriptionAdministrationSubject(tx, administration);
       await declarePersonalWorkspaceOwnerSettings(tx, input);
       return await use(tx);
     },

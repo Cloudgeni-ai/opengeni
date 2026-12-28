@@ -33,9 +33,6 @@ beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("continue-waiting-work");
   if (!acquired) throw new Error("PostgreSQL test database unavailable");
   shared = acquired;
-  // The harness preinstalls pgcrypto in public; attachment digests resolve
-  // extensions in the dedicated data schema, as deployed.
-  await shared.admin.unsafe(`ALTER EXTENSION pgcrypto SET SCHEMA ${shared.schema}`);
   client = createDb(shared.appUrl, { max: 4, searchPath: shared.schema });
   app = postgres(shared.appUrl, {
     max: 2,

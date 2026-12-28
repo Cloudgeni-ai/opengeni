@@ -93,7 +93,7 @@ export abstract class SupervisorTabs extends SupervisorIdleRelease {
 
   async openTarget(reference: BrowserSessionReference, url?: string): Promise<BrowserObservation> {
     const runtime = this.requireActive(reference);
-    const observation = await this.mutateWithRecovery(runtime, async () => {
+    const observation = await this.openWithRecovery(runtime, async () => {
       return await runtime.driver.openTarget(url);
     });
     this.rememberObservation(runtime, observation);
@@ -108,15 +108,14 @@ export abstract class SupervisorTabs extends SupervisorIdleRelease {
     url?: string,
   ): Promise<BrowserTarget[]> {
     const runtime = this.requireActive(reference);
-    const open = runtime.driver.openTargetWithInventory;
-    if (!open) {
+    if (!runtime.driver.openTargetWithInventory) {
       throw new InteractionControllerError(
         "unsupported",
         "browser driver does not support metadata-only tab opening",
       );
     }
-    const targets = await this.mutateWithRecovery(runtime, async () => {
-      return await open.call(runtime.driver, url);
+    const targets = await this.openWithRecovery(runtime, async () => {
+      return await runtime.driver.openTargetWithInventory!(url);
     });
     this.rememberTargets(runtime, targets);
     return targets;

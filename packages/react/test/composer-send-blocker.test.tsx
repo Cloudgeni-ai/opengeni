@@ -13,6 +13,7 @@ import {
   newSessionSendSignature,
   newSessionStartBlockerReason,
   pickerPolicyRunnable,
+  useAccessRecheck,
   visibleNewSessionCreateFailure,
   type ComposerSendBlocker,
   type NewSessionCreateFailure,
@@ -24,7 +25,7 @@ import { findPickerRow, projectPickerRows } from "../src/model-policy";
 import { createOpenGeniText } from "../src/messages/runtime";
 import { composerSubmissionCanRetry, composerSubmissionErrorMessage } from "../src/lib/format";
 import { OpenGeniApiError } from "@opengeni/sdk";
-import { registerDom } from "./render-hook";
+import { registerDom, renderHook } from "./render-hook";
 
 registerDom();
 
@@ -221,6 +222,7 @@ describe("the new-chat Send guard", () => {
   test("every state Send depends on maps to one blocker", () => {
     expect(getNewSessionSendBlocker(READY)).toBeNull();
     for (const [change, expected] of [
+      [{ noPermission: true, draftLoading: true, policyValid: false }, "no_permission"],
       [{ draftLoading: true }, "loading"],
       [{ catalogLoading: true }, "loading"],
       [{ replacingModel: true }, "loading"],
@@ -279,6 +281,37 @@ describe("the new-chat Send guard", () => {
   });
 });
 
+describe("a person who can't send", () => {
+  test("their access is read again when they come back, once at a time, and not once they can send", async () => {
+    let reads = 0;
+    let settle!: () => void;
+    const recheck = () => {
+      reads += 1;
+      return new Promise<void>((_resolve, reject) => {
+        settle = () => reject(new Error("offline"));
+      });
+    };
+    const hook = await renderHook(
+      ({ blocked }: { blocked: boolean }) => useAccessRecheck(blocked, recheck),
+      { blocked: true },
+    );
+    const comeBack = () => act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(reads).toBe(0);
+    await comeBack();
+    await comeBack();
+    expect(reads).toBe(1);
+    // A failed read changes nothing, and the next return reads again.
+    await act(async () => settle());
+    await comeBack();
+    expect(reads).toBe(2);
+    await act(async () => settle());
+    await hook.rerender({ blocked: false });
+    await comeBack();
+    expect(reads).toBe(2);
+    await hook.unmount();
+  });
+});
+
 describe("every blocker is visible", () => {
   // Explained by their own surface: the upload chip, the personal access
   // card, the machine access notice, the picker's Connect state and the
@@ -297,6 +330,7 @@ describe("every blocker is visible", () => {
     "reconnecting",
   ]);
   const ALL: ComposerSendBlocker[] = [
+    "no_permission",
     "upload",
     "repository",
     "policy",
@@ -328,6 +362,29 @@ describe("every blocker is visible", () => {
       expect(notice?.message.length).toBeGreaterThan(0);
       expect(notice!.message.length).toBeLessThan(80);
     }
+  });
+
+  test("Try again answers the click for as long as the read takes", async () => {
+    const actions: string[] = [];
+    let settle!: () => void;
+    const container = await mount(
+      <ComposerSendBlockerNotice
+        blocker="model_catalog"
+        onAction={(action) => {
+          actions.push(action);
+          return new Promise<void>((resolve) => (settle = resolve));
+        }}
+      />,
+    );
+    const button = container.querySelector("button")!;
+    expect(button.textContent).toBe("Try again");
+    await act(async () => button.click());
+    await act(async () => button.click());
+    expect(actions).toEqual(["retry"]);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+    expect(button.textContent).toBe("Trying again…");
+    await act(async () => settle());
+    expect(button.textContent).toBe("Try again");
   });
 
   test("a host that explains a blocker itself hides the line", async () => {

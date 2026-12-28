@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 import {
+  appendSessionEventsForTurnAttempt,
   createDb,
   createSession,
   ensureManagedAccessForUser,
@@ -20,6 +21,7 @@ import {
   type DbClient,
 } from "../src";
 import { writerApplicationName } from "../src/application-name";
+import { deadlockCount, raceBehindRowLock } from "./helpers/lock-race";
 
 setDefaultTimeout(180_000);
 
@@ -427,6 +429,65 @@ describe("durable advisory work claims", () => {
     // The database-global xid clock is not a consecutive per-workspace counter.
     expect(await activityRevision(f.grant.workspaceId)).toBeGreaterThan(before);
   });
+
+  // Both writers lock the turn and attempt, then the claim, and update the
+  // session last, which writes the event cursor. A stream-delta append of the
+  // same turn holds the cursor while it waits for the turn.
+  for (const write of ["updating", "releasing"] as const) {
+    test(`${write} a claim does not deadlock with a delta append of the same turn`, async () => {
+      if (!shared || !client) return;
+      const db = client.db;
+      const f = await fixture();
+      const attempt = await seedAttempt({
+        accountId: f.grant.accountId,
+        workspaceId: f.grant.workspaceId,
+        sessionId: f.session.id,
+        initiatorSubjectId: f.ownerSubjectId,
+      });
+      const { claim } = await upsertWorkClaim(
+        db,
+        claimInput(attempt, { operationId: crypto.randomUUID(), expectedRevision: 0 }),
+      );
+      const before = await deadlockCount(shared.admin);
+      const [written, appended] = await raceBehindRowLock(shared.admin, {
+        hold: async (holder) =>
+          await holder`select 1 from session_work_claims where id = ${claim.id} for update`,
+        first: async () =>
+          write === "updating"
+            ? await upsertWorkClaim(
+                db,
+                claimInput(attempt, {
+                  operationId: crypto.randomUUID(),
+                  expectedRevision: 1,
+                  versionValue: "head-2",
+                }),
+              )
+            : await releaseWorkClaim(db, {
+                ...attemptClaims(attempt),
+                operationId: crypto.randomUUID(),
+                claimId: claim.id,
+                expectedRevision: 1,
+                reason: "completed",
+              }),
+        second: async () =>
+          await appendSessionEventsForTurnAttempt(
+            db,
+            attempt.workspaceId,
+            attempt.sessionId,
+            attempt.turnId,
+            attempt.executionGeneration,
+            attempt.attemptId,
+            [{ type: "agent.message.delta", payload: { text: "streamed delta" } }],
+          ),
+      });
+      expect(await deadlockCount(shared.admin)).toBe(before);
+      expect(written).toMatchObject({
+        ok: true,
+        value: { mutation: write === "updating" ? "updated" : "released" },
+      });
+      expect(appended).toMatchObject({ ok: true, value: { accepted: true } });
+    });
+  }
 
   test("replacement attempts replay the same logical-turn receipt while stale attempts fail closed", async () => {
     if (!shared || !client) return;

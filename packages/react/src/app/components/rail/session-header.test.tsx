@@ -910,6 +910,42 @@ describe("the calm workbench header", () => {
     }
   });
 
+  test("an account for the next message's provider never sits beside the last run's model", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      // The last run was on Claude, then on credits; the next message is on Codex.
+      for (const billingClass of ["claude_subscription", "opengeni_credits"] as const) {
+        await act(async () =>
+          root.render(
+            <SessionHeader
+              session={{ ...session, model: "claude/claude-opus-5-5" }}
+              ancestors={[]}
+              connectionState="live"
+              status="idle"
+              keyAuthRequired={false}
+              onForgetAccessKey={() => undefined}
+              inspectorOpen={false}
+              onToggleInspector={() => undefined}
+              onRename={async () => null}
+              onPin={async () => null}
+              billingClass={billingClass}
+              accountForNextModel
+              accountSlot={<button type="button" data-testid="account-control" />}
+            />,
+          ),
+        );
+        const account = container.querySelector("[data-session-header-account]");
+        expect(account?.querySelector('[data-testid="account-control"]')).toBeTruthy();
+        expect(account?.textContent).toBe("");
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   test("a Claude subscription chat without a catalog row still shows its account control", async () => {
     const container = document.createElement("div");
     document.body.append(container);

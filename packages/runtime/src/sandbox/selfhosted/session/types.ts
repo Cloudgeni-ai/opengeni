@@ -1,7 +1,9 @@
 import type { RemoteOperationObservation } from "../../op-correlation";
+import type { BoundedOutput } from "../../output-truncation";
 import type { ControlRpc } from "../control-rpc";
 import type { SelfhostedOpObserver } from "../op-observer";
 import type {
+  OpStreamBoundedOutput,
   OpStreamJournal,
   OpStreamOutputFrame,
   OpStreamOutputReceipt,
@@ -191,11 +193,16 @@ export interface SelfhostedSessionDeps {
     noWake?: boolean;
   }) => Promise<SelfhostedOperationAdmission | null>;
   /** The connection instance the agent is live on now, or null when that is
-   * unknown (no live connection). Asked only after a request fails, to tell
-   * an agent connection that was replaced (a new instance) from one briefly
-   * unreachable.
+   * unknown (no live connection). Asked after a request fails, and while one
+   * waits, to tell an agent connection that was replaced (a new instance) from
+   * one briefly unreachable.
    * Without it, the instance resolveOperationAdmission reports is used. */
   liveConnectionInstance?: () => Promise<string | null>;
+  /** The same answer for a request that still waits for its reply, asked every
+   * second. It may share one read among all requests waiting on the machine,
+   * but only a read that starts after it was asked.
+   * Without it, liveConnectionInstance is asked. */
+  waitingConnectionInstance?: () => Promise<string | null>;
   /** Durable session ownership transfer for model-facing exec that outlives its
    * bounded wait. Omitted for direct/Channel-A callers, which remain terminal. */
   adoptBackgroundCommand?: (
@@ -304,6 +311,9 @@ export interface SelfhostedExecResult {
   /** gh was blocked for this command: it carried the person's Your GitHub,
    *  but the runner has no gh proxy to act as them. */
   ghWithoutProxy?: boolean;
+  /** Set only for a caller that asked for a bounded output, instead of
+   *  `output`, `stdout` and `stderr`, which are then empty. */
+  boundedOutput?: OpStreamBoundedOutput;
 }
 
 /** The `exec` args the structural surface accepts (mirrors ChannelAExecArgs). */
@@ -330,8 +340,10 @@ export interface SelfhostedSessionState {
 /** Output observed for a foreground command an earlier attempt left running,
  *  and the last frame sequence kept per stream. */
 export type RetainedOpStreamOutput = {
-  stdout: string[];
-  stderr: string[];
+  /** Whole, unless the call shows a shortened output (`maxOutputTokens`). */
+  stdout: BoundedOutput;
+  stderr: BoundedOutput;
+  maxOutputTokens?: number | undefined;
   applied: { stdout: bigint; stderr: bigint };
   completed?: RemoteOperationObservation;
 };

@@ -7,6 +7,10 @@ import {
   hasCodexUsageLimitType,
   isCodexTransportError,
 } from "@opengeni/codex";
+import {
+  PROVIDER_SAFETY_REFUSAL_CODE,
+  type ProviderRefusal,
+} from "@opengeni/contracts/provider-refusal";
 import { errorMessage } from "@opengeni/contracts/values";
 import {
   ActiveSessionHistoryLimitExceededError,
@@ -25,8 +29,8 @@ import {
   type AnthropicRequestSize,
   AnthropicSchemaEnforcementError,
   AnthropicSizeRecoveryExhaustedError,
+  AnthropicStreamInterruptedError,
   CompactionProviderResponseError,
-  IncompleteChatCompletionError,
   type MaterializationVerificationDiagnostic,
   PROVIDER_QUOTA_EXHAUSTED_CODE,
   type ProviderQuotaScope,
@@ -41,11 +45,13 @@ import {
   isMcpTransportConnectivityError,
   isModalCommandStartOutcomeUnknownError,
   isModalTaskExecStartPreDispatchUnavailableError,
+  isModelWithoutProviderError,
   isProviderCommandObservationUnavailableError,
   isRoutingMutationOutcomeUnknownError,
   isRoutingMutationOutputRejectedError,
   isTransientModelProviderFailure,
   materializationVerificationDiagnostic,
+  providerInStreamError,
   providerQuotaExhaustedMessage,
 } from "@opengeni/runtime";
 import {
@@ -54,11 +60,13 @@ import {
 } from "@opengeni/runtime/mcp-network";
 import { isSandboxProviderError } from "@opengeni/runtime/sandbox";
 import {
+  XAI_STREAM_INTERRUPTED_CODE,
   XAI_SUBSCRIPTION_CLIENT_OUTDATED_CODE,
   classifyXaiSubscriptionClientOutdatedError,
   classifyXaiSubscriptionStreamIdleTimeoutError,
   classifyXaiSubscriptionStreamingTerminalError,
   isXaiSubscriptionHostedToolContinuationError,
+  isXaiSubscriptionStreamInterruptedError,
 } from "@opengeni/xai-subscription";
 import {
   RetainedAttachmentTransportLimitError,
@@ -75,12 +83,12 @@ import {
 import { findPersonalMachineAccessRequiredError } from "../machine-access";
 import type { ProviderCondition } from "../provider-recovery-copy";
 import { OBJECT_STORAGE_UNAVAILABLE_CODE } from "../provider-recovery-policy";
-import { withProviderStreamFailure } from "../provider-stream-failure";
+import { providerStreamErrorFacts, withProviderStreamFailure } from "../provider-stream-failure";
 import {
   MandatoryHistoryPersistenceError,
   type MandatoryHistoryPersistenceStage,
 } from "../quiescence";
-import { findRetainedAttachmentUnavailableError } from "./attachments";
+import { MessageFileUnavailableError, findRetainedAttachmentUnavailableError } from "./attachments";
 import {
   findInCauseChain,
   findPostgresDriverError,
@@ -95,6 +103,7 @@ import {
   isUnansweredCompactionProviderFailure,
 } from "./compaction";
 import {
+  FILE_UNAVAILABLE_CODE,
   POST_COMPACTION_CONTINUATION_EMPTY_CODE,
   RETAINED_ATTACHMENT_UNAVAILABLE_CODE,
   RETAINED_ATTACHMENT_UNREADABLE_CODE,
@@ -122,6 +131,7 @@ import {
   findSandboxOrganizationBoxLimitError,
   findSandboxServiceFailure,
   hasUncertainMutationOutcome,
+  runCredentialFilesNotRemovedFailure,
   sandboxProcessStartFailure,
   sandboxServiceFailurePayload,
   sandboxSetupAgentUnavailableFailure,
@@ -452,7 +462,8 @@ export function baseAgentRunFailurePayload(
   /**
    * Bounded provider `code` / `type` of a streamed Responses terminal that was
    * rejected without retry, so an unrecognized provider signal is diagnosable
-   * from the turn record. Structural identifiers only, never message content.
+   * from the turn record; or of a Chat Completions error event whose code or
+   * type made it retryable. Structural identifiers only, never message content.
    */
   providerErrorCode?: string;
   providerErrorType?: string;
@@ -474,6 +485,9 @@ export function baseAgentRunFailurePayload(
   }
   if (error instanceof RetainedAttachmentTransportLimitError) {
     return { error: error.message, code: "retained_attachment_transport_limit", retryable: false };
+  }
+  if (error instanceof MessageFileUnavailableError) {
+    return { error: error.message, code: FILE_UNAVAILABLE_CODE, retryable: false };
   }
   if (findInCauseChain(error, RetainedAttachmentUnreadableError)) {
     // Missing, changed or refused bytes: waiting can't help, and the history
@@ -546,13 +560,15 @@ export function baseAgentRunFailurePayload(
   if (setupAgentUnavailable) return setupAgentUnavailable;
   const processStart = sandboxProcessStartFailure(error);
   if (processStart) return processStart;
+  const credentialFiles = runCredentialFilesNotRemovedFailure(error);
+  if (credentialFiles) return credentialFiles;
   if (error instanceof AnthropicSizeRecoveryExhaustedError) {
     return { error: error.message, code: error.code, retryable: false };
   }
   if (error instanceof AnthropicProviderRejection) {
     return {
       error: error.message,
-      code: error.code === "content_policy_violation" ? "provider_safety_refusal" : error.code,
+      code: error.code === "content_policy_violation" ? PROVIDER_SAFETY_REFUSAL_CODE : error.code,
       retryable: false,
       ...(error.request_id ? { requestId: error.request_id } : {}),
     };
@@ -562,7 +578,7 @@ export function baseAgentRunFailurePayload(
     return {
       error:
         "The model provider blocked this request through its safety systems. Automatic retries stopped.",
-      code: "provider_safety_refusal",
+      code: PROVIDER_SAFETY_REFUSAL_CODE,
       retryable: false,
       detail: safetyRefusalDiagnostic,
     };
@@ -720,6 +736,16 @@ export function baseAgentRunFailurePayload(
       ...(xaiStreamTimeout.lastEventType ? { lastEventType: xaiStreamTimeout.lastEventType } : {}),
     };
   }
+  if (isXaiSubscriptionStreamInterruptedError(error)) {
+    // Upstream work may already have happened, as for the other streams that
+    // end without a terminal event.
+    return {
+      error: "The SuperGrok response was cut off before it finished.",
+      code: XAI_STREAM_INTERRUPTED_CODE,
+      retryable: false,
+      detail: "The SuperGrok response stream ended without a terminal response",
+    };
+  }
   if (isSessionEventPersistenceError(error)) {
     const { details } = error;
     return {
@@ -874,6 +900,16 @@ export function baseAgentRunFailurePayload(
       detail: streamIdle.message,
     };
   }
+  if (error instanceof AnthropicStreamInterruptedError && error.idleTimeoutMs !== undefined) {
+    return {
+      error: `The model provider stopped sending response data for ${Math.round(error.idleTimeoutMs / 1_000)}s. The same turn will retry after a short delay.`,
+      code: "provider_unavailable",
+      retryable: true,
+      timeoutClass: "idle_stream",
+      responseObserved: true,
+      detail: error.message,
+    };
+  }
   if (
     status === undefined &&
     isTransportTimeoutError(error, { matchSdkRequestTimeout: options.isCodexTurn !== true })
@@ -886,11 +922,6 @@ export function baseAgentRunFailurePayload(
       timeoutClass: "transport",
       detail: message,
     };
-  }
-  if (error instanceof IncompleteChatCompletionError) {
-    // No terminal evidence means upstream work may already have happened.
-    // Stop without executing the partial tools or authorizing another request.
-    return { error: error.message, code: error.code, retryable: false };
   }
   if (code === UNKNOWN_MODEL_FINISH_REASON_CODE) {
     return {
@@ -973,7 +1004,43 @@ export function baseAgentRunFailurePayload(
         responseObserved: false,
       };
     }
+    if (providerFailure?.evidence === "provider_code") {
+      // The provider's own error event named the fault. Keep what it said:
+      // attribution reads it when the retries run out.
+      const { providerErrorCode, providerErrorType } = providerStreamErrorFacts(
+        providerInStreamError(error),
+      );
+      return {
+        error: message,
+        code: "provider_unavailable",
+        retryable: true,
+        ...(providerErrorCode ? { providerErrorCode } : {}),
+        ...(providerErrorType ? { providerErrorType } : {}),
+      };
+    }
     return { error: message, code: "provider_unavailable", retryable: true };
   }
+  // OpenRouter found no provider serving the model. Retrying the same turn
+  // can't help, so say what does; its own text stays in `detail`. A tool's
+  // provider says nothing about the chat's model.
+  if (isModelWithoutProviderError(error) && !isFunctionToolProviderFailure(error)) {
+    return {
+      error:
+        "This model has no working provider right now. Choose another model, or try again later.",
+      code: "provider_request_rejected",
+      retryable: false,
+      detail: message,
+    };
+  }
   return { error: message };
+}
+
+/** The provider's own reason for a safety refusal, when it gave one. */
+export function providerRefusalReason(error: unknown): ProviderRefusal | null {
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth += 1) {
+    if (current instanceof AnthropicProviderRejection) return current.refusal;
+    current = current.cause;
+  }
+  return null;
 }

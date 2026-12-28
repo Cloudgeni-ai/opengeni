@@ -222,7 +222,14 @@ describe("inbox notifications", () => {
   });
 
   test("plans one-tap answers like the inbox", () => {
-    expect(notificationPlan(item({ kind: "approval" }), null).buttons.map((b) => b.label)).toEqual([
+    const labels = (approval: Partial<InboxItem>, options?: { approvable: boolean }) =>
+      notificationPlan(item({ kind: "approval", ...approval }), null, options).buttons.map(
+        (button) => button.label,
+      );
+    expect(labels({}, { approvable: true })).toEqual(["Approve", "Deny"]);
+    // Until it is known to reach nobody, an approval opens instead.
+    expect(labels({})).toEqual(["Open session", "Deny"]);
+    expect(labels({ serverQuestion: { kind: "form" } } as Partial<InboxItem>)).toEqual([
       "Approve",
       "Deny",
     ]);
@@ -326,8 +333,10 @@ describe("update feed", () => {
 
   test("reads the newest release's files, or a fixed feed as is", async () => {
     const requested: string[] = [];
-    const fakeFetch = (async (input: string | URL | Request) => {
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
       requested.push(String(input));
+      // Bounded: a lookup that never answers would stop every later check.
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
       return Response.json([
         { ref: "refs/tags/desktop-v0.1.0" },
         { ref: "refs/tags/desktop-v0.2.1" },

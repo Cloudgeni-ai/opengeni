@@ -258,6 +258,13 @@ export function nativeCallRecordingMark(
 
 export type NativeRealtimeCall = {
   phase: NativeCallPhase;
+  /**
+   * The voice service is busy and the call keeps trying by itself: say so
+   * instead of only that it connects (`phase` is `connecting`) or reconnects
+   * (`reconnecting`). `retryAt` is when the service said it has room again
+   * (epoch milliseconds), or null. `end()` cancels it. Null or absent otherwise.
+   */
+  busy?: { retryAt: number | null } | null | undefined;
   muted: boolean;
   speaker: boolean;
   route: NativeCallAudioRoute | null;
@@ -357,7 +364,6 @@ export function useNativeRealtimeCall(options: {
   const t = useOpenGeniText();
   const { realtime, call } = options;
   const [callId, setCallId] = useState<string | null>(null);
-  const [ending, setEnding] = useState(false);
   const [speaker, setSpeakerState] = useState(false);
   const [route, setRoute] = useState<NativeCallAudioRoute | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -397,7 +403,6 @@ export function useNativeRealtimeCall(options: {
       connectedRef.current = null;
       setCallId(null);
       setConnectedAt(null);
-      setEnding(false);
       setSpeakerState(false);
       setSystemCall(false);
       if (reported) await call?.endCall(id, reason).catch(() => undefined);
@@ -426,7 +431,6 @@ export function useNativeRealtimeCall(options: {
         connectedRef.current = null;
         setCallId(null);
         setConnectedAt(null);
-        setEnding(false);
         setSystemCall(false);
         void realtimeRef.current.stop().catch(() => undefined);
       } else if (event.type === "muteChanged") {
@@ -536,8 +540,9 @@ export function useNativeRealtimeCall(options: {
     const id = callIdRef.current;
     if (!id) return;
     endedRef.current = id;
-    setEnding(true);
-    await realtimeRef.current.stop().catch(() => undefined);
+    // Voice is off by the time `stop` returns. Telling the server may take
+    // longer, or fail without a network, and the call screen doesn't wait for it.
+    void realtimeRef.current.stop().catch(() => undefined);
     await finish("ended");
   }, [finish]);
 
@@ -617,7 +622,7 @@ export function useNativeRealtimeCall(options: {
     ? error
       ? "failed"
       : "idle"
-    : ending || status === "stopping"
+    : status === "stopping"
       ? "ending"
       : status === "active"
         ? "active"
@@ -627,6 +632,10 @@ export function useNativeRealtimeCall(options: {
 
   return {
     phase,
+    busy:
+      realtime.snapshot.busyRetry && (phase === "connecting" || phase === "reconnecting")
+        ? { retryAt: realtime.snapshot.busyRetry.retryAt }
+        : null,
     muted,
     speaker,
     route,

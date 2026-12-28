@@ -5,6 +5,7 @@ import {
   subscriptionCoreConnectionAllowlist,
   subscriptionCoreConnectionAllowsModel,
   type SubscriptionCoreServingConnection,
+  type SubscriptionCoreServingScope,
 } from "./subscription-core/catalog";
 import { SUBSCRIPTION_CORE_CLAUDE_PROVIDER } from "./subscription-core-claude-adapter";
 import type { SubscriptionCoreProvider } from "./subscription-core/provider";
@@ -59,7 +60,7 @@ export function allowlistUnion(connections: readonly SubscriptionCoreServingConn
  */
 export async function readSubscriptionCoreClaudeCatalogReadiness(
   db: Database,
-  input: { accountId: string; workspaceId: string; subjectId: string | null },
+  input: SubscriptionCoreServingScope,
 ): Promise<SubscriptionCoreClaudeCatalogReadiness> {
   const serving = await listSubscriptionCoreServingConnections(db, claudeBinding(), input);
   const ready = serving.length > 0;

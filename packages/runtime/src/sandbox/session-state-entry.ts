@@ -147,39 +147,6 @@ export async function restoredSandboxSessionStateFromEntry(
   return await deserializeSandboxSessionStateEnvelope(client as SandboxClient, entry.sessionState);
 }
 
-/**
- * Read the persisted /workspace snapshot archive off a lease envelope's
- * `sessionState` (sandbox-file-persistence). The reaper (persistDrainSnapshot)
- * folds the base64 archive — a Modal native snapshot-ref or a tar archive, the
- * exact bytes `session.persistWorkspace()` returned — at
- * `sessionState.workspaceArchive`. Cold-restore decodes it and replays it via
- * `session.hydrateWorkspace(archive)` on the freshly-created box so /workspace is
- * restored. Returns undefined when the envelope carries no archive (a box that
- * was never drain-persisted, or a non-persistence config that stored none).
- *
- * It is deliberately read SEPARATELY from deserializeSandboxSessionStateEnvelope:
- * the archive does NOT ride serializeSessionState (it originates at reaper time),
- * and the SDK's deserializeSessionState must NOT receive it (it is an opaque
- * runtime-level field, not provider state).
- */
-export function readWorkspaceArchiveFromEnvelopeSessionState(
-  sessionState: unknown,
-): Uint8Array | undefined {
-  if (!sessionState || typeof sessionState !== "object") {
-    return undefined;
-  }
-  const b64 = (sessionState as { workspaceArchive?: unknown }).workspaceArchive;
-  if (typeof b64 !== "string" || b64.length === 0) {
-    return undefined;
-  }
-  try {
-    const decoded = Buffer.from(b64, "base64");
-    return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
-  } catch {
-    return undefined;
-  }
-}
-
 /** Decode the Modal snapshot id out of a persisted base64 archive ref, or
  *  undefined when the archive is a tar payload or is unparseable. */
 export function decodeModalSnapshotId(archive: Uint8Array): string | undefined {

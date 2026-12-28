@@ -33,7 +33,7 @@ import {
   isModalTaskExecStartPreDispatchUnavailableError,
   isProviderCommandObservationUnavailableError,
   isRoutingMutationOutcomeUnknownError,
-  maxTurnsExceededRunState,
+  isMaxTurnsExceeded,
   toolCallCommandNotStartedCallIds,
 } from "@opengeni/runtime";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
@@ -57,7 +57,11 @@ import { recordCoreCodexRefusal } from "../codex-core-settlement";
 import { CodexCredentialLeaseLostError } from "../credential-leases";
 import { PROVIDER_OVERLOAD_RECOVERY_CODE } from "../errors";
 import { SANDBOX_CAPACITY_UNAVAILABLE_CODE } from "../errors/failure-codes";
-import { agentRunFailurePayload, agentRunRecoveryFailurePayload } from "../errors/failure-payload";
+import {
+  agentRunFailurePayload,
+  agentRunRecoveryFailurePayload,
+  providerRefusalReason,
+} from "../errors/failure-payload";
 import {
   automaticRecoveryUnavailableFailure,
   modelSocketFallbackRecoveryLimit,
@@ -292,7 +296,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       acknowledgeLostAttemptOwnership();
       control.activityStatus = "cancelled";
       control.turnMetricOutcome = "cancelled";
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "sandbox_setup_recovery_stale" });
     }
     acknowledgeRecoveryQuiescence();
     await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
@@ -395,7 +399,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         acknowledgeLostAttemptOwnership();
         control.activityStatus = "cancelled";
         control.turnMetricOutcome = "cancelled";
-        return claimedResult({ status: "cancelled" });
+        return claimedResult({
+          status: "cancelled",
+          exitReason: "sandbox_transition_recovery_stale",
+        });
       }
       acknowledgeRecoveryQuiescence();
       await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
@@ -471,7 +478,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       acknowledgeLostAttemptOwnership();
       control.activityStatus = "cancelled";
       control.turnMetricOutcome = "cancelled";
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "usage_custody_recovery_stale" });
     }
     if (recovery.action === "recovering") {
       acknowledgeRecoveryQuiescence();
@@ -505,7 +512,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         acknowledgeLostAttemptOwnership();
         control.activityStatus = "cancelled";
         control.turnMetricOutcome = "cancelled";
-        return claimedResult({ status: "cancelled" });
+        return claimedResult({ status: "cancelled", exitReason: "sandbox_route_recovery_stale" });
       }
       if (recovery.action !== "recovering") {
         throw new Error("Sandbox route transition could not recover the current turn");
@@ -557,7 +564,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         acknowledgeLostAttemptOwnership();
         control.activityStatus = "cancelled";
         control.turnMetricOutcome = "cancelled";
-        return claimedResult({ status: "cancelled" });
+        return claimedResult({
+          status: "cancelled",
+          exitReason: "sandbox_rotation_recovery_stale",
+        });
       }
       acknowledgeRecoveryQuiescence();
       await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
@@ -597,7 +607,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         acknowledgeLostAttemptOwnership();
         control.activityStatus = "cancelled";
         control.turnMetricOutcome = "cancelled";
-        return claimedResult({ status: "cancelled" });
+        return claimedResult({ status: "cancelled", exitReason: "worker_shutdown_recovery_stale" });
       }
       acknowledgeRecoveryQuiescence();
       await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
@@ -674,17 +684,14 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // The SDK's per-segment turn cap is a pacing valve, not a failure: end
   // the turn gracefully and idle the session so an active goal continues
   // via a synthesized continuation turn (or a user message resumes work).
-  // The run state captured at the cap keeps full conversation context for
-  // that resumption.
-  const maxTurns = maxTurnsExceededRunState(error);
-  if (maxTurns && eventing.publish && attempt.turnId && eventing.turnStartedPublished) {
+  // The durable history keeps the full conversation for that resumption.
+  if (
+    isMaxTurnsExceeded(error) &&
+    eventing.publish &&
+    attempt.turnId &&
+    eventing.turnStartedPublished
+  ) {
     await flushRuntimeBatcher();
-    // The SDK attaches the run state at the throw site; persisting it lets
-    // the continuation resume with this segment's full context. If capture
-    // ever fails, the continuation falls back to the previous snapshot --
-    // degraded context, flagged on the event, but still strictly better
-    // than a terminal failed session: the sandbox filesystem state
-    // persists independently and the agent re-derives from it.
     await historySink.reconcileConversationTruth();
     if (
       !(await eventing.settle!({
@@ -700,7 +707,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         activeTurnId: null,
       }))
     ) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "max_turns_settlement_refused" });
     }
     control.turnMetricOutcome = "completed";
     await recordUsageEvent(db, {
@@ -858,7 +865,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       acknowledgeLostAttemptOwnership();
       control.activityStatus = "cancelled";
       control.turnMetricOutcome = "cancelled";
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "lease_lost_recovery_stale" });
     }
     acknowledgeRecoveryQuiescence();
     await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
@@ -1020,7 +1027,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       acknowledgeLostAttemptOwnership();
       control.activityStatus = "cancelled";
       control.turnMetricOutcome = "cancelled";
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "lease_busy_recovery_stale" });
     }
     if (recovery.action === "recovering") {
       acknowledgeRecoveryQuiescence();
@@ -1073,7 +1080,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         activeTurnId: null,
       }))
     ) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({
+        status: "cancelled",
+        exitReason: "subscription_failure_settlement_refused",
+      });
     }
     control.turnMetricOutcome = "failed";
     control.activityStatus = "idle";
@@ -1107,7 +1117,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         activeTurnId: null,
       }))
     ) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({
+        status: "cancelled",
+        exitReason: "provider_failure_settlement_refused",
+      });
     }
     control.turnMetricOutcome = "failed";
     control.activityStatus = "idle";
@@ -1165,7 +1178,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         suppressGoalContinuation: true,
       }))
     ) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({
+        status: "cancelled",
+        exitReason: "protocol_value_settlement_refused",
+      });
     }
     control.turnMetricOutcome = "failed";
     control.activityStatus = "idle";
@@ -1234,7 +1250,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
             },
       ))
     ) {
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "budget_settlement_refused" });
     }
     control.turnMetricOutcome = "completed";
     await recordUsageEvent(db, {
@@ -1289,11 +1305,6 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       historySink.providerArtifactCandidates,
       providerTurn.lastCodexRequestOpaqueArtifacts,
     );
-    const rejectedRunStateId =
-      historySink.providerArtifactCandidates.runStateId &&
-      providerTurn.lastCodexRequestOpaqueArtifacts.length > 0
-        ? historySink.providerArtifactCandidates.runStateId
-        : undefined;
     const recovery = await requestTurnRecovery(db, input.workspaceId, {
       sessionId: input.sessionId,
       turnId: attempt.turnId,
@@ -1306,7 +1317,6 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       },
       providerArtifactInvalidation: {
         historyItemIds: rejectedHistoryItemIds,
-        ...(rejectedRunStateId ? { runStateId: rejectedRunStateId } : {}),
         reason: encryptedArtifactRejection.kind,
       },
     });
@@ -1314,7 +1324,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       acknowledgeLostAttemptOwnership();
       control.activityStatus = "cancelled";
       control.turnMetricOutcome = "cancelled";
-      return claimedResult({ status: "cancelled" });
+      return claimedResult({ status: "cancelled", exitReason: "provider_artifact_recovery_stale" });
     }
     if (recovery.action === "recovering") {
       acknowledgeRecoveryQuiescence();
@@ -1538,7 +1548,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
           acknowledgeLostAttemptOwnership();
           control.activityStatus = "cancelled";
           control.turnMetricOutcome = "cancelled";
-          return claimedResult({ status: "cancelled" });
+          return claimedResult({
+            status: "cancelled",
+            exitReason: "sandbox_setup_exhausted_recovery_stale",
+          });
         }
         acknowledgeRecoveryQuiescence();
         await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
@@ -1597,7 +1610,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
           acknowledgeLostAttemptOwnership();
           control.activityStatus = "cancelled";
           control.turnMetricOutcome = "cancelled";
-          return claimedResult({ status: "cancelled" });
+          return claimedResult({ status: "cancelled", exitReason: "provider_recovery_stale" });
         }
         acknowledgeRecoveryQuiescence();
         await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
@@ -1757,19 +1770,22 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   if (attempt.triggerType === "session.context.compaction.requested") {
     return await settleFailedCompactionCheckpoint(deps, error, failure.code, notStartedToolCallIds);
   }
+  // For the person reading the chat, so it isn't part of the event's payload.
+  const providerRefusal = providerRefusalReason(error);
   if (
     !(await eventing.settle!({
       events: [
         { type: "turn.failed", payload: failure },
         { type: "session.status.changed", payload: { status: "failed" } },
       ],
+      ...(providerRefusal ? { providerRefusal } : {}),
       turnStatus: "failed",
       sessionStatus: "failed",
       activeTurnId: null,
       ...(notStartedToolCallIds.length > 0 ? { notStartedToolCallIds } : {}),
     }))
   ) {
-    return claimedResult({ status: "cancelled" });
+    return claimedResult({ status: "cancelled", exitReason: "turn_failure_settlement_refused" });
   }
   control.turnMetricOutcome = "failed";
   // The common failure path ends here: runAgentTurn marks the session

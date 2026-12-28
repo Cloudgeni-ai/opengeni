@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as RuntimePosture from "../packages/db/src/runtime-posture";
+import { ensureCommitBlobs } from "./ci/git-blobs";
 
 export type RuntimePostureBaseline = {
   schemaVersion: 1;
@@ -118,10 +119,12 @@ if (import.meta.main) {
   const root = process.cwd();
   let alreadyPinned = false;
   try {
-    execFileSync("git", ["cat-file", "-e", `${base}:scripts/runtime-posture-baseline.json`], {
-      cwd: root,
-      stdio: "ignore",
-    });
+    // Resolves the path in the base's tree, without reading its contents.
+    execFileSync(
+      "git",
+      ["rev-parse", "--verify", "--quiet", `${base}:scripts/runtime-posture-baseline.json`],
+      { cwd: root, stdio: "ignore" },
+    );
     alreadyPinned = true;
   } catch {
     // The one bootstrap PR is the only base without a pin.
@@ -166,6 +169,7 @@ export const RUNTIME_POSTURE_SOURCES = [
 
 /** The runtime posture sources as one commit has them. */
 export function readRuntimePostureSources(root: string, commit: string) {
+  ensureCommitBlobs(root, commit, RUNTIME_POSTURE_SOURCES);
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
   return git("ls-tree", "-r", "--name-only", commit, "--", ...RUNTIME_POSTURE_SOURCES)
@@ -213,6 +217,7 @@ export async function materializeRuntimePostureBaseline(root: string, sourceComm
   if (!/^[a-f0-9]{40}$/.test(sourceCommit)) throw new Error("Baseline must be a full commit SHA");
   const directory = await mkdtemp(join(tmpdir(), "opengeni-previous-release-"));
   try {
+    ensureCommitBlobs(root, sourceCommit);
     const archive = Bun.spawn(["git", "archive", "--format=tar", sourceCommit], {
       cwd: root,
       stdout: "pipe",

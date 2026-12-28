@@ -14,6 +14,11 @@ export type SessionRlsActorContext = {
   subjectId: string;
   /** Host-verified personal file ownership, never a request-supplied subject. */
   privateFileOwnerSubjectId?: string | null;
+  /**
+   * That owner lost access to the workspace: new files stay theirs, but none of
+   * their private files can be read by id or listed (`fileReadableById`).
+   */
+  privateFilesUnreadable?: boolean;
   initiatingHumanSubjectId?: string | null;
   /** Root reconstructed from a verified live agent attempt, never page input. */
   agentRootSessionId?: string | null;
@@ -47,6 +52,11 @@ export function currentSessionRlsActorContext(): Readonly<SessionRlsActorContext
   return sessionRlsActorContext.getStore();
 }
 
+/** Whether the ambient actor's private files may be made but not read. */
+export function currentPrivateFilesUnreadable(): boolean {
+  return sessionRlsActorContext.getStore()?.privateFilesUnreadable === true;
+}
+
 /**
  * Runs `fn` with no session RLS actor, so its reads see the tenant as the
  * system does (private chats included). Only for narrow reads whose result is
@@ -72,6 +82,7 @@ export function currentSessionRlsActorIdentityKey(): string | null {
     actor.subjectId,
     actor.initiatingHumanSubjectId ?? null,
     actor.privateFileOwnerSubjectId ?? null,
+    actor.privateFilesUnreadable ?? false,
     actor.sessionAttachmentReadAccess ?? null,
     actor.agentRootSessionId ?? null,
     siteViewerRlsContext.getStore() ?? null,

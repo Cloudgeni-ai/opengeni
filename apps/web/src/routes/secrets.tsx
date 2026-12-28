@@ -225,6 +225,8 @@ export function SecretsRoute({
   const can = (permission: string) => hasWorkspacePermission(access, workspaceId, permission);
   const canList = can("secrets:list");
   const canWrite = can("secrets:write");
+  // One's own private vaults; `secrets:write` includes it.
+  const canWriteOwn = can("secrets:personal");
   // Viewers can see that an item exists, never its value; the item says
   // whether this person may also see values (canReveal).
   const canUse = can("secrets:use");
@@ -511,7 +513,7 @@ export function SecretsRoute({
       );
     }
   } else if (!vaultId) {
-    if (view === "new" && canList && canWrite) {
+    if (view === "new" && canList && canWriteOwn) {
       page = (
         <NewVaultPage
           canCreateWorkspace={canWriteWorkspace}
@@ -583,7 +585,7 @@ export function SecretsRoute({
           connections={connections}
           connectionsLoading={connectionList.loading}
           canList={canList}
-          canCreate={canWrite}
+          canCreate={canWriteOwn}
           canConnect={canWrite}
           capabilityOff={capabilityOff}
           agentSettingsHref={agentSettingsHref}
@@ -700,6 +702,19 @@ export function SecretsRoute({
           openItem: (item) => openItem(vault.id, item.id),
           rename: () => setRenaming(true),
           editAvailability: () => openVault(vault.id, { view: "availability" }),
+          takeNewSecrets: (takesNewSecrets) => {
+            void api
+              .updateVault(vault.id, { expectedGeneration: vault.generation, takesNewSecrets })
+              .then(async () => {
+                await vaults.refresh();
+                toast.success(
+                  takesNewSecrets
+                    ? `Your agents now save new secrets in ${vault.name}`
+                    : "Your agents now save new secrets in Private",
+                );
+              })
+              .catch((error: unknown) => toast.error(vaultError(error).message));
+          },
           sync: async () => {
             await attempt(() => api.syncVault(vault.id), sourceHome(vault));
             await vaults.refresh();
@@ -740,6 +755,9 @@ export function SecretsRoute({
             : disconnectVaults.length === 1
               ? `${disconnectVaults[0]!.name} is unlinked, and agents here stop using its items.`
               : `Its ${disconnectVaults.length} vaults are unlinked (${disconnectVaults.map((each) => each.name).join(", ")}), and agents here stop using their items.`,
+          ...(disconnectVaults.some((each) => each.takesNewSecrets)
+            ? ["Your agents save new secrets in Private again."]
+            : []),
           `Opengeni forgets ${connection ? PROVIDERS[connection.provider].credential : "its access"}.`,
           `Nothing is deleted in ${connectionHome ?? "the password manager"}. You can connect it again later.`,
         ]}
@@ -785,6 +803,9 @@ export function SecretsRoute({
             ? unlinks
               ? [
                   "Agents here stop using its items.",
+                  ...(vault.takesNewSecrets
+                    ? ["Your agents save new secrets in Private again."]
+                    : []),
                   `Nothing is deleted in ${vaultHome}.`,
                   "You can link it again later.",
                 ]

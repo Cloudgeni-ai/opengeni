@@ -7,6 +7,7 @@ import {
   type SessionActivityDatabase,
 } from "./database";
 import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth/interventions";
+import { capacityWaitNoticeWithdrawal } from "./capacity-wait-attention";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
 import { requestSessionBackgroundCommandCancellationsInTransaction } from "./session-background-commands/cancellation";
@@ -116,7 +117,9 @@ async function restoreToAnotherPersonsDraft(
 }
 
 /** Pending machine input a Stop retires instead of holding: each one
- * continues the stopped work and would be stale on the next turn. */
+ * continues the stopped work and would be stale on the next turn. That a
+ * decision card closed by itself is no wait of the stopped work: the agent
+ * still has to hear it, so that one is held. */
 const STOP_RETIRED_UPDATE_KINDS = [
   "agent_steer_instruction",
   "goal_continuation",
@@ -265,6 +268,13 @@ export async function stopSessionWorkstreamInTransaction(
      * `StopNeedsConfirmationError` with the counts.
      */
     expectOnlyReply?: boolean;
+    /**
+     * A newer scheduled run takes over from the stopped turns. Their "waiting
+     * for capacity" notices stay open for it (`withdrawReplacedRunWaitNotice`),
+     * and their `turn.cancelled` isn't marked as the running turn's end, which
+     * an API from before PR 9402 would announce as a stop in Slack.
+     */
+    replacedByNewerRun?: boolean;
     /** Request-scoped callers bound the control prefix wait. */
     controlLockTimeoutMs?: number;
   },
@@ -535,6 +545,7 @@ export async function stopSessionWorkstreamInTransaction(
         ),
         eq(schema.sessionSystemUpdates.state, "pending"),
         inArray(schema.sessionSystemUpdates.kind, [...STOP_RETIRED_UPDATE_KINDS]),
+        sql`${schema.sessionSystemUpdates.payload} -> 'decisionCard' is null`,
       ),
     )
     .returning({
@@ -691,10 +702,24 @@ export async function stopSessionWorkstreamInTransaction(
         type: "turn.cancelled",
         turnId: turn.id,
         turnGeneration: turn.executionGeneration,
-        ...association,
+        ...(input.replacedByNewerRun ? {} : association),
         payload: { reason: SESSION_STOPPED_REASON, operationId: reserved.receipt.id },
         occurredAt: now,
       });
+      // A stopped reply that waited for capacity will not be answered later.
+      const waitNotice = input.replacedByNewerRun
+        ? null
+        : capacityWaitNoticeWithdrawal(turn.metadata);
+      if (waitNotice) {
+        values.push({
+          accountId: session.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: session.id,
+          sequence: ++sequence,
+          ...waitNotice,
+          occurredAt: now,
+        });
+      }
     }
     const queueVersion = Number(session.queueVersion) + 1;
     for (const { turn, operation } of sessionWithdrawnQueued) {

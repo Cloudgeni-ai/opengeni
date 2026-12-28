@@ -188,7 +188,7 @@ describe("first-send reveal and message footer edges in Chromium", () => {
   function expectEdges(edges: Edge[]): void {
     const byText = (prefix: string) => edges.find((edge) => edge.text.startsWith(prefix))!;
     const shortUser = byText("ok");
-    const answer = byText("You answered");
+    const answer = byText("Answered");
     const agent = byText("Done.");
     const wideUser = byText("A longer message");
     const rowRight = wideUser.content[1];

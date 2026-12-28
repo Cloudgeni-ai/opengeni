@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { createElement, type ReactNode } from "react";
+import type { PendingApproval } from "@opengeni/react/session";
 import Yoga, {
   Align,
   Edge,
@@ -177,9 +178,9 @@ const attachmentsPath = new URL("../src/timeline/message-attachments.tsx", impor
 mock.module(attachmentsPath, () => ({ NativeMessageAttachments: () => null }));
 
 const { NativeSessionScreen } = await import("../src/timeline/session-screen");
-const { NativeKeyboardFrameProvider, keyboardLiftMargin } =
+const { KeyboardLiftColumn, NativeKeyboardFrameProvider, keyboardLiftMargin } =
   await import("../src/timeline/keyboard-frame");
-const { composerRestingBottom } = await import("../src/timeline/composer");
+const { SessionComposer, composerRestingBottom } = await import("../src/timeline/composer");
 const { useSessionControl } = await import("../../react/src/hooks/use-session-control");
 
 // ---------------------------------------------------------------- layout ---
@@ -257,7 +258,13 @@ function measureText(element: Element, style: Style) {
 }
 
 type Box = { top: number; bottom: number; height: number };
-function layOutTree(root: Element, width: number, height: number): Map<Element, Box> {
+function layOutTree(
+  root: Element,
+  width: number,
+  height: number,
+  /** Restyles laid-out nodes for a second layout, as Reanimated does without a render. */
+  restyle?: (nodeOf: (element: Element) => YogaNode) => void,
+): Map<Element, Box> {
   // React Native lays out with Yoga's classic errata.
   const config = Yoga.Config.create();
   config.setErrata(Errata.Classic);
@@ -280,6 +287,10 @@ function layOutTree(root: Element, width: number, height: number): Map<Element, 
   };
   const yogaRoot = build(root, -1);
   yogaRoot.calculateLayout(width, height);
+  if (restyle) {
+    restyle((element) => laid.find((entry) => entry.element === element)!.node);
+    yogaRoot.calculateLayout(width, height);
+  }
   const boxes = new Map<Element, Box>();
   const offsets: number[] = [];
   for (const { node, element, parent } of laid) {
@@ -312,7 +323,10 @@ const session = {
 };
 const noop = async () => {};
 
-function Screen(props: { keyboardBottomOffset?: number }) {
+function Screen(props: {
+  keyboardBottomOffset?: number;
+  approvals?: PendingApproval[] | undefined;
+}) {
   const control = useSessionControl("session-a", {
     client: client as never,
     workspaceId: "workspace-a",
@@ -326,7 +340,7 @@ function Screen(props: { keyboardBottomOffset?: number }) {
     timeline: [],
     timelineGroups: [],
     connectionState: "live",
-    sessionStatus: "idle",
+    sessionStatus: props.approvals ? "requires_action" : "idle",
     initialLoading: false,
     hasOlder: false,
     loadingOlder: false,
@@ -353,7 +367,7 @@ function Screen(props: { keyboardBottomOffset?: number }) {
       optimisticMessages: [],
     },
     attachments: { pickImages: noop, addFiles: noop, attachments: [] },
-    approvals: [],
+    approvals: props.approvals ?? [],
     control,
     humanInput: { requests: [], respondingRequestId: null, respond: noop },
     goal: { goal: null },
@@ -392,14 +406,14 @@ afterEach(async () => {
  * points of the window. A host screen that ends `offset` points above the
  * window's bottom (a tab bar) is that much shorter.
  */
-async function layOut(keyboard: number, offset = 0) {
+async function layOut(keyboard: number, offset = 0, approvals?: PendingApproval[]) {
   const frame = { height: { value: keyboard } };
   const View = host("view");
   const rendered = await renderComponent(
     <NativeKeyboardFrameProvider value={frame as never}>
       <View style={{ width: WINDOW.width, height: WINDOW.height - offset }}>
         <View style={{ height: HEADER }} />
-        <Screen keyboardBottomOffset={offset} />
+        <Screen keyboardBottomOffset={offset} approvals={approvals} />
       </View>
     </NativeKeyboardFrameProvider>,
   );
@@ -414,9 +428,12 @@ async function layOut(keyboard: number, offset = 0) {
   };
   const field = rendered.container.querySelector('[data-kind="input"]');
   const timeline = rendered.container.querySelector('[data-testid="timeline"]');
-  // The composer's dock follows the conversation in their shared column.
-  const dock = timeline?.nextElementSibling;
+  // The composer's dock follows the conversation in their shared column,
+  // at the bottom of a box as tall as the room.
+  const dock = timeline?.nextElementSibling?.firstElementChild;
   const surface = field?.closest('[data-kind="view"][data-style*="borderRadius"]') ?? field;
+  // What the composer's `above` slot shows, right over the surface.
+  const above = surface?.previousElementSibling;
   const label = (name: string) =>
     box(rendered.container.querySelector(`[data-kind="button"][aria-label="${name}"]`));
   return {
@@ -425,6 +442,7 @@ async function layOut(keyboard: number, offset = 0) {
     timeline: box(timeline),
     dock: box(dock),
     surface: box(surface),
+    above: box(above),
     controls: [label("Attach files"), label("Dictate"), label("Model")],
   };
 }
@@ -467,6 +485,79 @@ describe("chat screen with the keyboard", () => {
       expect(screen.surface.bottom).toBeCloseTo(Math.min(resting, screen.keyboardTop - 8), 0);
       await unmount?.();
       unmount = null;
+    }
+  });
+
+  test("a waiting approval has its room over the composer before anything is measured", async () => {
+    // Nothing here reports a layout: this is the first commit, and a device
+    // may paint it before a second one that depends on a measured height.
+    const waiting = await layOut(0, 0, [
+      { id: "call-1", name: "mail__send_message", arguments: {} } as PendingApproval,
+    ]);
+    expect(waiting.above.height).toBeGreaterThan(0);
+    expect(waiting.surface.top - waiting.above.bottom).toBeCloseTo(8, 0);
+    expect(waiting.above.top - waiting.dock.top).toBeCloseTo(6, 0);
+    await unmount?.();
+    unmount = null;
+    // Nothing waiting: no room, and the composer stands where it did.
+    const idle = await layOut(0);
+    expect(idle.dock.top).toBeCloseTo(idle.surface.top, 0);
+    expect(idle.surface).toEqual(waiting.surface);
+  });
+
+  test("a tall card over the composer fits the room again as the keyboard moves, without a render", async () => {
+    // Reanimated moves the column's bottom on the UI thread: Yoga lays the
+    // tree out again with no other change to it.
+    const View = host("view");
+    const rendered = await renderComponent(
+      <KeyboardLiftColumn
+        frame={{ height: { value: 0 } } as never}
+        restingBottom={30}
+        keyboardBottomOffset={0}
+        style={{ flex: 1 }}
+      >
+        <SessionComposer
+          floating
+          liftWithKeyboard={false}
+          value=""
+          onChangeText={() => {}}
+          onSend={() => {}}
+          canSend={false}
+          above={
+            <View testID="card" style={{ flexShrink: 1, minHeight: 0 }}>
+              <View style={{ height: 1200 }} />
+            </View>
+          }
+        />
+      </KeyboardLiftColumn>,
+    );
+    unmount = rendered.unmount;
+    await flush();
+    const column = rendered.container.firstElementChild!;
+    const cardAt = (keyboard: number[]) => {
+      const root = document.createElement("div");
+      root.dataset.style = JSON.stringify({ height: WINDOW.height });
+      root.append(column.cloneNode(true));
+      const at = (selector: string) => root.querySelector(selector)!;
+      const boxes = layOutTree(root, WINDOW.width, WINDOW.height, (nodeOf) => {
+        for (const height of keyboard) {
+          nodeOf(root.firstElementChild!).setMargin(Edge.Bottom, height);
+          if (height !== keyboard.at(-1)) nodeOf(root).calculateLayout(WINDOW.width, WINDOW.height);
+        }
+      });
+      const box = boxes.get(at('[data-testid="card"]'))!;
+      return { ...box, field: boxes.get(at('[data-kind="input"]'))!.bottom };
+    };
+    const resting = cardAt([0]);
+    expect(resting.top).toBeGreaterThanOrEqual(0);
+    for (const steps of [[306], [40, 150, 306], [306, 120], [306, 0]]) {
+      const moved = cardAt(steps);
+      const keyboard = steps.at(-1)!;
+      // The card gives up exactly the keyboard's height; its top stays put
+      // under the header and the field rides on the keyboard.
+      expect(moved.top).toBeCloseTo(resting.top, 0);
+      expect(moved.height).toBeCloseTo(resting.height - keyboard, 0);
+      expect(moved.field).toBeCloseTo(resting.field - keyboard, 0);
     }
   });
 

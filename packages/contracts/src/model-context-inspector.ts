@@ -7,7 +7,6 @@ import {
 } from "./agent-config/capability-descriptions";
 
 export const MODEL_CONTEXT_SNAPSHOT_VERSION = 1 as const;
-export const MODEL_CONTEXT_INSTRUCTIONS_MAX_UTF8_BYTES = 8 * 1024 * 1024;
 export const MODEL_CONTEXT_SNAPSHOT_MAX_UTF8_BYTES = 16 * 1024 * 1024;
 export const MODEL_CONTEXT_LAYER_MAX_COUNT = 16;
 export const MODEL_CONTEXT_TOOL_MAX_COUNT = 2_048;

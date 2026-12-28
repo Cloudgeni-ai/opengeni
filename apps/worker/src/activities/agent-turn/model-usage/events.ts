@@ -27,7 +27,11 @@ export type TurnEventPublisher = (
 /** Issues progress receipts in order without waiting for them (turn-event-lane.ts). */
 export type TurnBackgroundEventPublisher = (
   events: Parameters<TurnEventPublisher>[0],
-  options?: { measureDelivery?: <T>(work: () => Promise<T>) => Promise<T> },
+  options?: {
+    measureDelivery?: <T>(work: () => Promise<T>) => Promise<T>;
+    /** Only shows startup progress: it may wait a moment to share an append. */
+    startupReceipt?: boolean;
+  },
 ) => void;
 
 /** A startup progress receipt nothing reads back before the first model
@@ -41,7 +45,11 @@ export async function publishStartupProgress(
   events: Parameters<TurnEventPublisher>[0],
 ): Promise<void> {
   if (eventing.publishInBackground) {
-    eventing.publishInBackground(events);
+    const observedAt = new Date();
+    eventing.publishInBackground(
+      events.map((event) => ({ ...event, occurredAt: event.occurredAt ?? observedAt })),
+      { startupReceipt: true },
+    );
     return;
   }
   await eventing.publish!(events);

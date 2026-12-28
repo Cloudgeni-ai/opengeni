@@ -13,7 +13,6 @@ import type { RunAgentTurnResult } from "../types";
 import type { CodexCredentialFailure } from "./errors/codex-credentials";
 import type { TurnFailureDeps } from "./failure-settlement/deps";
 import {
-  coreFailoverDisposition,
   failOverCoreSubscriptionTurn,
   SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT,
   type CoreFailoverBinding,
@@ -23,14 +22,6 @@ import type { CodexSubscriptionCoreTurn } from "./turn-context";
 
 /** The shared per-turn refusal bound, under its M3 name. */
 export const SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT = SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT;
-
-/** Pure bound: fail over while under the limit, stop at it. */
-export function coreCodexFailoverDisposition(
-  refusals: number | null,
-  limit: number = SUBSCRIPTION_CORE_CODEX_TURN_REFUSAL_LIMIT,
-): "failover" | "exhausted" | "unrecorded" {
-  return coreFailoverDisposition(refusals, limit);
-}
 
 const CODEX_CORE_FAILOVER: CoreFailoverBinding = {
   displayName: "Codex",

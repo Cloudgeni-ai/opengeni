@@ -38,6 +38,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { ScriptedModel, assistantMessage } from "@opengeni/testing/scripted-model";
 import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
+import { RunningTurnChecks } from "../src/activities/running-turn-checks";
 import { createActivityTestHarness } from "../src/activities";
 import { createRunAgentTurnActivity, TURN_CLAIM_STALL_MS } from "../src/activities/agent-turn/run";
 
@@ -218,6 +219,45 @@ test("a turn heartbeats while its claim waits, before the claim finishes", async
     (at) => at > admissionStartedAt && at < admissionStartedAt + 1_600,
   );
   expect(duringAdmission.length).toBeGreaterThanOrEqual(2);
+});
+
+test("a running turn's heartbeat and Steer watch both use the worker's shared check", async () => {
+  const ctx = await startSession("offline-model");
+  const attemptId = crypto.randomUUID();
+  const realWatch = RunningTurnChecks.prototype.watch;
+  const watched = { ended: 0, mayHaveSteer: 0, closed: 0 };
+  const watch = spyOn(RunningTurnChecks.prototype, "watch").mockImplementation(function (
+    this: RunningTurnChecks,
+    turn,
+    listener,
+  ) {
+    expect(turn).toMatchObject({
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      attemptId,
+    });
+    if (listener.onEnded) watched.ended += 1;
+    if (listener.onMayHaveSteer) watched.mayHaveSteer += 1;
+    const check = realWatch.call(this, turn, listener);
+    return {
+      ...check,
+      close: () => {
+        watched.closed += 1;
+        check.close();
+      },
+    };
+  });
+  try {
+    const { activities } = slowClaimHarness(0);
+    const result = await asyncLocalStorage.run(
+      activityContext(new AbortController().signal, () => {}),
+      () => activities.runAgentTurn(turnInput(ctx, attemptId)),
+    );
+    expect(result.status).toBe("idle");
+    expect(watched).toEqual({ ended: 1, mayHaveSteer: 1, closed: 2 });
+  } finally {
+    watch.mockRestore();
+  }
 });
 
 test("a turn heartbeats while a new worker's services start", async () => {

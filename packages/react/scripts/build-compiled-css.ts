@@ -48,6 +48,8 @@ const input = `@layer theme, base, components, utilities;
 @source not "../src/components/artifacts/visualization-assets";
 @source not "../src/components/artifacts/visualization-assets.gen.ts";
 @source not "../src/components/artifacts/visualization-icons.gen.ts";
+@source not "../src/decision-card-html.ts";
+@source not "../src/testing/decision-cards-html-fixture.ts";
 @source not inline("blur collapse filter lowercase ring");
 `;
 

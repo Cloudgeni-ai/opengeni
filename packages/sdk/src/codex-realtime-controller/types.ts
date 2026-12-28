@@ -28,6 +28,7 @@ import type {
   PrepareSessionRealtimeConnectionRequest,
   PrepareSessionRealtimeConnectionResponse,
   RealtimeVoiceSettings,
+  ReleaseSessionRealtimeConnectionRequest,
   RenewSessionRealtimeRequest,
   SessionRealtimeMode,
   SessionRealtimeModel,
@@ -50,6 +51,7 @@ export type CodexRealtimeControllerStatus =
   | "idle"
   | "starting"
   | "active"
+  /** Not reported any more: a hung-up call is `idle` at once. Custom controllers may. */
   | "stopping"
   | "recovering"
   | "lost_owner"
@@ -116,6 +118,20 @@ export type CodexRealtimeControllerSnapshot = {
    * next start. A custom controller that leaves this out words its own `error`.
    */
   failureCode?: CodexRealtimeFailureCode | null;
+  /**
+   * Set while the voice service refuses the call because it is busy and the
+   * controller keeps trying by itself. It stays set from the first refusal,
+   * through the waits and the tries, until the call connects, is stopped or
+   * gives up (then `status` is `error` with `failureCode: "rate_limited"`). A
+   * host that draws its own call button says so while it is set, and offers
+   * `stop()` as the way to cancel. `reconnecting` is true for a call that was
+   * already under way and lost its connection, false for one that has not
+   * started yet. `retryAt` is when the service said it has room again (epoch
+   * milliseconds), for showing about how long is left; the next try follows
+   * within a few seconds of it. It is null when the service didn't say, and
+   * moves when a later try is refused with a new time. Null or absent otherwise.
+   */
+  busyRetry?: { reconnecting: boolean; retryAt: number | null } | null;
   /**
    * Live video on the call: whether the caller can share it now (the model
    * takes video and the connection negotiated it) and what they share.
@@ -193,6 +209,17 @@ export type CodexRealtimeControllerClient = {
     connectionId: string,
     request: ActivateCodexRealtimeConnectionRequest,
     options?: { signal?: AbortSignal | undefined },
+  ): Promise<SessionRealtimeMutationResponse>;
+  /**
+   * Close a planned replacement that was accepted but never used. Optional:
+   * without it, the server closes it at the next connection or the end.
+   */
+  releaseSessionRealtimeConnection?(
+    workspaceId: string,
+    sessionId: string,
+    realtimeId: string,
+    connectionId: string,
+    request: ReleaseSessionRealtimeConnectionRequest,
   ): Promise<SessionRealtimeMutationResponse>;
   syncSessionRealtimeLedger(
     workspaceId: string,
@@ -306,6 +333,12 @@ export type RealtimeControllerTransportStarter = (input: {
   voiceSettings?: RealtimeVoiceSettings | undefined;
   signal: AbortSignal;
   media: MediaStream;
+  /**
+   * Connect without sending `media` until the controller calls the session's
+   * `setMicrophoneTrack`. Only asked of a transport whose sessions have both
+   * `drain` and `setMicrophoneTrack`, for a planned replacement.
+   */
+  holdMicrophone?: boolean | undefined;
   onEventsCreated(events: RTCDataChannel): void;
   onAudibleOutputState(state: CodexRealtimeAudibleOutputState): void;
   onMicrophoneEnded(): void;
@@ -334,7 +367,8 @@ export type CodexRealtimeController = {
   subscribe(listener: (snapshot: CodexRealtimeControllerSnapshot) => void): () => void;
   /**
    * Start a call. Resolves once voice is live, or without connecting when
-   * `stop()` ended the start first: a cancelled start is not a failure.
+   * `stop()` ended the start first (a cancelled start is not a failure) or the
+   * voice service is busy and the call keeps trying (`snapshot().busyRetry`).
    */
   start(): Promise<void>;
   observeLifecycle(lifecycle: SessionRealtimeLifecycleProjection | null): Promise<void>;
@@ -352,6 +386,13 @@ export type CodexRealtimeController = {
    * `snapshot().video.available`.
    */
   setVideoSource?(source: RealtimeVideoSource | null): Promise<void>;
+  /**
+   * Hang up. By the time this returns, the microphone is released, the sound
+   * is off and `snapshot()` shows the call ended, whatever the network does;
+   * nothing but a new `start()` brings a call back. The last words and the end
+   * reach the server in the background, with new tries. The promise settles
+   * after the first try and never rejects, so there is no need to wait for it.
+   */
   stop(): Promise<void>;
   /** Close browser resources but retain owner proof for truthful reload recovery. */
   close(): void;
@@ -366,9 +407,24 @@ export type Preparation = {
 };
 
 export type ConnectionRuntime = {
+  /** When it became the session in use. */
+  activatedAt: number;
+  /** Since when it has worked without a break: when it came into use, or healed. */
+  worksSince: number;
+  /** It has broken or died, and is counted as such. */
+  lost: boolean;
   generation: number;
   transport: CodexRealtimeWebrtcSession;
   bridge: CodexRealtimeV3Bridge;
+  /**
+   * When a planned replacement no longer waits for a quiet moment (ms, `now`);
+   * null until the first one is due.
+   */
+  replaceBy: number | null;
+  /** Whether the path is healthy and the session on it is still open. */
+  connected(): boolean;
+  /** The session was asked to close and did not confirm it in time. */
+  closeUnconfirmed?: boolean;
   /** Watches the live call for silent audio; absent where stats are unavailable. */
   audioFlow: RealtimeAudioFlowWatch | null;
 };

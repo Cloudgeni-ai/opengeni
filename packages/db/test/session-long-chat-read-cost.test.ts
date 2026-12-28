@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import type { PromptCacheRequestFingerprint } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import {
   bootstrapWorkspace,
@@ -130,6 +131,8 @@ async function longChat(input: { started: boolean; otherRows: number }) {
 /** Rows fetched from a table and index probes on `sessions` (the row policy). */
 async function work(table: string): Promise<{ rows: number; policyProbes: number }> {
   await client.db.execute(sql`select pg_stat_force_next_flush()`);
+  // The admin connection seeds and deletes rows between measurements; its counts must not land in the next one.
+  await shared.admin`select pg_stat_force_next_flush()`;
   await Bun.sleep(50);
   const stats = await shared.admin<{ relname: string; rows: string; probes: string }[]>`
     select relname, (coalesce(idx_tup_fetch, 0) + seq_tup_read)::text as rows,
@@ -139,14 +142,24 @@ async function work(table: string): Promise<{ rows: number; policyProbes: number
   return { rows: Number(of(table).rows), policyProbes: Number(of("sessions").probes) };
 }
 
-/** Work per run of a read repeated on one connection. */
-async function costPerRun(table: string, read: () => Promise<void>) {
-  const before = await work(table);
-  for (let run = 0; run < RUNS; run += 1) await read();
-  const after = await work(table);
+/** Work per run of a read repeated on one connection; `prepare` runs before each read, uncounted. */
+async function costPerRun(
+  table: string,
+  read: () => Promise<void>,
+  prepare: () => Promise<void> = async () => {},
+) {
+  const total = { rows: 0, policyProbes: 0 };
+  for (let run = 0; run < RUNS; run += 1) {
+    await prepare();
+    const before = await work(table);
+    await read();
+    const after = await work(table);
+    total.rows += after.rows - before.rows;
+    total.policyProbes += after.policyProbes - before.policyProbes;
+  }
   return {
-    rows: (after.rows - before.rows) / RUNS,
-    policyProbes: (after.policyProbes - before.policyProbes) / RUNS,
+    rows: total.rows / RUNS,
+    policyProbes: total.policyProbes / RUNS,
   };
 }
 
@@ -261,6 +274,14 @@ test("recording a call after a model switch does not read the earlier model's ca
   }
   await shared.admin`analyze model_call_facts`;
   let at = start + (earlier + 10) * 1000;
+  // Every call sends the same request, so nothing about it explains a miss.
+  const request: PromptCacheRequestFingerprint = {
+    v: 1,
+    tools: "a".repeat(16),
+    system: "b".repeat(16),
+    items: 1,
+    history: [[1, "c".repeat(16)]],
+  };
   const record = async (cachedTokens = 199_000) => {
     at += 1000;
     const fact = await recordModelCallFact(client.db, {
@@ -277,24 +298,30 @@ test("recording a call after a model switch does not read the earlier model's ca
       inputTokens: 200_000,
       cachedTokens,
       occurredAt: new Date(at),
-      promptCache: {},
+      promptCache: { request },
     });
     return fact.promptCacheDiagnostics?.warmMiss;
   };
   // The model's first call has no predecessor to stop at.
-  const first = await costPerRun("model_call_facts", async () => {
-    await shared.admin`delete from model_call_facts
-      where session_id = ${chat.sessionId} and model = 'later-model'`;
-    expect(await record()).toBeUndefined();
-  });
+  const first = await costPerRun(
+    "model_call_facts",
+    async () => {
+      expect(await record()).toBeUndefined();
+    },
+    async () => {
+      await shared.admin`delete from model_call_facts
+        where session_id = ${chat.sessionId} and model = 'later-model'`;
+    },
+  );
   expect(first.rows).toBeLessThan(50);
   const next = await costPerRun("model_call_facts", async () => {
     expect(await record()).toBeUndefined();
   });
   expect(next.rows).toBeLessThan(50);
-  // An unexplained partial miss also compares with the model's first call.
+  // An unexplained partial miss also compares with the model's first call, and
+  // only that read can tell that the call got no more than the shared prefix.
   const miss = await costPerRun("model_call_facts", async () => {
-    expect(await record(100_000)).toBeDefined();
+    expect((await record(100_000))?.class).toBe("shared_prefix_only");
     expect(await record()).toBeUndefined();
   });
   expect(miss.rows).toBeLessThan(50);

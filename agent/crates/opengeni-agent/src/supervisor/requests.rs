@@ -381,7 +381,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                 let compute = link.compute.is_some();
                 let client = client.clone();
                 let receipt = crate::rpc_replay::current();
-                tokio::spawn(crate::rpc_replay::scope(receipt, async move {
+                let renewal = tokio::spawn(crate::rpc_replay::scope(receipt, async move {
                     let renewed = if compute {
                         Err(RenewNowError::Unsupported)
                     } else {
@@ -392,6 +392,9 @@ impl<P: Platform + 'static> Supervisor<P> {
                     // Adopting the renewed file restarts this link; send first.
                     let _ = client.flush().await;
                 }));
+                rpc_tasks.spawn(async move {
+                    let _ = renewal.await;
+                });
             }
             Route::Work(class) => {
                 let client = client.clone();

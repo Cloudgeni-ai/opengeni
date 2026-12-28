@@ -22,6 +22,11 @@ export const platformServiceFields = {
   // LISTEN needs a session-pinned connection. Direct deployments reuse the
   // ordinary URL; transaction poolers supply this separate direct endpoint.
   databaseNotificationUrl: z.string().optional(),
+  // A transaction pooler in front of databaseUrl: `postgres://host:port`, with
+  // `?sslmode=require` when the pooler serves TLS. The login, password and
+  // database stay those of OPENGENI_DATABASE_URL. See
+  // settings/database-pooler.ts and docs/deployment.md ("Connection pooler").
+  databasePoolerUrl: z.string().optional(),
   // API application pool only. Managed auth owns its separate pool; readiness
   // reuses the application handle. Keep the historical default for existing
   // deployments and let operators budget this per process with replica counts.
@@ -39,8 +44,11 @@ export const platformServiceFields = {
   // runtime can arm (2^31 - 1 ms); a longer one would fire after 1 ms.
   databasePoolIdleTimeoutSeconds: z.coerce.number().int().nonnegative().max(2_147_483).optional(),
   databasePoolMaxLifetimeSeconds: z.coerce.number().int().nonnegative().max(2_147_483).optional(),
+  // The main database pool of each worker process, control and turn. A turn's
+  // claim reads on four connections at once, so a smaller pool makes it wait.
+  workerDatabasePoolMax: z.coerce.number().int().positive().default(10),
   // Worker main pool connections kept open between turns (pinged before the
-  // idle timeout). Unset → 4 for the turn worker, 0 for the control worker.
+  // idle timeout). Unset → 8 for the turn worker, 0 for the control worker.
   workerDatabaseWarmConnections: z.coerce.number().int().nonnegative().max(100).optional(),
   // Scheduled-run start pacing per organization (docs/scheduled-task-
   // access.md, "Start pacing"). Unset → 2000 ms spacing, 60000 ms cap; a

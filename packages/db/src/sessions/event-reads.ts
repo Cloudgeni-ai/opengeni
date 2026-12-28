@@ -14,6 +14,7 @@ import {
   withRlsContext,
   withWorkspaceRls,
   withWorkspaceSubjectRls,
+  readInWorkspace,
 } from "../database";
 import { runIdempotentPersistenceTransaction } from "../persistence-errors";
 import { lockWorkspaceInferenceControl } from "../session-control/workspace-lock";
@@ -26,7 +27,7 @@ export async function getSessionEvent(
   workspaceId: string,
   eventId: string,
 ): Promise<SessionEvent | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+  return await readInWorkspace(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
       .select()
       .from(schema.sessionEvents)

@@ -38,6 +38,7 @@ import { saveRetainedArtifact } from "../../lib/retained-artifact-download";
 import { toast } from "../../lib/toast";
 import { LoadingPanel } from "../common";
 import { ArtifactFullWindowBar, ArtifactFullWindowDialog } from "./artifact-full-view";
+import { AppAvatar } from "./app-avatar";
 import { ArtifactTypeIcon } from "./artifact-page-chrome";
 import {
   cachedRetainedArtifactLoader,
@@ -280,7 +281,14 @@ export function ArtifactViewer({
         >
           <XIcon aria-hidden="true" />
         </Button>
-        <ArtifactTypeIcon kind={item.kind} className="size-4 shrink-0 text-og-fg-subtle" />
+        <AppAvatar
+          app={item}
+          workspaceId={workspaceId}
+          size="sm"
+          fallback={
+            <ArtifactTypeIcon kind={item.kind} className="size-4 shrink-0 text-og-fg-subtle" />
+          }
+        />
         <Dialog.Title className="min-w-0 flex-1 truncate text-sm font-medium">
           {item.title}
         </Dialog.Title>

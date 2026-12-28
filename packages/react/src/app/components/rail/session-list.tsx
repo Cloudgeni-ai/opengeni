@@ -162,7 +162,6 @@ export function SessionList() {
     merged,
     tree,
     branches,
-    rail,
     context,
     listHintsAvailable,
     dirtyScopes,

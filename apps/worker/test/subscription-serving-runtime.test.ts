@@ -214,6 +214,7 @@ test.each(["holder", null, "at-limit"])(
   async (holderId) => {
     setup();
     const order: string[] = [];
+    const parked: unknown[] = [];
     const lease = { holderId };
     const workflowId = "serving-fixture";
     const expectedHolder =
@@ -226,6 +227,10 @@ test.each(["holder", null, "at-limit"])(
       recoverHealth: async () => {},
       adopt: () => {
         throw new Error("must not adopt proposed target");
+      },
+      park: async (_deps: unknown, wait: unknown) => {
+        parked.push(wait);
+        return { exit: { status: "waiting_capacity" } };
       },
     } as unknown as CoreTurnPlacementProvider;
     spies.push(spyOn(registry, "servingTurnProviders").mockReturnValue([provider]));
@@ -242,6 +247,7 @@ test.each(["holder", null, "at-limit"])(
             connectionId,
             reasoningLevel: "high",
             switch: "failover_same_provider",
+            candidateProviders: ["codex", "claude"],
           } as never;
         },
       ),
@@ -289,14 +295,15 @@ test.each(["holder", null, "at-limit"])(
       },
     });
     if (holderId === "at-limit") {
-      await expect(result).rejects.toMatchObject({
-        payload: {
-          code: "subscription_failover_exhausted",
-          retryable: false,
-          failoverSteps: 4,
-          maxFailoverSteps: 4,
-        },
-      });
+      // No further switch is allowed: the turn waits for the model it runs on.
+      expect(await result).toEqual({ exit: { status: "waiting_capacity" } });
+      expect(parked).toEqual([
+        expect.objectContaining({
+          kind: "wait",
+          reason: "no_eligible_capacity",
+          candidateProviders: ["codex", "claude"],
+        }),
+      ]);
       expect(order).toEqual(["placement committed", "lease released"]);
       return;
     }

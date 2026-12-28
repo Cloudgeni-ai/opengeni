@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { GMAIL_REST_MCP_BRIDGE_ADAPTER, GmailRestMcpServer } from "../src/gmail-rest-mcp";
+import { PrefixedMcpServer } from "../src/mcp/prefixed-mcp-server";
 import {
   GMAIL_REST_MCP_BRIDGE_DESCRIPTOR,
   GMAIL_REST_MCP_TOOLS,
@@ -365,6 +366,86 @@ describe("Gmail REST MCP adapter", () => {
     expect(resolves).toBe(1);
     expect(requests).toBe(1);
     expect(providerAuthorizations).toBe(1);
+  });
+
+  const expiredToken = () =>
+    Response.json(
+      { error: { status: "UNAUTHENTICATED" } },
+      {
+        status: 401,
+        headers: {
+          "www-authenticate": 'Bearer realm="https://accounts.google.com/", error="invalid_token"',
+        },
+      },
+    );
+
+  test("sends a change once more after Google clearly refused its expired token", async () => {
+    const refreshes: boolean[] = [];
+    const sent: Array<{ token: string; body: string }> = [];
+    const gmail = server({
+      resolveCredential: async ({ forceRefresh }) => {
+        refreshes.push(forceRefresh === true);
+        return {
+          status: "ok",
+          headers: { authorization: forceRefresh ? "Bearer fresh" : "Bearer expired" },
+          connectionId: "conn_1",
+        };
+      },
+      fetchImpl: async (_input, init) => {
+        const token = new Headers(init?.headers).get("authorization")!;
+        sent.push({ token, body: String(init?.body) });
+        return token === "Bearer fresh" ? Response.json({ id: "message-1" }) : expiredToken();
+      },
+    });
+    const result = (await gmail.callToolResult("send_message", {
+      to: ["user@example.com"],
+      body: "x",
+    })) as { isError?: boolean };
+    expect(result.isError).not.toBe(true);
+    expect(refreshes).toEqual([false, true]);
+    expect(sent.map(({ token }) => token)).toEqual(["Bearer expired", "Bearer fresh"]);
+    expect(sent[1]!.body).toBe(sent[0]!.body);
+  });
+
+  test("a change stays uncertain when renewing its sign-in does not help", async () => {
+    for (const renewal of ["refused", "failed", "auth_needed", "proxy"] as const) {
+      let requests = 0;
+      const gmail = server({
+        resolveCredential: async ({ forceRefresh }) => {
+          if (forceRefresh && renewal === "failed") throw new Error("refresh failed");
+          if (forceRefresh && renewal === "auth_needed")
+            return {
+              status: "auth_needed",
+              reason: "expired",
+              providerDomain: "gmailmcp.googleapis.com",
+            };
+          return {
+            status: "ok",
+            headers: { authorization: "Bearer token" },
+            connectionId: "conn_1",
+            ...(renewal === "proxy"
+              ? {
+                  proxy: {
+                    kind: "nango_proxy" as const,
+                    baseUrl: "https://nango.example.test",
+                    integrationKey: "gmail",
+                    providerConfigKey: "google-mail",
+                    nangoConnectionId: "nango-connection",
+                  },
+                }
+              : {}),
+          };
+        },
+        fetchImpl: async () => {
+          requests += 1;
+          return expiredToken();
+        },
+      });
+      await expect(
+        gmail.callToolResult("send_message", { to: ["user@example.com"], body: "x" }),
+      ).rejects.toMatchObject({ code: 40_102, connectorActionOutcome: "uncertain" });
+      expect(requests).toBe(renewal === "refused" ? 2 : 1);
+    }
   });
 
   test("recoverable Trash uses the ordinary governed label operation", async () => {
@@ -840,6 +921,44 @@ describe("Gmail REST MCP adapter", () => {
 });
 
 describe("Gmail bridge grant needs", () => {
+  test("knows which listed tools the account lacks access for, as last read", async () => {
+    const readonly = "https://www.googleapis.com/auth/gmail.readonly";
+    const compose = "https://www.googleapis.com/auth/gmail.compose";
+    let grantedScopes: string[] | undefined = [readonly];
+    let requests = 0;
+    const gmail = server({
+      fetchImpl: async () => {
+        requests += 1;
+        return Response.json({ labels: [] });
+      },
+      resolveCredential: async () => ({
+        status: "ok" as const,
+        headers: { authorization: "Bearer gmail-token" },
+        connectionId: "conn_1",
+        ...(grantedScopes ? { grantedScopes } : {}),
+      }),
+    });
+    const listed = new PrefixedMcpServer(gmail, "gmail");
+    await listed.connect();
+    const names = (await listed.listTools()).map((tool) => tool.name);
+    const lacking = () => names.filter((name) => listed.missingToolAccess(name) === "can_allow");
+    const send = names.find((name) => name.endsWith("send_message"))!;
+    const draft = names.find((name) => name.endsWith("create_draft"))!;
+    const search = names.find((name) => name.endsWith("search_messages"))!;
+    expect(lacking()).toEqual(expect.arrayContaining([send, draft]));
+    expect(lacking()).not.toContain(search);
+    expect(listed.missingToolAccess("unknown")).toBeUndefined();
+    expect(requests).toBe(0);
+    // The person allows it; the account's next use reads that.
+    grantedScopes = [readonly, compose];
+    await gmail.callToolResult("list_labels", {});
+    expect(lacking()).not.toContain(send);
+    // A host-supplied credential that reports no grants says nothing.
+    grantedScopes = undefined;
+    await gmail.callToolResult("list_labels", {});
+    expect(lacking()).toEqual([]);
+  });
+
   test("names the access a tool lacks from the recorded grants, without the provider", () => {
     const need = GMAIL_REST_MCP_BRIDGE_ADAPTER.toolScopeNeed!;
     const readonly = "https://www.googleapis.com/auth/gmail.readonly";

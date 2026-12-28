@@ -10,6 +10,7 @@ import {
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { withWorkspaceRls, type Database } from "./database";
 import * as schema from "./schema";
+import { deterministicUuid } from "./deterministic-uuid";
 
 export type MemorySlackPublicationActor = {
   kind: "human" | "agent" | "service";
@@ -656,14 +657,6 @@ function bounded(value: string, maxBytes: number, label: string) {
     throw new Error(`${label} is invalid`);
   }
   return trimmed;
-}
-
-function deterministicUuid(value: string) {
-  const bytes = createHash("sha256").update(value).digest().subarray(0, 16);
-  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function record(value: unknown): Record<string, unknown> | null {

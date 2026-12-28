@@ -1,3 +1,8 @@
+import {
+  CLAUDE_REFUSAL_MESSAGE,
+  readProviderRefusal,
+  type ProviderRefusal,
+} from "@opengeni/contracts/provider-refusal";
 import { type ClaudeNativeModelProfile, claudeNativeModelProfile } from "@opengeni/config";
 import type { Json } from "./values";
 
@@ -24,6 +29,18 @@ export class AnthropicSchemaEnforcementError extends AnthropicProtocolError {
   override readonly code = "anthropic_schema_enforcement_failed";
   constructor(diagnostic: { detail?: string; requestId?: string } = {}) {
     super("Claude could not produce output that matches the requested schema", diagnostic);
+  }
+}
+
+/**
+ * Claude stopped with `model_context_window_exceeded`: the input fit, but the
+ * answer reached the end of the context window. It is cut short like any
+ * unfinished response; a smaller context lets it finish.
+ */
+export class AnthropicContextWindowError extends AnthropicProtocolError {
+  override readonly code = "context_length_exceeded";
+  constructor(diagnostic: { detail?: string; requestId?: string } = {}) {
+    super("Claude reached the end of its context window before finishing", diagnostic);
   }
 }
 
@@ -82,6 +99,20 @@ export function anthropicThinkingIsProgressUpdate(signature: string): boolean {
  */
 export class AnthropicStreamInterruptedError extends Error {
   readonly code = "anthropic_stream_interrupted";
+  /** Set when the stream went silent: how long it waited for data. */
+  readonly idleTimeoutMs: number | undefined;
+  constructor(message: string, silence: { idleTimeoutMs?: number } = {}) {
+    super(message);
+    this.idleTimeoutMs = silence.idleTimeoutMs;
+  }
+}
+
+/** Whether Claude's own error text says the request exceeds the model's context window. */
+export function isClaudeContextOverflow(detail: unknown): boolean {
+  return (
+    typeof detail === "string" &&
+    /prompt is too long|context_length_exceeded|exceeds.*context window/i.test(detail)
+  );
 }
 
 /**
@@ -100,6 +131,8 @@ export const BEDROCK_UNAUTHENTICATED =
 /** Closed provider rejections carry authored copy, never arbitrary response text. */
 export class AnthropicProviderRejection extends Error {
   readonly name = "AnthropicProviderRejection";
+  /** Claude's own category and explanation for a refusal, when it gave any. */
+  declare readonly refusal: ProviderRefusal | null;
   constructor(
     readonly code:
       | "anthropic_model_access_suspended"
@@ -116,6 +149,7 @@ export class AnthropicProviderRejection extends Error {
      * `credentials` when it refused the AWS credentials rather than the model.
      */
     bedrock: false | "denied" | "credentials" = false,
+    refusal: ProviderRefusal | null = null,
   ) {
     super(
       bedrock && code === "anthropic_permission_denied"
@@ -127,10 +161,26 @@ export class AnthropicProviderRejection extends Error {
             ? `Claude suspended access to this model for the connected account until ${suspendedUntil.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}. Try again after that time.`
             : "Claude suspended access to this model for the connected account. Signing in again will not lift this restriction."
           : code === "content_policy_violation"
-            ? "Claude blocked this request through its safety systems. Automatic retries stopped."
+            ? CLAUDE_REFUSAL_MESSAGE
             : "Claude denied this request (HTTP 403). Check the connected account's permissions.",
     );
+    // Claude's words about the request: kept off generic error serialization.
+    Object.defineProperty(this, "refusal", { value: refusal, enumerable: false });
   }
+}
+
+/** The rejection for a response Claude ended with `stop_reason: "refusal"`. */
+export function claudeRefusal(message: Json, requestId?: string): AnthropicProviderRejection {
+  return new AnthropicProviderRejection(
+    "content_policy_violation",
+    200,
+    requestId,
+    undefined,
+    {},
+    false,
+    false,
+    readProviderRefusal(message.stop_details),
+  );
 }
 
 function suspensionDeadline(error: Json): string | undefined {

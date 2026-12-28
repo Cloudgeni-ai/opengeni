@@ -8,7 +8,11 @@ import {
   EDITABLE_ARTIFACT_SERIALIZED_COMMIT_VERSION,
   decodeEditableArtifactSerializedCommit,
 } from "@opengeni/contracts/editable-artifact-serialized-commit";
-import { EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES } from "@opengeni/contracts/editable-artifacts";
+import {
+  EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES,
+  type EditableArtifactImportFormulaValues,
+  parseEditableArtifactImportFormulaValues,
+} from "@opengeni/contracts/editable-artifacts";
 import { createHash } from "node:crypto";
 import { parseFrontier, parseStableIdArray, validateActorKey, validateScope } from "./actors";
 import { EditableArtifactPersistenceError, corrupt } from "./errors";
@@ -23,6 +27,7 @@ import {
   isPlainRecord,
   iso,
   readNativeReceiptBytes,
+  isImportLeftOutKind,
   safeInteger,
   serializedModality,
   validateBoundedText,
@@ -258,6 +263,36 @@ export function committedTransactionFromRow(
   });
 }
 
+/**
+ * The stored notice: the kinds of content left out, then at most one object with the cells whose
+ * formula the copy does not hold. Servers that only know kinds skip the object.
+ */
+export function importNoticeColumn(
+  source: Readonly<{
+    leftOut?: readonly string[];
+    formulaValues?: EditableArtifactImportFormulaValues;
+  }> | null,
+): readonly unknown[] | null {
+  const { leftOut = [], formulaValues } = source ?? {};
+  const notice = [...leftOut, ...(formulaValues ? [{ formulaValues }] : [])];
+  return notice.length > 0 ? notice : null;
+}
+
+function importNotice(
+  value: unknown,
+): Pick<PersistedEditableArtifact, "importLeftOut" | "importFormulaValues"> {
+  // A notice never keeps its artifact from opening: unreadable entries are skipped.
+  const entries: unknown[] = Array.isArray(value) ? value : [];
+  const kinds = entries.filter(isImportLeftOutKind).slice(0, 32);
+  const formulaValues = parseEditableArtifactImportFormulaValues(
+    entries.filter(isPlainRecord).find((entry) => "formulaValues" in entry)?.formulaValues,
+  );
+  return {
+    ...(kinds.length > 0 ? { importLeftOut: Object.freeze(kinds) } : {}),
+    ...(formulaValues ? { importFormulaValues: formulaValues } : {}),
+  };
+}
+
 export function artifactFromRow(row: ArtifactRow): PersistedEditableArtifact {
   if (!["spreadsheet", "presentation", "document"].includes(row.modality)) {
     throw corrupt("Stored artifact modality is invalid");
@@ -280,6 +315,7 @@ export function artifactFromRow(row: ArtifactRow): PersistedEditableArtifact {
     currentSnapshotId: row.current_snapshot_id
       ? validateStableId(row.current_snapshot_id, "current snapshot id")
       : null,
+    ...importNotice(row.import_left_out),
     createdAt: iso(row.created_at, "artifact creation time"),
     updatedAt: iso(row.updated_at, "artifact update time"),
   } as const;

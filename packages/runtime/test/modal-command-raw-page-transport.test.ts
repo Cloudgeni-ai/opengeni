@@ -11,7 +11,10 @@ import {
   ModalCommandRouterWire,
   modalRouterWire,
 } from "../src/sandbox/providers/modal-command-router-wire";
-import { reduceModalRawOutputPage } from "../src/sandbox/providers/modal-command-raw-page";
+import {
+  collectModalRawOutputPage,
+  type ModalRawOutputPage,
+} from "../src/sandbox/providers/modal-command-raw-page";
 
 const definition = (method: string, input: string, output: string, streaming = false) => ({
   path: `/modal.task_command_router.TaskCommandRouter/${method}`,
@@ -40,6 +43,11 @@ function cursor(): ModalRouterProviderCommand {
       stderr: { byteOffset: 0, utf8Remainder: "", eof: false, exitCode: null },
     },
   };
+}
+
+/** The output of a page: what its raw bytes decode to from the cursor they were read at. */
+function decoded(raw: ModalRawOutputPage) {
+  return collectModalRawOutputPage(raw.expected, raw.streams, raw.exit).output;
 }
 
 async function until(predicate: () => boolean, description: string) {
@@ -265,13 +273,13 @@ test("real authenticated native read exposes bytes and exactly preserves decoded
   expect(raw.exit).toEqual({ source: "router_poll", code: 0 });
   expect(Buffer.from(raw.streams.stdout.bytes)).toEqual(f.stdout);
   expect(Buffer.from(raw.streams.stderr.bytes)).toEqual(f.stderr);
-  const reduced = reduceModalRawOutputPage(raw, expected);
+  const reduced = decoded(raw);
   expect(reduced.chunks.map((chunk) => chunk.text)).toEqual(["A€�", "diagnostic\n"]);
   expect(await f.control.read(expected, 1_000)).toEqual(reduced);
   const calls = f.requests.length;
   const retained = await f.control.readRaw(raw.command, 1_000);
   expect(retained.exit).toEqual({ source: "retained_terminal", code: 0 });
-  expect(reduceModalRawOutputPage(retained, raw.command).chunks).toEqual([]);
+  expect(decoded(retained).chunks).toEqual([]);
   expect(f.requests.length).toBe(calls);
   expect(expected).toEqual(cursor());
   await f.drained();
@@ -287,12 +295,10 @@ test("native quiet partial page retains split UTF-8 and the same independent rea
   expect(first.command.streams.stdout.byteOffset).toBe(2);
   expect(first.command.streams.stdout.utf8Remainder).toBe("4oI=");
   expect(first.command.streams.stderr.eof).toBe(true);
-  expect(reduceModalRawOutputPage(first, expected).exitCode).toBeNull();
+  expect(decoded(first).exitCode).toBeNull();
   f.setTerminal();
   const second = await f.control.readRaw(first.command, 1_000);
-  expect(reduceModalRawOutputPage(second, first.command).chunks.map((chunk) => chunk.text)).toEqual(
-    ["€"],
-  );
+  expect(decoded(second).chunks.map((chunk) => chunk.text)).toEqual(["€"]);
   expect(second.command.streams.stdout.byteOffset).toBe(3);
   expect(
     f.requests
@@ -318,7 +324,7 @@ test("a poll answered before both streams reach EOF is re-polled within the same
   // One concurrent poll lost the race; the authoritative exit came from a
   // poll issued after both reads reached EOF.
   expect(f.stats().pollAfterReads).toEqual([false, true]);
-  const reduced = reduceModalRawOutputPage(raw, expected);
+  const reduced = decoded(raw);
   expect(reduced.exitCode).toBe(0);
   expect(reduced.command.streams.stdout).toMatchObject({ eof: true, exitCode: 0 });
   expect(reduced.command.streams.stderr).toMatchObject({ eof: true, exitCode: 0 });
@@ -337,7 +343,7 @@ test("EOF without a provider exit stays unknown and re-polls only within the rea
   expect(raw.streams.stderr.eof).toBe(true);
   // EOF alone is never exit proof.
   expect(raw.exit).toEqual({ source: "router_poll", code: null });
-  expect(reduceModalRawOutputPage(raw, expected).exitCode).toBeNull();
+  expect(decoded(raw).exitCode).toBeNull();
   expect(f.stats().polls).toBeGreaterThan(1);
   expect(elapsed).toBeLessThan(2_000);
   await f.drained();
@@ -384,7 +390,7 @@ test("native wire page bound is not EOF or consumed backlog", async () => {
   const raw = await f.control.readRaw(expected, 1_000);
   expect(raw.streams.stdout.bytes.byteLength).toBe(MODAL_ROUTER_READ_PAGE_BYTES);
   expect(raw.streams.stdout.eof).toBe(false);
-  const reduced = reduceModalRawOutputPage(raw, expected);
+  const reduced = decoded(raw);
   expect(reduced.command.streams.stdout.byteOffset).toBe(MODAL_ROUTER_READ_PAGE_BYTES);
   expect(reduced.exitCode).toBeNull();
   expect(reduced.providerExited).toBe(true);

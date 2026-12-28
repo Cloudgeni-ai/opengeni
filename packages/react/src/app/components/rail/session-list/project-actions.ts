@@ -186,7 +186,7 @@ export function useRailProjectActions({
               : undefined,
           );
         }
-        await refreshSessionPages();
+        await refreshSessionPages(null, [session.id, session.rootSessionId]);
       } finally {
         context.sessionChannelProjectionAuthority.finishMove(moveRequestOwner.current, moveRequest);
         const pending = pendingSessionFocus.current;

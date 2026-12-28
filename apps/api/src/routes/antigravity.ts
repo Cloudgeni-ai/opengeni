@@ -31,6 +31,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { connectOwnerStateFields } from "../connection-ownership";
+import { agentActingAsPersonBeforeGrantCheck } from "../http/acting-person";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 import { parseRequestBody } from "../http/request-body";
@@ -93,10 +94,16 @@ function pastedCode(input: string): { code: string; state?: string } | null {
   return /^[\x21-\x7e]+$/u.test(text) ? { code: text } : null;
 }
 
-async function owner(c: Context, deps: ApiRouteDeps, from: string) {
-  // A web redirect must return to the actual signed-in browser owner, not a
-  // bearer, service, acting agent or an anonymous holder of a forwarded URL.
-  const human = await managedCookieHuman(c, deps);
+/**
+ * The owner in their signed-in browser. Signing in needs exactly that, so the
+ * web redirect returns to them and not to a bearer, a service, an acting agent
+ * or an anonymous holder of a forwarded URL. The accounts they already
+ * connected are also managed by an agent acting as them.
+ */
+async function owner(c: Context, deps: ApiRouteDeps, from: string, step: "sign-in" | "manage") {
+  const human =
+    (await managedCookieHuman(c, deps)) ??
+    (step === "manage" ? agentActingAsPersonBeforeGrantCheck(c) : null);
   if (!human) throw new HTTPException(401, { message: "Sign in to connect your Google account" });
   const scope = await requirePrivateSubscriptionHuman(
     c,
@@ -125,9 +132,9 @@ function accountModels(deps: ApiRouteDeps, allowedModelIds: readonly string[] | 
 
 export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
   const path = "/v1/workspaces/:workspaceId/antigravity";
-  /** One of the signed-in person's own accounts, or 404. */
+  /** One of the person's own accounts, or 404. */
   const ownAccount = async (c: Context) => {
-    const scope = await owner(c, deps, c.req.param("workspaceId")!);
+    const scope = await owner(c, deps, c.req.param("workspaceId")!, "manage");
     const connectionId = c.req.param("accountId")!;
     const row = (await readAntigravityAccounts(deps.db, scope)).find(
       (candidate) => candidate.id === connectionId,
@@ -137,7 +144,7 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
   };
   app.get(`${path}/accounts`, async (c) => {
     requireEnabled(deps);
-    const scope = await owner(c, deps, c.req.param("workspaceId"));
+    const scope = await owner(c, deps, c.req.param("workspaceId"), "manage");
     const rows = await readAntigravityAccounts(deps.db, scope);
     const activeAccountId =
       rows.find(
@@ -193,7 +200,7 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
     requireEnabled(deps);
     requireSameOriginBrowserMutation(c, deps);
     const from = c.req.param("workspaceId");
-    const scope = await owner(c, deps, from);
+    const scope = await owner(c, deps, from, "sign-in");
     const { accountId } = parseRequestBody(
       AntigravityConnectStartRequest,
       await c.req.json().catch(() => null),
@@ -257,7 +264,7 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
       throw new HTTPException(400, { message: "Antigravity sign-in expired or is invalid" });
     const { reconnect } = claims;
     const checkOwner = async () => {
-      const scope = await owner(c, deps, from);
+      const scope = await owner(c, deps, from, "sign-in");
       if (
         scope.accountId !== claims.accountId ||
         scope.workspaceId !== claims.workspaceId ||

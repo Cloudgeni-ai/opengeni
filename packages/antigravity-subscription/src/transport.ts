@@ -20,7 +20,11 @@ import {
   type AntigravityQuotaWindow,
 } from "./quota";
 import { antigravityRequest } from "./request";
-import { antigravityResponse } from "./response";
+import {
+  antigravityContextOverflow,
+  antigravityFailureMessage,
+  antigravityResponse,
+} from "./response";
 import {
   AntigravitySubscriptionReloginRequired,
   antigravitySubscriptionRequestStorage,
@@ -108,7 +112,7 @@ function failure(
   const { status } = response;
   const headers = new Headers();
   if (status === 401 || status === 403 || status === 429) headers.set(MARKER, "1");
-  if (status === 429) {
+  if (status === 429 || status === 503) {
     for (const key of ["retry-after", "retry-after-ms"]) {
       const delay = response.headers.get(key);
       if (
@@ -118,6 +122,8 @@ function failure(
       )
         headers.set(key, delay);
     }
+  }
+  if (status === 429) {
     // Google names no retry header on a spent Gemini limit. Its body names the
     // spent limit's reset, which ends the wait; without one, the reset the
     // turn's own quota summary reported for a near-limit bucket does. Neither
@@ -138,9 +144,10 @@ function failure(
         ? "Google did not authorize this Antigravity model for this connection."
         : status === 429
           ? "Google Antigravity has reached its current usage limit."
-          : `Google Antigravity could not complete this request (HTTP ${status}).`;
+          : antigravityFailureMessage(status);
+  const overflow = status === 400 && antigravityContextOverflow(body);
   return Response.json(
-    { error: { message } },
+    { error: { message, ...(overflow ? { code: "context_length_exceeded" } : {}) } },
     { status: status >= 400 && status <= 599 ? status : 502, headers },
   );
 }
@@ -334,16 +341,17 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
         };
         response = await transport.send(ANTIGRAVITY_GENERATE_URL, options, admit);
         if (!response.ok) {
-          // Only a 429's body is read, for its reason, after the ledger
-          // settles; any other is released.
-          if (response.status !== 429) await response.body?.cancel().catch(() => undefined);
+          // Only a 429's or 400's body is read, for its reason, after the
+          // ledger settles; any other is released.
+          const explained = response.status === 429 || response.status === 400;
+          if (!explained) await response.body?.cancel().catch(() => undefined);
           await settle(
             response.status >= 400 && ![408, 409, 504].includes(response.status)
               ? "refused"
               : "unknown",
           );
           if (response.status === 401 && transportAttempt === 1) continue;
-          const refusal = response.status === 429 ? await refusalBody(response) : "";
+          const refusal = explained ? await refusalBody(response) : "";
           return failure(response, preambled.get(ctx)?.quota ?? null, refusal);
         }
         const converted = await antigravityResponse(

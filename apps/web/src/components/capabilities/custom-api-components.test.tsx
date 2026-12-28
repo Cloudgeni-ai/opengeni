@@ -2,8 +2,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-
-import { ADD_CUSTOM_CATALOG_KINDS } from "./add-custom-dialog";
 import { CustomApiSection } from "./custom-api-section";
 import { organizationApiOwnKeyRequest } from "./organization-api-key-dialog";
 import type {
@@ -21,11 +19,6 @@ beforeAll(() => {
 afterAll(() => GlobalRegistrator.unregister());
 
 describe("custom API components", () => {
-  test("legacy Add custom no longer offers the generic API catalog path", async () => {
-    expect(ADD_CUSTOM_CATALOG_KINDS).toEqual(["mcp"]);
-    expect(ADD_CUSTOM_CATALOG_KINDS).not.toContain("api");
-  });
-
   test("never fabricates Ready when Connection data is unavailable", async () => {
     const rendered = await render(
       <CustomApiSection

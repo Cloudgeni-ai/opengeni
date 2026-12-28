@@ -25,8 +25,7 @@ export type EarlierTurnToolOutputMode = z.infer<typeof EarlierTurnToolOutputMode
 // opted in. Every resolver here is "parse the bag, fall back on failure", so
 // that single rejection would silently revert memoryEnabled,
 // agentHumanInputEnabled, codexCompactionDefault, voiceInput and Slack summon
-// to their defaults. The value is accepted and then ignored: see
-// resolveWorkspaceMemoryPromptMode.
+// to their defaults. The value is accepted and then ignored.
 export const WorkspaceMemoryPromptMode = /* @__PURE__ */ defineSchema(() =>
   z.enum(["legacy_standing", "retrieval_only"]),
 );

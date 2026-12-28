@@ -1,4 +1,5 @@
 import type { Settings } from "@opengeni/config";
+import { modalSdk } from "../../../modal-sdk-loader";
 
 type ModalModule = typeof import("modal");
 
@@ -25,7 +26,7 @@ export type ModalClientLike = InstanceType<ModalModule["ModalClient"]>;
 /** Loader seam so unit tests can inject a fake modal module. */
 export type ModalModuleLoader = () => Promise<Pick<ModalModule, "ModalClient">>;
 
-export const defaultModalLoader: ModalModuleLoader = () => import("modal");
+export const defaultModalLoader: ModalModuleLoader = async () => modalSdk();
 
 export function modalClientOptions(
   settings: Settings,
@@ -38,6 +39,5 @@ export function modalClientOptions(
 }
 
 export async function createModalClient(settings: Settings): Promise<ModalClientLike> {
-  const modal = await import("modal");
-  return new modal.ModalClient(modalClientOptions(settings));
+  return new (modalSdk().ModalClient)(modalClientOptions(settings));
 }

@@ -1,5 +1,5 @@
 import { McpElicitationApprovalRequest } from "@opengeni/contracts";
-import { and, asc, desc, eq, gt, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lte, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, withWorkspaceRls } from "../database";
 import { sessionEventPayloadRecord } from "./turn-metadata";
@@ -7,6 +7,51 @@ import { sessionEventPayloadRecord } from "./turn-metadata";
 /** One approval's identity for one question round; rounds only for MCP questions. */
 export function approvalDecisionKey(approvalId: string | null, round: number | undefined): string {
   return `${approvalId ?? ""}\u0000${round ?? ""}`;
+}
+
+/**
+ * What a signed-in person wrote when they declined, in a workspace with decision
+ * cards. The decision says so (`messageBy`) when it is recorded: a program that
+ * declines with a message, or a workspace without cards, never has it.
+ */
+export function personsDeclineWords(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const { decision, message, messageBy } = payload as Record<string, unknown>;
+  if (decision !== "reject" || messageBy !== "person" || typeof message !== "string") return;
+  return message.trim() || undefined;
+}
+
+/** How an agent reads those words on a call that therefore never ran. */
+export function declinedCallWords(words: string): string {
+  return `The person declined it and said: ${words}`;
+}
+
+/** The same words of several decisions, by the id of each decision's event. */
+export async function personsDeclineWordsByEvent(
+  tx: Database,
+  workspaceId: string,
+  eventIds: readonly (string | null)[],
+): Promise<ReadonlyMap<string, string>> {
+  const ids = eventIds.filter((id) => id !== null);
+  if (ids.length === 0) return new Map();
+  const events = await tx
+    .select({
+      id: schema.sessionEvents.id,
+      payload: schema.sessionEvents.payload,
+      payloadCodecVersion: schema.sessionEvents.payloadCodecVersion,
+    })
+    .from(schema.sessionEvents)
+    .where(
+      and(eq(schema.sessionEvents.workspaceId, workspaceId), inArray(schema.sessionEvents.id, ids)),
+    );
+  return new Map(
+    events.flatMap((event) => {
+      const words = personsDeclineWords(
+        sessionEventPayloadRecord(event.payload, event.payloadCodecVersion),
+      );
+      return words ? [[event.id, words] as const] : [];
+    }),
+  );
 }
 
 /** A recorded approval decision: the call it decides and the decision payload. */

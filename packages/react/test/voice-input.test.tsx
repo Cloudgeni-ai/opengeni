@@ -152,6 +152,32 @@ describe("useVoiceInput: dictations as recordings", () => {
     await hook.unmount();
   });
 
+  test("a dictation the device can't go on saving ends, and says some may be missing", async () => {
+    for (const nothingSaved of [false, true]) {
+      const server = new FakeServer();
+      const { platform, recorders } = fakePlatform(server);
+      const { hook, draft } = await renderDurable(server, platform);
+      await act(async () => {
+        await hook.result.current.start();
+      });
+      await act(async () => {
+        recorders[0]!.cutShort(nothingSaved);
+        await settle();
+      });
+      await waitFor(() => hook.result.current.status === "error");
+      expect(hook.result.current.status).toBe("error");
+      expect(hook.result.current.error).toBe("recording_cut_short");
+      expect(recorders[0]!.stopped).toBe(true);
+      expect(draft.value).toBe(nothingSaved ? "" : "hello voice");
+      await act(async () => {
+        expect(await hook.result.current.start()).toBe(true);
+      });
+      expect(hook.result.current.status).toBe("recording");
+      expect(hook.result.current.error).toBeNull();
+      await hook.unmount();
+    }
+  });
+
   test("waits for a dictation the server is still hearing", async () => {
     const server = new FakeServer();
     const timings = mock(
@@ -641,6 +667,53 @@ describe("useVoiceInput: dictations as recordings", () => {
     expect(recorders[0]?.discarded).toBe(true);
     expect(server.recordings.has(id)).toBe(false);
     expect(draft.value).toBe("");
+    await hook.unmount();
+  });
+
+  test("a cancelled dictation that is still stopping leaves the next one its controls", async () => {
+    const server = new FakeServer();
+    const { platform, recorders } = fakePlatform(server);
+    let stopped!: () => void;
+    const slow = new Promise<void>((done) => (stopped = done));
+    const create = platform.createRecorder;
+    platform.createRecorder = (options) => {
+      const recorder = create(options);
+      if (recorders.length > 1) return recorder;
+      const stop = recorder.stop.bind(recorder);
+      recorder.stop = async () => {
+        await slow;
+        return await stop();
+      };
+      return recorder;
+    };
+    const { hook } = await renderDurable(server, platform);
+    await act(async () => {
+      await hook.result.current.start();
+    });
+    await act(async () => {
+      hook.result.current.stop();
+      await settle();
+    });
+    expect(hook.result.current.status).toBe("saving");
+    await act(async () => {
+      hook.result.current.cancel();
+      await settle();
+    });
+    await act(async () => {
+      await hook.result.current.start();
+    });
+    expect(hook.result.current.status).toBe("recording");
+    await act(async () => {
+      stopped();
+      await settle();
+    });
+    expect(hook.result.current.status).toBe("recording");
+    await act(async () => {
+      hook.result.current.cancel();
+      await settle();
+    });
+    expect(hook.result.current.status).toBe("idle");
+    expect(recorders[1]?.discarded).toBe(true);
     await hook.unmount();
   });
 

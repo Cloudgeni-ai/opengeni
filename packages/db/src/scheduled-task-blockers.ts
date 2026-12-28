@@ -1,5 +1,11 @@
 import { sql } from "drizzle-orm";
+import type { SessionEvent } from "@opengeni/contracts";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
+import {
+  chatsBarredFromNotices,
+  withdrawBarredScheduledTaskNotice,
+} from "./scheduled-task-notice-chats";
+import { appendSessionEvents, type AppendEventInput } from "./sessions/event-append";
 
 // Migration 0792. A schedule's newest settled scheduled run is reviewed once.
 // The decision itself is a pure function the caller supplies; this module only
@@ -31,6 +37,8 @@ export type ScheduledTaskBlockerRun = {
   admissionDiagnostic: unknown;
   /** Set when the run's turn failed (runs settled before 2074 have none). */
   turnFailure?: ScheduledTaskBlockerTurnFailure | null;
+  /** Started by an event, which this run used up whatever its outcome. */
+  event?: boolean;
   sessionId: string | null;
   createdAt: Date;
 };
@@ -68,6 +76,13 @@ export type ScheduledTaskBlockerFacts = {
     events: { once: boolean; completed: boolean } | null;
   };
   review: ScheduledTaskBlockerReview | null;
+  /**
+   * Chats a notice must not be posted in: people who can read them may not
+   * see this automation, and a notice names it. Always empty for one the
+   * whole workspace sees. Without a chat for its notice, its owner is told
+   * alone, in the inbox (migration 1562).
+   */
+  chatsNotToNotify: string[];
   /** Newest first: scheduled and event (not manual) agent-turn runs only. */
   runs: ScheduledTaskBlockerRun[];
 };
@@ -177,6 +192,8 @@ export async function reviewScheduledTaskBlockers(
         deleted_at: Date | string | null;
         run_mode: string;
         reusable_session_id: string | null;
+        visibility: string;
+        owner_subject_id: string | null;
         updated_at: Date | string;
         schedule: unknown;
         events_once: boolean | null;
@@ -184,8 +201,8 @@ export async function reviewScheduledTaskBlockers(
       }>(
         exec,
         sql`select task.id, task.account_id, task.workspace_id, task.name, task.status,
-              task.deleted_at, task.run_mode, task.reusable_session_id, task.updated_at,
-              task.schedule, settings.once as events_once,
+              task.deleted_at, task.run_mode, task.reusable_session_id, task.visibility,
+              task.owner_subject_id, task.updated_at, task.schedule, settings.once as events_once,
               settings.completed_at is not null as events_completed
             from scheduled_tasks task
             left join scheduled_task_event_settings settings
@@ -220,12 +237,13 @@ export async function reviewScheduledTaskBlockers(
         admission_refusal: unknown;
         admission_diagnostic: unknown;
         turn_failure: unknown;
+        trigger_type: string;
         session_id: string | null;
         created_at: Date | string;
       }>(
         exec,
         sql`select id, status, error, admission_refusal, admission_diagnostic, turn_failure,
-              session_id, created_at
+              trigger_type, session_id, created_at
             from scheduled_task_runs
             where workspace_id = ${workspaceId} and task_id = ${taskId}
               and account_id = ${task.account_id}
@@ -251,6 +269,25 @@ export async function reviewScheduledTaskBlockers(
             noticePending: reviewRow.notice_pending,
           }
         : null;
+      const chatIds = [
+        ...new Set(
+          [
+            task.reusable_session_id,
+            review?.noticeSessionId ?? null,
+            ...runs.map((run) => run.session_id),
+          ].filter((id) => id !== null),
+        ),
+      ];
+      const barred = await chatsBarredFromNotices(
+        exec,
+        workspaceId,
+        {
+          visibility: task.visibility,
+          ownerSubjectId: task.owner_subject_id,
+          chatId: task.reusable_session_id,
+        },
+        chatIds,
+      );
       const decision = decide({
         task: {
           id: task.id,
@@ -272,6 +309,7 @@ export async function reviewScheduledTaskBlockers(
               : { once: task.events_once, completed: task.events_completed === true },
         },
         review,
+        chatsNotToNotify: barred,
         runs: runs.map((run) => ({
           id: run.id,
           status: run.status,
@@ -279,6 +317,7 @@ export async function reviewScheduledTaskBlockers(
           admissionRefusal: refusal(run.admission_refusal),
           admissionDiagnostic: run.admission_diagnostic ?? null,
           turnFailure: turnFailure(run.turn_failure),
+          event: run.trigger_type === "event",
           sessionId: run.session_id,
           createdAt: new Date(run.created_at),
         })),
@@ -311,6 +350,21 @@ export async function reviewScheduledTaskBlockers(
       }
 
       const notice = decision.notice;
+      // A review holds one notice. One in another chat that has to go is withdrawn
+      // first, or this one would replace the only record of it; the run is then
+      // reviewed, and the automation paused if need be, at the next pass.
+      if (
+        notice !== null &&
+        review?.noticeSessionId != null &&
+        review.noticeSessionId !== notice.sessionId &&
+        (review.noticePending === "withdraw" || barred.includes(review.noticeSessionId))
+      ) {
+        await withdrawBarredScheduledTaskNotice(exec, workspaceId, taskId);
+        return { paused: false, noticePending: true };
+      }
+      // Without a chat for this notice the owner is told in the inbox, which
+      // the trigger does once no chat carries an earlier one.
+      const withdrawEarlier = notice === null && review?.noticeSessionId != null;
       await exec.execute(sql`
         insert into scheduled_task_blocker_reviews (
           task_id, account_id, workspace_id, reviewed_run_id, state, reason, message,
@@ -329,8 +383,10 @@ export async function reviewScheduledTaskBlockers(
           blocked_run_id = excluded.blocked_run_id, blocked_since = excluded.blocked_since,
           notice_session_id = coalesce(excluded.notice_session_id, scheduled_task_blocker_reviews.notice_session_id),
           notice_key = coalesce(excluded.notice_key, scheduled_task_blocker_reviews.notice_key),
-          notice_pending = coalesce(excluded.notice_pending, scheduled_task_blocker_reviews.notice_pending),
-          notice_payload = case when excluded.notice_pending is not null
+          notice_pending = case when ${withdrawEarlier} then 'withdraw'
+            else coalesce(excluded.notice_pending, scheduled_task_blocker_reviews.notice_pending) end,
+          notice_payload = case when ${withdrawEarlier} then null
+            when excluded.notice_pending is not null
             then excluded.notice_payload
             else scheduled_task_blocker_reviews.notice_payload end,
           updated_at = now()`);
@@ -361,7 +417,7 @@ export async function reviewScheduledTaskBlockers(
         );
         paused = pausedRows.length === 1;
       }
-      return { paused, noticePending: notice !== null };
+      return { paused, noticePending: notice !== null || withdrawEarlier };
     }),
   );
 }
@@ -385,6 +441,8 @@ export async function getPendingScheduledTaskBlockerNotice(
   taskId: string,
 ): Promise<PendingScheduledTaskBlockerNotice | null> {
   return withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    // Its audience may have narrowed since the review.
+    await withdrawBarredScheduledTaskNotice(scopedDb, workspaceId, taskId);
     const [row] = await rawRows<{
       notice_session_id: string;
       notice_key: string;
@@ -422,27 +480,64 @@ export async function getPendingScheduledTaskBlockerNotice(
 }
 
 /**
- * Record that exactly this pending notice was delivered. A post keeps its
- * session and key so the notice can be withdrawn later; a withdrawal forgets them.
- * A review that changed meanwhile is left for its own delivery.
+ * Take exactly this pending notice, inside the caller's transaction: true for
+ * one caller only. A post keeps its session and key so the notice can be
+ * withdrawn later; a withdrawal forgets them. A review that changed since the
+ * notice was read (another text, or a post turned withdrawal) is not taken and
+ * stays pending for its own delivery.
  */
-export async function settleScheduledTaskBlockerNotice(
+async function claimScheduledTaskBlockerNotice(
+  tx: Database,
+  workspaceId: string,
+  taskId: string,
+  notice: PendingScheduledTaskBlockerNotice,
+): Promise<boolean> {
+  const claimed = await rawRows<{ task_id: string }>(
+    tx,
+    sql`update scheduled_task_blocker_reviews set
+        notice_pending = null,
+        notice_payload = null,
+        notice_session_id = case when ${notice.pending} = 'withdraw' then null else notice_session_id end,
+        notice_key = case when ${notice.pending} = 'withdraw' then null else notice_key end,
+        updated_at = now()
+      where workspace_id = ${workspaceId} and task_id = ${taskId}
+        and notice_pending = ${notice.pending}
+        and notice_session_id = ${notice.sessionId} and notice_key = ${notice.key}
+        and notice_payload is not distinct from ${
+          notice.payload === null ? null : JSON.stringify(notice.payload)
+        }::jsonb
+      returning task_id`,
+  );
+  return claimed.length === 1;
+}
+
+/**
+ * Write a pending notice's events to its chat and mark it delivered in one
+ * transaction, so API processes that deliver at the same moment post it once
+ * and a failed write leaves it pending. Returns no events when another process
+ * delivered it or the review changed meanwhile.
+ */
+export async function appendScheduledTaskBlockerNotice(
   db: Database,
   workspaceId: string,
   taskId: string,
-  delivered: Pick<PendingScheduledTaskBlockerNotice, "sessionId" | "key" | "pending">,
+  notice: PendingScheduledTaskBlockerNotice,
+  events: AppendEventInput[],
+): Promise<SessionEvent[]> {
+  return await appendSessionEvents(db, workspaceId, notice.sessionId, events, {
+    onlyIf: (tx) => claimScheduledTaskBlockerNotice(tx, workspaceId, taskId, notice),
+  });
+}
+
+/** Drop a pending notice whose chat is gone, so it is not tried forever. */
+export async function dropScheduledTaskBlockerNotice(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+  notice: PendingScheduledTaskBlockerNotice,
 ): Promise<void> {
   await withWorkspaceRls(db, workspaceId, (scopedDb) =>
-    scopedDb.execute(sql`
-      update scheduled_task_blocker_reviews set
-        notice_pending = null,
-        notice_payload = null,
-        notice_session_id = case when ${delivered.pending} = 'withdraw' then null else notice_session_id end,
-        notice_key = case when ${delivered.pending} = 'withdraw' then null else notice_key end,
-        updated_at = now()
-      where workspace_id = ${workspaceId} and task_id = ${taskId}
-        and notice_pending = ${delivered.pending}
-        and notice_session_id = ${delivered.sessionId} and notice_key = ${delivered.key}`),
+    claimScheduledTaskBlockerNotice(scopedDb, workspaceId, taskId, notice),
   );
 }
 

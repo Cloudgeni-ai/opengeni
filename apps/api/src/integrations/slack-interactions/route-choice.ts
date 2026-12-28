@@ -48,7 +48,8 @@ import {
 } from "../slack-routing";
 import { SlackInteractionPermanentError } from "./errors";
 import { linkUrl, slackWorkspaceUrl } from "./links";
-import { SLACK_INTERACTION_BOT_SUBJECT_ID, boundedOutput, deterministicUuid } from "./text";
+import { deterministicUuid } from "../../deterministic-uuid";
+import { SLACK_INTERACTION_BOT_SUBJECT_ID, boundedOutput } from "./text";
 
 /**
  * Gather the durable facts the routing decision needs, then decide.

@@ -19,7 +19,9 @@ import { ExternalIdentityReference } from "@opengeni/contracts/external-identiti
 import {
   accountScopedApiKeyWorkspaceAuthority,
   accessGrantAuthorizationFromContext,
+  credentialWorkspaceLimit,
   externalActorContinuationForAuthorization,
+  organizationWorkspaceInScope,
   requireAccountAdminAuthorizationStamp,
   requireAccessContext,
   requireAccessGrantAuthorization,
@@ -168,7 +170,10 @@ async function authorize(c: Context, deps: ApiRouteDeps, operation: Operation) {
   if (
     (operation === "workspace-write" || operation === "budget-read") &&
     !c.req.header("x-opengeni-external-actor") &&
-    !context.subjectId.startsWith("api_key:")
+    !context.subjectId.startsWith("api_key:") &&
+    // Outside the workspaces an agent or personal key is limited to, the
+    // ordinary grant check below refuses.
+    organizationWorkspaceInScope(credentialWorkspaceLimit(context), workspaceId)
   ) {
     // Organization budget management does not require membership in the
     // target shared workspace. Validate the existing authenticated account

@@ -51,6 +51,9 @@ export const KNOWLEDGE_INDEX_ACTIVITY_TIMEOUT_MS = 5 * MINUTE;
 export const KNOWLEDGE_INDEX_HARD_STOP_MS = KNOWLEDGE_INDEX_ACTIVITY_TIMEOUT_MS - 30 * SECOND;
 export const KNOWLEDGE_INDEX_PASS_BUDGET_LIMIT_MS = KNOWLEDGE_INDEX_HARD_STOP_MS - 30 * SECOND;
 
+/** The engine gives up a session turn whose worker sent no heartbeat for this long. */
+export const TURN_ACTIVITY_HEARTBEAT_TIMEOUT_MS = 2 * MINUTE;
+
 // The sandbox reaper's timing contract (apps/worker/src/sandbox-reaper-contract.ts re-exports it).
 export const SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS = 5 * MINUTE;
 export const SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS = 5 * MINUTE;
@@ -58,12 +61,16 @@ export const SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS = 65 * MINUTE;
 export const SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS = 20 * SECOND;
 
 const once = { maximumAttempts: 1 } as const;
+
+/** How often one indexing request may start reading its file (a file may be what kills the worker). */
+export const DOCUMENT_INDEX_READ_ATTEMPTS = 3;
+
 const shortBackoff = {
   initialInterval: SECOND,
   backoffCoefficient: 2,
   maximumInterval: 30 * SECOND,
 } as const;
-const recordingSettle = {
+const untilSettled = {
   startToCloseTimeout: MINUTE,
   retry: { initialInterval: 5 * SECOND, backoffCoefficient: 2, maximumInterval: 5 * MINUTE },
 } as const;
@@ -78,7 +85,22 @@ const sandboxSweep = (
 
 export const WORKFLOW_ACTIVITY_OPTIONS = {
   // document-index.ts (workflows/activities.ts documentActivity)
-  indexDocument: { startToCloseTimeout: 30 * MINUTE, retry: once },
+  // The activity heartbeats while it reads, so a lost worker's document is read
+  // again within minutes. The last attempt never reads: it ends the document as
+  // failed, since only a failed document can be retried by a person.
+  // The time holds the waits for other files and the longest reading the parser
+  // allows (packages/documents/src/file-text.ts), so only the parser refuses a
+  // file as too slow.
+  indexDocument: {
+    startToCloseTimeout: 40 * MINUTE,
+    heartbeatTimeout: 2 * MINUTE,
+    retry: {
+      initialInterval: 30 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: 5 * MINUTE,
+      maximumAttempts: DOCUMENT_INDEX_READ_ATTEMPTS + 1,
+    },
+  },
   // knowledge-indexing.ts: the activity heartbeats while it runs, so a lost
   // worker does not hold the fixed-id execution, and every cadence tick, for
   // five minutes. The pass ends itself inside this timeout: see the timing
@@ -104,6 +126,16 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
     retry: once,
   },
   archiveIdleSessions: { startToCloseTimeout: 60 * MINUTE, heartbeatTimeout: MINUTE, retry: once },
+  storeCodeCallAnswers: {
+    startToCloseTimeout: 30 * MINUTE,
+    heartbeatTimeout: MINUTE,
+    retry: once,
+  },
+  storeTechnicalEvents: {
+    startToCloseTimeout: 30 * MINUTE,
+    heartbeatTimeout: MINUTE,
+    retry: once,
+  },
   // session-title.ts (turn queue)
   reconcileSessionTitle: {
     startToCloseTimeout: MINUTE,
@@ -121,6 +153,18 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
   },
   // rig-verification.ts
   verifyRig: { startToCloseTimeout: 15 * MINUTE, heartbeatTimeout: 10 * SECOND, retry: once },
+  // knowledge-file-read.ts: as indexDocument, the attempt after the last read
+  // only reports. The read ends itself 45 minutes after it was asked for.
+  readKnowledgeFile: {
+    startToCloseTimeout: 45 * MINUTE,
+    heartbeatTimeout: 2 * MINUTE,
+    retry: {
+      initialInterval: 10 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: MINUTE,
+      maximumAttempts: 4,
+    },
+  },
   // video-generation.ts (workflows/activities.ts, turn queue)
   reconcileVideoGeneration: {
     startToCloseTimeout: 20 * MINUTE,
@@ -201,6 +245,8 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
       maximumAttempts: 10,
     },
   },
+  // Nothing else ends the operation, so this outlasts any database outage.
+  finishOrgAgentPublishMove: untilSettled,
   // recordings.ts. Starting a summary chat takes seconds and is keyed by the
   // version, so a retry never starts a second. A speaker scan is seconds of
   // CPU and missing one only leaves more for the final transcript. Encoding
@@ -215,7 +261,7 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
       maximumAttempts: 6,
     },
   },
-  failRecordingTranscript: recordingSettle,
+  failRecordingTranscript: untilSettled,
   recordingMedia: {
     startToCloseTimeout: 10 * MINUTE,
     heartbeatTimeout: 2 * MINUTE,
@@ -256,7 +302,7 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
       maximumAttempts: 6,
     },
   },
-  failBrowserRecording: recordingSettle,
+  failBrowserRecording: untilSettled,
   // sandbox-reaper.ts (each also on the lifecycle task queue). Inventory is
   // the admission edge for every per-box child, so a crash must not consume
   // the only scheduled sweep. Maintenance is ancillary: one attempt, the next

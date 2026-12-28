@@ -4,11 +4,13 @@ import {
   CodemodeOperation,
   type SessionEvent,
 } from "@opengeni/contracts";
+import { CODEMODE_CALL_DECLINED } from "@opengeni/db";
 import { codemodeToolCallCreatedClientEventId } from "../src/activities/codemode-dispatcher";
 import {
   CODEMODE_APPROVAL_INLINE_ARGUMENTS_MAX_BYTES,
   programmaticApproval,
   programmaticApprovalRequests,
+  programmaticContinuationNote,
 } from "../src/activities/programmatic-approvals";
 
 const WORKSPACE_ID = "00000000-0000-4000-8000-000000000001";
@@ -162,4 +164,25 @@ describe("Code Mode approval requests", () => {
     expect(approvals[1]!.display.title).toBe("Create or update issue");
     expect(approvals[2]!.arguments).toEqual({ title: "Fix the login page", teamId: "team_1" });
   });
+});
+
+const noteLine = (over: Partial<CodemodeOperation>) =>
+  programmaticContinuationNote([
+    {
+      operationId: "op-1",
+      state: "cancelled",
+      errorCode: "approval_rejected",
+      errorMessage: CODEMODE_CALL_DECLINED,
+      ...over,
+    } as CodemodeOperation,
+  ])?.split("\n")[1];
+
+test("a declined program call says what the person wrote, and only then more than its state", () => {
+  expect(noteLine({})).toBe("op-1: cancelled (approval_rejected)");
+  expect(noteLine({ errorMessage: "The person declined it and said: Ask Kari first." })).toBe(
+    "op-1: cancelled (approval_rejected). The person declined it and said: Ask Kari first.",
+  );
+  expect(noteLine({ errorCode: "approval_stale", errorMessage: "The tool changed." })).toBe(
+    "op-1: cancelled (approval_stale)",
+  );
 });

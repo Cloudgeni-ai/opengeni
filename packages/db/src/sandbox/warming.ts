@@ -1,7 +1,7 @@
 import type { SandboxProviderContinuityRecovery } from "@opengeni/contracts";
 import { and, asc, eq, sql } from "drizzle-orm";
 import * as schema from "../schema";
-import { type Database, withRlsContext } from "../database";
+import { readInRlsContext, type Database, withRlsContext } from "../database";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import { appendSessionEventToSandboxGroup } from "../sessions/event-append";
@@ -570,6 +570,27 @@ export async function deliverPendingSandboxRestoreNotice(
       ? { operationId: marker.operationId, capturedAt: marker.capturedAt }
       : null;
   };
+  // Every turn start asks for its own chat and a notice is hardly ever
+  // pending, so a plain read answers first; the delivery below reads it again
+  // under its locks.
+  const { sessionId } = input;
+  if (sessionId !== undefined) {
+    const [lease] = await readInRlsContext(
+      db,
+      { accountId: input.accountId, workspaceId: input.workspaceId },
+      async (scopedDb) =>
+        await scopedDb.execute<{ marker: unknown }>(sql`
+          select lease.resume_state->'opengeniAutomaticCheckpointRecovery' as marker
+          from sandbox_leases lease
+          join sessions session
+            on session.workspace_id = lease.workspace_id
+           and session.sandbox_group_id = lease.sandbox_group_id
+          where session.workspace_id = ${input.workspaceId} and session.id = ${sessionId}
+          limit 1
+        `),
+    );
+    if (!lease || !pendingIn({ opengeniAutomaticCheckpointRecovery: lease.marker })) return false;
+  }
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },

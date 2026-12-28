@@ -108,6 +108,9 @@ export type UpdateFileReachRequest = {
 
 export type UpdateFileReachResponse = { file: FileAsset };
 
+/** The file, its place in Artifacts and its stored copy are deleted for good. */
+export type DeleteFileResponse = { deleted: true };
+
 export type CreateFileUploadRequest = {
   scope?: "workspace" | "personal";
   filename: string;

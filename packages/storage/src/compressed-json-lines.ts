@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, createWriteStream } from "node:fs";
 import { rm } from "node:fs/promises";
-import { createInterface } from "node:readline";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { StringDecoder } from "node:string_decoder";
 import { constants as zlibConstants, createZstdCompress, createZstdDecompress } from "node:zlib";
 import type { WorkspaceArchiveSpool } from "./workspace-archive-spool";
 
@@ -74,18 +74,40 @@ export async function writeCompressedJsonLines(
   };
 }
 
-/** Read the lines of a zstd-compressed JSON lines file, without the newlines. */
+/**
+ * Read the lines of a zstd-compressed JSON lines file, without the newlines.
+ * Only "\n" ends a line, as the writer above puts it: `node:readline` also
+ * breaks at U+2028 and U+2029, which JSON text may contain unescaped.
+ */
 export async function* readCompressedJsonLines(path: string): AsyncGenerator<string> {
-  const input = createReadStream(path).pipe(
-    createZstdDecompress({
-      params: { [zlibConstants.ZSTD_d_windowLogMax]: COMPRESSED_JSON_LINES_WINDOW_LOG },
-    }),
-  );
-  const lines = createInterface({ input, crlfDelay: Infinity });
+  const file = createReadStream(path);
+  const input = createZstdDecompress({
+    params: { [zlibConstants.ZSTD_d_windowLogMax]: COMPRESSED_JSON_LINES_WINDOW_LOG },
+  });
+  // pipe() does not pass on a failed read, which would leave the loop waiting.
+  file.on("error", (error) => input.destroy(error));
+  file.pipe(input);
+  const decoder = new StringDecoder("utf8");
+  // The pieces of a line still being read, so a very long one is joined once.
+  let pending: string[] = [];
   try {
-    for await (const line of lines) yield line;
+    for await (const chunk of input) {
+      const text = decoder.write(chunk as Buffer);
+      let start = 0;
+      for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
+        pending.push(text.slice(start, end));
+        const line = pending.join("");
+        pending = [];
+        start = end + 1;
+        yield line;
+      }
+      if (start < text.length) pending.push(text.slice(start));
+    }
+    pending.push(decoder.end());
+    const last = pending.join("");
+    if (last) yield last;
   } finally {
-    lines.close();
+    file.destroy();
     input.destroy();
   }
 }

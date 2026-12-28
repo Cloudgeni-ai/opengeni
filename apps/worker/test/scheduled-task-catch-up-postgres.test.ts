@@ -213,10 +213,10 @@ test("a fire waiting on a concurrent edit rechecks the committed clock under the
 
 test("the nominal time is read from the schedule's workflow id", () => {
   expect(
-    scheduledFireNominalTime("scheduled-task-abc-workflow-2027-03-28T01:00:00Z")?.toISOString(),
-  ).toBe("2027-03-28T01:00:00.000Z");
+    scheduledFireNominalTime("scheduled-task-abc-workflow-2038-03-28T01:00:00Z")?.toISOString(),
+  ).toBe("2038-03-28T01:00:00.000Z");
   expect(scheduledFireNominalTime("app-sync-test:7c1d")).toBeNull();
-  expect(scheduledFireNominalTime("scheduled-task-event:2027-03-28T01:00:00")).toBeNull();
+  expect(scheduledFireNominalTime("scheduled-task-event:2038-03-28T01:00:00")).toBeNull();
 });
 
 test("six hours of missed hourly fires give one catch-up run, in any order", async () => {
@@ -271,22 +271,24 @@ test("on-time fires each run", async () => {
 }, 180_000);
 
 test("a local time the clocks go back over runs once", async () => {
-  // 02:30 in Oslo happens twice on 31 October 2027: at 00:30 and 01:30 UTC.
+  // Fires are claimed against the database clock, so these nights must lie ahead
+  // of it. 2038 has the same calendar as 2027.
+  // 02:30 in Oslo happens twice on 31 October 2038: at 00:30 and 01:30 UTC.
   const task = await syncTask({
     type: "calendar",
     timeZone: "Europe/Oslo",
     hour: 2,
     minute: 30,
   });
-  const first = await fire(task, new Date("2027-10-31T00:30:00Z"));
+  const first = await fire(task, new Date("2038-10-31T00:30:00Z"));
   expect(first).toMatchObject({ action: "handed_off" });
-  expect(await fire(task, new Date("2027-10-31T01:30:00Z"))).toEqual({
+  expect(await fire(task, new Date("2038-10-31T01:30:00Z"))).toEqual({
     action: "blocked",
     reason: "scheduled_fire_merged",
   });
   // A retry of the fire that ran is the same run; the next day runs.
-  expect(await fire(task, new Date("2027-10-31T00:30:00Z"))).toEqual(first);
-  expect(await fire(task, new Date("2027-11-01T01:30:00Z"))).toMatchObject({
+  expect(await fire(task, new Date("2038-10-31T00:30:00Z"))).toEqual(first);
+  expect(await fire(task, new Date("2038-11-01T01:30:00Z"))).toMatchObject({
     action: "handed_off",
   });
   expect(await runCount(task)).toBe(2);
@@ -294,21 +296,21 @@ test("a local time the clocks go back over runs once", async () => {
 
 test("Temporal's extra fires on a clock-change night run once a day", async () => {
   // Real Temporal fires Oslo 01:30 at 01:30 summer time and again an hour
-  // later (02:30 summer time) on 31 October 2027.
+  // later (02:30 summer time) on 31 October 2038.
   const oslo = await syncTask({ type: "calendar", timeZone: "Europe/Oslo", hour: 1, minute: 30 });
-  expect(await fire(oslo, new Date("2027-10-30T23:30:00Z"))).toMatchObject({
+  expect(await fire(oslo, new Date("2038-10-30T23:30:00Z"))).toMatchObject({
     action: "handed_off",
   });
-  expect(await fire(oslo, new Date("2027-10-31T00:30:00Z"))).toEqual({
+  expect(await fire(oslo, new Date("2038-10-31T00:30:00Z"))).toEqual({
     action: "blocked",
     reason: "scheduled_fire_merged",
   });
-  expect(await fire(oslo, new Date("2027-11-01T00:30:00Z"))).toMatchObject({
+  expect(await fire(oslo, new Date("2038-11-01T00:30:00Z"))).toMatchObject({
     action: "handed_off",
   });
   expect(await runCount(oslo)).toBe(2);
 
-  // Lord Howe skips 02:00-02:30 on 3 October 2027: the spec's spring-forward
+  // Lord Howe skips 02:00-02:30 on 3 October 2038: the spec's spring-forward
   // fire at 02:30 runs and Temporal's own match at 02:45 is the same run.
   const lordHowe = await syncTask({
     type: "calendar",
@@ -316,10 +318,10 @@ test("Temporal's extra fires on a clock-change night run once a day", async () =
     hour: 2,
     minute: 15,
   });
-  expect(await fire(lordHowe, new Date("2027-10-02T15:30:00Z"))).toMatchObject({
+  expect(await fire(lordHowe, new Date("2038-10-02T15:30:00Z"))).toMatchObject({
     action: "handed_off",
   });
-  expect(await fire(lordHowe, new Date("2027-10-02T15:45:00Z"))).toEqual({
+  expect(await fire(lordHowe, new Date("2038-10-02T15:45:00Z"))).toEqual({
     action: "blocked",
     reason: "scheduled_fire_merged",
   });
@@ -327,10 +329,10 @@ test("Temporal's extra fires on a clock-change night run once a day", async () =
 
   // Oslo 02:00 fires only at its second copy (02:00 winter time): it runs.
   const osloTwo = await syncTask({ type: "calendar", timeZone: "Europe/Oslo", hour: 2, minute: 0 });
-  expect(await fire(osloTwo, new Date("2027-10-30T00:00:00Z"))).toMatchObject({
+  expect(await fire(osloTwo, new Date("2038-10-30T00:00:00Z"))).toMatchObject({
     action: "handed_off",
   });
-  expect(await fire(osloTwo, new Date("2027-10-31T01:00:00Z"))).toMatchObject({
+  expect(await fire(osloTwo, new Date("2038-10-31T01:00:00Z"))).toMatchObject({
     action: "handed_off",
   });
   expect(await runCount(osloTwo)).toBe(2);
@@ -338,45 +340,45 @@ test("Temporal's extra fires on a clock-change night run once a day", async () =
 
 test("a fire of the earlier time processed after an edit leaves the new time's run", async () => {
   // Daily 09:00 in Oslo (summer time, UTC+2) moved to 15:00 on Tuesday
-  // 15 June 2027 while Temporal's 09:00 fire waited to be processed.
+  // 15 June 2038 while Temporal's 09:00 fire waited to be processed.
   const task = await syncTask({ type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 0 });
-  expect(await fire(task, new Date("2027-06-14T07:00:00Z"))).toMatchObject({
+  expect(await fire(task, new Date("2038-06-14T07:00:00Z"))).toMatchObject({
     action: "handed_off",
   });
   await updateScheduledTask(client.db, task.workspaceId, task.id, {
     schedule: { type: "calendar", timeZone: "Europe/Oslo", hour: 15, minute: 0 },
   });
   // The queued 09:00 fire, processed now, belongs to the old schedule.
-  expect(await fire(task, new Date("2027-06-15T07:00:00Z"))).toEqual({
+  expect(await fire(task, new Date("2038-06-15T07:00:00Z"))).toEqual({
     action: "blocked",
     reason: "scheduled_fire_obsolete",
   });
   // 15:00 is a run of its own, not the queued 09:00 fire's.
   expect(
-    await fire(task, new Date("2027-06-15T13:00:00Z"), await currentClockRevision(task)),
+    await fire(task, new Date("2038-06-15T13:00:00Z"), await currentClockRevision(task)),
   ).toMatchObject({ action: "handed_off" });
   expect(await runCount(task)).toBe(2);
 }, 180_000);
 
 test("on the day the clocks go back, a fire of the earlier time leaves the new time's run", async () => {
-  // Daily 09:01 in Oslo moved to 09:02 on 31 October 2027, hours after the
+  // Daily 09:01 in Oslo moved to 09:02 on 31 October 2038, hours after the
   // clocks went back (winter time, UTC+1), while Temporal's 09:01 fire waited
   // to be processed: neither is an extra clock-change fire.
   const task = await syncTask({ type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 1 });
-  expect(await fire(task, new Date("2027-10-30T07:01:00Z"))).toMatchObject({
+  expect(await fire(task, new Date("2038-10-30T07:01:00Z"))).toMatchObject({
     action: "handed_off",
   });
   await updateScheduledTask(client.db, task.workspaceId, task.id, {
     schedule: { type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 2 },
   });
   // The queued 09:01 fire, processed now, belongs to the old schedule.
-  expect(await fire(task, new Date("2027-10-31T08:01:00Z"))).toEqual({
+  expect(await fire(task, new Date("2038-10-31T08:01:00Z"))).toEqual({
     action: "blocked",
     reason: "scheduled_fire_obsolete",
   });
   // 09:02 is a run of its own, not the queued 09:01 fire's.
   expect(
-    await fire(task, new Date("2027-10-31T08:02:00Z"), await currentClockRevision(task)),
+    await fire(task, new Date("2038-10-31T08:02:00Z"), await currentClockRevision(task)),
   ).toMatchObject({ action: "handed_off" });
   expect(await runCount(task)).toBe(2);
 }, 180_000);
@@ -389,7 +391,7 @@ test("a calendar fire asks for its Temporal spec to be written again until it is
         select count(*)::int as count from scheduled_task_schedule_outbox where task_id = ${task.id}`
     )[0]!.count;
   await shared.admin`delete from scheduled_task_schedule_outbox where task_id = ${task.id}`;
-  await fire(task, new Date("2027-03-01T01:30:00Z"));
+  await fire(task, new Date("2038-03-01T01:30:00Z"));
   expect(await outbox()).toBe(1);
 
   await shared.admin`delete from scheduled_task_schedule_outbox where task_id = ${task.id}`;
@@ -397,13 +399,13 @@ test("a calendar fire asks for its Temporal spec to be written again until it is
     workspaceId: task.workspaceId,
     taskId: task.id,
   });
-  await fire(task, new Date("2027-03-02T01:30:00Z"));
+  await fire(task, new Date("2038-03-02T01:30:00Z"));
   expect(await outbox()).toBe(0);
 
   // A spec written over a year ago is written again.
   await shared.admin`update scheduled_task_fire_state
     set temporal_spec_synced_at = now() - interval '400 days' where task_id = ${task.id}`;
-  await fire(task, new Date("2027-03-03T01:30:00Z"));
+  await fire(task, new Date("2038-03-03T01:30:00Z"));
   expect(await outbox()).toBe(1);
 }, 180_000);
 
@@ -415,32 +417,32 @@ test("a calendar schedule's next fire follows its own time zone's day lengths", 
       >[0],
       new Date(firedAt),
     ).toISOString();
-  // Troll moves its clocks forward by two hours: 03:30 on 28 March 2027 is
+  // Troll moves its clocks forward by two hours: 03:30 on 28 March 2038 is
   // 22 hours after 03:30 the day before.
-  expect(next({ timeZone: "Antarctica/Troll" }, "2027-03-27T03:30:00Z")).toBe(
-    "2027-03-28T01:30:00.000Z",
+  expect(next({ timeZone: "Antarctica/Troll" }, "2038-03-27T03:30:00Z")).toBe(
+    "2038-03-28T01:30:00.000Z",
   );
-  // 02:30 is skipped in Oslo on 28 March 2027 and runs at 03:00 instead.
-  expect(next({ timeZone: "Europe/Oslo", hour: 2 }, "2027-03-27T01:30:00Z")).toBe(
-    "2027-03-28T01:00:00.000Z",
+  // 02:30 is skipped in Oslo on 28 March 2038 and runs at 03:00 instead.
+  expect(next({ timeZone: "Europe/Oslo", hour: 2 }, "2038-03-27T01:30:00Z")).toBe(
+    "2038-03-28T01:00:00.000Z",
   );
-  // 02:30 happens twice in Oslo on 31 October 2027; the first one is the fire.
-  expect(next({ timeZone: "Europe/Oslo", hour: 2 }, "2027-10-30T00:30:00Z")).toBe(
-    "2027-10-31T00:30:00.000Z",
+  // 02:30 happens twice in Oslo on 31 October 2038; the first one is the fire.
+  expect(next({ timeZone: "Europe/Oslo", hour: 2 }, "2038-10-30T00:30:00Z")).toBe(
+    "2038-10-31T00:30:00.000Z",
   );
   // Weekdays only: Friday's fire is followed by Monday's.
   expect(
     next(
       { timeZone: "America/New_York", daysOfWeek: ["MONDAY", "FRIDAY"] },
-      "2027-01-08T08:30:00Z",
+      "2038-01-08T08:30:00Z",
     ),
-  ).toBe("2027-01-11T08:30:00.000Z");
+  ).toBe("2038-01-11T08:30:00.000Z");
   expect(
     scheduledClockNextFireAt(
       { type: "interval", everySeconds: 3600 },
-      new Date("2027-01-01T00:00:00Z"),
+      new Date("2038-01-01T00:00:00Z"),
     ).toISOString(),
-  ).toBe("2027-01-01T01:00:00.000Z");
+  ).toBe("2038-01-01T01:00:00.000Z");
 });
 
 test("a missed fire followed by a shorter day still gives one catch-up run", async () => {
@@ -458,8 +460,8 @@ test("a missed fire followed by a shorter day still gives one catch-up run", asy
       nextFireAt,
       localTime,
     });
-  expect((await claim(earlier, later, "2027-03-27T03:30")).runs).toBe(true);
+  expect((await claim(earlier, later, "2038-03-27T03:30")).runs).toBe(true);
   expect(
-    (await claim(later, new Date(later.getTime() + 24 * HOUR_MS), "2027-03-28T03:30")).runs,
+    (await claim(later, new Date(later.getTime() + 24 * HOUR_MS), "2038-03-28T03:30")).runs,
   ).toBe(false);
 }, 180_000);

@@ -54,6 +54,17 @@ pub(super) const MIN_GH_VERSION: (u64, u64) = (1, 12);
 /// How long the version check may take.
 pub(super) const GH_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long the check of this `gh` may take. PowerShell alone can take longer
+/// than `GH_VERSION_TIMEOUT` to start on a busy CI machine, so tests, which
+/// check what a script does and not how fast it starts, wait longer for one.
+fn gh_version_timeout(gh: &Path) -> Duration {
+    if cfg!(test) && is_powershell_script(gh) {
+        Duration::from_secs(60)
+    } else {
+        GH_VERSION_TIMEOUT
+    }
+}
+
 pub(super) const GH_RECHECK_AFTER: Duration = Duration::from_secs(60);
 
 /// The most checks remembered; past it they start over.
@@ -161,6 +172,9 @@ pub(super) fn this_gh_uses_the_socket(
         }
         _ => check(),
     };
+    // Shown only when a test fails: what the check found.
+    #[cfg(test)]
+    eprintln!("gh check of {}: {version:?}", binary.0.display());
     let later = Some(std::time::Instant::now() + GH_RECHECK_AFTER);
     let (uses, until) = match version {
         GhRun::Version(version) => (version_at_least(&version, MIN_GH_VERSION), None),
@@ -324,14 +338,18 @@ pub(super) fn is_executable(path: &Path) -> bool {
     }
 }
 
+/// Whether PowerShell runs this `gh`.
+fn is_powershell_script(gh: &Path) -> bool {
+    cfg!(windows)
+        && gh
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ps1"))
+}
+
 /// The command that runs `gh`: a PowerShell script runs through PowerShell,
 /// as from its prompt.
 pub(super) fn gh_command(gh: &Path) -> std::process::Command {
-    let script = cfg!(windows)
-        && gh
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("ps1"));
-    if script {
+    if is_powershell_script(gh) {
         let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
         let mut command = std::process::Command::new(
             Path::new(&system).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
@@ -388,7 +406,7 @@ pub(super) fn gh_version(gh: &Path, cwd: &Path, env: Vec<(OsString, OsString)>) 
         let _ = child.wait();
         return GhRun::TimedOut;
     }
-    let deadline = std::time::Instant::now() + GH_VERSION_TIMEOUT;
+    let deadline = std::time::Instant::now() + gh_version_timeout(gh);
     // Its output is read on another thread, so one deadline covers both the
     // exit and the output (a helper it started may keep the pipe open).
     let (sender, output) = std::sync::mpsc::channel();

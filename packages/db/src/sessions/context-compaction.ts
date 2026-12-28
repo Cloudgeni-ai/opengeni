@@ -18,6 +18,7 @@ import {
   lockTurnAttemptWriteFenceTx,
 } from "../session-attempt-fence";
 import { liveSessionHistoryItem } from "../session-history-live";
+import type { HistoryImageNote } from "../session-image-notes";
 import type { PasteProjection } from "../session-paste-projection";
 import { readBoundAgentRows } from "./context-snapshots";
 import { mapEvent } from "./event-rows";
@@ -134,6 +135,8 @@ export async function applyContextCompaction(
     replacementTurnIds?: ReadonlyArray<string | null | undefined>;
     /** Measured paste choices by the retained attachment references array. */
     attachmentSources?: ReadonlyMap<unknown, { projection: PasteProjection | null }>;
+    /** Image notes of trailing items, by the item itself, so a kept step stays as it was sent. */
+    imageNotes?: ReadonlyMap<unknown, HistoryImageNote>;
     summaryItem: Record<string, unknown>;
     trailingItems?: Array<Record<string, unknown>>;
     clearRequestedCompaction?: boolean;
@@ -306,6 +309,7 @@ export async function applyContextCompaction(
                 turnId: null,
                 position: summaryPosition + 1 + index,
                 pastedTextProjection: retainedPaste(item),
+                imageNote: input.imageNotes?.get(item) ?? null,
                 item: omitOutputOnlyHistoryItemFields(item),
                 active: true,
               })),
@@ -406,6 +410,31 @@ export async function applyContextCompaction(
   );
 }
 
+/** Turn metadata: the model response a request-size checkpoint followed (0 for none). */
+const REQUEST_SIZE_CHECKPOINT_PROGRESS = "claudeRequestSizeCheckpointProgress";
+
+/**
+ * The sequence of the turn's latest model response, or 0. Only subscription
+ * turns record whether it had output; one known to be empty doesn't count.
+ */
+async function turnModelResponseSequence(
+  tx: Database,
+  turn: { workspaceId: string; turnId: string },
+): Promise<number> {
+  const [row] = await rawRows<{ sequence: number }>(
+    tx,
+    sql`select coalesce(max(e.sequence), 0)::integer as sequence
+      from session_events e
+      where e.workspace_id = ${turn.workspaceId}::uuid
+        and e.turn_id = ${turn.turnId}::uuid
+        and e.type = 'agent.model.request'
+        and e.turn_association = 'current'
+        and e.payload->>'phase' = 'completed'
+        and e.payload->>'meaningfulOutput' is distinct from 'false'`,
+  );
+  return row?.sequence ?? 0;
+}
+
 /**
  * Attempt-fenced visible start of a compaction provider call. Emitted before
  * the summarizer / remote-v2 request so the timeline can show progress while
@@ -423,7 +452,11 @@ export async function recordStartedContextCompaction(
     trigger: "auto" | "operator" | "proactive" | "overflow";
     implementation?: string;
     estimatedTokensBefore?: number;
-    /** One request-byte recovery per logical turn, including recovered attempts. */
+    /**
+     * A checkpoint because the request was too large in bytes. Once per answer
+     * of the model: the next one needs a model response since the last,
+     * counted over the logical turn, recovered attempts included.
+     */
     requestSizeRecovery?: Record<string, number>;
   },
 ): Promise<
@@ -444,12 +477,19 @@ export async function recordStartedContextCompaction(
         });
         if (!fence.allowed) return { recorded: false as const, reason: fence.reason };
         if (input.requestSizeRecovery) {
-          if (fence.turn!.metadata.claudeRequestSizeRecoveryUsed === true)
+          const progress = await turnModelResponseSequence(tx, input);
+          const checkpointedAt = fence.turn!.metadata[REQUEST_SIZE_CHECKPOINT_PROGRESS];
+          if (typeof checkpointedAt === "number" && progress <= checkpointedAt)
             return { recorded: false as const, reason: "request_size_recovery_exhausted" as const };
           await tx
             .update(schema.sessionTurns)
             .set({
-              metadata: { ...fence.turn!.metadata, claudeRequestSizeRecoveryUsed: true },
+              metadata: {
+                ...fence.turn!.metadata,
+                // The previous release reads only this flag.
+                claudeRequestSizeRecoveryUsed: true,
+                [REQUEST_SIZE_CHECKPOINT_PROGRESS]: progress,
+              },
               version: fence.turn!.version + 1,
               updatedAt: new Date(),
             })

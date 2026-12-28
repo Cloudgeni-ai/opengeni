@@ -34,14 +34,10 @@
 import { ErrorCode, type ExecRequest, OpAck, OpState, type OpStatus } from "@opengeni/agent-proto";
 import { currentOpToolCallId } from "../op-correlation";
 import { SelfhostedControlError, agentErrorToControlError } from "./control-rpc";
-import {
-  type OpAcknowledgement,
-  OpConsumer,
-  type OpReadCheckpoint,
-  type SettledOp,
-} from "./op-stream/consumer";
+import { type OpAcknowledgement, OpConsumer, type SettledOp } from "./op-stream/consumer";
 import { querySelfhostedOp, releaseSelfhostedOpOutput } from "./op-stream/control";
 import { OpTombstonedError, protocolError, tombstonedOutcome } from "./op-stream/errors";
+import { OpReadCheckpoints } from "./op-stream/read-checkpoints";
 import type {
   OpStreamExecClientDeps,
   OpStreamExecOutcome,
@@ -61,7 +57,7 @@ export class OpStreamExecClient {
   private readonly deps: OpStreamExecClientDeps;
   private readonly settled: SettledOp[] = [];
   private readonly inFlight = new Set<string>();
-  private readonly readCheckpoints = new Map<string, OpReadCheckpoint>();
+  private readonly readCheckpoints: OpReadCheckpoints;
   /** Ops an agent has acknowledged through this client: it accepted the
    *  start, or reported the op's status. Carried into recovery reads so a
    *  replacement during one says what is known about the start. */
@@ -71,6 +67,7 @@ export class OpStreamExecClient {
 
   constructor(deps: OpStreamExecClientDeps) {
     this.deps = deps;
+    this.readCheckpoints = deps.readCheckpoints ?? new OpReadCheckpoints();
   }
 
   private generation(): string {
@@ -156,8 +153,9 @@ export class OpStreamExecClient {
     exec: ExecRequest,
     deadlineMs: number,
     wallMs: number,
+    keepOutputUnits?: number,
   ): Promise<OpStreamExecOutcome> {
-    const result = await this.execWithYield(opId, exec, deadlineMs, wallMs, null);
+    const result = await this.execWithYield(opId, exec, deadlineMs, wallMs, null, keepOutputUnits);
     if (result.status !== "completed") {
       throw protocolError("op-stream terminal exec unexpectedly yielded");
     }
@@ -167,13 +165,16 @@ export class OpStreamExecClient {
   /** Run an exec that may transfer to durable session ownership after one
    * bounded model-facing wait. Adoption is inside the live consumer boundary:
    * a failure cancels the exact op and waits for terminal proof before throwing,
-   * so an outcome-unknown command is never forgotten or replayed. */
+   * so an outcome-unknown command is never forgotten or replayed.
+   * With `keepOutputUnits` the result carries a `boundedOutput` that holds that
+   * much of each end of the output, instead of all its bytes. */
   async execWithYield(
     opId: string,
     exec: ExecRequest,
     deadlineMs: number,
     wallMs: number,
     yieldOptions: OpStreamYieldOptions | null,
+    keepOutputUnits?: number,
   ): Promise<OpStreamExecResult> {
     if (this.inFlight.has(opId)) {
       throw new SelfhostedControlError({
@@ -192,6 +193,7 @@ export class OpStreamExecClient {
         this.generation(),
         undefined,
         this.acknowledgement(opId),
+        keepOutputUnits,
       );
       try {
         const result = await consumer.run(exec, deadlineMs, wallMs, yieldOptions);
@@ -224,7 +226,8 @@ export class OpStreamExecClient {
   /** Observe an already-adopted operation. Never issues OpStart, cancellation,
    * final ACK, or terminal model-observation acknowledgment. Output is delivered
    * through captureOutput, not accumulated in response stdout/stderr. Successful
-   * running reads reuse local integrity state; a new client replays from zero.
+   * running reads reuse local integrity state; a client without a checkpoint of
+   * the op (see `OpReadCheckpoints`) replays from zero.
    * `untilCaughtUp` ends a running read once it holds everything the runner had
    * retained when it attached, rather than only at `yieldMs`. */
   async readExisting(
@@ -240,11 +243,10 @@ export class OpStreamExecClient {
       this.deps,
       opId,
       this.readGeneration(),
-      this.readCheckpoints.get(opId),
+      this.readCheckpoints.take(this.deps.rpcSubject, opId),
       this.acknowledgement(opId),
     );
     this.inFlight.add(opId);
-    this.readCheckpoints.delete(opId);
     try {
       let result: Awaited<ReturnType<OpConsumer["run"]>>;
       try {
@@ -272,10 +274,11 @@ export class OpStreamExecClient {
         throw error;
       }
       // Only a successful capture may advance this local replay optimization.
-      // A fresh client or failed persistence always replays retained truth.
+      // Without a checkpoint, or after failed persistence, a read always
+      // replays retained truth.
       consumer.teardown();
       if (result.status === "running" && !result.terminal) {
-        this.readCheckpoints.set(opId, consumer.readCheckpoint());
+        this.readCheckpoints.keep(this.deps.rpcSubject, opId, consumer.readCheckpoint());
       }
       // Progress/partial UTF-8 frames can advance verified replay without
       // producing a decoded output chunk. Expose the contiguous protocol

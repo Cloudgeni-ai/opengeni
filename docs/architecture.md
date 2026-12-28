@@ -187,8 +187,11 @@ See [Connected Machines](connected-machines.md#control-transport-recovery).
 API replicas share the `opengeni-agent-state-ingestion` Core NATS queue group
 for machine heartbeat/event and Hello persistence. One member handles each
 delivery; other machine-event subscribers remain broadcast. Queue delivery is
-not durable or globally ordered: exact-runner database fences remain authoritative,
-and heartbeat renewal commits before optional inventory or telemetry work.
+not durable or globally ordered: exact-runner database fences remain authoritative.
+The regular heartbeat renews the connection, marks an unchanged inventory without
+profiles as seen and stores the metrics in one transaction. Anything else, or a
+failure there, renews by itself first, so optional inventory or telemetry work
+never costs a machine its connection.
 Attached-browser inventory liveness is stored once per enrollment; unchanged
 profiles are neither rewritten nor row-locked. Connected-profile reads derive
 their last-seen time from that inventory observation, and disconnects freeze it.
@@ -210,15 +213,18 @@ The [activity protocol](session-activity-xid.md) covers rollout compatibility,
 decimal token namespaces, relevance ceilings and the later gate-object contract.
 
 `session_event_cursors` transactionally verifies appends/monotonic sequencing/public
-`lastSequence`; `sessions.last_sequence` is compatibility-only. Semantic writers
-lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
+`lastSequence`, and carries the session's activity (`activity_at`,
+`activity_xid`); `sessions` has no sequence column (migration 2113). Semantic
+writers lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
 hold session `FOR KEY SHARE`, serialize cursors, never update sessions. Legacy
 SQL rebases at the DB boundary; late raw events roll back/retry semantic admission
 before rejected audit persistence.
-The cursor trigger projects semantic sequence and activity together in one
-session-row update. Plain appends do not repeat that write; real lifecycle
-mutations still update their own fields. Activity uses PostgreSQL statement time
-without moving an existing session timestamp backwards.
+The cursor trigger advances the sequence and, for semantic events, the activity
+in the cursor row it already locks; an event append never writes the wide
+`sessions` row. Real lifecycle mutations still update their own fields, and a
+session write that moves `updated_at` is copied to the cursor. Session-list
+hints for activity come from the cursor's `activity_at`. Activity uses
+PostgreSQL statement time without moving an existing timestamp backwards.
 Receipt and operation checkpoints explicitly request the same narrow fence
 projection as plain event appends; they do not fetch frozen prompts or catalogs
 they never read. Plain mutation callbacks retain their full-row contract. Both
@@ -403,6 +409,11 @@ connection loss: uncertain writes use the existing exact-attempt recovery lane.
 Settled-owner recovery re-inspects original dispatch and atomically closes
 only the exact current owner under control and physical/inference writer fences,
 committing quiescence receipt, same-turn recovery and durable wake.
+
+A transaction uses one connection for all its work. Code inside it reads
+through its handle, or gets what it needs before the transaction opens; it
+never waits for a read on the pool. Enough transactions that each hold one
+connection and wait for a second would block each other.
 
 Idle [omits grace](run-lifecycle.md), retaining durable fences.
 
@@ -1430,12 +1441,20 @@ their command paths and reviewed data in the API image. Temporal's prebuilt
 workflow path does not eagerly load its source compiler; explicit compilation
 keeps the existing compiler behavior. Documents upload parsing already runs on
 the control worker via Temporal: only the worker image carries LiteParse's native
-closure, LibreOffice and English OCR data. API-local voice normalization/segmentation
+closure, LibreOffice and English OCR data. The worker starts one short-lived process
+per file, which takes its memory from the budget shared with the speaker models and
+PDF export, so parallel files wait instead of exceeding the container's limit.
+A file that waits too long goes back in line and holds no worker meanwhile.
+API-local voice normalization/segmentation
 retains FFmpeg,
 with no additional hop or cold start; native artifact rendering retains fonts.
 Worker-side video validation needs FFprobe from the FFmpeg package. Desktop
 recording executes inside the desktop sandbox, not the worker host. Native
-artifact import/export uses the artifact runtime, not LibreOffice. Embedded API
+artifact import/export uses the artifact runtime, not LibreOffice. The API runs
+each Office import in a short-lived process of its own
+(`apps/api/src/editable-artifact-office-import-runner.ts`), one at a time and
+within a time and memory limit, so a large file does not block other requests; add
+API replicas to import more files at once. Embedded API
 compositions can still use inline indexing and must supply its host dependencies.
 
 Contract schema initializers use pure `defineSchema` factory boundaries so
@@ -1690,8 +1709,15 @@ Queued, withdrawn and admission-rejected prompts remain hidden until consumed.
 The turn does not wait for that boundary on its own schedule. A Steer watch
 per attempt (`steer-watch.ts`) subscribes to the session's live events
 (`session.control.steer_requested`, `session.queue.changed`,
-`system.update.pending`), re-reads the same predicate on each one, and rechecks
-every 10 seconds in case a live event is lost. Admission's own Steer read runs
+`system.update.pending`) and re-reads the same predicate on each one. In case a
+live event is lost, each turn worker reads every 3 seconds, once per workspace
+for all its running turns there (`running-turn-checks.ts`), whether an attempt was
+interrupted and whether something waits that may be a Steer; the watch then
+reads its own predicate, at most every 10 seconds. While that shared read is
+not up to date, the watch rechecks alone every 10 seconds. The turn heartbeat
+(`turn-heartbeat.ts`) uses the same read: with live events and the read both up
+to date it beats every 15 seconds, only to show that the worker is alive, and
+otherwise every 3 seconds or faster. Admission's own Steer read runs
 alongside its slower checks, so when the watch has already fired, a negative
 admission read is read again before the watch is re-armed as withdrawn, and a
 re-armed watch reads at once (events that arrived while it was tripped were
@@ -1747,10 +1773,53 @@ predicate behind `hasPendingSteerForTurn` matches it, so the steer watch, the
 model-step admission and the `requirePendingSteer` re-check all treat it like a
 person's Steer, and the run is then claimed on the unchanged history. A turn
 anyone else started (a person, a goal continuation, another automation) never
-matches, so the run waits for it as a queued run does. The waiting-Steer path
-that replaces an approval, question or capacity wait reads only queued Steer
-messages and Agent Steer instructions, so an automation run never closes a wait
-for a person; it hands over at the first model step after the wait resumes.
+matches, so the run waits for it as a queued run does, and it never closes an
+approval, question or capacity wait: it hands over at the first model step
+after the wait resumes.
+
+An automation may also interrupt the chat whoever started its turn:
+`steersAnyTurn: true` beside `overlapPolicy: "steer"`, off by default. Its runs
+then behave like an agent's `session_steer`, through the same path. The
+dispatch decides once per run, in the transaction that delivers it, and records
+the answer as the run's `steerOutcome`. `interrupts` counts as a waiting Steer
+for any running turn: the shared predicate matches it, the step's tool calls
+finish, a response being generated is cut short with its finished items kept,
+and an approval, question or capacity wait is replaced at once
+(`resolveWaitingSteer`; a pending approval's call is not run). A wait whose
+answer or approval was already accepted is never replaced, by this or any other
+Steer: the turn resumes, applies it, and hands over at its next model step. If
+that resume is refused for good, for example because access to the machine was
+withdrawn, the chat's admission block says so and the Steer replaces the wait
+after all, whether it came before or after the refusal; the typed answer stays
+in the chat as the question's result. A refusal that passes by itself, such as
+a lock timeout, sets no block and leaves the wait as it is.
+
+Runs and ordinary queued messages take turns: a run is claimed before them, but
+a message that has waited for one interrupting run goes before the next
+(`queuedMessageGoesBeforeRun`). It runs as a turn of its own, with its own
+files, model, approvals and sender, and the next run leaves it alone until its
+first model step is done. While such a message waits, a run at work also
+finishes its turn: another run could not start before the message anyway. After
+that a waiting run may interrupt it like any person's turn. The interrupted
+turn ends there, with everything it did kept in the chat, and the run's own
+instructions ask the agent to finish that work and answer any message still
+without an answer (`SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE`). The newest
+direction wins, as between a person's and an agent's Steer: a message a person
+steers after the run arrived is read first, and the run follows it. A run its
+claim would refuse, for example because the chat's tools changed since the
+dispatch, never ends a turn. The run waits like plain `steer`, and says why,
+when the identity it runs as may no longer control the chat (`waits_no_access`;
+also checked when the option is saved), when the chat works on somebody else's
+personal machine (`waits_personal_machine`), or when every event of the run
+happened in this chat itself (`waits_own_event`), so a chat can't keep
+interrupting itself that way. A paused chat stays paused: unlike
+`session_steer`, which resumes it, a run is refused there whatever its overlap
+choice. A run is one update in the chat however often its dispatch is retried,
+so it interrupts at most once, and event batching, the hourly limit and loop
+protection apply before a run exists. An older release reads the task as plain
+`steer` and ignores the flag. If it changes `overlapPolicy` and leaves the flag
+on, the flag reads as off.
+
 `steerQueueItem` with `interrupt: true` (an API option on the Steer's turn as
 `steerMessage` returned it; the web and React Native surfaces no longer offer
 it)
@@ -1866,6 +1935,20 @@ chats retain that intent; an accepted occurrence retains its exact catalog.
 Ordinary `notify_user` notifications reach the calling turn's initiating human,
 not the destination chat's creator. A turn with no human has no default recipient.
 
+An inbox item posted again under the same key follows one rule for every kind
+(`opengeni_private.inbox_item_reopens_v1`, migration 2144): a settled or
+withdrawn item opens again; one the person dismissed opens again, unread and
+with its alert, exactly when there is something new to read or it became
+time-sensitive; an unchanged repeat stays dismissed; an open item changes in
+place without an alert. The database decides under the item's row lock and
+leaves the outcome of a posted notification in the transaction-local setting
+`opengeni_inbox.notice_outcome`, which `notify_user` reads before the post
+commits, so an agent is never told that a hidden post was delivered; a schedule's late
+note, filed at once under a newer run's, counts as not delivered. Each reply is
+a new message, even in the same words. The notice of a chat waiting for
+capacity compares the facts it was built from: a dismissed one comes back for a
+new reason, never for another expected time.
+
 A schedule's notes to that person form one thread (`schedule:<task id>`,
 migrations 1954-1957): the thread is the posting turn's timed, manual or first
 run, or else the run the scheduler started the chat for, while no later run of
@@ -1902,6 +1985,10 @@ active organization's billing notices that need them). Unread updates (notes,
 replies, notices, and on the rail other unread billing notices) show as a dot
 on the Inbox, with no number, on the web rail and the phone's tab bar; the
 Dock and the phone's app icon show the number only.
+
+A workspace that turns on decision cards also gives each person one ordered
+stack that agents post to and that answers into the chat as a message. Canonical:
+[`decision-cards.md`](decision-cards.md).
 
 Conversational schedules default to the signed calling session. Existing-session
 messages inherit the destination's execution settings at admission and run on its
@@ -2296,20 +2383,24 @@ tokens per second is derived, not stored:
 `1000 * output_tokens / (duration_ms - time_to_first_token_ms)` when the denominator is
 positive.
 
-A Responses request the provider ends as `failed` or `incomplete` still bills the
-usage it reports, but the Agents SDK throws before `response_done`. The transport
-reports such a terminal's usage through the model-call lifecycle
-(`onUnsuccessfulModelResponse`) before the request fails, streamed or not and on
-subscription transports too. The worker records it as a `model_call_facts` row
+A request that fails after the provider processed it still bills the usage it
+reports, but the run never sees a `response_done`: a Responses request that ends
+as `failed` or `incomplete`, a refused or unusable Claude response, or a Chat
+completion without a usable finish. The transport reports that usage through the
+model-call lifecycle (`onUnsuccessfulModelResponse`) before the request fails,
+streamed or not. A subscription transport that throws the terminal event attaches
+its id, status and usage to the error. The worker records it as a `model_call_facts` row
 alone, keyed by the provider's response id and marked in `response_status`, priced
 for the provider-cost estimate but with `priced_cost_micros` zero: no usage event,
 credit debit or token-cap use. A retry is a new response with its own row; the
 same response is never recorded twice.
 
 A response that is interrupted after the provider created it also bills, but
-reports no usage. A stream that ends without a terminal (the turn cancelled,
-the connection lost, an `error` event) is reported as `interrupted` with its
-response id and streamed text; a request that ends before the provider created
+its usage is not fully reported. A stream that ends without a terminal (the turn
+cancelled, the connection lost, an `error` event) is reported as `interrupted`
+with its response id, streamed text and any usage the provider did report (Claude
+reports the input when it starts), which replaces that part of the estimate
+below; a request that ends before the provider created
 its response (a refusal or rate limit) is not billed and is not reported. A
 Steer that supersedes the turn ends the request with its own preempted
 `response_done`, marked when the provider had already started streaming it.
@@ -3313,7 +3404,8 @@ seeing it online, a sign-in the server turned down, or a move into the app),
 read from the agent's service state and the authentication line under each
 connection in `opengeni-agent connections`. `useThisComputer` marks such a
 wait `stalled` after a minute, and the switch then shows that reason with
-**Try again**, which restarts an agent that is already running. A connection
+**Try again**, which restarts an agent that is already running (when only
+asking the server failed, `serverUnread`, it asks again instead). A connection
 the agent has stopped retrying (`Reconnect required`) is
 `errorCode: "reconnect_required"` at once, and turning on enrolls it again.
 When the refused connection was made in another workspace and this one uses
@@ -3561,11 +3653,13 @@ Turn-end review capture and the turn-end recovery snapshot give way when the ses
 
 Before tools close the peek ignores only the settling attempt's open processes (`TurnEndSettlingAttempt`, `settling`); a write of its own that nothing settles still holds the next turn, unless its quiesced release settles it (`ownTurnWritesSettleIn`). A capture that gave way is run again after the close when a process outlived it (`strict`), so the revision is not lost to a turn that still waits.
 
-A goal continuation armed at settlement is materialized by the workflow's own goal step from that gate (`createTurnEndGoalContinuation`), so it does not wait for the capture; a paced one is not retried before its deadline. A child with nothing left to do and no wait still set settles idle and reports its result before its capture (`reportChildResultAtTurnEnd`), and finalization moves that report to the final episode key so the workflow's idle settlement reports it once.
+A goal continuation armed at settlement is materialized by the workflow's own goal step from that gate (`createTurnEndGoalContinuation`), so it does not wait for the capture; a paced one is not retried before its deadline. A child with nothing left to do and no wait still set settles idle and reports its result before its credential cleanup and capture (`reportChildResultAtTurnEnd`), and finalization moves that report to the final episode key so the workflow's idle settlement reports it once.
 
 The snapshot is skipped only when the next turn starts at once and takes the box (a compaction-only turn does not): there is no idle window to protect, and that turn holds the same box under the periodic snapshot's interval bound.
 
 Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
+
+Showing one commit to a person (`gitShow`) has one time limit and one size limit for all its Git reads, and returns what fits: a file over a limit is `truncated`, and `filesTruncated` says the file list itself was cut. Git runs in its own process group in the sandbox, which the capture kills at a limit, or when a caller that left asks for it through a second command. The turn-end capture sets no such limits, because a stored review must be complete.
 
 ## 9. Data and storage
 
@@ -3765,6 +3859,7 @@ Topics: [`README.md`](README.md). Rules for each area, short and required readin
 | Turn claim, execution, settlement, or recovery | `apps/worker/src/activities/agent-turn/`, `packages/runtime/src/provider-quota.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Session Debug model-visible context | `packages/runtime/src/model-request-capture.ts`, `packages/runtime/src/model-provider-client.ts`, `packages/runtime/src/model-context-inspector.ts`, `packages/react/src/app/components/session/model-context-inspector.tsx`, `packages/react/src/app/components/session/context-text-reader.tsx` | [`run-lifecycle.md`](run-lifecycle.md#debug-context-capture) |
 | Goals and continuations | `apps/worker/src/activities/goals.ts`, `packages/db/src/` | [`goals.md`](goals.md) |
+| Decision cards | `packages/db/src/decision-cards/`, `packages/core/src/domain/decision-cards.ts`, `apps/api/src/mcp/decision-card-tool.ts`, `apps/api/src/routes/decision-cards.ts` | [`decision-cards.md`](decision-cards.md) |
 | Approval or structured human input | `apps/worker/src/activities/agent-turn/stream-attempt/open-waits.ts`, `apps/api/src/routes/sessions/` | [`human-input.md`](human-input.md) |
 | Schedules | `packages/core/src/domain/scheduled-tasks/`, `apps/api/src/temporal-schedule-sync.ts`, `apps/worker/src/activities/scheduled-tasks/` | [`reliability-fixes.md`](reliability-fixes.md), [`scheduled-task-access.md`](scheduled-task-access.md), [`slack-bot.md`](slack-bot.md) |
 | Event-triggered automations | `packages/core/src/domain/event-triggers/` | [`automations-and-events.md`](design/automations-and-events.md) |
@@ -3818,7 +3913,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Per-session MCP or action approval | `packages/core/src/domain/sessions/`, `apps/worker/src/activities/agent-turn/tool-environment/` | [`session-mcp-servers.md`](session-mcp-servers.md) |
 | Standalone inline MCP credential rotation | `packages/core/src/application/session-mcp-credential-rotation.ts`, `packages/db/src/session-mcp-credential-rotation.ts` | [`session-mcp-servers.md`](session-mcp-servers.md#standalone-inline-credential-rotation) |
 | Web search (hosted vs provider), search adapters, or their billing | `packages/config/src/web-search.ts`, `packages/runtime/src/web-search/`, `apps/worker/src/activities/agent-turn/web-search.ts`, `packages/core/src/domain/web-search-billing.ts` | [`web-search.md`](web-search.md) |
-| Capabilities or integration definitions | `packages/capabilities/`, `packages/core/src/domain/capabilities.ts` | [`capabilities.md`](capabilities.md) |
+| Capabilities or integration definitions | `packages/capabilities/`, `packages/core/src/domain/capabilities/` | [`capabilities.md`](capabilities.md) |
 | Sandbox backend or provider registry | `packages/runtime/src/sandbox/providers/`, `packages/contracts/src/sandbox/backends.ts` | §3.9 and [`rules/sandboxes.md`](rules/sandboxes.md) |
 | Lease, snapshot, reaper, or active target | `apps/worker/src/activities/sandbox-lease.ts`, `packages/runtime/src/sandbox/routing/` | §8 and [`connected-machines.md`](connected-machines.md) |
 | Connected Machine agent or protocol | `agent/`, `agent/proto/opengeni_agent.proto`, `packages/runtime/src/sandbox/selfhosted/` | [`connected-machines.md`](connected-machines.md) |

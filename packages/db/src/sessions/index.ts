@@ -4,10 +4,16 @@ export {
   type ReleaseSessionAdmissionBlocksResult,
   releaseSessionAdmissionBlocksAfterAccessChange,
 } from "./admission-blocks";
-export { type TurnApprovalDecision, listTurnApprovalDecisions } from "./approval-decisions";
+export {
+  type TurnApprovalDecision,
+  declinedCallWords,
+  listTurnApprovalDecisions,
+  personsDeclineWords,
+} from "./approval-decisions";
 export {
   type AcceptSessionApprovalDecisionResult,
   type SessionApprovalConflictReason,
+  SessionApprovalAccessError,
   SessionApprovalAnswerError,
   acceptSessionApprovalDecision,
 } from "./approvals";
@@ -34,13 +40,12 @@ export {
   type SessionAuthorityProjection,
   getSessionAuthorityProjection,
   getSessionAuthorityProjections,
+  getTurnAuthorityProjection,
   getSessionAccessProjection,
   type SessionAuthorizationCallerFacts,
   type SessionAuthorizationFacts,
   getSessionAuthorizationFacts,
   getSessionAuthorizationFactsBatch,
-  resolveSessionMemoryAgentScope,
-  memoryAgentScopeForSessionAccess,
 } from "./authorization";
 export {
   SessionBackgroundCommandAdoptionFencedError,
@@ -79,6 +84,7 @@ export {
   type EnqueueCapabilitySetupContinuationInput,
   type EnqueueCapabilitySetupContinuationResult,
   capabilitySetupContinuationDedupeKey,
+  CAPABILITY_CARD_CONTINUES_FOR_MS,
   enqueueCapabilitySetupContinuation,
   latestConnectionAuthNotice,
   latestCapabilityAuthNotice,
@@ -226,6 +232,7 @@ export {
   type ListSessionEventPageOptions,
   type SessionEventPage,
   readSessionEventStorageGapEnd,
+  readSessionEventStorageGapEnds,
   listSessionEventPage,
   type SessionEventConversationTurn,
   listSessionEventConversationBookkeeping,
@@ -298,7 +305,9 @@ export {
 } from "./history";
 export {
   HumanInputResponseValidationError,
+  endHumanInputAnswerSave,
   getSessionHumanInputRequest,
+  startHumanInputAnswerSave,
   listSessionHumanInputRequests,
   humanInputAgentMayDecide,
   validateHumanInputResponse,
@@ -351,6 +360,7 @@ export {
   listSessions,
   getLatestSessionModelForSubject,
 } from "./list";
+export { getTurnProviderRefusal } from "./provider-refusal";
 export {
   SessionListCursorError,
   SessionListCursorExpiredError,
@@ -371,7 +381,15 @@ export {
   type SessionListFilterOptions,
   SESSION_LIST_MAX_SESSION_IDS,
   SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT,
+  SESSION_PROJECT_PREVIEW_MAX_CHATS,
+  SESSION_PROJECT_PREVIEW_MAX_PROJECTS,
 } from "./list-options";
+export {
+  type SessionProjectPreview,
+  type SessionProjectPreviewOptions,
+  type SessionProjectPreviews,
+  listSessionProjectPreviewsForSubject,
+} from "./project-previews";
 export {
   SessionToolPolicyVersionConflictError,
   type CreateSessionMcpServerInput,
@@ -405,6 +423,7 @@ export {
   turnHasPendingToolCalls,
   listRecordedInteractionToolCallIds,
   replacePendingToolCallMcpInputRequest,
+  startPausedToolCall,
   clearDurablePendingSessionToolCallsInTransaction,
   clearDurablePendingSessionToolCalls,
 } from "./pending-tool-calls";
@@ -556,6 +575,7 @@ export {
   absorbPendingTurnAdditions,
   hasPendingSteerAfterContextCompaction,
 } from "./turn-additions";
+export { readRunningTurnSignals, type RunningTurnSignals } from "./running-turn-signals";
 export {
   CONSUMED_CHILD_ANSWERS_METADATA_KEY,
   CODEMODE_CHILD_ANSWER_READS_METADATA_KEY,

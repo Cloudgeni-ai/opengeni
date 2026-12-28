@@ -520,7 +520,7 @@ describe("connected MCP server icons", () => {
 });
 
 describe("Plugin discovery API", () => {
-  async function discover(target: Hono, query: string) {
+  async function requestPlugins(target: Hono, search: string) {
     const bearer = await signDelegatedAccessToken(DELEGATION_SECRET, {
       accountId,
       workspaceId,
@@ -529,13 +529,26 @@ describe("Plugin discovery API", () => {
       permissions: ["workspace:read"],
       exp: Math.floor(Date.now() / 1_000) + 3_600,
     });
-    const response = await target.request(
-      `http://x/v1/workspaces/${workspaceId}/capabilities/discovery/plugins?query=${encodeURIComponent(query)}`,
+    return await target.request(
+      `http://x/v1/workspaces/${workspaceId}/capabilities/discovery/plugins?${search}`,
       { headers: { authorization: `Bearer ${bearer}` } },
     );
+  }
+
+  async function discover(target: Hono, query: string) {
+    const response = await requestPlugins(target, `query=${encodeURIComponent(query)}`);
     expect(response.status).toBe(200);
     return ((await response.json()) as { items: { id: string }[] }).items.map((item) => item.id);
   }
+
+  test("an offset out of range is refused, not a server error", async () => {
+    if (!available || !client) return;
+    for (const offset of ["-1", "10001", "abc"]) {
+      const response = await requestPlugins(app!, `offset=${offset}`);
+      expect({ offset, status: response.status }).toEqual({ offset, status: 400 });
+    }
+    expect((await requestPlugins(app!, "offset=0")).status).toBe(200);
+  }, 60_000);
 
   test("without public Skill sources, plugins that import Skills are not offered", async () => {
     if (!available || !client) return;

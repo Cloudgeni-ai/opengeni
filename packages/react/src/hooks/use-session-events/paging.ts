@@ -298,13 +298,25 @@ export function useEventPaging({
   );
 
   const loadOldest = useCallback(async (): Promise<boolean> => {
-    if (!ownsNavigation() || !sessionId || navigationBusy() || !hasOlderRef.current) {
+    if (
+      !ownsNavigation() ||
+      !sessionId ||
+      loadingTargetRef.current ||
+      loadingOldestRef.current ||
+      loadingLatestRef.current ||
+      !hasOlderRef.current
+    ) {
       return false;
     }
-    // Explicit window replacement supersedes unresolved question destinations.
+    // Explicit window replacement supersedes unresolved question destinations
+    // and adjacent-page requests: scrolling up to reach "Jump to start" is what
+    // starts an older page, and the click must not be dropped because of it.
     const generation = ++navigationGenerationRef.current;
     const isCurrent = () => ownsNavigation() && navigationGenerationRef.current === generation;
     setQuestionEvidence(null);
+    loadingOlderRef.current = loadingNewerRef.current = false;
+    setLoadingOlder(false);
+    setLoadingNewer(false);
     loadingOldestRef.current = true;
     setLoadingOldest(true);
     let published = false;
@@ -374,7 +386,6 @@ export function useEventPaging({
       }
     }
   }, [
-    navigationBusy,
     client,
     workspaceId,
     sessionId,
@@ -385,7 +396,13 @@ export function useEventPaging({
     hasOlderRef,
     navigationGenerationRef,
     setQuestionEvidence,
+    loadingTargetRef,
+    loadingOlderRef,
+    loadingNewerRef,
     loadingOldestRef,
+    loadingLatestRef,
+    setLoadingOlder,
+    setLoadingNewer,
     setLoadingOldest,
     setHasOlder,
     streamAbortRef,
@@ -582,14 +599,22 @@ export function useEventPaging({
       loadingTargetRef.current = true;
       setLoadingTarget(true);
       let published = false;
+      // A cancelled jump lets go at once, also of a request that never
+      // answers, and the view it left goes on.
+      const cancelled = new Promise<never>((_, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
       try {
         const around = (filter: HistoryFilter | undefined) =>
-          Promise.all([
-            loadPreviousPage(client, workspaceId, sessionId, sequence + 1, {
-              pageSize: 128,
-              filter,
-            }),
-            loadNextPage(client, workspaceId, sessionId, sequence, { pageSize: 128, filter }),
+          Promise.race([
+            cancelled,
+            Promise.all([
+              loadPreviousPage(client, workspaceId, sessionId, sequence + 1, {
+                pageSize: 128,
+                filter,
+              }),
+              loadNextPage(client, workspaceId, sessionId, sequence, { pageSize: 128, filter }),
+            ]),
           ]);
         let [before, following] = await around(historyFilter);
         // A step target (for example a Find match in a tool output) is read
@@ -752,16 +777,19 @@ export function useEventPaging({
     // An old host retry closure must not clear a replacement session's error
     // or abort its live feed before the passive effect cleanup has run.
     if (!ownsNavigation()) return;
-    if (loadingTargetRef.current) {
-      navigationGenerationRef.current += 1;
-      loadingTargetRef.current = false;
-      setLoadingTarget(false);
-    }
-    if (!sessionId || navigationBusy()) {
+    if (!sessionId || loadingLatestRef.current) {
       return;
     }
+    // Returning to the end supersedes any other move through history: scrolling
+    // on starts a page by itself, and the press must not be dropped because of it.
     navigationGenerationRef.current += 1;
     setQuestionEvidence(null);
+    loadingTargetRef.current = loadingOldestRef.current = false;
+    loadingOlderRef.current = loadingNewerRef.current = false;
+    setLoadingTarget(false);
+    setLoadingOldest(false);
+    setLoadingOlder(false);
+    setLoadingNewer(false);
     loadingLatestRef.current = true;
     setLoadingLatest(true);
     setNewerError(null);
@@ -797,13 +825,18 @@ export function useEventPaging({
       }
     }
   }, [
-    navigationBusy,
     after,
     sessionId,
     ownsNavigation,
     loadingTargetRef,
+    loadingOldestRef,
+    loadingOlderRef,
+    loadingNewerRef,
     navigationGenerationRef,
     setLoadingTarget,
+    setLoadingOldest,
+    setLoadingOlder,
+    setLoadingNewer,
     setQuestionEvidence,
     loadingLatestRef,
     setLoadingLatest,

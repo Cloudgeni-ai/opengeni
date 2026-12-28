@@ -171,7 +171,3 @@ export class AgentConfigError extends Error {
     this.capability = capability;
   }
 }
-
-export function isAgentConfigError(error: unknown): error is AgentConfigError {
-  return error instanceof AgentConfigError;
-}

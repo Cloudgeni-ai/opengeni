@@ -9,6 +9,7 @@ import { encryptEnvironmentValue, getConnectionMetadata } from "@opengeni/db";
 import { createSignedState } from "@opengeni/github";
 import { HTTPException } from "hono/http-exception";
 import { connectOwnerStateFields } from "../connection-ownership";
+import type { OAuthStateBrowserBinding } from "./oauth-browser-binding";
 import { integrationBaseUrl } from "./oauth-client/state";
 import { oauthStateTtlMs, requireIntegrationsStateSecret } from "./oauth-state-reference";
 import { referenceOAuthState } from "./oauth-state-reference";
@@ -40,6 +41,8 @@ export async function startSlackBotInstall(
     connectionId?: string;
     connectAttemptId?: string;
     externalContinuation?: ExternalActorContinuation;
+    /** How the callback proves it finishes in the starter's browser (oauth-browser-binding.ts). */
+    browserBinding: OAuthStateBrowserBinding;
   },
 ) {
   const slack = requireOpenGeniSlackOAuthSettings(deps.settings);
@@ -58,6 +61,7 @@ export async function startSlackBotInstall(
     kind: "slack_bot_install",
     ...connectOwnerStateFields(input, input.personalOwnershipAllowed),
     returnPath: `/workspaces/${input.workspaceId}/capabilities`,
+    ...input.browserBinding,
     ...(input.connectAttemptId ? { connectAttemptId: input.connectAttemptId } : {}),
     ...(input.externalContinuation
       ? {

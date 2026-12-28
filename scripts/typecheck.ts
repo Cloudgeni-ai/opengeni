@@ -1,6 +1,4 @@
-import { spawn } from "node:child_process";
 import { availableParallelism } from "node:os";
-import { join } from "node:path";
 
 import {
   computeTestConcurrencyBudget,
@@ -8,6 +6,8 @@ import {
   detectedMemoryState,
 } from "./ci/resource-budget";
 import { typecheckProjects } from "./ci/workspace";
+import { publishableWorkspacePackages } from "./publishable-workspaces";
+import { typecheckProject, type ProjectResult } from "./typecheck-project";
 
 // Typecheck the whole workspace with the pinned tsrs compiler. Each
 // package/app carries its own tsconfig with the per-package compilerOptions
@@ -16,12 +16,13 @@ import { typecheckProjects } from "./ci/workspace";
 // declaration emit and fight `noEmit`).
 //
 // The projects are independent (no cross-project emit), so we run each project's
-// `tsrs --noEmit` through a bounded worker pool instead of strictly one-at-a-time.
-// Wall time drops to roughly the slowest project plus scheduling, while the
-// concurrency cap keeps total RSS bounded on memory-constrained hosts. The
-// impact planner may pass an exact project subset through repeated `--project`
-// arguments; every requested path must still be one of the repository's
-// discovered tsconfig roots.
+// `tsrs --noEmit` (typecheck-project.ts, which also checks a published
+// package's declarations) through a bounded worker pool instead of strictly
+// one-at-a-time. Wall time drops to roughly the slowest project plus
+// scheduling, while the concurrency cap keeps total RSS bounded on
+// memory-constrained hosts. The impact planner may pass an exact project subset
+// through repeated `--project` arguments; every requested path must still be
+// one of the repository's discovered tsconfig roots.
 const discoveredProjects = typecheckProjects();
 const discoveredProjectSet = new Set(discoveredProjects);
 
@@ -42,9 +43,6 @@ function selectedProjects(args = process.argv.slice(2)): string[] {
 }
 
 const projects = selectedProjects();
-
-const compiler = join(process.cwd(), "node_modules", "tsrs", "bin", "tsrs");
-const MAX_FAILURE_OUTPUT_BYTES = 1024 * 1024;
 
 function positiveInteger(value: string | undefined, fallback: number, name: string): number {
   if (!value) return fallback;
@@ -76,40 +74,7 @@ function resolveConcurrency() {
   });
 }
 
-type ProjectResult = { project: string; status: number; output: string };
-
-function typecheckProject(project: string): Promise<ProjectResult> {
-  return new Promise((resolve) => {
-    const child = spawn("node", [compiler, "--noEmit", "-p", join(project, "tsconfig.json")], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let output = "";
-    let truncated = false;
-    const capture = (chunk: Buffer): void => {
-      if (output.length >= MAX_FAILURE_OUTPUT_BYTES) {
-        truncated = true;
-        return;
-      }
-      output += chunk.toString("utf8", 0, MAX_FAILURE_OUTPUT_BYTES - output.length);
-      if (output.length >= MAX_FAILURE_OUTPUT_BYTES) truncated = true;
-    };
-    child.stdout.on("data", capture);
-    child.stderr.on("data", capture);
-    child.on("error", (err) => {
-      output += `\n[typecheck] failed to spawn tsrs: ${String(err)}\n`;
-      resolve({ project, status: 1, output });
-    });
-    child.on("close", (code) =>
-      resolve({
-        project,
-        status: code ?? 1,
-        output: truncated
-          ? `${output}\n[typecheck] output truncated at ${MAX_FAILURE_OUTPUT_BYTES} bytes\n`
-          : output,
-      }),
-    );
-  });
-}
+const publishedProjects = new Set(publishableWorkspacePackages().map((pkg) => pkg.dir));
 
 const budget = resolveConcurrency();
 const concurrency = Math.min(budget.concurrency, Math.max(1, projects.length));
@@ -126,7 +91,7 @@ async function worker(): Promise<void> {
     if (project === undefined) {
       return;
     }
-    const result = await typecheckProject(project);
+    const result = await typecheckProject(project, publishedProjects.has(project));
     if (result.status === 0) {
       process.stdout.write(`[typecheck] ok   ${project}\n`);
     } else {

@@ -23,16 +23,10 @@ import {
   type ProviderContextTokenSignal,
 } from "./compaction/token-estimates";
 import { hasModelGeneratedItem, type CompactionItem } from "./compaction/items";
-import {
-  normalizeComputerCallAction,
-  normalizeComputerCallActions,
-  repairHistoryProtocolItems,
-} from "./history-sanitizer";
+import { decideCompactionAtModelBoundary } from "./prepared-compaction-request";
+import { normalizeComputerCallAction, repairHistoryProtocolItems } from "./history-sanitizer";
 import { expandInteractionFamilyDisclosures } from "./lazy-tool-transport/family-disclosures";
-import {
-  restoreGenericDispatchHistoryItem,
-  restoreGenericDispatchHistoryItems,
-} from "./lazy-tool-transport/dispatch-history";
+import { restoreGenericDispatchHistoryItem } from "./lazy-tool-transport/dispatch-history";
 
 export type ContextRobustnessFilterOptions = {
   contextCompactionSignal?: () => ProviderContextTokenSignal | null | undefined;
@@ -98,37 +92,6 @@ export function stripProviderItemId(item: AgentInputItem): AgentInputItem {
   const { id: _id, ...rest } = item as Record<string, unknown>;
   return rest as AgentInputItem;
 }
-
-/**
- * callModelInputFilter that normalizes every `computer_call` carrying BOTH
- * `action` and `actions` down to EXACTLY ONE (keeps `actions`, drops `action`).
- * The Azure computer-use endpoint rejects a request whose computer_call has
- * both with `400 Computer call input must include exactly one of `action` or
- * `actions``; and (live-proven against gpt-5.6-sol's GA computer tool) it also
- * rejects the `action`-only form, accepting ONLY the batched plural `actions`.
- * The SDK 0.14.3 schema allows both, so a freshly-emitted
- * screenshot call carries the redundant pair. This filter runs before EVERY
- * model call — the turn-start history replay AND every mid-turn follow-up — so
- * it covers the just-emitted (non-replayed) computer_call on the same turn,
- * which the turn-start `prepareRunInput` sanitizer never sees. Items are cloned,
- * never mutated.
- */
-export const normalizeComputerCallsFilter: CallModelInputFilter = ({ modelData }) => ({
-  ...modelData,
-  input: normalizeComputerCallActions(
-    modelData.input as unknown as Array<Record<string, unknown>>,
-  ) as unknown as AgentInputItem[],
-});
-
-/** Keep persisted generic-dispatch internals out of every provider request. */
-export const restoreLazyToolProviderHistoryFilter: CallModelInputFilter = ({ modelData }) => {
-  const input = restoreGenericDispatchHistoryItems(
-    modelData.input as unknown as Array<Record<string, unknown>>,
-  );
-  return input === modelData.input
-    ? modelData
-    : { ...modelData, input: input as unknown as AgentInputItem[] };
-};
 
 /**
  * Canonical history form at the final model-input seam: output-only fields
@@ -254,47 +217,58 @@ export function contextRobustnessFilterForSettings(
         instructionsTokens,
         toolSchemaTokens,
       };
-      if (await options.contextCompactionRequested?.()) {
-        throw new CompactionNeededError({
-          signalTokens,
-          thresholdTokens,
-          signalSource: boundProvider ? "provider" : "operator",
-          trigger: "operator",
-        });
-      }
-      if (boundProvider && signalTokens >= thresholdTokens) {
-        // A checkpoint can only replace the history since the newest one.
-        // When that is small, the rest of the request (instructions, tool
-        // schemas, kept messages, the current turn) is what keeps it over
-        // the trigger, and compacting would only take the model's newest
-        // work away from it, step after step. Send the request as it is;
-        // a provider overflow still compacts through its own recovery.
-        const newHistoryTokens = historyTokensSinceCheckpoint(
-          input as unknown as CompactionItem[],
-          estimateItem,
-        );
-        const declinedAt = options.automaticCompaction?.declinedAtNewHistoryTokens?.() ?? 0;
-        const deferred = newHistoryTokens < declinedAt + minimumNewHistoryTokens;
-        options.automaticCompaction?.onThresholdChecked?.(deferred);
-        if (!deferred) {
+      const decide = (operatorRequested: boolean | undefined): void => {
+        if (operatorRequested) {
           throw new CompactionNeededError({
             signalTokens,
             thresholdTokens,
-            signalSource: "provider",
-            newHistoryTokens,
+            signalSource: boundProvider ? "provider" : "operator",
+            trigger: "operator",
           });
         }
-      }
-      const historyFootprint =
-        options.historyFootprintCompaction?.storedFootprint?.() ??
-        imageFootprint(requestImageCount(input), imageThreshold);
-      if (historyFootprint) {
-        throw new CompactionNeededError({
-          signalTokens,
-          thresholdTokens,
-          signalSource: "history_footprint",
-          historyFootprint,
-        });
+        if (boundProvider && signalTokens >= thresholdTokens) {
+          // A checkpoint can only replace the history since the newest one.
+          // When that is small, the rest of the request (instructions, tool
+          // schemas, kept messages, the current turn) is what keeps it over
+          // the trigger, and compacting would only take the model's newest
+          // work away from it, step after step. Send the request as it is;
+          // a provider overflow still compacts through its own recovery.
+          const newHistoryTokens = historyTokensSinceCheckpoint(
+            input as unknown as CompactionItem[],
+            estimateItem,
+          );
+          const declinedAt = options.automaticCompaction?.declinedAtNewHistoryTokens?.() ?? 0;
+          const deferred = newHistoryTokens < declinedAt + minimumNewHistoryTokens;
+          options.automaticCompaction?.onThresholdChecked?.(deferred);
+          if (!deferred) {
+            throw new CompactionNeededError({
+              signalTokens,
+              thresholdTokens,
+              signalSource: "provider",
+              newHistoryTokens,
+            });
+          }
+        }
+        const historyFootprint =
+          options.historyFootprintCompaction?.storedFootprint?.() ??
+          imageFootprint(requestImageCount(input), imageThreshold);
+        if (historyFootprint) {
+          throw new CompactionNeededError({
+            signalTokens,
+            thresholdTokens,
+            signalSource: "history_footprint",
+            historyFootprint,
+          });
+        }
+      };
+      const requested = options.contextCompactionRequested?.();
+      // The host reads this from its database. In a run, the answer is awaited
+      // at the model boundary, beside that request's other checks.
+      if (
+        !(requested instanceof Promise) ||
+        !decideCompactionAtModelBoundary(() => requested.then(decide))
+      ) {
+        decide(await requested);
       }
     }
     return modelData.input === input ? modelData : { ...modelData, input };
@@ -565,9 +539,8 @@ export function incrementalModelInputProjectionFilter(
         return modelData.input;
       }
       if (sourcePrefixLength < 0 || input.length < sourcePrefixLength) {
-        // Approval/human resumes restore an SDK RunState rather than receiving a
-        // preprojected durable array. Project that request once and retain only
-        // its request-local view; later calls reuse it without mutating RunState.
+        // The input was not projected before the run. Project that request once
+        // and keep only its request-local view, which later calls reuse.
         const projected = projectModelInputForCapabilities(input, policy);
         sourcePrefixLength = input.length;
         cachedProjectedPrefix = projected === input ? null : projected;

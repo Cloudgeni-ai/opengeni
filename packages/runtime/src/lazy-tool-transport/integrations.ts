@@ -22,6 +22,7 @@ import {
   type ConnectedToolAccount,
   alreadyAvailableNotice,
   connectedAccountsNotice,
+  missingAccessNotice,
   searchCandidatesNotice,
 } from "./connected-accounts";
 import {
@@ -33,6 +34,12 @@ import {
 import { type GenericSearchMarker, type SearchDecision, isFunctionTool } from "./markers";
 import { shortToolName } from "./names";
 import { LazyToolPreparation } from "./preparation";
+
+/** The integration a connected account belongs to. */
+const accountOwner = (account: ConnectedToolAccount): IntegrationOwner => ({
+  name: account.connector,
+  ...(account.providerDomain ? { providerDomain: account.providerDomain } : {}),
+});
 
 /** Integrations and accounts a search names, and the Connect card that offers one. @internal */
 export abstract class LazyToolIntegrations extends LazyToolPreparation {
@@ -300,17 +307,11 @@ export abstract class LazyToolIntegrations extends LazyToolPreparation {
     if (this.connectedAccountsNamed || !this.connectedAccounts) return undefined;
     const accounts = this.connectedAccounts();
     if (!accounts.size) return undefined;
-    // The tools the result gives the model: those it loaded, or, when it
-    // loaded none, the candidates it lists (in the generic output, or in the
-    // notice that follows a native result). Accounts reached only through a
-    // lower suggestion are still named as others worth checking.
-    const listed =
-      (this.transport === "generic_dispatch" || !result.tools?.length
-        ? (JSON.parse(result.output) as { tools?: { name?: unknown }[] }).tools
-        : result.tools) ?? [];
+    // Accounts reached only through a lower suggestion are still named as
+    // others worth checking.
     const shown = new Map<string, ConnectedToolAccount>();
-    for (const tool of listed) {
-      const account = typeof tool.name === "string" ? accounts.get(tool.name) : undefined;
+    for (const name of this.toolsGiven(result)) {
+      const account = accounts.get(name);
       if (account) shown.set(account.source, account);
     }
     if (!shown.size) return undefined;
@@ -332,6 +333,45 @@ export abstract class LazyToolIntegrations extends LazyToolPreparation {
     if (!others.length) return undefined;
     this.connectedAccountsNamed = true;
     return connectedAccountsNotice(reached, others);
+  }
+
+  /**
+   * The names of the tools a result gives the model: those it loaded, or, when
+   * it loaded none, the candidates it lists (in the generic output, or in the
+   * notice that follows a native result).
+   */
+  private toolsGiven(result: GenericSearchMarker): string[] {
+    const listed =
+      (this.transport === "generic_dispatch" || !result.tools?.length
+        ? (JSON.parse(result.output) as { tools?: { name?: unknown }[] }).tools
+        : result.tools) ?? [];
+    return listed.flatMap((tool) => (typeof tool.name === "string" ? [tool.name] : []));
+  }
+
+  /**
+   * Tools the result gives the model that their account may not use yet (a
+   * mailbox connected only for reading, and its send tool), each said once per
+   * turn: the model otherwise learns it from the failed or waiting call, after
+   * telling the person that it is sending.
+   */
+  protected missingAccessNotice(result: GenericSearchMarker): string | undefined {
+    const accounts = this.connectedAccounts?.();
+    if (!accounts?.size) return undefined;
+    const missing = new Map<string, { label: string; canAllow: string[]; fixed: string[] }>();
+    for (const name of this.toolsGiven(result)) {
+      const account = accounts.get(name);
+      const lacks = account?.missingAccess?.(name);
+      if (!account || !lacks || this.missingAccessNamed.has(name)) continue;
+      this.missingAccessNamed.add(name);
+      const entry = missing.get(account.source) ?? {
+        label: account.label,
+        canAllow: [],
+        fixed: [],
+      };
+      entry[lacks === "fixed" ? "fixed" : "canAllow"].push(name);
+      missing.set(account.source, entry);
+    }
+    return missing.size ? missingAccessNotice([...missing.values()]) : undefined;
   }
 
   protected async connectableIntegrations(
@@ -366,8 +406,12 @@ export abstract class LazyToolIntegrations extends LazyToolPreparation {
         bounded && bounded !== signal ? await untilAborted(lookup, bounded) : await lookup;
       // Named among every match, so an installed sibling still shows that
       // its vendor domain is shared, then without the strong matches' own.
+      // An integration with a connected account in this turn is connected,
+      // also when nothing matched strongly: the same tools of two accounts
+      // tie, so neither ever does.
+      const connected = [...(this.connectedAccounts?.().values() ?? [])].map(accountOwner);
       const notOwned = (integration: ConnectableIntegration) =>
-        !owners.some((owner) => ownsIntegration(owner, integration));
+        ![...owners, ...connected].some((owner) => ownsIntegration(owner, integration));
       const anyNamed = connectableIntegrationsNamedIn(query, matches, besideStrongMatches).filter(
         notOwned,
       );
@@ -429,11 +473,7 @@ export abstract class LazyToolIntegrations extends LazyToolPreparation {
     if (!kind || GENERIC_CATALOG_CATEGORIES.has(kind)) return false;
     for (const account of this.connectedAccounts?.().values() ?? []) {
       if (account.kind !== kind) continue;
-      const owner: IntegrationOwner = {
-        name: account.connector,
-        ...(account.providerDomain ? { providerDomain: account.providerDomain } : {}),
-      };
-      if (!ownsIntegration(owner, integration)) return true;
+      if (!ownsIntegration(accountOwner(account), integration)) return true;
     }
     return false;
   }

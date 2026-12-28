@@ -54,9 +54,9 @@ export function MessageAttachments({
   const loadPreview = useMemo(
     () =>
       source && typeof source.client.createFileDownloadUrl === "function"
-        ? async (id: string) => {
+        ? async (id: string, _signal?: AbortSignal, options?: { refresh: boolean }) => {
             const fileId = fileIdByIdRef.current.get(id);
-            return fileId ? await readStoredFilePreviewUrl(source, fileId) : undefined;
+            return fileId ? await readStoredFilePreviewUrl(source, fileId, options) : undefined;
           }
         : undefined,
     [source],

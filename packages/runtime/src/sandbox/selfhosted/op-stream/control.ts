@@ -1,4 +1,5 @@
 import { ErrorCode, OpLostReason, OpState, type OpStatus } from "@opengeni/agent-proto";
+import type { ConnectionCurrent } from "../control-replay";
 import {
   type ControlRpc,
   agentErrorToControlError,
@@ -13,7 +14,7 @@ export type ExactSelfhostedOpControlInput = {
   opId: string;
   controlTimeoutMs: number;
   /** Stops waiting once the subject's connection was replaced; see ControlRpc. */
-  connectionCurrent?: () => Promise<boolean>;
+  connectionCurrent?: ConnectionCurrent;
 };
 
 async function exactSelfhostedOpControl(

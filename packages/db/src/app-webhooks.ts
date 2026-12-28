@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withRlsContext, withWorkspaceRls, type Database } from "./database";
+import { storedText } from "./stored-text";
 
 /**
  * App webhooks and app notifications (migration 1543, docs/app-webhooks.md).
@@ -244,7 +245,7 @@ export async function recordAppWebhookDelivery(
   await withRlsContext(db, scope, async (tx) => {
     await tx.execute(
       sql`update app_webhooks set last_delivery_at = now(), last_status = ${outcome.status},
-          last_error = ${outcome.error === null ? null : outcome.error.slice(0, 2000)}
+          last_error = ${outcome.error === null ? null : storedText(outcome.error, 2000)}
         where workspace_id = ${scope.workspaceId} and id = ${webhookId}`,
     );
   });

@@ -70,6 +70,15 @@ function imageSource(value: unknown): Json {
   return { type: "url", url };
 }
 
+/** Every inline image block a message sends, in order, also those in tool results. */
+export function inlineImageBlocks(blocks: Json[]): Json[] {
+  return blocks.flatMap((block): Json[] => {
+    if (block.type === "tool_result" && Array.isArray(block.content))
+      return inlineImageBlocks(block.content);
+    return block.type === "image" && block.source?.type === "base64" ? [block] : [];
+  });
+}
+
 export function contentBlocks(
   value: unknown,
   options: {

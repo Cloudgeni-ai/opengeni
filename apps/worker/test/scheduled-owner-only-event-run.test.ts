@@ -9,11 +9,14 @@ import {
   createEventSource,
   createScheduledTask,
   createSession,
+  deleteSessionTreeIfQuiescent,
   eventOccurrenceProducerKey,
   listScheduledTaskRuns,
   markEventOccurrenceStarted,
   recordEventDelivery,
   setScheduledTaskEvents,
+  updateScheduledTask,
+  withSessionRlsActorContext,
   type DbClient,
   type StoredEventInput,
 } from "@opengeni/db";
@@ -214,6 +217,42 @@ async function chatOf(sessionId: string) {
 }
 
 describe("an event only the automation's owner may see", () => {
+  test("its run stays hidden from others when the Only me chat is deleted", async () => {
+    if (!available) return;
+    const grant = await workspace();
+    const { source, task } = await transcriptWatcher(grant);
+    const { run } = await fire(
+      grant,
+      source.id,
+      task.id,
+      transcriptReady("Salary talk", "private"),
+    );
+    const colleague = `user:owner-only-colleague-${crypto.randomUUID()}`;
+    const [personal] = await shared!
+      .admin`insert into workspaces (account_id, name) values (${grant.accountId}, 'Personal colleague fixture') returning id`;
+    await shared!
+      .admin`insert into organization_memberships (account_id, subject_id, status, personal_workspace_id) values (${grant.accountId}, ${colleague}, 'active', ${personal!.id})`;
+    await shared!
+      .admin`insert into workspace_memberships (account_id, workspace_id, subject_id, role) values (${grant.accountId}, ${grant.workspaceId}, ${colleague}, 'member')`;
+    const runsAs = async (subjectId: string) =>
+      await withSessionRlsActorContext({ subjectId }, async () =>
+        (await listScheduledTaskRuns(client.db, grant.workspaceId, task.id)).map((seen) => seen.id),
+      );
+    expect(await runsAs(colleague)).toEqual([]);
+    // Pausing settles the run, which nothing has claimed.
+    await updateScheduledTask(client.db, grant.workspaceId, task.id, { status: "paused" });
+    await shared!.admin`update sessions set status = 'idle' where id = ${run.sessionId}`;
+    expect(
+      await deleteSessionTreeIfQuiescent(client.db, {
+        workspaceId: grant.workspaceId,
+        subjectId: grant.subjectId,
+        sessionId: run.sessionId!,
+      }),
+    ).toMatchObject({ status: "deleted" });
+    expect(await runsAs(colleague)).toEqual([]);
+    expect(await runsAs(grant.subjectId)).toEqual([run.id]);
+  });
+
   test("a shared automation runs on the owner's private meeting in an Only me chat", async () => {
     if (!available) return;
     const grant = await workspace();

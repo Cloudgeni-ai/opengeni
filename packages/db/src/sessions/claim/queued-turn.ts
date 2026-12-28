@@ -1,4 +1,5 @@
 import * as schema from "../../schema";
+import { refreshAgentTaskNews } from "../../agent-tasks/deliver";
 import { SessionGoalSnapshot } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import { withLosslessContentWriteVersion } from "../../lossless-json";
@@ -89,13 +90,18 @@ export async function claimQueuedTurn(
   // them as hidden context on the provider-delegated ordinary turn. The
   // exact human delegation still supersedes a pending goal continuation,
   // just like any other accepted human turn.
+  let nextSequence = session.lastSequence + consumedEvents.length + 1;
+  const taskNews = providerDelegatedTurn
+    ? null
+    : await refreshAgentTaskNews(tx, session, row.id, nextSequence);
+  nextSequence += taskNews?.events ?? 0;
   const delivered = providerDelegatedTurn
     ? await deliverPendingUpdates(
         scope,
         session.accountId,
         row.id,
         row.executionGeneration,
-        session.lastSequence + consumedEvents.length + 1,
+        nextSequence,
         now,
         undefined,
         { supersedeGoalContinuations: true, deliverUpdates: false },
@@ -105,12 +111,14 @@ export async function claimQueuedTurn(
         session.accountId,
         row.id,
         row.executionGeneration,
-        session.lastSequence + consumedEvents.length + 1,
+        nextSequence,
         now,
         undefined,
         {
           supersedeGoalContinuations: true,
           receivingTurn: row,
+          // Older news for another person would keep the tasks it lost from it.
+          ...(taskNews ? { taskNews: taskNews.news, firstUpdateId: taskNews.loss } : {}),
         },
       );
   await persistDeliveredUpdateBatch(scope, delivered, session.accountId, row.id);

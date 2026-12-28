@@ -86,6 +86,82 @@ describe("approvalsDecidable", () => {
   });
 });
 
+describe("a second way to approve", () => {
+  const label = "Allow, and stop asking";
+  const render = async (
+    review: ToolActionReview,
+    offered: boolean,
+    onStanding: () => Promise<void | false>,
+    calls: string[],
+  ) => {
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => review,
+        onApprove: async () => void calls.push("approve"),
+        onReject: noDecision,
+        standingApproval: {
+          label,
+          description: "Later changes here run without asking.",
+          offered: () => offered,
+          onApprove: onStanding,
+        },
+      }),
+    );
+    await act(async () => {});
+    return () =>
+      [...mounted!.container.querySelectorAll("button")].find(
+        (button) => button.textContent === label,
+      );
+  };
+
+  test("shows only for an action it is offered for that can be approved", async () => {
+    for (const [offered, availableActions, shown] of [
+      [true, ["approve", "reject"], true],
+      [false, ["approve", "reject"], false],
+      [true, ["reject"], false],
+    ] as const) {
+      const choice = await render(
+        { ...savedReview(), availableActions: [...availableActions] },
+        offered,
+        async () => {},
+        [],
+      );
+      expect(Boolean(choice())).toBe(shown);
+      await mounted!.unmount();
+      mounted = null;
+    }
+  });
+
+  test("a press approves through it, and never through the ordinary Approve too", async () => {
+    const calls: string[] = [];
+    const choice = await render(
+      savedReview(),
+      true,
+      async () => void calls.push("standing"),
+      calls,
+    );
+    await act(async () => choice()!.click());
+    expect(calls).toEqual(["standing"]);
+  });
+
+  test("a failure keeps the action waiting", async () => {
+    const calls: string[] = [];
+    const choice = await render(
+      savedReview(),
+      true,
+      async () => {
+        throw new Error("offline");
+      },
+      calls,
+    );
+    await act(async () => choice()!.click());
+    expect(calls).toEqual([]);
+    expect(choice()).toBeDefined();
+    expect(approveEnabled(mounted!.container)).toBe(true);
+  });
+});
+
 describe("ApprovalSurface", () => {
   test.each(["host", "missing", "404", "denied", "failed"] as const)(
     "an opt-in compact read hides arguments only while pending (%s)",
@@ -735,6 +811,64 @@ describe("ApprovalSurface: an action whose account lacks access", () => {
     expect(order).toEqual([`allow:conn-1:${modify}`, "approve:approval-1"]);
   });
 
+  test("where the host says what the press does, that stands above the buttons", async () => {
+    const line = "Google will ask you to allow Opengeni to organize your Gmail (one time).";
+    const notice = () => mounted!.container.querySelector("[data-og-review-notice]")!;
+    const surface = (accessAllowedIn?: "here") =>
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onAllowAccess: async () => true,
+        accessAllowedIn,
+        onApprove: noDecision,
+        onReject: noDecision,
+      });
+    mounted = await renderComponent(surface());
+    await settle();
+    expect(notice().textContent).toBe(line);
+    expect(notice().closest("footer")).toBeNull();
+    await mounted.unmount();
+    mounted = await renderComponent(surface("here"));
+    await settle();
+    expect(notice().textContent).toBe(`${line} The action goes ahead as soon as you allow it.`);
+    expect(notice().closest("footer")).not.toBeNull();
+  });
+
+  test("trying a failed approval again does not ask for access that was just allowed", async () => {
+    const order: string[] = [];
+    mounted = await renderComponent(
+      createElement(ApprovalSurface, {
+        approvals: [approval],
+        loadReview: async () => ({ ...savedReview(), accessNeeded }),
+        onAllowAccess: async () => {
+          order.push("allow");
+          return true;
+        },
+        onApprove: async () => {
+          order.push("approve");
+          if (order.filter((step) => step === "approve").length === 1) throw new Error("Offline");
+        },
+        onReject: noDecision,
+      }),
+    );
+    await settle();
+    await act(async () => {
+      approveButton()!.click();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(order).toEqual(["allow", "approve"]);
+    const again = [...mounted.container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Try again"),
+    );
+    await act(async () => {
+      again!.click();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(order).toEqual(["allow", "approve", "approve"]);
+  });
+
   test("access the person didn't allow leaves the action waiting, unapproved", async () => {
     let approved = 0;
     mounted = await renderComponent(
@@ -780,7 +914,9 @@ describe("ApprovalSurface: an action whose account lacks access", () => {
     });
     await settle();
     expect(approved).toBe(0);
-    expect(mounted.container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+    expect(mounted.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Your browser blocked the sign-in window.",
+    );
     expect(approveButton()?.hasAttribute("disabled")).toBe(false);
   });
 

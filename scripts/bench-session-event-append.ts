@@ -437,13 +437,11 @@ async function durableInvariantAudit(
   rejectedLateEvents: number;
   missingSessionRows: number;
   missingCursorRows: number;
-  projectionAheadSessions: number;
 }> {
   const ids = sessions.map((session) => session.sessionId);
   const rows = await admin<
     {
       sessionId: string;
-      sessionSequence: number;
       cursorSequence: number | null;
       eventCount: number;
       distinctSequenceCount: number;
@@ -452,7 +450,6 @@ async function durableInvariantAudit(
     }[]
   >`select
       session.id as "sessionId",
-      session.last_sequence as "sessionSequence",
       cursor.last_sequence as "cursorSequence",
       count(event.id)::integer as "eventCount",
       count(distinct event.sequence)::integer as "distinctSequenceCount",
@@ -466,7 +463,7 @@ async function durableInvariantAudit(
     left join session_events event
       on event.workspace_id = session.workspace_id and event.session_id = session.id
     where session.id = any(${ids}::uuid[])
-    group by session.id, session.last_sequence, cursor.last_sequence`;
+    group by session.id, cursor.last_sequence`;
   const sequenceGapSessions = rows.filter(
     (row) =>
       row.cursorSequence === null ||
@@ -488,9 +485,6 @@ async function durableInvariantAudit(
     rejectedLateEvents: late?.count ?? 0,
     missingSessionRows: Math.max(0, sessions.length - rows.length),
     missingCursorRows: rows.filter((row) => row.cursorSequence === null).length,
-    projectionAheadSessions: rows.filter(
-      (row) => row.cursorSequence !== null && row.sessionSequence > row.cursorSequence,
-    ).length,
   };
 }
 
@@ -577,9 +571,6 @@ function evaluateFailures(
   if (audit.rejectedLateEvents > 0) failures.push("ordinary benchmark appends were rejected late");
   if (audit.missingSessionRows > 0) failures.push("benchmark session rows were not durable");
   if (audit.missingCursorRows > 0) failures.push("benchmark session cursor rows were not durable");
-  if (audit.projectionAheadSessions > 0) {
-    failures.push("session compatibility projection led the authoritative cursor");
-  }
   return failures;
 }
 

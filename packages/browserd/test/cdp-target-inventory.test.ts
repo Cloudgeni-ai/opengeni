@@ -86,6 +86,67 @@ test("closing a tab returns inventory without it even while the browser still li
   }
 });
 
+test("only the last tab of a managed browser is replaced by a blank one when it closes", async () => {
+  const changes = (calls: Array<{ method: string }>) =>
+    calls
+      .map((call) => call.method)
+      .filter((method) => method === "Target.createTarget" || method === "Target.closeTarget");
+  const managed = inventoryFixture();
+  Object.assign(managed.driver, { browserContextId: undefined });
+  try {
+    // Another tab keeps the browser running.
+    await managed.driver.closeTarget("foreign");
+    expect(changes(managed.calls)).toEqual(["Target.closeTarget"]);
+    const remaining = await managed.driver.closeTarget("prior");
+    expect(remaining.map((target) => target.url)).toEqual(["about:blank"]);
+    // The blank tab comes first: the browser quits with its last tab.
+    expect(changes(managed.calls)).toEqual([
+      "Target.closeTarget",
+      "Target.createTarget",
+      "Target.closeTarget",
+    ]);
+  } finally {
+    await managed.driver.detach();
+  }
+  // A browser context's process outlives its tabs.
+  const context = inventoryFixture();
+  // The extension keeps the person's own browser open.
+  const attached = inventoryFixture(false, 0, { targetLifecycle: "cdp", ownedTabs: {} });
+  Object.assign(attached.driver, { browserContextId: undefined });
+  try {
+    await context.driver.closeTarget("prior");
+    expect(changes(context.calls)).toEqual(["Target.closeTarget"]);
+    await attached.driver.closeTarget("foreign");
+    await attached.driver.closeTarget("prior");
+    expect(changes(attached.calls)).toEqual(["Target.closeTarget", "Target.closeTarget"]);
+  } finally {
+    await context.driver.detach();
+    await attached.driver.detach();
+  }
+});
+
+test("tabs of a managed browser closed together leave one blank tab, and the same tab closes once", async () => {
+  // The browser still lists a closed tab for a moment.
+  const { driver, calls } = inventoryFixture(false, 2);
+  Object.assign(driver, { browserContextId: undefined });
+  try {
+    const [, , again] = await Promise.allSettled([
+      driver.closeTarget("prior"),
+      driver.closeTarget("foreign"),
+      driver.closeTarget("foreign"),
+    ]);
+    expect(again).toMatchObject({ status: "rejected", reason: { code: "target_not_found" } });
+    expect((await driver.listTargets()).map((target) => target.url)).toEqual(["about:blank"]);
+    expect(
+      calls
+        .map((call) => call.method)
+        .filter((method) => method === "Target.createTarget" || method === "Target.closeTarget"),
+    ).toEqual(["Target.closeTarget", "Target.createTarget", "Target.closeTarget"]);
+  } finally {
+    await driver.detach();
+  }
+});
+
 test("a tab close whose connection ends before the tab list is an unknown outcome", async () => {
   const fixture = inventoryFixture(false, 0, {}, true);
   try {

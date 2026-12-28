@@ -4,6 +4,7 @@
 // conversation) and searchable, and can be restored from the open chat or
 // continued in a new chat.
 // Reached from the session list's view menu.
+import { resolveWorkspaceSessionArchiveIdleDays } from "@opengeni/contracts";
 import { useChannels } from "@opengeni/react";
 import type { SessionListEntry } from "@opengeni/sdk";
 import { useNavigate } from "@tanstack/react-router";
@@ -146,7 +147,11 @@ export function ReadOnlyChatsRoute({ workspaceId }: { workspaceId: string }) {
     [channels],
   );
   const filtered = search.length > 0 || project !== ALL_PROJECTS;
-  const idleDays = context.clientConfig.sessionArchive?.idleDays;
+  const { sessionArchive } = context.clientConfig;
+  const settings = context.workspaces.find((item) => item.id === workspaceId)?.settings;
+  const idleDays = sessionArchive
+    ? resolveWorkspaceSessionArchiveIdleDays(settings, sessionArchive)
+    : undefined;
   const openSession = (sessionId: string) =>
     void navigate({
       to: "/workspaces/$workspaceId/sessions/$sessionId",

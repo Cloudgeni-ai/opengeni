@@ -90,6 +90,21 @@ describe("published SDK same-origin host boundary", () => {
     ).toBe(400);
     expect(calls.length).toBe(0);
   });
+  test("keeps the file routes closed", async () => {
+    const { handler, calls, request } = fixture();
+    for (const [path, method] of [
+      ["files/uploads", "POST"],
+      ["files/file-a", "GET"],
+      ["files/file-a/download-url", "POST"],
+    ] as const) {
+      const body = method === "POST" ? { filename: "a.txt" } : undefined;
+      expect(
+        (await handler(request(`/api/conversation/v1/workspaces/ws-a/${path}`, method, body)))
+          .status,
+      ).toBe(404);
+    }
+    expect(calls.length).toBe(0);
+  });
   test("requires matching origin AND host CSRF for cookie mutations", async () => {
     const { handler, calls, request } = fixture();
     for (const headers of [

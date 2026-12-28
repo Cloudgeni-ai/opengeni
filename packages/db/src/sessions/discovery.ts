@@ -21,7 +21,7 @@ import {
   normalizeWorkClaimNamespace,
   projectGoalStoppedBySessionFailure,
 } from "@opengeni/contracts";
-import { type SQL, and, desc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { type SQL, and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import type { PgTransactionConfig } from "drizzle-orm/pg-core";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -33,13 +33,14 @@ import {
   type SessionDiscoveryControl,
   evaluateSessionDiscoveryControls,
 } from "../session-control/discovery-control";
-import { excludeUnclaimedHumanPromptEventFilter } from "../session-prompt-visibility";
+import { projectSessionTextPrefix } from "../session-mcp-progress";
 import { normalizeSessionActivityRevision } from "./list-cursors";
 import {
   sessionAuthorizationScopeFilter,
   sessionIdsCoveredByAuthorizationRoots,
   sessionMineSql,
 } from "./list-filters";
+import { latestSessionMessagesQuery } from "./latest-messages";
 import { EMPTY_SESSION_TREE_STATS, sessionTreeStatsForSessions } from "./tree-stats";
 
 export type SessionDiscoveryOrderBy = "createdAt" | "updatedAt" | "relevance";
@@ -96,6 +97,8 @@ export type SessionDiscoverySummary = {
     type: SessionEventType;
     preview: string | null;
     previewOriginalChars: number | null;
+    /** The stored text was longer than what was read, by an unknown amount. */
+    previewTruncated?: true;
   } | null;
   workDiscovery: WorkDiscoveryProjection;
   createdAt: string;
@@ -1128,34 +1131,12 @@ export async function listSessionDiscoverySummaries(
       queueCounts.map((entry) => [entry.sessionId, Number(entry.count)]),
     );
     const latestMessages = options.includeLastMessage
-      ? await scopedDb
-          .selectDistinctOn([schema.sessionEvents.sessionId], {
-            sessionId: schema.sessionEvents.sessionId,
-            type: schema.sessionEvents.type,
-            // Extract only the bounded textual preview in PostgreSQL. Selecting
-            // the JSON payload here would re-materialize the exact multi-MB
-            // event bodies this compact discovery path exists to avoid.
-            preview: sql<string | null>`left(coalesce(
-              ${schema.sessionEvents.payload}->>'text',
-              ${schema.sessionEvents.payload}->>'message',
-              ${schema.sessionEvents.payload}->>'content'
-            ), ${SESSION_DISCOVERY_MESSAGE_MAX_CHARS})`,
-            previewOriginalChars: sql<number | null>`char_length(coalesce(
-              ${schema.sessionEvents.payload}->>'text',
-              ${schema.sessionEvents.payload}->>'message',
-              ${schema.sessionEvents.payload}->>'content'
-            ))::integer`,
-          })
-          .from(schema.sessionEvents)
-          .where(
-            and(
-              eq(schema.sessionEvents.workspaceId, workspaceId),
-              inArray(schema.sessionEvents.sessionId, ids),
-              inArray(schema.sessionEvents.type, ["user.message", "agent.message.completed"]),
-              excludeUnclaimedHumanPromptEventFilter(workspaceId),
-            ),
-          )
-          .orderBy(schema.sessionEvents.sessionId, desc(schema.sessionEvents.sequence))
+      ? await latestSessionMessagesQuery(
+          scopedDb,
+          workspaceId,
+          ids,
+          SESSION_DISCOVERY_MESSAGE_MAX_CHARS,
+        )
       : [];
     const latestBySession = new Map(latestMessages.map((entry) => [entry.sessionId, entry]));
     const sessions = page.map((row): SessionDiscoverySummary => {
@@ -1165,6 +1146,15 @@ export async function listSessionDiscoverySummaries(
       const relatedAccess = rootRelatedIds.has(sessionId) ? "root" : "target";
       const goal = goalsBySession.get(sessionId);
       const latest = latestBySession.get(sessionId);
+      const latestPreview = latest
+        ? projectSessionTextPrefix(
+            latest.storedPrefix,
+            latest.storedChars === null ? null : Number(latest.storedChars),
+            latest.codecVersion,
+            latest.encoded,
+            SESSION_DISCOVERY_MESSAGE_MAX_CHARS,
+          )
+        : null;
       const claims = workClaims.get(sessionId) ?? {
         claims: [],
         truncated: false,
@@ -1210,14 +1200,15 @@ export async function listSessionDiscoverySummaries(
           relatedAccess === "root"
             ? (treeStats.get(sessionId) ?? EMPTY_SESSION_TREE_STATS)
             : EMPTY_SESSION_TREE_STATS,
-        latestMessage: latest
-          ? {
-              type: latest.type as SessionEventType,
-              preview: latest.preview,
-              previewOriginalChars:
-                latest.previewOriginalChars === null ? null : Number(latest.previewOriginalChars),
-            }
-          : null,
+        latestMessage:
+          latest && latestPreview
+            ? {
+                type: latest.type as SessionEventType,
+                preview: latestPreview.text,
+                previewOriginalChars: latestPreview.originalChars,
+                ...(latestPreview.textTruncated ? { previewTruncated: true as const } : {}),
+              }
+            : null,
         workDiscovery: {
           claims: claims.claims,
           claimsTruncated: claims.truncated,

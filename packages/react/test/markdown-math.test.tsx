@@ -5,8 +5,21 @@ import { Markdown } from "../src/components/markdown";
 import { loadMathPlugins } from "../src/components/markdown-math-loader";
 
 describe("math in agent Markdown", () => {
-  test("before the math renderer loads, a message renders as text", () => {
-    const html = renderToStaticMarkup(<Markdown>{"Let $x$ be real."}</Markdown>);
+  test("before the math renderer loads, a message renders as text", async () => {
+    // In its own process: other test files in this one may have loaded the renderer.
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Markdown } from "./src/components/markdown";
+console.log(renderToStaticMarkup(createElement(Markdown, null, "Let $x$ be real.")));`,
+      ],
+      { cwd: new URL("..", import.meta.url).pathname, stdout: "pipe", stderr: "inherit" },
+    );
+    const html = await new Response(child.stdout).text();
+    expect(await child.exited).toBe(0);
     expect(html).not.toContain("katex");
     expect(html).toContain("Let $x$ be real.");
   });

@@ -185,6 +185,13 @@ export const SIDE_FEATURE_ROUTES = {
     declarable: true,
     namedDeployment: true,
   },
+  // Its GPT Live 1.2 deployment, declared on its own: one resource can hold
+  // an EU deployment of one version and a global deployment of the other.
+  "realtime_voice.azure_live_1_2": {
+    features: ["realtime_voice"],
+    declarable: true,
+    namedDeployment: true,
+  },
   "realtime_voice.ai_gateway": {
     features: ["realtime_voice"],
     declarable: false,

@@ -18,6 +18,7 @@ import {
 import { sql } from "drizzle-orm";
 import { createHash, createPrivateKey, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { rawRows, type Database } from "./database";
+import { positiveSeconds } from "./connection-token-resolver/oauth-refresh";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-crypto";
 import {
   autoConnectLoginStillConnects,
@@ -116,6 +117,9 @@ export class AutoConnectUnavailableError extends Error {
   readonly name = "AutoConnectUnavailableError";
 }
 
+/** This deployment can't sign right now, whoever the person is. */
+class AutoConnectSetupError extends AutoConnectUnavailableError {}
+
 export type IdJagRequest = {
   accountId: string;
   subjectId: string;
@@ -138,9 +142,9 @@ export async function mintOrganizationIdJag(
   now = new Date(),
 ): Promise<string> {
   const issuerBase = identityIssuerBaseUrl(settings);
-  if (!issuerBase) throw new AutoConnectUnavailableError("Opengeni's public URL is not configured");
+  if (!issuerBase) throw new AutoConnectSetupError("Opengeni's public URL is not configured");
   const key = await getOrganizationIdentityIssuerKey(db, request.accountId);
-  if (!key) throw new AutoConnectUnavailableError("Auto-connect is not set up yet");
+  if (!key) throw new AutoConnectSetupError("Auto-connect is not set up yet");
   const userId = request.subjectId.startsWith("user:")
     ? request.subjectId.slice("user:".length)
     : null;
@@ -258,6 +262,8 @@ export class IdJagExchangeError extends Error {
 export type IdJagTransportOptions = {
   fetchImpl?: FetchLike;
   dnsLookup?: DnsLookup;
+  /** Nothing is sent, and no answer awaited, after it. */
+  signal?: AbortSignal;
   /** Tests only: answers for any host, without the public-address pinning. */
   testFetch?: typeof fetch;
 };
@@ -295,7 +301,10 @@ export async function exchangeIdJag(
     body,
     // The token endpoint answers itself; a redirect is a refusal.
     redirect: "manual",
-    signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
+    signal: AbortSignal.any([
+      AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
+      ...(transport.signal ? [transport.signal] : []),
+    ]),
   };
   try {
     response = transport.testFetch
@@ -330,15 +339,14 @@ export async function exchangeIdJag(
   if (!response.ok || !accessToken) {
     const code = typeof payload.error === "string" ? payload.error.slice(0, 64) : null;
     throw new IdJagExchangeError(
-      response.ok ? 400 : response.status,
+      // A success without a token or an error code is an answer cut short,
+      // not a refusal.
+      response.ok ? (code ? 400 : 0) : response.status,
       code,
       idJagRefusalMessage(response.status, code),
     );
   }
-  const expiresIn =
-    typeof payload.expires_in === "number" && Number.isFinite(payload.expires_in)
-      ? payload.expires_in
-      : DEFAULT_TOKEN_LIFETIME_SECONDS;
+  const expiresIn = positiveSeconds(payload.expires_in) ?? DEFAULT_TOKEN_LIFETIME_SECONDS;
   return {
     accessToken,
     tokenType:
@@ -442,12 +450,11 @@ export async function refreshIdJagConnectionCredential(
       scopes,
     });
   } catch (error) {
-    // The organization no longer signs for this person: permanent.
-    throw new IdJagExchangeError(
-      401,
-      "invalid_grant",
-      error instanceof Error ? error.message : "Auto-connect is unavailable",
-    );
+    // A failed database read, signature or deployment setup is retried on the
+    // next use. Only the organization no longer signing for this person is permanent.
+    if (!(error instanceof AutoConnectUnavailableError) || error instanceof AutoConnectSetupError)
+      throw error;
+    throw new IdJagExchangeError(401, "invalid_grant", error.message);
   }
   const token = await exchangeIdJag(
     settings,

@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { describe, expect, test } from "bun:test";
 import type { ModelRequest, ModelResponse, ResponseStreamEvent } from "@openai/agents";
 import { Agent, Runner } from "@openai/agents";
@@ -543,6 +544,7 @@ for (const field of ["reasoning", "reasoning_content"] as const) {
             { type: "message", role: "user", content: "Continue" },
           ]),
         ).map(canonicalizePersistedHistoryItem),
+        DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
       );
       const before = JSON.stringify(history);
       const provider: ResolvedModelProvider = {

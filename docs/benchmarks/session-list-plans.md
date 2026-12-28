@@ -22,6 +22,37 @@ were measured. The filters left out were slower with one plan for all values:
 - "mine" totals: 95 ms to 1.8 s,
 - the "needs you" page of a large workspace among many small ones: minutes.
 
+### Reads of one chat
+
+A running agent repeats a few small reads many times a second: who may open a
+chat, the chat, the pauses above it, its active machine, a waiting Steer. Each
+finds its rows by id, and planning one costs several times its execution. They
+form the family `session-read`; the list of installed integrations, a join of a
+dozen tables, is `integration-list`.
+
+The walk up a chat's parents also runs inside writes, where no family applies.
+PostgreSQL never kept its plan there. It expects ten rows from `unnest($1)` but
+one from `unnest` of an array it knows, so the plan for the values always looked
+cheaper. `targetRows` in `packages/db/src/session-control/ancestry.ts` reads the
+array in a subquery, which gets the same estimate both ways.
+
+Inside `withSharedReads` a family is ignored: one transaction serves many reads.
+
+Four alternating pairs, each on a restarted server: 40 connections, a workspace
+of 8,000 chats beside eight of 300, 175 operations a second in bursts, 30 s.
+Median, with lowest and highest:
+
+| | Before | After |
+| --- | ---: | ---: |
+| PostgreSQL CPU, cores | 0.51 (0.40 to 0.68) | 0.31 (0.28 to 0.38) |
+| Planning, ms per second | 260 (157 to 551) | 26 (9 to 114) |
+| Installed integrations, median ms | 89 (75 to 118) | 30 (29 to 36) |
+| One chat, median ms | 55 (42 to 66) | 36 (33 to 43) |
+
+What is left is the one plan each new connection makes.
+`packages/db/test/session-read-plans-postgres.test.ts` fails when one of these
+reads is planned again.
+
 Measure a read both alone and after the others on one connection. PostgreSQL
 chooses between planning again and a kept plan from that connection's earlier
 runs, so chats by name took 280 ms alone and 120 ms after 20 root reads with

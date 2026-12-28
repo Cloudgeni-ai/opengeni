@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   directRetainedProcessBackgroundCommand,
   directRetainedProcessMatchesBackend,
-  retainedProcessBackgroundSettlement,
 } from "../src/sandbox/routing";
 import {
   managedSessionGroupBackend,
@@ -111,37 +110,30 @@ describe("API-direct retained-process route identity", () => {
     ).toBe(false);
   });
 
-  test("propagates the first durable terminal reason to background-command settlement", () => {
-    expect(
-      retainedProcessBackgroundSettlement(
+  test("matches a local process, whose route carries the SDK's name for the backend", () => {
+    const matches = (providerBackend: string, kind: string) =>
+      directRetainedProcessMatchesBackend(
         {
-          state: "lost",
-          exitCode: null,
-          settlementReason: "provider_instance_not_found",
+          providerSessionId: 7,
+          providerBackend,
+          providerInstanceId: "/tmp/box",
+          leaseEpoch: 1,
+          routeKind: "active",
+          routeTargetId: null,
+          routeEpoch: 0,
         },
+        { id: "process-id", providerSessionId: 7 },
         {
-          outcome: "lost",
-          exitCode: null,
-          reason: "provider_session_lost_banner",
+          session: {},
+          sandboxId: null,
+          kind,
+          leaseEpoch: 1,
+          providerInstanceId: "/tmp/box",
+          activeEpoch: 0,
         },
-      ),
-    ).toEqual({
-      outcome: "lost",
-      exitCode: null,
-      reason: "provider_instance_not_found",
-    });
-  });
-
-  test("rejects an impossible active process returned from terminal settlement", () => {
-    expect(() =>
-      retainedProcessBackgroundSettlement(
-        { state: "active", exitCode: null, settlementReason: null },
-        {
-          outcome: "lost",
-          exitCode: null,
-          reason: "provider_session_lost_banner",
-        },
-      ),
-    ).toThrow("active durable process");
+      );
+    expect(matches("local", "unix_local")).toBe(true);
+    expect(matches("docker", "unix_local")).toBe(false);
+    expect(matches("local", "unknown_backend")).toBe(false);
   });
 });

@@ -176,29 +176,6 @@ export const SessionUsageLimitReachedRefusal = z
   .strict();
 export type SessionUsageLimitReachedRefusal = z.infer<typeof SessionUsageLimitReachedRefusal>;
 
-/** Typed error codes for the usage-limit routes. */
-export const SessionUsageLimitErrorCode = z.enum([
-  "session_usage_limit_reached",
-  "session_usage_limit_conflict",
-  "session_usage_limit_not_root",
-  "session_usage_limit_preparing",
-  "session_usage_limit_unavailable",
-  "session_usage_limit_disabled",
-  "session_usage_limit_forbidden",
-]);
-export type SessionUsageLimitErrorCode = z.infer<typeof SessionUsageLimitErrorCode>;
-
-/** The durable event appended to a root's stream when an authorized person changes its limit. */
-export const SessionUsageLimitUpdatedPayload = z
-  .object({
-    basis: SessionUsageLimitBasis,
-    limitMicros: SessionUsageLimitMicros.nullable(),
-    previousLimitMicros: SessionUsageLimitMicros.nullable(),
-    version: Version,
-  })
-  .strict();
-export type SessionUsageLimitUpdatedPayload = z.infer<typeof SessionUsageLimitUpdatedPayload>;
-
 export {
   formatSessionUsageMicros,
   parseSessionUsageLimitReachedRefusal,

@@ -46,6 +46,7 @@ import { connect, createNatsEventBus, type NatsConnection } from "@opengeni/even
 import { AGENT_UNANSWERED_HEADER, NatsControlRpc, NO_WAKE_HEADER } from "@opengeni/runtime/sandbox";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { freePort } from "@opengeni/testing/compose";
+import { ensureTestImage } from "@opengeni/testing/test-image";
 import { testSettings } from "@opengeni/testing/settings";
 import { releaseStoredConnectedCommandOutput } from "../../packages/core/src/sandbox/output-release";
 import {
@@ -103,7 +104,9 @@ async function startPlainNats(): Promise<RunningNats> {
       `127.0.0.1:${port}:4222`,
       "--publish",
       `127.0.0.1:${monitorPort}:8222`,
-      "nats:2.10.21-alpine",
+      await ensureTestImage(
+        "nats:2.10.21-alpine@sha256:b76faa6b447604217b5526b8adc1229d3db5c5d2773e43ae4aea328817e7fecb",
+      ),
       "-m",
       "8222",
     ];

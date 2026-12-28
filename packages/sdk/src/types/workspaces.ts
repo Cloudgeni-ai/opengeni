@@ -71,6 +71,11 @@ export type WorkspaceSettings = {
   sessionToolDefaults?: WorkspaceSessionToolDefaults | undefined;
   /** Allowlisted sandbox image for new managed boxes; absent uses the deployment image. */
   defaultSandboxImage?: string | null | undefined;
+  /**
+   * Days a chat in this workspace may be idle before it is archived; null or
+   * absent follows the deployment's standard (`clientConfig.sessionArchive`).
+   */
+  sessionArchiveIdleDays?: number | null | undefined;
   /** Placement for new chats; null follows the deployment default. */
   defaultExecutionTarget?: WorkspaceDefaultExecutionTarget | null | undefined;
   voiceInput?: WorkspaceVoiceInputSettings | undefined;
@@ -85,6 +90,12 @@ export type WorkspaceSettings = {
   earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   /** Whether agents may invoke the built-in structured human-input tool. */
   agentHumanInputEnabled?: boolean | undefined;
+  /** Whether agents may post decision cards; absent is off. */
+  decisionCardsEnabled?: boolean | undefined;
+  /** Whether agents may give each other tasks; absent is off. */
+  agentTasksEnabled?: boolean | undefined;
+  /** With tasks on, the top-level chats that have them, with every chat under them; absent or null is every chat. */
+  agentTasksChats?: string[] | null | undefined;
   /**
    * What an ordinary Send does in the console composer while the agent is
    * working: `queue` (absent) runs it after the current turn, `steer` has the
@@ -172,6 +183,11 @@ export type UpdateWorkspaceSettingsRequest = {
   /** @deprecated Accepted but ignored; chats always keep every earlier turn's tool output. */
   earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   agentHumanInputEnabled?: boolean | undefined;
+  decisionCardsEnabled?: boolean | undefined;
+  /** Whether agents may give each other tasks; absent is off. */
+  agentTasksEnabled?: boolean | undefined;
+  /** With tasks on, the top-level chats that have them, with every chat under them; absent or null is every chat. */
+  agentTasksChats?: string[] | null | undefined;
   busySend?: "queue" | "steer" | undefined;
   codeSearchEnabled?: boolean | null | undefined;
   /**
@@ -188,6 +204,12 @@ export type UpdateWorkspaceSettingsRequest = {
   realtimeDefaultModel?: SessionRealtimeModel | null | undefined;
   slackReactionSummon?: WorkspaceSlackReactionSummonSettings | undefined;
   slackOrchestrationNotices?: WorkspaceSlackOrchestrationNoticeSettings | undefined;
+  /**
+   * Days a chat may be idle before it is archived, from 1 to the deployment's
+   * `clientConfig.sessionArchive.maxIdleDays` (422 above it); null follows the
+   * deployment's standard.
+   */
+  sessionArchiveIdleDays?: number | null | undefined;
   /** One of `listWorkspaceSandboxImages().images`, or null for the deployment image. */
   defaultSandboxImage?: string | null | undefined;
   /** Placement for new chats; null follows the deployment default. */
@@ -200,6 +222,15 @@ export type UpdateWorkspaceSettingsRequest = {
    */
   allowCreditModels?: boolean | undefined;
   [key: string]: unknown;
+};
+
+/** How many live chats have already been idle for `idleDays` (see `previewSessionArchive`). */
+export type SessionArchivePreview = {
+  idleDays: number;
+  /** A close estimate, counted up to a bound. */
+  chats: number;
+  /** There are more than `chats`. */
+  more: boolean;
 };
 
 export type SetWorkspaceDefaultRigRequest = {

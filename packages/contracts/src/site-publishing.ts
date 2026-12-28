@@ -338,6 +338,9 @@ export const DEFAULT_SITE_LIMITS: Readonly<SiteLimits> = Object.freeze({
   agentModels: null,
 });
 
+/** @deprecated The former `free` profile; now the standard limits (DEFAULT_SITE_LIMITS). */
+export const DEFAULT_FREE_SITE_LIMITS: Readonly<SiteLimits> = DEFAULT_SITE_LIMITS;
+
 /** Hard caps that still apply under every profile, unlimited included. */
 export const UNLIMITED_SITE_FLOOD_BRAKES = Object.freeze({
   requestsPerMinutePerVisitor: 600,

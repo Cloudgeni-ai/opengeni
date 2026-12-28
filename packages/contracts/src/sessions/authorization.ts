@@ -218,14 +218,6 @@ export const SessionMemoryScope = /* @__PURE__ */ defineSchema(() =>
 
 export type SessionMemoryScope = z.infer<typeof SessionMemoryScope>;
 
-/** Read old persisted selectors without promoting task-local data or authority.
- * New requests must use SessionMemoryScope directly and reject `session`.
- * Historical Memory rows remain retained; task notes own new task-local facts. */
-export function storedSessionMemoryScope(value: unknown): SessionMemoryScope {
-  if (value === "session") return "off";
-  return SessionMemoryScope.parse(value ?? "workspace");
-}
-
 /**
  * The calling agent attempt's own access scope, resolved by Opengeni from the
  * caller session row (never from the request) and applied as one SQL

@@ -8,12 +8,6 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
-import {
-  AGENT_AUTHORED_COMPANY_PROFILE_CONTENT_MAX_UTF8_BYTES,
-  AGENT_AUTHORED_COMPANY_PROFILE_ENTRY_MAX_CHARS,
-  AGENT_AUTHORED_COMPANY_PROFILE_SCALAR_MAX_CHARS,
-  AGENT_AUTHORED_COMPANY_PROFILE_TOO_LONG_MESSAGE,
-} from "./agent-authored-durable-text";
 import { HumanInputQuestion } from "./sessions/human-input";
 
 export const COMPANY_PROFILE_SCALAR_MAX_CHARS = 2_048;
@@ -112,47 +106,6 @@ export const CompanyProfileContent = /* @__PURE__ */ defineSchema(() =>
     }),
 );
 export type CompanyProfileContent = z.infer<typeof CompanyProfileContent>;
-
-/**
- * The same profile, bounded for an **agent** author. The human `account:admin`
- * route keeps `CompanyProfileContent` and its wider limits; this is the shape
- * persisted by the first-party `company_profile_propose` tool. The current tool
- * accepts only identity and mission and writes empty compatibility lists, but
- * the validator must still read historical revisions without rewriting them.
- */
-export const AgentAuthoredCompanyProfileContent = /* @__PURE__ */ defineSchema(() =>
-  CompanyProfileContent.superRefine((value, context) => {
-    for (const field of ["identity", "mission"] as const) {
-      const scalar = value[field];
-      if (scalar !== null && scalar.length > AGENT_AUTHORED_COMPANY_PROFILE_SCALAR_MAX_CHARS) {
-        context.addIssue({
-          code: "custom",
-          path: [field],
-          message: `${field} is ${scalar.length} characters. ${AGENT_AUTHORED_COMPANY_PROFILE_TOO_LONG_MESSAGE}`,
-        });
-      }
-    }
-    for (const field of ["products", "customers", "goals", "constraints"] as const) {
-      for (const [index, entry] of value[field].entries()) {
-        if (entry.content.length > AGENT_AUTHORED_COMPANY_PROFILE_ENTRY_MAX_CHARS) {
-          context.addIssue({
-            code: "custom",
-            path: [field, index, "content"],
-            message: `this entry is ${entry.content.length} characters. ${AGENT_AUTHORED_COMPANY_PROFILE_TOO_LONG_MESSAGE}`,
-          });
-        }
-      }
-    }
-    const contentBytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
-    if (contentBytes > AGENT_AUTHORED_COMPANY_PROFILE_CONTENT_MAX_UTF8_BYTES) {
-      context.addIssue({
-        code: "custom",
-        message: `this profile is ${contentBytes} UTF-8 bytes. ${AGENT_AUTHORED_COMPANY_PROFILE_TOO_LONG_MESSAGE}`,
-      });
-    }
-  }),
-);
-export type AgentAuthoredCompanyProfileContent = z.infer<typeof AgentAuthoredCompanyProfileContent>;
 
 export const CompanyProfileRevisionIntent = /* @__PURE__ */ defineSchema(() =>
   z.enum(["active", "proposal"]),
@@ -354,32 +307,6 @@ export type UpdateCompanyProfileAgentPolicyRequest = z.infer<
   typeof UpdateCompanyProfileAgentPolicyRequest
 >;
 
-export const CompanyProfileAgentAttempt = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      accountId: primitives.uuid,
-      workspaceId: primitives.uuid,
-      sessionId: primitives.uuid,
-      turnId: primitives.uuid,
-      attemptId: primitives.uuid,
-      executionGeneration: primitives.positiveInteger,
-      agentSubjectId: primitives.string.trim().min(1).max(1_024),
-    })
-    .strict(),
-);
-export type CompanyProfileAgentAttempt = z.infer<typeof CompanyProfileAgentAttempt>;
-
-export const CompanyProfileAgentProposalRequest = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      operationId: primitives.uuid,
-      profile: CompanyProfileContent,
-      reason: primitives.string.trim().min(1).max(COMPANY_PROFILE_REASON_MAX_CHARS),
-    })
-    .strict(),
-);
-export type CompanyProfileAgentProposalRequest = z.infer<typeof CompanyProfileAgentProposalRequest>;
-
 // z.lazy avoids an import cycle because HumanInputQuestion is declared in the
 // root contracts module that re-exports this file.
 export const CompanyProfileAgentHumanInputPrompt = /* @__PURE__ */ defineSchema(() =>
@@ -390,71 +317,6 @@ export const CompanyProfileAgentHumanInputPrompt = /* @__PURE__ */ defineSchema(
 );
 export type CompanyProfileAgentHumanInputPrompt = z.infer<
   typeof CompanyProfileAgentHumanInputPrompt
->;
-
-export const CompanyProfileAgentReviewRequiredReceipt = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    status: z.literal("confirmation_required"),
-    operationId: primitives.uuid,
-    proposalReceiptId: primitives.uuid,
-    revision: CompanyProfileRevision,
-    policyMode: z.literal("suggest"),
-    humanInput: CompanyProfileAgentHumanInputPrompt,
-    confirmWith: z.literal("company_profile_confirm"),
-    replayed: primitives.boolean,
-  }),
-);
-export type CompanyProfileAgentReviewRequiredReceipt = z.infer<
-  typeof CompanyProfileAgentReviewRequiredReceipt
->;
-
-export const CompanyProfileAgentAutomaticActivationReceipt = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    status: z.literal("activated"),
-    operationId: primitives.uuid,
-    proposalReceiptId: primitives.uuid,
-    automaticActivationReceiptId: primitives.uuid,
-    policyMode: z.literal("automatic"),
-    mutation: CompanyProfileMutationResponse,
-    replayed: primitives.boolean,
-  }),
-);
-export type CompanyProfileAgentAutomaticActivationReceipt = z.infer<
-  typeof CompanyProfileAgentAutomaticActivationReceipt
->;
-
-export const CompanyProfileAgentProposalReceipt = /* @__PURE__ */ defineSchema(() =>
-  z.discriminatedUnion("status", [
-    CompanyProfileAgentReviewRequiredReceipt,
-    CompanyProfileAgentAutomaticActivationReceipt,
-  ]),
-);
-export type CompanyProfileAgentProposalReceipt = z.infer<typeof CompanyProfileAgentProposalReceipt>;
-
-export const CompanyProfileAgentConfirmRequest = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      operationId: primitives.uuid,
-      proposalReceiptId: primitives.uuid,
-      humanInputRequestId: primitives.uuid,
-    })
-    .strict(),
-);
-export type CompanyProfileAgentConfirmRequest = z.infer<typeof CompanyProfileAgentConfirmRequest>;
-
-export const CompanyProfileAgentConfirmationReceipt = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    status: z.literal("activated"),
-    operationId: primitives.uuid,
-    confirmationReceiptId: primitives.uuid,
-    proposalReceiptId: primitives.uuid,
-    humanInputRequestId: primitives.uuid,
-    mutation: CompanyProfileMutationResponse,
-    replayed: primitives.boolean,
-  }),
-);
-export type CompanyProfileAgentConfirmationReceipt = z.infer<
-  typeof CompanyProfileAgentConfirmationReceipt
 >;
 
 export const CompanyProfileDiffRequest = /* @__PURE__ */ defineSchema(() =>
@@ -491,49 +353,3 @@ export const CompanyProfileOperationReuseResponse = /* @__PURE__ */ defineSchema
     message: primitives.string,
   }),
 );
-
-export const CompanyProfileLearningSubjectKind = /* @__PURE__ */ defineSchema(() =>
-  z.enum([
-    "company_identity",
-    "company_mission",
-    "company_product",
-    "company_customer",
-    "company_goal",
-    "company_constraint",
-  ]),
-);
-export type CompanyProfileLearningSubjectKind = z.infer<typeof CompanyProfileLearningSubjectKind>;
-
-const CompanyProfileScalarLearningSubject = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    kind: z.enum(["company_identity", "company_mission"]),
-    content: primitives.string.trim().min(1).max(COMPANY_PROFILE_SCALAR_MAX_CHARS),
-    stableKey: z.null(),
-  }),
-);
-
-const CompanyProfileRepeatableLearningSubject = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    kind: z.enum(["company_product", "company_customer", "company_goal", "company_constraint"]),
-    content: primitives.string.trim().min(1).max(COMPANY_PROFILE_ENTRY_MAX_CHARS),
-    stableKey: CompanyProfileStableKeyInput,
-  }),
-);
-
-/** Authority-native seam invoked only by the canonical durable-learning router adapter. */
-export const CompanyProfileLearningWrite = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    operationId: primitives.uuid,
-    accountId: primitives.uuid,
-    workspaceId: primitives.uuid,
-    actorSubjectId: z.string().min(1).max(1_024),
-    actorKind: z.enum(["human", "agent", "service"]),
-    authority: z.enum(["active", "proposal"]),
-    subject: z.discriminatedUnion("kind", [
-      CompanyProfileScalarLearningSubject,
-      CompanyProfileRepeatableLearningSubject,
-    ]),
-    sourceId: primitives.nonEmptyString.max(COMPANY_PROFILE_SOURCE_ID_MAX_CHARS),
-  }),
-);
-export type CompanyProfileLearningWrite = z.infer<typeof CompanyProfileLearningWrite>;

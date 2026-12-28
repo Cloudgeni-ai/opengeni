@@ -179,7 +179,15 @@ export async function resolveSessionSandbox({
         : null;
     }
   } else if (typeof sandboxChoice === "object") {
-    const member = await getAnySessionInGroup(db, workspaceId, sandboxChoice.groupId);
+    const member = await getAnySessionInGroup(
+      db,
+      workspaceId,
+      sandboxChoice.groupId,
+      // An agent reaches private Slack chats only in its own tree.
+      parentSession
+        ? { subjectId: null, rootSessionId: parentSession.rootSessionId }
+        : { subjectId: grant.subjectId },
+    );
     if (!member) {
       throw new HTTPException(404, {
         message: `sandbox group not found in workspace: ${sandboxChoice.groupId}`,

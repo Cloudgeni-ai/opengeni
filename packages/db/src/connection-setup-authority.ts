@@ -1,7 +1,8 @@
 import { sql } from "drizzle-orm";
-import { Permission } from "@opengeni/contracts";
+import type { Permission } from "@opengeni/contracts";
 import { rawRows, withRlsContext, type Database } from "./database";
 import { organizationApiKeyAllowsWorkspace } from "./organization-api-key-access";
+import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
 
 export async function lockConnectionSetupKeyAuthority(
   db: Database,
@@ -47,7 +48,7 @@ export async function lockConnectionSetupKeyAuthority(
       )
         return null;
       return {
-        permissions: Permission.array().parse(row.permissions),
+        permissions: normalizeWorkspaceMembershipPermissions(row.permissions),
         permissionMode: row.permission_mode,
       };
     },

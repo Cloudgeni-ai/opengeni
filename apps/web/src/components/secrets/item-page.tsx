@@ -482,7 +482,11 @@ export function ItemPage({
     menu.push(
       <DropdownMenuItem key="move" onSelect={actions.move}>
         <FolderInputIcon aria-hidden="true" />
-        {moves === "move" ? "Move or copy…" : "Copy to another vault…"}
+        {moves === "copy"
+          ? "Copy to another vault…"
+          : item.type === "passkey"
+            ? "Move…"
+            : "Move or copy…"}
       </DropdownMenuItem>,
     );
   if (canWrite && operations.archiveItem && operations.archiveKind !== "none") {
@@ -629,6 +633,22 @@ export function ItemPage({
                   )}
                 </dd>
               </dl>
+              {item.passkey.whyHere && !archived ? (
+                <Notice
+                  tone="info"
+                  className="mt-4"
+                  actionLayout="responsive"
+                  action={
+                    moves === "move" ? (
+                      <Button type="button" variant="outline" size="sm" onClick={actions.move}>
+                        Move…
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  {item.passkey.whyHere}
+                </Notice>
+              ) : null}
               {item.passkey.leasedUntil && Date.parse(item.passkey.leasedUntil) > Date.now() ? (
                 <Notice tone="waiting" className="mt-4">
                   An agent is signing in with this passkey until{" "}

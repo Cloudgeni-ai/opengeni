@@ -1,7 +1,23 @@
 import type { LearningRefusal } from "@opengeni/sdk/learning-refusal";
 import type { OpenGeniText } from "../messages/runtime";
 
-/** Where the notice links: the item, its list, or Agent learning settings. */
+/**
+ * A refusal the timeline tells the person about. Not permitted is left out:
+ * nothing the person can do there would let the change through, so only the
+ * agent hears of it and mentions it when the person asked for the change.
+ */
+export type ShownLearningRefusal = LearningRefusal & {
+  reason: Exclude<LearningRefusal["reason"], "not_permitted">;
+};
+
+export function isShownLearningRefusal(refusal: LearningRefusal): refusal is ShownLearningRefusal {
+  return refusal.reason !== "not_permitted";
+}
+
+/**
+ * Where the notice links. Only Agent learning settings today; the other kinds
+ * stay for hosts that already handle them.
+ */
 export type LearningRefusalPlace =
   | { kind: "skill"; skillId: string }
   | { kind: "skills" }
@@ -9,7 +25,7 @@ export type LearningRefusalPlace =
   | { kind: "knowledge" }
   | { kind: "learning-settings" };
 
-export function learningRefusalTitle(t: OpenGeniText, refusal: LearningRefusal): string {
+export function learningRefusalTitle(t: OpenGeniText, refusal: ShownLearningRefusal): string {
   return refusal.destination === "skill"
     ? t("timeline.learningRefusal.notSavedToSkills")
     : refusal.destination === "instruction"
@@ -18,50 +34,24 @@ export function learningRefusalTitle(t: OpenGeniText, refusal: LearningRefusal):
 }
 
 /** Why it was not saved and what would make it work, in plain words. */
-export function learningRefusalBody(t: OpenGeniText, refusal: LearningRefusal): string {
+export function learningRefusalBody(t: OpenGeniText, refusal: ShownLearningRefusal): string {
   if (refusal.reason === "site_agent") return t("timeline.learningRefusal.siteAgent");
-  const off = refusal.reason === "learning_off";
   switch (refusal.destination) {
     case "skill":
-      return off
-        ? t("timeline.learningRefusal.skillLearningOff")
-        : t("timeline.learningRefusal.skillNotPermitted");
+      return t("timeline.learningRefusal.skillLearningOff");
     case "instruction":
-      return off
-        ? t("timeline.learningRefusal.instructionLearningOff")
-        : t("timeline.learningRefusal.instructionNotPermitted");
+      return t("timeline.learningRefusal.instructionLearningOff");
     case "knowledge":
-      return off
-        ? t("timeline.learningRefusal.knowledgeLearningOff")
-        : t("timeline.learningRefusal.knowledgeNotPermitted");
+      return t("timeline.learningRefusal.knowledgeLearningOff");
   }
 }
 
 /** The canonical plain-text sentence for consumers without the structured row. */
-export function learningRefusalText(t: OpenGeniText, refusal: LearningRefusal): string {
+export function learningRefusalText(t: OpenGeniText, refusal: ShownLearningRefusal): string {
   return `${learningRefusalTitle(t, refusal)}. ${learningRefusalBody(t, refusal)}`;
 }
 
 /** The one place the row links to, or null when no person can act on it. */
-export function learningRefusalPlace(refusal: LearningRefusal): LearningRefusalPlace | null {
-  if (refusal.reason === "site_agent") return null;
-  if (refusal.reason === "learning_off") return { kind: "learning-settings" };
-  if (refusal.destination === "instruction") return { kind: "instructions" };
-  if (refusal.destination === "knowledge") return { kind: "knowledge" };
-  return refusal.skillId ? { kind: "skill", skillId: refusal.skillId } : { kind: "skills" };
-}
-
-export function learningRefusalPlaceLabel(t: OpenGeniText, place: LearningRefusalPlace): string {
-  switch (place.kind) {
-    case "skill":
-      return t("timeline.learningRefusal.openSkill");
-    case "skills":
-      return t("timeline.learningRefusal.openSkills");
-    case "instructions":
-      return t("timeline.learningRefusal.openWorkspaceInstructions");
-    case "knowledge":
-      return t("timeline.learningRefusal.openKnowledge");
-    case "learning-settings":
-      return t("timeline.learningRefusal.agentLearningSettings");
-  }
+export function learningRefusalPlace(refusal: ShownLearningRefusal): LearningRefusalPlace | null {
+  return refusal.reason === "learning_off" ? { kind: "learning-settings" } : null;
 }

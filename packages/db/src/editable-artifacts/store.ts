@@ -1,3 +1,4 @@
+import type { EditableArtifactImportFormulaValues } from "@opengeni/contracts/editable-artifacts";
 import { sql } from "drizzle-orm";
 import { type Database, rawRows, withRlsContext } from "../database";
 import {
@@ -54,7 +55,12 @@ import {
   loadSnapshotMetadata,
   loadUndoBasis,
 } from "./loading";
-import { artifactFromRow, creationReceiptFromRow, outboxFromRow } from "./records";
+import {
+  artifactFromRow,
+  creationReceiptFromRow,
+  importNoticeColumn,
+  outboxFromRow,
+} from "./records";
 import type { ArtifactRow, CreationReceiptRow, OutboxRow } from "./rows";
 import type {
   AdvancePersistedEditableArtifactAuthorizationRevisionResult,
@@ -172,6 +178,10 @@ export class PostgresEditableArtifactStore {
       byteSize: number;
       contentHash: string;
       mimeType: string;
+      /** Kinds of content the import left out, kept with the artifact. */
+      leftOut?: readonly string[];
+      /** Cells whose formula this copy does not hold, kept with the artifact. */
+      formulaValues?: EditableArtifactImportFormulaValues;
     }>;
     outbox: PersistedEditableArtifactLiveOutboxRecord;
   }): Promise<CreatePersistedEditableArtifactStoreResult> {
@@ -211,6 +221,7 @@ export class PostgresEditableArtifactStore {
     const originalImport = input.originalImport
       ? validateOriginalImport(input.originalImport, modality)
       : null;
+    const importNotice = importNoticeColumn(originalImport);
     const outbox = cloneOutbox(input.outbox);
     const createdAtIso = genesisSnapshot.publishedAt;
     const commonCandidateArtifact = {
@@ -337,7 +348,7 @@ export class PostgresEditableArtifactStore {
               account_id, workspace_id, id, modality, title, lifecycle_state,
               authorization_revision, head_sequence, causal_frontier, state_hash,
               current_snapshot_id, created_by_subject_id, visibility, owner_subject_id,
-              created_at, updated_at
+              import_left_out, created_at, updated_at
             ) values (
               ${scope.accountId}::uuid, ${scope.workspaceId}::uuid, ${artifactId},
               ${modality}, ${title}, 'active', ${initialArtifactAuthorizationRevision},
@@ -352,6 +363,7 @@ export class PostgresEditableArtifactStore {
               }::jsonb,
               ${genesisSnapshot.stateHash}, ${genesisSnapshot.snapshotId},
               ${createdBySubjectId}, ${audience.visibility}, ${audience.ownerSubjectId},
+              ${importNotice ? json(importNotice) : sql`null`}::jsonb,
               ${createdAtIso}, ${createdAtIso}
             )`);
           await tx.execute(sql`
@@ -578,7 +590,7 @@ export class PostgresEditableArtifactStore {
           sql`
         select account_id, workspace_id, id, modality, title, lifecycle_state,
           authorization_revision, head_sequence, causal_frontier, state_hash, current_snapshot_id,
-          created_at, updated_at
+          import_left_out, created_at, updated_at
         from editable_artifacts
         where account_id = ${scope.accountId}::uuid
           and workspace_id = ${scope.workspaceId}::uuid

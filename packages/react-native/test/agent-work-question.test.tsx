@@ -314,7 +314,7 @@ test("a question the parent agent answered is a quiet row inside the turn's work
     expect(collapsed).toContain("Landing it on both.");
     expect(collapsed).not.toContain("Agent asked");
     expect(collapsed).not.toContain("Agent answered");
-    expect(collapsed).not.toContain("You answered");
+    expect(collapsed).not.toContain("Answered");
 
     await pressLabelled(view.container, /Worked for/);
     const work = view.container.textContent ?? "";
@@ -326,7 +326,7 @@ test("a question the parent agent answered is a quiet row inside the turn's work
     const details = view.container.textContent ?? "";
     expect(details).toContain("Where should the fix land?");
     expect(details).toContain("Agent answered");
-    expect(details).not.toContain("You answered");
+    expect(details).not.toContain("Answered");
   } finally {
     await view.unmount();
   }
@@ -337,7 +337,8 @@ test("a question a person answered keeps its conversation card", async () => {
   try {
     const text = view.container.textContent ?? "";
     expect(text).toContain("Agent asked");
-    expect(text).toContain("You answered");
+    expect(text).toContain("Answered");
+    expect(text).not.toContain("You answered");
     expect(text).toContain("main and release/2026.10");
   } finally {
     await view.unmount();

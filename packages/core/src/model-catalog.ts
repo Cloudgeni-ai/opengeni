@@ -50,6 +50,7 @@ import {
   type Settings,
 } from "@opengeni/config";
 import {
+  directModelConnectionSpec,
   evaluateWorkspaceModelPolicy,
   type ModelAvailabilityV1,
   type ModelCredentialReadinessV1,
@@ -76,6 +77,15 @@ import {
   type WorkspaceGatewayCustomModel,
   type WorkspaceOpenRouterCustomModel,
 } from "@opengeni/db";
+import { SettingsDerivation } from "./settings-derivation";
+
+// The rows are read again every time; only what follows from them is kept.
+const codeModeModelNotes = new SettingsDerivation<Record<string, string>>();
+const deploymentCatalogs = new SettingsDerivation<{
+  settings: Settings;
+  modelNotes: Record<string, string>;
+}>();
+const workspaceCatalogs = new SettingsDerivation<Settings>();
 
 export type ResolvedCatalogSettings = {
   settings: Settings;
@@ -305,26 +315,27 @@ export async function resolveCatalogSettings(
   envSettings: Settings,
 ): Promise<ResolvedCatalogSettings> {
   if (envSettings.modelCatalogSource === "code") {
-    validateModelCatalogSettings(envSettings);
-    return {
-      settings: envSettings,
-      source: "code",
-      version: null,
-      modelNotes: configuredModelNotes(envSettings),
-    };
+    const modelNotes = codeModeModelNotes.derive(envSettings, null, () => {
+      validateModelCatalogSettings(envSettings);
+      return configuredModelNotes(envSettings);
+    });
+    return { settings: envSettings, source: "code", version: null, modelNotes: { ...modelNotes } };
   }
 
   const row = await getDeploymentModelCatalog(db);
   if (!row) {
     throw new Error("database model catalog source is configured but the singleton row is missing");
   }
-  const settings = applyModelCatalogDocument(envSettings, row.document);
-  validateModelCatalogSettings(settings);
+  const { settings, modelNotes } = deploymentCatalogs.derive(envSettings, row.document, () => {
+    const applied = applyModelCatalogDocument(envSettings, row.document);
+    validateModelCatalogSettings(applied);
+    return { settings: applied, modelNotes: configuredModelNotes(applied) };
+  });
   return {
-    settings,
+    settings: { ...settings },
     source: "database",
     version: row.version,
-    modelNotes: configuredModelNotes(settings),
+    modelNotes: { ...modelNotes },
   };
 }
 
@@ -686,50 +697,83 @@ export async function resolveWorkspaceCatalogSettings(
       }
       workspaceClaudeConnections[kind] = { models };
     }
-  return {
-    ...resolved,
-    settings: withDirectModelProviders(
-      withClaudeConnectionCatalog(
-        withClaudeConnectionCatalog(
-          withOrganizationDirectCatalogProviders(
-            withOrganizationOpperCatalogProvider(
-              withWorkspaceOpperCatalogProvider(
-                withOrganizationOpenRouterCatalogProvider(
-                  withOrganizationGatewayCatalogProvider(
-                    withWorkspaceOpenRouterCatalogProvider(
-                      withWorkspaceGatewayCatalogProvider(
-                        withOrganizationCompatibleProviders(
-                          resolved.settings,
-                          organizationCompatibleEndpoints,
-                        ),
-                        gatewayCustomModels,
-                      ),
-                      openRouterCustomModels,
-                    ),
-                    organizationGatewayModels,
-                  ),
-                  organizationOpenRouterModels,
-                ),
-                opperCustomModels,
-              ),
-              organizationOpperModels,
-            ),
-            {
-              openai: { models: organizationDirectModels("openai") },
-              azure_openai: {
-                endpoint: organizationProviders?.azure_openai?.endpoint ?? null,
-                models: organizationDirectModels("azure_openai"),
-              },
-            },
-          ),
-          claudeConnections,
-        ),
-        workspaceClaudeConnections,
-        "workspace",
-      ),
-      directConnections,
-    ),
+  const overlay: WorkspaceCatalogOverlay = {
+    organizationCompatibleEndpoints,
+    gatewayCustomModels,
+    openRouterCustomModels,
+    organizationGatewayModels,
+    organizationOpenRouterModels,
+    opperCustomModels,
+    organizationOpperModels,
+    organizationDirect: {
+      openai: { models: organizationDirectModels("openai") },
+      azure_openai: {
+        endpoint: organizationProviders?.azure_openai?.endpoint ?? null,
+        models: organizationDirectModels("azure_openai"),
+      },
+    },
+    claudeConnections,
+    workspaceClaudeConnections,
+    directConnections: directConnections.flatMap(directCatalogConnection),
   };
+  const settings = workspaceCatalogs.derive(resolved.settings, overlay, () =>
+    withWorkspaceCatalogOverlay(resolved.settings, overlay),
+  );
+  return { ...resolved, settings: { ...settings } };
+}
+
+/**
+ * What the catalog takes from a connection, and nothing from one that isn't a
+ * model key: each use of a connection is recorded on its row, and would
+ * otherwise count as a changed catalog.
+ */
+function directCatalogConnection(
+  connection: DirectCatalogConnection,
+): WorkspaceCatalogOverlay["directConnections"] {
+  if (!directModelConnectionSpec(connection)) return [];
+  const { id, version, subjectId, kind, status, providerDomain, metadata, listPrice } = connection;
+  return [{ id, version, subjectId, kind, status, providerDomain, metadata, listPrice }];
+}
+
+type DirectCatalogConnection = Parameters<typeof withDirectModelProviders>[1][number];
+
+/** Everything a workspace and its organization add to the deployment catalog. */
+type WorkspaceCatalogOverlay = {
+  organizationCompatibleEndpoints: Parameters<typeof withOrganizationCompatibleProviders>[1];
+  gatewayCustomModels: Parameters<typeof withWorkspaceGatewayCatalogProvider>[1];
+  openRouterCustomModels: Parameters<typeof withWorkspaceOpenRouterCatalogProvider>[1];
+  organizationGatewayModels: Parameters<typeof withOrganizationGatewayCatalogProvider>[1];
+  organizationOpenRouterModels: Parameters<typeof withOrganizationOpenRouterCatalogProvider>[1];
+  opperCustomModels: Parameters<typeof withWorkspaceOpperCatalogProvider>[1];
+  organizationOpperModels: Parameters<typeof withOrganizationOpperCatalogProvider>[1];
+  organizationDirect: Parameters<typeof withOrganizationDirectCatalogProviders>[1];
+  claudeConnections: ClaudeConnectionCatalog;
+  workspaceClaudeConnections: ClaudeConnectionCatalog;
+  directConnections: Omit<DirectCatalogConnection, "apiKey">[];
+};
+
+/** Depends on its arguments alone, so equal arguments give equal settings. */
+function withWorkspaceCatalogOverlay(
+  deployment: Settings,
+  overlay: WorkspaceCatalogOverlay,
+): Settings {
+  let settings = withOrganizationCompatibleProviders(
+    deployment,
+    overlay.organizationCompatibleEndpoints,
+  );
+  settings = withWorkspaceGatewayCatalogProvider(settings, overlay.gatewayCustomModels);
+  settings = withWorkspaceOpenRouterCatalogProvider(settings, overlay.openRouterCustomModels);
+  settings = withOrganizationGatewayCatalogProvider(settings, overlay.organizationGatewayModels);
+  settings = withOrganizationOpenRouterCatalogProvider(
+    settings,
+    overlay.organizationOpenRouterModels,
+  );
+  settings = withWorkspaceOpperCatalogProvider(settings, overlay.opperCustomModels);
+  settings = withOrganizationOpperCatalogProvider(settings, overlay.organizationOpperModels);
+  settings = withOrganizationDirectCatalogProviders(settings, overlay.organizationDirect);
+  settings = withClaudeConnectionCatalog(settings, overlay.claudeConnections);
+  settings = withClaudeConnectionCatalog(settings, overlay.workspaceClaudeConnections, "workspace");
+  return withDirectModelProviders(settings, overlay.directConnections);
 }
 
 export type ModelAvailabilityObservation = {

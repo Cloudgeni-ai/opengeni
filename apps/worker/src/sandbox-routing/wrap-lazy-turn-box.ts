@@ -3,6 +3,7 @@ import {
   backgroundCommandWakeSender,
   captureConnectedCommandOutput,
   directRequestInternalJobCustody,
+  waitingConnectionInstance,
 } from "@opengeni/core";
 import {
   adoptConnectedMachineSessionBackgroundCommand,
@@ -160,6 +161,13 @@ export function wrapLazyTurnBoxWithRouting(
       const enrollment = await resolveRoutedMachineConnection(services, ids, sandbox);
       return connectionBindingFor(services, enrollment);
     },
+    waitingSelfhostedConnectionInstance: async (sandbox) =>
+      sandbox.enrollmentId
+        ? await waitingConnectionInstance(db, {
+            workspaceId: sandbox.workspaceId,
+            enrollmentId: sandbox.enrollmentId,
+          })
+        : null,
     relay: relayConfigFromSettings(settings),
     ...selfhostedResolverTimeouts(settings),
     ...(onOp !== undefined ? { selfhostedOnOp: onOp } : {}),

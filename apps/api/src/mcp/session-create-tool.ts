@@ -22,7 +22,14 @@ import {
   createSessionForRequestWithOutcome,
   organizationPlanAllowsLargeSandbox,
 } from "@opengeni/core";
-import { getSessionAgentMemoryState } from "@opengeni/db";
+import {
+  type AgentTaskReach,
+  agentTaskToStart,
+  getSessionAgentMemoryState,
+  giveStartedChatItsTask,
+  startedChatsTask,
+} from "@opengeni/db";
+import { HTTPException } from "hono/http-exception";
 import {
   agentRefToolInput,
   delegatedChatHasListChatsTool,
@@ -37,6 +44,7 @@ import {
   sessionCreateValidationFailureResult,
 } from "./failure-results";
 import { sessionCreateMutationReceipt } from "./receipts";
+import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
 import type { SessionToolHelpers } from "./session-tool-helpers";
 import { type JsonResult, authorizeFirstPartySession } from "./tool-support";
 
@@ -58,12 +66,19 @@ function sessionCreateToolInput(
   servedBackends: readonly SandboxBackend[],
   personalGitHub = false,
   largeSandbox = false,
+  tasks = false,
 ) {
-  const key = `${allowedTools.join(",")}|${servedBackends.join(",")}|${personalGitHub}|${largeSandbox}`;
+  const key = `${allowedTools.join(",")}|${servedBackends.join(",")}|${personalGitHub}|${largeSandbox}|${tasks}`;
   let input = sessionCreateToolInputs.get(key);
   if (!input) {
     if (sessionCreateToolInputs.size >= 256) sessionCreateToolInputs.clear();
-    input = buildSessionCreateToolInput(allowedTools, servedBackends, personalGitHub, largeSandbox);
+    input = buildSessionCreateToolInput(
+      allowedTools,
+      servedBackends,
+      personalGitHub,
+      largeSandbox,
+      tasks,
+    );
     sessionCreateToolInputs.set(key, input);
   }
   return input;
@@ -75,6 +90,8 @@ function buildSessionCreateToolInput(
   personalGitHub = false,
   // Offered only where the deployment has a large sandbox size.
   largeSandbox = false,
+  // Where the workspace has tasks between chats on.
+  tasks = false,
 ) {
   const capabilityToggle = z4.boolean().optional();
   const sessionCreateAgentInput = z4
@@ -115,7 +132,17 @@ function buildSessionCreateToolInput(
     );
   const sessionCreateInput = z4
     .object({
-      initialMessage: z4.string().min(1),
+      ...(tasks
+        ? {
+            initialMessage: z4.string().min(1).optional(),
+            task: z4
+              .string()
+              .optional()
+              .describe(
+                "Existing task for this worker to own, instead of initialMessage. Otherwise initialMessage becomes its task. Its final answer settles it.",
+              ),
+          }
+        : { initialMessage: z4.string().min(1) }),
       projectId: z4
         .string()
         .uuid()
@@ -224,6 +251,12 @@ function buildSessionCreateToolInput(
   });
 }
 
+/** What a chat needs to give those it starts their tasks (packages/db/src/agent-tasks/start.ts). */
+export type StartedChatTasks = {
+  attempt: () => { callerSessionId: string; callerTurnId: string };
+  reach: AgentTaskReach;
+};
+
 export function registerSessionCreateTool(
   server: McpServer,
   deps: ApiRouteDeps,
@@ -235,6 +268,7 @@ export function registerSessionCreateTool(
   json: JsonResult,
   organizationAuthority: AccessGrantAuthorization | undefined,
   helpers: SessionToolHelpers,
+  tasks: StartedChatTasks | null,
 ): void {
   const { chatUrlFor } = helpers;
   if (can("sessions:create") && sessionCreateVisible) {
@@ -251,6 +285,7 @@ export function registerSessionCreateTool(
           deps.settings.githubPersonalOauthEnabled,
           servedSandboxBackends(deps.settings).includes("compute") &&
             sandboxSizeOffered(deps.settings, "compute", "large"),
+          tasks !== null,
         ),
       },
       async (args) => {
@@ -258,7 +293,36 @@ export function registerSessionCreateTool(
           if (callerSessionId !== null) {
             await authorizeFirstPartySession(deps, grant, callerSessionId, "session.child.create");
           }
-          const { machineTarget, title, projectId, agentName, ...request } = args;
+          const {
+            machineTarget,
+            title,
+            projectId,
+            agentName,
+            task,
+            initialMessage: message,
+            ...rest
+          } = args as typeof args & { initialMessage?: string; task?: string };
+          const scope = { accountId: grant.accountId, workspaceId: grant.workspaceId };
+          let parent: { sessionId: string; turnId: string } | null = null;
+          let toStart: Awaited<ReturnType<typeof agentTaskToStart>> | null = null;
+          if (tasks) {
+            if ((task === undefined) === (message === undefined)) {
+              throw new ToolArgumentError(
+                "Give the worker either initialMessage or, for a task that exists, task. One of them, not both.",
+              );
+            }
+            const { callerSessionId: sessionId, callerTurnId: turnId } = tasks.attempt();
+            parent = { sessionId, turnId };
+            if (task !== undefined) {
+              toStart = await agentTaskToStart(deps.db, scope, parent, task, tasks.reach);
+              if ("refused" in toStart) throw new ToolRefusal(toStart.refused);
+            }
+          }
+          const request = {
+            ...rest,
+            initialMessage: toStart ? `Do task #${toStart.number}: ${toStart.title}` : message,
+          };
+          let taskNumber: number | null = null;
           // Delegation by name: the child is a chat with that agent.
           let delegated: { agentId: string; instructions?: string } | null = null;
           // Its Memory's `slack_agent_chats`, added like an app chat's
@@ -351,8 +415,20 @@ export function registerSessionCreateTool(
                 ? { firstPartyMcpToolAdditions: delegatedFirstPartyAdditions }
                 : {}),
               ...(organizationAuthority ? { organizationAuthority } : {}),
+              ...(parent
+                ? {
+                    onFirstTurn: async (tx, turn) => {
+                      const its = toStart ?? { title, message: message! };
+                      const given = await giveStartedChatItsTask(tx, scope, parent, turn, its);
+                      if ("number" in given) taskNumber = given.number;
+                      // A chat can work without a task of its own, but not on one it wasn't given.
+                      else if (toStart) throw new HTTPException(422, { message: given.refused });
+                    },
+                  }
+                : {}),
             },
           );
+          if (parent) taskNumber ??= await startedChatsTask(deps.db, scope, result.session.id);
           // Why a child that asked for a large sandbox did not get one.
           const largeOffered =
             "sandboxSize" in request &&
@@ -376,9 +452,11 @@ export function registerSessionCreateTool(
                       : true,
                   }
                 : undefined,
+              taskNumber,
             ),
           );
         } catch (error) {
+          if (error instanceof ToolRefusal) throw error;
           return orchestrationFailureResult("session_create", error, deps, grant);
         }
       },

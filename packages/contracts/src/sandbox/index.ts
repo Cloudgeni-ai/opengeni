@@ -84,6 +84,8 @@ export {
   AttachViewerRequest,
   ViewerHolder,
   AttachViewerResponse,
+  RenewViewerStreamsRequest,
+  RenewViewerStreamsResponse,
   AcknowledgeStreamRequest,
   AcknowledgeStreamResponse,
   ViewerHeartbeatRequest,

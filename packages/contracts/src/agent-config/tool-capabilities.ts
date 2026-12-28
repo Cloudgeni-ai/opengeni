@@ -65,6 +65,11 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   inbox_tidy: "notifications",
   // Ringing the person's phone for a live voice call.
   call_user: "notifications",
+  // What the agent needs the person for, in their decision stack.
+  decision_card: "notifications",
+  // Work given between chats, which the owner is kept going on like a goal.
+  task_set: "goals",
+  task_read: "goals",
   command_wait: "sandbox",
   command_read: "sandbox",
 
@@ -488,10 +493,6 @@ export const AGENT_BUILTIN_MCP_SERVER_CAPABILITIES = {
   docs: "knowledge",
   "google-drive-publishing": "workspaceConnectors",
 } as const satisfies Record<string, AgentToolCapability>;
-
-export function firstPartyMcpToolCapability(tool: FirstPartyMcpToolName): AgentFirstPartyToolOwner {
-  return FIRST_PARTY_MCP_TOOL_CAPABILITIES[tool];
-}
 
 /** Availability narrows configuration; it never grants a disabled capability. */
 export type AgentToolEnvironment = {

@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { OPEN_SUFFIX_RUN_STATE_BLOB } from "@opengeni/contracts";
 import {
@@ -287,6 +288,7 @@ test("a resume whose answer matches no open call keeps waiting instead of failin
   const trigger = await getSessionEvent(client.db, world.workspaceId, world.decisionA.id);
   const settles: unknown[] = [];
   const outcome = await settleOpenSuffixResumeIfNeeded({
+    modelToolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     db: client.db,
     agent: undefined as never,
     ...world.identity(world.turnB),
@@ -330,6 +332,7 @@ test("another turn's approval never runs this turn's call with the same id", asy
   ).toEqual([]);
   const settles: unknown[] = [];
   const outcome = await settleOpenSuffixResumeIfNeeded({
+    modelToolOutputTruncationTokens: DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
     db: client.db,
     agent: undefined as never,
     ...world.identity(world.turnB),

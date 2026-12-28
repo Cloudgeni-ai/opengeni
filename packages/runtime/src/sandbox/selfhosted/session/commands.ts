@@ -13,7 +13,12 @@ import {
   notifyRemoteOperationNotDispatched,
   notifyRemoteOperationTransportSelected,
 } from "../../op-correlation";
-import { truncateOutput } from "../../output-truncation";
+import {
+  BoundedOutput,
+  boundedOutputUnits,
+  truncateBoundedOutput,
+  truncateOutput,
+} from "../../output-truncation";
 import {
   carryHasReferences,
   profileEnvironmentOf,
@@ -34,7 +39,6 @@ import {
 } from "../control-rpc";
 import { GH_WITHOUT_PROXY_ENVIRONMENT, takeGitHubGatewayRequest } from "../github-gateway";
 import { type OpStreamExecClient } from "../op-stream";
-import { type OpStreamOutputFrame } from "../op-stream/types";
 import {
   OpTombstonedError,
   isReleasedOpError,
@@ -68,7 +72,13 @@ import {
   withDetail,
 } from "./exec-rules";
 import { SelfhostedFiles } from "./files";
-import { joinExecCommandOutput, selfhostedPlacementPrivatePath } from "./paths";
+import {
+  boundedOutputText,
+  joinBoundedExecCommandOutput,
+  joinExecCommandOutput,
+  selfhostedPlacementPrivatePath,
+  withBoundedOutputText,
+} from "./paths";
 import type {
   RetainedOpStreamOutput,
   SelfhostedExecArgs,
@@ -171,9 +181,15 @@ export class SelfhostedCommands extends SelfhostedFiles {
 
   /** Structured counterpart of execCommand: a bounded observation may yield
    * only after the existing session ledger accepts custody. Never a process
-   * deadline. Callers without adoption hooks remain terminal. */
-  async execWithYield(args: SelfhostedExecArgs): Promise<SelfhostedExecResult> {
-    return await this.execInternal(args, "session");
+   * deadline. Callers without adoption hooks remain terminal.
+   * With `keepOutputUnits` (`boundedOutputUnits`) the result carries a
+   * `boundedOutput` instead of all the text, so a caller that shows only a
+   * shortened output never holds the whole of a very long one. */
+  async execWithYield(
+    args: SelfhostedExecArgs,
+    keepOutputUnits?: number,
+  ): Promise<SelfhostedExecResult> {
+    return await this.execInternal(args, "session", new Uint8Array(0), keepOutputUnits);
   }
 
   /**
@@ -206,6 +222,7 @@ export class SelfhostedCommands extends SelfhostedFiles {
     args: SelfhostedExecArgs,
     custody: SelfhostedExecCustody,
     stdin: Uint8Array = new Uint8Array(0),
+    keepOutputUnits?: number,
   ): Promise<SelfhostedExecResult> {
     // Mint once before local preflight so a proven refusal can settle exactly
     // this command's turn registration, including SDK-rendered error paths.
@@ -213,7 +230,7 @@ export class SelfhostedCommands extends SelfhostedFiles {
     const stopping = new AbortController();
     this.commandsStopping.set(opId, stopping);
     try {
-      return await this.execAdmitted(args, custody, stdin, opId, stopping.signal);
+      return await this.execAdmitted(args, custody, stdin, opId, stopping.signal, keepOutputUnits);
     } finally {
       if (this.commandsStopping.get(opId) === stopping) this.commandsStopping.delete(opId);
     }
@@ -225,6 +242,7 @@ export class SelfhostedCommands extends SelfhostedFiles {
     stdin: Uint8Array,
     opId: string,
     stopped: AbortSignal,
+    keepOutputUnits: number | undefined,
   ): Promise<SelfhostedExecResult> {
     let admission: Awaited<ReturnType<SelfhostedSession["admitCommand"]>>;
     let execReq: ExecRequest;
@@ -365,6 +383,9 @@ export class SelfhostedCommands extends SelfhostedFiles {
           opId,
           readmissions,
           custody,
+          keepOutputUnits === undefined
+            ? undefined
+            : { units: keepOutputUnits, maxOutputTokens: args.maxOutputTokens },
         );
         return ghWithoutProxy ? { ...result, ghWithoutProxy: true } : result;
       } catch (error) {
@@ -420,6 +441,9 @@ export class SelfhostedCommands extends SelfhostedFiles {
     /** Who takes custody once it yields or its machine stops answering: the
      * session's visible command ledger, or (`internal`) retainInternalJob. */
     custody: SelfhostedExecCustody,
+    /** The caller shows only `maxOutputTokens` of the output: hold no more
+     * than it takes to do that. */
+    shown?: { units: number; maxOutputTokens: number | undefined },
   ): Promise<SelfhostedExecResult> {
     const startedAt = Date.now();
     const readmitsReplacedStart = readmissions < SELFHOSTED_EXEC_READMISSIONS_MAX;
@@ -432,8 +456,9 @@ export class SelfhostedCommands extends SelfhostedFiles {
     // never ran.
     let notDispatched = false;
     const retainedOutput: RetainedOpStreamOutput = {
-      stdout: [],
-      stderr: [],
+      stdout: new BoundedOutput(shown?.units ?? Number.POSITIVE_INFINITY),
+      stderr: new BoundedOutput(shown?.units ?? Number.POSITIVE_INFINITY),
+      maxOutputTokens: shown?.maxOutputTokens,
       applied: { stdout: 0n, stderr: 0n },
     };
     this.inFlightOpStreamClients.set(opId, client);
@@ -530,102 +555,110 @@ export class SelfhostedCommands extends SelfhostedFiles {
       const wallMs =
         executionTimeoutMs > 0 ? executionTimeoutMs + SELFHOSTED_EXEC_REPLY_GRACE_MS : 0;
       const result = yieldBackground
-        ? await client.execWithYield(opId, execReq, executionTimeoutMs, wallMs, {
-            yieldMs: backgroundYieldMs,
-            yieldSignal: earlyYield.signal,
-            captureOutput: async (frames) => {
-              // An internal job's output is nobody's to read.
-              if (adoptedCommandId && !internalJob)
-                await this.captureBackgroundCommandOutput?.(adoptedCommandId, frames);
-            },
-            onYield: async () => {
-              // The ending attempt already handed this operation to the
-              // command ledger (abandonExecCommand): one record per operation.
-              if (abandonment) await abandonment.catch(() => undefined);
-              if (adoptedCommandId) return;
-              ownershipTransferPending = true;
-              notifyDurableOpOwnershipTransferStarted(opId);
-              if (internalJob) {
-                // Internal custody: the reconciler settles it silently, and
-                // no model reads it, so it gets no output reader.
-                const retained = await retainInternalJob!({
+        ? await client.execWithYield(
+            opId,
+            execReq,
+            executionTimeoutMs,
+            wallMs,
+            {
+              yieldMs: backgroundYieldMs,
+              yieldSignal: earlyYield.signal,
+              captureOutput: async (frames) => {
+                // An internal job's output is nobody's to read.
+                if (adoptedCommandId && !internalJob)
+                  await this.captureBackgroundCommandOutput?.(adoptedCommandId, frames);
+              },
+              onYield: async () => {
+                // The ending attempt already handed this operation to the
+                // command ledger (abandonExecCommand): one record per operation.
+                if (abandonment) await abandonment.catch(() => undefined);
+                if (adoptedCommandId) return;
+                ownershipTransferPending = true;
+                notifyDurableOpOwnershipTransferStarted(opId);
+                if (internalJob) {
+                  // Internal custody: the reconciler settles it silently, and
+                  // no model reads it, so it gets no output reader.
+                  const retained = await retainInternalJob!({
+                    controlWorkspaceId: admission.controlWorkspaceId,
+                    enrollmentId: this.agentId,
+                    connectionInstanceId: admission.connectionInstanceId,
+                    opId,
+                    command,
+                    purpose: "workspace_transfer",
+                  });
+                  adoptedCommandId = retained.commandId;
+                  ownershipTransferPending = false;
+                  notifyDurableOpOwnershipTransferred(opId);
+                  return;
+                }
+                const adopted = await this.adoptBackgroundCommand!({
                   controlWorkspaceId: admission.controlWorkspaceId,
                   enrollmentId: this.agentId,
                   connectionInstanceId: admission.connectionInstanceId,
                   opId,
                   command,
-                  purpose: "workspace_transfer",
                 });
-                adoptedCommandId = retained.commandId;
+                adoptedCommandId = adopted.commandId;
+                this.ownedCommandReaders.set(adopted.commandId, async () => {
+                  let replay: Awaited<ReturnType<OpStreamExecClient["readExisting"]>>;
+                  try {
+                    replay = await client.readExisting(opId, 250, async (frames) => {
+                      await this.captureBackgroundCommandOutput?.(adopted.commandId, frames);
+                    });
+                  } catch (error) {
+                    // Its collection already stored and released the result:
+                    // the command record answers the read, not the runner.
+                    if (!isReleasedOpError(error)) throw error;
+                    this.ownedCommandReaders.delete(adopted.commandId);
+                    return;
+                  }
+                  const terminal = replay.status === "completed" ? replay : replay.terminal;
+                  const outputReceipt =
+                    replay.outputReceipt ??
+                    (replay.status === "running" ? replay.terminal?.outputReceipt : undefined);
+                  if (terminal) {
+                    await this.settleBackgroundCommand?.({
+                      commandId: adopted.commandId,
+                      controlWorkspaceId: admission.controlWorkspaceId,
+                      enrollmentId: this.agentId,
+                      connectionInstanceId: admission.connectionInstanceId,
+                      opId,
+                      outcome: "exited",
+                      ...(this.captureBackgroundCommandOutput && outputReceipt
+                        ? { outputReceipt }
+                        : {}),
+                      exitCode: terminal.outcome.response.exitCode,
+                      backgroundChildrenStopped:
+                        terminal.outcome.response.backgroundChildrenStopped,
+                      reason: terminal.outcome.failure
+                        ? `op_failure_${terminal.outcome.failure.failureCode.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128)}`
+                        : "op_exit",
+                      ...(terminal.outcome.failure
+                        ? {
+                            failure: {
+                              code: terminal.outcome.failure.failureCode
+                                .replace(/[^A-Za-z0-9_-]/g, "_")
+                                .slice(0, 128),
+                              detail: terminal.outcome.failure.failureDetail,
+                              retryable: false as const,
+                            },
+                          }
+                        : {}),
+                    });
+                    this.ownedCommandReaders.delete(adopted.commandId);
+                    if (terminal.outcome.failure)
+                      throw runnerFailureToControlError(terminal.outcome.failure);
+                  }
+                });
                 ownershipTransferPending = false;
                 notifyDurableOpOwnershipTransferred(opId);
-                return;
-              }
-              const adopted = await this.adoptBackgroundCommand!({
-                controlWorkspaceId: admission.controlWorkspaceId,
-                enrollmentId: this.agentId,
-                connectionInstanceId: admission.connectionInstanceId,
-                opId,
-                command,
-              });
-              adoptedCommandId = adopted.commandId;
-              this.ownedCommandReaders.set(adopted.commandId, async () => {
-                let replay: Awaited<ReturnType<OpStreamExecClient["readExisting"]>>;
-                try {
-                  replay = await client.readExisting(opId, 250, async (frames) => {
-                    await this.captureBackgroundCommandOutput?.(adopted.commandId, frames);
-                  });
-                } catch (error) {
-                  // Its collection already stored and released the result:
-                  // the command record answers the read, not the runner.
-                  if (!isReleasedOpError(error)) throw error;
-                  this.ownedCommandReaders.delete(adopted.commandId);
-                  return;
-                }
-                const terminal = replay.status === "completed" ? replay : replay.terminal;
-                const outputReceipt =
-                  replay.outputReceipt ??
-                  (replay.status === "running" ? replay.terminal?.outputReceipt : undefined);
-                if (terminal) {
-                  await this.settleBackgroundCommand?.({
-                    commandId: adopted.commandId,
-                    controlWorkspaceId: admission.controlWorkspaceId,
-                    enrollmentId: this.agentId,
-                    connectionInstanceId: admission.connectionInstanceId,
-                    opId,
-                    outcome: "exited",
-                    ...(this.captureBackgroundCommandOutput && outputReceipt
-                      ? { outputReceipt }
-                      : {}),
-                    exitCode: terminal.outcome.response.exitCode,
-                    backgroundChildrenStopped: terminal.outcome.response.backgroundChildrenStopped,
-                    reason: terminal.outcome.failure
-                      ? `op_failure_${terminal.outcome.failure.failureCode.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128)}`
-                      : "op_exit",
-                    ...(terminal.outcome.failure
-                      ? {
-                          failure: {
-                            code: terminal.outcome.failure.failureCode
-                              .replace(/[^A-Za-z0-9_-]/g, "_")
-                              .slice(0, 128),
-                            detail: terminal.outcome.failure.failureDetail,
-                            retryable: false as const,
-                          },
-                        }
-                      : {}),
-                  });
-                  this.ownedCommandReaders.delete(adopted.commandId);
-                  if (terminal.outcome.failure)
-                    throw runnerFailureToControlError(terminal.outcome.failure);
-                }
-              });
-              ownershipTransferPending = false;
-              notifyDurableOpOwnershipTransferred(opId);
+              },
             },
-          })
+            shown?.units,
+          )
         : {
             status: "completed" as const,
-            outcome: await client.exec(opId, execReq, executionTimeoutMs, wallMs),
+            outcome: await client.exec(opId, execReq, executionTimeoutMs, wallMs, shown?.units),
           };
       if (result.status === "running") {
         terminalProof = result.terminal !== undefined;
@@ -683,6 +716,7 @@ export class SelfhostedCommands extends SelfhostedFiles {
           timedOut: false,
           backgroundCommandId: adoptedCommandId!,
           backgroundOpId: result.opId,
+          ...(result.boundedOutput ? { boundedOutput: result.boundedOutput } : {}),
         };
       }
       terminalProof = true;
@@ -729,8 +763,15 @@ export class SelfhostedCommands extends SelfhostedFiles {
           ? { faultClass: outcome.heals + readmissions > 0 ? "reconnecting" : "draining" }
           : {}),
       });
-      const nativeResult = execResultToChannelA(outcome.response, executionTimeoutMs);
-      retainedOutput.completed = { status: "completed", result: nativeResult };
+      const nativeResult = execResultToChannelA(
+        outcome.response,
+        executionTimeoutMs,
+        outcome.boundedOutput,
+      );
+      retainedOutput.completed = {
+        status: "completed",
+        result: withBoundedOutputText(nativeResult, shown?.maxOutputTokens),
+      };
       return nativeResult;
     } catch (error) {
       if (
@@ -878,11 +919,16 @@ export class SelfhostedCommands extends SelfhostedFiles {
    *  and the child-cleanup notice stay outside the bound so they are never cut. */
   async execCommand(args: SelfhostedExecArgs): Promise<string> {
     const startedAt = Date.now();
-    const result = await this.execWithYield(this.withExecCommandDefaultShell(args));
-    const output = truncateOutput(
-      joinExecCommandOutput(result.stdout, result.stderr),
-      args.maxOutputTokens,
+    const result = await this.execWithYield(
+      this.withExecCommandDefaultShell(args),
+      boundedOutputUnits(args.maxOutputTokens),
     );
+    const output = result.boundedOutput
+      ? truncateBoundedOutput(
+          joinBoundedExecCommandOutput(result.boundedOutput),
+          args.maxOutputTokens,
+        )
+      : truncateOutput(joinExecCommandOutput(result.stdout, result.stderr), args.maxOutputTokens);
     if (result.backgroundCommandId && result.backgroundOpId) {
       return [
         `Command running in background with command ID ${result.backgroundCommandId}.`,
@@ -960,26 +1006,28 @@ export class SelfhostedCommands extends SelfhostedFiles {
     if (output.completed?.status === "completed") return output.completed;
     // Batches arrive while the read runs; keep them only once it succeeds, so
     // a rejected read (for example a digest mismatch) leaves nothing behind.
-    const staged: OpStreamOutputFrame[] = [];
+    const read = {
+      stdout: output.stdout.clone(),
+      stderr: output.stderr.clone(),
+      applied: { ...output.applied },
+    };
     const observed = await client.readExisting(opId, 250, async (frames) => {
-      for (const frame of frames) staged.push(frame);
+      for (const frame of frames) {
+        // A read after an earlier successful one may replay from the start, so
+        // each stream keeps a frame only once, by its sequence.
+        const sequence = BigInt(frame.sequence);
+        if (sequence <= read.applied[frame.stream]) continue;
+        read.applied[frame.stream] = sequence;
+        read[frame.stream].append(frame.chunk);
+      }
     });
-    // A read after an earlier successful one may replay from the start, so
-    // each stream keeps a frame only once, by its sequence.
-    for (const frame of staged) {
-      const sequence = BigInt(frame.sequence);
-      if (sequence <= output.applied[frame.stream]) continue;
-      output.applied[frame.stream] = sequence;
-      output[frame.stream].push(frame.chunk);
-    }
+    Object.assign(output, read);
+    const stdout = boundedOutputText(output.stdout, output.maxOutputTokens);
+    const stderr = boundedOutputText(output.stderr, output.maxOutputTokens);
     if (observed.status === "running") {
       return {
         status: "running",
-        result: {
-          stdout: output.stdout.join(""),
-          stderr: output.stderr.join(""),
-          exitCode: null,
-        },
+        result: { stdout, stderr, exitCode: null },
       };
     }
     const result = execResultToChannelA(observed.outcome.response, this.effectiveExecDeadlineMs);
@@ -987,9 +1035,9 @@ export class SelfhostedCommands extends SelfhostedFiles {
       status: "completed",
       result: {
         ...result,
-        stdout: output.stdout.join(""),
-        stderr: output.stderr.join(""),
-        output: output.stdout.join(""),
+        stdout,
+        stderr,
+        output: stdout,
       },
       ...(observed.outcome.failure
         ? { failure: runnerFailureToControlError(observed.outcome.failure) }

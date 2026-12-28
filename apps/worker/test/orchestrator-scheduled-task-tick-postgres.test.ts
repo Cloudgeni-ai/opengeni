@@ -168,6 +168,36 @@ const ids = (of: ScheduledTask, times: number[]) =>
   times.map((time) => scheduledActionWorkflowId(of.temporalScheduleId, time));
 const expectedTimes = (fromMs: number, toMs: number) =>
   scheduleMatchingTimes({ type: "interval", everySeconds: 60 }, fromMs, toMs);
+const minuteStart = (ms: number) => Math.floor(ms / MINUTE) * MINUTE;
+
+/**
+ * BUFFER_ONE until its first fire ends: one time fires at the minute boundary
+ * before `now`, then a tick three minutes later keeps one time buffered
+ * behind it and starts nothing. Returns the buffered time.
+ */
+async function bufferOneWaiting(subject: ScheduledTask, now: number): Promise<number> {
+  const boundary = minuteStart(now);
+  await owned(subject, boundary - 1_000, { overlapPolicy: "buffer_one" });
+  await runScheduledTaskTick({ db: first!.db, jobs: jobs!, nowMs: now, logger: quiet });
+  expect(await firedKeys(subject)).toEqual(ids(subject, [boundary]));
+  const fired = await current(subject);
+
+  await due(subject);
+  await runScheduledTaskTick({
+    db: first!.db,
+    jobs: jobs!,
+    nowMs: now + 3 * MINUTE,
+    logger: quiet,
+  });
+  const waiting = await current(subject);
+  const buffered = expectedTimes(fired!.processedThroughMs, now + 3 * MINUTE)[0]!;
+  expect(waiting!.bufferedFireAtMs).toBe(buffered);
+  // The buffer recheck, or the next nominal time when that comes first.
+  const nextNominal = minuteStart(now + 3 * MINUTE) + MINUTE;
+  expect(waiting!.nextFireAtMs).toBe(Math.min(now + 3 * MINUTE + 15_000, nextNominal));
+  expect(await firedKeys(subject)).toHaveLength(1);
+  return buffered;
+}
 
 describe("scheduled task tick", () => {
   test("fires each due nominal time once, with Temporal's action ids, in the row's transaction", async () => {
@@ -205,8 +235,14 @@ describe("scheduled task tick", () => {
     );
     expect(compileScheduledTaskSpec(subject.schedule)!.intervals[0]!.everySeconds).toBe(60);
     expect(after!.claimUntilMs).toBeNull();
-    // Not due again until its next time: another tick starts nothing.
-    const idle = await runScheduledTaskTick({ db: first.db, jobs, logger: quiet });
+    // Not due again until its next time: another tick at the same instant
+    // starts nothing (on the database clock a minute boundary could pass).
+    const idle = await runScheduledTaskTick({
+      db: first.db,
+      jobs,
+      nowMs: after!.processedThroughMs,
+      logger: quiet,
+    });
     expect(idle.started.filter((id) => id.startsWith(subject.temporalScheduleId))).toEqual([]);
   });
 
@@ -293,23 +329,10 @@ describe("scheduled task tick", () => {
     await finishFires();
     const scope = await workspace();
     const subject = await task(scope);
-    const now = await dbNow();
-    // Exactly one time due: the last minute boundary.
-    const boundary = Math.floor(now / MINUTE) * MINUTE;
-    await owned(subject, boundary - 1_000, { overlapPolicy: "buffer_one" });
-    await runScheduledTaskTick({ db: first.db, jobs, logger: quiet });
-    expect(await firedKeys(subject)).toEqual(ids(subject, [boundary]));
-    const fired = await current(subject);
-
-    await due(subject);
-    await runScheduledTaskTick({ db: first.db, jobs, nowMs: now + 3 * MINUTE, logger: quiet });
-    const waiting = await current(subject);
-    const buffered = expectedTimes(fired!.processedThroughMs, now + 3 * MINUTE)[0]!;
-    expect(waiting!.bufferedFireAtMs).toBe(buffered);
-    // The buffer recheck, or the next nominal time when that comes first.
-    const nextNominal = Math.floor((now + 3 * MINUTE) / MINUTE) * MINUTE + MINUTE;
-    expect(waiting!.nextFireAtMs).toBe(Math.min(now + 3 * MINUTE + 15_000, nextNominal));
-    expect(await firedKeys(subject)).toHaveLength(1);
+    // Half a minute past a boundary, so no tick below crosses the next one
+    // whenever the test runs.
+    const now = minuteStart(await dbNow()) - MINUTE / 2;
+    const buffered = await bufferOneWaiting(subject, now);
 
     await finishFires();
     expect(await nudgeScheduledTaskFire(first.db, { ...scope, taskId: subject.id })).toBe(true);
@@ -321,6 +344,46 @@ describe("scheduled task tick", () => {
     });
     expect(tick.started).toEqual(ids(subject, [buffered]));
     expect((await current(subject))!.bufferedFireAtMs).toBeNull();
+    expect(await firedKeys(subject)).toHaveLength(2);
+  });
+
+  test("BUFFER_ONE buffers the time that comes due as the buffered fire starts, and starts it when that fire ends", async () => {
+    if (!shared || !first || !jobs) return;
+    await finishFires();
+    const scope = await workspace();
+    const subject = await task(scope);
+    // Half a second before a boundary: the tick that starts the buffered fire
+    // one second later also reaches the next nominal time.
+    const now = minuteStart(await dbNow()) - 500;
+    const buffered = await bufferOneWaiting(subject, now);
+    const crossed = minuteStart(now + 3 * MINUTE + 1_000);
+    expect(crossed).toBeGreaterThan(now + 3 * MINUTE);
+
+    await finishFires();
+    expect(await nudgeScheduledTaskFire(first.db, { ...scope, taskId: subject.id })).toBe(true);
+    const starting = await runScheduledTaskTick({
+      db: first.db,
+      jobs,
+      nowMs: now + 3 * MINUTE + 1_000,
+      logger: quiet,
+    });
+    expect(starting.started).toEqual(ids(subject, [buffered]));
+    const behind = await current(subject);
+    expect(behind!.bufferedFireAtMs).toBe(crossed);
+    expect(behind!.runningFireKey).toBe(ids(subject, [buffered])[0]!);
+    expect(await firedKeys(subject)).toHaveLength(2);
+
+    await finishFires();
+    expect(await nudgeScheduledTaskFire(first.db, { ...scope, taskId: subject.id })).toBe(true);
+    const next = await runScheduledTaskTick({
+      db: first.db,
+      jobs,
+      nowMs: now + 3 * MINUTE + 2_000,
+      logger: quiet,
+    });
+    expect(next.started).toEqual(ids(subject, [crossed]));
+    expect((await current(subject))!.bufferedFireAtMs).toBeNull();
+    expect(await firedKeys(subject)).toHaveLength(3);
   });
 
   test("a capped pass leaves the rest due for the next tick", async () => {
@@ -361,7 +424,8 @@ describe("scheduled task tick", () => {
       idReusePolicy: "REJECT_DUPLICATE",
     });
     await owned(subject, now - 2 * MINUTE);
-    await runScheduledTaskTick({ db: first.db, jobs, logger: quiet });
+    // At `now`: on the database clock a later minute boundary could pass.
+    await runScheduledTaskTick({ db: first.db, jobs, nowMs: now, logger: quiet });
     expect(await firedKeys(subject)).toEqual(ids(subject, times).sort());
   });
 

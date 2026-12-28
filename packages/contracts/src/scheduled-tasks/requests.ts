@@ -39,6 +39,11 @@ const CreateAgentScheduledTaskRequest = /* @__PURE__ */ rejectingRemovedFields(
         .default({ kind: "agent_turn" }),
       runMode: ScheduledTaskRunMode.default("new_session_per_run"),
       overlapPolicy: ScheduledTaskOverlapPolicy.default("steer"),
+      /**
+       * With `steer`, for runs that continue a chat: a run also takes over from
+       * a turn someone else started, at its next model step.
+       */
+      steersAnyTurn: z.boolean().optional(),
       targetSessionId: z.string().uuid().nullable().optional(),
       /** Who can see it. Omitted: the organization's default for new schedules. */
       visibility: SessionVisibility.optional(),
@@ -171,6 +176,8 @@ export const CreateSessionScheduledTaskRequest = /* @__PURE__ */ /* @__PURE__ */
       visibility: SessionVisibility.optional(),
       runMode: z.literal("existing_session").default("existing_session"),
       overlapPolicy: ScheduledTaskOverlapPolicy.default("steer"),
+      /** Also take over from a turn someone else started; see the agent-task request. */
+      steersAnyTurn: z.boolean().optional(),
       status: ScheduledTaskStatus.default("active"),
       metadata: ScheduledTaskMetadataInput.default({}),
       /** Event triggers that also post into the chat; `once` makes this a "wake me when". */

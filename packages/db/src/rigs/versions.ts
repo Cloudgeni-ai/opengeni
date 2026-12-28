@@ -13,12 +13,15 @@ import {
   withRlsContext,
   withWorkspaceRls,
 } from "../database";
+import { fromPostgresLosslessJson } from "../lossless-json";
 import { retainRigProviderImageArtifacts } from "./provider-images";
 import {
   type RigAccessContext,
   RigActiveVersionChangedError,
   RigChangeTransitionError,
+  type RigVerificationRunIdentity,
   type RigVersionContentInput,
+  assertRigVerificationRunCurrent,
   assertRigUsesPlatformImage,
   mapRigChange,
   mapRigVersion,
@@ -102,6 +105,8 @@ export async function createRigVersionForChangePromotion(
   input: RigVersionContentInput & {
     expectedActiveVersionId: string;
     providerImages?: RigProviderImages;
+    /** Promote only while this verification run still owns the change. */
+    expectedRun?: RigVerificationRunIdentity;
   },
 ): Promise<{ version: RigVersion; change: RigChange }> {
   assertRigUsesPlatformImage(input);
@@ -129,6 +134,19 @@ export async function createRigVersionForChangePromotion(
       .limit(1);
     if (!currentChange) {
       throw new Error(`Sandbox Environment change not found: ${changeId}`);
+    }
+    if (input.expectedRun) {
+      assertRigVerificationRunCurrent(
+        changeId,
+        {
+          status: currentChange.status,
+          verification: fromPostgresLosslessJson(
+            currentChange.verification,
+            currentChange.verificationCodecVersion,
+          ),
+        },
+        input.expectedRun,
+      );
     }
     if (currentChange.status === "merged" || currentChange.status === "rejected") {
       throw new RigChangeTransitionError(changeId, currentChange.status, "merged");

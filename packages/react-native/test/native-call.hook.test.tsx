@@ -239,6 +239,53 @@ describe("native realtime call", () => {
     expect(nativeCallPhaseLive("idle")).toBe(false);
   });
 
+  test("a busy voice service keeps the call trying, says so, and End cancels it", async () => {
+    const { voice, system, hook, status } = await setup();
+    const busy = (reconnecting: boolean) =>
+      hook.rerender({
+        ...voice.realtime,
+        snapshot: {
+          ...snapshot("recovering"),
+          error: "Hosted voice connection was rejected",
+          failureCode: "rate_limited",
+          busyRetry: { reconnecting, retryAt: 60_000 },
+        },
+      });
+    await act(async () => await hook.result.current.start());
+    await busy(false);
+    expect(hook.result.current).toMatchObject({
+      phase: "connecting",
+      busy: { retryAt: 60_000 },
+      error: null,
+    });
+    await status("active");
+    expect(hook.result.current).toMatchObject({ phase: "active", busy: null });
+    await busy(true);
+    expect(hook.result.current).toMatchObject({
+      phase: "reconnecting",
+      busy: { retryAt: 60_000 },
+      error: null,
+    });
+    await act(async () => await hook.result.current.end());
+    expect(hook.result.current).toMatchObject({ phase: "idle", busy: null });
+    expect(voice.log).toContain("realtime.stop");
+    expect(system.log).toContain("call.end:ended");
+  });
+
+  test("a call that gives up on a busy service asks the person to try again", async () => {
+    const { voice, hook } = await setup();
+    await act(async () => await hook.result.current.start());
+    await hook.rerender({
+      ...voice.realtime,
+      snapshot: { ...snapshot("error"), failureCode: "rate_limited" },
+    });
+    expect(hook.result.current).toMatchObject({
+      phase: "failed",
+      busy: null,
+      error: "Voice calls are busy right now. Try again in a minute.",
+    });
+  });
+
   test("a coded failure reads in the host's words", async () => {
     const { voice, hook } = await setup();
     await act(async () => await hook.result.current.start());
@@ -325,6 +372,18 @@ describe("native realtime call", () => {
     const { voice, system, hook, status } = await setup();
     await act(async () => await hook.result.current.start());
     await status("active");
+    await act(async () => await hook.result.current.end());
+    expect(voice.log).toContain("realtime.stop");
+    expect(system.log).toContain("call.end:ended");
+    expect(hook.result.current.phase).toBe("idle");
+  });
+
+  test("ending closes the call at once, however long the server takes to hear of it", async () => {
+    const { voice, system, hook, status } = await setup();
+    await act(async () => await hook.result.current.start());
+    await status("active");
+    voice.realtime.stop = () => new Promise<void>(() => void voice.log.push("realtime.stop"));
+    await hook.rerender({ ...voice.realtime, snapshot: snapshot("active") });
     await act(async () => await hook.result.current.end());
     expect(voice.log).toContain("realtime.stop");
     expect(system.log).toContain("call.end:ended");
@@ -589,6 +648,7 @@ describe("native call events and models", () => {
   test("only WebRTC voice models run natively", () => {
     expect(nativeRealtimeModelSupported("gpt-live-1-boulder-alpha")).toBe(true);
     expect(nativeRealtimeModelSupported("opengeni-azure/gpt-live-1")).toBe(true);
+    expect(nativeRealtimeModelSupported("opengeni-azure/gpt-live-1.2")).toBe(true);
     expect(nativeRealtimeModelSupported("supergrok/grok-voice-think-fast-2.0")).toBe(false);
   });
 

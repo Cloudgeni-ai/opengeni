@@ -32,7 +32,9 @@ export const SESSION_INPUT_WAIT_REASON_MAX_BYTES = 2 * 1024;
  * Agent `wait_for_input`: persist one session-owned, self-only out-of-turn
  * wait. The exact declaring turn and absolute deadline are causal authority;
  * Temporal/NATS are replaceable wake hints. A replacement attempt replaying
- * the same target-scoped operation key receives the committed result.
+ * the same target-scoped operation key receives the committed result while that
+ * wait still holds for its turn. Every success therefore means a wait holds for
+ * the calling turn.
  */
 export async function waitForSessionInputWithEvent(
   db: Database,
@@ -94,7 +96,10 @@ export async function waitForSessionInputWithEvent(
         }),
         identityScope: "target_operation",
       });
-      if (reserved.replay) {
+      // A receipt answers a retry only while the wait it registered still holds
+      // for this turn. An earlier turn's receipt, or one whose wait has ended,
+      // would report a wait nothing holds, so that call registers one below.
+      if (reserved.replay && session.inputWaitTurnId === input.command.actor.turnId) {
         const stored = reserved.receipt.result as Record<string, unknown> | null;
         const waitTurnId = typeof stored?.["waitTurnId"] === "string" ? stored["waitTurnId"] : null;
         const deadlineAt = typeof stored?.["deadlineAt"] === "string" ? stored["deadlineAt"] : null;
@@ -103,13 +108,15 @@ export async function waitForSessionInputWithEvent(
             `Session input wait receipt ${reserved.receipt.id} has no valid committed result`,
           );
         }
-        return {
-          events: [],
-          operationId: reserved.receipt.id,
-          replay: true,
-          waitTurnId,
-          deadlineAt,
-        };
+        if (waitTurnId === session.inputWaitTurnId) {
+          return {
+            events: [],
+            operationId: reserved.receipt.id,
+            replay: true,
+            waitTurnId,
+            deadlineAt,
+          };
+        }
       }
       await assertAgentCommandAuthorityInTransaction(tx, {
         workspaceId,

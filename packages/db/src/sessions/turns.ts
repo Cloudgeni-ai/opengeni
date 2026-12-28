@@ -25,7 +25,10 @@ import {
 import { and, asc, desc, eq, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import * as schema from "../schema";
 import { type Database, setSubjectRlsContext, withWorkspaceRls } from "../database";
-import { getExternalLinkTurnAuthorization } from "../external-link-work";
+import {
+  authorizeSelectedExternalLinkTurn,
+  externalLinkTurnSnapshotColumn,
+} from "../external-link-work";
 import { getLiveSessionAttemptTurn } from "../live-session-attempt";
 import { parseAcceptedMcpAccountBindings } from "../mcp-account-bindings";
 import { getScheduledScopedRigVersionMetadata } from "../rigs/versions";
@@ -223,7 +226,10 @@ export async function getActiveSessionTurnForExecution(
 ): Promise<SessionTurnForExecution | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
-      .select({ turn: schema.sessionTurns })
+      .select({
+        turn: schema.sessionTurns,
+        externalLink: externalLinkTurnSnapshotColumn(schema.sessionTurns),
+      })
       .from(schema.sessions)
       .innerJoin(
         schema.sessionTurns,
@@ -259,14 +265,7 @@ export async function getActiveSessionTurnForExecution(
       )
       .limit(1);
     if (!row) return null;
-    const linked = await getExternalLinkTurnAuthorization(
-      scopedDb,
-      {
-        accountId: row.turn.accountId,
-        workspaceId,
-      },
-      row.turn.id,
-    );
+    const linked = await authorizeSelectedExternalLinkTurn(scopedDb, row.externalLink);
     if (linked && !linked.authorized) return null;
     await goalSnapshotForAcceptedTurnInTransaction(scopedDb, row.turn);
     return mapSessionTurnForExecution(row.turn);

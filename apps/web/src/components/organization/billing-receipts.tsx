@@ -30,23 +30,31 @@ export function BillingReceiptsSection({
   const [page, setPage] = useState<ListBillingReceiptsResponse | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [moreError, setMoreError] = useState<Error | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const generation = useRef(0);
 
+  // A retry keeps the failure on screen until its result is in.
   const load = useCallback(async () => {
     const current = ++generation.current;
-    setPage(null);
-    setError(null);
-    setMoreError(null);
+    setRetrying(true);
     try {
       const result = await client.listBillingReceipts({ accountId, limit: PAGE_SIZE });
-      if (current === generation.current) setPage(result);
+      if (current !== generation.current) return;
+      setPage(result);
+      setError(null);
     } catch (caught) {
       if (current === generation.current) setError(asError(caught));
+    } finally {
+      if (current === generation.current) setRetrying(false);
     }
   }, [accountId, client]);
 
   useEffect(() => {
+    setPage(null);
+    setError(null);
+    setMoreError(null);
+    setLoadingMore(false);
     void load();
     return () => {
       generation.current += 1;
@@ -58,10 +66,10 @@ export function BillingReceiptsSection({
     if (!cursor) return;
     const current = generation.current;
     setLoadingMore(true);
-    setMoreError(null);
     try {
       const result = await client.listBillingReceipts({ accountId, cursor, limit: PAGE_SIZE });
       if (current !== generation.current) return;
+      setMoreError(null);
       setPage((previous) => ({
         receipts: [...(previous?.receipts ?? []), ...result.receipts],
         nextCursor: result.nextCursor,
@@ -78,6 +86,7 @@ export function BillingReceiptsSection({
       receipts={page?.receipts ?? null}
       hasMore={Boolean(page?.nextCursor)}
       loadingMore={loadingMore}
+      retrying={retrying}
       error={error}
       moreError={moreError}
       onRetry={() => void load()}
@@ -92,6 +101,8 @@ export function BillingReceiptsList(props: {
   receipts: readonly BillingReceipt[] | null;
   hasMore: boolean;
   loadingMore?: boolean | undefined;
+  /** The first page is being read again after a failure. */
+  retrying?: boolean | undefined;
   error?: Error | null | undefined;
   moreError?: Error | null | undefined;
   onRetry: () => void;
@@ -101,9 +112,10 @@ export function BillingReceiptsList(props: {
     return (
       <Section title="Receipts">
         <BillingLoadFailure
-          title="Couldn't load receipts"
+          what="receipts"
           denied="You can't see receipts. Ask an organization owner for access."
           error={props.error}
+          retrying={props.retrying}
           onRetry={props.onRetry}
         />
       </Section>
@@ -139,9 +151,10 @@ export function BillingReceiptsList(props: {
         </RowList>
         {props.moreError ? (
           <BillingLoadFailure
-            title="Couldn't load more receipts"
+            what="more receipts"
             denied="You can't see receipts. Ask an organization owner for access."
             error={props.moreError}
+            retrying={props.loadingMore}
             onRetry={props.onLoadMore}
           />
         ) : null}

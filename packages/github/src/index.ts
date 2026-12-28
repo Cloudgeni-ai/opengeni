@@ -50,5 +50,4 @@ export {
   findInaccessibleGitHubAppInstallationRepositories,
 } from "./repositories";
 export * from "./signed-state";
-export { authorizeGitHubAppUser } from "./user-access";
 export * from "./webhooks";

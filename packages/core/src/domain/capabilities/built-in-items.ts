@@ -6,7 +6,6 @@ import {
   type ConnectionMetadata,
   type EffectiveNangoIntegration,
   FIKEN_PROVIDER_DOMAIN,
-  FIRST_PARTY_MCP_TOOL_NAMES,
   NANGO_REPLACEABLE_NATIVE_SOCIAL_PROVIDERS,
   type SocialConnection,
   nangoToolsMcpUrl,
@@ -19,6 +18,10 @@ import {
   onePasswordConnectionMetadata,
 } from "../vaults/provider-registry";
 import { installationConnectionRef, uniqueTags } from "./catalog-values";
+import {
+  FIKEN_FIRST_PARTY_TOOLS,
+  SOCIAL_PROVIDER_FIRST_PARTY_TOOLS,
+} from "./connector-first-party-tools";
 import { excelAddin, excelAddinCatalogItem } from "./user-setup";
 
 const firstPartyMcpServerIds = new Set(["opengeni", "files", "docs"]);
@@ -197,25 +200,6 @@ const SOCIAL_PROVIDER_INTEGRATIONS: readonly SocialProviderIntegrationDefinition
   },
 ];
 
-const SOCIAL_PROVIDER_TOOL_NAMES = {
-  x: [
-    "x_accounts_list",
-    "x_search_live",
-    "x_mentions_live",
-    "x_thread_fetch",
-    "x_posts_sync",
-    "x_post_reply",
-  ],
-  reddit: [
-    "reddit_accounts_list",
-    "reddit_search_live",
-    "reddit_mentions_live",
-    "reddit_thread_fetch",
-    "reddit_posts_sync",
-    "reddit_post_reply",
-  ],
-} as const;
-
 /**
  * Opengeni's own connector rows. No registry import supplies them, so each
  * needs a mark bundled with the shared UI (see capability-logo-source); a
@@ -280,7 +264,7 @@ function fikenCatalogItem(fikenConnections: ConnectionMetadata[]): CapabilityCat
       connectionStatus: fikenConnection?.status ?? null,
       // Derived from the contracts catalog so a new fiken_* tool cannot be
       // registered without also appearing on the capability tile.
-      firstPartyMcpTools: FIRST_PARTY_MCP_TOOL_NAMES.filter((name) => name.startsWith("fiken_")),
+      firstPartyMcpTools: FIKEN_FIRST_PARTY_TOOLS,
     },
   });
 }
@@ -389,7 +373,7 @@ function providerIntegrationCatalogItems(
         provider: definition.provider,
         connectionCounts: counts,
         runtimeNamespace: "social",
-        firstPartyMcpTools: SOCIAL_PROVIDER_TOOL_NAMES[definition.provider],
+        firstPartyMcpTools: SOCIAL_PROVIDER_FIRST_PARTY_TOOLS[definition.provider],
       },
     });
   });

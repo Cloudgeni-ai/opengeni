@@ -123,6 +123,15 @@ export function registerVideoGenerationRoutes(app: Hono, deps: ApiRouteDeps): vo
         message: "The selected video model is unavailable for this funding source",
       });
     }
+    if (new Set(payload.enabledModelIds).size !== payload.enabledModelIds.length) {
+      throw new HTTPException(422, { message: "Enabled video models must be unique" });
+    }
+    if (
+      payload.defaultModelId !== null &&
+      !payload.enabledModelIds.includes(payload.defaultModelId)
+    ) {
+      throw new HTTPException(422, { message: "The default video model must be enabled" });
+    }
     try {
       const policy = await updateWorkspaceVideoGenerationPolicy(deps.db, {
         accountId: grant.accountId,

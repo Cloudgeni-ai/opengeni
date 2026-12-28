@@ -20,6 +20,7 @@ import {
   initializeSessionStartAtomically,
 } from "../src/index";
 import { migrate } from "../src/migrate";
+import { dropAgentTaskStandIns, standInAgentTasks } from "./fixtures/before-agent-tasks";
 
 const migration = "1899_orphaned_requests_of_finished_turns.sql";
 const realDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
@@ -143,14 +144,23 @@ beforeAll(async () => {
     add column if not exists usage_settled_sequence integer not null default 0`;
   await owned.admin`alter table session_history_items add column if not exists tool_call_id text`;
   await owned.admin`alter table session_history_items add column if not exists pasted_text_projection jsonb`;
+  await owned.admin`alter table session_history_items add column if not exists image_note text`;
   // Today's session code counts only visible background commands, which
   // 2075's purpose column marks.
   await owned.admin`alter table session_background_commands add column if not exists purpose text`;
+  // Today's claim asks whether an automation run interrupts the chat, which
+  // 2184's columns record. No fixture has a run.
+  await owned.admin`alter table scheduled_tasks
+    add column if not exists steers_any_turn boolean not null default false`;
+  await owned.admin`alter table scheduled_task_runs add column if not exists steer_outcome text`;
+  // And it writes the attempt, whose provider_refusal 2278 adds.
+  await owned.admin`alter table session_turn_attempts add column if not exists provider_refusal jsonb`;
   // Today's claim reads realtime owners, whose video_intervals 2053 adds.
   await owned.admin`alter table session_realtime_modes add column if not exists video_intervals jsonb`;
   // Today's advanceWorkspaceGeneration reads the physical reader ID when
   // locking the lease. These pre-1899 requests have no archive in progress.
   await owned.admin`alter table sandbox_leases add column if not exists archive_tar_reader_id uuid`;
+  await standInAgentTasks(owned.admin);
   // Today's claim drops schedule fires from before the session-work cutover,
   // which 1961 records (keeping one that already exists); record it here so
   // the claim runs on the pre-1899 schema. No fixture has a schedule fire.
@@ -174,6 +184,7 @@ beforeAll(async () => {
     await leave(fixture, shape);
     requests[label] = fixture.requestId;
   }
+  await dropAgentTaskStandIns(owned.admin);
   await migrate(owned.ownerUrl);
 }, 900_000);
 

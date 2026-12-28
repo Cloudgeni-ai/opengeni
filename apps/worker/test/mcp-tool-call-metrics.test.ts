@@ -5,6 +5,9 @@ import {
   MCP_LIFECYCLE_PHASES,
   MCP_LIFECYCLE_POLICIES,
   MCP_TOOL_CALL_OUTCOMES,
+  MCP_TOOL_CALL_GROUP_RESULTS,
+  MCP_TOOL_CHAT_GROUPS,
+  MCP_TOOL_SERVER_GROUPS,
 } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
 import { initializeWorkerOutcomeMetrics } from "../src/observability-metrics/worker-outcomes";
@@ -78,6 +81,59 @@ test("MCP tool-call metrics expose only the closed outcome and bounded tool labe
   );
   expect(metrics).not.toContain("acme_customer_lookup");
   expect(metrics).not.toMatch(/server(_id)?=|tool_name=|workspace(_id)?=|session(_id)?=/);
+});
+
+test("tool calls are counted by fixed groups that exist before the first call", async () => {
+  const observability = createObservability(testSettings(), { component: "worker" });
+  initializeWorkerOutcomeMetrics(observability);
+  const hooks = runtimeMetricsHooksForObservability(observability);
+  const counted = async () => {
+    const lines = (await observability.prometheusMetrics())
+      .split("\n")
+      .filter((line) => line.startsWith("opengeni_mcp_tool_calls_by_group_total{"));
+    expect(lines).toHaveLength(
+      MCP_TOOL_SERVER_GROUPS.length *
+        MCP_TOOL_CHAT_GROUPS.length *
+        MCP_TOOL_CALL_GROUP_RESULTS.length,
+    );
+    return lines
+      .filter((line) => !line.endsWith(" 0"))
+      .map((line) => {
+        const label = (name: string) => new RegExp(`${name}="([^"]*)"`).exec(line)?.[1];
+        return [
+          label("server_group"),
+          label("chat_group"),
+          label("result"),
+          line.split(" ").at(-1),
+        ];
+      })
+      .toSorted();
+  };
+  expect(await counted()).toEqual([]);
+
+  const group = { server: "external-03", chat: "07", result: "server_fault" } as const;
+  for (const result of [...MCP_TOOL_CALL_GROUP_RESULTS, "server_fault"] as const)
+    hooks.onMcpToolCall?.({
+      outcome: result === "ok" ? "success" : "timeout",
+      tool: "external",
+      durationSeconds: 1,
+      group: { ...group, result },
+    });
+  const call = { outcome: "timeout", tool: "external", durationSeconds: 1 } as const;
+  // Customers' own servers, calls that say nothing and unknown labels are left out.
+  hooks.onMcpToolCall?.({ ...call, group, origin: "customer" });
+  hooks.onMcpToolCall?.(call);
+  hooks.onMcpToolCall?.({ ...call, group: { ...group, server: "acme.example" } });
+  hooks.onMcpToolCall?.({ ...call, group: { ...group, chat: crypto.randomUUID() } });
+
+  hooks.onMcpToolCall?.({ ...call, group: { ...group, result: "acme broke" as "ok" } });
+
+  expect(await counted()).toEqual([
+    ["external-03", "07", "auth_needed", "1"],
+    ["external-03", "07", "ok", "1"],
+    ["external-03", "07", "server_fault", "2"],
+    ["external-03", "07", "tool_error", "1"],
+  ]);
 });
 
 test("MCP lifecycle metrics expose only bounded structural dimensions", async () => {

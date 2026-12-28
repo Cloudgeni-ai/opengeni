@@ -41,9 +41,9 @@ export function isStopHoldNewIntentKind(kind: string): boolean {
  *   (a child's result, a finished command, an approval answered late) starts
  *   a turn; it rides along with the next turn. Only a new message or new
  *   intent committed after the Stop (`STOP_HOLD_NEW_INTENT_KINDS`) runs. The
- *   Stop cancels Agent Steers, goal continuations and wait timeouts that were
- *   already pending, so a pending Agent Steer is always new intent and lifts
- *   either hold.
+ *   Stop cancels Agent Steers, goal continuations and the agent's own waits
+ *   that ended and were already pending, so a pending Agent Steer is always
+ *   new intent and lifts either hold.
  * - `compaction_failure`: see `compactionFailureHoldSequenceTx`. Any input
  *   committed after the failure is new truth.
  * - `admission_failure`: the chat failed because a claim of its pending input

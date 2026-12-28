@@ -220,7 +220,7 @@ async function finalizeTurnAttemptSteps(
   let finalizationError: unknown;
   // A child result reported before the turn-end work, kept to one report
   // once that work appended its last events.
-  let childResultEpisodeKey: string | null = null;
+  let childResultEpisodeKey = null as string | null;
   let deferredCheckpoint:
     | {
         owner: ResumedTurnSandbox;
@@ -249,6 +249,46 @@ async function finalizeTurnAttemptSteps(
     if (sandboxState.snapshotInFlight === snapshot) {
       sandboxState.snapshotInFlight = null;
     }
+  };
+  // A child with nothing left to do reports its result before anything of its
+  // turn end that waits on its sandbox (credential cleanup, the workspace
+  // review), so a parent waiting on it is not held by that work, nor by a
+  // sandbox that no longer answers.
+  const reportChildResult = async (): Promise<void> => {
+    if (
+      childResultEpisodeKey !== null ||
+      control.activityStatus !== "idle" ||
+      !attempt.turnId ||
+      !shouldRunTurnEndWorkspacePersistence({
+        activityStatus: control.activityStatus,
+        cancellationRequested: finalizerSignal?.aborted === true,
+        deadlineRotationRequested: sandboxState.deadlineRotationRequested,
+      })
+    ) {
+      return;
+    }
+    monitor.enter("event_flush");
+    childResultEpisodeKey = await reportChildResultAtTurnEnd(
+      {
+        db,
+        bus,
+        settings,
+        observability,
+        wakeSessionWorkflow: wakeSessionWorkflow ?? null,
+      },
+      {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        attemptId: input.attemptId,
+      },
+    ).catch((error: unknown) => {
+      observability.info("turn-end child result failed; it is reported later", {
+        "opengeni.session_id": input.sessionId,
+        "opengeni.attempt_id": input.attemptId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
   };
   try {
     const toolCancellationFence = eventing.toolCancellationFenceRef.current;
@@ -279,6 +319,8 @@ async function finalizeTurnAttemptSteps(
       // publication remains conditional on acknowledgeQuiescence.
       toolCancellationFence,
       onStage: monitor.enter,
+      // Again below when this one could not report yet.
+      onToolWritersSettled: reportChildResult,
       cancellationReason: cancellationSignal?.reason ?? new Error("TURN_ATTEMPT_FINALIZED"),
       handOffRemoteOperations: isWorkerShutdownCancellation(cancellationSignal?.reason),
       gitCredentialRenewals: gitRenewalsToStop,
@@ -718,32 +760,8 @@ async function finalizeTurnAttemptSteps(
         },
       );
     };
-    // A child with nothing left to do reports its result before its own
-    // turn-end work, so a parent waiting on it is not held by that work.
-    if (runTurnEndPersistence && control.activityStatus === "idle" && settledTurnForGate) {
-      monitor.enter("event_flush");
-      childResultEpisodeKey = await reportChildResultAtTurnEnd(
-        {
-          db,
-          bus,
-          settings,
-          observability,
-          wakeSessionWorkflow: wakeSessionWorkflow ?? null,
-        },
-        {
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          attemptId: input.attemptId,
-        },
-      ).catch((error: unknown) => {
-        observability.info("turn-end child result failed; the workflow reports it", {
-          "opengeni.session_id": input.sessionId,
-          "opengeni.attempt_id": input.attemptId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return null;
-      });
-    }
+    // Reported already, unless the first try found work still settling or failed.
+    await reportChildResult();
     let runTurnEndCapture:
       | ((writers: TurnEndSettlingAttempt["writers"]) => Promise<boolean>)
       | null = null;

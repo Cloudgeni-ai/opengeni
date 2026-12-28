@@ -51,4 +51,4 @@ export {
   organizationPlanAllowsLargeSandbox,
   reportSessionUsageRecordingFailure,
 } from "./sessions/usage";
-export { requireQueuedTurnForApi, postUserMessageTurn } from "./sessions/user-message";
+export { postUserMessageTurn } from "./sessions/user-message";

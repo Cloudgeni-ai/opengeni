@@ -1,4 +1,5 @@
 import type { GitStatusResponse } from "@opengeni/contracts";
+import type { GitReadLimits } from "./git-limits";
 import type {
   PrivateGitIndexLocation,
   PrivateGitIndexReport,
@@ -53,7 +54,12 @@ export type GitCaptureStatusResult = {
 };
 
 /** Options for one capture read of a repository. */
-export type GitCaptureReadOptions = { privateIndex?: PrivateGitIndex | null };
+export type GitCaptureReadOptions = {
+  privateIndex?: PrivateGitIndex | null;
+  /** Return what fits within these limits instead of every file or an error.
+   * Only for showing changes to a person: a stored review must be complete. */
+  limits?: GitReadLimits;
+};
 
 export const REPOSITORY_DISCOVERY_TRUNCATED_SENTINEL =
   "__OPENGENI_REPOSITORY_DISCOVERY_TRUNCATED__";

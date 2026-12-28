@@ -257,10 +257,13 @@ integration, never a region, and is never read for EU status.
   changed base URL, an Azure resource other than the declared one, or a
   missing endpoint is unknown. One Azure resource can hold an EU Data Zone
   deployment and a global one, so the Azure deployment routes
-  (`realtime_voice.azure_live`, `transcription.azure-openai` and
+  (`realtime_voice.azure_live`, `realtime_voice.azure_live_1_2`,
+  `transcription.azure-openai` and
   `transcription.azure-openai-realtime`) also name the `deployment`: the
   declaration applies only when the call names that same deployment
-  (`OPENGENI_AZURE_LIVE_DEPLOYMENT`, `OPENGENI_VOICE_INPUT_AZURE_DEPLOYMENT`).
+  (`OPENGENI_AZURE_LIVE_DEPLOYMENT`, `OPENGENI_AZURE_LIVE_1_2_DEPLOYMENT`,
+  `OPENGENI_VOICE_INPUT_AZURE_DEPLOYMENT`). GPT Live 1 and 1.2 are declared
+  separately, because one version can be in the EU while the other isn't.
   The check reads the configured deployment, never a model in the request
   body or a `?deployment=` query. These routes append their own path, so
   their endpoint (configured and declared) must be the bare resource URL: one

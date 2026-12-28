@@ -8,13 +8,16 @@ import { rawRows, withRlsContext, type Database } from "./database";
  * request of that attempt, and every request writes the body chunks the
  * session does not hold yet. Without collection the chunks only a replaced
  * snapshot named stay until the session is archived, which on long attempts is
- * most of what `session_content_blobs` holds. Collection is lossless: a blob
+ * most of what `session_content_blobs` holds. The snapshots of a long
+ * session's earlier attempts, which no reader chooses, go first (migration
+ * 2146). Collection of blobs is lossless: a blob
  * goes only when no snapshot or tool catalog of its session names it, it is
  * older than ten minutes, and the session's content lock is free (writers and
  * snapshot readers hold it shared; see `lockSessionContentShared`). Candidates
- * are chosen without the lock; under it the collector only re-reads the rows
- * written since and deletes the candidates none of them names, so writers wait
- * at most for one batch's delete. A pass reads what was written since an
+ * are chosen without the lock; under it the collector only reads the rows the
+ * choice did not and deletes each remaining candidate from the row it was
+ * chosen from, so writers wait at most for one batch's delete (migration
+ * 2134). A pass reads what was written since an
  * earlier one, and the whole session only when no earlier pass can stand in
  * for it (migration 2117).
  *

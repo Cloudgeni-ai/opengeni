@@ -140,8 +140,9 @@ reports `not_authorized`.
 proves which flow a callback belongs to, not who opened the consent link, so a
 person could otherwise start a Gmail connection and send the provider's consent
 link to someone else, whose mailbox would then land in the starter's
-workspace. MCP OAuth (including the Gmail, Drive and Calendar connectors) and
-Integration Definition OAuth therefore sign a `browserProof` into their state
+workspace. MCP OAuth (including the Gmail, Drive and Calendar connectors),
+Integration Definition OAuth, the Slack bot install, Fiken, social accounts and
+the GitHub App's owner sign-in therefore sign a `browserProof` into their state
 (`apps/api/src/integrations/oauth-browser-binding.ts`):
 
 - `cookie`: a start from a signed-in browser sets a random HttpOnly,
@@ -152,7 +153,7 @@ Integration Definition OAuth therefore sign a `browserProof` into their state
 - `session`: the desktop app's consent finishes in the person's own browser,
   and a native app credential arrives as a bearer, so neither can carry the
   cookie. That callback browser must be signed in to Opengeni as the starter.
-  When it is not signed in at all, the callback (MCP OAuth, provider OAuth or
+  When it is not signed in at all, the callback (any of the flows above, or
   Nango connect) consumes nothing and sends the browser to
   `/connect-continue?next=<the same callback>`: the auth gate asks for one
   sign-in, then the page replays the callback, which now finishes. A browser
@@ -182,6 +183,11 @@ agent connect attempts keep their own exact returns and finish there.
   server, which decides which of its users finishes the consent. Someone who
   holds their own workspace API key therefore can still send its consent link
   to another person; that workspace-owned case is a product decision.
+  **Risk:** whoever opens such a link and signs in at the provider finishes the
+  connection, and their account lands in the workspace the key belongs to.
+  Opengeni does not check who that is. Treat these links like a password: give
+  each one only to the person whose account should be connected, and have your
+  own server check who is asking before it hands one out.
   Personal-only connectors such as Gmail need a signed-in person, so they never
   take this lane.
 
@@ -190,7 +196,9 @@ attempt is claimed, nonce consumed or code exchanged, so the starter can still
 finish. A refused MCP callback returns to Opengeni's own integrations page
 rather than an external `returnUrl`; a refused provider connect attempt returns
 to the attempt's `returnUrl`, which for a signed-in starter is on this
-deployment. A state minted before the proof existed is
+deployment. A refused GitHub App sign-in shows its own page. GitHub's install
+stage links nothing and only leads to the owner sign-in, so it carries no check
+of its own. A state minted before the proof existed is
 honoured for its ten-minute life during a rolling deploy.
 
 Connect attempts started by a signed-in person (browser session or native app
@@ -308,7 +316,7 @@ STEP-UP    runtime 403 error="insufficient_scope" → tool.auth_needed → re-AU
 
 MCP OAuth always sends a short signed reference in the provider-facing `state` parameter. The full signed callback context is encrypted under the variable-sets key and stored in `integration_oauth_pending_states` for ten minutes. It includes the actor and ownership decision, PKCE verifier, client registration, resource, exact discovery provenance, scopes, and return destination. The reference carries only its random row id and account/workspace scope, so provider state-length limits do not reject the grant. The callback verifies the reference, loads the pending context under workspace RLS, checks that the two scopes match, and then validates the full signed state. Existing full signed states remain readable for their normal ten-minute lifetime during rolling deployment. Expired pending rows are removed in bounded batches on later starts in the same workspace.
 
-Providers limit `state` length (Stripe rejects more than 1024 characters; Resend has its own limit) and the full context exceeds those limits, so there is no full-state issuance mode. The former rollout switch `OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED` is retired: the API ignores it with a one-time startup warning.
+Providers limit `state` length (Stripe rejects more than 1024 characters; Resend has its own limit) and the full context exceeds those limits, so there is no full-state issuance mode. The former rollout switch `OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED` is retired and ignored.
 
 The PKCE verifier remains encrypted inside the full signed context, which is encrypted again at rest in the pending row. Single-use is still enforced by inserting the context nonce into `integration_oauth_state_nonces`; its primary key makes replay fail across API instances. `integrationsStateSecret` and the variable-sets encryption key must be shared across API instances.
 

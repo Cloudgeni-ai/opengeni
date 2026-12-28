@@ -17,6 +17,7 @@ export {
   type ConnectResultPageText,
   parseConnectResultPageTextJson,
 } from "./connect-pages";
+export { databaseUrlThroughPooler } from "./database-pooler";
 export {
   DEFAULT_MODEL_STREAM_IDLE_TIMEOUT_MS,
   DEFAULT_MODEL_STREAM_PROGRESS_TIMEOUT_MS,
@@ -29,6 +30,7 @@ export {
   paidHostedToolsChargeCredits,
   agentConfigDeploymentPolicy,
   codeSearchDeploymentPolicy,
+  sessionArchiveMaxIdleDays,
 } from "./deployment-policies";
 export {
   SMTP_DELIVERY_ENV_NAMES,
@@ -80,6 +82,7 @@ export { retainedImageWorkspaceQuotaBytes } from "./retained-images";
 export { retiredDeploymentSwitchNames } from "./retired-switches";
 export type { Settings } from "./schema";
 export { isUsableVoiceInputSecret } from "./secret-values";
+export { settingNamesInError } from "./setting-names";
 export {
   resolveFirstPartyDelegationSecret,
   resolveFirstPartyDelegationVerificationSecrets,

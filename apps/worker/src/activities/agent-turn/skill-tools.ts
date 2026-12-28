@@ -18,6 +18,7 @@ import {
   SkillLifecycleRefusedError,
   type Database,
   type InstallPortableSkillInput,
+  type SkillReadContext,
 } from "@opengeni/db";
 import {
   createGitHubSkillSourceClient,
@@ -63,11 +64,18 @@ import type { AttemptToolDefinition } from "@opengeni/codemode";
 const TELL_PERSON =
   "Tell the person in your reply that it was not saved, why, and what would make it work; your other work can continue.";
 
-/** Plain reasons for the genuine refusals the person is shown. */
+const TELL_PERSON_IF_ASKED =
+  "If the person asked for this change, tell them in your reply that it was not saved and why; your other work can continue.";
+
+/** Plain reasons for the refusals the agent gets and the person isn't shown. */
 const NOT_PERMITTED_REASONS: ReadonlyMap<string, string> = new Map([
   [
     "Skill outside accepted learning scope",
     "the Skill belongs to another person or the organization, or this chat can't remove it (in a shared workspace, a private chat removes only personal Skills and a shared chat only workspace Skills; a workspace Skill or the person's own Skill can still be removed on the Skills page by someone who manages Skills)",
+  ],
+  [
+    "Organization Skill changes require organization administration",
+    "it is an organization Skill, and only the organization's owners and admins can change those; this turn doesn't work for one",
   ],
   [
     "Skill scope is not available to this chat",
@@ -113,7 +121,7 @@ export function skillRefusalMessage(
     case "learning_off":
       return `Nothing was saved. Agent learning for Skills is Off where this change would be saved (this chat's, the workspace's or the person's own setting). Turning it on in Agent learning settings would let you save it. ${TELL_PERSON}`;
     case "not_permitted":
-      return `Nothing was saved. This chat isn't allowed to make this Skill change: ${NOT_PERMITTED_REASONS.get(error.message) ?? error.message}. ${TELL_PERSON}`;
+      return `Nothing was saved. This chat isn't allowed to make this Skill change: ${NOT_PERMITTED_REASONS.get(error.message) ?? error.message}. ${TELL_PERSON_IF_ASKED}`;
     default:
       return `Nothing was saved: ${error.message}.`;
   }
@@ -184,7 +192,6 @@ export function createWorkspaceSkillTools(input: {
   settings: Settings;
   accountId: string;
   workspaceId: string;
-  subjectId?: string;
   actor: Extract<SkillActor, { kind: "agent" }>;
   selected: readonly { id: string; artifact: RuntimeSkillArtifact }[];
   filesystem: () => Promise<SkillFileSystem>;
@@ -203,27 +210,35 @@ export function createWorkspaceSkillTools(input: {
   const context = {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
-    ...(input.subjectId ? { subjectId: input.subjectId } : {}),
   };
-  const authorize = () => assertSkillReadAttempt(input.db, { ...context, actor: input.actor });
+  // Every call proves the attempt and learns whose personal Skills it may read:
+  // someone who loses access to the workspace mid-turn is gone from the next call.
+  const authorize = async (): Promise<SkillReadContext> => {
+    const subjectId = await assertSkillReadAttempt(input.db, { ...context, actor: input.actor });
+    return subjectId ? { ...context, subjectId } : context;
+  };
   const authorizeWrite = authorize;
   const selected = new Map(input.selected.map((entry) => [entry.id, entry.artifact]));
   const shadowed = sessionShadowedSkillNames(input.selected);
   // Readable Skills that skill_search returned in this attempt.
   const searchedSkillIds = new Set<string>();
-  const listAll = async () =>
-    (await listSkillDescriptors(input.db, context)).filter(
+  const listAll = async (reader: SkillReadContext) =>
+    (await listSkillDescriptors(input.db, reader)).filter(
       (entry) => entry.activationMode === "workspace_managed",
     );
   // The workspace Skills this session sees by name: one that a session Skill
   // shadows stays readable only by its exact id.
-  const list = async () => withoutSessionShadowedSkills(await listAll(), shadowed);
+  const list = async (reader: SkillReadContext) =>
+    withoutSessionShadowedSkills(await listAll(reader), shadowed);
   // Both text reads and inventory resolve through this same authorized source.
   // Selected artifacts have no ledger revision identity; never synthesize one.
-  const load = async (identifier: string): Promise<SkillReadContent | SelectedSkillReadContent> => {
+  const load = async (
+    identifier: string,
+    reader: SkillReadContext,
+  ): Promise<SkillReadContent | SelectedSkillReadContent> => {
     const exact = selected.get(identifier);
     if (exact) return selectedSkillContent(identifier, exact);
-    const all = await listAll();
+    const all = await listAll(reader);
     const descriptors = withoutSessionShadowedSkills(all, shadowed);
     const exactWorkspace = all.find((entry) => entry.id === identifier);
     const matches = exactWorkspace
@@ -245,7 +260,7 @@ export function createWorkspaceSkillTools(input: {
         ...descriptors.map((entry) => ({ id: entry.id, name: entry.title })),
         ...[...selected].map(([id, artifact]) => ({ id, name: artifact.name })),
       ]);
-    const record = await readSkill(input.db, context, match.id);
+    const record = await readSkill(input.db, reader, match.id);
     if (
       !record ||
       record.status !== "active" ||
@@ -264,19 +279,19 @@ export function createWorkspaceSkillTools(input: {
       origin: { id: record.id, source: registrySkillSource(record.scope) },
     };
   };
-  const withReviewState = async (receipt: SkillWriteReceipt) => {
+  const withReviewState = async (receipt: SkillWriteReceipt, reader: SkillReadContext) => {
     const reviewResolution = receipt.skillReview
-      ? await skillReviewResolution(input.db, context, receipt.skillReview)
+      ? await skillReviewResolution(input.db, reader, receipt.skillReview)
       : undefined;
     return {
       ...receipt,
       ...(reviewResolution ? { reviewResolution } : {}),
     };
   };
-  const save = async ({ scope, ...request }: SkillSaveRequest) => {
+  const save = async ({ scope, ...request }: SkillSaveRequest, reader: SkillReadContext) => {
     const artifact = buildPortableSkillArtifact(request.files);
     const base = request.expectedRevisionId
-      ? await readSkill(input.db, context, request.skillId, request.expectedRevisionId)
+      ? await readSkill(input.db, reader, request.skillId, request.expectedRevisionId)
       : null;
     return withReviewState(
       await saveSkill(input.db, {
@@ -289,14 +304,16 @@ export function createWorkspaceSkillTools(input: {
         files: [...artifact.files],
         stableKey: base?.stableKey ?? `authored-${request.skillId.replaceAll("-", "")}`,
       }),
+      reader,
     );
   };
   return [
     createSkillRemoveAttemptToolDefinition({
       authorize: authorizeWrite,
-      remove: async (request) =>
+      remove: async (request, reader) =>
         withReviewState(
           await removeSkill(input.db, { ...context, ...request, actor: input.actor }),
+          reader,
         ),
     }),
     createSkillReadAttemptToolDefinition({
@@ -328,8 +345,8 @@ export function createWorkspaceSkillTools(input: {
     }),
     createSkillSearchAttemptToolDefinition({
       authorize,
-      listWorkspace: async () => [
-        ...(await list()).map((entry) => ({
+      listWorkspace: async (reader) => [
+        ...(await list(reader)).map((entry) => ({
           id: entry.id,
           name: entry.title,
           description: entry.description,
@@ -354,15 +371,15 @@ export function createWorkspaceSkillTools(input: {
     createSkillSaveAttemptToolDefinition({
       authorize: authorizeWrite,
       save,
-      load: async (skillId, revisionId) => {
-        const record = await readSkill(input.db, context, skillId, revisionId);
+      load: async (skillId, revisionId, reader) => {
+        const record = await readSkill(input.db, reader, skillId, revisionId);
         if (!record?.revisionId) throw new Error("Skill edit base is unavailable.");
         return { revisionId: record.revisionId, files: record.files };
       },
     }),
     createSkillInstallAttemptToolDefinition({
       authorize: authorizeWrite,
-      install: async (request) => {
+      install: async (request, reader) => {
         const requestIdentity = {
           operation: "skill_install",
           source: request.source,
@@ -376,7 +393,7 @@ export function createWorkspaceSkillTools(input: {
           operationId: request.operationId,
           requestIdentity,
         });
-        if (replay) return withReviewState(replay.skillReceipt);
+        if (replay) return withReviewState(replay.skillReceipt, reader);
         let source: Omit<InstallPortableSkillInput, "accountId" | "workspaceId" | "subjectId">;
         if (request.source.startsWith("library:")) {
           const loaded = loadSkillLibrarySkill(request.source.slice("library:".length));
@@ -440,15 +457,15 @@ export function createWorkspaceSkillTools(input: {
               }
             : {}),
         });
-        return withReviewState(installed.skillReceipt);
+        return withReviewState(installed.skillReceipt, reader);
       },
     }),
     createSkillCheckoutAttemptToolDefinition({
       authorize,
       filesystem: input.filesystem,
       ...(input.observeSkillCheckout ? { observe: input.observeSkillCheckout } : {}),
-      load: async (skill) => {
-        const content = await load(skill);
+      load: async (skill, reader) => {
+        const content = await load(skill, reader);
         if (!("skillId" in content))
           return { skillId: skill, revisionId: null, scopeVersion: null, files: content.files };
         return content;

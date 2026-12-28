@@ -112,6 +112,8 @@ export {
 export {
   type InteractionOperationMetricObservation,
   interactionOperationMetricObserver,
+  initializeInteractionOfflineMetrics,
+  INTERACTION_MACHINE_GROUPS,
   type InteractionAuthMetricObservation,
   interactionAuthMetricObserver,
   type InteractionInterventionMetricObservation,
@@ -133,7 +135,9 @@ export {
 } from "./sandbox-operation-metrics";
 export {
   type StartupDependencyRetryEvent,
+  type StartupDependencyWaitingEvent,
   logStartupDependencyRetry,
+  logStartupDependencyWaiting,
 } from "./startup-dependencies";
 export * from "./telemetry-keys";
 export {

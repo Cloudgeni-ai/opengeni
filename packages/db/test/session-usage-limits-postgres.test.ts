@@ -561,8 +561,8 @@ describe("session usage limits (real PostgreSQL, non-bypass app role)", () => {
     // Recoverable events: one duplicates a fact identity, one exists only as an
     // event, one has no turn and one is malformed.
     const event = async (sessionId: string, turnId: string | null, payload: unknown) => {
-      const [cursor] = await shared.admin`update sessions set last_sequence=last_sequence+1
-        where id=${sessionId} returning last_sequence`;
+      const [cursor] = await shared.admin`select last_sequence+1 as last_sequence
+        from session_event_cursors where session_id=${sessionId}`;
       const sequence = Number(cursor!.last_sequence);
       await shared.admin`insert into session_events(account_id,workspace_id,session_id,sequence,type,
           turn_id,payload)
@@ -795,8 +795,8 @@ async function insertUsageEvent(
   turnId: string | null,
   payload: Record<string, unknown> | string,
 ) {
-  const [cursor] = await shared.admin`update sessions set last_sequence=last_sequence+1
-    where id=${sessionId} returning last_sequence`;
+  const [cursor] = await shared.admin`select last_sequence+1 as last_sequence
+    from session_event_cursors where session_id=${sessionId}`;
   const sequence = Number(cursor!.last_sequence);
   const json = typeof payload === "string" ? payload : JSON.stringify(payload);
   await shared.admin`insert into session_events(account_id,workspace_id,session_id,sequence,type,

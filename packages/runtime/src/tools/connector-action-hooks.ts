@@ -1,3 +1,4 @@
+import type { ToolReviewEditedFields } from "@opengeni/contracts";
 import type { ToolReviewReadOptions } from "../tool-review-current-values";
 
 export type ConnectorActionToolCall = {
@@ -32,6 +33,12 @@ export type ConnectorActionToolCall = {
    * after that rejection.
    */
   deliversDecline?: true;
+  /**
+   * The round of the mid-call question whose answer this execution carries
+   * (MCP elicitation). A later attempt resumes such a call, so the ledger
+   * records it even where a default Allow keeps no record.
+   */
+  answersInputRound?: number;
 };
 
 /** An agent's Can use rule that made a connector call ask or blocked it. */
@@ -66,7 +73,15 @@ export type ConnectorActionPolicyPreparation =
 
 export type ConnectorActionExecutionAdmission =
   | { allowed: true; managed: false }
-  | { allowed: true; managed: true; requestId: string }
+  | {
+      allowed: true;
+      managed: true;
+      requestId: string;
+      /** What a person approved, when the call runs under their approval. */
+      reviewed?: import("@opengeni/contracts").ToolReviewContext;
+      /** What the person changed before approving: this version runs, not the call's. */
+      approvedEdits?: ToolReviewEditedFields;
+    }
   | {
       allowed: false;
       managed: true;
@@ -84,9 +99,21 @@ export type ConnectorActionExecutionAdmission =
 
 /** Secret-free persistence boundary supplied by the worker for one attempt. */
 export type ConnectorActionPolicyHooks = {
+  /**
+   * One of Opengeni's own tools whose calls run without asking, except some
+   * that depend on their arguments: `prepare` is asked about each call, and a
+   * call it leaves unmanaged runs as if nothing had checked it. Read when an
+   * attempt lists its tools, so the answer holds for the whole attempt.
+   */
+  asksForSomeCalls?: (serverId: string, toolName: string) => boolean;
   /** Side-effect-free policy projection for callers that cannot resume approval. */
   preview?: (call: ConnectorActionToolCall) => Promise<ConnectorActionPolicyPreparation>;
   prepare: (call: ConnectorActionToolCall) => Promise<ConnectorActionPolicyPreparation>;
+  /**
+   * What the person changed before approving this call, read before it starts:
+   * only the version that runs is put together.
+   */
+  approvedEdits?: (call: ConnectorActionToolCall) => Promise<ToolReviewEditedFields | null>;
   begin: (call: ConnectorActionToolCall) => Promise<ConnectorActionExecutionAdmission>;
   complete: (input: {
     requestId: string;
@@ -114,6 +141,18 @@ export class ConnectorActionExecutionError extends Error {
   }
 }
 
+const uncertainFailures = new WeakSet<object>();
+
+/** Remembers that a connector action may have taken effect although its call failed with this error. */
+export function markConnectorActionUncertain(error: unknown): void {
+  if (typeof error === "object" && error !== null) uncertainFailures.add(error);
+}
+
+/** Whether an error was marked by `markConnectorActionUncertain`. */
+export function isUncertainConnectorActionError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && uncertainFailures.has(error);
+}
+
 /**
  * Exact private binding for one attempt-local model tool backed by a connector
  * action, keyed by the tool's stable identity rather than its model name.
@@ -130,6 +169,16 @@ export type ToolReviewReader = (
   args: Record<string, unknown>,
   options?: ToolReviewReadOptions,
 ) => Promise<Partial<import("@opengeni/contracts").ToolReviewContext>>;
+
+/**
+ * Reads what an approved call reaches once more, right before it runs, and
+ * says whether it is still what the person was shown.
+ */
+export type ToolReviewConfirmer = (
+  toolName: string,
+  args: Record<string, unknown>,
+  reviewed: import("@opengeni/contracts").ToolReviewContext,
+) => Promise<"unchanged" | "changed" | "unread">;
 
 /**
  * A direct call of a server's tool, as its policy would check it: "runs"

@@ -5,6 +5,7 @@ import {
 import { LatencyMode, ReasoningEffort } from "@opengeni/contracts";
 import {
   getComposerDraftInTransaction,
+  recordTurnAppActionGrant,
   requireSession,
   SessionRealtimeDelegationRefusedError,
   withWorkspaceSubjectSessionActivityRls,
@@ -14,6 +15,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 
 import type { AccessGrantAuthorization } from "../access";
+import { resolveTurnAppActionGrant } from "../app-action-turn-grant";
 import { resolveTurnBillingOrigin } from "../billing-origin";
 import type { ApiRouteDeps } from "../dependencies";
 import { isWorkspaceCustomModelId } from "../model-catalog";
@@ -98,6 +100,13 @@ export async function resolveRealtimeDelegationAdmission(
       initiator: { kind: "subject", subjectId },
     });
     await promptModel.requireFunding(initiatingHumanSubjectId);
+    // The call's owner is speaking, signed in: the turn is theirs, with the
+    // same access as a message they type.
+    const appActionGrant = await resolveTurnAppActionGrant(deps, {
+      grant,
+      authorization,
+      workspaceId,
+    });
     // That check counted one run, before the transaction. One sync can accept
     // several delegations, so each later one is checked again inside it, where
     // the runs accepted before it are visible, as a typed message's check sees
@@ -109,6 +118,13 @@ export async function resolveRealtimeDelegationAdmission(
       billingOrigin,
       captureTurnAuthority: async (tx, turnId) => {
         await input.captureTurnAuthority?.(tx, turnId);
+        if (appActionGrant)
+          await recordTurnAppActionGrant(tx, {
+            accountId,
+            workspaceId,
+            turnId,
+            grant: appActionGrant,
+          });
         const afterOtherAcceptedWork = accepted++ > 0;
         await refusing(() =>
           promptModel.requireAcceptedFunding(

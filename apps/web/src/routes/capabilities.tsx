@@ -10,7 +10,6 @@ import { CapabilitiesBody, type CapabilitiesRouteProps } from "./capabilities/bo
 export { IntegrationsReturnRoute } from "@/routes/capabilities-legacy-redirect";
 export { apiIntegrationAccess } from "./capabilities/catalog-access";
 export { fetchOAuthReturnRows } from "./capabilities/oauth-return";
-export { integrationRowBusy, integrationQuickConnect } from "./capabilities/service-list";
 
 export function CapabilitiesRoute(props: CapabilitiesRouteProps) {
   return props.legacyRedirect ? (

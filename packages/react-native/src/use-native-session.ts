@@ -3,6 +3,7 @@ import { useCallback, useMemo } from "react";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { SessionEvent, SessionStatus } from "@opengeni/sdk";
 import {
+  AnswerNotUsedError,
   groupTimeline,
   projectPendingApprovals,
   uploadScopeForSession,
@@ -384,7 +385,8 @@ export function useOpenGeniNativeSession(
       composer.draftConflict ??
       control.error ??
       humanInput.error ??
-      humanInput.mutationError ??
+      // Said on its own, once: refreshing can't clear it.
+      (humanInput.mutationError instanceof AnswerNotUsedError ? null : humanInput.mutationError) ??
       mcpApprovalPolicy.error,
     refresh,
   };

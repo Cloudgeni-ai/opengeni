@@ -85,6 +85,7 @@ export const CodexRealtimeWebrtcResponse = /* @__PURE__ */ defineSchema(() =>
       model: z.enum([
         "gpt-live-1-boulder-alpha",
         "opengeni-azure/gpt-live-1",
+        "opengeni-azure/gpt-live-1.2",
         "opengeni-openai/gpt-live-1.2",
         "opengeni-openai/gpt-live-1.1",
         "workspace-openai/gpt-live-1.2",
@@ -250,6 +251,15 @@ export const ActivateCodexRealtimeConnectionRequest = /* @__PURE__ */ defineSche
 
 export type ActivateCodexRealtimeConnectionRequest = z.infer<
   typeof ActivateCodexRealtimeConnectionRequest
+>;
+
+/** Drop a negotiated replacement connection that will not be activated. */
+export const ReleaseSessionRealtimeConnectionRequest = /* @__PURE__ */ defineSchema(() =>
+  SessionRealtimeOwnerProof.extend({ operationId: primitives.uuid }).strict(),
+);
+
+export type ReleaseSessionRealtimeConnectionRequest = z.infer<
+  typeof ReleaseSessionRealtimeConnectionRequest
 >;
 
 export const SessionRealtimeLedgerDirection = /* @__PURE__ */ defineSchema(() =>

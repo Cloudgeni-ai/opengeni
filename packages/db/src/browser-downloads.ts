@@ -3,6 +3,7 @@ import {
   BrowserDownload,
   BrowserDownloadSaveRequest,
   BrowserDownloadSaveResponse,
+  browserDownloadNotSaveable,
   type BrowserDownload as BrowserDownloadValue,
   type BrowserDownloadSaveRequest as BrowserDownloadSaveRequestValue,
   type BrowserDownloadSaveResponse as BrowserDownloadSaveResponseValue,
@@ -151,13 +152,11 @@ export async function prepareBrowserDownloadSave(
 ): Promise<BrowserDownloadSavePreparation> {
   const input = parseIdentity(inputValue);
   const download = BrowserDownload.parse(inputValue.download);
-  if (
-    download.id !== input.downloadId ||
-    download.browserSessionId !== input.browserSessionId ||
-    download.status !== "completed" ||
-    !download.sha256
-  ) {
-    throw new InteractionResourceStateError("Browser download is not ready to save");
+  if (download.id !== input.downloadId || download.browserSessionId !== input.browserSessionId) {
+    throw new InteractionResourceConflictError("Browser download belongs to another browser");
+  }
+  if (download.status !== "completed" || !download.sha256) {
+    throw new InteractionResourceStateError(browserDownloadNotSaveable(download).message);
   }
   const sourceSessionId = requireUuid(inputValue.sourceSessionId, "sourceSessionId");
   const fileId = requireUuid(inputValue.fileId, "fileId");

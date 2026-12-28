@@ -12,7 +12,6 @@ import {
   ModelSearchField,
 } from "@/components/models/model-list";
 import { ModelsFormPage } from "@opengeni/react/app/components/models/models-ui";
-import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Button } from "@opengeni/react/ui/button";
 import { ConfirmDialog } from "@opengeni/react/ui/confirm-dialog";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
@@ -26,6 +25,7 @@ import {
 } from "@opengeni/react/ui/setting-row";
 import { Switch } from "@opengeni/react/ui/switch";
 import { userErrorText } from "@opengeni/react/ui/api-error";
+import { RetryButton } from "@opengeni/react/ui/retry-button";
 import { modelUsesCredits, payerSummaryForModel } from "@opengeni/react/app/lib/model-policy";
 import { cn } from "@opengeni/react/app/lib/utils";
 import { invalidateSharedQueries, useSharedQuery } from "@opengeni/react/app/lib/shared-query";
@@ -556,7 +556,7 @@ export function AllowedModelsRow({
       <SettingRow
         label="Allowed models"
         error="Couldn't load Allowed models."
-        control={<RowButton onClick={() => void state.reload()}>Try again</RowButton>}
+        control={<RetryButton onRetry={() => state.reload()} />}
       />
     );
   }
@@ -827,11 +827,7 @@ export function AllowedModelsFormPage({
     body = (
       <ErrorMessage
         title="Couldn't load Allowed models."
-        action={
-          <Button type="button" size="sm" variant="outline" onClick={() => void state.reload()}>
-            Try again
-          </Button>
-        }
+        action={<RetryButton onRetry={() => state.reload()} />}
       >
         Nothing was changed.
       </ErrorMessage>

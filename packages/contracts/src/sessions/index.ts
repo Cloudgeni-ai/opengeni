@@ -10,7 +10,6 @@ export {
   SessionAgentAccess,
   SessionScopeSubjectId,
   SessionMemoryScope,
-  storedSessionMemoryScope,
   SessionAgentAccessViewer,
   SessionAuthorizationListScope,
   type ResolveSessionAuthorizationListScopeInput,
@@ -25,7 +24,6 @@ export {
   CONNECTED_COMMAND_CHILD_CLEANUP_NOTICE,
   SessionBackgroundCommandReconciliation,
   SessionBackgroundCommand,
-  CommandReadInput,
   CommandReadResult,
   CommandWaitManyResult,
   SessionBackgroundCommandListResponse,
@@ -56,12 +54,7 @@ export {
 } from "./composer";
 export {
   ClearSessionContextRequest,
-  CLEARED_RUN_STATE_MARKER,
-  CLEARED_RUN_STATE_BLOB,
-  isClearedRunStateBlob,
-  OPEN_SUFFIX_RUN_STATE_MARKER,
   OPEN_SUFFIX_RUN_STATE_BLOB,
-  isOpenSuffixRunStateBlob,
   CompactSessionContextRequest,
   CompactSessionContextResult,
 } from "./context-controls";
@@ -145,15 +138,15 @@ export {
   HumanInputQuestionKind,
   HumanInputSecretSpec,
   HumanInputSecretAnswer,
+  HumanInputNewSecretsVault,
+  SECRET_ANSWER_NOT_SAVED_CODE,
   HumanInputSecretAnswerResult,
   HumanInputOption,
   type HumanInputQuestionFeatures,
-  humanInputQuestionSchema,
   HumanInputQuestion,
   canonicalSkillReviewQuestion,
   HumanInputRequestStatus,
   RequestHumanInputToolInput,
-  requestHumanInputToolParameters,
   normalizeSecretQuestion,
   HumanInputAnswer,
   HumanInputResponse,
@@ -163,12 +156,13 @@ export {
   type SessionApprovalRequestPublicFields,
   withPublicApprovalFields,
 } from "./human-input";
+export { SessionTurnStatus, SessionTurnSource, SessionControlState } from "./lifecycle";
 export {
-  SessionTurnStatus,
-  SessionTurnSource,
-  SessionControlState,
-  WorkspaceInferenceState,
-} from "./lifecycle";
+  SessionListChatCount,
+  SessionListCounts,
+  type SessionListCountsRequest,
+  SessionListTreeCount,
+} from "./list-counts";
 export {
   type SessionSummary,
   SessionListTotals,
@@ -177,6 +171,7 @@ export {
   SessionListLatestTurn,
   SessionListEntry,
   SessionListEntryResponse,
+  SessionProjectChatsResponse,
   ListOrganizationSessionsQuery,
   OrganizationSessionListResponse,
   type LineageNode,
@@ -202,7 +197,6 @@ export {
   SessionUserMessagePayload,
   ClientSessionEvent,
   SteerSessionMessageRequest,
-  SteerSessionMessageResponse,
   SubmitComposerDraftResponse,
   SessionBusMessage,
 } from "./messages";
@@ -239,6 +233,7 @@ export {
   renderSessionSystemUpdateBatch,
   SCHEDULED_OCCURRENCE_TASK_LABEL,
   SCHEDULED_OCCURRENCE_BLOCKER_GUIDANCE,
+  SCHEDULED_OCCURRENCE_INTERRUPTS_GUIDANCE,
   SCHEDULED_OCCURRENCE_QUIET_GUIDANCE,
   EVENTS_GET_MODEL_TOOL_NAME,
   sessionSystemUpdateBatchHistoryItem,

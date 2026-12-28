@@ -64,6 +64,8 @@ export const documents = pgTable(
       .notNull()
       .references(() => files.id, { onDelete: "restrict" }),
     status: text("status").notNull().default("queued"),
+    // The newest indexing run; only that run may write the status (indexing.ts).
+    indexingRunId: uuid("indexing_run_id"),
     title: text("title").notNull(),
     parser: text("parser").notNull().default("liteparse"),
     chunkCount: integer("chunk_count").notNull().default(0),

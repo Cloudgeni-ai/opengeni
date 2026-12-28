@@ -29,6 +29,8 @@ export const SkillActor = /* @__PURE__ */ defineSchema(() =>
       kind: z.literal("human"),
       subjectId: primitives.nonEmptyString,
       principalKind: z.literal("human_session"),
+      /** The chat whose agent makes this change as the person, so it can be reviewed there. */
+      sessionId: z.uuid().optional(),
     }),
     z.object({
       kind: z.literal("organization_api_key"),
@@ -100,8 +102,11 @@ export type SkillSaveInput = SkillWriteContext & {
    * "follow": a person's save that takes the mode Agent learning gives its
    * destination, as an agent's save does (Review first leaves it pending, Off
    * refuses it). Sent for Skills a connected agent uploads.
+   * "review": the same, but it waits for approval under Automatic too. Sent for
+   * an organization Skill an agent changes without the person present.
+   * An install takes the same two values, for an organization Skill only.
    */
-  learningPolicy?: "follow";
+  learningPolicy?: "follow" | "review";
   initialReach?: OrganizationSkillReach;
 };
 export type SkillRevisionInput = SkillWriteContext & {

@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   fingerprint,
@@ -68,7 +69,12 @@ describe("worker protocol JSON boundaries with hostile values", () => {
     for (const seed of seeds) {
       const { items, graphs } = hostileItems(seed);
       const before = fingerprint(items);
-      const { rows } = historyRowsToAppend(items, 0);
+      const { rows } = historyRowsToAppend(
+        items,
+        0,
+        undefined,
+        DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
+      );
       expect(rows.length).toBe(items.length);
       for (const row of rows) expect(isStrictJson(row.item)).toBe(true);
       // This turn seeds its guard from the live items; the next turn verifies
@@ -76,7 +82,7 @@ describe("worker protocol JSON boundaries with hostile values", () => {
       const guard = new HistoryPrefixGuard();
       guard.seed(items, items.length);
       const stored = rows.map((row) => JSON.parse(JSON.stringify(row.item)));
-      expect(() => guard.verify(stored)).not.toThrow();
+      expect(() => guard.verify(stored, DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS)).not.toThrow();
       expect(fingerprint(items)).toBe(before);
       for (const graph of graphs) expect(graph.getterCalls()).toBe(0);
     }

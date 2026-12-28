@@ -23,7 +23,13 @@ export type McpServerOptions = {
    * whom it runs and whether a change was confirmed.
    */
   appActions?:
-    | { access: SessionAdminAccessDispatch; startedByPerson: boolean; fullAccess: boolean }
+    | {
+        access: SessionAdminAccessDispatch;
+        startedByPerson: boolean;
+        fullAccess: boolean;
+        /** The full access covers this workspace only, so anything further asks. */
+        inWorkspaceOnly?: boolean;
+      }
     | null
     | undefined;
   /**
@@ -39,6 +45,17 @@ export type McpServerOptions = {
    */
   setupChat?: boolean | undefined;
   /**
+   * Whether the bound session lists `decision_card`: its workspace has
+   * decision cards on, and it is not a chat another agent started (such a
+   * chat reports to that agent, which posts the card). Omitted, it doesn't.
+   */
+  decisionCards?: boolean | undefined;
+  /**
+   * Whether the bound session's workspace has tasks between chats on, so that
+   * `task_set` and `task_read` are listed. Omitted, they aren't.
+   */
+  agentTasks?: boolean | undefined;
+  /**
    * Native social providers a Nango-backed integration currently serves
    * (docs/nango.md). Their provider tools are not listed; calls are refused
    * either way.
@@ -50,4 +67,9 @@ export type McpServerOptions = {
    * create gives its agent; absent, such powers are refused.
    */
   organizationAuthority?: AccessGrantAuthorization | undefined;
+  /**
+   * Trusted: told which connected account a tool that picks its own (Fiken, X,
+   * Reddit, the Slack bot) is about to use, before anything is sent with it. Throwing refuses.
+   */
+  onAccountUse?: ((account: string) => void) | undefined;
 };

@@ -5,6 +5,7 @@ import {
   type SessionEvent,
   type SessionStatus,
   type SessionTurnStatus,
+  type ToolReviewEdits,
   approvalIdentifier,
   resolveMcpElicitationContent,
 } from "@opengeni/contracts";
@@ -17,13 +18,22 @@ import {
   boundedConnectorActionText,
   insertConnectorActionAudit,
 } from "../connections/connector-actions";
+import {
+  approvalEditsDigest,
+  approvedActionEditsInTransaction,
+} from "../connections/connector-action-edits";
 import { type Database, withSessionActivityRlsContext } from "../database";
+import { workspaceHasDecisionCardsTx } from "../decision-cards/read";
 import { isGitHubGatewayApprovalId } from "../github-gateway";
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "../lossless-json";
 import {
   SessionApprovalForbiddenError,
   pendingApprovalAccountOwner,
 } from "../personal-connection-approval";
+import {
+  grantSessionWorkspaceAccessInTransaction,
+  lockSessionAccessAllowance,
+} from "../session-admin-access";
 import { lockSessionEventWriteRows } from "../session-control/write-lock";
 import {
   mirrorSessionRealtimeContextInTransaction,
@@ -93,6 +103,20 @@ export class SessionApprovalAnswerError extends Error {
   override readonly name = "SessionApprovalAnswerError";
 }
 
+/** Full access in the workspace would not have let this action run, so it isn't given with it. */
+export class SessionApprovalAccessError extends Error {
+  override readonly name = "SessionApprovalAccessError";
+}
+
+/** Whether the worker marked this action as one that full access in the workspace covers. */
+function coveredByWorkspaceAccess(pending: unknown): boolean {
+  return (
+    pending !== null &&
+    typeof pending === "object" &&
+    (pending as { coveredByWorkspaceAccess?: unknown }).coveredByWorkspaceAccess === true
+  );
+}
+
 /**
  * The decision payload to record for one pending approval. An approval with
  * MCP server questions records the complete answer (the forms' defaults plus
@@ -155,6 +179,11 @@ export async function acceptSessionApprovalDecision(
     sessionId: string;
     subjectId: string;
     payload: Record<string, unknown>;
+    /**
+     * The person's own version of the action. Stored with the action in this
+     * transaction; the decision event keeps only its digest.
+     */
+    edits?: ToolReviewEdits;
     /** Validated/encrypted by the API; never copied into the decision event. */
     mcpCredentialUpdates?: UpdateSessionMcpServerCredentialsInput[];
     /** Bounded decider kind for the parent's resolution notice; `human` when omitted. */
@@ -166,6 +195,18 @@ export async function acceptSessionApprovalDecision(
      * decision confirms an app-action change.
      */
     decidedBySignedInPerson?: boolean;
+    /**
+     * The words in the decision are the person's own. Never for a personal
+     * key or connected agent, also where it may decide for them.
+     */
+    saidBySignedInPerson?: boolean;
+    /**
+     * Give the session full access in its workspace with this yes, as
+     * `subjectId`: both are recorded, or neither. When it can't be given, this
+     * throws what giving it throws. The same `clientEventId` again only returns
+     * what was recorded, so access turned off since stays off.
+     */
+    givesWorkspaceAccess?: boolean;
     clientEventId?: string | null;
     interactionIntervention?: {
       interventionId: string;
@@ -177,13 +218,45 @@ export async function acceptSessionApprovalDecision(
 ): Promise<AcceptSessionApprovalDecisionResult> {
   // Defense in depth for internal callers: this field is ingress-only even
   // when a caller accidentally passes the complete public request payload.
-  const { mcpCredentialUpdates: _writeOnlyCredentials, ...requestedPayload } = input.payload;
-  let payload = requestedPayload;
+  const {
+    mcpCredentialUpdates: _writeOnlyCredentials,
+    edits: _storedWithTheAction,
+    editsDigest: _derivedHere,
+    messageBy: _saidByTheServer,
+    ...requestedPayload
+  } = input.payload;
+  const edits = input.edits;
+  const editsDigest = edits ? approvalEditsDigest(edits) : undefined;
+  let payload: Record<string, unknown> = {
+    ...requestedPayload,
+    ...(editsDigest ? { editsDigest } : {}),
+  };
   return await withSessionActivityRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) =>
       await scopedDb.transaction(async (tx) => {
+        if (input.givesWorkspaceAccess) {
+          await lockSessionAccessAllowance(tx as unknown as Database, input.accountId);
+        }
+        const giveWorkspaceAccess = async (pending: unknown) => {
+          if (!input.givesWorkspaceAccess) return;
+          // Undefined once the approved action has left the pause: nothing to check it against.
+          if (
+            payload.decision !== "approve" ||
+            (pending !== undefined && !coveredByWorkspaceAccess(pending))
+          ) {
+            throw new SessionApprovalAccessError(
+              "Full access in this workspace doesn't cover this action",
+            );
+          }
+          await grantSessionWorkspaceAccessInTransaction(tx as unknown as Database, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            actorSubjectId: input.subjectId,
+          });
+        };
         const sessionIds = await sessionIdsWithParentTx(
           tx as unknown as Database,
           input.workspaceId,
@@ -216,7 +289,8 @@ export async function acceptSessionApprovalDecision(
             if (
               existing.type !== "user.approvalDecision" ||
               existingPayload.approvalId !== payload.approvalId ||
-              existingPayload.decision !== payload.decision
+              existingPayload.decision !== payload.decision ||
+              existingPayload.editsDigest !== editsDigest
             ) {
               throw new Error("clientEventId belongs to a different approval decision");
             }
@@ -361,6 +435,8 @@ export async function acceptSessionApprovalDecision(
             // rather than report its credentials as stored.
             if (
               prior.payload.decision !== payload.decision ||
+              // Another version than the approved one is not what will run.
+              prior.payload.editsDigest !== editsDigest ||
               (input.mcpCredentialUpdates?.length ?? 0) > 0
             ) {
               return approvalConflict(sessionStatus, "already_decided", prior.payload.decision);
@@ -375,6 +451,7 @@ export async function acceptSessionApprovalDecision(
                 reason: "approval_decision",
               },
             );
+            await giveWorkspaceAccess(pendingApproval);
             return {
               action: "accepted",
               event: mapEvent(prior.event),
@@ -444,6 +521,33 @@ export async function acceptSessionApprovalDecision(
           }
         }
         payload = approvalDecisionPayloadWithAnswer(pendingApproval, payload);
+        if (edits && payload.decision !== "approve") {
+          throw new SessionApprovalAnswerError("Only an approval can change the action");
+        }
+        const byPerson =
+          input.decidedBySignedInPerson === true && (input.respondedByKind ?? "human") === "human";
+        // With decision cards a person can write why not, or what to change:
+        // the agent and the chat are told that the words are theirs.
+        if (
+          byPerson &&
+          input.saidBySignedInPerson === true &&
+          payload.decision === "reject" &&
+          typeof payload.message === "string" &&
+          payload.message.trim() &&
+          (await workspaceHasDecisionCardsTx(tx as unknown as Database, input.workspaceId))
+        ) {
+          payload = { ...payload, messageBy: "person" };
+        }
+        const approvedEdits = edits
+          ? await approvedActionEditsInTransaction(tx as unknown as Database, {
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              turnId: liveTurn.id,
+              approvalId,
+              edits,
+              byPerson,
+            })
+          : null;
         if (input.interactionIntervention) {
           const expectedInteractionDecision =
             input.interactionIntervention.outcome === "completed" ? "approve" : "reject";
@@ -556,6 +660,7 @@ export async function acceptSessionApprovalDecision(
             .update(schema.connectorActionRequests)
             .set({
               status: approvalDecision === "approve" ? "approved" : "rejected",
+              ...(approvedEdits ?? {}),
               decision: approvalDecision,
               decisionBySubjectId: boundedConnectorActionText(
                 input.subjectId,
@@ -585,6 +690,9 @@ export async function acceptSessionApprovalDecision(
               subjectId: input.subjectId,
               extra: {
                 decision: approvalDecision,
+                ...(approvedEdits
+                  ? { editedFields: Object.keys(approvedEdits.approvedEdits).sort() }
+                  : {}),
                 ...(connectorRequest.inputRound > 0
                   ? { inputRound: connectorRequest.inputRound }
                   : {}),
@@ -608,6 +716,7 @@ export async function acceptSessionApprovalDecision(
             reason: "approval_decision",
           },
         );
+        await giveWorkspaceAccess(pendingApproval);
         const mapped = mapEvent(event);
         return {
           action: "accepted",

@@ -21,14 +21,15 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { storedFileAttachment } from "../src/components/attachment-chips";
+import { AttachmentChips, storedFileAttachment } from "../src/components/attachment-chips";
 import { useDraftAttachments } from "../src/app/components/Composer";
 import { newChatVisibilityFromDraft } from "../src/app/lib/session-create";
 import {
   useDeselectMissingProject,
   useOnlyMeProjectAudience,
 } from "../src/app/lib/only-me-project-audience";
-import { OpenGeniProvider } from "../src";
+import { createOpenGeniText, OpenGeniProvider } from "../src";
+import { defaultChatComposerMessages } from "../src/composer-messages";
 import {
   newChatPasteUploadsGate,
   newChatProjectAudience,
@@ -44,7 +45,7 @@ import { useChannels } from "../src/hooks/use-channels";
 import { useNewSessionDraft } from "../src/hooks/use-new-session-draft";
 import { forgetSignedOutBrowserData } from "../src/sign-out-browser-data";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
-import { flush, registerDom, renderHook } from "./render-hook";
+import { flush, registerDom, renderComponent, renderHook } from "./render-hook";
 
 registerDom();
 
@@ -1892,6 +1893,53 @@ describe("useFileAttachments", () => {
     await flushing(() => resolveUpload(fakeAsset()));
     expect(hook.result.current.uploading).toBe(false);
     expect(hook.result.current.hasUnresolved).toBe(false);
+    await hook.unmount();
+  });
+});
+
+describe("an empty file", () => {
+  test("is never uploaded, says why, and offers Remove but no Retry", async () => {
+    const uploads: string[] = [];
+    const client = fakeClient({
+      uploadFile: async (_workspaceId: string, input: { filename: string }) => {
+        uploads.push(input.filename);
+        return fakeAsset({ filename: input.filename });
+      },
+    } as never);
+    const hook = await renderHook(
+      () => useFileAttachments({ client, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    await flushing(() =>
+      hook.result.current.addFiles([new File([], "empty.csv", { type: "text/csv" }), textFile()]),
+    );
+    await flush();
+    const [empty, notes] = hook.result.current.attachments;
+    expect(uploads).toEqual(["notes.txt"]);
+    expect(notes!.status).toBe("ready");
+    expect(empty).toMatchObject({
+      name: "empty.csv",
+      status: "failed",
+      errorCode: "empty_file",
+      error: "File is empty",
+    });
+
+    const chips = await renderComponent(
+      <AttachmentChips
+        attachments={hook.result.current.attachments}
+        onRemove={hook.result.current.remove}
+        onRetry={hook.result.current.retry}
+        onLoadPreview={hook.result.current.loadPreview}
+        messages={defaultChatComposerMessages(createOpenGeniText())}
+      />,
+    );
+    const labels = [...chips.container.querySelectorAll("button")].map(
+      (button) => button.getAttribute("aria-label") ?? button.textContent ?? "",
+    );
+    expect(chips.container.textContent).toContain("File is empty");
+    expect(labels.some((label) => /retry/i.test(label))).toBe(false);
+    expect(labels.some((label) => /remove/i.test(label) && label.includes("empty.csv"))).toBe(true);
+    await chips.unmount();
     await hook.unmount();
   });
 });

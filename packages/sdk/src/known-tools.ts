@@ -215,21 +215,33 @@ export function createKnownWorkspaceTools(
       { identity },
       { ...(options.signal ? { signal: options.signal } : {}) },
     );
-    const response = await transport.requestJson<ToolGatewayTargetApprovalResponse>(
-      "POST",
-      `${base}/target-approvals`,
-      {
-        identity,
-        arguments: args,
-        operationId: options.operationId ?? crypto.randomUUID(),
-        expectedDefinitionDigest:
-          options.expectedDefinitionDigest === undefined
-            ? tool.definitionDigest
-            : options.expectedDefinitionDigest,
-      },
-      {},
-      options.signal ? { signal: options.signal } : {},
-    );
+    let response: ToolGatewayTargetApprovalResponse;
+    try {
+      response = await transport.requestJson<ToolGatewayTargetApprovalResponse>(
+        "POST",
+        `${base}/target-approvals`,
+        {
+          identity,
+          arguments: args,
+          operationId: options.operationId ?? crypto.randomUUID(),
+          expectedDefinitionDigest:
+            options.expectedDefinitionDigest === undefined
+              ? tool.definitionDigest
+              : options.expectedDefinitionDigest,
+        },
+        {},
+        options.signal ? { signal: options.signal } : {},
+      );
+    } catch (error) {
+      // The tool or its account changed since it was resolved. Forget it, so the
+      // next attempt resolves again; approving the new one is the person's choice.
+      if (options.expectedDefinitionDigest === undefined && isToolDefinitionStale(error)) {
+        const target = { identity };
+        loader(target).invalidate(tool.definitionDigest);
+        snapshots.delete(targetKey(target));
+      }
+      throw error;
+    }
     if (approvals.size >= 256) approvals.delete(approvals.keys().next().value!);
     approvals.set(response.approvalToken, response);
     return response;

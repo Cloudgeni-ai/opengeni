@@ -33,9 +33,10 @@
 //!   reach a swapped-away box — [`registry`]);
 //! * replies [`StreamOpenAck`](opengeni_agent_proto::v1::StreamOpenAck);
 //! * PAIRS the producer with the consumer by the channel key;
-//! * SPLICES frames bidirectionally with bounded ring buffers ([`ring`]),
-//!   backpressure, and per-token leaky-bucket rate limits ([`rate_limit`]) —
-//!   fate-isolated so stream load can never starve anything;
+//! * SPLICES frames bidirectionally with bounded ring buffers ([`ring`]), bounded
+//!   send queues ([`outbox`]), and per-token leaky-bucket rate limits
+//!   ([`rate_limit`]). Pictures skip ahead to the newest frame at a bound; terminal
+//!   bytes and input make the sender wait instead, so they arrive complete;
 //! * RESUMEs from `resume_from_seq` on a reconnect (replays the bounded ring);
 //! * tears the channel down on
 //!   [`StreamClose`](opengeni_agent_proto::v1::StreamClose) and notifies the peer;
@@ -56,6 +57,7 @@
 pub mod config;
 pub mod error;
 pub mod metrics;
+pub mod outbox;
 pub mod rate_limit;
 pub mod registry;
 pub mod ring;

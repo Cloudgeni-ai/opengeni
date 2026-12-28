@@ -4,6 +4,7 @@ import { browserAndComputerMessages } from "./en/browser-and-computer";
 import { commonMessages } from "./en/common";
 import { composerMessages } from "./en/composer";
 import { connectionsMessages } from "./en/connections";
+import { decisionCardsMessages } from "./en/decision-cards";
 import { machinesMessages } from "./en/machines";
 import { meetingsMessages } from "./en/meetings";
 import { nativeMessages } from "./en/native";
@@ -22,6 +23,7 @@ export const englishMessages = {
   ...commonMessages,
   ...composerMessages,
   ...connectionsMessages,
+  ...decisionCardsMessages,
   ...machinesMessages,
   ...meetingsMessages,
   ...nativeMessages,

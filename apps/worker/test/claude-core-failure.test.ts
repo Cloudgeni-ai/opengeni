@@ -374,6 +374,7 @@ describe("Claude turn finalization by route", () => {
           setGauge() {},
           observeHistogram() {},
           error() {},
+          info() {},
           recordWorkerActivity() {},
         },
         leases: {

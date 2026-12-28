@@ -1,7 +1,6 @@
 import type { NewSessionDraft, NewSessionSelectionHistory } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo } from "react";
 import { newChatSavedDraftStatus, usePasteChips } from "../../../hooks/use-file-attachments";
-import { userErrorText } from "../../../ui/api-error";
 import { type AppContextValue, useLatestCallback } from "../../app-context";
 import { useDraftAttachments } from "../../components/Composer";
 import { agentAvatar } from "../../lib/agent-avatar";
@@ -14,6 +13,7 @@ import {
   FOCUS_CREATE_COMPOSER_EVENT,
 } from "../../lib/create-composer-focus";
 import { isMachineComputeSelectable } from "../../lib/machine-selectability";
+import { lacksWorkspacePermission } from "../../lib/permissions";
 import {
   fitToolPolicyToAgentCapabilities,
   isSessionDraftComputeReady,
@@ -28,7 +28,6 @@ import {
   selectableSessionMcpServerIds,
 } from "../../lib/session-tools";
 import { toast } from "../../lib/toast";
-import { isTransientServiceFailure } from "../../lib/transient-retry";
 import { type NewSessionDraftEditable, useNewSessionDraft } from "../../lib/use-new-session-draft";
 import { initialWorkspaceMachineCompute } from "../../lib/workspace-default-machine";
 import {
@@ -341,6 +340,12 @@ export function useNewChatDraft({
       setConnectorExclusions,
     ],
   );
+  // Someone who can't start chats here has no draft to save.
+  const cannotStart = lacksWorkspacePermission(
+    context.accessContext,
+    workspaceId,
+    "sessions:create",
+  );
   const newSessionDraft = useNewSessionDraft({
     workspaceId,
     client: context.client,
@@ -348,7 +353,7 @@ export function useNewChatDraft({
     onApplyRemote: applyRemoteDraft,
     restoreReadyFiles: attachments.restoreReadyFiles,
     hydrateResources,
-    suspendAutosave: submitting,
+    suspendAutosave: submitting || cannotStart,
     // Establish the passive baseline only after effective visibility settles.
     // Otherwise a late Personal-workspace capability response turns hydration
     // into an autosave, racing navigation and sibling drafts without a user edit.
@@ -399,6 +404,7 @@ export function useNewChatDraft({
     setReasoningEffort,
     setLatencyMode,
     newSessionDraft,
+    cannotStart,
   };
 }
 
@@ -415,20 +421,17 @@ export function draftConflictDuringSendText(changedElsewhere: boolean): string {
     : "Your message is saved, but it couldn't be sent. Check the draft and send again.";
 }
 
-/** A draft that didn't save: the message is kept, then what to do. */
-function draftSaveFailureText(draft: { conflict: Error | null; error: Error | null }): string {
-  if (draft.conflict || !draft.error) return "Your message is still here. Try again.";
-  return `Your message is still here. ${userErrorText(draft.error)}`;
-}
-
-/** A failed pre-send draft save: a brief outage shows the updating notice instead of a toast. */
+/**
+ * A failed pre-send draft save. The composer's own line already shows any
+ * other failure (a brief outage as its connection line), so only a conflict,
+ * which it leaves out, needs a toast.
+ */
 export function reportDraftSaveFailure(draft: {
   conflict: Error | null;
   currentError: () => Error | null;
 }): void {
-  const error = draft.currentError();
-  if (isTransientServiceFailure(error)) return;
+  if (draft.currentError() && !draft.conflict) return;
   toast.error("Couldn't save the draft", {
-    description: draftSaveFailureText({ conflict: draft.conflict, error }),
+    description: "Your message is still here. Try again.",
   });
 }

@@ -4,21 +4,13 @@ import { getSpendableCreditBalance } from "../credit-balances";
 import { type Database, rawRows, withRlsContext, withWorkspaceRls } from "../database";
 import { wakeSandboxLifecycleWaitersTx } from "../sessions/turn-metadata";
 import { computeLeaseStaysWarmWhenIdle } from "./compute-groups";
-import { recomputeAndStampLease, upsertLeaseHolder } from "./lease-acquisition";
 import type { SandboxViewerForceDrainReason } from "./lease-errors";
 import {
   LIVE_CANONICAL_TURN_HOLDER_PREDICATE,
-  mapLeaseRow,
   normalizeViewerInteractionAgeMs,
   warmingResetResumeState,
 } from "./lease-rows";
-import type {
-  LeaseHolderKind,
-  LeaseRow,
-  LeaseSnapshot,
-  ReapDrainable,
-  SandboxLeaseLiveness,
-} from "./lease-types";
+import type { LeaseHolderKind, LeaseRow, ReapDrainable, SandboxLeaseLiveness } from "./lease-types";
 import { warmBillingSnapshot } from "./warm-billing";
 
 /** The SQL twin of {@link computeLeaseStaysWarmWhenIdle} over alias `L`. */
@@ -491,121 +483,6 @@ async function heartbeatLeaseHolderInScope(
     leaseExtended: false,
     fence: "rotation_requested",
   };
-}
-
-export type ReinstateTurnLeaseHolderResult =
-  | { status: "present" | "reinstated"; lease: LeaseSnapshot }
-  | {
-      status:
-        | "lease_missing"
-        | "lease_fenced"
-        | "capture_in_progress"
-        | "reaper_held"
-        | "attempt_fenced";
-    };
-
-/**
- * Defense in depth for the orderly provider-deadline rotation checkpoint: put the
- * exact canonical turn holder back onto the lease it is still physically using.
- * The warm capture claim requires exactly this holder, so a holder lost while
- * the attempt is still the active writer (a stale release, a reap race) would
- * otherwise silently disable the rotation checkpoint and let the reaper
- * terminate the box under the running turn.
- *
- * Fenced hard: the lease must still be the established epoch and provider
- * instance, carry no capture/teardown claim and no active reaper hold, and the
- * attempt must still be the turn's active `claimed`/`running` writer on a
- * session of this group. A draining lease that passes those fences re-arms to
- * warm exactly like a late arrival in `acquireLease`; a cold or superseded lease
- * is never touched. Idempotent: an existing holder is reported `present`.
- */
-export async function reinstateTurnLeaseHolder(
-  db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sandboxGroupId: string;
-    sessionId: string;
-    attemptId: string;
-    expectedEpoch: number;
-    expectedInstanceId: string;
-    leaseTtlMs: number;
-  },
-): Promise<ReinstateTurnLeaseHolderResult> {
-  const holderId = `turn-attempt:${input.attemptId}`;
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) =>
-      await scopedDb.transaction(async (txRaw): Promise<ReinstateTurnLeaseHolderResult> => {
-        const tx = txRaw as unknown as Database;
-        const rows = await tx.execute<LeaseRow & { reaper_hold_active: boolean }>(sql`
-          select lease.*,
-            (lease.reaper_hold_id is not null and lease.reaper_hold_until > now())
-              as reaper_hold_active
-          from sandbox_leases lease
-          where lease.workspace_id = ${input.workspaceId}
-            and lease.sandbox_group_id = ${input.sandboxGroupId}
-          for update
-        `);
-        const row = rows[0];
-        if (!row) return { status: "lease_missing" };
-        if (
-          Number(row.lease_epoch) !== input.expectedEpoch ||
-          row.instance_id !== input.expectedInstanceId ||
-          (row.liveness !== "warm" && row.liveness !== "draining")
-        ) {
-          return { status: "lease_fenced" };
-        }
-        if (row.archive_capture_id !== null || row.rotation_reason === "teardown_claim") {
-          return { status: "capture_in_progress" };
-        }
-        if (row.reaper_hold_active) return { status: "reaper_held" };
-        const live = await tx.execute<{ id: string }>(sql`
-          select attempt.id
-          from session_turn_attempts attempt
-          join session_turns turn
-            on turn.account_id = attempt.account_id
-           and turn.workspace_id = attempt.workspace_id
-           and turn.session_id = attempt.session_id
-           and turn.id = attempt.turn_id
-           and turn.execution_generation = attempt.execution_generation
-           and turn.active_attempt_id = attempt.id
-          join sessions session
-            on session.workspace_id = attempt.workspace_id
-           and session.id = attempt.session_id
-          where attempt.id = ${input.attemptId}
-            and attempt.account_id = ${input.accountId}
-            and attempt.workspace_id = ${input.workspaceId}
-            and attempt.session_id = ${input.sessionId}
-            and attempt.state in ('claimed', 'running')
-            and session.sandbox_group_id = ${input.sandboxGroupId}
-          limit 1
-        `);
-        if (live.length === 0) return { status: "attempt_fenced" };
-        const present = await tx.execute<{ id: string }>(sql`
-          select id from sandbox_lease_holders
-          where lease_id = ${row.id} and kind = 'turn' and holder_id = ${holderId}
-        `);
-        if (present.length > 0) return { status: "present", lease: mapLeaseRow(row) };
-        await upsertLeaseHolder(
-          tx,
-          row.id,
-          input.accountId,
-          input.workspaceId,
-          "turn",
-          holderId,
-          input.sessionId,
-        );
-        const updated = await recomputeAndStampLease(
-          tx,
-          row.id,
-          input.leaseTtlMs,
-          row.liveness === "draining" ? "warm" : null,
-        );
-        return { status: "reinstated", lease: mapLeaseRow(updated) };
-      }),
-  );
 }
 
 /**

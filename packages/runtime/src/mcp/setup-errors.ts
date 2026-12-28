@@ -28,6 +28,7 @@ type McpPublicFailureCode =
   | "mcp_close_failed"
   | "mcp_transport_failed"
   | "mcp_tools_list_failed"
+  | "mcp_tool_name_overlap"
   | "mcp_tool_call_failed"
   | "mcp_account_parameter_lookup_failed";
 

@@ -75,6 +75,10 @@ export const MAX_PENDING_TERMINAL_INPUT_CODE_UNITS = 64 * 1024;
 const TERMINAL_CONNECT_EXPIRY_SKEW_MS = 5_000;
 const TERMINAL_RECONNECT_INITIAL_MS = 100;
 const TERMINAL_RECONNECT_MAX_MS = 3_000;
+// Written into the terminal when a resumed relay stream starts after the expected
+// frame: more was produced while disconnected than the relay keeps for replay.
+export const TERMINAL_OUTPUT_GAP_NOTICE =
+  "\r\n\u001b[2m[Some earlier output is no longer available]\u001b[0m\r\n";
 const RELAY_TAG_OPEN = 1;
 const RELAY_TAG_OPEN_ACK = 2;
 const RELAY_TAG_FRAME = 3;
@@ -180,6 +184,8 @@ function closeSocket(socket: WebSocket | null): void {
  * On a `url`/`token` rotation (a box rollover folds a fresh address into the cell)
  * the effect re-runs: the old socket closes and a fresh one connects — a brief
  * terminal blink, acceptable on rollover (mirrors the desktop's RFB hot-swap).
+ * A relay terminal (`relay-pty`) instead presents a new token on its open socket, so
+ * a renewal is invisible and loses no input.
  * SSR-safe: the socket open lives in `useEffect`, so a server render is a no-op.
  */
 export function useTerminalStream(options: UseTerminalStreamOptions): UseTerminalStreamResult {
@@ -195,6 +201,9 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
   const legacyInputRef = useRef<(() => void) | null>(null);
   const manuallyDisconnectedRef = useRef(false);
   const relayChannelRef = useRef<RelayChannel | null>(null);
+  const presentRelayTokenRef = useRef<((socket: WebSocket, channel: RelayChannel) => void) | null>(
+    null,
+  );
   const relayIdentityRef = useRef<string | null>(null);
   const relayInputSequenceRef = useRef(0n);
   const relayOutputSequenceRef = useRef(0n);
@@ -221,6 +230,14 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
   const url = capability?.url ?? null;
   const token = capability?.token ?? null;
   const expiresAt = capability?.expiresAt ?? null;
+  const relayTransport = transport === "relay-pty";
+  // What a new connection is needed for: a relay renews on the open socket instead.
+  const socketToken = relayTransport ? null : token;
+  const socketExpiresAt = relayTransport ? null : expiresAt;
+  const credentialRef = useRef({ token, expiresAt });
+  credentialRef.current = { token, expiresAt };
+  // The relay token the connection effect last used or presented.
+  const relayTokenRef = useRef<string | null>(null);
   const transportRef = useRef(transport);
   transportRef.current = transport;
   // A cold, explicitly PTY-capable cell may collect input before its viewer
@@ -239,6 +256,8 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
     // back to the Channel-A read-only firehose.
     if (typeof window === "undefined" || typeof WebSocket === "undefined") return;
     const relay = transport === "relay-pty";
+    const opening = credentialRef.current;
+    relayTokenRef.current = relay ? opening.token : null;
     if (transport !== "pty-ws" && !relay) {
       // A transport downgrade is a real semantic boundary. Do not replay input
       // captured for a PTY if this surface later changes back from firehose mode.
@@ -254,7 +273,7 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
       setStatus("closed");
       return;
     }
-    const credentialIdentity = `${transport}\u0000${url ?? ""}\u0000${token ?? ""}\u0000${expiresAt ?? ""}`;
+    const credentialIdentity = `${transport}\u0000${url ?? ""}\u0000${opening.token ?? ""}\u0000${opening.expiresAt ?? ""}`;
     if (credentialIdentityRef.current !== credentialIdentity) {
       credentialIdentityRef.current = credentialIdentity;
       reconnectAttemptRef.current = 0;
@@ -272,7 +291,7 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
       setStatus("closed");
       return;
     }
-    if (!terminalStreamCredentialUsable({ transport, url, expiresAt })) {
+    if (!terminalStreamCredentialUsable({ transport, url, expiresAt: opening.expiresAt })) {
       // A descriptor from an older rolling server may still carry a bearer that
       // aged out before this surface mounted. Ask once for the exact fresh grant.
       setStatus("closed");
@@ -323,6 +342,24 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
     socket.binaryType = "arraybuffer";
     wsRef.current = socket;
 
+    // The first message of a relay connection, and its renewal while it is open.
+    const presentRelayToken = (target: WebSocket, channel: RelayChannel) => {
+      const current = credentialRef.current.token;
+      target.send(
+        relayDatagram(
+          RELAY_TAG_OPEN,
+          encodeStreamOpen({
+            channel,
+            token: current ?? "",
+            role: STREAM_ROLE_CLIENT,
+            resumeFromSeq: relayOutputSequenceRef.current.toString(),
+          }),
+        ),
+      );
+      relayTokenRef.current = current;
+    };
+    presentRelayTokenRef.current = presentRelayToken;
+
     const requestFreshGrant = () => {
       if (disposed || refreshRequestedRef.current || intentionalCloseRef.current.has(socket))
         return;
@@ -333,7 +370,13 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
     const scheduleTransportReconnect = () => {
       if (disposed || reconnectTimer !== null || intentionalCloseRef.current.has(socket)) return;
       if (refreshRequestedRef.current) return;
-      if (!terminalStreamCredentialUsable({ transport, url, expiresAt })) {
+      if (
+        !terminalStreamCredentialUsable({
+          transport,
+          url,
+          expiresAt: credentialRef.current.expiresAt,
+        })
+      ) {
         requestFreshGrant();
         return;
       }
@@ -388,17 +431,7 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
       if (disposed || wsRef.current !== socket || socketFailedRef.current) return;
       if (relay && relayChannel) {
         try {
-          socket.send(
-            relayDatagram(
-              RELAY_TAG_OPEN,
-              encodeStreamOpen({
-                channel: relayChannel,
-                token: token ?? "",
-                role: STREAM_ROLE_CLIENT,
-                resumeFromSeq: relayOutputSequenceRef.current.toString(),
-              }),
-            ),
-          );
+          presentRelayToken(socket, relayChannel);
         } catch {
           socketFailedRef.current = false;
           setStatus("connecting");
@@ -446,6 +479,9 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
               );
               pendingInputRef.current = "";
             }
+            // Renewed while the relay was still answering.
+            if (relayTokenRef.current !== credentialRef.current.token)
+              presentRelayToken(socket, relayChannel);
             setStatus("open");
             setInputReadiness("ready");
           } catch {
@@ -459,7 +495,10 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
             const frame = decodeStreamFrame(body);
             const sequence = BigInt(frame.seq);
             if (sequence < relayOutputSequenceRef.current) return;
+            const expected = relayOutputSequenceRef.current;
             relayOutputSequenceRef.current = sequence + 1n;
+            if (expected > 0n && sequence > expected)
+              onOutputRef.current?.(TERMINAL_OUTPUT_GAP_NOTICE);
             if (frame.data.length > 0) {
               onOutputRef.current?.(relayOutputDecoder.decode(frame.data, { stream: true }));
             }
@@ -548,9 +587,30 @@ export function useTerminalStream(options: UseTerminalStreamOptions): UseTermina
       socket.onclose = null;
       closeSocket(socket);
     };
-    // A url/token change (rotation) re-runs this effect → close old, open new.
+    // A url/token change (rotation) re-runs this effect → close old, open new. A relay
+    // token does not: the next effect presents it on the open socket.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transport, url, token, expiresAt, acquiringPty, reconnectGeneration]);
+  }, [transport, url, socketToken, socketExpiresAt, acquiringPty, reconnectGeneration]);
+
+  useEffect(() => {
+    if (!relayTransport || !url || manuallyDisconnectedRef.current) return;
+    if (relayTokenRef.current === token) return;
+    const socket = wsRef.current;
+    // A socket still opening presents the latest token once it is ready.
+    if (socket?.readyState === WebSocket.CONNECTING) return;
+    if (socket?.readyState === WebSocket.OPEN && !socketFailedRef.current) {
+      const channel = relayChannelRef.current;
+      if (!socketAuthenticatedRef.current || !channel) return;
+      try {
+        presentRelayTokenRef.current?.(socket, channel);
+      } catch {
+        closeSocket(socket); // Reconnects with the new token.
+      }
+      return;
+    }
+    // Not connected: the new token is a reason to try again now.
+    setReconnectGeneration((generation) => generation + 1);
+  }, [relayTransport, url, token]);
 
   const write = useCallback((data: string) => {
     const currentTransport = transportRef.current;

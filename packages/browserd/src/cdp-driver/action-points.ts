@@ -1,6 +1,7 @@
 import { isRecord } from "@opengeni/contracts/values";
 import { InteractionDefiniteDriverError } from "@opengeni/interaction";
 import { CdpCommandTimeoutError, CdpProtocolError, CdpTransportError } from "../cdp";
+import { ActionBudgetSpentError } from "./action-budget";
 import {
   ANIMATING_COVER_CLEARS_FUNCTION,
   ANIMATING_COVER_WAIT_MS,
@@ -144,7 +145,12 @@ export class BrowserActionPoints extends BrowserElementResolver {
       });
     } catch (error) {
       // -32001: the tab's session is gone, which is not about this element.
-      if (!(error instanceof CdpProtocolError) || error.code === -32_001) throw error;
+      if (!(error instanceof CdpProtocolError) || error.code === -32_001) {
+        // A scroll the page was too slow to answer is still not input.
+        if (error instanceof CdpCommandTimeoutError || error instanceof ActionBudgetSpentError)
+          state.actionEffectCount = effectsBeforeScroll;
+        throw error;
+      }
       state.actionEffectCount = effectsBeforeScroll;
       throw scrollRefusal(error.message) ?? error;
     }
@@ -183,8 +189,6 @@ export class BrowserActionPoints extends BrowserElementResolver {
       )) === "outside"
     ) {
       await this.settleAfterScroll(state, backendDOMNodeId, frameId ?? settleFrameId);
-      // As above: a scroll that moved nothing is no effect, so a refusal of a
-      // target no scroll can reach stays definite.
       const retryBefore = await this.scrollPositions(state, backendDOMNodeId, frameId);
       const effectsBeforeRetry = state.actionEffectCount;
       await this.sendActionTarget(state, "DOM.scrollIntoViewIfNeeded", {
@@ -192,12 +196,14 @@ export class BrowserActionPoints extends BrowserElementResolver {
       }).catch((error: unknown) => {
         if (error instanceof CdpProtocolError && error.code === -32_001) throw error;
       });
+      // As above: the scroll is not input, whether or not it moved the page
+      // or was answered in time.
+      state.actionEffectCount = effectsBeforeRetry;
       if (
-        retryBefore !== null &&
-        (await this.scrollPositions(state, backendDOMNodeId, frameId)) === retryBefore
+        retryBefore === null ||
+        (await this.scrollPositions(state, backendDOMNodeId, frameId)) !== retryBefore
       )
-        state.actionEffectCount = effectsBeforeRetry;
-      else await this.settleAfterScroll(state, backendDOMNodeId, frameId ?? settleFrameId);
+        await this.settleAfterScroll(state, backendDOMNodeId, frameId ?? settleFrameId);
     }
     let point = await this.centerPoint(state, backendDOMNodeId).catch(async (error: unknown) => {
       throw (

@@ -30,6 +30,16 @@ const allowed = new Map<string, readonly AllowedComparison[]>([
     [{ expression: "record.kernelVersion !== job.kernelVersion", category: "materialization" }],
   ],
   [
+    // An import's own process must run the kernel its API process asked for.
+    "apps/api/src/editable-artifact-office-import-runner.ts",
+    [
+      {
+        expression: "snapshot.kernelVersion !== expected.expectedKernelVersion",
+        category: "in-flight consistency",
+      },
+    ],
+  ],
+  [
     // A PDF conversion reads only a source DOCX/PPTX that the same kernel built.
     "apps/worker/src/editable-artifact-pdf-converter.ts",
     [{ expression: "source.kernelVersion !== job.kernelVersion", category: "materialization" }],

@@ -137,6 +137,6 @@ describe("runInEventLoopSlices", () => {
       yield;
       throw new Error("broken");
     })();
-    expect(runInEventLoopSlices("work", failing)).rejects.toThrow("broken");
+    await expect(runInEventLoopSlices("work", failing)).rejects.toThrow("broken");
   });
 });

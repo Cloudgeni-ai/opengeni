@@ -65,17 +65,58 @@ export function canAddIntegrations(
 }
 
 /**
+ * The broad permissions that include a narrow one about a person's own things
+ * (`secrets:write` with its deprecated names).
+ */
+const INCLUDED_IN: Readonly<Record<string, readonly string[]>> = {
+  [PERSONAL_INTEGRATION_SETUP_PERMISSION]: ["connections:write"],
+  "secrets:personal": [
+    "secrets:write",
+    "variable-sets:write",
+    "variable-sets:manage",
+    "environments:manage",
+  ],
+};
+
+/** Whether a broader permission in the set includes this narrow one. */
+export function includedByBroaderPermission(
+  permissions: readonly string[],
+  permission: string,
+): boolean {
+  return (
+    Object.hasOwn(INCLUDED_IN, permission) &&
+    INCLUDED_IN[permission]!.some((broader) => permissions.includes(broader))
+  );
+}
+
+/**
  * Literal permission-set coverage for ceilings (organization key policies,
- * delegation limits): the exact permission, or the personal setup permission
- * through `connections:write`. Grants and policies saved before the narrow
+ * delegation limits): the exact permission, or a narrow one through the broad
+ * permission that includes it. Grants and policies saved before the narrow
  * permission existed keep their meaning.
  */
 export function permissionSetCovers(permissions: readonly string[], permission: string): boolean {
-  return (
-    permissions.includes(permission) ||
-    (permission === PERSONAL_INTEGRATION_SETUP_PERMISSION &&
-      permissions.includes("connections:write"))
-  );
+  return permissions.includes(permission) || includedByBroaderPermission(permissions, permission);
+}
+
+/** The same access with every narrow name a broad one includes, for readers of a stored set. */
+export function withIncludedPermissions<T extends string>(permissions: readonly T[]): T[] {
+  const included = Object.keys(INCLUDED_IN) as T[];
+  return [
+    ...new Set([
+      ...permissions,
+      ...included.filter((narrow) => includedByBroaderPermission(permissions, narrow)),
+    ]),
+  ];
+}
+
+/**
+ * The same access without the narrow names a broad one already includes: what
+ * is stored. A release that doesn't know a narrow name yet can then still read
+ * the row, while the name is added back when this release reads it.
+ */
+export function withoutIncludedPermissions<T extends string>(permissions: readonly T[]): T[] {
+  return permissions.filter((permission) => !includedByBroaderPermission(permissions, permission));
 }
 
 /** Catalog sources reviewed by Opengeni or the deployment operator, never a workspace's own entries. */

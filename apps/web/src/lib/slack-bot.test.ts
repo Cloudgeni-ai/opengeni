@@ -8,10 +8,8 @@ import {
 import { formatTimestamp } from "@opengeni/react/app/lib/format";
 import type { ConnectionMetadata } from "@opengeni/react/app/types";
 import {
-  activeOpenGeniSlackBotConnections,
-  openGeniSlackBotConnectionLabel,
   openGeniSlackBotConnectionOptions,
-  openGeniSlackBotInstallInput,
+  openGeniSlackBotConnections,
   openGeniSlackBotUiMetadata,
   preferredOpenGeniSlackBotConnection,
 } from "./slack-bot";
@@ -54,7 +52,7 @@ function connection(overrides: Partial<ConnectionMetadata> = {}): ConnectionMeta
 }
 
 describe("Opengeni Slack bot UI connection filtering", () => {
-  test("shows active shared bot-role connections with all required safe scopes", () => {
+  test("shows shared bot-role connections with all required safe scopes", () => {
     const valid = connection();
     const validWithAdditionalScopes = connection({
       id: crypto.randomUUID(),
@@ -63,10 +61,11 @@ describe("Opengeni Slack bot UI connection filtering", () => {
         ...OPENGENI_SLACK_BOT_SAFE_OPTIONAL_SCOPES,
       ],
     });
+    const revoked = connection({ id: crypto.randomUUID(), status: "revoked" });
     const candidates = [
       valid,
       validWithAdditionalScopes,
-      connection({ id: crypto.randomUUID(), status: "revoked" }),
+      revoked,
       connection({ id: crypto.randomUUID(), subjectId: "subject-a" }),
       connection({ id: crypto.randomUUID(), kind: "oauth2" }),
       connection({
@@ -98,12 +97,13 @@ describe("Opengeni Slack bot UI connection filtering", () => {
       }),
     ];
 
-    expect(activeOpenGeniSlackBotConnections(candidates).map((item) => item.id)).toEqual([
+    expect(openGeniSlackBotConnections(candidates).map((item) => item.id)).toEqual([
       connectionId,
       validWithAdditionalScopes.id,
+      revoked.id,
     ]);
     expect(
-      activeOpenGeniSlackBotConnections([
+      openGeniSlackBotConnections([
         connection({ verifiedInstallAt: null, verifiedInstallVersion: null }),
       ]),
     ).toEqual([]);
@@ -133,7 +133,6 @@ describe("Opengeni Slack bot UI connection filtering", () => {
 
   test("names an install by its Slack workspace, never by its uuid", () => {
     const existing = connection();
-    expect(openGeniSlackBotConnectionLabel(existing)).toBe("Test workspace · Opengeni");
 
     // One install needs no discriminator at all.
     expect(openGeniSlackBotConnectionOptions([existing])).toEqual([
@@ -176,14 +175,6 @@ describe("Opengeni Slack bot UI connection filtering", () => {
     // A row that is not an Opengeni bot install is dropped, not labeled.
     expect(openGeniSlackBotConnectionOptions([connection({ kind: "oauth2" })])).toEqual([]);
   });
-
-  test("omits the immutable reinstall target only for an explicit new connection", () => {
-    const existing = connection();
-
-    expect(openGeniSlackBotInstallInput(existing, false)).toEqual({ connectionId });
-    expect(openGeniSlackBotInstallInput(existing, true)).toEqual({});
-    expect(openGeniSlackBotInstallInput(null, false)).toEqual({});
-  });
 });
 
 // Existing installations retain their immutable receipts across the brand change.
@@ -192,8 +183,8 @@ for (const name of ["Opengeni", "Opengeni Staging", "OpenGeni", "OpenGeni Stagin
     const original = connection();
     const saved = connection({ metadata: { ...original.metadata, botDisplayName: name } });
     expect(openGeniSlackBotUiMetadata(saved)).not.toBeNull();
-    expect(openGeniSlackBotConnectionLabel(saved)).toBe(
+    expect(openGeniSlackBotConnectionOptions([saved]).map((option) => option.label)).toEqual([
       `Test workspace · ${name.replace("OpenGeni", "Opengeni")}`,
-    );
+    ]);
   });
 }

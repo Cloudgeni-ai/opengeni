@@ -16,7 +16,9 @@ describe("session list invalidation", () => {
     expect(sessionListSource).toContain(
       "subscribeToWorkspaceSessionListChanges(rail.workspaceId, (invalidation) =>",
     );
-    expect(sessionListSource).toContain("void refreshSessionPages();");
+    expect(sessionListSource).toContain(
+      "void refreshSessionPages(null, [invalidation.sessionId]);",
+    );
   });
 
   test("notifies mounted consumers and stops after unsubscribe", () => {

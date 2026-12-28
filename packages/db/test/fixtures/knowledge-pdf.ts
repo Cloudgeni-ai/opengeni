@@ -1,4 +1,10 @@
-/** Small real PDF for exercising the ordinary chat attachment parser. */
+/**
+ * Small real PDF for exercising the ordinary chat attachment parser.
+ *
+ * The page carries enough text that the parser reads it directly. A sparse page
+ * makes it run OCR, which downloads its language data from GitHub with no time
+ * limit on a machine that has none, so the test would depend on the network.
+ */
 export function knowledgeContractPdf(): Uint8Array {
   const lines = [
     "ACME - SERVICE AGREEMENT",
@@ -6,6 +12,10 @@ export function knowledgeContractPdf(): Uint8Array {
     "Annual subscription: EUR 20,000.",
     "Billing API supports invoice webhooks.",
     "Contact: Morgan Lee, Acme operations.",
+    ...Array.from(
+      { length: 17 },
+      (_, index) => `${index + 1}. Acme and the supplier keep to the terms of this agreement.`,
+    ),
   ];
   const stream = `BT /F1 18 Tf 50 760 Td ${lines.map((line, index) => `${index ? "0 -32 Td " : ""}(${line}) Tj`).join("\n")} ET`;
   const objects = [

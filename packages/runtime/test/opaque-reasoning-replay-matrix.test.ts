@@ -1,3 +1,4 @@
+import { DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ModelRequest } from "@openai/agents";
@@ -233,6 +234,7 @@ async function run(
 function persisted(output: Item[]): Item[] {
   return sanitizeHistoryItemsForModel(
     JSON.parse(JSON.stringify(output)).map(canonicalizePersistedHistoryItem),
+    DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
   ) as Item[];
 }
 

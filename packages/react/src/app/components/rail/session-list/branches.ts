@@ -60,7 +60,7 @@ export function useRailBranches({
 }) {
   const { search, browseSortBy, mineOnly, needsYouOnly, browseStatus, hierarchyMode, appRows } =
     browsing;
-  const { rootReadRevision } = pages;
+  const { listReader, rootReadRevision } = pages;
   const {
     childPages,
     setChildPages,
@@ -175,7 +175,7 @@ export function useRailBranches({
         const runsOf = parseScheduledRunsBranchKey(parentSessionId);
         const page = await readLoadedSessionBranchWindow(
           (pageCursor) =>
-            context.client.listSessionSummaryPage(rail.workspaceId, {
+            listReader.readPage({
               limit: 50,
               ...(siteRow
                 ? {
@@ -232,9 +232,8 @@ export function useRailBranches({
       }
     },
     [
-      context.client,
+      listReader,
       context.sessionChannelProjectionAuthority,
-      rail.workspaceId,
       branchReadRevision,
       browseSortBy,
       browseStatus,

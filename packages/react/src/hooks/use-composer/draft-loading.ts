@@ -9,6 +9,7 @@ import type {
 } from "@opengeni/sdk";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { EmbeddedSessionClientLike } from "../../client";
+import { onPageLeave } from "../../lib/page-leave";
 import { ComposerStateError } from "../../lib/format";
 import { isUnreachableFailure } from "../../lib/transient-retry";
 import type { OpenGeniText } from "../../messages/runtime";
@@ -56,6 +57,7 @@ import {
   updatePendingComposerShadow,
 } from "./stored-operations";
 import type { UseComposerOptions } from "./types";
+import { listenToPage } from "../../lib/page-listener";
 
 /** Loading the saved draft, following changes from elsewhere and applying them to the text. */
 export function useDraftLoading({
@@ -380,6 +382,13 @@ export function useDraftLoading({
     policyRef.current = next;
     setPolicy(next);
   }, [localDraft, options.initialPolicy, targetKey, policyPickedRef, policyRef, setPolicy]);
+  useEffect(
+    () =>
+      onPageLeave(() => {
+        saveLeftDraft(unsavedDraftRef, settledWritesRef.current, saveChain.current);
+      }),
+    [unsavedDraftRef, settledWritesRef, saveChain],
+  );
   useEffect(
     () => () => {
       saveLeftDraft(unsavedDraftRef, settledWritesRef.current, saveChain.current);
@@ -908,11 +917,11 @@ export function useDraftLoading({
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void loadDraft(false);
     };
-    document.addEventListener("visibilitychange", onWake);
-    window.addEventListener("pageshow", onWake);
+    const stopVisibility = listenToPage(document, "visibilitychange", onWake);
+    const stopPageShow = listenToPage(window, "pageshow", onWake);
     return () => {
-      document.removeEventListener("visibilitychange", onWake);
-      window.removeEventListener("pageshow", onWake);
+      stopVisibility();
+      stopPageShow();
     };
   }, [durableDrafts, loadDraft, sessionId]);
   useEffect(() => {

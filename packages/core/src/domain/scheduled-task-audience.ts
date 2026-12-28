@@ -7,11 +7,15 @@ import type {
 import {
   getPrivateSessionCreatePolicy,
   getScheduledTask,
+  getSessionAuthorityProjections,
   getVisibleSessionTenancyVisibility,
   listPrivateScheduledTaskSummaries,
+  ownPrivateSubject,
   pausePrivateScheduledTask,
   scheduledTaskViewerSubject,
+  type AudienceSubjects,
   type Database,
+  type PrivateSubjectId,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { hasPermission } from "../access";
@@ -24,13 +28,13 @@ import {
 import { creationInitiatorForGrant } from "./sessions/initiator";
 
 /**
- * Who is reading schedules: the person (or the person an agent acts for),
- * whether they administer the workspace, and whether, as an admin, they see
- * that other people's Only me schedules exist. The organization can turn that
- * last part off; a deployment can require it.
+ * Who is reading schedules: the person (or the person an agent acts for) and
+ * whose Only me ones they see (null once an agent goes on after that person
+ * left), whether they administer the workspace, and whether, as an admin, they
+ * see that other people's Only me schedules exist. The organization can turn
+ * that last part off; a deployment can require it.
  */
-export type ScheduledTaskViewer = {
-  subjectId: string | null;
+export type ScheduledTaskViewer = AudienceSubjects & {
   admin: boolean;
   seesPrivateSummaries: boolean;
 };
@@ -47,10 +51,10 @@ export async function scheduledTaskViewerForGrant(
   grant: AccessGrant,
   settings: PrivacySettings,
 ): Promise<ScheduledTaskViewer> {
-  const { subjectId } = await scheduledTaskFullViewerForGrant(db, grant);
+  const subjects = await audienceSubjectsForGrant(db, grant);
   const admin = hasPermission(grant.permissions, "workspace:admin", grant.permissionMode);
   return {
-    subjectId,
+    ...subjects,
     admin,
     seesPrivateSummaries:
       admin &&
@@ -67,22 +71,44 @@ async function scheduledTaskFullViewerForGrant(
   db: Database,
   grant: AccessGrant,
 ): Promise<ScheduledTaskViewer> {
-  const subjectId = await scheduledTaskViewerSubjectForGrant(db, grant);
-  return { subjectId, admin: false, seesPrivateSummaries: false };
+  const subjects = await audienceSubjectsForGrant(db, grant);
+  return { ...subjects, admin: false, seesPrivateSummaries: false };
 }
 
-/** The person a grant reads schedules as, or null for keys and services. */
+/**
+ * The person a grant acts for, or null for keys and services: whom their
+ * limits, permissions and ownership follow. It opens nothing Only me; that is
+ * {@link privateSubjectForGrant}.
+ */
 export async function scheduledTaskViewerSubjectForGrant(
   db: Database,
   grant: AccessGrant,
 ): Promise<string | null> {
+  return (await audienceSubjectsForGrant(db, grant)).subjectId;
+}
+
+/** Whose Only me things a grant may read, or null: keys, services, someone who left. */
+export async function privateSubjectForGrant(
+  db: Database,
+  grant: AccessGrant,
+): Promise<PrivateSubjectId | null> {
+  return (await audienceSubjectsForGrant(db, grant)).privateSubject;
+}
+
+/** The person a grant acts for, and whose Only me things it may read. */
+export async function audienceSubjectsForGrant(
+  db: Database,
+  grant: AccessGrant,
+): Promise<AudienceSubjects> {
   const creator = creationInitiatorForGrant(grant);
   if (!creator.actor) {
     // This is a projection of the already authenticated grant, not resource
     // authorization. The non-agent DB path only copied this immutable initiator;
     // actual Site/schedule reads still enforce their ordinary tenant boundary.
     const subject = creator.initiator?.kind === "subject" ? creator.initiator.subjectId : null;
-    return subject && !subject.startsWith("api_key:") ? subject : null;
+    return subject && !subject.startsWith("api_key:")
+      ? { subjectId: subject, privateSubject: ownPrivateSubject(subject) }
+      : { subjectId: null, privateSubject: null };
   }
   // An agent's audience comes from its live durable attempt: retain the exact
   // verification and ownership locks, never infer its human from token claims.
@@ -99,8 +125,32 @@ export function scheduledTaskAccess(
   task: Pick<ScheduledTask, "visibility" | "ownerSubjectId">,
 ): ScheduledTaskAccess {
   if (task.visibility !== "private") return "full";
-  if (viewer.subjectId !== null && task.ownerSubjectId === viewer.subjectId) return "full";
+  if (viewer.privateSubject !== null && task.ownerSubjectId === viewer.privateSubject)
+    return "full";
   return viewer.seesPrivateSummaries ? "summary" : "none";
+}
+
+/**
+ * Each automation with the audience it has now. One whose runs go into an
+ * Only me chat is hidden with that chat, also when the chat became Only me
+ * after the automation was made, so it reads as Only me here. This is what a
+ * person is shown and what an edit starts from; who may open the automation is
+ * still decided by its stored audience together with the chat's.
+ */
+export async function withScheduledTaskAudience(
+  db: Database,
+  tasks: ScheduledTask[],
+): Promise<ScheduledTask[]> {
+  const chatOf = (task: ScheduledTask) =>
+    task.visibility === "private" ? null : (task.targetSessionId ?? task.reusableSessionId);
+  const chats = tasks.flatMap((task) => chatOf(task) ?? []);
+  if (chats.length === 0) return tasks;
+  const projections = await getSessionAuthorityProjections(db, tasks[0]!.workspaceId, chats);
+  return tasks.map((task) =>
+    projections.get(chatOf(task) ?? "")?.visibility === "user_private"
+      ? { ...task, visibility: "private" }
+      : task,
+  );
 }
 
 function scheduledTaskNotFound(): HTTPException {
@@ -188,6 +238,10 @@ export async function pausePrivateScheduledTaskAsAdmin(
 export const SCHEDULED_TASK_PRIVATE_TARGET_MESSAGE =
   "This schedule posts into an Only me chat, so it is Only me too.";
 export const SCHEDULED_TASK_PRIVATE_OWNER_MESSAGE = "Only a person can have an Only me schedule.";
+export const SCHEDULED_TASK_OWNERLESS_PRIVATE_CHAT_MESSAGE =
+  "This automation has no owner, so it can't run in an Only me chat. Move it to a new chat or a shared one, or share this chat.";
+export const SCHEDULED_TASK_OWNERLESS_SHARE_MESSAGE =
+  "This automation has no owner, so it can't be Only me. Choose Workspace to move it out of the Only me chat; everyone in the workspace can then see it.";
 export const SCHEDULED_TASK_PRIVATE_DISABLED_MESSAGE =
   "Only me schedules are turned off for this organization.";
 
@@ -216,8 +270,10 @@ export async function mayStartOnlyMe(
 
 /**
  * The audience to store for a created or edited schedule. A schedule that
- * posts into an Only me chat is always Only me. Choosing Only me needs a human owner who may create Only me
- * chats in this workspace.
+ * posts into an Only me chat is always Only me, and an edit that takes it out
+ * of that chat keeps it Only me unless the same edit chooses the workspace:
+ * `current` is its audience as `withScheduledTaskAudience` reads it. Choosing
+ * Only me needs a human owner who may create Only me chats in this workspace.
  */
 export async function resolveScheduledTaskVisibility(input: {
   db: Database;

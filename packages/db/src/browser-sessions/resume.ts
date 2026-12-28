@@ -33,6 +33,7 @@ import {
   retainedWorkingCopyLoss,
 } from "./transitions";
 import type { PrepareBrowserSessionLifecycleInput } from "./types";
+import { unusedBrowserRemovalMessage } from "./unused";
 
 export async function prepareBrowserSessionResume(
   db: Database,
@@ -42,6 +43,11 @@ export async function prepareBrowserSessionResume(
     kind: "resume",
     terminalLifecycle: "active",
     targetLifecycle: "restoring",
+    claim: async (tx, row) => {
+      if (row.lifecycle !== "ended") return;
+      const removed = await unusedBrowserRemovalMessage(tx, row);
+      if (removed) throw new BrowserSessionStateError(removed);
+    },
     assertReady: (row) => {
       if (row.driverId === EPHEMERAL_CHROMIUM_DRIVER_ID)
         throw new BrowserSessionStateError("Ephemeral contexts cannot be resumed");

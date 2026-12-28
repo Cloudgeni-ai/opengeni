@@ -532,6 +532,7 @@ const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
         }
       : undefined,
   updateWorkspaceArtifactVisibility: SITE_ARTIFACT,
+  updateWorkspaceArtifactAvatar: SITE_ARTIFACT,
   setWorkspaceArtifactStatus: SITE_ARTIFACT,
   updateSiteSqlSettings: () => ({ action: "getSiteSql", read: {} }),
   updateGoal: () => ({ action: "getGoal", read: { revision: "objectiveRevision" } }),
@@ -566,6 +567,7 @@ export const APP_ACTION_SAME_PATH_READS: ReadonlySet<string> = new Set<string>([
   "grantSessionAdminAccess",
   "saveOrganizationInstructionPolicy",
   "setAgentCallHostPhones",
+  "setDecisionCardSettings",
   "setMyDefaultExecutionTarget",
   "setOpenGeniSlackAgentUpdateSettings",
   "setOpenGeniSlackBotOrganizationAccess",
@@ -597,6 +599,7 @@ export const APP_ACTION_SAME_PATH_READS: ReadonlySet<string> = new Set<string>([
   "updateOrganizationWorkspace",
   "updateRig",
   "updateSession",
+  "updateSessionAccessDefault",
   "updateSiteAuthConnection",
   "updateSiteLimitProfile",
   "updateWorkspace",

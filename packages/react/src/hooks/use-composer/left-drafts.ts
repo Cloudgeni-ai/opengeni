@@ -96,7 +96,9 @@ export function saveLeftDraft(
         expectedRevision: Math.max(settled?.revision ?? base, base),
       };
       rememberPageDraftWrite(chatKey, content);
-      const saved = await left.client.saveComposerDraft(left.workspaceId, left.sessionId, request);
+      const saved = await left.client.saveComposerDraft(left.workspaceId, left.sessionId, request, {
+        keepalive: true,
+      });
       settledWrites.set(chatKey, { revision: saved.revision, content });
     })
     .catch(() => undefined)

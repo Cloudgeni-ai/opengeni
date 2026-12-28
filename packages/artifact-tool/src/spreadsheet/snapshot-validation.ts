@@ -192,7 +192,7 @@ function validateSerializedWorksheet(
     mergeKeys.add(key);
     mergeRanges.push({ range, path: mergePath });
   }
-  assertSnapshotRangesDoNotOverlap(mergeRanges);
+  assertRangesDoNotOverlap(mergeRanges);
 
   validateSnapshotDimensions(sheet.columnWidths, `${path}.columnWidths`, true, state);
   validateSnapshotDimensions(sheet.rowHeights, `${path}.rowHeights`, false, state);
@@ -569,7 +569,7 @@ function validateSnapshotSparklines(
       throw new Error(`${groupPath}.axis manualMin must be less than manualMax`);
     }
   }
-  assertSnapshotRangesDoNotOverlap(targetRanges, "sparkline target");
+  assertRangesDoNotOverlap(targetRanges, "sparkline target");
 }
 
 function validateSnapshotRangeReference(
@@ -680,7 +680,7 @@ function validateSerializedComment(
  * Reject overlapping merge rectangles in O(n log C), where C is the fixed XLSX column bound.
  * Row-end events run before row-start events so merely adjacent ranges remain valid.
  */
-function assertSnapshotRangesDoNotOverlap(
+export function assertRangesDoNotOverlap(
   ranges: readonly { range: RangeAddress; path: string }[],
   label = "merge",
 ): void {

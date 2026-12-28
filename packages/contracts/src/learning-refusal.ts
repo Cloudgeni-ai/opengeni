@@ -5,8 +5,9 @@
  * A durable learning write (a Skill, workspace instruction, or Knowledge
  * change) that authority or policy refused carries this fact under `_meta`.
  * MCP `_meta` never reaches the model: it survives only into the
- * `agent.toolCall.output` event projection, where the timeline tells the
- * person their change was not saved, whatever the agent then says.
+ * `agent.toolCall.output` event projection. There the timeline tells the
+ * person that their change was not saved when they can do something about it,
+ * whatever the agent then says.
  */
 export const LEARNING_REFUSAL_META_KEY = "opengeni/learningRefusal" as const;
 
@@ -20,7 +21,8 @@ export type LearningRefusalDestination = (typeof LEARNING_REFUSAL_DESTINATIONS)[
  * - `learning_off`: Agent learning for this destination is Off, in this
  *   chat's or the workspace's settings.
  * - `site_agent`: historical receipts from the retired Site-specific policy.
- * - `not_permitted`: any other definite authority or policy refusal.
+ * - `not_permitted`: any other definite authority or policy refusal. The
+ *   timeline leaves it out; the agent mentions it when the person asked.
  */
 export const LEARNING_REFUSAL_REASONS = ["learning_off", "site_agent", "not_permitted"] as const;
 export type LearningRefusalReason = (typeof LEARNING_REFUSAL_REASONS)[number];

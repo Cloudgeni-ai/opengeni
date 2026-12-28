@@ -26,8 +26,6 @@ export {
   SessionGoalPausedReason,
   SessionGoalContinuationState,
   SessionGoalContinuationReason,
-  SessionGoalResumedReason,
-  SessionGoalResumedEventPayload,
   SessionGoalContinuation,
   type GoalAdmissionPausedReason,
   MODEL_PLAN_GOAL_PAUSED_REASON,

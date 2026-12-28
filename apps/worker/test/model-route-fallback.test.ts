@@ -30,6 +30,7 @@ import {
   type TurnModelRouteFallback,
 } from "../src/activities/agent-turn/model-route-fallback";
 import { runTurnStreamAttempt } from "../src/activities/agent-turn/stream-attempt";
+import { noStoredWork } from "./fixtures/early-answers";
 import { InitialModelWireDispatchClock } from "../src/activities/agent-turn/model-wire-dispatch";
 import * as independentTitle from "../src/activities/independent-session-title";
 
@@ -263,7 +264,10 @@ type PublishedEvent = { type: string; payload: Record<string, unknown> };
 async function runFallbackAttempt(input: {
   settings?: Settings;
   store?: ModelRouteExhaustionStore;
-  script: (options: RunStreamOptions) => AsyncGenerator<unknown>;
+  script: (
+    options: RunStreamOptions,
+    published: readonly PublishedEvent[],
+  ) => AsyncGenerator<unknown>;
   title?: boolean;
 }) {
   const settings = input.settings ?? organizationSettings();
@@ -303,9 +307,6 @@ async function runFallbackAttempt(input: {
     spyOn(admission, "ensureRunAllowedBetweenModelCalls").mockResolvedValue(),
     spyOn(db, "nextSessionHistoryPosition").mockResolvedValue(2),
     spyOn(db, "getSandboxRecoveryDiscontinuity").mockResolvedValue(null),
-    spyOn(db, "listTurnCodemodeApprovals").mockResolvedValue([]),
-    spyOn(db, "listTurnGitHubGatewayApprovals").mockResolvedValue([]),
-    spyOn(db, "sessionTurnHasFinalReplyNudge").mockResolvedValue(false),
     spyOn(modelUsage, "processModelResponseTerminalEvent").mockImplementation(async (call) => {
       terminalCalls.push(call);
       if (input.title) {
@@ -325,6 +326,7 @@ async function runFallbackAttempt(input: {
   };
   try {
     await runTurnStreamAttempt({
+      storedWorkReads: noStoredWork(),
       input: {
         accountId: crypto.randomUUID(),
         workspaceId: crypto.randomUUID(),
@@ -345,7 +347,7 @@ async function runFallbackAttempt(input: {
             error: null,
             toStream: () => ({
               async *[Symbol.asyncIterator]() {
-                yield* input.script(options);
+                yield* input.script(options, published);
                 throw stopped;
               },
             }),
@@ -488,6 +490,23 @@ describe("usage under a route fallback", () => {
 });
 
 describe("model request events under a route fallback", () => {
+  test("a request's start is published when it leaves, not with its first output", async () => {
+    const started = (events: readonly PublishedEvent[]) =>
+      events.filter(({ payload }) => payload.phase === "started").length;
+    const seen: number[] = [];
+    await runFallbackAttempt({
+      script: async function* (options, published) {
+        const { routes } = options.modelRouteFallback as TurnModelRouteFallback["fallback"];
+        await options.onModelTransportStarted?.();
+        seen.push(started(published));
+        await sendOn(options, routes[0]);
+        seen.push(started(published));
+        yield new RunRawModelStreamEvent({ type: "output_text_delta", delta: "Hi" } as never);
+      },
+    });
+    expect(seen).toEqual([0, 2]);
+  });
+
   test("each request event names the route the request was sent on, as its usage does", async () => {
     const { published } = await runFallbackAttempt({
       script: async function* (options) {

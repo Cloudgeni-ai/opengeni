@@ -240,6 +240,7 @@ function review(r: Row) {
       "changedSinceRequested",
       "changeKind",
       "detailsAvailable",
+      "approveOnCard",
     ),
     effects: strings(r.effects),
     availableActions: strings(r.availableActions),
@@ -274,6 +275,7 @@ function hostReview(wording: ToolActionReview, saved: ToolActionReview) {
     approvedBy: saved.approvedBy,
     changedSinceRequested: saved.changedSinceRequested,
     consequenceKind: saved.consequenceKind ?? wording.consequenceKind,
+    approveOnCard: saved.approveOnCard,
     availableActions: saved.availableActions.filter((action) =>
       wording.availableActions.includes(action),
     ),

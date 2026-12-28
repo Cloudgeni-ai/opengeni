@@ -91,6 +91,19 @@ describe("connection card notices", () => {
     ).not.toBeNull();
   });
 
+  test("names the account the card names, so two of one service can be told apart", () => {
+    const notice = (accountLabel?: string) =>
+      connectionCardNotice({ ...stepUp, reason: "expired", accountLabel })!;
+    expect(notice("ada@example.com")).toMatchObject({
+      title: "Reconnect Gmail",
+      subtitle: "ada@example.com",
+    });
+    expect(notice()).not.toHaveProperty("subtitle");
+    const long = notice("🎄".repeat(60)).subtitle!;
+    expect(long.length).toBeLessThanOrEqual(80);
+    expect(long).not.toMatch(/\p{Surrogate}/u);
+  });
+
   test("records a platform origin with the facts its title is built from", () => {
     expect(connectionCardNotice(stepUp)!.origin).toEqual({
       kind: "platform",

@@ -1,7 +1,11 @@
+import type { ChatSession } from "@opengeni/sdk";
+
 export type SessionListInvalidation = {
   workspaceId: string;
   sessionId: string;
   archived?: boolean | undefined;
+  /** The chat's new retention, for the views that show that chat. */
+  retention?: ChatSession["retention"];
 };
 
 const listeners = new Set<(invalidation: SessionListInvalidation) => void>();

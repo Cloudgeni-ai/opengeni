@@ -10,6 +10,8 @@ import { compactProtectedIndexHtml } from "./vite-index-html";
 import { bootRecoveryPlugin } from "./vite-boot-recovery";
 import { chunkEvaluationOrderPlugin } from "./vite-chunk-evaluation-order";
 import { eagerGraphPlugin } from "./vite-eager-graph";
+import { preloadLinkLookupPlugin } from "./vite-preload-link-lookup";
+import { reactNativeTextPlugin } from "./vite-react-native-text";
 import { safeReactHmrPlugin } from "./vite-safe-react-hmr";
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -65,12 +67,12 @@ const config = defineConfig({
             },
             {
               // Pure contract tables startup reads at module load: Site sign-in
-              // parses hostnames, and the contracts index builds tool-name and
-              // analytics schemas from the analytics tables. Keep them in one
+              // parses hostnames, and the contracts index builds tool-name,
+              // analytics and recording schemas from them. Keep them in one
               // leaf so they never share an entry-aware subgroup with
               // session-only code or with modules that import the index.
               name: "startup-contract-tables",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:site-publishing|product-analytics)\.tsx?$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:site-publishing|product-analytics|recordings)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 22,
             },
@@ -84,12 +86,13 @@ const config = defineConfig({
               priority: 22,
             },
             {
-              // The chat and chat-list routes remember the last open chat with
-              // this tiny helper. Entry-aware grouping otherwise folds it into
-              // a chunk with the settings search index, which a direct chat
-              // load then downloads for nothing.
+              // The chat and chat-list routes remember the last open chat, and
+              // the workspace shell the page Settings was opened from, with
+              // these small helpers. Entry-aware grouping otherwise folds them
+              // into a chunk with the settings search index, which a direct
+              // chat load then downloads for nothing.
               name: "last-session-memory",
-              test: /packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]last-session-memory\.tsx?$/,
+              test: /(?:apps[\\/]web[\\/]src[\\/]lib[\\/]settings-return|packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/](?:last-session-memory|reading-place))\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 22,
             },
@@ -429,7 +432,7 @@ const config = defineConfig({
               // keys are read by the app's routes at startup and by the lazy
               // settings rail; left to grouping they land beside the settings tabs.
               name: "startup-context",
-              test: /(?:packages[\\/]react[\\/]src[\\/](?:ui[\\/](?:api-error\.tsx|error-reference\.ts|error-text\.tsx)|hooks[\\/]shared-query\.ts|appearance-theme\.ts|lib[\\/](?:stock-color-tokens|app-links)\.ts)$|packages[\\/]contracts[\\/]src[\\/]appearance-settings\.ts$|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:app-context\.tsx|components[\\/](?:common|secure-context-warning|sign-in-callback-notice|ui[\\/]sonner)\.tsx|lib[\\/](?:agent-capabilities|app-host|app-surfaces|console-text|navigation|analytics-consent|analytics-login|api-error|appearance|bootstrap-error|bootstrap-read|github-installation-unlink|insights-search-keys|managed-auth-form|managed-auth-transition|managed-self-context|model-access|org|organization-invitation-continuation|permissions|personal-github-authority|personal-security-context|session-context|session-create|session-creation-handoff|session-pins|shared-query|single-flight|toast|ui-events|use-capability-tool-defaults|workspace-deletion|workspace-navigation-preference|workspace-scope-context|workspace-transition|workspaces)\.tsx?)|(?:node_modules|\.bun)[\\/]sonner(?:@|[\\/]).*|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:copy|info|lock|octagon-x|refresh-cw)\.mjs)$/,
+              test: /(?:packages[\\/]react[\\/]src[\\/](?:ui[\\/](?:api-error\.tsx|error-reference\.ts|error-text\.tsx)|hooks[\\/]shared-query\.ts|appearance-theme\.ts|lib[\\/](?:stock-color-tokens|app-links)\.ts)$|packages[\\/]contracts[\\/]src[\\/](?:appearance-settings|keyboard-shortcut-settings)\.ts$|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:app-context\.tsx|components[\\/](?:common|secure-context-warning|sign-in-callback-notice|ui[\\/]sonner)\.tsx|lib[\\/](?:actions[\\/]platform|agent-capabilities|app-host|app-surfaces|console-text|navigation|analytics-consent|analytics-login|api-error|appearance|bootstrap-error|bootstrap-read|custom-shortcuts-context|github-installation-unlink|insights-search-keys|keyboard-shortcuts-account|managed-auth-form|managed-auth-transition|managed-self-context|model-access|org|organization-invitation-continuation|permissions|personal-github-authority|personal-security-context|session-context|session-create|session-creation-handoff|session-pins|shared-query|single-flight|toast|ui-events|use-capability-tool-defaults|workspace-deletion|workspace-navigation-preference|workspace-scope-context|workspace-transition|workspaces)\.tsx?)|(?:node_modules|\.bun)[\\/]sonner(?:@|[\\/]).*|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:copy|info|lock|octagon-x|refresh-cw)\.mjs)$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -605,6 +608,26 @@ const config = defineConfig({
               // download that code (up to 3 MB).
               name: "console-shared-leaves",
               test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]models[\\/](?:models-ui|model-settings-placeholder)\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // Page tabs: the Console's agent and usage pages and the settings
+              // pages both draw them. Left to entry-aware merging they shared a
+              // chunk with settings code, which those Console pages then
+              // downloaded for nothing.
+              name: "page-tabs",
+              test: /packages[\\/]react[\\/]src[\\/]ui[\\/]line-tabs\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // The workspace's default machine: the new-chat page reads it, and
+              // so do the settings pages. Left to entry-aware merging it shared
+              // a chunk with the settings tabs, keyboard shortcuts and
+              // dictation words, which a new chat then downloaded for nothing.
+              name: "workspace-default-machine",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]workspace-default-machine\.tsx$/,
               includeDependenciesRecursively: false,
               priority: 21,
             },
@@ -843,6 +866,23 @@ const config = defineConfig({
               priority: 20,
             },
             {
+              // Who has access, role pickers and revision history: only
+              // management pages draw them. The chat loads the primitives group
+              // below for its form controls, so these stay out of it.
+              name: "management-access-ui",
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:access-list|revision-history|role-select)\.tsx)$/,
+              includeDependenciesRecursively: false,
+              priority: 19,
+            },
+            {
+              // Settings page frames, their navigation, secret fields and
+              // destructive confirmations: no chat draws these either.
+              name: "management-page-ui",
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:content-layout|destructive-confirm|disclosure|flush-form-page|secret-field|settings-nav)\.tsx)$/,
+              includeDependenciesRecursively: false,
+              priority: 19,
+            },
+            {
               // Design-system primitives used only by settings and other lazy
               // management routes. Keep them in one lazy unit so entry-aware
               // merging cannot fold them into chunks a direct session imports.
@@ -853,7 +893,7 @@ const config = defineConfig({
               // rendered by the session retention control, so they stay out of
               // this group; pinning them here loads the whole group with chats.
               name: "management-ui-primitives",
-              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:access-list|choice-cards|collapsible|content-layout|copy-field|destructive-confirm|detail-page|detail-sheet|diff-view|disclosure|error-message|field|flush-form-page|form-dialog|list-row|page-actions|page-header|revision-history|role-select|secret-field|section|segmented-control|select|select-menu|settings-nav|sheet|status-badge|usage-meter)\.tsx$/,
+              test: /(?:(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/]components|packages[\\/]react[\\/]src)[\\/]ui[\\/](?:choice-cards|collapsible|copy-field|detail-page|detail-sheet|diff-view|error-message|field|form-dialog|list-row|page-actions|page-header|retry-button|section|segmented-control|select|select-menu|sheet|status-badge|usage-meter)\.tsx|packages[\\/]react[\\/]src[\\/]lib[\\/]retry-state\.tsx)$/,
               includeDependenciesRecursively: false,
               priority: 19,
             },
@@ -1011,8 +1051,9 @@ const config = defineConfig({
               // split by route, they land in chunks that import each other and
               // some schemas run before the ones they read. The small
               // vocabularies beside them would otherwise be a request each.
+              // Workspace settings read the recording settings that way too.
               name: "contracts-index",
-              test: /packages[\\/]contracts[\\/]src[\\/](?:index|machine-access|session-activity|session-topology-primitives|workspace-busy-send|(?!(?:agent-config|presentation-artifact-commands)[\\/])[a-z-]+[\\/][a-z-]+)\.ts$/,
+              test: /packages[\\/]contracts[\\/]src[\\/](?:index|machine-access|recordings|session-activity|session-topology-primitives|workspace-busy-send|(?!(?:agent-config|presentation-artifact-commands)[\\/])[a-z-]+[\\/][a-z-]+)\.ts$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -1091,6 +1132,9 @@ const config = defineConfig({
     safeReactHmrPlugin(),
     // A page whose code fails to download reloads once, then says so.
     bootRecoveryPlugin(),
+    preloadLinkLookupPlugin(),
+    // Every page loads the message catalog, so leave out the mobile app's part.
+    reactNativeTextPlugin(),
     chunkEvaluationOrderPlugin(),
     // Chats are opened directly from links and reloads. Allow a little
     // coalesced shell code, but fail when lazy-only code rides along.

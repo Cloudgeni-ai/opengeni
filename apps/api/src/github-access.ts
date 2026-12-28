@@ -102,13 +102,26 @@ export function githubWebhookRedeliveryPort(
       const page = await listGitHubAppWebhookDeliveries(settings, { cursor });
       return {
         attempts: page.attempts.map(
-          ({ id, attemptId, guid, deliveredAt, statusCode, redelivery }) => ({
+          ({
             id,
             attemptId,
             guid,
             deliveredAt,
             statusCode,
             redelivery,
+            event,
+            installationId,
+            repositoryId,
+          }) => ({
+            id,
+            attemptId,
+            guid,
+            deliveredAt,
+            statusCode,
+            redelivery,
+            event: event || null,
+            installationId: installationId ?? null,
+            repositoryId: repositoryId ?? null,
           }),
         ),
         nextCursor: page.nextCursor,

@@ -20,11 +20,13 @@ use std::sync::Arc;
 
 use compute_engine::{CancellationToken, EngineError, ErrorKind};
 use compute_storage::Error as StorageError;
+use compute_storage::manifest::ExtentSource;
 use compute_storage::store::{Begun, Held};
 
-use super::files::{Earlier, reusable};
+use super::files::{Earlier, Known, reusable};
 use super::{Chunked, Head, OwnerEpoch, Stamp, copy_version, parse_head, storage_error};
 use crate::protocol::ImageId;
+use crate::store::ImageSize;
 
 /// The stamp every image pointer is published under. Images are named by
 /// their content and never change, so no owner fences them: one stamp
@@ -114,7 +116,7 @@ impl Chunked {
                     path,
                     File::open(path),
                     earlier,
-                    None,
+                    Known::Nothing,
                     packing,
                     &CancellationToken::new(),
                 )
@@ -173,10 +175,11 @@ impl Chunked {
         parse_head(op, &pointer).map(Some)
     }
 
-    /// The length of the stored image `image`'s file, if the store holds
-    /// it.
-    pub async fn rootfs_len(&self, image: ImageId) -> Result<Option<u64>, EngineError> {
-        const OP: &str = "image length";
+    /// How large the stored image `image`'s file is, if the store holds
+    /// it: a fetch writes every range its manifest does not call zero, and
+    /// leaves the others holes.
+    pub async fn rootfs_size(&self, image: ImageId) -> Result<Option<ImageSize>, EngineError> {
+        const OP: &str = "image size";
         let Some(head) = self.rootfs_head(OP, image).await? else {
             return Ok(None);
         };
@@ -185,7 +188,12 @@ impl Chunked {
             .get_manifest(&head.disk)
             .await
             .map_err(|error| storage_error(OP, error))?;
-        Ok(Some(manifest.disk_len))
+        let written = manifest
+            .extents
+            .iter()
+            .filter(|extent| extent.source != ExtentSource::Zero)
+            .map(|extent| extent.offset..extent.offset.saturating_add(extent.length));
+        Ok(Some(ImageSize::of(manifest.disk_len, written)))
     }
 
     /// Writes the stored image `image` to `path`. False if the store does

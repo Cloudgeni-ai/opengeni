@@ -3,6 +3,7 @@ export {
   type DeploymentAzureOpenAIIdentity,
   deploymentAzureOpenAIIdentityCredential,
   deploymentAzureOpenAIIdentityAllowsEndpoint,
+  usesHostManagedAzureIdentity,
   azureOpenAIDeploymentIdentityAvailable,
 } from "./azure-identity";
 export { bedrockModelPricing } from "./bedrock-provider";
@@ -246,6 +247,7 @@ export {
   runnableLatencyModesForModel,
   settingsForAcceptedSubscriptionTurn,
   type ResolveTurnExecutionPolicyV1Input,
+  providerSendsDeclaredReasoning,
   resolveModelProviderForTurn,
   TurnExecutionPolicyModelUnavailableError,
   resolveTurnExecutionPolicyV1,

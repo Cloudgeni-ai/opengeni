@@ -33,6 +33,7 @@ import { safeErrorDiagnostic } from "../errors/diagnostics";
 import { modelMetricProductId, modelUsageSourceKey } from "./identity";
 import {
   type UnreportedUsageCalibration,
+  addStreamedOutputEstimate,
   estimateUnreportedModelCallUsage,
 } from "./response-estimates";
 import { unchargedModelUsageBilling } from "./settlement";
@@ -179,8 +180,9 @@ export async function recordAuthoritativeModelCallFact(input: {
  * credits, counts toward no cap and writes no usage event: only the call's
  * Insights fact records it, marked with how it ended, so per-call records
  * reconcile with the provider's bill. A failed or incomplete response records
- * the usage it reported; an interrupted one reports none, so it records an
- * estimate (see estimateUnreportedModelCallUsage), marked as estimated. The
+ * the usage it reported. An interrupted one records an estimate, marked as
+ * estimated: what it had reported plus its streamed output, or, when it had
+ * reported nothing, a local estimate (see estimateUnreportedModelCallUsage). The
  * fact is keyed by the provider's response id (a retry is a new response
  * with its own id) and its writer is idempotent per key, so a response is
  * never recorded twice. Soft-fails like every fact write. Returns whether
@@ -208,8 +210,8 @@ export async function recordUnsuccessfulModelResponseUsage(input: {
   subscriptionConnectionId?: string | null;
   processingResidency: ModelCallProcessingResidencyV1;
   /**
-   * For an interrupted response, which reports no usage: the run's
-   * calibration and the local context estimate of the interrupted request.
+   * For an interrupted response that reported no usage: the run's calibration
+   * and the local context estimate of the interrupted request.
    */
   unreportedUsage?: {
     calibration: UnreportedUsageCalibration;
@@ -220,7 +222,8 @@ export async function recordUnsuccessfulModelResponseUsage(input: {
   let usage: ModelCallUsageInput | null;
   let gatewayBilling: ModelResponseUsage["gatewayBilling"];
   let responseId: string | undefined;
-  if (report.status === "interrupted") {
+  const reported = modelResponseUsageFromResponse(report.response);
+  if (report.status === "interrupted" && !reported) {
     usage = input.unreportedUsage
       ? estimateUnreportedModelCallUsage({
           calibration: input.unreportedUsage.calibration,
@@ -230,10 +233,11 @@ export async function recordUnsuccessfulModelResponseUsage(input: {
       : null;
     responseId = report.responseId;
   } else {
-    const reported = modelResponseUsageFromResponse(report.response);
     usage = reported?.usage ?? null;
+    if (usage && report.status === "interrupted")
+      usage = addStreamedOutputEstimate(usage, report.streamedText);
     gatewayBilling = reported?.gatewayBilling;
-    responseId = reported?.responseId;
+    responseId = report.status === "interrupted" ? report.responseId : reported?.responseId;
   }
   if (!usage) return false;
   const sourceKey = modelUsageSourceKey({

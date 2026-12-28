@@ -74,7 +74,8 @@ export async function freezeKnowledgeIndexBillingMode(
   });
 }
 
-/** Serialize paid query admission and settlement across an entire account. */
+/** Serialize paid query admission, and settlement, across an entire account.
+ * One short transaction for each: never call a provider inside it. */
 export async function withKnowledgeQueryAccountLock<T>(
   db: Database,
   accountId: string,

@@ -6,7 +6,7 @@ import {
   SessionRealtimeConflictError,
   assertSessionRealtimeOwnerInTransaction,
 } from "../session-realtime";
-import { assertBoundedString, assertConnectionEpoch, mapEntry } from "./rows";
+import { assertBoundedString, assertConnectionEpoch, mapVoiceEntry } from "./rows";
 import type {
   ActivateSessionRealtimeConnectionInput,
   ActivateSessionRealtimeConnectionResult,
@@ -230,7 +230,7 @@ export async function claimSessionRealtimeConnectionInTransaction(
   if (!connection) throw new Error("Failed to claim realtime connection");
   return {
     connection: mapConnection(connection),
-    startupEntries: startupEntries.map(mapEntry),
+    startupEntries: startupEntries.map(mapVoiceEntry),
     mode,
     modeVersion,
     replay: false,
@@ -255,7 +255,7 @@ async function startupEntriesForConnection(
     )
     .orderBy(asc(schema.sessionRealtimeEntries.sequence))
     .limit(SESSION_REALTIME_STARTUP_MAX_ENTRIES);
-  return rows.map(mapEntry);
+  return rows.map(mapVoiceEntry);
 }
 
 async function lockConnectionFinalizationMode(

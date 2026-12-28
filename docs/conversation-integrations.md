@@ -2,13 +2,13 @@
 
 Opengeni's provider-neutral conversation integration boundary lives in
 `packages/core/src/domain/conversation-integrations.ts`. It defines the
-normalized facts and delivery semantics that future Slack, Teams, Discord, or
-similar adapters can share without treating any provider's wire format as the
-domain model.
+normalized facts of an incoming message, without treating any provider's wire
+format as the domain model. The Teams adapter
+(`apps/api/src/integrations/teams-protocol.ts`) uses it. Slack has its own
+implementation.
 
-This is an inert foundation. It does not migrate the existing Slack
-implementation, add provider I/O, define persistence, or change the session,
-turn, API, worker, OAuth, or UI lifecycle.
+It does no provider I/O, defines no persistence, and does not change the
+session, turn, API, worker, OAuth, or UI lifecycle.
 
 ## Identities and inbound envelopes
 
@@ -23,9 +23,7 @@ The kernel derives versioned SHA-256 identities with length-framed inputs:
 - event identity binds provider + exact installation + provider event;
 - actor identity binds provider + exact installation + provider actor;
 - route identity binds provider + exact installation + conversation + optional
-  thread;
-- delivery operation identity binds provider + exact installation + the
-  caller's durable logical operation key.
+  thread.
 
 An adapter must compose a provider event value that is unique within the exact
 installation when its upstream event identifier has a narrower scope. A
@@ -55,36 +53,8 @@ not promote a conversation attachment reference itself into download authority.
 
 ## Outbound delivery
 
-`ConversationDeliveryCommand` has three operations: `post`, `update`, and
-`delete`. Before the first provider call, a future adapter must choose and
-durably retain one logical operation key. Reconstructing a command with the same
-installation and key produces the same operation identity across retries and
-process restarts.
-
-The command also carries a canonical request digest over the operation kind,
-installation, route, target message, and exact text. A durable delivery ledger
-must compare both the operation identity and request digest. Reusing one logical
-key for different request content is a conflict, not a retry.
-
-`ConversationProviderReceipt` binds a successful provider observation back to
-the exact operation identity and request digest. It retains namespaced provider
-message and optional receipt identifiers without interpreting them.
-
-Delivery outcomes intentionally distinguish whether replay is safe:
-
-| Outcome | Required next action |
-| --- | --- |
-| `not_started` | Retry the same operation identity. |
-| `retryable_failure` | Retry the same operation identity only when the adapter knows the mutation did not commit or the provider guarantees equivalent idempotency. |
-| `unknown` | Reconcile the same operation first; never blindly replay it. |
-| `permanent_failure` | Stop; do not retry. |
-| `success` | Complete with the bound provider receipt. |
-
-`conversationDeliveryNextAction` and
-`assertConversationDeliveryMayRetry` make this decision executable. In
-particular, an ambiguous timeout, interrupted connection, or incomplete
-provider response after a request may have started is `unknown`, not
-`retryable_failure`.
+Not part of this module. A delivery contract (commands, provider receipts and
+outcomes) was written here ahead of any adapter that used it, and was removed.
 
 ## Adapter obligations
 
@@ -97,17 +67,12 @@ A provider adapter built on this kernel remains responsible for:
    text;
 4. keeping provider credentials, fetch URLs, and raw attachment content outside
    the normalized envelope;
-5. choosing durable logical operation keys, recording the provider-call start
-   boundary outside this pure contract, and reconciling `unknown` outcomes;
-6. translating normalized intent into Opengeni's existing authoritative
+5. translating normalized intent into Opengeni's existing authoritative
    session/turn lifecycle rather than creating a parallel one.
 
-The exported normalizers and assertions reject non-plain objects, unknown
-fields, malformed identifiers, mismatched namespaces/installations, forged
-derived identities, non-canonical timestamps, and exceeded bounds. Canonical
-JSON helpers emit properties in a fixed order and validate the complete value
-before projection, providing deterministic wire bytes for tests, hashing, or a
-future persistence boundary.
+The exported normalizers reject non-plain objects, unknown fields, malformed
+identifiers, mismatched namespaces/installations, non-canonical timestamps, and
+exceeded bounds.
 
 ## Non-goals
 

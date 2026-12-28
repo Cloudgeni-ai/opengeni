@@ -16,6 +16,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -299,6 +300,48 @@ export const workspaceContentBlobs = pgTable(
 // Durable idempotency and outcome journal for calls made programmatically from
 // an attempt's sandbox. The active worker executes these through the exact same
 // in-memory AttemptToolEnvironment as model MCP calls.
+/** 2297: files in object storage with the answers of a chat's finished code calls. */
+export const sessionCodemodeAnswerFiles = pgTable(
+  "session_codemode_answer_files",
+  {
+    id: uuid("id").primaryKey(),
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    objectKey: text("object_key").notNull(),
+    bytes: bigint("bytes", { mode: "number" }),
+    sha256: text("sha256"),
+    answers: integer("answers").notNull().default(0),
+    answerChars: bigint("answer_chars", { mode: "number" }).notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+    /** Read back from storage and compared with every row it was written from. */
+    comparedAt: timestamp("compared_at", { withTimezone: true }),
+    /** From then on the answers are only in the file. */
+    movedAt: timestamp("moved_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    /** How long the object outlives this row, once the chat's archive has taken over. */
+    keepObjectUntil: timestamp("keep_object_until", { withTimezone: true }),
+  },
+  (table) => ({
+    session: unique("session_codemode_answer_files_session_unique").on(table.sessionId, table.id),
+    expires: index("session_codemode_answer_files_expires_idx").on(table.expiresAt),
+    keyValid: check(
+      "session_codemode_answer_files_key_check",
+      sql`octet_length(${table.objectKey}) between 1 and 1024`,
+    ),
+    comparedValid: check(
+      "session_codemode_answer_files_compared_check",
+      sql`(${table.comparedAt} is null and ${table.movedAt} is null)
+        or (${table.comparedAt} is not null and ${table.bytes} > 0
+          and ${table.sha256} ~ '^[0-9a-f]{64}$' and ${table.answers} > 0)`,
+    ),
+  }),
+);
+
 export const sessionAttemptCodemodeCalls = pgTable(
   "session_attempt_codemode_calls",
   {
@@ -350,6 +393,11 @@ export const sessionAttemptCodemodeCalls = pgTable(
     claimExpiresAt: timestamp("claim_expires_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    /** 2298: the file that also holds this answer or, once `result` is null, the
+     *  only one that does. */
+    resultFileId: uuid("result_file_id"),
+    /** 2298: when the moved answer was deleted. The rest of the row stays. */
+    resultExpiredAt: timestamp("result_expired_at", { withTimezone: true }),
   },
   (table) => ({
     catalog: foreignKey({
@@ -401,6 +449,24 @@ export const sessionAttemptCodemodeCalls = pgTable(
       or (${table.executionAttemptId} is not null and ${table.executionAttemptGeneration} is not null and ${table.executionAttemptGeneration} > 0 and ${table.executionCatalogDigest} is not null and ${table.executionCatalogDigest} ~ '^[0-9a-f]{64}$')
     ) and (${table.approvalRequestId} is null or (${table.durableApproval} and ${table.effectDigest} is not null and ${table.effectDigest} ~ '^[0-9a-f]{64}$'))`,
     ),
+    resultFile: foreignKey({
+      name: "session_attempt_codemode_calls_result_file_fk",
+      columns: [table.sessionId, table.resultFileId],
+      foreignColumns: [sessionCodemodeAnswerFiles.sessionId, sessionCodemodeAnswerFiles.id],
+    }),
+    resultFileLink: index("session_attempt_codemode_calls_result_file_idx")
+      .on(table.sessionId, table.resultFileId)
+      .where(sql`${table.resultFileId} is not null`),
+    // Answers that can be stored once their turn has ended, oldest first (2299).
+    answersToStore: index("session_attempt_codemode_calls_answers_to_store_idx")
+      .on(table.completedAt)
+      .where(
+        sql`${table.state} = 'completed' and ${table.result} is not null and ${table.resultFileId} is null`,
+      ),
+    // Followed when a chat is deleted (2191-2201).
+    approvalRequestLink: index("session_attempt_codemode_calls_approval_request_fk_idx")
+      .on(table.approvalRequestId)
+      .where(sql`${table.approvalRequestId} is not null`),
     sessionTurn: index("session_attempt_codemode_calls_session_turn_idx").on(
       table.workspaceId,
       table.sessionId,
@@ -470,7 +536,8 @@ export const sessionAttemptCodemodeCalls = pgTable(
         and ${table.executionStartedAt} is not null
         and ${table.claimExpiresAt} is not null
         and ${table.completedAt} is not null
-        and ${table.result} is not null
+        and (${table.result} is not null or ${table.resultFileId} is not null
+          or ${table.resultExpiredAt} is not null)
         and ${table.errorCode} is null
         and ${table.errorMessage} is null
       ) or (

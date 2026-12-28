@@ -44,7 +44,6 @@ export {
   type OnePasswordSdk,
   type OnePasswordSdkClient,
 } from "./sdk";
-export { itemTypeForCategory, categoryForItemType } from "./mapping";
 export {
   ONEPASSWORD_FAKE_VAULT_IDS,
   resetOnePasswordFakeProvidersForTests,

@@ -34,6 +34,8 @@ export function oauthCallbackReasonMessage(reason: string | null): string | null
     case "access_denied":
     case "provider_denied":
       return `You cancelled at the provider, so nothing was connected.${RETRY}`;
+    case "insufficient_scope":
+      return "Not every permission was allowed on the sign-in page, so nothing was connected. Try again and tick them all.";
     case "provider_error":
       return `The provider didn't approve the connection.${RETRY}`;
     case "admin_consent_required":

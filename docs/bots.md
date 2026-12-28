@@ -59,7 +59,8 @@ project's menu, the same dialog as a chat's **Edit profile…**. Agents set them
 with `project_create` and `project_update`.
 
 The avatar lives on the `channels` row (migration `1100_project_avatar.sql`)
-and goes through `POST`/`PATCH /v1/workspaces/:workspaceId/channels`. Changing a
+and goes through `POST /v1/workspaces/:workspaceId/channels` and
+`PATCH /v1/workspaces/:workspaceId/channels/:channelId`. Changing a
 project's profile needs the same permission as renaming it
 (`sessions:create`). Projects are shared with the whole workspace, so an image
 avatar must be one everyone in the workspace can open, as in a shared chat.

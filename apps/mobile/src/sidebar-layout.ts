@@ -10,6 +10,7 @@ import {
 import type {
   ResolvedSidebarChild,
   ResolvedSidebarItem,
+  SessionAvatar,
   SidebarLayoutResponse,
 } from "@opengeni/sdk";
 
@@ -29,6 +30,8 @@ export type SidebarMenuRow =
       path: string | null;
       label: string;
       icon?: SidebarItemIcon;
+      /** The app's own icon, shown when the link has none. */
+      avatar?: SessionAvatar;
     }
   | { key: string; kind: "link"; url: string; label: string; icon?: SidebarItemIcon }
   | {
@@ -84,7 +87,14 @@ function iconOf(item: { icon?: string | undefined }): { icon?: SidebarItemIcon }
   return isSidebarItemIcon(item.icon) ? { icon: item.icon } : {};
 }
 
-function childRows(item: ResolvedSidebarChild): SidebarMenuRow[] {
+type AppAvatars = ReadonlyMap<string, SessionAvatar>;
+
+function avatarOf(avatars: AppAvatars, appId: string): { avatar?: SessionAvatar } {
+  const avatar = avatars.get(appId.toLowerCase());
+  return avatar ? { avatar } : {};
+}
+
+function childRows(item: ResolvedSidebarChild, avatars: AppAvatars): SidebarMenuRow[] {
   switch (item.type) {
     case "app":
       return [
@@ -95,6 +105,7 @@ function childRows(item: ResolvedSidebarChild): SidebarMenuRow[] {
           path: item.path,
           label: item.label,
           ...iconOf(item),
+          ...avatarOf(avatars, item.appId),
         },
       ];
     case "link":
@@ -121,6 +132,7 @@ function childRows(item: ResolvedSidebarChild): SidebarMenuRow[] {
           appId: app.appId,
           path: null,
           label: app.title,
+          ...avatarOf(avatars, app.appId),
         }));
     default:
       return [];
@@ -130,7 +142,13 @@ function childRows(item: ResolvedSidebarChild): SidebarMenuRow[] {
 /** The layout as the side menu's sections, in order. Empty ones are left out. */
 export function sidebarMenuSections(
   items: readonly ResolvedSidebarItem[] | null | undefined,
+  apps?: SidebarLayoutResponse["apps"],
 ): SidebarMenuSection[] {
+  const avatars: AppAvatars = new Map(
+    (apps ?? []).flatMap((app) =>
+      app.avatar ? [[app.appId.toLowerCase(), app.avatar] as const] : [],
+    ),
+  );
   const sections: SidebarMenuSection[] = [];
   let loose: SidebarMenuSection | null = null;
   for (const item of sidebarItemsShown(items ?? [])) {
@@ -140,11 +158,12 @@ export function sidebarMenuSections(
         loose = { key: `links/${item.id}`, heading: null, rows: [] };
         sections.push(loose);
       }
-      loose.rows.push(...childRows(item));
+      loose.rows.push(...childRows(item, avatars));
       continue;
     }
     loose = null;
-    const rows = item.type === "group" ? item.items.flatMap(childRows) : childRows(item);
+    const children = item.type === "group" ? item.items : [item];
+    const rows = children.flatMap((child) => childRows(child, avatars));
     if (rows.length)
       sections.push({
         key: item.id,
