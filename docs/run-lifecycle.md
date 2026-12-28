@@ -743,6 +743,30 @@ disconnected peer is never deferred. It asks a GPT-Live session to close first,
 for its last words. Over a path that is gone the session can't confirm that, so
 recovery waits for it once, at most five seconds.
 
+A session can also die while the browser still reports a healthy connection,
+because the provider's network end goes on answering. GPT-Live and Codex Live
+send sound all the time, silence included, so the call counts the packets that
+arrive. When none has arrived for five seconds the session is given up: it isn't
+waited for, later news of its connection changes nothing, and the call
+reconnects like after any other loss. That takes steady sound first, and says
+nothing on GPT-Live standby, on a transport that doesn't send all the time,
+where packets aren't counted, or for time in which the page or app was asleep.
+If a session that was given up confirms its close after all, it was alive, and
+the rule is off for the rest of the call. So it is after two sessions within a
+minute on a transport that can't confirm a close.
+
+The first reconnect is immediate. When the new session is lost before it has
+lasted a minute, the next waits 10, then 20, then 30 seconds, because every
+accepted start uses one of the few a minute that all callers share. The waits
+start over once a session has lasted a minute. Until one has, a call that lacks
+a working session for three minutes in all ends and says that the voice service
+couldn't be reached. The time of a session that works for 15 seconds or more
+doesn't count, and when it is lost the call goes on for at least as long as it
+worked, so a short drop doesn't end it. A refusal as busy keeps its own waits and
+limit.
+On the server the lost connection stays open until its successor is activated,
+so the reconnects start no extra minutes, however many there are.
+
 A GPT-Live session gives its last words only when it is closed, so it is closed
 once its planned replacement is accepted, not before. The replacement connects
 without the microphone while the call goes on in the old session, and waits up

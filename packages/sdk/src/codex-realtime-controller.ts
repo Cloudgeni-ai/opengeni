@@ -54,7 +54,11 @@ import {
   REPLACEMENT_STANDBY_MS,
   ROTATION_QUIET_POLL_MS,
   ROTATION_QUIET_SETTLE_MS,
+  NO_SESSION_LIMIT_MS,
+  SESSION_LASTED_MS,
+  SESSION_WORKED_MS,
   busyRetryDelayMs,
+  diedSessionDelayMs,
   positiveDuration,
   validateReconnectBackoff,
 } from "./codex-realtime-controller/timing";
@@ -124,6 +128,12 @@ export type {
   RealtimeControllerTransportStarter,
   CodexRealtimeController,
 } from "./codex-realtime-controller/types";
+
+/** Codex Live sends sound all the time, also when nobody speaks and while muted. */
+const startCodexLive: typeof startCodexRealtimeWebrtc = async (input) => ({
+  ...(await startCodexRealtimeWebrtc(input)),
+  sendsContinuously: () => true,
+});
 
 const AUDIO_FLOW_MESSAGES: Record<RealtimeAudioFlowIssue, string> = {
   no_input_audio:
@@ -264,6 +274,19 @@ export function createCodexRealtimeController(
   // The voice service refusing this call as busy: since when, and how many
   // times in a row. Null whenever the last failure was another one.
   let busy: { since: number; refusals: number } | null = null;
+  // The call lacks a session that lasts: when it ends unless one works, how
+  // many have died in a row, and the microphone failure that holds it up now,
+  // if any.
+  let trouble: {
+    endsAt: number;
+    deaths: number;
+    microphone: CodexRealtimeMicrophoneError | null;
+  } | null = null;
+  let troubleTimer: unknown = null;
+  // The end of a session's sound turned out to say nothing in this call: one
+  // that was given up for it was still there. The connection's state decides.
+  let soundMisleads = false;
+  let gaveUpAt: number | null = null;
   // Whether this mode ever reached a live provider connection. A definitive
   // failure before that ends the mode instead of leaving an empty call open.
   let connectedInMode = false;
@@ -604,12 +627,88 @@ export function createCodexRealtimeController(
     }
   };
 
+  const clearTrouble = (): void => {
+    if (troubleTimer !== null) unscheduleTimeout(troubleTimer);
+    troubleTimer = null;
+    trouble = null;
+  };
+
+  /** The call has no working session now. It ends if that goes on too long. */
+  const inTrouble = (): NonNullable<typeof trouble> => {
+    const at = now().getTime();
+    const current = (trouble ??= {
+      endsAt: at + NO_SESSION_LIMIT_MS,
+      deaths: 0,
+      microphone: null,
+    });
+    if (troubleTimer === null) {
+      troubleTimer = scheduleTimeout(
+        () => {
+          troubleTimer = null;
+          const why = trouble?.microphone;
+          if (closed || recoveryTerminal || !trouble || !owner) return;
+          // The loss of the session in use starts this again.
+          if (active && (!active.lost || active.connected())) return;
+          // A busy service has its own limit, and says how long to wait.
+          if (state.busyRetry) return;
+          void endAfterFailure(
+            why ? microphoneFailureMessage(why) : "The voice service couldn't be reached.",
+            why ? { microphone: why.code } : { failureCode: "provider_error" },
+          );
+        },
+        Math.max(current.endsAt - at, 0),
+      );
+    }
+    return current;
+  };
+
+  const lasted = (runtime: ConnectionRuntime): boolean =>
+    now().getTime() - runtime.activatedAt >= SESSION_LASTED_MS;
+
+  /**
+   * The session in use worked until now. If it had lasted, earlier trouble is
+   * over. Otherwise its time doesn't count towards the limit, and the call has
+   * at least as long again, so a short drop doesn't end a call that worked.
+   */
+  const worked = (runtime: ConnectionRuntime): void => {
+    if (lasted(runtime)) return clearTrouble();
+    const at = now().getTime();
+    const time = at - runtime.worksSince;
+    if (!trouble || time < SESSION_WORKED_MS) return;
+    if (troubleTimer !== null) unscheduleTimeout(troubleTimer);
+    troubleTimer = null;
+    trouble.endsAt = Math.max(trouble.endsAt, at) + time;
+  };
+
+  /** The session in use no longer works. */
+  const markLost = (runtime: ConnectionRuntime): boolean => {
+    if (runtime.lost) return false;
+    runtime.lost = true;
+    worked(runtime);
+    return true;
+  };
+
+  const healed = (runtime: ConnectionRuntime): void => {
+    if (!runtime.lost) return;
+    runtime.lost = false;
+    runtime.worksSince = now().getTime();
+  };
+
+  /** It broke or died. Returns how long to wait before the next, if longer than usual. */
+  const sessionLost = (runtime: ConnectionRuntime): number | undefined => {
+    if (markLost(runtime)) inTrouble().deaths += 1;
+    return diedSessionDelayMs(trouble?.deaths ?? 0);
+  };
+
   const closeBrowserResources = (releaseMedia = true): void => {
     preparation?.abort.abort(domException("Realtime preparation retired", "AbortError"));
     preparation = null;
     retire(startupMicrophone, "Realtime startup ended");
     startupMicrophone = null;
     stopTimers();
+    clearTrouble();
+    soundMisleads = false;
+    gaveUpAt = null;
     retire(pendingAbort, "Codex realtime browser owner closed");
     pendingAbort = null;
     pendingGeneration = null;
@@ -808,6 +907,7 @@ export function createCodexRealtimeController(
   const startAudioFlow = (
     targetGeneration: number,
     transport: CodexRealtimeWebrtcSession,
+    onStopped: () => void,
   ): RealtimeAudioFlowWatch | null => {
     const peerConnection = transport.peerConnection as RTCPeerConnection | null | undefined;
     if (!peerConnection || typeof peerConnection.getStats !== "function") return null;
@@ -817,6 +917,8 @@ export function createCodexRealtimeController(
       // Blocked playback already has its own diagnostic and remedy.
       outputMuted: () => state.outputMuted || state.audibleOutput === "blocked",
       onIssue: (issue) => onAudioFlowIssue(targetGeneration, issue),
+      sendsContinuously: () => !soundMisleads && (transport.sendsContinuously?.() ?? false),
+      onStopped,
       now: () => now().getTime(),
       setInterval: scheduleInterval,
       clearInterval: unscheduleInterval,
@@ -924,6 +1026,12 @@ export function createCodexRealtimeController(
       busy = null;
       if (state.busyRetry) publish({ busyRetry: null });
     }
+    const microphoneError = error instanceof CodexRealtimeMicrophoneError ? error : null;
+    if (!active?.connected()) {
+      // Closed for its replacement, or gone meanwhile.
+      if (active) markLost(active);
+      inTrouble().microphone = microphoneError;
+    }
     if (error instanceof CodexRealtimeMicrophoneError) {
       if (error.code !== "track_ended" && !connectedInMode) {
         // No conversation exists yet: end the call and say how to fix the
@@ -968,6 +1076,7 @@ export function createCodexRealtimeController(
           stopTimers();
           if (!active) releaseMicrophone();
           recoveryTerminal = true;
+          clearTrouble();
           publish({
             status: "error",
             diagnostic: diagnostic("negotiation_failure", safeError(reconcileError), false),
@@ -984,6 +1093,7 @@ export function createCodexRealtimeController(
       stopTimers();
       if (!active) releaseMicrophone();
       recoveryTerminal = true;
+      clearTrouble();
       publish({
         status: "error",
         diagnostic: diagnostic("negotiation_failure", message, false),
@@ -1041,6 +1151,15 @@ export function createCodexRealtimeController(
   // service was too busy for, or one beside a session that stays in use): the
   // call simply goes on, and the replacement is tried later.
   const postponeReplacement = (retryAfterMs: number | null): void => {
+    goOnInSession(
+      Math.min(
+        retryAfterMs ?? BUSY_RETRY_WAITS_MS.at(-1)!,
+        DEFAULT_CONNECTION_ROTATION_MAX_DEFERRAL_MS,
+      ),
+    );
+  };
+
+  const goOnInSession = (rotateAfterMs?: number): void => {
     reconnectAttempt = 0;
     publish({
       status: "active",
@@ -1049,12 +1168,7 @@ export function createCodexRealtimeController(
       error: null,
       failureCode: null,
     });
-    startTimers(
-      Math.min(
-        retryAfterMs ?? BUSY_RETRY_WAITS_MS.at(-1)!,
-        DEFAULT_CONNECTION_ROTATION_MAX_DEFERRAL_MS,
-      ),
-    );
+    startTimers(rotateAfterMs);
   };
 
   const onBridgeFatal = (
@@ -1064,6 +1178,7 @@ export function createCodexRealtimeController(
   ): void => {
     const current = active;
     if (closed || !current || current.generation !== targetGeneration) return;
+    const wait = sessionLost(current);
     active = null;
     current.audioFlow?.stop();
     failedBridge.close();
@@ -1075,7 +1190,7 @@ export function createCodexRealtimeController(
       diagnostic: diagnostic("negotiation_failure", fatal.message, true, targetGeneration),
       error: fatal.message,
     });
-    scheduleRecovery("reconnect", false, 0);
+    scheduleRecovery("reconnect", false, wait ?? 0);
   };
 
   const onConnectionHealth = (
@@ -1093,31 +1208,43 @@ export function createCodexRealtimeController(
       // takes over as soon as it can; until then nobody hears the person.
       if (handover.switching) return;
       const message = "Recovering the realtime provider connection";
-      if (!active.connected())
+      if (!active.connected()) {
+        sessionLost(active);
         publish({
           status: "recovering",
           diagnostic: diagnostic("reconnect", message, true),
           error: message,
         });
-      else if (state.status === "recovering")
-        publish({ status: "active", diagnostic: null, error: null });
+      } else {
+        healed(active);
+        if (state.status === "recovering")
+          publish({ status: "active", diagnostic: null, error: null });
+      }
       return;
     }
     if (health !== "connected") {
-      scheduleRecovery("reconnect", false);
+      // Its replacement may already be on the way, as for a new microphone.
+      scheduleRecovery("reconnect", false, connectionTask ? undefined : sessionLost(active));
       return;
     }
-    // A short drop healed while a busy service made its replacement wait.
+    // A short drop healed while the replacement had to wait, for a busy service
+    // or because sessions keep dying.
+    const waits = Boolean(state.busyRetry) || (trouble?.deaths ?? 0) > 1;
     if (
       reconnectTimer !== null &&
-      state.busyRetry &&
+      waits &&
       active.connected() &&
       codexRealtimeMicrophoneHealthy(microphone)
     ) {
-      const { retryAt } = state.busyRetry;
+      const busyRetry = state.busyRetry;
       unscheduleTimeout(reconnectTimer);
       reconnectTimer = null;
-      postponeReplacement(retryAt === null ? null : Math.max(retryAt - now().getTime(), 0));
+      healed(active);
+      if (!busyRetry) goOnInSession();
+      else
+        postponeReplacement(
+          busyRetry.retryAt === null ? null : Math.max(busyRetry.retryAt - now().getTime(), 0),
+        );
     }
   };
 
@@ -1264,9 +1391,11 @@ export function createCodexRealtimeController(
     if (!speaking) playFromReplacement();
     // Without a confirmation, what has arrived is all there is to keep: the new
     // session is in use already, so the call doesn't wait for more.
-    const closing = from.transport.drain?.().catch(() => {
-      from.closeUnconfirmed = true;
-    });
+    const closing = from.closeUnconfirmed
+      ? null
+      : from.transport.drain?.().catch(() => {
+          from.closeUnconfirmed = true;
+        });
     if (closing) await abortable(closing, signal);
     check();
     if (speaking) playFromReplacement();
@@ -1361,6 +1490,8 @@ export function createCodexRealtimeController(
     // Updates sent to this connection only count as delivered while its
     // transport reports a healthy path.
     let transportHealth: CodexRealtimeConnectionHealth = "connected";
+    // The session behind the path has died, whatever the path still reports.
+    let sessionDied = false;
     try {
       // Persist a fragment provider's tail before the replacement broker reads
       // its startup history, while the old connection still owns the ledger.
@@ -1438,6 +1569,7 @@ export function createCodexRealtimeController(
           onAudibleOutput(targetGeneration, next),
         onMicrophoneEnded: () => onMicrophoneEnded(targetGeneration),
         onConnectionHealth: (health: CodexRealtimeConnectionHealth) => {
+          if (sessionDied) return;
           transportHealth = health;
           onConnectionHealth(targetGeneration, health);
         },
@@ -1455,7 +1587,7 @@ export function createCodexRealtimeController(
                 throw error;
               })
             : starting)
-        : await startCodexRealtimeWebrtc({
+        : await startCodexLive({
             ...commonTransportInput,
             remoteAudio: remoteAudio(),
             activateRemoteAudio: false,
@@ -1633,9 +1765,35 @@ export function createCodexRealtimeController(
         },
         callClockMs: () => recorder?.clockMs() ?? null,
       });
-      audioFlow = startAudioFlow(targetGeneration, connected);
+      audioFlow = startAudioFlow(targetGeneration, connected, () => {
+        if (active?.generation !== targetGeneration || transportHealth !== "connected") return;
+        const at = now().getTime();
+        if (!connected.drain && gaveUpAt !== null && at - gaveUpAt < SESSION_LASTED_MS) {
+          // Nothing can confirm that such a session was dead, and two so close
+          // together are more likely alive and quiet.
+          soundMisleads = true;
+          return;
+        }
+        gaveUpAt = at;
+        sessionDied = true;
+        // Asked to close in case it is there after all. Nothing waits for the
+        // answer, but if one comes, silence doesn't mean that a session is dead.
+        active.closeUnconfirmed = true;
+        void connected.drain?.().then(
+          () => {
+            if (inUse(record)) soundMisleads = true;
+          },
+          () => undefined,
+        );
+        transportHealth = "failed";
+        onConnectionHealth(targetGeneration, "failed");
+      });
+      if (previous && !previous.lost) worked(previous);
       active = {
         generation: targetGeneration,
+        activatedAt: now().getTime(),
+        worksSince: now().getTime(),
+        lost: false,
         transport: connected,
         bridge,
         audioFlow,
@@ -1866,6 +2024,12 @@ export function createCodexRealtimeController(
     }
     if (reconnectTimer !== null) unscheduleTimeout(reconnectTimer);
     reconnectTimer = null;
+    if (trouble) {
+      // Somebody is there: the call gets its full time again.
+      const { deaths } = trouble;
+      clearTrouble();
+      inTrouble().deaths = deaths;
+    }
     const replace = !codexRealtimeMicrophoneHealthy(microphone);
     scheduleRecovery(replace ? "microphone" : "manual", replace, 0);
   };

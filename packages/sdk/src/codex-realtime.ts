@@ -140,6 +140,12 @@ export type CodexRealtimeWebrtcSession = {
   /** Gracefully finish provider output before sealing the durable ledger. */
   drain?(): Promise<void>;
   /**
+   * Whether the provider sends sound all the time just now, silence included,
+   * so that a call whose sound stops arriving has died. Transports that don't
+   * know leave it out, and the connection's own state decides alone.
+   */
+  sendsContinuously?(): boolean;
+  /**
    * Whether reply audio the transport buffered itself is still playing. Only
    * transports that play buffered audio after the provider finished a turn
    * implement it; a planned rotation waits until it is false.

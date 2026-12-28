@@ -65,6 +65,9 @@ export class Live {
   attachFails = false;
   /** Nothing is played from it. */
   muted = true;
+  private streaming = true;
+  private packets = 0;
+  private countedAt = Date.now();
   readonly events: EventTarget & { readyState: string };
   readonly peer: RTCPeerConnection;
   private at = 0;
@@ -110,10 +113,23 @@ export class Live {
       },
       setRemoteDescription: async () => undefined,
       close: () => (this.closed = true),
+      getStats: async () => {
+        this.streams = this.streaming;
+        return new Map([
+          ["in", { type: "inbound-rtp", kind: "audio", packetsReceived: this.packets }],
+        ]);
+      },
     });
     this.peer = this.target as unknown as RTCPeerConnection;
   }
 
+  /** Whether its sound arrives, 50 packets a second, silence included. */
+  set streams(on: boolean) {
+    const at = Date.now();
+    if (this.streaming) this.packets += Math.floor((at - this.countedAt) / 20);
+    this.countedAt = at;
+    this.streaming = on;
+  }
   emit(value: unknown): void {
     this.events.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(value) }));
   }
@@ -132,14 +148,24 @@ export class Live {
       end_ms: this.at + 50,
     });
   }
+  heals(): void {
+    this.target.connectionState = this.target.iceConnectionState = "connected";
+    this.target.dispatchEvent(new Event("connectionstatechange"));
+  }
   end(): void {
     for (const [role, text] of this.lastWords) this.say(role === "user" ? "input" : "output", text);
+    this.streams = false;
     this.emit({ type: "session.closed" });
   }
   /** The network path is lost for good; the browser leaves the channel open. */
   dies(): void {
     this.dead = true;
     this.breaks();
+  }
+  /** The session behind the path is gone, which the browser doesn't notice. */
+  fallsSilent(): void {
+    this.dead = true;
+    this.streams = false;
   }
   breaks(): void {
     this.target.connectionState = this.target.iceConnectionState = "failed";
@@ -179,7 +205,11 @@ export function call(...answers: Answer[]) {
   let mode = null as unknown as SessionRealtimeMode;
   let calls = 0;
   /** Our server: reached, refusing connections, or never answering. */
-  const voice = { drains: true, heedsAbort: true };
+  const voice: {
+    drains: boolean;
+    heedsAbort: boolean;
+    after: { ms: number; happens(live: Live): void } | null;
+  } = { drains: true, heedsAbort: true, after: null };
   const network: { api: "up" | "down" | "silent" } = { api: "up" };
   const reach = async (): Promise<void> => {
     if (network.api === "down") throw new TypeError("Failed to fetch");
@@ -213,6 +243,8 @@ export function call(...answers: Answer[]) {
     startTransport: async (input) => {
       const live = new Live();
       lives.push(live);
+      const after = voice.after;
+      if (after) setTimeout(() => after.happens(live), after.ms);
       const session = await createAzureLiveTransportStarter({
         createPeerConnection: () => live.peer,
         remoteAudio: {
@@ -343,7 +375,8 @@ export function call(...answers: Answer[]) {
     network,
     /**
      * Whether the voice is asked to close and confirms it, as only GPT-Live is,
-     * and whether it closes when its connection is aborted, as ours do.
+     * whether it closes when its connection is aborted, as ours do, and what
+     * happens to every new session after a while.
      */
     voice,
     statuses,

@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useSt
 /**
  * States of controls inside the composer footer that change how the rest of
  * the footer lays out (voice capture, a saved recording or voice error, a
- * failed live-voice start, a call that waits for a busy service).
+ * failed live-voice start, a call that waits for a busy service or reconnects).
  *
  * The footer element carries each active state as a `data-footer-*` attribute, so the
  * stylesheet can react with plain attribute selectors. Using

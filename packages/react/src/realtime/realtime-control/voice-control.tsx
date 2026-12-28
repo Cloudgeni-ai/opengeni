@@ -56,6 +56,9 @@ import {
   voiceSettingsErrorText,
 } from "./voice-menus";
 
+/** How long a call reconnects before it says so in words. */
+const RECONNECTING_TEXT_DELAY_MS = 2_000;
+
 export function RealtimeVoiceControl(props: {
   snapshot: SessionRealtimeControllerSnapshot;
   canStart: boolean;
@@ -276,8 +279,24 @@ export function RealtimeVoiceControl(props: {
   useEffect(() => {
     if (!startFailed) setFailureDismissed(false);
   }, [startFailed]);
-  useComposerFooterSignal("realtime-attention", busy || (startFailed && !failureDismissed));
-  useComposerFooterSignal("realtime-busy", busy);
+  // Planned replacements are over within a moment; a call that is really
+  // reconnecting says so in words, not only by its spinner.
+  const reconnecting = modeOwned && !audioBlocked && status.phase === "reconnecting";
+  const [reconnectingShown, setReconnectingShown] = useState(false);
+  useEffect(() => {
+    if (!reconnecting) return;
+    const timer = window.setTimeout(() => setReconnectingShown(true), RECONNECTING_TEXT_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setReconnectingShown(false);
+    };
+  }, [reconnecting]);
+  const showReconnecting = reconnecting && reconnectingShown;
+  useComposerFooterSignal(
+    "realtime-attention",
+    busy || showReconnecting || (startFailed && !failureDismissed),
+  );
+  useComposerFooterSignal("realtime-busy", busy || showReconnecting);
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!startFailed) return;
@@ -320,6 +339,7 @@ export function RealtimeVoiceControl(props: {
       data-picker-side={props.menuSide ?? "top"}
       data-model-menu={modelMenu}
       data-call-open={modeOwned ? "" : undefined}
+      data-reconnecting={showReconnecting ? "" : undefined}
       className={cn(
         "og-realtime-control inline-flex shrink-0 items-center",
         // The call's own controls (mutes and End call) sit together in one
@@ -361,7 +381,7 @@ export function RealtimeVoiceControl(props: {
                   },
                 })}
             className={cn(
-              "inline-flex shrink-0 items-center overflow-hidden",
+              "og-realtime-mutes inline-flex shrink-0 items-center overflow-hidden",
               props.muteControlsClassName,
             )}
           >
@@ -472,6 +492,16 @@ export function RealtimeVoiceControl(props: {
             </span>{" "}
             <span className="shrink-0">{busyText.action}</span>
           </span>
+        </span>
+      ) : null}
+      {showReconnecting ? (
+        // The status region below reads it out.
+        <span
+          data-realtime-attention=""
+          data-testid="realtime-reconnecting"
+          className="mr-1 inline-flex min-w-0 items-center justify-end pl-1.5 text-right text-og-xs font-medium leading-tight text-og-status-waiting"
+        >
+          <span className="truncate">{status.label}</span>
         </span>
       ) : null}
       {startFailed && !failureDismissed ? (

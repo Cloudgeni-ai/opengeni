@@ -246,6 +246,20 @@
     flex-shrink: 0;
   }
 
+  /* As on a small screen: mute and idle dictation make room for the words. */
+  [data-og-responsive-basis="container"]
+    .og-composer-footer
+    .og-realtime-control[data-reconnecting]
+    .og-realtime-mutes,
+  [data-og-responsive-basis="container"]
+    .og-composer-footer[data-footer-realtime-busy]
+    [data-transcription-status]:not(
+      [data-transcription-capturing],
+      [data-transcription-attention]
+    ) {
+    display: none;
+  }
+
   [data-og-responsive-basis="container"]
     .og-composer-footer
     [data-realtime-attention]

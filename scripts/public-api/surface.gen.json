@@ -50784,6 +50784,7 @@
       "readyState",
       "removeEventListener",
       "send",
+      "sendsContinuously",
       "transcriptPending"
     ],
     "BrowserAccountsApiError": [

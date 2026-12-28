@@ -883,8 +883,14 @@
     -webkit-line-clamp: 3;
   }
 
-  /* A call that waits for a busy service has the microphone; idle dictation
-     gives its room to the reason and the time left. */
+  /* While a call says that it is reconnecting, nobody hears either side: the
+     mute buttons give their room to the words. */
+  .og-composer-footer .og-realtime-control[data-reconnecting] .og-realtime-mutes {
+    display: none;
+  }
+
+  /* A call that waits for a busy service or reconnects has the microphone; idle
+     dictation gives its room to the reason and the time left. */
   .og-composer-footer[data-footer-realtime-busy]
     [data-transcription-status]:not(
       [data-transcription-capturing],
