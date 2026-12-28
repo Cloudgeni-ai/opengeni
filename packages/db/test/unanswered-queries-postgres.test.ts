@@ -176,6 +176,14 @@ async function withNetwork(
   }
 }
 
+/** Let a first check find that PostgreSQL itself is there. */
+async function confirm({ sql, counted }: { sql: esm.Sql; counted: string[] }) {
+  await sql`select pg_sleep(0.8)`;
+  await until("it is counted", () => counted.length === 1);
+  expect(counted).toEqual(["still_running"]);
+  counted.length = 0;
+}
+
 /** How a query ends, without failing the test when the pool closes under it. */
 const outcomeOf = (query: PromiseLike<unknown>) => {
   const seen = { settled: false };
@@ -284,14 +292,15 @@ describe("the check itself", () => {
 
   test('ends and counts "unknown" when the server closes it, then recovers', async () => {
     await withNetwork(async (network, { pool, checks }) => {
-      const { sql, counted } = pool(network.url);
-      await sql`select 1`;
+      const watched = pool(network.url);
+      const { sql, counted } = watched;
+      await confirm(watched);
       network.links[0]!.silence();
       network.accept = "close";
       const lost = outcomeOf(sql`select 1`);
       await until("it is counted", () => counted.length === 1);
       expect(counted).toEqual(["unknown"]);
-      await until("it asked again", () => checks.started >= 3);
+      await until("it asked again", () => checks.started >= 4);
       expect(checks.most).toBe(1);
       await until("the check has ended", () => checks.now === 0);
       // One connection per check: the driver may not try again by itself.
@@ -306,8 +315,10 @@ describe("the check itself", () => {
 
   test("keeps the one whose login gets no answer, and opens no other until it closes", async () => {
     await withNetwork(async (network, { pool, monitor, checks }) => {
-      const { sql, counted } = pool(network.url);
-      await sql`select 1`;
+      const watched = pool(network.url);
+      const { sql, counted } = watched;
+      await confirm(watched);
+      const before = checks.started;
       network.links[0]!.silence();
       network.accept = "silence";
       const lost = [outcomeOf(sql`select 1`)];
@@ -318,23 +329,30 @@ describe("the check itself", () => {
       await until("the other is counted", () => counted.length === 2);
       await pause(1_500);
       expect(counted).toEqual(["unknown", "unknown"]);
-      expect(checks.started).toBe(1);
+      expect(checks.started).toBe(before + 1);
       expect(network.open()).toHaveLength(3);
       expect(monitor.state().checking).toBe(true);
 
-      network.links[1]!.cut();
+      network.open()[1]!.cut();
       await until("the server is asked", () => counted.length === 4);
       expect([...counted].sort()).toEqual(["gone", "still_running", "unknown", "unknown"]);
       expect(lost[0]!.settled).toBe(false);
     });
   }, 30_000);
 
-  for (const query of ["", "?sslmode=require", "?sslmode=require&sslnegotiation=direct"]) {
-    test(`says that its connection is still open when the login hangs (${query || "plain"})`, async () => {
+  for (const [silent, query, greeting] of [
+    ["its login", "", undefined],
+    ["its login over TLS", "?sslmode=require", undefined],
+    ["its login over direct TLS", "?sslmode=require&sslnegotiation=direct", undefined],
+    // Login accepted, a process id, ready for a query.
+    ["its question", "", "520000000800000000" + "4b0000000c0000000100000002" + "5a0000000549"],
+  ] as const) {
+    test(`takes no longer than its time when ${silent} gets no answer, and says what is open`, async () => {
       const sockets: net.Socket[] = [];
       const server = net.createServer((socket) => {
         sockets.push(socket);
         socket.on("error", () => {}).resume();
+        if (greeting) socket.once("data", () => socket.write(Buffer.from(greeting, "hex")));
       });
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
       const { port } = server.address() as AddressInfo;
@@ -423,6 +441,26 @@ test("behind a real PgBouncer it stops after one look and counts nothing", async
     expect([first.counted, second.counted]).toEqual([[], []]);
     expect([...first.stopped, ...second.stopped]).toEqual(["pooler"]);
     expect(monitor.state()).toMatchObject({ pools: 0, timer: false });
+  } finally {
+    await close();
+    await pooler.close();
+  }
+}, 120_000);
+
+test("behind a PgBouncer too busy to answer it counts nothing and says so once", async () => {
+  const pooler = await startTestPooler(shared.appUrl, { OPENGENI_POOLER_POOL_SIZE: "1" });
+  const { pool, checks, close } = startMonitor();
+  try {
+    const url = new URL(shared.appUrl);
+    url.host = `127.0.0.1:${pooler.port}`;
+    const { sql, counted, stopped } = pool(url.href, { max: 20 });
+    for (let query = 0; query < 20; query += 1) void outcomeOf(sql`select pg_sleep(4)`);
+    await until("a check got no answer", () => stopped.length > 0);
+    expect(stopped).toEqual(["unconfirmed"]);
+    await pause(1_500);
+    expect(counted).toEqual([]);
+    expect(stopped).toEqual(["unconfirmed"]);
+    expect(checks.most).toBe(1);
   } finally {
     await close();
     await pooler.close();

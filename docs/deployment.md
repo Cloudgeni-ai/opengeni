@@ -5187,7 +5187,9 @@ counts as `gone`.
 - **Poolers:** behind PgBouncer or another pooler PostgreSQL's process ids can't
   be trusted, so the check stops and logs `Unanswered database queries are not
   checked` once. It also stops when `OPENGENI_DATABASE_PREPARED_STATEMENTS` is
-  `false`. The counters then stay where they are.
+  `false`. The counters then stay where they are. A pooler can also be too busy
+  to answer the check, so nothing counts until one check has reached PostgreSQL
+  directly; the log says once that it is `not counted yet`.
 - **Load balancers:** a TCP load balancer in front of several PostgreSQL servers
   can send the check to another server than the query's. Leave it off there.
 - **Not covered:** readiness and `LISTEN` connections, the API's managed-auth

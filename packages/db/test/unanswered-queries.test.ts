@@ -61,6 +61,15 @@ function harness() {
         for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
       }
     },
+    /** A check that finds PostgreSQL itself at the pool's URL. */
+    async confirm(watched: { waiting: Waiting[]; counted: string[] }) {
+      watched.waiting = [waitingOn(99)];
+      await this.pass(35 * SECOND);
+      expect(watched.counted).toEqual(["still_running"]);
+      watched.waiting = [];
+      await this.pass(30 * SECOND);
+      watched.counted.length = asked.length = 0;
+    },
     pool(over: Partial<WatchedPool> = {}) {
       const counted: string[] = [];
       const stopped: string[] = [];
@@ -142,13 +151,16 @@ describe("when PostgreSQL is asked", () => {
   });
 
   test("not again before the last check's connection has closed", async () => {
-    const { monitor, pool, pass, asked, replyWith } = harness();
+    const started = harness();
+    const { monitor, pool, pass, asked, replyWith } = started;
+    const [first, second] = [pool(), pool({ databaseUrl: "postgres://db.example/other" })];
+    await started.confirm(first);
+    await started.confirm(second);
     let open = true;
     replyWith(() => {
       asked.at(-1)!.hold(() => open);
       return Promise.reject(new Error("The check took too long"));
     });
-    const [first, second] = [pool(), pool({ databaseUrl: "postgres://db.example/other" })];
     first.waiting.push(waitingOn(1));
     await pass(35 * SECOND);
     second.waiting.push(waitingOn(2));
@@ -180,9 +192,11 @@ describe("when PostgreSQL is asked", () => {
   });
 
   test("at most every five minutes while asking fails, and as before once it works", async () => {
-    const { pool, pass, asked, replyWith } = harness();
-    replyWith(() => Promise.reject(new Error("refused")));
+    const started = harness();
+    const { pool, pass, asked, replyWith } = started;
     const watched = pool();
+    await started.confirm(watched);
+    replyWith(() => Promise.reject(new Error("refused")));
     // A new query every time, so that only the failures space the checks.
     let received = 0;
     const busy = async (ms: number) => {
@@ -270,6 +284,27 @@ describe("what is counted", () => {
 });
 
 describe("when it stops", () => {
+  test("until a check has reached PostgreSQL itself: nothing counts, said once", async () => {
+    const { pool, pass, asked, replyWith } = harness();
+    replyWith(() => Promise.reject(new Error("The check took too long")));
+    const [first, second] = [pool(), pool()];
+    first.waiting.push(waitingOn(1));
+    second.waiting.push(waitingOn(2));
+    await pass(30 * MINUTE);
+    expect(asked.length).toBeGreaterThan(2);
+    expect([...first.counted, ...second.counted]).toEqual([]);
+    expect([...first.stopped, ...second.stopped]).toEqual(["unconfirmed"]);
+
+    replyWith((pids) => new Map(pids.map((pid) => [pid, running])));
+    await pass(30 * MINUTE);
+    expect([first.counted, second.counted]).toEqual([["still_running"], ["still_running"]]);
+    // From here on a check without an answer says something about the database.
+    replyWith(() => Promise.reject(new Error("refused")));
+    await pass(30 * MINUTE);
+    expect(first.counted).toEqual(["still_running", "unknown"]);
+    expect([...first.stopped, ...second.stopped]).toEqual(["unconfirmed"]);
+  });
+
   test("behind a pooler: for every pool of that database, said once", async () => {
     const { monitor, pool, pass, asked, replyWith } = harness();
     replyWith(() => "pooler");

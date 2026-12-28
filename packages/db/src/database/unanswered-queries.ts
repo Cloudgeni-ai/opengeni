@@ -24,15 +24,17 @@ export type UnansweredQueryOutcome = "still_running" | "gone" | "unknown";
  * - `pooler`: a connection pooler stands between, or prepared statements are
  *   off, which is how a pool is told about one. Backend ids mean nothing there.
  * - `driver`: the installed postgres.js lacks our patch.
+ * - `unconfirmed`: no check has got an answer yet, so there may be a pooler.
+ *   Counting starts once one has reached PostgreSQL directly.
  */
-export type UnansweredQueryStop = "pooler" | "driver";
+export type UnansweredQueryStop = "pooler" | "driver" | "unconfirmed";
 
 export type UnansweredQueryListener = {
   /** At most once per query and outcome. */
   counted: (outcome: UnansweredQueryOutcome) => void;
   /**
-   * Nothing is counted for this database URL from now on. Once per reason, URL
-   * and process. Unset → a console line.
+   * Nothing is counted for this database URL: for good, or while
+   * `unconfirmed`. Once per reason, URL and process. Unset → a console line.
    */
   stopped?: (reason: UnansweredQueryStop) => void;
 };
@@ -114,9 +116,14 @@ function defaultStopped(reason: UnansweredQueryStop) {
 }
 
 export function unansweredQueryStopMessage(reason: UnansweredQueryStop): string {
-  return reason === "pooler"
-    ? "Unanswered database queries are not checked: connections go through a pooler, or prepared statements are off"
-    : "Unanswered database queries are not checked: the installed postgres driver lacks Opengeni's patch";
+  return {
+    pooler:
+      "Unanswered database queries are not checked: connections go through a pooler, or prepared statements are off",
+    driver:
+      "Unanswered database queries are not checked: the installed postgres driver lacks Opengeni's patch",
+    unconfirmed:
+      "Unanswered database queries are not counted yet: PostgreSQL did not answer the check, so a pooler can't be ruled out",
+  }[reason];
 }
 
 /** One monitor per process: every pool shares its timer and its one connection. */
@@ -130,6 +137,8 @@ export function createUnansweredQueryMonitor(
   const pools = new Set<Pool>();
   /** URLs found to lead to a pooler. */
   const pooled = new Set<string>();
+  /** URLs a check found to lead straight to PostgreSQL. */
+  const direct = new Set<string>();
   const announced = new Set<string>();
   let timer: ReturnType<typeof setInterval> | undefined;
   let running:
@@ -233,6 +242,7 @@ export function createUnansweredQueryMonitor(
       stop(databaseUrl, pool.listener, "pooler");
       for (const other of pools) if (other.databaseUrl === databaseUrl) unwatch(other);
     }
+    if (backends instanceof Map) direct.add(databaseUrl);
     conclude(due, backends === "pooler" ? new Map() : backends);
   }
 
@@ -258,7 +268,10 @@ export function createUnansweredQueryMonitor(
       entry.repeatMs = Math.min(entry.repeatMs * 2, timings.maxRepeatMs);
       // PostgreSQL may have finished just now, with the answer still on its way.
       if (outcome === "gone") entry.goneIn = 2;
-      else count(one.pool, entry, outcome);
+      // A busy pooler lets a check wait just like a database that is gone.
+      else if (!direct.has(one.pool.databaseUrl)) {
+        stop(one.pool.databaseUrl, one.pool.listener, "unconfirmed");
+      } else count(one.pool, entry, outcome);
     }
   }
 
