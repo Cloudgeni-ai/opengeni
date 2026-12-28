@@ -20,6 +20,7 @@ import {
   maxScrollOf,
   requestFrame,
 } from "./scroll-geometry";
+import { START_CONTROL_TOP_PX } from "./chrome";
 import type { TimelineSource } from "./source";
 
 /** Keeping the reader's place when content above or below changes height. */
@@ -33,6 +34,7 @@ export function useTimelineLayout({
   autoFollow,
   hasOlder,
   loadingOlder,
+  loadingOldest,
   onLoadOlder,
   hasNewer,
   loadingNewer,
@@ -47,6 +49,7 @@ export function useTimelineLayout({
   autoFollow: boolean;
   hasOlder: boolean;
   loadingOlder: boolean;
+  loadingOldest: boolean;
   onLoadOlder: OlderHistoryLoader | undefined;
   hasNewer: boolean;
   loadingNewer: boolean;
@@ -91,6 +94,7 @@ export function useTimelineLayout({
     hasNewerRef,
     wantPinRef,
     pendingJumpToStartRef,
+    jumpToStartLoadingRef,
     previousFirstItemIdRef,
     previousScrollHeightRef,
     lastScrollTopRef,
@@ -102,6 +106,9 @@ export function useTimelineLayout({
     tipGapBeforeCommitRef,
     pendingReaderLeaveRef,
     foldMemoryRef,
+    heldStartRef,
+    setHeldStartTop,
+    topBeforeCommitRef,
   } = reading;
   const {
     userMessageDisclosureMemoryRef,
@@ -214,9 +221,11 @@ export function useTimelineLayout({
         }
       }
     };
-    if (pendingJumpToStartRef.current && firstItemChanged) {
+    if (pendingJumpToStartRef.current && firstItemChanged && !loadingOldest) {
       // The oldest window landed — jump against the NEW DOM, and skip the
       // prepend correction (it would shift the reader away from the top).
+      // While it is still loading, an older page fetched before the press can
+      // still be drawn: that one is an ordinary prepend.
       pendingJumpToStartRef.current = false;
       stopFollow();
       writeScrollTop(node, 0);
@@ -363,6 +372,28 @@ export function useTimelineLayout({
 
     if (settlement) settlementAnimationRef.current = animateTimelineSettlement(settlement);
 
+    if (jumpToStartLoadingRef.current && !loadingOldest) {
+      // The commit that ends the load also carries its window: what is still
+      // pending now found nothing to swap in.
+      pendingJumpToStartRef.current = false;
+    }
+    jumpToStartLoadingRef.current = loadingOldest;
+    const topBefore = topBeforeCommitRef.current;
+    topBeforeCommitRef.current = null;
+    if (sourceChanged && topBefore !== null) {
+      const held = heldStartRef.current;
+      const inView = held
+        ? Math.abs(topBefore - held.scrollTop) <= 2
+        : olderPrefetchArmedRef.current && topBefore < START_CONTROL_TOP_PX * 2;
+      // At the very top the control is already where the reader saw it.
+      const top =
+        inView && node.scrollTop > 0 && (prepended || committedZeroOverlapOlderReplacement)
+          ? (held?.top ?? START_CONTROL_TOP_PX - Math.max(0, topBefore))
+          : null;
+      heldStartRef.current = top === null ? null : { top, scrollTop: node.scrollTop };
+      setHeldStartTop(top);
+    }
+
     // Promise settlement is not itself permission to retry. A receipt-marked
     // accepted page retires its exact owner on this commit even when projection
     // is empty or merges into the same first item. Without that mark, retain
@@ -478,6 +509,8 @@ export function useTimelineLayout({
     }
     wantPinRef.current = false;
     pendingJumpToStartRef.current = false;
+    heldStartRef.current = null;
+    setHeldStartTop(null);
     previousFirstItemIdRef.current = null;
     previousScrollHeightRef.current = 0;
     lastScrollTopRef.current = 0;
@@ -518,6 +551,8 @@ export function useTimelineLayout({
     disclosureKeepsUnpinnedRef,
     contentShrinkBaselineRef,
     seenActivityIdsRef,
+    heldStartRef,
+    setHeldStartTop,
   ]);
 
   // Parent commits cover the initial/history-loading cases. Disclosure state

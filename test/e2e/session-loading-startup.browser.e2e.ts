@@ -1326,6 +1326,131 @@ for (const width of [1280, 390]) {
     }, 90_000);
   }
 
+  test(`Jump to start keeps its place and works while older messages load at ${width}px`, async () => {
+    const context = await browser.newContext({
+      viewport: { width, height: 900 },
+      reducedMotion: "reduce",
+      hasTouch: width === 390,
+    });
+    const page = await context.newPage();
+    const state = fixtures();
+    state.paginatedHistory = true;
+    state.session.initialMessage = "The first question of a long chat.";
+    state.session.lastSequence = 5000;
+    state.events = Array.from({ length: 5000 }, (_, index) => ({
+      id: crypto.randomUUID(),
+      workspaceId,
+      sessionId,
+      turnId: crypto.randomUUID(),
+      sequence: index + 1,
+      type: "user.message",
+      payload: {
+        text: index === 0 ? state.session.initialMessage : `History question ${index + 1}`,
+        resources: [],
+      },
+      occurredAt: state.session.createdAt,
+    }));
+    for (const deferred of Object.values(state.gates)) deferred.release();
+    await installApi(page, state);
+    const capture = (name: string) =>
+      page.screenshot({ path: `${output}/${width}-jump-to-start-${name}.png` });
+    const scroller = page.locator("[data-og-timeline-scroller]");
+    const button = page.getByRole("button", { name: "Jump to start", exact: true });
+    const first = page
+      .locator('[data-testid="timeline-user"]')
+      .getByText(state.session.initialMessage, { exact: true });
+    // A person at the very top, with the older page that starts held back.
+    const scrollToTop = async () => {
+      state.gates.history = gate();
+      await scroller.hover();
+      await page.mouse.wheel(0, -500);
+      await scroller.evaluate((node) => {
+        node.scrollTop = 0;
+      });
+      await state.gates.history.entered;
+      await page.getByText("Loading earlier activity…", { exact: true }).waitFor({
+        state: "attached",
+      });
+      const box = await button.boundingBox();
+      assert.ok(box, "Jump to start stays while the older page loads");
+      return box;
+    };
+    const olderLands = async () => {
+      state.gates.history.release();
+      await page.getByText("History question 4940", { exact: true }).waitFor({ state: "attached" });
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+    };
+    const assertSamePlace = async (before: { x: number; y: number }) => {
+      const after = await button.boundingBox();
+      assert.ok(after, "Jump to start stays when the older page lands");
+      assert(
+        Math.abs(after.x - before.x) <= 1 && Math.abs(after.y - before.y) <= 1,
+        `Jump to start moved: ${JSON.stringify({ before, after })}`,
+      );
+    };
+    const assertAtStart = async () => {
+      await first.waitFor();
+      await page.waitForFunction(
+        () => document.querySelector("[data-og-timeline-scroller]")!.scrollTop === 0,
+      );
+    };
+    const open = async () => {
+      state.gates.history.release();
+      await page.goto(`${base}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      await page.getByText("History question 5000", { exact: true }).waitFor();
+    };
+    try {
+      // Pressed while the older page loads.
+      await open();
+      let box = await scrollToTop();
+      await capture("loading");
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await page.getByText("Jumping to start…", { exact: true }).waitFor();
+      state.gates.history.release();
+      await assertAtStart();
+
+      // The older page lands between pressing and letting go.
+      await open();
+      box = await scrollToTop();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await olderLands();
+      await assertSamePlace(box);
+      await page.mouse.up();
+      await assertAtStart();
+
+      // The older page has landed, and the reader hasn't moved since.
+      await open();
+      box = await scrollToTop();
+      await olderLands();
+      await assertSamePlace(box);
+      await capture("landed");
+      if (width === 390) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      else await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await assertAtStart();
+
+      // Reading on puts it back above the oldest row.
+      await open();
+      await scrollToTop();
+      await olderLands();
+      await scroller.hover();
+      await page.mouse.wheel(0, 120);
+      await page.waitForFunction(() => {
+        const node = document.querySelector("[data-og-jump-to-start]");
+        return !node || node.getBoundingClientRect().bottom < 0;
+      });
+      await capture("reading-on");
+    } catch (error) {
+      await capture("failure");
+      throw error;
+    } finally {
+      for (const deferred of Object.values(state.gates)) deferred.release();
+      await context.close();
+    }
+  }, 90_000);
+
   test(`production contextual prompt navigation ignores the saved queued row at ${width}px`, async () => {
     const context = await browser.newContext({
       viewport: { width, height: 900 },

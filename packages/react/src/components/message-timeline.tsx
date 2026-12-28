@@ -149,6 +149,7 @@ export function MessageTimeline({
     autoFollow,
     hasOlder,
     loadingOlder,
+    loadingOldest,
     onLoadOlder,
     hasNewer,
     loadingNewer,

@@ -40,6 +40,8 @@ export function useTimelineScroll({
     programmaticScrollRef,
     disclosureKeepsUnpinnedRef,
     pendingReaderLeaveRef,
+    heldStartRef,
+    setHeldStartTop,
   } = reading;
   const {
     applyPinned,
@@ -66,6 +68,10 @@ export function useTimelineScroll({
     }
     // Only an unpinned reader's distance matters for the jump.
     if (!pinnedRef.current) setAwayFromTip(!isNearBottom(node));
+    if (heldStartRef.current && Math.abs(node.scrollTop - heldStartRef.current.scrollTop) > 2) {
+      heldStartRef.current = null;
+      setHeldStartTop(null);
+    }
     scheduleQuestionNav();
     const previousTop = lastScrollTopRef.current;
     const previousMaxScroll = lastMaxScrollRef.current;
