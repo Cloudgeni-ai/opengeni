@@ -75,6 +75,7 @@ mod shell_tools;
 mod stop_signal;
 mod stream_digest;
 mod supervisor;
+mod transfers;
 mod uninstall;
 mod update;
 mod uploads;

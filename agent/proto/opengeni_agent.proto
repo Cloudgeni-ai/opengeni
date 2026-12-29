@@ -235,6 +235,9 @@ message Capabilities {
   // The executable is part of an installed app package. Only that app can
   // update it. Absent on older agents and ordinary standalone installs.
   optional bool app_managed_update = 22;
+  // The runner serves OpStart.file_fetch with OpQuery and OpCancel. Independent
+  // of op_stream. Absent/false runners MUST NOT receive it.
+  bool file_fetch = 23;
 }
 
 // The three macOS Privacy & Security grants desktop capture and input need.
@@ -1225,6 +1228,46 @@ message OpExit {
   // IO error text, captured byte totals) — the out-of-band plane's food.
   map<string, string> failure_detail = 8;
   bool background_children_stopped = 9;
+  // file_fetch only: how a fetch that succeeded left the file.
+  FileFetchOutcome file_fetch_outcome = 10;
+}
+
+// Download one file from a signed address to a path on this machine. Requires
+// Capabilities.file_fetch, not op_stream. The op_id must use the xfer-
+// namespace. OpStart answers at once and the transfer runs by itself, also
+// while the control connection is away; OpQuery reports its progress and its
+// end. No OpFrames, OpAttach or OpAck. See agent/FILE-TRANSFERS.md.
+//
+// The content is staged beside the target and appears under the target's name
+// only once its size and SHA-256 are verified.
+message FileFetch {
+  // The signed http(s) address. A secret: the runner never logs, stores or
+  // returns it. A repeated start may carry a freshly signed one.
+  string url = 1;
+  // The target file, resolved like FsWriteRequest.path.
+  string path = 2;
+  // Required presence, including an explicitly present zero for empty content.
+  optional uint64 size = 3;
+  // Required lowercase SHA-256 hex digest of the content.
+  string sha256 = 4;
+  // Replace a file with other content. False fails if one exists, also one that
+  // appears while the transfer runs.
+  bool replace = 5;
+  // Create missing parent directories. They stay if the transfer then fails.
+  bool create_parents = 6;
+  // When set, the target must be inside this existing directory once symlinks
+  // are resolved.
+  string within = 7;
+  // Run as this local user (see ExecRequest.run_as).
+  string run_as = 8;
+}
+
+enum FileFetchOutcome {
+  FILE_FETCH_OUTCOME_UNSPECIFIED = 0;
+  FILE_FETCH_OUTCOME_CREATED = 1;
+  FILE_FETCH_OUTCOME_REPLACED = 2;
+  // The target already had this content: nothing was downloaded or written.
+  FILE_FETCH_OUTCOME_ALREADY_PRESENT = 3;
 }
 
 // Transactional upload begin. Requires transactional_fs_write, not op_stream.
@@ -1261,6 +1304,7 @@ message OpStart {
     ExecRequest exec = 1;
     FsReadRequest fs_read = 2;
     FsWriteBegin fs_write = 3;
+    FileFetch file_fetch = 4;
   }
   // Initial send credit in bytes (0 => the runner default, ~4 MiB).
   uint64 window_bytes = 10;
@@ -1341,6 +1385,9 @@ message OpStatus {
   // chunk sequence, not an output frame sequence. Complete echoes verified
   // content in exit.digests["content"] / exit.totals["content"]. No OpFrames.
   uint64 write_offset = 6;
+  // File transfers (the xfer- namespace) only: content bytes moved so far. It
+  // can fall when storage makes a resumed transfer start over.
+  uint64 transferred_bytes = 7;
 }
 
 // One chunk of a streaming upload (server→runner): plain idempotent request/reply

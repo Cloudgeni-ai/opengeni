@@ -25,6 +25,7 @@ import {
   ErrorCode,
   type ExecRequest,
   type ExecResponse,
+  FileFetchOutcome,
   OpAck,
   OpChannel,
   OpFrame,
@@ -559,6 +560,7 @@ export class FakeOpRunner implements ControlRpc {
         writeOffset: "0",
         exit: undefined,
         lostReason: OpLostReason.OP_LOST_REASON_UNSPECIFIED,
+        transferredBytes: "0",
       };
     // The fake's ops are instant: COMPLETE the moment their frames exist. A
     // live op that has not yet emitted reads RUNNING with nothing produced;
@@ -573,6 +575,7 @@ export class FakeOpRunner implements ControlRpc {
       writeOffset: "0",
       exit: complete ? run.exit : undefined,
       lostReason: OpLostReason.OP_LOST_REASON_UNSPECIFIED,
+      transferredBytes: "0",
     };
   }
 
@@ -619,6 +622,7 @@ export class FakeOpRunner implements ControlRpc {
       failureCode: "",
       failureDetail: {},
       backgroundChildrenStopped: false,
+      fileFetchOutcome: FileFetchOutcome.FILE_FETCH_OUTCOME_UNSPECIFIED,
       ...script.exit,
     };
     frames.push({ opId, seq: seq.toString(), body: { $case: "exit", exit } });
@@ -735,6 +739,7 @@ function lostStatus(opId: string): OpStatus {
     nextSeq: "0",
     exit: undefined,
     lostReason: OpLostReason.OP_LOST_REASON_EVICTED,
+    transferredBytes: "0",
   };
 }
 
@@ -764,7 +769,9 @@ function cancelledStatus(opId: string): OpStatus {
       failureCode: "",
       failureDetail: {},
       backgroundChildrenStopped: false,
+      fileFetchOutcome: FileFetchOutcome.FILE_FETCH_OUTCOME_UNSPECIFIED,
     },
     lostReason: OpLostReason.OP_LOST_REASON_UNSPECIFIED,
+    transferredBytes: "0",
   };
 }

@@ -29,6 +29,9 @@ tokio = { workspace = true, features = ["fs", "process", "io-util", "time", "rt"
 tracing = { workspace = true }
 prost = { workspace = true }
 blake3 = { workspace = true }
+# File transfers verify content by the SHA-256 storage records.
+sha2 = { workspace = true }
+hex = { workspace = true }
 uuid = { workspace = true }
 # The serializable record of a running command handed to a successor process.
 serde = { workspace = true }

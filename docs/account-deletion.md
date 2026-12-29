@@ -8,7 +8,7 @@ Both routes accept the selected managed browser session or a native app session 
 
 | Route | Contract |
 | --- | --- |
-| `GET /v1/me/account-deletion` | `200` with `closeOrganizations: { organizationId, name }[]`, `leaveOrganizations: { organizationId, name, retention: { mode: "retain" \| "delete_after", days: number \| null } }[]`, `blockers: { code: "LAST_ORGANIZATION_OWNER", organizationId, name }[]` and `request: AccountDeletionRequest \| null`. |
+| `GET /v1/me/account-deletion` | `200` with `closeOrganizations: { organizationId, name }[]`, `leaveOrganizations: { organizationId, name, retention: { mode: "retain" \| "delete_after", days: number \| null } }[]`, `blockers: { code: "LAST_ORGANIZATION_OWNER", organizationId, name }[]`, `request: AccountDeletionRequest \| null` and `signInAgainRequired: boolean`, absent from older servers. |
 | `POST /v1/me/account-deletion` | Send `{ "confirm": "DELETE", "operationId": "<uuid>" }`. `202` with `{ request: AccountDeletionRequest }`. |
 
 A receipt contains `id`, `operationId`, `status` (`pending`, `running`, `blocked` or `completed`), `requestedAt` and `completedAt` (nullable). Treat the `202` as admission, not completion. The operation ID must be reused when retrying the same request. The database returns the same receipt to a retry already admitted with the same session and operation, but a revoked session cannot authenticate a fresh HTTP request. Keep an uncertain or lost response distinct from confirmed acceptance.
@@ -18,6 +18,12 @@ A `409` with `error.details.code: "LAST_ORGANIZATION_OWNER"` and `error.details.
 Use this timeline: “You’ll be signed out on all devices immediately. Deletion usually takes a few minutes and can take up to 30 days. We’ll email you when it’s complete.” Accounts created with a passkey and no email address cannot receive email; the hosted flow says so before confirmation.
 
 The timeline covers live data. Where object storage keeps [old file versions](backups.md#old-file-versions), copies of deleted files stay recoverable to operators until the storage's own window removes them, or indefinitely when no window is set.
+
+### Recent sign-in on the web
+
+A web session deletes only within five minutes of signing in, the same rule as sign-in method changes. Later the preview says `signInAgainRequired: true`, and the `POST` is refused with a `403` whose `error.details.code` is `SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED`. Nothing has changed then: sign in again and repeat the request. Security settings offers **Sign in again** and reopens the deletion dialog afterwards. Direct API callers with a web session get the same refusal.
+
+App sessions (`ogapp_…`) are exempt, and that is also the way out for someone who can no longer sign in: from the browser they are still signed in to, they approve the Opengeni app and delete there. Which kind a session is comes from its own server record, never from the request, and a browser sign-in can't store an app's label; a session that can't be told counts as web. A deployment whose `OPENGENI_NATIVE_APP_SCHEMES` leaves out `opengeni` can't sign in the released apps, so it doesn't ask for a recent sign-in. Neither does one whose `OPENGENI_MANAGED_AUTH_SESSION_SET_MODE` is `dual` or `broker`, where the approval page can't approve an app yet. Do not close the app route, or ask for a recent sign-in there, without giving that person another way to delete.
 
 ## Erasure and retention
 

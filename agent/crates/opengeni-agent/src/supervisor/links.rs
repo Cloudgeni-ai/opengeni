@@ -158,6 +158,8 @@ pub(super) struct WorkspaceLink<P: Platform> {
     pub(super) control: ControlLane,
     /// Upload identity is local to this exact connection/process instance.
     pub(super) uploads: Arc<std::sync::Mutex<crate::uploads::Uploads>>,
+    /// File transfers, which outlive a lost connection.
+    pub(super) transfers: Arc<crate::transfers::Transfers>,
     pub(super) replies: Arc<std::sync::Mutex<crate::rpc_replay::Registry>>,
     /// Display sleep/wake and permission changes must not require a reconnect.
     /// OS probing runs off-loop; heartbeats only clone the last completed sample.
@@ -192,6 +194,7 @@ impl<P: Platform> WorkspaceLink<P> {
             bulk_tx: Arc::new(std::sync::RwLock::new(None)),
             control: Arc::new(std::sync::RwLock::new(None)),
             uploads: Arc::new(std::sync::Mutex::new(crate::uploads::Uploads::default())),
+            transfers: Arc::default(),
             replies: Arc::new(std::sync::Mutex::new(crate::rpc_replay::Registry::default())),
             desktop_status: std::sync::RwLock::new(None),
         }
@@ -241,6 +244,7 @@ impl<P: Platform> WorkspaceLink<P> {
             replacement.bulk_tx = previous.bulk_tx.clone();
             replacement.control = previous.control.clone();
             replacement.replies = previous.replies.clone();
+            replacement.transfers = previous.transfers.clone();
         }
         replacement
     }

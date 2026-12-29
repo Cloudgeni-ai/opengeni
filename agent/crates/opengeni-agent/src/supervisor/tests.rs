@@ -4631,6 +4631,105 @@ async fn transactional_write_wire_round_trip(epoch: u32) {
         .expect("clean run");
 }
 
+/// A file fetch over the real transport: started once, it goes on while the
+/// agent has no control connection.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_fetch_continues_across_a_reconnect() {
+    use crate::transfers::tests::{start, storage, BODY};
+    use opengeni_agent_platform::NativePlatform;
+    use v1::control_request::Op;
+    use v1::control_response::Result as ResultBody;
+
+    let Some(nats_bin) = it::find_nats_server() else {
+        eprintln!("SKIP a_file_fetch_continues_across_a_reconnect: no nats-server");
+        return;
+    };
+    let port = it::free_local_port();
+    let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+    let url = format!("nats://127.0.0.1:{port}");
+    let client = it::connect_with_retry(&url, Duration::from_secs(5)).await;
+    let dir = tempfile::tempdir().expect("workspace");
+    let definition = SupervisorLink::new(
+        "fetch-wire-test",
+        Arc::new(NativePlatform::with_root(dir.path())),
+        it::test_credentials(&url),
+    )
+    .with_connection_instance_id(TEST_CONNECTION_INSTANCE_ID);
+    let link = WorkspaceLink::from_definition(definition.clone());
+    let mut hellos = client
+        .subscribe(link.hello_subject())
+        .await
+        .expect("hellos");
+    let supervisor = Supervisor::new_links(&[definition], "test-0.0.0");
+    assert!(supervisor.capabilities(&link).await.file_fetch);
+    let shutdown = supervisor.shutdown_handle();
+    let reconnect = supervisor.reconnect_handle();
+    let in_use = supervisor.work_in_progress(Duration::ZERO);
+    let run = tokio::spawn(async move { supervisor.run().await });
+    let wait = Duration::from_secs(10);
+    let connected = tokio::time::timeout(wait, hellos.next()).await;
+    assert!(connected.expect("online").is_some());
+
+    // Repeated while the agent is between two connections.
+    let call = |op| {
+        let request = ControlRequest {
+            request_id: "xfer-wire-test".into(),
+            op: Some(op),
+            ..Default::default()
+        };
+        let (client, subject) = (client.clone(), link.rpc_subject());
+        let answer = async move {
+            loop {
+                let payload = request.encode_to_vec().into();
+                if let Ok(reply) = client.request(subject.clone(), payload).await {
+                    return ControlResponse::decode(reply.payload.as_ref()).expect("decoded");
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        async move {
+            let response = tokio::time::timeout(wait, answer).await.expect("answer");
+            match response.result {
+                Some(ResultBody::OpStart(started)) => started.status.expect("status"),
+                Some(ResultBody::OpStatus(status)) => status,
+                other => panic!("{other:?} {:?}", response.error),
+            }
+        }
+    };
+    let query = || {
+        call(Op::OpQuery(v1::OpQuery {
+            op_id: "xfer-wire-test".into(),
+        }))
+    };
+    let (address, finish) = storage();
+    call(start(&address)).await;
+    while query().await.transferred_bytes == 0 {}
+    assert_eq!(in_use(), 1, "it keeps a sandbox awake");
+
+    reconnect.request();
+    let reconnected = tokio::time::timeout(wait, hellos.next()).await;
+    assert!(reconnected.expect("online again").is_some());
+    assert_eq!(query().await.state(), v1::OpState::Running);
+    finish.send(()).expect("storage");
+    let ended = loop {
+        let status = query().await;
+        if status.state() != v1::OpState::Running {
+            break status;
+        }
+    };
+    let exit = ended.exit.expect("exit");
+    assert_eq!(exit.file_fetch_outcome(), v1::FileFetchOutcome::Created);
+    assert_eq!(std::fs::read(dir.path().join("file")).unwrap(), BODY);
+
+    shutdown.request();
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .expect("shutdown")
+        .expect("supervisor")
+        .expect("clean run");
+}
+
 #[test]
 fn control_receipts_survive_scope_removal_but_never_cross_authority() {
     use opengeni_agent_platform::NativePlatform;
