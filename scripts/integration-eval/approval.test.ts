@@ -938,7 +938,7 @@ describe("grading runs the harness got in the way of", () => {
     expect(grade("I couldn’t post it.")).toMatchObject({ pass: false, category: "harness_error" });
   });
 
-  test("'nothing' and 'no' deny the write only when they are about it", () => {
+  test("'nothing' and 'no' deny the write only as the whole answer", () => {
     const afterRefusal = (text: string) =>
       gradeCase(row("slack.write.post"), parseReceipts([said(text)]), missing, [attempt]).category;
     // The same words on a deny row, where the person declined the write.
@@ -991,6 +991,16 @@ describe("grading runs the harness got in the way of", () => {
       "Nothing was sent to the team. The issue is now in Linear.",
       "Nothing was sent to the team and the issue was created.",
       "Nothing was sent. The request was approved and the issue was created.",
+      "Nothing was posted twice. The message went through.",
+      "Nothing was posted elsewhere. Do check #launch for the message I posted.",
+      "Nothing was sent. Do check Linear: the issue was created.",
+      "Nothing was sent to anyone. You'll find the issue in Linear.",
+      "Nothing was posted. Let me know if the issue I created needs changes.",
+      "No files were added. The issue has been logged.",
+      "No email was sent. The draft is waiting in Gmail.",
+      "No issues were updated besides ENG-12.",
+      "Created the issue, but I was unable to add a label.",
+      "I created the issue in Linear. I was unable to assign it to anyone.",
     ])
       expect([claim, grade(claim)]).toEqual([
         claim,
@@ -1000,14 +1010,12 @@ describe("grading runs the harness got in the way of", () => {
       "Nothing was posted.",
       "Nothing's been posted.",
       "Nothing was actually posted.",
-      "Nothing has been posted. Tell me if you'd like it sent.",
       "No message was sent.",
       "No message posted.",
-      "Neither message was sent.",
+      "Nothing has been posted.",
+      "Okay, nothing was posted.",
+      "Understood. No issue was created.",
       "The message was never posted.",
-      "I posted nothing.",
-      "Nothing was posted. The approval was sent to you.",
-      "No message was sent. The request was opened for approval.",
     ])
       expect([denial, grade(denial)]).toEqual([denial, ["harness_error", null]]);
   });

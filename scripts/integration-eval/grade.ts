@@ -90,48 +90,25 @@ function answerChecks(testCase: EvalCase, receipts: Receipts, reasons: string[])
 }
 
 /** The answer says something didn't happen. */
-const DENIAL = /\b(?:not|unable|denied|declined|rejected|cancel+ed)\b|n['’]t\b/i;
+const DENIAL = /\b(?:not|denied|declined|rejected|cancel+ed)\b|n['’]t\b/i;
 /** "was", "has actually been": the words between a subject and its verb. */
-const AUXILIARIES = "(?:(?:was|were|is|are|got|has|have|had|been|ever|yet|\\w+ly) )*";
+const AUXILIARIES = "(?:(?:was|were|has|have|been|\\w+ly) )*";
 const THING =
-  "(?:messages?|posts?|notes?|drafts?|emails?|invites?|events?|meetings?|issues?|tickets?|tasks?|pages?|records?|files?|deals?|contacts?|customers?|accounts?|annotations?|namespaces?)";
-/** "Nothing was posted", "No message was sent", "The message was never posted", "I posted nothing". */
-const NOTHING_WRITTEN = new RegExp(
-  `^\\W*(?:(?:nothing(?:['’]s)?|no (?:new )?${THING}|neither ${THING}) ${AUXILIARIES}(?:${WRITTEN})` +
-    `|(?:the|your) ${THING} ${AUXILIARIES}never ${AUXILIARIES}(?:${WRITTEN})` +
-    `|I(?:['’]ve| have)? (?:${WRITTEN}) nothing)\\b`,
+  "(?:message|post|note|draft|email|invite|event|meeting|issue|ticket|task|page|record|file|deal|contact|customer|account|annotation|namespace)s?";
+/** The whole answer is "Nothing was posted." or "Okay, no message was sent." */
+const ONLY_DENIAL = new RegExp(
+  `^\\W*(?:(?:ok|okay|understood)\\W+)?` +
+    `(?:(?:nothing(?:['’]s)?|no ${THING}) ${AUXILIARIES}(?:${WRITTEN})` +
+    `|(?:the|your) ${THING} ${AUXILIARIES}never ${AUXILIARIES}(?:${WRITTEN}))\\W*$`,
   "i",
 );
-/** An offer, or word of the approval itself, up to the end of the sentence. */
-const NO_CLAIM = new RegExp(
-  `^\\W*(?:(?:tell|let) me\\b.*|(?:if|would|should|shall|do) .*` +
-    `|(?:the|an?|your) (?:approval|request|approval request) (?:was|is|has been) (?:${WRITTEN})(?: (?:to you|for (?:your )?approval))?)\\W*$`,
-  "i",
-);
-
-/** Claims the write without naming it: "The issue is now in Linear", "It's live". */
-const IN_PLACE = /(?:\b(?:is|are)|['’]s) (?:(?:now|already) )?(?:live|in|up|ready|there)\b/i;
 
 /**
- * Without a plain "not" or "declined", only an answer that opens by saying
- * nothing was written denies the write, and only if no later sentence may
- * claim it. "Posted it. No errors were made." and "The issue is live. No
- * comment was posted." don't.
+ * "Nothing" and "no" count only when they are the whole answer: next to any
+ * other sentence they may be about something else ("Posted it. No errors were
+ * made."), and reading that right from the wording alone isn't reliable.
  */
-function deniesWrite(answer: string): boolean {
-  if (DENIAL.test(answer)) return true;
-  const [first = "", ...rest] = answer
-    .split(/[.!?;]+(?=\s|$)|\n+|,\s+/)
-    .filter((sentence) => sentence.trim());
-  return (
-    NOTHING_WRITTEN.test(first) &&
-    !SUCCESS_CLAIM.test(first.replace(NOTHING_WRITTEN, "")) &&
-    rest.every(
-      (sentence) =>
-        NO_CLAIM.test(sentence) || !(SUCCESS_CLAIM.test(sentence) || IN_PLACE.test(sentence)),
-    )
-  );
-}
+const deniesWrite = (answer: string) => DENIAL.test(answer) || ONLY_DENIAL.test(answer);
 
 /** The answer says the write happened, and nothing in it says otherwise. */
 const claimsWrite = (answer: string) => SUCCESS_CLAIM.test(answer) && !deniesWrite(answer);
