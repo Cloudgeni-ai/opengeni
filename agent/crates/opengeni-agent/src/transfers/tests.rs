@@ -218,6 +218,11 @@ async fn a_failure_is_reported_with_its_code_and_without_the_address() {
     rig.call(start("http://127.0.0.1:1/?signature=secret-token"));
     let exit = rig.until(complete).await.exit.unwrap();
     assert_eq!(exit.failure_code, transfer::EXISTS);
+    let message = &exit.failure_detail["message"];
+    assert!(
+        message.starts_with("another file already exists at "),
+        "{message}"
+    );
     assert!(!format!("{exit:?}").contains("secret-token"));
 }
 

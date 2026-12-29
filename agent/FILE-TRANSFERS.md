@@ -44,8 +44,10 @@ machine cancels its transfers.
   nothing is downloaded.
 - Without `replace`, any other file with that name is a failure, also one that
   appears during the download: the rename itself refuses to replace it.
-- With `replace`, the new file takes over the permissions of the old one on
-  Linux and macOS.
+- With `replace`, the new file takes over the owner, group and permissions of the
+  old one on Linux and macOS. If the account may not give it that owner or group,
+  the transfer fails with `TRANSFER_DENIED` before anything is downloaded, and the
+  old file stays.
 - `within` keeps the target inside a folder after symlinks are resolved. A
   target that is itself a symlink is refused.
 - `create_parents` creates missing folders. They stay if the transfer fails.
@@ -59,6 +61,7 @@ machine cancels its transfers.
 The agent tries again when a connection fails, breaks, or is silent for 60
 seconds, and when storage answers 408, 425, 429 or 5xx. It continues from the
 byte it had with a range request, or starts over if storage ignores the range.
+Content that ends early without having had a length counts as a broken connection.
 It gives up after eight attempts in a row without new content. Any other refusal
 is final, since the address has most likely expired.
 
@@ -79,7 +82,7 @@ system's own certificates are trusted, as for every connection the agent makes.
 | `TRANSFER_NOT_A_FILE` | A folder, symlink or device has that name |
 | `TRANSFER_EXISTS` | Another file has that name and `replace` is false |
 | `TRANSFER_LOCKED` | Another program holds the file open (Windows) |
-| `TRANSFER_DENIED` | The account may not write there |
+| `TRANSFER_DENIED` | The account may not write there, or may not keep the owner of the file it replaces |
 | `TRANSFER_DISK_FULL` | The disk or the account's quota is full |
 | `TRANSFER_CONTENT` | The size or SHA-256 isn't the expected one |
 | `TRANSFER_ADDRESS_REFUSED` | Storage refused the address, usually expired |
@@ -87,4 +90,6 @@ system's own certificates are trusted, as for every connection the agent makes.
 | `TRANSFER_IO` | Any other filesystem failure |
 
 The signed address is a secret. The agent keeps it only while the transfer runs
-and never writes it to a log, a status or an error.
+and puts it in no status, error or log line of its own. With `RUST_LOG=trace` the
+NATS client logs every message it receives, and so the address too: treat such a
+log as a secret.

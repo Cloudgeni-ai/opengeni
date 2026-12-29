@@ -231,6 +231,22 @@ fn a_broken_connection_continues_where_it_stopped() {
 }
 
 #[test]
+fn content_without_a_length_that_ends_early_continues() {
+    let body = large();
+    let start = body[..1_000_000].to_vec();
+    let storage = storage(vec![
+        Box::new(move |stream, _| {
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
+            let _ = stream.write_all(&start);
+        }),
+        content(&body, usize::MAX),
+    ]);
+    let rig = Rig::new(&storage.url, &body);
+    assert_eq!(rig.run().unwrap(), FileFetchOutcome::Created);
+    assert_eq!(std::fs::read(rig.path()).unwrap(), body);
+}
+
+#[test]
 fn storage_without_ranges_is_read_again_but_not_for_ever() {
     let body = large();
     let whole = |limit| -> Answer {
@@ -452,6 +468,49 @@ fn a_replaced_file_keeps_its_permissions() {
     rig.run().unwrap();
     let mode = std::fs::metadata(rig.path()).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o750);
+}
+
+/// As root another account owns the file, as anyone else one of the account's
+/// other groups does. An account without one has nothing to test.
+#[cfg(unix)]
+#[test]
+fn a_replaced_file_keeps_its_owner() {
+    use std::os::unix::fs::{chown, MetadataExt as _};
+    let storage = storage(vec![content(b"new", usize::MAX)]);
+    let mut rig = Rig::new(&storage.url, b"new");
+    rig.request.replace = true;
+    std::fs::write(rig.path(), "old").unwrap();
+    let own = std::fs::metadata(rig.path()).unwrap();
+    let (user, group) = if own.uid() == 0 {
+        (1234, 2345)
+    } else {
+        let groups = std::process::Command::new("id").arg("-G").output().unwrap();
+        let groups = String::from_utf8(groups.stdout).unwrap();
+        let mut groups = groups.split_whitespace().map(|id| id.parse().unwrap());
+        let Some(group) = groups.find(|group| *group != own.gid()) else {
+            return;
+        };
+        (own.uid(), group)
+    };
+    chown(rig.path(), Some(user), Some(group)).unwrap();
+    assert_eq!(rig.run().unwrap(), FileFetchOutcome::Replaced);
+    let found = std::fs::metadata(rig.path()).unwrap();
+    assert_eq!((found.uid(), found.gid()), (user, group));
+    assert_eq!(std::fs::read(rig.path()).unwrap(), b"new");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_whose_owner_cannot_be_kept_is_not_replaced() {
+    use std::os::unix::fs::MetadataExt as _;
+    let rig = Rig::new("http://storage.invalid/", b"new");
+    let file = tempfile::tempfile().unwrap();
+    let roots = std::fs::metadata("/").unwrap();
+    if file.metadata().unwrap().uid() == roots.uid() {
+        return; // Root may give files away.
+    }
+    let error = rig.fetch().unwrap().take_over(&roots, &file).unwrap_err();
+    assert_eq!(failure_code(&error), transfer::DENIED);
 }
 
 #[cfg(windows)]

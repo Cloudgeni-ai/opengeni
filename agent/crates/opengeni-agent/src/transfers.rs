@@ -270,6 +270,11 @@ impl Drop for Running {
 }
 
 fn failed(error: &PlatformError) -> v1::OpExit {
+    // Read by a person, so without the error's class in front.
+    let message = match error {
+        PlatformError::Os { message, .. } => Some(message.clone()),
+        _ => None,
+    };
     let mut error = error.to_agent_error();
     let class = error.code();
     let mut detail = std::mem::take(&mut error.detail);
@@ -287,7 +292,7 @@ fn failed(error: &PlatformError) -> v1::OpExit {
             ..Default::default()
         };
     }
-    detail.insert("message".into(), error.message);
+    detail.insert("message".into(), message.unwrap_or(error.message));
     v1::OpExit {
         failure_code: code,
         failure_detail: detail,

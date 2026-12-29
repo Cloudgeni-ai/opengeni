@@ -1,7 +1,7 @@
 //! What every file transfer between this machine and storage shares: its
 //! progress and cancellation, the client for signed addresses, and its failures.
 //!
-//! A signed address is a secret. It never reaches a log line or an error.
+//! A signed address is a secret. Nothing here puts it in a log line or an error.
 
 use std::collections::BTreeMap;
 use std::error::Error as _;
