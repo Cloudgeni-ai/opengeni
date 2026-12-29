@@ -251,6 +251,49 @@ describe("sandbox terminal history", () => {
     }
   }, 15_000);
 
+  test("the terminal shows the same once a chat's old command output is in object storage", async () => {
+    const output = (sequence: number) =>
+      row(sequence, "sandbox.command.output.delta", { stream: "stdout", chunk: `${sequence}\r\n` });
+    const all = Array.from({ length: 2_500 }, (_, n) =>
+      n % 10 === 0 ? pty(n + 1, `$ ${n}\r\n`) : output(n + 1),
+    );
+    // What the server keeps: every row but the older ones of command output.
+    const newest = all
+      .filter((event) => event.type === "sandbox.command.output.delta")
+      .slice(-(SANDBOX_TERMINAL_HISTORY_ROWS + 1))[0]!.sequence;
+    const moved = all.filter(
+      (event) => event.type !== "sandbox.command.output.delta" || event.sequence >= newest,
+    );
+    expect(moved.length).toBeLessThan(all.length - 1_000);
+    const shown: TerminalChunk[][] = [];
+    for (const rows of [all, moved]) {
+      const store = [...rows];
+      const reads: SessionEventListOptions[] = [];
+      const client = Object.assign(fakeClient({}), { listEventPage: pageReader(store, reads) });
+      const hook = await renderHook(
+        () => useSandboxTerminal(SESSION_ID, { client, workspaceId: WORKSPACE_ID, events: [] }),
+        undefined,
+      );
+      try {
+        await flush();
+        shown.push(hook.result.current.chunks);
+        // The stream comes back after a gap, and the terminal reads again. It never
+        // asks for an older page: scrolling back stays within what it has.
+        store.push(output(3_000));
+        await actRun(() => markTurnlessOutputGap(WORKSPACE_ID, SESSION_ID));
+        await settleUntil(() => hook.result.current.chunks.at(-1)?.seq === 3_000);
+        shown.push(hook.result.current.chunks);
+        expect(reads).toHaveLength(2);
+        expect(reads.every((read) => read.before === undefined)).toBe(true);
+      } finally {
+        await hook.unmount();
+      }
+    }
+    expect(shown[0]).toHaveLength(SANDBOX_TERMINAL_HISTORY_ROWS);
+    expect(shown[1]!.at(-1)!.seq).toBe(3_000);
+    expect(shown.slice(2)).toEqual(shown.slice(0, 2));
+  }, 30_000);
+
   test("coming back to a session reads what it wrote meanwhile", async () => {
     const other = "0b7a7c0e-1d0a-4f5e-9a1b-2c3d4e5f6a7b";
     const store: SessionEvent[] = [pty(1, "one\r\n"), pty(2, "two\r\n"), pty(1, "b\r\n", other)];

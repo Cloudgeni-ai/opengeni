@@ -37,6 +37,7 @@ import {
   sessionWithEffectiveToolPolicy,
   workspaceSessionEffectiveToolsContext,
   workspaceSessionToolPolicyContext,
+  storedCommandOutputReader,
   withStoredToolCalls,
 } from "@opengeni/core";
 import {
@@ -1170,6 +1171,7 @@ function registerSessionReadTools(
                 // output; an explicit cursor pages on from there, so paging
                 // through an omitted middle does not repeat the tail.
                 headAndTail: idCursor === undefined,
+                readStored: storedCommandOutputReader(deps.objectStorage),
               });
             const controls = {
               waitSeconds:

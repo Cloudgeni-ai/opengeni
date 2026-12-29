@@ -17,6 +17,7 @@ import {
   redactJsonValue,
   replaceCodemodeAnswerObject,
   replaceJsonMembers,
+  sessionCommandOutputFiles,
   sessionEventFiles,
   databaseTime,
   sessionHistoryFiles,
@@ -65,6 +66,7 @@ export const ARCHIVE_TRANSCRIPT_TABLE = "archive_transcript";
 export const CODE_CALL_ANSWER_FILES_TABLE = "code_call_answer_files";
 export const TECHNICAL_EVENT_FILES_TABLE = "technical_event_files";
 export const MODEL_HISTORY_FILES_TABLE = "model_history_files";
+export const COMMAND_OUTPUT_FILES_TABLE = "command_output_files";
 export const TOOL_CALL_FILES_TABLE = "tool_call_files";
 
 type ArchiveObject = { key: string; bytes: number; sha256: string };
@@ -587,6 +589,29 @@ type StoredFileKind = {
   putBackSince?: (db: Database, chat: SessionArchiveScope, since: string) => Promise<boolean>;
 };
 
+/** Files whose lines are whole rows of session_events. */
+const eventFileKind = (
+  table: string,
+  files: Pick<typeof sessionEventFiles, "list" | "objectKey" | "replaceObject">,
+): StoredFileKind => ({
+  table,
+  list: files.list,
+  objectKey: files.objectKey,
+  replace: files.replaceObject,
+  rewrite: async (source, target, matchers, found) =>
+    await writeSessionEventFile(
+      target,
+      (async function* () {
+        const columns = sessionSecretRedactionEncodedColumns("session_events");
+        for await (const stored of readSessionEventFile(source)) {
+          const result = redactJsonRowText(stored.row, columns, matchers);
+          found(result.matches);
+          yield { ...stored, row: result.text };
+        }
+      })(),
+    ),
+});
+
 const STORED_FILE_KINDS: readonly StoredFileKind[] = [
   {
     table: CODE_CALL_ANSWER_FILES_TABLE,
@@ -605,24 +630,8 @@ const STORED_FILE_KINDS: readonly StoredFileKind[] = [
         })(),
       ),
   },
-  {
-    table: TECHNICAL_EVENT_FILES_TABLE,
-    list: sessionEventFiles.list,
-    objectKey: sessionEventFiles.objectKey,
-    replace: sessionEventFiles.replaceObject,
-    rewrite: async (source, target, matchers, found) =>
-      await writeSessionEventFile(
-        target,
-        (async function* () {
-          const columns = sessionSecretRedactionEncodedColumns("session_events");
-          for await (const stored of readSessionEventFile(source)) {
-            const result = redactJsonRowText(stored.row, columns, matchers);
-            found(result.matches);
-            yield { ...stored, row: result.text };
-          }
-        })(),
-      ),
-  },
+  eventFileKind(TECHNICAL_EVENT_FILES_TABLE, sessionEventFiles),
+  eventFileKind(COMMAND_OUTPUT_FILES_TABLE, sessionCommandOutputFiles),
   {
     table: MODEL_HISTORY_FILES_TABLE,
     list: sessionHistoryFiles.list,
@@ -704,7 +713,7 @@ async function scrubStoredFiles(
       if (changed === 0 || input.dryRun) continue;
       const objectKey = kind.objectKey(chat, randomUUID());
       await uploadWorkspaceArchiveSpool(storage, objectKey, spool);
-      // Replacing the key queues the old object for deletion (2297, 2302, 2303, 2306). On an
+      // Replacing the key queues the old object for deletion (2297, 2302, 2303, 2306, 2319). On an
       // error the swap may have committed, so the new object is left alone.
       const swapped = await kind.replace(db, chat, file, {
         objectKey,

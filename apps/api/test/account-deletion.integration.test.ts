@@ -1003,6 +1003,7 @@ test("both erasers cover every workspace-owned external object column", async ()
         "session_event_files",
         "session_history_files",
         "session_tool_call_files",
+        "session_command_output_files",
       ].includes(storage.table_name)
     ) {
       const [queues] = await shared.admin`select pg_get_triggerdef(oid) as definition

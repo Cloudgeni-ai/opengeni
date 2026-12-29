@@ -1,8 +1,10 @@
 /**
- * Put a live chat's moved technical events back in `session_events`
- * (docs/session-storage-lifecycle.md, "Old technical events").
+ * Put a live chat's moved technical events, or with --command-output its moved
+ * command output, back in `session_events` (docs/session-storage-lifecycle.md,
+ * "Old technical events" and "Old command output").
  *
- *   bun run operator:restore-technical-events --session <id> [--file <id>] [--apply]
+ *   bun run operator:restore-technical-events --session <id> [--file <id>]
+ *     [--command-output] [--apply]
  *
  * Without --apply it only downloads the chat's files, reads them through and
  * reports what it would insert. It goes on after a file that fails, and then
@@ -19,8 +21,8 @@
  * keys, so what the rows refer to is checked here.
  *
  * The file stays, as one that was only compared. A later `move` therefore
- * takes the rows out again: set OPENGENI_TECHNICAL_EVENT_STORAGE to `compare`
- * or `off` first if they are to stay.
+ * takes the rows out again: set OPENGENI_TECHNICAL_EVENT_STORAGE, or
+ * OPENGENI_COMMAND_OUTPUT_STORAGE, to `compare` or `off` first if they are to stay.
  */
 import { parseArgs } from "node:util";
 import postgres, { type Sql } from "postgres";
@@ -58,7 +60,7 @@ export type RestoredFile = {
 export async function* restoreTechnicalEvents(
   sql: Sql,
   storage: ObjectStorage,
-  input: { sessionId: string; fileId?: string; apply: boolean },
+  input: { sessionId: string; fileId?: string; commandOutput?: boolean; apply: boolean },
 ): AsyncGenerator<RestoredFile> {
   await checkRole(sql);
   const [chat] = await sql<{ archived: boolean }[]>`
@@ -70,7 +72,7 @@ export async function* restoreTechnicalEvents(
     select id::text as id, account_id::text as "accountId", workspace_id::text as "workspaceId",
       object_key as "objectKey", events, bytes::float8 as bytes, sha256,
       first_sequence as first, last_sequence as last
-    from session_event_files
+    from ${sql(filesTable(input))}
     where session_id = ${input.sessionId}::uuid and moved_at is not null
       ${input.fileId ? sql`and id = ${input.fileId}::uuid` : sql``}
     order by first_sequence, id`;
@@ -96,6 +98,9 @@ export async function* restoreTechnicalEvents(
   }
 }
 
+const filesTable = (input: { commandOutput?: boolean }) =>
+  input.commandOutput ? "session_command_output_files" : "session_event_files";
+
 /** Another role would see no chats or files at all, as if there was nothing to do. */
 async function checkRole(sql: Sql): Promise<void> {
   const allowed = await sql
@@ -115,7 +120,7 @@ async function checkRole(sql: Sql): Promise<void> {
 async function oneFile(
   sql: Sql,
   storage: ObjectStorage,
-  input: { sessionId: string; apply: boolean },
+  input: { sessionId: string; commandOutput?: boolean; apply: boolean },
   file: StoredFile,
 ): Promise<boolean> {
   const spool = await downloadWorkspaceArchiveSpool(storage, file.objectKey, {
@@ -124,7 +129,7 @@ async function oneFile(
   });
   try {
     return input.apply
-      ? await restoreFile(sql, input.sessionId, file, spool.path)
+      ? await restoreFile(sql, input, file, spool.path)
       : await readThrough(file, spool.path);
   } finally {
     await spool.dispose();
@@ -143,10 +148,12 @@ async function readThrough(file: StoredFile, path: string): Promise<false> {
 /** False when the file was put back, replaced or deleted in the meantime. */
 async function restoreFile(
   sql: Sql,
-  sessionId: string,
+  input: { sessionId: string; commandOutput?: boolean },
   file: StoredFile,
   path: string,
 ): Promise<boolean> {
+  const { sessionId } = input;
+  const files = filesTable(input);
   return await sql.begin(async (tx) => {
     await tx`set local session_replication_role = replica`;
     // The rows' text names its times in UTC.
@@ -159,7 +166,7 @@ async function restoreFile(
         and s.account_id = ${file.accountId}::uuid and s.content_archive_state is null
       for share of s`;
     if (chat.length === 0) throw new Error("the chat is deleted or archived");
-    const current = await tx`select 1 from session_event_files
+    const current = await tx`select 1 from ${tx(files)}
       where id = ${file.id}::uuid and object_key = ${file.objectKey} and moved_at is not null
       for update`;
     if (current.length === 0) return false;
@@ -204,7 +211,10 @@ async function restoreFile(
         `file ${file.id}: ${file.events} events expected, ${events} read, ${same} the same in the database`,
       );
     }
-    await tx`update session_event_files set moved_at = null where id = ${file.id}::uuid`;
+    if (input.commandOutput) {
+      await tx`delete from session_command_output_spans where file_id = ${file.id}::uuid`;
+    }
+    await tx`update ${tx(files)} set moved_at = null where id = ${file.id}::uuid`;
     return true;
   });
 }
@@ -214,6 +224,7 @@ async function main(): Promise<void> {
     options: {
       session: { type: "string" },
       file: { type: "string" },
+      "command-output": { type: "boolean", default: false },
       apply: { type: "boolean", default: false },
     },
   });
@@ -234,6 +245,7 @@ async function main(): Promise<void> {
     for await (const file of restoreTechnicalEvents(sql, storage, {
       sessionId: values.session,
       ...(values.file ? { fileId: values.file } : {}),
+      commandOutput: values["command-output"],
       apply: values.apply,
     })) {
       files.push(file);

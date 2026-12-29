@@ -6,6 +6,13 @@ import { fromPostgresLosslessJson } from "../lossless-json";
 import { commandOutputClientEventIdPrefix } from "../session-command-output";
 import { getSessionBackgroundCommand, observeSessionBackgroundCommandCompletion } from "./commands";
 import type { SessionCommandIdentity } from "./identity";
+import type { CommandOutputRow, CommandOutputRows } from "./output-rows";
+import {
+  listStoredCommandOutput,
+  type ReadStoredCommandOutput,
+  StoredCommandOutputNeeded,
+  withStoredCommandOutput,
+} from "./stored-output";
 
 export const COMMAND_OUTPUT_DEFAULT_BYTES = 16_384;
 
@@ -32,11 +39,7 @@ export function parseCommandOutputCursor(cursor: string | undefined, commandId: 
   return { sequence, offset };
 }
 
-export type CommandOutputRow = {
-  sequence: number;
-  payload: unknown;
-  payloadCodecVersion: number | null;
-};
+export type { CommandOutputRow };
 
 type CommandOutputChunk = {
   sequence: number;
@@ -352,13 +355,54 @@ async function readCommandOutputWindow(
     cursor?: string | undefined;
     maxOutputBytes?: number | undefined;
     headAndTail?: boolean | undefined;
+    readStored: ReadStoredCommandOutput;
   },
   cursor: { sequence: number; offset: number },
 ) {
-  return await withRlsContext(db, input, async (tx) =>
-    readCommandOutputWindowInTransaction(tx, input, cursor),
-  );
+  const loaded = new Map<string, CommandOutputRow[]>();
+  for (let ahead = 0; ; ahead = Math.min(ahead * 2 + 1, STORED_FILES_AHEAD)) {
+    try {
+      return await withRlsContext(
+        db,
+        input,
+        async (tx) => {
+          const stored = await listStoredCommandOutput(tx, input, cursor.sequence);
+          return await readCommandOutputWindowInTransaction(
+            tx,
+            input,
+            cursor,
+            withStoredCommandOutput(databaseCommandOutput(tx, input), stored, loaded),
+          );
+        },
+        // One snapshot: a row that moves meanwhile is seen here or in its file.
+        { isolationLevel: "repeatable read" },
+      );
+    } catch (error) {
+      if (!(error instanceof StoredCommandOutputNeeded)) throw error;
+      // Fetched between transactions; then the read starts over.
+      // A read that needs many files fetches more at a time. One it may not need
+      // after all doesn't fail it.
+      const [rows] = await Promise.all([
+        input.readStored(error.file, input.commandId),
+        ...error.next.slice(0, ahead).map(async (file) => {
+          const early = await input.readStored(file, input.commandId).catch(() => null);
+          if (early) loaded.set(file.objectKey, early);
+        }),
+      ]);
+      loaded.set(error.file.objectKey, rows);
+    }
+  }
 }
+
+/** The most files a read fetches together with the one it needs. */
+const STORED_FILES_AHEAD = 7;
+
+const databaseCommandOutput = (tx: Database, input: SessionCommandIdentity): CommandOutputRows => ({
+  page: async (from, limit) => await commandOutputPageQuery(tx, input, from, limit),
+  tail: async (from, limit) => await commandOutputTailQuery(tx, input, from, limit),
+  between: async (after, before, limit) =>
+    await commandOutputRowsBetween(tx, input, after, before, limit),
+});
 
 /** readCommandOutputWindow on a transaction that already holds the RLS scope.
  * `pageRows` bounds the rows one window reads (head and tail together). */
@@ -373,9 +417,11 @@ export async function readCommandOutputWindowInTransaction(
     omittedRowsCountLimit?: number | undefined;
   },
   cursor: { sequence: number; offset: number },
+  /** Only the database's: output moves to files once its command has ended. */
+  output: CommandOutputRows = databaseCommandOutput(tx, input),
 ) {
   const pageRows = input.pageRows ?? COMMAND_OUTPUT_PAGE_ROWS;
-  const rows = await commandOutputPageQuery(tx, input, cursor.sequence, pageRows);
+  const rows = await output.page(cursor.sequence, pageRows);
   const page = projectCommandOutputPage({ ...input, rows, pageRows });
   if (!input.headAndTail) return page;
   if (!page.hasMore) return { ...page, endCursor: page.nextCursor };
@@ -392,7 +438,7 @@ export async function readCommandOutputWindowInTransaction(
   );
   const headEnd = parseCommandOutputCursor(head.nextCursor, input.commandId);
   const tailRowLimit = pageRows - head.chunks.length;
-  const tailRows = await commandOutputTailQuery(tx, input, headEnd.sequence, tailRowLimit);
+  const tailRows = await output.tail(headEnd.sequence, tailRowLimit);
   const tail = projectCommandOutputTail({
     commandId: input.commandId,
     from: headEnd,
@@ -437,9 +483,7 @@ export async function readCommandOutputWindowInTransaction(
         (total, row) => total + Buffer.byteLength(commandOutputRowText(row).text, "utf8"),
         0,
       ) / Math.max(1, fetched.length);
-    const between = await commandOutputRowsBetween(
-      tx,
-      input,
+    const between = await output.between(
       headEnd.sequence,
       tail.start.sequence,
       input.omittedRowsCountLimit,
@@ -474,6 +518,8 @@ export async function readSessionBackgroundCommandOutput(
     maxOutputBytes?: number | undefined;
     /** Return the start and end of output larger than the budget (see readCommandOutputWindow). */
     headAndTail?: boolean | undefined;
+    /** Fetches old output that has moved to object storage. */
+    readStored?: ReadStoredCommandOutput | undefined;
   },
 ) {
   const cursor = parseCommandOutputCursor(input.cursor, input.commandId);
@@ -481,7 +527,18 @@ export async function readSessionBackgroundCommandOutput(
   projectCommandOutputPage({ ...input, rows: [] });
   const command = await getSessionBackgroundCommand(db, input);
   if (!command) throw new Error("Background command not found in this session");
-  const page = await readCommandOutputWindow(db, input, cursor);
+  const page = await readCommandOutputWindow(
+    db,
+    {
+      ...input,
+      readStored:
+        input.readStored ??
+        (() => {
+          throw new Error("This reader can't fetch command output from object storage");
+        }),
+    },
+    cursor,
+  );
   // Only observe the terminal state actually used by this read. A finish racing
   // a running read must leave its notification pending.
   const terminal = command.state === "exited" || command.state === "lost";

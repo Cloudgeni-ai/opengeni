@@ -33,7 +33,10 @@ const TECHNICAL_EVENT_TYPES = [
 export type StoredSessionEvent = { sequence: number; row: string };
 
 /** The rows of session_events that are exactly the page's. */
-const samePage = (scope: SessionArchiveScope, page: readonly StoredSessionEvent[]) => sql`
+export const sameEventPage = (
+  scope: SessionArchiveScope,
+  page: readonly StoredSessionEvent[],
+) => sql`
   json_to_recordset(${JSON.stringify(page)}::json) as stored(sequence integer, "row" text)
   where e.workspace_id = ${scope.workspaceId}::uuid and e.session_id = ${scope.sessionId}::uuid
     and e.sequence = stored.sequence and row_to_json(e)::text = stored."row"`;
@@ -51,14 +54,14 @@ export const sessionEventFiles = chatFiles<StoredSessionEvent>({
   countSame: async (tx, scope, page) => {
     const [found] = await rawRows<{ same: number }>(
       tx,
-      sql`select count(*)::integer as same from session_events e, ${samePage(scope, page)}`,
+      sql`select count(*)::integer as same from session_events e, ${sameEventPage(scope, page)}`,
     );
     return Number(found?.same ?? 0);
   },
   takeOut: async (tx, scope, _fileId, page) => {
     const [deleted] = await rawRows<{ moved: number }>(
       tx,
-      sql`with gone as (delete from session_events e using ${samePage(scope, page)} returning 1)
+      sql`with gone as (delete from session_events e using ${sameEventPage(scope, page)} returning 1)
         select count(*)::integer as moved from gone`,
     );
     return Number(deleted?.moved ?? 0);

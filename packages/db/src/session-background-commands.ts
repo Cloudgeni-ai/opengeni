@@ -58,4 +58,8 @@ export {
   commandOutputWindowText,
 } from "./session-background-commands/output-pages";
 export * from "./session-background-commands/results";
+export type {
+  ReadStoredCommandOutput,
+  StoredCommandOutput,
+} from "./session-background-commands/stored-output";
 export * from "./session-background-commands/settlement";
