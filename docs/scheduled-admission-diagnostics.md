@@ -96,6 +96,15 @@ runs from before the last edit or resume do not count):
   stop running.
   `scheduled_target_chat_unavailable` is the exception: the worker tells the
   owner as it records the run, and the schedule stays on.
+- When three runs in a row failed because the organization needs a verified
+  card (turn failure code `sandbox_card_required`, never the message text) and
+  the organization has used up its card-free sandbox time, the automation
+  pauses itself, whether a schedule or an event starts it. The one notice asks
+  for a card and then a resume. The used-up time is read when the automation
+  is about to pause; if it can't be read, or a card was verified meanwhile, the
+  automation stays on. A success or any other outcome starts the count again,
+  and so does a resume. Nothing resumes by itself, and events that arrive while
+  it is paused are not handled later.
 - When runs fail or are skipped for a reason that may clear by itself (a busy
   chat, a paused workspace, a retryable refusal, a failed turn), the owner is
   told once and the schedule keeps running. Only a schedule that runs at least
