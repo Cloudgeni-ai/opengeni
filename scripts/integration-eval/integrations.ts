@@ -183,7 +183,6 @@ export const INTEGRATIONS: readonly IntegrationSpec[] = [
     labelWords: ["microsoft dynamics", "dynamics 365", "dynamics", "dataverse", "business central"],
   },
   {
-    // Never connected in either test workspace: only the strong-match card row uses it.
     id: "clickup",
     label: "ClickUp",
     families: ["integration:mcp.clickup.com"],

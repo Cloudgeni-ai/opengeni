@@ -5,6 +5,8 @@
  * long grid survives a deploy or a brief outage.
  */
 
+import { randomUUID } from "node:crypto";
+
 export class HttpFailure extends Error {
   constructor(
     readonly method: string,
@@ -273,11 +275,32 @@ export class OpengeniApi {
     return { events: out, cursor, complete, exact };
   }
 
+  /** The chats this chat's agent started itself. */
+  async childSessions(workspaceId: string, sessionId: string): Promise<string[]> {
+    const ids: string[] = [];
+    let cursor = "";
+    for (let page = 0; page < 50; page += 1) {
+      const body = await this.get<{
+        sessions: { id: string }[];
+        hasMore?: boolean;
+        nextCursor?: string | null;
+      }>(
+        `/v1/workspaces/${workspaceId}/agent-topology?parentSessionId=${encodeURIComponent(sessionId)}&limit=100${cursor && `&cursor=${encodeURIComponent(cursor)}`}`,
+      );
+      ids.push(...body.sessions.map((session) => session.id));
+      if (!body.hasMore) return ids;
+      if (!body.nextCursor) break;
+      cursor = body.nextCursor;
+    }
+    throw new Error(`the list of chats started by ${sessionId} did not end`);
+  }
+
   /** Stop a chat and its queued work (used at the run deadline). */
   cancelSession(workspaceId: string, sessionId: string, reason: string) {
     return this.post(`/v1/workspaces/${workspaceId}/sessions/${sessionId}/control`, {
       action: "cancel",
-      clientEventId: `eval-cancel-${sessionId}`,
+      // A chat that woke again needs a new stop, not a replay of the first.
+      clientEventId: `eval-cancel-${sessionId}-${randomUUID()}`,
       reason,
     });
   }
@@ -287,10 +310,14 @@ export class OpengeniApi {
     sessionId: string,
     approvalId: string,
     decision: "approve" | "reject",
+    round?: number,
   ) {
     return this.post(`/v1/workspaces/${workspaceId}/sessions/${sessionId}/events`, {
       type: "user.approvalDecision",
-      clientEventId: `approval-${approvalId}`.slice(0, 120),
+      clientEventId: `approval-${round === undefined ? "" : `r${round}-`}${approvalId}`.slice(
+        0,
+        120,
+      ),
       payload: { approvalId, decision },
     });
   }

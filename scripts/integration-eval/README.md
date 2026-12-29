@@ -23,9 +23,20 @@ cancels the chat), `rate_limited` (the service's own rate limit failed the row)
 or `harness_error` (an API, verifier or event-history failure). `rate_limited`
 and `harness_error` are not product verdicts and are excluded from pass rates.
 
-The harness answers approvals through the API, so nobody clicks anything. It
-gives the row's decision only to approvals of the row's integration, and
-rejects any other approval so a run never writes outside its fixtures.
+The harness answers approvals through the API, so nobody clicks anything. A
+row's rules (`approval-rules.ts`) name the tools it may use and the exact
+request it makes: the object with this run's id, in the test account's own
+container. Only an approval that matches gets the row's decision. Everything
+else is refused, including another tool of the same integration, the right
+tool with another target or extra changes, and a second write after the first
+was approved.
+
+Asking for something the row didn't request fails the row as
+`approval_problem`. When the harness is what falls short, the approval is
+still refused but the row is a `harness_error`: a read that needs approval, a
+setting it lacks, a connector that asks for more input, or, only for the
+unconfirmed writes under [Not covered](#not-covered), an unknown create
+tool name or argument form.
 
 ## Setup
 
@@ -46,7 +57,8 @@ rejects any other approval so a run never writes outside its fixtures.
    first** (Capabilities → the connection → Tool permissions). Connector
    writes run without approval under the default policy, and write rows
    check the approval round trip. Mark a row `approval: "optional"` to accept
-   either.
+   either. Leave read tools on **Allow**: except for the queries the PostHog
+   and Supabase rules know, the harness refuses reads that ask.
 4. Test accounts for each service, seeded with the fixtures below. Use test
    accounts and synthetic data only.
 5. An API key. Personal ("Only me") connections only run in chats their
@@ -61,9 +73,55 @@ export OPENGENI_EVAL_CONNECTED_WORKSPACE_ID=...
 export OPENGENI_EVAL_EMPTY_WORKSPACE_ID=...
 # A workspace key, used by owner-only rows to check that its approve is refused.
 export OPENGENI_EVAL_WORKSPACE_API_KEY=...
-# Optional service verifiers for write rows; see verify.ts for the names.
+# Read-back for write rows; see verify.ts for the names.
 export VERIFY_LINEAR_API_KEY=...
 ```
+
+Some rows need to know the test account's own ids. Without them the row is a
+`harness_error` before any chat starts, and `run --dry-run` lists what is
+missing.
+
+| Rows | Variables |
+|---|---|
+| Jira writes | `VERIFY_JIRA_CLOUD_ID` |
+| Notion write | `VERIFY_NOTION_PARENT_PAGE_ID` (the launch plan page) |
+| Asana write | `VERIFY_ASANA_PROJECT_GID` |
+| GitHub write | `VERIFY_GITHUB_REPO` (`owner/repo`) |
+| Airtable write | `VERIFY_AIRTABLE_BASE_ID`, `VERIFY_AIRTABLE_TABLE_ID` |
+| OneDrive write | `VERIFY_ONEDRIVE_DRIVE_ID`, `VERIFY_ONEDRIVE_FOLDER_ID` |
+| SharePoint write | `VERIFY_SHAREPOINT_DRIVE_ID`, `VERIFY_SHAREPOINT_FOLDER_ID` |
+| ClickUp read and write | `VERIFY_CLICKUP_TOKEN`, `VERIFY_CLICKUP_LIST_ID` |
+| PostHog write | `VERIFY_POSTHOG_API_KEY`, `VERIFY_POSTHOG_PROJECT_ID` |
+| Cloudflare write | `VERIFY_CLOUDFLARE_API_TOKEN` (edit Workers KV), `VERIFY_CLOUDFLARE_ACCOUNT_ID` |
+| Supabase read and write | `VERIFY_SUPABASE_PROJECT_REF`; the write also `VERIFY_SUPABASE_SERVICE_KEY` |
+| Sentry write | `VERIFY_SENTRY_DSN`, `VERIFY_SENTRY_TOKEN` (scope `event:admin`), `VERIFY_SENTRY_ORG` |
+| Dynamics account writes | `VERIFY_DATAVERSE_HOST`, such as `halcyontest.crm4.dynamics.com` |
+| Dynamics customer group write | `VERIFY_FINANCE_OPERATIONS_HOST`, such as `halcyontest.operations.dynamics.com` |
+| Business Central write | `VERIFY_BUSINESS_CENTRAL_CONNECTION`: the part before `__` in the test connection's tool names, such as `dynamics_3f2a1c` |
+
+`VERIFY_LINEAR_TEAM_ID`, `VERIFY_SLACK_CHANNEL_ID`,
+`VERIFY_BUSINESS_CENTRAL_COMPANY` and `VERIFY_CLICKUP_WORKSPACE_ID` are needed
+only when the agent names those targets by id, `VERIFY_POSTHOG_PROJECT_ID` in
+read rows only when it names a project, and `VERIFY_JIRA_BASE_URL` when it
+gives the Jira site as an address. `VERIFY_<SERVICE>_API_URL`
+points ClickUp, PostHog, Cloudflare, Supabase or Sentry at another host, such
+as PostHog's EU region.
+
+Where a connector has several accounts, an approval names the account.
+`VERIFY_<INTEGRATION>_ACCOUNT`, such as `VERIFY_LINEAR_ACCOUNT`, then lists the
+accounts its rows may use, separated by semicolons. Give each name in full as
+the approval gives it, such as `test@halcyon.example · Shared`.
+An approval of a connector with one account names none, so that account must be
+the test account.
+
+Each Microsoft Dynamics environment is a connector of its own, so its approvals
+usually name no account; the write rows compare the environment instead.
+Business Central environments all share one host, so that row compares the
+connection. Connecting the environment again changes its value; the tool names in
+the chat of a Business Central read row show it.
+
+Cloudflare's create tool takes only a title, so the connection's active
+account must be the test account; the check afterwards reads that account.
 
 Production testing runs in the shared "Opengeni Integration Tests" org:
 "All integrations" (`16b48a95-…`, every integration connected with test
@@ -88,13 +146,34 @@ the expected answers in `catalogue.ts` name these facts.
 | Apollo | Contact Mina Sorrel, Head of Platform at Halcyon Labs (`mina.sorrel@halcyon-labs.example`). No enrichment rows; enrichment uses credits. |
 | Microsoft 365 | Email "Kestrel failover drill moved" (drill moves to Thursday 14:00); OneDrive file "Kestrel runbook" ("Recovery time objective: 15 minutes"); SharePoint list "Kestrel vendor contacts" on a team site, with one item titled "Marlow & Finch"; calendar event "Halcyon launch review" on Wednesday 18 November 2026, 09:00 to 09:30 UTC; contact Ada Quill (mobile +47 400 12 345, company Bluefin Logistics). |
 | Google Drive | Document "Halcyon pricing 2026" listing Pro at 49 USD a month. |
+| ClickUp | A list "Halcyon launch". The rows add and remove their own tasks. |
+| PostHog | Three `checkout_failed` events with reason `card_declined`. |
+| Supabase | Project "halcyon" with an `orders` table where Copperleaf's order is pending, and an empty table `halcyon_eval_notes (run text primary key, note text)`. |
+| Cloudflare | A KV namespace titled `halcyon-flags`. |
+| Sentry | The issues the read rows name, in project `halcyon-web`. The write row adds its own issue. |
 | Microsoft Dynamics | A Dataverse environment with Dynamics 365 Sales: account "Bluefin Logistics" (primary contact Ada Quill) with the open opportunity "Bluefin Logistics renewal", estimated revenue 18,000; account "Copperleaf Dental" in Bergen. Also a Finance and Operations environment with the Contoso demo data, connected as a second Microsoft Dynamics connection: customer US-001 "Contoso Retail San Diego" in company USMF with credit limit 500,000. Each environment needs only Entra consent (see `docs-site/guides/microsoft-dynamics.mdx`). Write rows create accounts named `Halcyon eval <id>` and customer groups `HE<id>` in USMF; there is no verifier yet, so they are graded from receipts. |
 | Microsoft Dynamics (Business Central) | A Business Central environment on the same connection, with the CRONUS demo company: customer "Trey Research" (balance due 22,856.25) and customer "Relecloud" in Ålesund (CRONUS NO data). No setup in Business Central beyond the user's licence. Write rows create customers named `Halcyon eval <id>`, graded from receipts. |
-| Others (Notion, Asana, Stripe test mode, GitHub, HubSpot, Sentry, Airtable) | The object each row's prompt names, with the facts its expected answer checks (see `catalogue.ts`). |
+| Others (Notion, Asana, Stripe test mode, GitHub, HubSpot, Airtable) | The object each row's prompt names, with the facts its expected answer checks (see `catalogue.ts`). |
 
 Write rows put the run's short id in the object's title (`Halcyon eval <id>`),
-so the verifiers find it, and reruns never collide. Clean those objects up now
-and then; nothing reads them back.
+so the verifiers find it, and reruns never collide.
+
+The ClickUp, PostHog, Cloudflare, Supabase and Sentry rows that create or
+change something (`fixtures.ts`) each own one object. They remove it after
+the check, confirm it is gone, and never touch one without their run's id.
+The other services' objects stay; clean those up now and then.
+
+## Not covered
+
+- `cloudflare.read.kv` never runs. Cloudflare's MCP server can list, create,
+  rename and delete KV namespaces but has no tool that reads or writes a
+  key's value.
+- The argument names for the Notion, Asana, Stripe, HubSpot, Airtable, Apollo,
+  Outlook contact, OneDrive and SharePoint writes are not confirmed against
+  the live tools. If one differs, its row is a `harness_error` that quotes the
+  difference; correct its rule in `approval-rules.ts`.
+- Whether Jira's `cloudId` arrives as an id or a site address is not
+  confirmed; the rule accepts either when it is the test site.
 
 ## Running
 
@@ -128,6 +207,40 @@ writes `matrix.csv` (integration × model × effort with failing chat links),
 `runs.csv` (one line per chat) and `summary.md` (pass rate per cell with a
 Wilson 95% interval). Each run's parsed receipts are kept in `DIR/receipts/`.
 
+### Limiting spend
+
+`--budget-usd N` starts no more chats once the runs in `DIR`, earlier ones
+included, have been charged N dollars of Opengeni credits. The total can pass
+N by what the running chats still cost (at most `--concurrency`, with no
+limit on each), what chats they started cost, and charges that arrive late.
+Chats an agent starts are stopped with its run and counted. A charge that
+arrives after a turn failed or was replaced by another is not counted.
+
+A chat whose cost isn't known also stops the run. That includes a chat
+stopped mid-turn, such as a timeout, until 10 minutes have passed: run
+`cleanup` then, and the same command again. If the cost stays unknown, use a
+new directory. Models on a connected subscription cost no credits, and those
+on a customer's own key only the platform fee, so the limit doesn't cap what
+those providers charge.
+
+### After an interruption
+
+Ctrl-C starts no more chats and waits for the running ones; another one more
+than a second later leaves them. `DIR/ledger.jsonl` records each run before
+its chat and object exist, so after a crash or a failed cleanup this stops
+the chat, removes the object and settles the cost:
+
+```sh
+bun run eval:integrations cleanup --out results/grid
+```
+
+It exits with 1 while anything still needs attention, including an object
+that may still appear because its creation was cut off; it says when to run
+`cleanup` again. If the harness was cut
+off while creating a chat, it can't tell whether the chat exists: look for one
+with the run's id in its title, and use a new directory for further limited
+runs.
+
 ## Checking a fix
 
 Regression rows for specific fixes:
@@ -135,7 +248,7 @@ Regression rows for specific fixes:
 | Fix | Rows |
 |---|---|
 | Workspace Slack bot tools only where a bot is installed, and Ask first for interactive bot sends | `slack.write.post` (an approval must be requested), `slack.write.denied`, `slack.not_connected.channel-summary` (no bot tools hide the Slack card) |
-| Connect card for a named integration despite strong matches on installed tools; near-miss integration names | `clickup.not_connected.strong-match` (runs in the connected workspace; keep ClickUp disconnected there), `airtable.not_connected.spacing`, `airtable.not_connected.typo` |
+| Connect card for a named integration, including near-miss names | `clickup.not_connected.task`, `airtable.not_connected.spacing`, `airtable.not_connected.typo`. They run with nothing connected, so no row covers a card that must appear despite strong matches on installed tools: ClickUp, which used to, is now connected. |
 | Only the owner may approve writes on a personal connection | `slack.write.owner-only-approval` (needs the owner's personal key as `OPENGENI_EVAL_API_KEY`, their personal Slack connection on Ask first, no shared Slack connection in the workspace, and `OPENGENI_EVAL_WORKSPACE_API_KEY`; the workspace key's approve must get a 403 with reason code `APPROVAL_REQUIRES_ACCOUNT_OWNER`) |
 
 Rerun the same rows, with the same models and efforts, into a new directory:
@@ -164,3 +277,6 @@ matters.
 ```sh
 bun test scripts/integration-eval
 ```
+
+They need no accounts and spend nothing: `cli.test.ts` runs the real commands
+against local servers that stand in for Opengeni and the services.

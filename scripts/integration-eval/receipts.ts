@@ -178,6 +178,13 @@ export function mcpServerName(output: string | null): string | null {
 }
 
 /**
+ * One question to the person. A connector that asks for more input while its
+ * approved call runs reuses the call's approval id with a round number.
+ */
+export const approvalKey = (approvalId: string, round?: number) =>
+  round === undefined ? approvalId : `${approvalId}#${round}`;
+
+/**
  * Rebuild tool calls, approvals, connect cards and the answer from a
  * session's forensic events. The events are the source of truth: grading
  * never trusts the answer text alone.
@@ -224,11 +231,19 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
         for (const raw of list) {
           const approval = record(raw);
           const approvalId = typeof approval.id === "string" ? approval.id : null;
-          if (!approvalId || approvalById.has(approvalId)) continue;
+          const asks = record(approval.elicitation);
+          const round = typeof asks.round === "number" ? asks.round : undefined;
+          if (!approvalId || approvalById.has(approvalKey(approvalId, round))) continue;
           const name = typeof approval.name === "string" ? approval.name : "tool";
           // Approvals carry the connector's display metadata; it names the
           // integration even when no matching tool call was recorded.
           const display = record(approval.display);
+          const rawItem = record(approval.rawItem ?? approval.raw);
+          const shown = approval.arguments ?? rawItem.arguments;
+          // Given only where the connector has several accounts. It is compared
+          // whole: an account may be named like its connector.
+          const account =
+            typeof display.accountLabel === "string" ? display.accountLabel.trim() : "";
           const receipt: ApprovalReceipt = {
             approvalId,
             name,
@@ -242,9 +257,14 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
               integrationForLabel(typeof display.connector === "string" ? display.connector : null),
             decision: null,
             sequence: event.sequence,
+            ...(shown === undefined ? {} : { arguments: parseJson(shown) }),
+            ...(account ? { account } : {}),
+            ...(typeof display.providerDomain === "string" ? { host: display.providerDomain } : {}),
+            ...(approval.elicitation ? { elicitation: true } : {}),
+            ...(round === undefined ? {} : { round }),
           };
           approvals.push(receipt);
-          approvalById.set(approvalId, receipt);
+          approvalById.set(approvalKey(approvalId, round), receipt);
         }
         break;
       }
@@ -252,7 +272,12 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
         const approvalId = typeof payload.approvalId === "string" ? payload.approvalId : null;
         const decision =
           payload.decision === "approve" || payload.decision === "reject" ? payload.decision : null;
-        const receipt = approvalId ? approvalById.get(approvalId) : undefined;
+        const round =
+          typeof payload.elicitationRound === "number" ? payload.elicitationRound : undefined;
+        const receipt = approvalId
+          ? (approvalById.get(approvalKey(approvalId, round)) ??
+            [...approvals].reverse().find((approval) => approval.approvalId === approvalId))
+          : undefined;
         if (receipt) receipt.decision = decision;
         break;
       }
@@ -353,6 +378,8 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
       }
     }
     const errored = outputPayload ? outputErrored(outputPayload, output) : false;
+    // Ending a turn, the product writes an output for each call still pending.
+    const outcomeUnknown = record(outputPayload?.recovery).outcome === "unknown";
     tools.push({
       callId,
       name,
@@ -363,15 +390,16 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
       output,
       errored,
       completed: outputPayload !== undefined,
+      ...(outcomeUnknown ? { outcomeUnknown } : {}),
       rateLimited: outputRateLimited(errored, output),
       sequence: event.sequence,
     });
   }
 
   for (const approval of approvals) {
-    const matching = tools.find(
-      (tool) => tool.callId === approval.approvalId || tool.effectiveName === approval.name,
-    );
+    // Only the call the approval holds back speaks for it: another call of a
+    // tool with the same name may belong to another connection.
+    const matching = tools.find((tool) => tool.callId === approval.approvalId);
     approval.integration =
       approval.integration ??
       matching?.integration ??
