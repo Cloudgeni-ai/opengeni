@@ -473,16 +473,22 @@ export function useToolReviewEdit(
     finish: () => change(finished),
     undo: () => change((current) => ({ draft: draftOf(current.original), problem: null })),
     set: (field, value) =>
-      change((current) => ({
-        problem: null,
-        draft: {
-          ...current.draft,
-          [field]:
-            field === "subject" || field === "body"
+      change((current) => {
+        const written = field === "subject" || field === "body";
+        // iOS reports a field's text again when it loses focus: nothing was
+        // written, so what is wrong with it still is.
+        if (value === (written ? toolReviewPartsText(current.draft[field]) : current.draft[field]))
+          return {};
+        return {
+          problem: null,
+          draft: {
+            ...current.draft,
+            [field]: written
               ? changedToolReviewText(current.draft[field], value, current.original[field])
               : value,
-        },
-      })),
+          },
+        };
+      }),
     resolve: () => {
       const resolved = entryEdits(drafts.get(key) ?? entry);
       if (resolved.ok) return resolved;
