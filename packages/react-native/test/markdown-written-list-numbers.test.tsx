@@ -66,7 +66,8 @@ function isItem(element: Element): boolean {
 }
 
 function outline(element: Element, indent = ""): string[] {
-  if (element.tagName === "SPAN") return [`${indent}${element.textContent}`];
+  if (element.tagName === "SPAN")
+    return element.textContent!.split("\n").map((line) => `${indent}${line}`);
   if (isItem(element)) {
     const [marker, content] = Array.from(element.children);
     const label = marker!.hasAttribute("data-disc") ? "•" : marker!.textContent!;
@@ -91,7 +92,7 @@ function isNested(content: Element): boolean {
   return false;
 }
 
-async function shown(source: string): Promise<string[]> {
+async function shown(source: string, text = false): Promise<string[]> {
   const renderer = createWebMarkdownRenderer();
   const r = await renderComponent(
     <NativeTimelineThemeProvider scheme="light">
@@ -99,14 +100,18 @@ async function shown(source: string): Promise<string[]> {
     </NativeTimelineThemeProvider>,
   );
   const lines = Array.from(r.container.children).flatMap((child) => outline(child));
+  if (text) {
+    const rows = [...r.container.querySelectorAll("div")].filter(isItem);
+    expect(rows.filter((row) => !row.children[0]!.hasAttribute("data-disc"))).toEqual([]);
+  }
   await r.unmount();
   return lines;
 }
 
 describe("native Markdown shows the numbers a list was written with", () => {
-  for (const { name, source, shown: expected } of WRITTEN_LIST_CASES) {
+  for (const { name, source, shown: expected, text } of WRITTEN_LIST_CASES) {
     test(name, async () => {
-      expect(await shown(source)).toEqual([...expected]);
+      expect(await shown(source, text)).toEqual([...expected]);
     });
   }
 
