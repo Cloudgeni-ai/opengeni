@@ -56,6 +56,8 @@ export type RunAgentStreamOptions = {
    * The run then finishes with an empty final output.
    */
   onContentlessModelResponse?: () => void;
+  /** A response was cut off inside a tool call and the run continues (see `cut-off-tool-call.ts`). */
+  onCutOffToolCall?: ModelCallLifecycle["onCutOffToolCall"];
   /** Lets a Steer cut the in-flight model request short (see streamWithPreemption). */
   modelPreemption?: ModelCallLifecycle["modelPreemption"];
   /**

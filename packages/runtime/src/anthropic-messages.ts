@@ -21,6 +21,12 @@ import {
   isAnthropicApiKeyCreditRefusal,
 } from "./anthropic-messages/api-key-credits";
 import {
+  type AnthropicCutOff,
+  anthropicCutOff,
+  cutOffAnthropicMessage,
+  withoutCutOffUsage,
+} from "./anthropic-messages/cut-off-response";
+import {
   AnthropicContextWindowError,
   AnthropicProtocolError,
   claudeRefusal,
@@ -28,6 +34,7 @@ import {
   AnthropicStreamInterruptedError,
   BEDROCK_UNAUTHENTICATED,
   anthropicResponseShape,
+  anthropicStreamShape,
   anthropicWritesProgressUpdates,
   isClaudeContextOverflow,
   providerRejection,
@@ -82,6 +89,7 @@ import { anthropicSearchAccountScope, anthropicWebSearchQueries } from "./anthro
 import { bedrockFetch } from "./bedrock";
 import { applyClaudeCodeIdentity } from "./claude-code-identity";
 import { withClaudeModelRequest } from "./claude-subscription-usage";
+import { cutOffToolCallRecovery } from "./cut-off-tool-call";
 import { type SizedImage, createRequestImageSizer } from "./model-image-sizing";
 import { isModelPreempted, preemptedResponseDone } from "./model-preemption";
 import { unsuccessfulModelResponseReporter } from "./model-call-lifecycle";
@@ -575,7 +583,10 @@ export class AnthropicMessagesModel implements Model {
     let done = false;
     try {
       for await (const event of this.streamResponse(request, progress)) {
-        done ||= event.type === "response_done";
+        if (event.type === "response_done") {
+          done = true;
+          if (report && progress.recovered) await report(progress.recovered);
+        }
         yield event;
       }
     } finally {
@@ -596,6 +607,7 @@ export class AnthropicMessagesModel implements Model {
     let { accountScope, replayScope } = this.requestScopes(request);
     let merged: Json | undefined;
     let requestId: string | undefined;
+    let cutOff: (AnthropicCutOff & { base: number; stopReason: unknown }) | undefined;
     const { partial } = progress;
     try {
       for (let continuation = 0; ; continuation += 1) {
@@ -617,12 +629,20 @@ export class AnthropicMessagesModel implements Model {
         requestId = streamed.requestId;
         // A pooled key out of credits moves the request to the next key.
         ({ accountScope, replayScope } = this.requestScopes(request));
+        if (streamed.cutOff) {
+          progress.recovered = unsuccessfulAnthropicResponse(progress);
+          cutOff = {
+            ...streamed.cutOff,
+            base: merged?.content.length ?? 0,
+            stopReason: streamed.message.stop_reason,
+          };
+        }
         merged = mergePausedMessage(merged, streamed.message);
         // This request now counts in `merged` alone.
         progress.merged = merged;
         partial.message = undefined;
         partial.blocks = undefined;
-        if (streamed.message.stop_reason !== "pause_turn") break;
+        if (cutOff || streamed.message.stop_reason !== "pause_turn") break;
         assertPauseContinuationAllowed(continuation);
       }
     } catch (error) {
@@ -653,8 +673,9 @@ export class AnthropicMessagesModel implements Model {
       });
       return;
     }
-    const result = anthropicResponse(
-      merged!,
+    const recovered = cutOff && cutOffAnthropicMessage(merged!, cutOff.base, cutOff);
+    let result = anthropicResponse(
+      recovered?.message ?? merged!,
       requestId,
       names,
       searchQueries,
@@ -664,8 +685,16 @@ export class AnthropicMessagesModel implements Model {
         progressUpdates: anthropicWritesProgressUpdates(this.model, this.profile),
         requestSearchResults: () => this.requestSearchResults(request),
         replayScope,
+        ...(recovered ? { omitted: recovered.omitted } : {}),
       },
     );
+    if (cutOff) {
+      result = withoutCutOffUsage(result, cutOff.stopReason);
+      cutOffToolCallRecovery(request)?.({
+        detail: cutOff.detail,
+        ...(requestId ? { requestId } : {}),
+      });
+    }
     yield protocol.StreamEventResponseCompleted.parse({
       type: "response_done",
       response: { id: result.responseId!, ...result },
@@ -681,7 +710,10 @@ export class AnthropicMessagesModel implements Model {
       textRunStart?: number;
     },
     partial: AnthropicPartialMessage = {},
-  ): AsyncGenerator<ResponseStreamEvent, { message: Json; requestId: string | undefined }> {
+  ): AsyncGenerator<
+    ResponseStreamEvent,
+    { message: Json; requestId: string | undefined; cutOff?: AnthropicCutOff }
+  > {
     // A pooled API key can also be refused for lack of credits after its
     // response began: Anthropic then reports it as an error event in the
     // stream. That key is left out like one refused before the stream, and
@@ -702,7 +734,7 @@ export class AnthropicMessagesModel implements Model {
     started: { value: boolean },
   ): AsyncGenerator<
     ResponseStreamEvent,
-    { message: Json; requestId: string | undefined } | undefined
+    { message: Json; requestId: string | undefined; cutOff?: AnthropicCutOff } | undefined
   > {
     partial.message = undefined;
     partial.blocks = undefined;
@@ -927,14 +959,34 @@ export class AnthropicMessagesModel implements Model {
           finalDelta = true;
           break;
         case "message_stop": {
-          if (!message || !finalDelta || [...blocks.values()].some((state) => !state.stopped))
+          if (!message)
             throw new AnthropicProtocolError("Claude response ended before its blocks completed");
-          message.content = [...blocks.entries()]
-            .sort(([a], [b]) => a - b)
-            .map(([, state]) => state.block);
+          const requestId = response.headers.get("request-id") ?? undefined;
+          const states = [...blocks.entries()].sort(([a], [b]) => a - b).map(([, state]) => state);
+          const cutOff = cutOffToolCallRecovery(request)
+            ? anthropicCutOff(message, states, finalDelta)
+            : undefined;
+          const open = states.filter((state) => !state.stopped);
+          if (!cutOff && (!finalDelta || open.length > 0)) {
+            const diagnostic = {
+              detail: anthropicStreamShape(message, states, finalDelta),
+              ...(requestId ? { requestId } : {}),
+            };
+            // Asking again would most likely be cut off again inside the call,
+            // so only a response without an unfinished call may be retried.
+            throw open.some((state) => state.block.type === "tool_use")
+              ? new AnthropicProtocolError(
+                  "Claude response ended before its blocks completed",
+                  diagnostic,
+                )
+              : new AnthropicStreamInterruptedError(
+                  "Claude response ended before it was complete",
+                  diagnostic,
+                );
+          }
+          message.content = states.map((state) => state.block);
           this.acceptedApiKey(response);
-          if (invalidServerToolInput) {
-            const requestId = response.headers.get("request-id");
+          if (invalidServerToolInput && !cutOff) {
             throw new AnthropicProtocolError(
               message.stop_reason === "max_tokens"
                 ? "Claude tool call did not finish with tool_use"
@@ -944,11 +996,15 @@ export class AnthropicMessagesModel implements Model {
           }
           return {
             message: withReplayTransformations(message, response),
-            requestId: response.headers.get("request-id") ?? undefined,
+            requestId,
+            ...(cutOff ? { cutOff } : {}),
           };
         }
       }
     }
-    throw new AnthropicStreamInterruptedError("Claude stream ended without message_stop");
+    throw new AnthropicStreamInterruptedError("Claude stream ended without message_stop", {
+      ...(message ? { detail: anthropicStreamShape(message, blocks.values(), finalDelta) } : {}),
+      ...(partial.requestId ? { requestId: partial.requestId } : {}),
+    });
   }
 }

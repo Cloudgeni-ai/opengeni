@@ -7,6 +7,7 @@ import {
   tool as agentTool,
 } from "@openai/agents";
 import { agentToolViewResolver } from "../agent-tool-view";
+import { CUT_OFF_NOTICE, isCutOffToolCall } from "../cut-off-tool-call";
 import { createResolveMissingFunctionTool, lazyToolRuntimeForAgent } from "../lazy-tool-transport";
 import { restoreDirectDeferredCallArgumentTypes } from "../lazy-tool-transport/dispatch-history";
 import { firstPartyAliasModelToolName, isFormerMcpToolName } from "../mcp-model-tool-name";
@@ -249,6 +250,19 @@ function renamedToolNotice(formerName: string, currentName: string) {
   });
 }
 
+/** Answers a cut-off call to a name that is no tool like any other cut-off call. */
+function cutOffCallAnswer(input: { name: string; toolCall?: unknown }) {
+  if (!isCutOffToolCall((input.toolCall as { arguments?: unknown } | undefined)?.arguments))
+    return null;
+  return agentTool({
+    name: input.name,
+    description: "A call that was cut off.",
+    parameters: { type: "object", properties: {}, required: [], additionalProperties: true },
+    strict: false,
+    execute: async () => CUT_OFF_NOTICE,
+  }) as unknown as FunctionTool<any, any, any>;
+}
+
 /**
  * The runner's missing-tool resolver. A bound tool runs like the agent's
  * listed tools (agentToolView: repeat guard, result store, finished-command
@@ -258,7 +272,12 @@ function renamedToolNotice(formerName: string, currentName: string) {
  */
 export function missingToolResolverForAgent(agent: Agent<any, any>): ResolveMissingFunctionTool {
   const lazyRuntime = lazyToolRuntimeForAgent(agent);
-  const resolve = agentToolViewResolver(agent, mcpToolResolverForAgent(agent));
+  const resolveKnown = mcpToolResolverForAgent(agent);
+  const resolve = agentToolViewResolver(
+    agent,
+    async (input: { name: string; toolCall?: unknown }) =>
+      (await resolveKnown(input)) ?? cutOffCallAnswer(input),
+  );
   return async (input: { name: string; toolCall?: unknown }) => {
     const tool = await resolve(input);
     return tool && lazyRuntime ? lazyRuntime.issuedToolFor(tool) : tool;

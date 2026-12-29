@@ -44,6 +44,7 @@ async function stream(body: string, open = false) {
             if (!open) controller.close();
           },
         }),
+        { headers: { "request-id": "req_fixture" } },
       )) as unknown as typeof fetch,
   );
   const types: string[] = [];
@@ -81,7 +82,51 @@ describe("Claude stream failures", () => {
       error: "Claude stream ended without message_stop",
       code: "provider_unavailable",
       retryable: true,
+      detail: "stop_reason end_turn; final message_delta yes; blocks text closed",
+      requestId: "req_fixture",
     });
+  });
+
+  const frames = (...events: unknown[]) =>
+    events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+  const block = (index: number, content: unknown, delta: unknown) => [
+    { type: "content_block_start", index, content_block: content },
+    { type: "content_block_delta", index, delta },
+  ];
+  const words = block(0, { type: "text", text: "" }, { type: "text_delta", text: "private words" });
+  const call = block(
+    1,
+    { type: "tool_use", id: "toolu_1", name: "private_tool", input: {} },
+    { type: "input_json_delta", partial_json: '{"patch":"private patch' },
+  );
+  const stop = { type: "message_stop" };
+
+  test("a finished stream with an unfinished answer recovers the same turn and says what it held", async () => {
+    const { error, payload } = await stream(frames(started, ...words, stop));
+    expect(error).toBeInstanceOf(AnthropicStreamInterruptedError);
+    expect(payload).toEqual({
+      ...payload!,
+      error: "Claude response ended before it was complete",
+      code: "provider_unavailable",
+      retryable: true,
+      detail: "stop_reason none; final message_delta no; blocks text open",
+      requestId: "req_fixture",
+    });
+    expect(JSON.stringify(payload)).not.toContain("private");
+  });
+
+  test("an unfinished tool call that nothing can answer fails with what the answer held", async () => {
+    const { types, payload } = await stream(
+      frames(started, ...words, { type: "content_block_stop", index: 0 }, ...call, stop),
+    );
+    expect(types).not.toContain("response_done");
+    expect(payload).toMatchObject({
+      error: "Claude response ended before its blocks completed",
+      detail: "stop_reason none; final message_delta no; blocks text closed, tool_use open",
+      requestId: "req_fixture",
+    });
+    expect(payload?.retryable).not.toBe(true);
+    expect(JSON.stringify(payload)).not.toContain("private");
   });
 
   test("the last event counts without the blank line that should end it", async () => {

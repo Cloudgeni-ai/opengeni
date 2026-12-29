@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { StreamEvent } from "@openai/agents";
+import type { CutOffToolCallReporter } from "./cut-off-tool-call";
 import type { ModelRoute } from "./model-route-fallback";
 import type { PromptEpochResolver } from "./prompt-epoch";
 
@@ -57,6 +58,12 @@ export type ModelCallLifecycle = {
    * changes the request's own outcome.
    */
   onUnsuccessfulModelResponse?: (response: UnsuccessfulModelResponse) => Promise<void>;
+  /**
+   * Set when this run can answer a tool call whose arguments were cut off, so
+   * its model requests recover from one (see `cut-off-tool-call.ts`). Called
+   * with what each such response held, never its content. Must not throw.
+   */
+  onCutOffToolCall?: CutOffToolCallReporter;
   /**
    * Fires when new user input (a Steer) should cut the in-flight model request
    * short. Read once per request, when it starts streaming.

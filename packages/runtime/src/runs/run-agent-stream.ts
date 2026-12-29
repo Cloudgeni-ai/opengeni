@@ -157,6 +157,9 @@ export async function runAgentStream(
         ...(overrides.onUnsuccessfulModelResponse
           ? { onUnsuccessfulModelResponse: overrides.onUnsuccessfulModelResponse }
           : {}),
+        // Only with the input-wait gate, whose failure guard answers a
+        // cut-off call and limits how often a turn is cut off.
+        ...(gate ? { onCutOffToolCall: overrides.onCutOffToolCall ?? (() => {}) } : {}),
         ...(overrides.modelPreemption ? { modelPreemption: overrides.modelPreemption } : {}),
         ...(overrides.onModelRoute ? { onModelRoute: overrides.onModelRoute } : {}),
         stableSystemPrefix: agentInstructionInspection.get(agent)?.stablePrefix,

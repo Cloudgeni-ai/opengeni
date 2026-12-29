@@ -700,9 +700,10 @@ describe("tool failure loop guard: durable history", () => {
       return older.slice(Math.max(0, older.length - limit));
     };
     const entries = await readToolFailureHistory(readAll, { pageSize: 2 });
-    // From the success on: the older failure is never read.
-    expect(entries[0]).toEqual({ kind: "result", callId: "ok", toolName: "a", failed: false });
-    expect(entries).toHaveLength(7);
+    // From the page with the success on: the older failure is never read.
+    expect(entries[0]).toMatchObject({ kind: "call", callId: "ok" });
+    expect(entries[1]).toEqual({ kind: "result", callId: "ok", toolName: "a", failed: false });
+    expect(entries).toHaveLength(8);
     // More responses than the guard counts: the oldest, partly read, is left out.
     const many = Array.from({ length: CONSECUTIVE_TOOL_FAILURE_LIMIT + 2 }, (_, index) => [
       historyCall("c", `c${index}-0`),

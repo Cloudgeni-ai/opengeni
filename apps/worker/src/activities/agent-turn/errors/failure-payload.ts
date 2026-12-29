@@ -402,14 +402,13 @@ function classifyAgentRunFailurePayload(
       ...(anthropic.request_id ? { requestId: anthropic.request_id } : {}),
     };
   }
-  // A malformed completed Claude response: keep what it held (stop reason,
-  // block types) so the failure explains itself.
-  const protocol =
-    error instanceof AnthropicProtocolError
-      ? error
-      : error instanceof Error && error.cause instanceof AnthropicProtocolError
-        ? error.cause
-        : undefined;
+  // A malformed or interrupted Claude response: keep what it held (stop
+  // reason, block types) so the failure explains itself.
+  const protocol = [error, error instanceof Error ? error.cause : undefined].find(
+    (candidate) =>
+      candidate instanceof AnthropicProtocolError ||
+      candidate instanceof AnthropicStreamInterruptedError,
+  );
   if (protocol?.detail)
     return {
       ...failure,

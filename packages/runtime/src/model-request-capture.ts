@@ -1,5 +1,6 @@
 import { rememberPreparedModelRequest } from "./prepared-compaction-request";
 import { AnthropicMessagesModel } from "./anthropic-messages";
+import { withCutOffToolCallRecovery } from "./cut-off-tool-call";
 import { requestPreparationModel } from "./model-route-fallback";
 import { prepareAnthropicSystemSplit } from "./system-prompt-cache-prefix";
 import { streamWithPreemption } from "./model-preemption";
@@ -62,9 +63,15 @@ export function streamPreemptibleModelRequest(
   request: ModelRequest,
   open: (request: ModelRequest) => AsyncIterable<StreamEvent>,
 ): AsyncIterable<StreamEvent> {
+  const lifecycle = currentModelCallLifecycle();
+  // Marked on the request: a model call nested in a tool inherits the
+  // lifecycle, but has no tool step to answer a cut-off call.
+  const sent = lifecycle?.onCutOffToolCall
+    ? withCutOffToolCallRecovery(request, lifecycle.onCutOffToolCall)
+    : request;
   // The provider's own stream, so its mid-response failures can be told from
   // ours (see observeProviderStream).
-  return streamWithPreemption(request, currentModelCallLifecycle()?.modelPreemption?.(), (opened) =>
+  return streamWithPreemption(sent, lifecycle?.modelPreemption?.(), (opened) =>
     observeProviderStream(open(opened), opened.signal),
   );
 }

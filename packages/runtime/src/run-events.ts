@@ -724,6 +724,8 @@ export function modelTerminalResponseFromSdkEvent(
     return null;
   }
   const responseId = modelResponseIdFromResponse(response);
+  // Its usage was already reported as an unsuccessful response's.
+  if (isCutOffResponse(response)) return { ...(responseId ? { responseId } : {}), usage: null };
   const webSearchRequests = webSearchRequestsFromResponse(response);
   return {
     ...(responseId ? { responseId } : {}),
@@ -751,6 +753,14 @@ export function modelResponseUsageFromResponse(response: unknown): ModelResponse
     ...(thinkingBlocksDropped ? { thinkingBlocksDropped } : {}),
     usage,
   };
+}
+
+/** A Claude response cut off inside a tool call that the run continued from. */
+function isCutOffResponse(response: unknown): boolean {
+  return (
+    (response as { providerData?: { anthropic?: { cutOff?: unknown } } } | null)?.providerData
+      ?.anthropic?.cutOff === true
+  );
 }
 
 function thinkingBlocksDroppedFromResponse(response: unknown): Record<string, number> | undefined {
