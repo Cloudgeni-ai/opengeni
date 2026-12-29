@@ -517,7 +517,8 @@ and field, never the value, and has no braces, so it can never resolve again.
 **What is matched.** Only exact text of concealed fields (or fields of unknown
 kind) the session's references resolved: usernames, emails, URLs, file fields
 and TOTP codes are not. A value matches when it appears trimmed, as written,
-JSON-escaped, percent-encoded (either hex case), or base64-encoded in the
+JSON-escaped (also as PHP writes `/` and Go writes `&`, `<` and `>`),
+percent-encoded (either hex case), or base64-encoded in the
 standard or URL alphabet: alone, inside longer encoded data at any byte
 offset (every bit of the value is confirmed, including the 2 or 4 bits in
 the character at each edge, and the marker covers those characters too), or
