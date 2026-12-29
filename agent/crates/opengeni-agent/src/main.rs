@@ -267,6 +267,9 @@ async fn dispatch_command(cli: Cli) -> anyhow_lite::Result {
         Command::Uninstall(args) => uninstall::run(&args, explicit_api_url.as_deref())
             .await
             .map_err(string_err),
+        Command::BrowserFirstRun { controller } => {
+            browser_sidecar::run_controller_once(&controller).map_err(to_boxed)
+        }
         Command::BrowserNativeHost(_) => tokio::task::spawn_blocking(|| {
             browser_bridge::run_native_host(browser_bridge::native_host_config_dir())
         })

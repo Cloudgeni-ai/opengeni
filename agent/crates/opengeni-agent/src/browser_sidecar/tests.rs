@@ -895,18 +895,66 @@ async fn an_embedded_runtime_is_written_out_for_the_first_controller_not_at_star
     assert_eq!(manager.browserd().await.expect("again"), binary);
 }
 
-/// A new version is written out and run once in the background; once its
-/// files exist, a later start has nothing to do and reads nothing back.
+/// A new version's controller runs once, whoever waits for it, and a later
+/// start has nothing left to do.
 #[cfg(all(unix, opengeni_embedded_runtime))]
 #[tokio::test]
 async fn a_new_embedded_runtime_awaits_its_first_run_once() {
     let config = tempfile::tempdir().expect("config root");
     let manager = BrowserSidecarManager::discover(config.path()).expect("discover");
-    assert!(manager.awaits_first_run());
-    assert!(manager.prepare_first_run().await, "the controller ran");
-    assert!(!manager.awaits_first_run());
+    let binary = manager.browserd().await.expect("controller");
+    assert!(manager.awaits_first_run(), "written out is not yet run");
+    let runs = config.path().join("runs");
+    let helper = || {
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                r#"echo run >> "$1"; sleep 0.3; exec "$2" --version"#,
+                "sh",
+            ])
+            .arg(&runs)
+            .arg(&binary);
+        Ok(command)
+    };
+    let (first, second) = tokio::join!(
+        manager.first_run_with(helper),
+        manager.first_run_with(helper)
+    );
+    assert!(first && second, "the controller ran");
+    assert_eq!(std::fs::read_to_string(&runs).expect("runs"), "run\n");
     let restarted = BrowserSidecarManager::discover(config.path()).expect("discover again");
     assert!(!restarted.awaits_first_run());
+}
+
+/// A first run that failed, or that ended with its agent, is tried again by
+/// the next start.
+#[cfg(all(unix, opengeni_embedded_runtime))]
+#[tokio::test]
+async fn an_unfinished_first_run_is_tried_again_by_the_next_start() {
+    let config = tempfile::tempdir().expect("config root");
+    let manager = BrowserSidecarManager::discover(config.path()).expect("discover");
+    manager.browserd().await.expect("controller");
+    let stopped = manager.first_run_with(|| {
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        Ok(command)
+    });
+    assert!(tokio::time::timeout(Duration::from_millis(200), stopped)
+        .await
+        .is_err());
+    assert!(manager.awaits_first_run());
+    assert!(!manager.first_run_with(|| Ok(Command::new("false"))).await);
+    let restarted = BrowserSidecarManager::discover(config.path()).expect("discover again");
+    assert!(restarted.awaits_first_run());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_first_run_helper_reports_how_the_controller_ended() {
+    assert!(run_controller_once(Path::new("true")).is_ok());
+    assert!(run_controller_once(Path::new("false")).is_err());
+    assert!(run_controller_once(Path::new("/nonexistent/browserd")).is_err());
 }
 
 #[test]

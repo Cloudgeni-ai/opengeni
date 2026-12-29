@@ -85,24 +85,21 @@ fn generation_directory(config_dir: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Whether this build's browserd was already written out under `config_dir`.
-/// Only looks for the file; [`materialize`] checks what it holds.
-pub fn is_written_out(config_dir: &Path) -> bool {
-    generation_directory(config_dir).is_some_and(|directory| {
-        directory
-            .join(companion_name(crate::browser_sidecar::BROWSERD_FILE))
-            .exists()
+/// Beside this build's helpers once its browserd has run on this computer.
+const HAS_RUN_FILE: &str = "browserd-has-run";
+
+/// Whether this build's browserd has run on this computer
+/// ([`record_run`]), as far as `config_dir` tells.
+pub fn has_run(config_dir: &Path) -> bool {
+    generation_directory(config_dir).is_some_and(|directory| directory.join(HAS_RUN_FILE).exists())
+}
+
+/// Remembers that this build's browserd has run. The record goes with the
+/// build's helpers when a later version removes them.
+pub fn record_run(config_dir: &Path) -> std::io::Result<()> {
+    generation_directory(config_dir).map_or(Ok(()), |directory| {
+        std::fs::write(directory.join(HAS_RUN_FILE), b"")
     })
-}
-
-#[cfg(windows)]
-fn companion_name(stem: &str) -> String {
-    format!("{stem}.exe")
-}
-
-#[cfg(not(windows))]
-fn companion_name(stem: &str) -> String {
-    stem.to_string()
 }
 
 /// Materializes the release-contained runtime and returns its browserd path.
@@ -462,4 +459,14 @@ mod tests {
         std::fs::write(directory.join(name), b"changed SDK").expect("modify SDK");
         assert!(materialize(root.path()).is_err());
     }
+}
+
+#[cfg(all(opengeni_embedded_runtime, windows))]
+fn companion_name(stem: &str) -> String {
+    format!("{stem}.exe")
+}
+
+#[cfg(all(opengeni_embedded_runtime, not(windows)))]
+fn companion_name(stem: &str) -> String {
+    stem.to_string()
 }
