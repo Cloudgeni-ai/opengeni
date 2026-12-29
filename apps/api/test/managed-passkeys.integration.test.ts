@@ -699,13 +699,35 @@ describe("signing in to the apps from a passkey session", () => {
 
     for (const { userId } of [reset, signedOut]) expect(await appSessions(userId)).toHaveLength(0);
 
-    // A server from before this check names neither the session nor its revision.
+    // A code from a server without this check doesn't name the session.
     const older = await passwordFixture();
     const olderCode = await approveApp(rt, await legacyCookie(rt, older.token));
     await admin`update auth_verifications
-      set value=((value::jsonb) - 'sourceSessionId' - 'authRevision')::text
+      set value=((value::jsonb) - 'sourceSessionId')::text
       where value like ${`%${older.userId}%`}`;
     expect((await olderCode.exchange!()).status).toBe(200);
+  }, 60_000);
+
+  test("a code exchanged while the approving session is being ended gets no app session", async () => {
+    const rt = runtime();
+    const person = await passkeyFixture(rt);
+    const pending = await approveApp(rt, person.cookie);
+    let exchange: Promise<Response> | undefined;
+    await admin.begin(async (transaction) => {
+      await transaction`delete from auth_sessions where user_id=${person.userId}`;
+      exchange = pending.exchange!();
+      // Commit only once the exchange has met the uncommitted change, or is done.
+      const answered = exchange.then(() => true);
+      for (let attempt = 0; attempt < 500; attempt += 1) {
+        const waiting = await admin`select 1 from pg_stat_activity
+          where datname=current_database() and wait_event_type='Lock'
+            and query like '%for share%' and query like '%auth_sessions%'`;
+        if (waiting.length > 0) break;
+        if (await Promise.race([answered, Bun.sleep(10)])) break;
+      }
+    });
+    expect((await exchange!).status).toBe(403);
+    expect(await appSessions(person.userId)).toHaveLength(0);
   }, 60_000);
 
   test("the app session is as recent a sign-in as one approved with a password, and no more", async () => {

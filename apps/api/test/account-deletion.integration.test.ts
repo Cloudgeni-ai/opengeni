@@ -63,7 +63,7 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 
-function runtime(overrides: Parameters<typeof testSettings>[0] = {}) {
+function runtime(overrides: Parameters<typeof testSettings>[0] = {}, routeDb = client.db) {
   const sent: ManagedEmailMessage[] = [];
   const deletedKeys: string[] = [];
   let sharedDeleteFailure = true;
@@ -93,7 +93,7 @@ function runtime(overrides: Parameters<typeof testSettings>[0] = {}) {
   const adapter = createBetterAuthSessionAdapter(auth, client.db);
   const app = createApp({
     settings,
-    db: client.db,
+    db: routeDb,
     managedAuth: auth,
     managedAuthSessionAdapter: adapter,
     managedEmailTransport: transport,
@@ -1273,6 +1273,34 @@ test("a browser that calls itself an app still signs in as the web", async () =>
     expect(await signInAgainRequired(rt, { cookie })).toBe(true);
     expect((await request(rt, { cookie }, crypto.randomUUID())).status).toBe(403);
   }
+});
+
+test("a session that ends while deletion is being checked is signed out, not asked to sign in again", async () => {
+  let ending: string | null = null;
+  const routeDb = new Proxy(client.db, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== "execute") return typeof value === "function" ? value.bind(target) : value;
+      return async (query: Parameters<typeof target.execute>[0]) => {
+        const text = JSON.stringify((query as { queryChunks?: unknown }).queryChunks);
+        if (ending && text?.includes("native_app_platform as")) {
+          await shared.admin`delete from auth_sessions where id=${ending}`;
+          ending = null;
+        }
+        return await target.execute(query);
+      };
+    },
+  });
+  const rt = runtime({}, routeDb);
+  const person = await human(rt);
+  await ageSessions(person.userId);
+  ending = person.browser.sessionId;
+  const refused = await request(rt, { cookie: person.cookie }, crypto.randomUUID());
+  expect(ending).toBeNull();
+  expect(refused.status).toBe(401);
+  expect(
+    await shared.admin`select id from account_deletion_requests where auth_user_id=${person.userId}`,
+  ).toHaveLength(0);
 });
 
 test("a server the released apps can't sign in to keeps deleting without a new sign-in", async () => {

@@ -6,10 +6,7 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import { requireCanonicalHumanRequestIdentity } from "@opengeni/core/canonical-human-identities";
-import {
-  CanonicalHumanIdentityNotFoundError,
-  getCanonicalHumanIdentityProjection,
-} from "@opengeni/db/canonical-human-identities";
+import { getCanonicalHumanIdentityProjection } from "@opengeni/db/canonical-human-identities";
 import {
   getNativePushDevice,
   NATIVE_PUSH_RULES,
@@ -133,7 +130,6 @@ const StoredGrant = z.object({
   providerId: z.enum(MANAGED_PROVIDERS),
   /** The approving session; absent from a code an older server issued. */
   sourceSessionId: z.string().min(1).optional(),
-  authRevision: z.number().int().optional(),
   redirectUri: z.string(),
   codeChallenge: z.string().regex(PKCE_CHALLENGE),
   platform: z.enum(NATIVE_APP_PLATFORMS),
@@ -259,10 +255,9 @@ export function registerNativeAppAuthRoutes(
       managedAuthSessionAdapter: deps.managedAuthSessionAdapter,
       managedAuthSessionSetMode: deps.settings.managedAuthSessionSetMode,
     });
-    const [approving] = await rows<{ loginBindingId: string | null; authRevision: number }>(
+    const [approving] = await rows<{ loginBindingId: string | null }>(
       deps,
-      sql`select login_binding_id as "loginBindingId", auth_revision::int as "authRevision"
-          from auth_sessions
+      sql`select login_binding_id as "loginBindingId" from auth_sessions
           where id = ${actor.authSessionId} and user_id = ${actor.authUserId}`,
     );
     const projection = await getCanonicalHumanIdentityProjection(deps.db, actor.authUserId);
@@ -277,7 +272,6 @@ export function registerNativeAppAuthRoutes(
       userId: actor.authUserId,
       providerId,
       sourceSessionId: actor.authSessionId,
-      authRevision: approving.authRevision,
     };
   };
 
@@ -434,30 +428,6 @@ export function registerNativeAppAuthRoutes(
     ) {
       return context.json({ error: "invalid_grant" }, 400);
     }
-    // The browser session that approved must still be live: signing out, or a
-    // password reset, in the meantime ends the code too.
-    if (grant.sourceSessionId !== undefined) {
-      const [source] = await rows<{ live: boolean }>(
-        deps,
-        sql`select true as live from auth_sessions
-            where id = ${grant.sourceSessionId} and user_id = ${grant.userId}
-              and expires_at > clock_timestamp()`,
-      );
-      if (!source) return context.json({ error: "access_denied" }, 403);
-    }
-    // So does a change that ended every other session (a new password, a removed
-    // passkey).
-    if (grant.authRevision !== undefined) {
-      const current = await getCanonicalHumanIdentityProjection(deps.db, grant.userId).catch(
-        (error: unknown) => {
-          if (error instanceof CanonicalHumanIdentityNotFoundError) return null;
-          throw error;
-        },
-      );
-      if (current?.activeIdentity.authRevision !== grant.authRevision) {
-        return context.json({ error: "access_denied" }, 403);
-      }
-    }
     // A refusal from the session hook (the address was taken off the allowed
     // list after the web sign-in) is a denial, not a server failure.
     const session = await runManagedAuthProvider(grant.providerId, () =>
@@ -471,6 +441,23 @@ export function registerNativeAppAuthRoutes(
     });
     if (!session?.token || new Date(session.expiresAt).getTime() <= Date.now()) {
       return context.json({ error: "access_denied" }, 403);
+    }
+    // The browser session that approved must still be live: signing out, a new
+    // or reset password and a removed passkey all end it, and the code with it.
+    // Checked after the app session exists, so a change that lands in between is
+    // seen here or ends the app session itself; the lock waits for one under way.
+    if (grant.sourceSessionId !== undefined) {
+      const [source] = await rows<{ live: boolean }>(
+        deps,
+        sql`select true as live from auth_sessions
+            where id = ${grant.sourceSessionId} and user_id = ${grant.userId}
+              and expires_at > clock_timestamp()
+            for share`,
+      );
+      if (!source) {
+        await deps.db.execute(sql`delete from auth_sessions where token = ${session.token}`);
+        return context.json({ error: "access_denied" }, 403);
+      }
     }
     return context.json({
       accessToken: `${NATIVE_APP_CREDENTIAL_PREFIX}${session.token}`,

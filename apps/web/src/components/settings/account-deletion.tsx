@@ -51,13 +51,11 @@ export function AccountDeletionSection({
   userId,
   emailAvailable,
   onReauthenticate,
-  reauthError,
 }: {
   mode: "legacy" | "dual" | "broker";
   userId: string;
   emailAvailable: boolean;
   onReauthenticate: () => void;
-  reauthError?: string | null;
 }) {
   const api = useMemo(() => createAccountDeletionApi(mode), [mode]);
   const field = useId();
@@ -152,9 +150,6 @@ export function AccountDeletionSection({
   const canContinue = preview && preview.blockers.length === 0 && !preview.request && !unavailable;
   const signInNeeded = canContinue && preview.signInAgainRequired === true;
   const canConfirm = canContinue && !signInNeeded;
-  const shownError = error ?? (signInNeeded ? (reauthError ?? null) : null);
-  // Shown before the click: signing in again can start by signing out.
-  const appRoute = "Can’t sign in? Delete your account in the Opengeni app.";
   return (
     <div className="mt-8 min-w-0">
       <Dialog
@@ -269,16 +264,15 @@ export function AccountDeletionSection({
                 )}
               </div>
             )}
-            {signInNeeded && !shownError && (
+            {signInNeeded && (
               <Notice tone="info" title="Sign in again to delete your account.">
-                {appRoute}
+                You’ll be signed out first. Can’t sign in? Stay signed in here, sign in to the
+                Opengeni app through this browser, and delete your account there.
               </Notice>
             )}
-            {shownError && (
+            {error && (
               <div role="alert">
-                <Notice tone="failed" title={shownError}>
-                  {signInNeeded && appRoute}
-                </Notice>
+                <Notice tone="failed" title={error} />
               </div>
             )}
             <DialogFooter>

@@ -46,9 +46,7 @@ beforeEach(() => {
   for (const fn of [loadPreview, start, onReauthenticate]) fn.mockClear();
 });
 
-async function render(
-  props: { mode?: "legacy" | "dual" | "broker"; userId?: string; reauthError?: string } = {},
-) {
+async function render(props: { mode?: "legacy" | "dual" | "broker"; userId?: string } = {}) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -95,9 +93,9 @@ test("an old sign-in is asked to sign in again before anything can be confirmed"
   const unmount = await render();
   await click("Review deletion");
   expect(dialog()!.textContent).toContain("Sign in again to delete your account.");
-  // The other way out is named before the click, which can sign them out.
+  // The other way out is named before the click, which signs them out.
   expect(dialog()!.textContent).toContain(
-    "Can’t sign in? Delete your account in the Opengeni app.",
+    "You’ll be signed out first. Can’t sign in? Stay signed in here, sign in to the Opengeni app through this browser, and delete your account there.",
   );
   expect(dialog()!.querySelector("input")).toBeNull();
   expect(button("Permanently delete account")).toBeUndefined();
@@ -171,17 +169,6 @@ test("a sign-in that got too old while the dialog was open leads to the same ste
   await click("Permanently delete account");
   expect(dialog()!.textContent).toContain("Sign in again to delete your account.");
   expect(dialog()!.textContent).not.toContain("couldn’t verify");
-  expect(button("Sign in again")).toBeDefined();
-  await unmount();
-});
-
-test("a sign-in that couldn't start says why, in the dialog", async () => {
-  preview = { ...nothing, signInAgainRequired: true };
-  const unmount = await render({ reauthError: "Couldn't open sign-in." });
-  await click("Review deletion");
-  expect(dialog()!.querySelector('[role="alert"]')!.textContent).toBe(
-    "Couldn't open sign-in.Can’t sign in? Delete your account in the Opengeni app.",
-  );
   expect(button("Sign in again")).toBeDefined();
   await unmount();
 });
