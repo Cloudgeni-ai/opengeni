@@ -290,7 +290,8 @@ impl FileFetch {
             staged.append(&chunk)?;
         }
         if staged.bytes < self.size {
-            return Err(self.wrong_size(staged.bytes).into());
+            // Without a length, a connection that broke can look like the end.
+            return Err(Attempt::Retry(self.wrong_size(staged.bytes)));
         }
         Ok(())
     }
@@ -310,6 +311,24 @@ impl FileFetch {
             transfer::EXISTS,
             format!("another file already exists at {}", self.target.display()),
         )
+    }
+
+    /// Gives `file` the owner, group and permissions of the file it replaces.
+    #[cfg(unix)]
+    fn take_over(&self, previous: &std::fs::Metadata, file: &File) -> PlatformResult<()> {
+        use std::os::unix::fs::{fchown, MetadataExt as _, PermissionsExt as _};
+        let failed =
+            |error: std::io::Error| io_failure(&self.shown("keep the owner and mode of"), &error);
+        let staged = file.metadata().map_err(failed)?;
+        let changed = |old: u32, new: u32| (old != new).then_some(old);
+        let user = changed(previous.uid(), staged.uid());
+        let group = changed(previous.gid(), staged.gid());
+        if user.is_some() || group.is_some() {
+            fchown(file, user, group).map_err(failed)?;
+        }
+        // Last: a replaced script stays executable, a private file private.
+        file.set_permissions(std::fs::Permissions::from_mode(mode(previous)))
+            .map_err(failed)
     }
 
     fn shown(&self, action: &str) -> String {
@@ -339,10 +358,10 @@ impl<'a> Staged<'a> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
-        if let Some(mode) = mode(target) {
+        if let Ok(previous) = target.symlink_metadata() {
             use std::os::unix::fs::OpenOptionsExt as _;
             // New content of a private file is private from its first byte.
-            options.mode(mode);
+            options.mode(mode(&previous));
         }
         #[cfg(not(unix))]
         let _ = target;
@@ -357,6 +376,11 @@ impl<'a> Staged<'a> {
         // A disk without room is known before anything is downloaded.
         if let Some(file) = &staged.file {
             reserve(file, fetch.size).map_err(|error| failed(&error))?;
+            // So is a file whose owner cannot be kept.
+            #[cfg(unix)]
+            if let Some(previous) = target.symlink_metadata().ok().filter(|_| fetch.replace) {
+                fetch.take_over(&previous, file)?;
+            }
         }
         Ok(staged)
     }
@@ -402,11 +426,8 @@ impl<'a> Staged<'a> {
         let previous = target.symlink_metadata().ok();
         let file = self.file.take().expect("open until published");
         #[cfg(unix)]
-        if let Some(mode) = mode(target) {
-            use std::os::unix::fs::PermissionsExt as _;
-            // A replaced script stays executable.
-            file.set_permissions(std::fs::Permissions::from_mode(mode))
-                .map_err(|error| failed(&error))?;
+        if let Some(previous) = previous.as_ref().filter(|_| fetch.replace) {
+            fetch.take_over(previous, &file)?;
         }
         // Before the rename, so a power cut cannot leave the name on content
         // that never reached the disk.
@@ -460,12 +481,11 @@ impl Drop for Staged<'_> {
     }
 }
 
-/// The permissions a file that replaces `target` takes over, never setuid bits.
+/// The permissions a file that replaces `previous` takes over, never setuid bits.
 #[cfg(unix)]
-fn mode(target: &Path) -> Option<u32> {
+fn mode(previous: &std::fs::Metadata) -> u32 {
     use std::os::unix::fs::PermissionsExt as _;
-    let found = target.symlink_metadata().ok()?;
-    Some(found.permissions().mode() & 0o777)
+    previous.permissions().mode() & 0o777
 }
 
 /// Repeats `action` for a moment while Windows refuses it because a virus
