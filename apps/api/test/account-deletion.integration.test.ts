@@ -16,11 +16,14 @@ import {
   ensureWorkspaceByExternalIdentity,
   failOrganizationRetentionDeletion,
   finalizeOrganizationRetentionDeletion,
+  findEntraSsoPolicyForEmail,
   linkProviderVault,
   listOrganizationRetentionDeletionObjects,
   previewOrganizationRetentionDeletions,
   recordOrganizationRetentionObjectDeleted,
+  saveEntraSsoConnection,
   startAccountDeletion,
+  updateEntraSsoConnection,
   updateOrganizationMember,
   upsertBillingCustomer,
   withRlsContext,
@@ -115,10 +118,16 @@ function runtime(overrides: Parameters<typeof testSettings>[0] = {}, routeDb = c
 
 async function human(
   rt: ReturnType<typeof runtime>,
-  { apple = false, relay = false, provider = "credential" } = {},
+  {
+    apple = false,
+    relay = false,
+    provider = "credential",
+    domain = "example.test",
+    tenantId = null as string | null,
+  } = {},
 ) {
   const userId = crypto.randomUUID();
-  const email = `${userId}@${relay ? "privaterelay.appleid.com" : "example.test"}`;
+  const email = `${userId}@${relay ? "privaterelay.appleid.com" : domain}`;
   await shared.admin`insert into auth_users(id,name,email,email_verified,image) values(${userId},'Example Human',${email},true,'https://example.test/avatar')`;
   const org = await completeSelfServiceOrganizationSetup(client.db, {
     authUserId: userId,
@@ -129,7 +138,7 @@ async function human(
   });
   const organizationId = org.organizationId;
   expect(organizationId).toBeTruthy();
-  await shared.admin`insert into auth_identities(id,user_id,provider_id,account_id) values(${crypto.randomUUID()},${userId},${provider},${userId})`;
+  await shared.admin`insert into auth_identities(id,user_id,provider_id,account_id) values(${crypto.randomUUID()},${userId},${provider},${tenantId ? `${tenantId}:${crypto.randomUUID()}` : userId})`;
   if (apple) {
     await shared.admin`insert into auth_identities(id,user_id,provider_id,account_id)
       values(${crypto.randomUUID()},${userId},'apple',${crypto.randomUUID()})`;
@@ -140,8 +149,8 @@ async function human(
   async function newSession() {
     const token = randomBytes(24).toString("hex");
     const sessionId = crypto.randomUUID();
-    await shared.admin`insert into auth_sessions(id,user_id,token,expires_at,identity_id,identity_revision,auth_revision,login_binding_id,login_binding_revision)
-      values(${sessionId},${userId},${token},now()+interval '1 hour',${projection.activeIdentity.id},${projection.activeIdentity.identityRevision},${projection.activeIdentity.authRevision},${binding.id},${binding.revision})`;
+    await shared.admin`insert into auth_sessions(id,user_id,token,expires_at,identity_id,identity_revision,auth_revision,login_binding_id,login_binding_revision,microsoft_tenant_id)
+      values(${sessionId},${userId},${token},now()+interval '1 hour',${projection.activeIdentity.id},${projection.activeIdentity.identityRevision},${projection.activeIdentity.authRevision},${binding.id},${binding.revision},${tenantId})`;
     return { sessionId, token };
   }
   const browser = await newSession();
@@ -1361,16 +1370,50 @@ async function approveApp(rt: ReturnType<typeof runtime>, cookie: string) {
 // Someone who can no longer use their sign-in method can't sign in again on
 // the web. Approving the app needs only the browser they are still signed in
 // to, so it is their way to delete: it must stay open for every method.
+async function expectDeletionInTheApp(
+  rt: ReturnType<typeof runtime>,
+  person: Awaited<ReturnType<typeof human>>,
+) {
+  await ageSessions(person.userId);
+  expect((await request(rt, { cookie: person.cookie }, crypto.randomUUID())).status).toBe(403);
+  const app = { authorization: `Bearer ${await approveApp(rt, person.cookie)}` };
+  // Even when the person takes longer than five minutes in the app.
+  await ageSessions(person.userId);
+  expect(await signInAgainRequired(rt, app)).toBe(false);
+  expect((await request(rt, app, crypto.randomUUID())).status).toBe(202);
+}
+
 for (const provider of ["credential", "google", "github", "apple", "microsoft", "passkey"]) {
   test(`someone who can't sign in with ${provider} again can still delete in the app`, async () => {
     const rt = runtime();
-    const person = await human(rt, { provider });
-    await ageSessions(person.userId);
-    expect((await request(rt, { cookie: person.cookie }, crypto.randomUUID())).status).toBe(403);
-    const app = { authorization: `Bearer ${await approveApp(rt, person.cookie)}` };
-    // Even when the person takes longer than five minutes in the app.
-    await ageSessions(person.userId);
-    expect(await signInAgainRequired(rt, app)).toBe(false);
-    expect((await request(rt, app, crypto.randomUUID())).status).toBe(202);
+    await expectDeletionInTheApp(rt, await human(rt, { provider }));
   });
 }
+
+test("someone whose company requires its own sign-in can still delete in the app", async () => {
+  const rt = runtime();
+  const domain = `${crypto.randomUUID().slice(0, 8)}.example`;
+  const tenantId = crypto.randomUUID();
+  const owner = await human(rt, { domain });
+  await saveEntraSsoConnection(client.db, {
+    accountId: owner.organizationId!,
+    tenantId,
+    tenantName: null,
+    verifiedDomains: [domain],
+    connectedBySubjectId: `user:${owner.userId}`,
+    connectedByLabel: null,
+  });
+  await updateEntraSsoConnection(client.db, owner.organizationId!, {
+    expectedRevision: 1,
+    domains: [domain],
+    enabled: true,
+    requireSso: true,
+    emergencyOwnerSubjectId: `user:${owner.userId}`,
+  });
+  const person = await human(rt, { provider: "microsoft", domain, tenantId });
+  expect(await findEntraSsoPolicyForEmail(client.db, person.email)).toMatchObject({
+    tenantId,
+    requireSso: true,
+  });
+  await expectDeletionInTheApp(rt, person);
+});
