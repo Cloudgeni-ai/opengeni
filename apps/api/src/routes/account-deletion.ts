@@ -57,14 +57,19 @@ async function requireAvailable(deps: ApiRouteDeps) {
  * On the web, deleting needs a recent sign-in. The apps are exempt, and that
  * is also the way out for someone who can no longer sign in: they approve the
  * app from the browser they are still signed in to and delete there. So a
- * server the released apps can't sign in to doesn't ask. Do not narrow either
- * without giving that person another way to delete.
+ * server where that doesn't work doesn't ask: one the released apps can't sign
+ * in to, or one with browser session sets, whose approval page can't approve
+ * an app yet. Do not narrow this without giving that person another way to
+ * delete.
  */
 async function signInAgainRequired(
   deps: ApiRouteDeps,
   identity: { authUserId: string; authSessionId: string },
 ): Promise<boolean> {
-  if (!deps.settings.nativeAppSchemes.includes("opengeni")) return false;
+  const { managedAuthSessionSetMode, nativeAppSchemes } = deps.settings;
+  if (managedAuthSessionSetMode !== "legacy" || !nativeAppSchemes.includes("opengeni")) {
+    return false;
+  }
   const result = await deps.db.execute(sql`select native_app_platform as "nativeAppPlatform",
     user_agent as "userAgent" from auth_sessions
     where id=${identity.authSessionId} and user_id=${identity.authUserId}`);

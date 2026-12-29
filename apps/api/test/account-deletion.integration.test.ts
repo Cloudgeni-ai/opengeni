@@ -1259,6 +1259,18 @@ test("a server the released apps can't sign in to keeps deleting without a new s
   expect((await request(rt, web, crypto.randomUUID())).status).toBe(202);
 });
 
+for (const managedAuthSessionSetMode of ["dual", "broker"] as const) {
+  test(`${managedAuthSessionSetMode} mode, where the browser can't approve an app, keeps deleting without a new sign-in`, async () => {
+    const rt = runtime({ managedAuthSessionSetMode });
+    const person = await human(rt);
+    await ageSessions(person.userId);
+    // A session that names no app, so it would count as the web.
+    const session = { authorization: `Bearer ogapp_${person.native.token}` };
+    expect(await signInAgainRequired(rt, session)).toBe(false);
+    expect((await request(rt, session, crypto.randomUUID())).status).toBe(202);
+  });
+}
+
 /** Approves an app from this browser session and returns the app's credential. */
 async function approveApp(rt: ReturnType<typeof runtime>, cookie: string) {
   const redirectUri = "opengeni://auth/callback";

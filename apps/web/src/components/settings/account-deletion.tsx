@@ -154,10 +154,7 @@ export function AccountDeletionSection({
   const canConfirm = canContinue && !signInNeeded;
   const shownError = error ?? (signInNeeded ? (reauthError ?? null) : null);
   // Shown before the click: signing in again can start by signing out.
-  const appRoute =
-    signInNeeded && mode !== "broker"
-      ? "Can’t sign in? Delete your account in the Opengeni app."
-      : undefined;
+  const appRoute = "Can’t sign in? Delete your account in the Opengeni app.";
   return (
     <div className="mt-8 min-w-0">
       <Dialog
@@ -280,7 +277,7 @@ export function AccountDeletionSection({
             {shownError && (
               <div role="alert">
                 <Notice tone="failed" title={shownError}>
-                  {appRoute}
+                  {signInNeeded && appRoute}
                 </Notice>
               </div>
             )}
