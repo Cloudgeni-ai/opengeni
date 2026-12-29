@@ -113,7 +113,7 @@ export const scheduledTasks = pgTable(
     // With overlap_policy 'steer': runs reach the chat at its next model step
     // whoever started its turn (migration 2184). Excluded from the digest.
     steersAnyTurn: boolean("steers_any_turn").notNull().default(false),
-    // Changed with a credential limited to selected workspaces (2309). Not part
+    // Changed with a credential limited to selected workspaces (2311). Not part
     // of the execution digest.
     limitedCredential: boolean("limited_credential"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
