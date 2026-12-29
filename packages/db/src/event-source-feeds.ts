@@ -477,7 +477,9 @@ export async function listWorkspaceRecordingEventsForSource(
     }>(
       tx,
       sql`select event.id, event.recording_id, event.type, event.data, event.occurred_at,
-          recording.title, recording.purpose, event.limited_credential, event.writer_xact_id::text as writer_xact_id,
+          recording.title, recording.purpose, event.writer_xact_id::text as writer_xact_id,
+          -- The title is read now, so the recording's own mark counts too.
+          (event.limited_credential is true or recording.limited_credential is true) as limited_credential,
           (extract(epoch from event.occurred_at) * 1000000)::bigint::text as stamp_us,
           (event.visibility = 'workspace_shared'
             and coalesce(recording.visibility, event.visibility) = 'workspace_shared') as shared

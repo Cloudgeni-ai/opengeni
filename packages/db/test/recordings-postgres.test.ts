@@ -40,6 +40,7 @@ import {
   getRecordingTranscriptPage,
   getWorkspaceUsage,
   listDeletingRecordingObjectKeys,
+  listWorkspaceRecordingEventsForSource,
   listDueRecordingRetention,
   listRecordingImages,
   listRecordingLiveSegments,
@@ -1029,7 +1030,20 @@ describe("recordings", () => {
           body,
           expectedRevision,
         });
+      /** Each event a source would read now, and whether it has the limit. */
+      const feed = async () => {
+        const read = await listWorkspaceRecordingEventsForSource(db, {
+          ...actor,
+          sourceId: crypto.randomUUID(),
+          position: { since: new Date(0), afterXact: "0", legacySince: null },
+          limit: 100,
+        });
+        return Object.fromEntries(
+          read.events.map((event) => [event.type, event.limitedCredential]),
+        );
+      };
       const first = await save("First", 0, false);
+      expect((await feed())["recording.finished"]).toBe(false);
       const before = await marks(recordingId);
       expect(before.recording).toBeNull();
       expect(Object.values(before.events).every((mark) => mark === null)).toBe(true);
@@ -1044,6 +1058,8 @@ describe("recordings", () => {
       const after = await marks(recordingId);
       expect(after.recording).toBe(true);
       expect(after.events["recording.finished"]).toBeNull();
+      // Not read yet, it is delivered with what the recording holds now, so with its limit.
+      expect((await feed())["recording.finished"]).toBe(true);
     });
 
     test("deleting one, or its audio, marks it", async () => {
@@ -1090,6 +1106,33 @@ describe("recordings", () => {
         durationMilliseconds: 1_000,
         bundle: { byteLength: 4_096, sha256: sha("e") },
       });
+      expect((await marks(recordingId)).recording).toBe(true);
+    });
+
+    test("sending it live audio marks it", async () => {
+      if (!client || !shared) return;
+      const db = client.db;
+      const scope = await workspace();
+      const recordingId = crypto.randomUUID();
+      const actor = { workspaceId: scope.workspaceId, subjectId: scope.owner };
+      await createRecording(db, {
+        ...actor,
+        accountId: scope.accountId,
+        recordingId,
+        visibility: "private",
+        transcription: { language: "nb" },
+        tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+      });
+      const track = {
+        ...actor,
+        recordingId,
+        trackNumber: 0,
+        providerId: "elevenlabs",
+        model: "scribe_v2_realtime",
+      };
+      await startRecordingLiveTrack(db, track);
+      expect((await marks(recordingId)).recording).toBeNull();
+      await startRecordingLiveTrack(db, { ...track, limitedCredential: true });
       expect((await marks(recordingId)).recording).toBe(true);
     });
   });

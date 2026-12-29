@@ -48,6 +48,9 @@ async function recordingSaveRouteFixture() {
   let readyForMilliseconds = 0;
   let imports: string[] = [];
   let importsRunning = 0;
+  let recordingState = "ready";
+  let limited = false;
+  const videoStarts: { limitedCredential?: boolean }[] = [];
   mock.module(resolveFromApi("@opengeni/db"), () => ({
     ...db,
     getBrowserSessionControlRecord: async () => ({
@@ -76,7 +79,7 @@ async function recordingSaveRouteFixture() {
     touchBrowserSessionController: async () => true,
     getSessionAuthorityProjection: async () => null,
     findBrowserRecording: async () => ({
-      recording: { state: "ready", ownerSubjectId: subjectId, visibility: "workspace" },
+      recording: { state: recordingState, ownerSubjectId: subjectId, visibility: "workspace" },
       errorMessage: null,
     }),
     getBrowserRecordingVideo: async () => ({
@@ -94,7 +97,7 @@ async function recordingSaveRouteFixture() {
   }));
   mock.module(resolveFromApi("@opengeni/core"), () => ({
     ...core,
-    requireAccessGrant: async () => grant,
+    requireAccessGrant: async () => (limited ? core.asLimitedCredentialGrant(grant) : grant),
     requireSessionAuthorization: async () => ({}),
     requireLimit: async () => undefined,
   }));
@@ -120,7 +123,9 @@ async function recordingSaveRouteFixture() {
         request.method === "POST" &&
         path === `/v1/browser-sessions/${browserSessionId}/recordings/${recordingId}/stop`
       ) {
-        return Response.json({ protocolVersion: 1, ok: true, data: summary });
+        const bundle =
+          recordingState === "processing" ? { sizeBytes: 2_048, sha256: "b".repeat(64) } : null;
+        return Response.json({ protocolVersion: 1, ok: true, data: { ...summary, bundle } });
       }
       return new Response("unexpected controller request", { status: 500 });
     },
@@ -198,7 +203,11 @@ async function recordingSaveRouteFixture() {
     db: {},
     bus: {},
     objectStorage,
-    workflowClient: { startBrowserRecordingVideo: async () => undefined },
+    workflowClient: {
+      startBrowserRecordingVideo: async (input: { limitedCredential?: boolean }) => {
+        videoStarts.push(input);
+      },
+    },
   } as never);
   const save = async () => {
     const response = await app.request(
@@ -240,6 +249,12 @@ async function recordingSaveRouteFixture() {
     imports = [];
     results.unreadable = await save();
     results.unreadableImports = imports;
+    // Its video still has to be made: saved signed in, then with a limited credential.
+    recordingState = "processing";
+    results.making = [await save()];
+    limited = true;
+    (results.making as unknown[]).push(await save());
+    results.videoLimits = videoStarts.map((input) => input.limitedCredential ?? null);
     console.log(JSON.stringify(results));
   } finally {
     console.error = originalError;
@@ -290,6 +305,12 @@ test("the save route waits out storage that does not show a fresh action log yet
           "The recording's video was made, but storage still cannot read it back, so nothing was saved to the workspace. Stop the recording again later, before its browser session ends, to save it.",
       },
       unreadableImports: [],
+      // The worker is told when a limited credential saved it.
+      making: [
+        { ...none, status: 202, state: "encoding" },
+        { ...none, status: 202, state: "encoding" },
+      ],
+      videoLimits: [null, true],
     });
   } finally {
     if (child.exitCode === null) child.kill();
