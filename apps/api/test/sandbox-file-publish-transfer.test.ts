@@ -100,6 +100,8 @@ async function publishTransferFixture() {
     recordWorkspaceUsage: async () => undefined,
     fileAccessFor: async () => undefined,
   }));
+  const stop = new AbortController();
+  let stoppable = true;
   const service = {
     capabilities: () => ({ FileSystem: { root: "/workspace" } }),
     uploadsFilesDirectly: async () => false,
@@ -117,10 +119,11 @@ async function publishTransferFixture() {
     // the next call joins.
     beginWorkspaceFileDigest: async (
       request: { transferKey: string; path: string },
-      options: { waitMs?: number },
+      options: { waitMs?: number; stopSignal?: AbortSignal },
     ) => {
       transferKeys.add(request.transferKey);
       waits.push(options.waitMs ?? null);
+      stoppable &&= options.stopSignal === stop.signal;
       digests += 1;
       events.push("digest");
       return digests === 1
@@ -146,10 +149,11 @@ async function publishTransferFixture() {
         transferKey: string;
         upload: () => Promise<{ url: string }>;
       },
-      options: { waitMs?: number },
+      options: { waitMs?: number; stopSignal?: AbortSignal },
     ) => {
       transferKeys.add(request.transferKey);
       waits.push(options.waitMs ?? null);
+      stoppable &&= options.stopSignal === stop.signal;
       if (request.transferKey === expiredJobKey) {
         events.push("joined-expired-job");
         return { state: "completed", digest: { path: "renders/final.mov", sizeBytes, sha256 } };
@@ -228,6 +232,7 @@ async function publishTransferFixture() {
       session: { id: sessionId, workspaceId },
       path: "renders/final.mov",
       waitMs: 30_000,
+      stopSignal: stop.signal,
     });
   const results: unknown[] = [];
   const settle = (call: Promise<unknown>) =>
@@ -251,6 +256,7 @@ async function publishTransferFixture() {
       expiredFileId,
       transferKeys: transferKeys.size,
       waitsBounded: waits.every((wait) => wait !== null && wait > 0 && wait <= 30_000),
+      stoppable,
       plan: upload.objectUpload,
     }),
   );
@@ -326,6 +332,8 @@ test("a large publication follows one upload job across calls, without hashing t
     ]);
     expect(result.transferKeys).toBe(1);
     expect(result.waitsBounded).toBeTrue();
+    // Stopping the call reaches both the read and the upload.
+    expect(result.stoppable).toBeTrue();
     expect(result.plan).toMatchObject({ kind: "single" });
   } finally {
     if (child.exitCode === null) child.kill();
