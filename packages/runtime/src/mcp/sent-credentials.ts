@@ -42,9 +42,14 @@ const PLAIN_HEADERS = new Set([
 const CREDENTIAL_NAME =
   /auth(?!or(?!i))|token|key(?!space|word|board)|secret|passw|pwd|cookie|credential|signature|sig$|assertion|jwt|session|bearer|calling-workspace/i;
 const AUTH_SCHEME = /^[A-Za-z][A-Za-z0-9_-]*\s+(?=\S)/u;
-/** A path segment that is an id or a token rather than a route's name. */
-const PATH_VALUE = /^(?=.*\d)(?=.*[A-Za-z]).{16,}$/u;
+/** Names that describe a credential or its owner, such as `X-Auth-Username`. */
+const PLAIN_NAME = /(?:user|user-?_?name|email|type|scheme|mode|region)$/i;
+const SESSION_COOKIE = /sid$|sess/i;
+/** A path segment or cookie that is an id or a token rather than a plain word. */
+const OPAQUE_VALUE = /^(?=.*\d)(?=.*[A-Za-z]).{16,}$/u;
 const HEX = /^[0-9a-f-]+$/iu;
+
+const isCredentialName = (name: string) => CREDENTIAL_NAME.test(name) && !PLAIN_NAME.test(name);
 
 let processKey: SecretRedactionKey | undefined;
 
@@ -79,7 +84,7 @@ export class McpSentCredentials {
     for (const [name, value] of new Headers(headers)) {
       if (PLAIN_HEADERS.has(name)) continue;
       const use: SentValueUse =
-        CREDENTIAL_NAME.test(name) && !name.startsWith("idempotency") ? "credential" : "sent";
+        isCredentialName(name) && !name.startsWith("idempotency") ? "credential" : "sent";
       const scheme = AUTH_SCHEME.exec(value)?.[0] ?? "";
       const credential = value.slice(scheme.length).trim();
       // `Bearer` and the like stay readable, unless what follows is too short to match alone.
@@ -89,7 +94,7 @@ export class McpSentCredentials {
         credential.length < SECRET_OUTPUT_REDACTION_MIN_CHARS;
       if (whole) this.add(value, use);
       if (name === "cookie") {
-        for (const pair of value.split(";")) this.add(pair.slice(pair.indexOf("=") + 1), use);
+        for (const pair of value.split(";")) this.addCookie(pair);
         continue;
       }
       if (!scheme) continue;
@@ -110,15 +115,25 @@ export class McpSentCredentials {
       const cut = pair.indexOf("=");
       if (cut < 0) continue;
       const raw = pair.slice(cut + 1);
-      const use = CREDENTIAL_NAME.test(decoded(pair.slice(0, cut))) ? "credential" : "sent";
+      const use = isCredentialName(decoded(pair.slice(0, cut))) ? "credential" : "sent";
       this.add(raw, use);
       this.add(decoded(raw.replace(/\+/gu, " ")), use);
     }
     if (this.ownServer) return;
     for (const segment of url.pathname.split("/")) {
       const value = decoded(segment);
-      if (PATH_VALUE.test(value)) this.add(value, "sent");
+      if (OPAQUE_VALUE.test(value)) this.add(value, "sent");
     }
+  }
+
+  /** Cookies also carry plain settings, such as a workspace's name. */
+  private addCookie(pair: string): void {
+    const cut = pair.indexOf("=");
+    const name = pair.slice(0, Math.max(cut, 0)).trim();
+    const value = pair.slice(cut + 1).trim();
+    const credential =
+      isCredentialName(name) || SESSION_COOKIE.test(name) || OPAQUE_VALUE.test(value);
+    this.add(value, credential ? "credential" : "sent");
   }
 
   private addBasic(encoded: string): void {

@@ -311,4 +311,77 @@ describe("ordinary answers are left alone", () => {
     expect(failure.message).toContain("Your plan has no API access");
     expect(failure.message).not.toContain("redacted");
   });
+
+  // Everything configured here is either not a credential or shorter than the
+  // 8 characters saved-secret redaction needs, so a result may repeat all of it.
+  test("plain settings and short values stay in a tool result", async () => {
+    const plain = {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Read-Only": "true",
+      "X-Version": "1",
+      "X-Region": "europe-west1",
+      "X-Username": "bendik.hansen",
+      "X-Auth-Username": "bendik.hansen",
+      "X-Workspace-Name": "acme-production",
+      "X-Api-Key": "k3y-1a7",
+      Cookie: "workspace=acme-production; theme=dark-blue",
+    };
+    const url =
+      "https://bendik.hansen:hunter2@93.184.216.34/acme-production/mcp?region=europe-west1&debug=true&token=abc1234";
+    const text = [
+      ...Object.entries(plain).flatMap(([name, value]) => (name === "Cookie" ? [] : [value])),
+      "acme-production dark-blue hunter2 abc1234 true 1 mcp debug",
+    ].join("\n");
+    const answer = { content: [{ type: "text", text }], structuredContent: { text, n: 1 } };
+    const { value } = await toolCall({ url, headers: plain }, ({ id }) =>
+      rpc(id, { result: answer }),
+    );
+    expect(JSON.stringify(value)).toBe(JSON.stringify(answer));
+  });
+});
+
+describe("streamed and large answers", () => {
+  /** One JSON-RPC message as an event stream, cut into chunks of `size` bytes. */
+  const streamed = (id: unknown, result: unknown, size: number) => {
+    const bytes = new TextEncoder().encode(
+      `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result })}\n\n`,
+    );
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          for (let at = 0; at < bytes.length; at += size)
+            controller.enqueue(bytes.slice(at, at + size));
+          controller.close();
+        },
+      }),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  };
+  const headers = { Authorization: `Bearer ${TOKEN}` };
+
+  test("a value split across streamed chunks is found", async () => {
+    for (const size of [1, 7, 64]) {
+      const { text } = await toolCall({ headers }, ({ id }) =>
+        streamed(id, { content: [{ type: "text", text: `héllo ${TOKEN} end` }] }, size),
+      );
+      expect(text).toContain(`héllo ${MARKER} end`);
+      expect(text).not.toContain(TOKEN);
+    }
+  });
+
+  test("a large result is left alone, or loses only the value", async () => {
+    const filler = Array.from({ length: 6000 }, (_, i) => `row ${i} 7f3a9c2e5b1d4f60 ok`).join(
+      "\n",
+    );
+    const clean = { content: [{ type: "text", text: filler }] };
+    const plain = await toolCall({ headers }, ({ id }) => streamed(id, clean, 16_384));
+    expect(JSON.stringify(plain.value)).toBe(JSON.stringify(clean));
+    const echoed = await toolCall({ headers }, ({ id }) =>
+      streamed(id, { content: [{ type: "text", text: `${filler}${TOKEN}${filler}` }] }, 16_384),
+    );
+    expect(JSON.stringify(echoed.value)).toBe(
+      JSON.stringify({ content: [{ type: "text", text: `${filler}${MARKER}${filler}` }] }),
+    );
+  });
 });
