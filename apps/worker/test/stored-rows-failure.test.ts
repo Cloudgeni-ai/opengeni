@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { StoredFileMismatchError } from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
 import { WorkspaceArchiveStorageError } from "@opengeni/storage";
@@ -46,13 +47,15 @@ describe("the log of a chat whose rows could not be stored", () => {
       ),
     );
     expect(line).toMatchObject({
-      workspaceId: chat.workspaceId,
-      sessionId: chat.sessionId,
+      // left(encode(sha256(id::text::bytea), 'hex'), 16) in PostgreSQL
+      sessionKey: createHash("sha256").update(chat.sessionId).digest("hex").slice(0, 16),
       errorClass: "StoredRowsOperationError",
       errorCode: "stored_rows_storage_failed",
       causeClass: "ServiceUnavailable",
     });
-    expect(text).not.toContain("secret");
+    for (const id of [chat.accountId, chat.workspaceId, chat.sessionId, "secret"]) {
+      expect(text).not.toContain(id);
+    }
   });
 
   test("tells storage, the database and different rows apart", () => {
@@ -78,16 +81,17 @@ describe("the log of a chat whose rows could not be stored", () => {
     });
   });
 
-  test("other values than an id or a class name are dropped", () => {
+  test("raw ids and other values than a hash or a class name are dropped", () => {
     const { line } = logged({
       errorClass: "StoredRowsOperationError",
       errorCode: "stored_rows_failed",
-      sessionId: "a title",
-      workspaceId: "a name",
+      sessionId: chat.sessionId,
+      workspaceId: chat.workspaceId,
+      sessionKey: chat.sessionId,
       causeClass: "Failed query: insert",
       sqlState: "a row",
     });
-    for (const key of ["sessionId", "workspaceId", "causeClass", "sqlState"]) {
+    for (const key of ["sessionId", "workspaceId", "sessionKey", "causeClass", "sqlState"]) {
       expect(line).not.toHaveProperty(key);
     }
   });

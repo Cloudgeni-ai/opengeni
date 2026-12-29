@@ -784,6 +784,15 @@ no row changes, the file is discarded and a later pass writes a new one. Each pa
 logs its counts, `differentAnswers` among them. With storage missing or
 unavailable, the answers stay in the database.
 
+A chat that fails logs a warning with what kind of failure it was (`errorCode`,
+`causeClass`, `sqlState`) and `sessionKey`, a hash of its id. The passes for the
+other content below do the same. This finds the chat:
+
+```sql
+select id, workspace_id from sessions
+where left(encode(sha256(id::text::bytea), 'hex'), 16) = '<sessionKey>';
+```
+
 **Turning it on.** Grant the runtime role
 `opengeni_private.list_codemode_answer_work_v1(timestamptz, boolean, uuid[], integer)`,
 which migration 2298 withholds; until then the pass does nothing. Run `compare`

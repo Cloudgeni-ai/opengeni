@@ -227,20 +227,16 @@ function projectSqlStateDiagnosticAttributes(attributes: Attributes): Attributes
 
 const SESSION_TITLE_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 /**
  * A chat whose rows could not be moved to storage (worker
- * stored-rows-failure.ts): the ids an operator needs to find the chat, and the
- * thrown error's class name. Never message text. Log only, never a metric label.
+ * stored-rows-failure.ts): the hash an operator finds the chat by, and the thrown
+ * error's class name. Never message text or ids. Log only, never a metric label.
  */
 function projectStoredRowsDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "StoredRowsOperationError") return {};
-  const { workspaceId, sessionId, causeClass } = attributes;
-  const id = (value: unknown) => typeof value === "string" && UUID_PATTERN.test(value);
+  const { sessionKey, causeClass } = attributes;
   return {
-    ...(id(workspaceId) ? { workspaceId } : {}),
-    ...(id(sessionId) ? { sessionId } : {}),
+    ...(typeof sessionKey === "string" && /^[0-9a-f]{16}$/.test(sessionKey) ? { sessionKey } : {}),
     ...(typeof causeClass === "string" && SANDBOX_REAPER_CAUSE_CLASS_PATTERN.test(causeClass)
       ? { causeClass }
       : {}),

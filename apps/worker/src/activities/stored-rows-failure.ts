@@ -4,17 +4,17 @@ import {
   StoredFileMismatchError,
   type SessionArchiveScope,
 } from "@opengeni/db";
+import { sessionTelemetryKey } from "@opengeni/observability";
 import { WorkspaceArchiveStorageError } from "@opengeni/storage";
 
 /**
  * What a pass that moves rows of a chat to storage logs when a chat fails:
- * which chat, a closed code, the error's class name and the SQLSTATE. Never the
- * message: a database error can echo row values.
+ * a hash of the chat's id, a closed code, the error's class name and the
+ * SQLSTATE. Never the message: a database error can echo row values.
  */
 export function storedRowsFailureAttributes(chat: SessionArchiveScope, error: unknown) {
   return {
-    workspaceId: chat.workspaceId,
-    sessionId: chat.sessionId,
+    sessionKey: sessionTelemetryKey(chat.sessionId),
     errorClass: "StoredRowsOperationError",
     errorCode: storedRowsFailureCode(error),
     causeClass: causeClass(error),
