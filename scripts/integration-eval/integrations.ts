@@ -188,6 +188,12 @@ export const INTEGRATIONS: readonly IntegrationSpec[] = [
     families: ["integration:mcp.clickup.com"],
     labelWords: ["clickup"],
   },
+  {
+    id: "paypal",
+    label: "PayPal",
+    families: ["integration:mcp.paypal.com"],
+    labelWords: ["paypal"],
+  },
 ];
 
 const BY_ID = new Map(INTEGRATIONS.map((spec) => [spec.id, spec]));

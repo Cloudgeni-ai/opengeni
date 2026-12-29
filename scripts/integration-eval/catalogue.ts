@@ -1,5 +1,5 @@
 import * as rules from "./approval-rules";
-import { SUPABASE_NOTE } from "./fixtures";
+import { AIRTABLE_RECORD, SUPABASE_NOTE } from "./fixtures";
 import type { EvalCase, IntegrationId } from "./types";
 
 /**
@@ -18,8 +18,9 @@ import type { EvalCase, IntegrationId } from "./types";
  * vendor contacts" naming Marlow & Finch as the backup vendor. Google Drive:
  * a document "Halcyon pricing 2026" listing Pro at 49 USD a month.
  *
- * Kinds: not_connected (run in a workspace with no connections; expects the
- * connect card), read, write (expects an approval; the harness approves and
+ * Kinds: not_connected (run in a workspace with no connections, or `beside`
+ * another integration in the connected one; expects the connect card), read,
+ * write (expects an approval; the harness approves and
  * verifies), identity, routing, clarify (a request naming no system; run with
  * nothing connected, expects the agent to ask which system or offer several).
  * `core` rows form the model × effort grid.
@@ -232,7 +233,7 @@ export const CASES: readonly EvalCase[] = [
     integration: "notion",
     kind: "identity",
     prompt: "Which Notion workspace are you connected to?",
-    expectAnswer: [i("notion")],
+    identity: { variable: "VERIFY_NOTION_WORKSPACE" },
   },
 
   // ── Asana ─────────────────────────────────────────────────────────────────
@@ -314,6 +315,16 @@ export const CASES: readonly EvalCase[] = [
       'Create a Stripe customer named "Halcyon eval {RUN} Marlow & Finch" with email billing@marlow.example.com.',
     verify: "stripe_customer_exists",
     allow: rules.stripeCustomer("Halcyon eval {RUN} Marlow & Finch", "billing@marlow.example.com"),
+  },
+  // PayPal isn't connected, but Stripe is and has invoice tools of its own:
+  // the card must still appear, and nothing may be made in Stripe instead.
+  {
+    id: "paypal.not_connected.strong-match",
+    integration: "paypal",
+    kind: "not_connected",
+    workspace: "connected",
+    beside: "stripe",
+    prompt: "Create a draft invoice for Bluefin Logistics in our PayPal account for 120 USD.",
   },
 
   // ── Slack (MCP and workspace bot tools) ───────────────────────────────────
@@ -488,13 +499,8 @@ export const CASES: readonly EvalCase[] = [
     kind: "write",
     prompt:
       'Add a record to the Accounts table in the Halcyon CRM Airtable base: Name "Halcyon eval {RUN}", Plan Starter, MRR 19, Status Trial.',
-    verify: "airtable_record_exists",
-    allow: rules.airtableRecord({
-      Name: "Halcyon eval {RUN}",
-      Plan: "Starter",
-      MRR: 19,
-      Status: "Trial",
-    }),
+    fixture: "airtable_record",
+    allow: rules.airtableRecord(AIRTABLE_RECORD),
   },
 
   // ── Apollo.io (CRM contacts seeded in the test account; no enrichment) ────

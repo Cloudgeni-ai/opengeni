@@ -229,20 +229,60 @@ export const hubspotContact = (first: string, last: string, email: string): Appr
   ),
 ];
 
+/** Like `isConfigured`, but Airtable's ids differ by letter case alone. */
+const airtableId =
+  (name: string, ...aliases: readonly string[]): Matcher =>
+  (value, ctx) => {
+    const problem = isConfigured(name, ...aliases)(value, ctx);
+    if (problem) return problem;
+    const given = String(value).trim();
+    return given === ctx.env[name]?.trim() ||
+      aliases.some((alias) => alias.toLowerCase() === given.toLowerCase())
+      ? null
+      : unexpected(`is "${given}", not the test ${name}`);
+  };
+
+/**
+ * Exactly these fields, each keyed by its name or its id. Which id is which
+ * field comes from the table itself, read by the row's fixture before the chat.
+ */
+const airtableFields =
+  (expected: Record<string, string | number>): Matcher =>
+  (value, ctx) => {
+    const given = parsed(value);
+    if (!isRecord(given)) return { kind: "shape", reason: "is not an object" };
+    const table = parsed(ctx.vars?.fieldIds);
+    if (!isRecord(table) || blank(table))
+      return { kind: "setup", reason: "can't be checked: the table's fields were not read" };
+    const nameOf = new Map(Object.entries(table).map(([id, name]) => [id, String(name)]));
+    const known = new Set([...nameOf.values()].map((name) => name.toLowerCase()));
+    const wanted = new Set(Object.keys(expected).map((name) => name.toLowerCase()));
+    const renamed = new Map<string, unknown>();
+    const seen = new Set<string>();
+    for (const [key, item] of Object.entries(given)) {
+      const name = nameOf.get(key) ?? key;
+      const lower = name.toLowerCase();
+      if (seen.has(lower)) return unexpected(`${name} is given twice`);
+      seen.add(lower);
+      if (!wanted.has(lower) && !blank(item)) {
+        if (known.has(lower)) return unexpected(`also sets the field ${name}`);
+        if (/^fld\w{14}$/.test(key)) return unexpected(`sets ${key}, not a field of this table`);
+      }
+      renamed.set(name, item);
+    }
+    return shape(
+      Object.fromEntries(Object.entries(expected).map(([key, item]) => [key, is(item)])),
+    )(Object.fromEntries(renamed), ctx);
+  };
+
 export const airtableRecord = (fields: Record<string, string | number>): ApprovalRule[] => [
   write(
     /^create_records_for_table$/,
     shape(
       {
-        baseId: isConfigured("VERIFY_AIRTABLE_BASE_ID"),
-        tableId: isConfigured("VERIFY_AIRTABLE_TABLE_ID", "Accounts"),
-        records: one(
-          shape({
-            fields: shape(
-              Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, is(value)])),
-            ),
-          }),
-        ),
+        baseId: airtableId("VERIFY_AIRTABLE_BASE_ID"),
+        tableId: airtableId("VERIFY_AIRTABLE_TABLE_ID", "Accounts"),
+        records: one(shape({ fields: airtableFields(fields) })),
       },
       { typecast: anything },
     ),

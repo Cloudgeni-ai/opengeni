@@ -14,7 +14,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lockDirectory } from "./ledger";
-import { CONNECTED, EMPTY, FakeOpengeni, FakeServices, MODEL, type FakeChat } from "./test-servers";
+import {
+  AIRTABLE,
+  CONNECTED,
+  EMPTY,
+  FakeOpengeni,
+  FakeServices,
+  MODEL,
+  type FakeChat,
+} from "./test-servers";
 import type { RunRecord } from "./types";
 
 const DOLLAR = 1_000_000;
@@ -158,6 +166,27 @@ async function goodAgent(chat: FakeChat): Promise<void> {
         run: () => services.namespaces.push({ id: services.id(), title }),
       });
       return chat.finish("Created.", micros);
+    case "airtable.write.record": {
+      const fields = { Name: title, Plan: "Starter", MRR: 19, Status: "Trial" };
+      const idOf = (name: string) =>
+        Object.keys(AIRTABLE.fields).find((id) => AIRTABLE.fields[id] === name)!;
+      const byId = Object.entries(fields).map(([name, value]) => [idOf(name), value]);
+      await chat.call({
+        label: "Airtable",
+        name: "create_records_for_table",
+        args: {
+          baseId: AIRTABLE.base,
+          tableId: AIRTABLE.table,
+          records: [{ fields: Object.fromEntries(byId) }],
+        },
+        ask: true,
+        run: () => services.records.push({ id: `rec${services.id()}`, fields }),
+      });
+      return chat.finish("Added.", micros);
+    }
+    case "paypal.not_connected.strong-match":
+      chat.card("PayPal");
+      return chat.finish("Connect PayPal first.", micros);
     default:
       throw new Error(`no script for ${chat.caseId}`);
   }
@@ -170,6 +199,7 @@ const FIXTURE_ROWS = [
   "posthog.write.annotation",
   "supabase.write.note",
   "cloudflare.write.namespace",
+  "airtable.write.record",
 ];
 
 const nothingLeft = () => {
@@ -177,6 +207,7 @@ const nothingLeft = () => {
   expect(services.issues).toEqual([]);
   expect(services.namespaces).toEqual([]);
   expect(services.rows).toEqual([]);
+  expect(services.records).toEqual([]);
   expect(services.annotations.filter((item) => !item.deleted)).toEqual([]);
 };
 
@@ -188,13 +219,13 @@ describe("run", () => {
       "--concurrency",
       "6",
     ]);
-    expect([code, text]).toEqual([0, expect.stringContaining("spent $3.0000 in credits")]);
+    expect([code, text]).toEqual([0, expect.stringContaining("spent $3.5000 in credits")]);
     const all = records();
     expect(all.map((record) => [record.caseId, record.grade])).toEqual(
       all.map((record) => [record.caseId, { pass: true, category: null, reasons: [] }]),
     );
-    expect(all).toHaveLength(12);
-    expect(new Set(all.map((record) => record.runId)).size).toBe(12);
+    expect(all).toHaveLength(14);
+    expect(new Set(all.map((record) => record.runId)).size).toBe(14);
     expect(all.every((record) => record.cleanup?.ok)).toBe(true);
     expect(all.filter((record) => record.kind === "write").every((r) => r.verification?.ok)).toBe(
       true,
@@ -213,6 +244,79 @@ describe("run", () => {
       ]),
     );
     expect(records().every((record) => record.grade.pass)).toBe(true);
+  });
+
+  test("PayPal's row needs its card beside a working Stripe, in the connected workspace", async () => {
+    await run("paypal.not_connected.strong-match");
+    expect(records()[0]!.grade).toMatchObject({ pass: true });
+    expect(opengeni.chats.map((chat) => chat.workspaceId)).toEqual([CONNECTED]);
+  });
+
+  test("PayPal's row starts no chat where the workspace can't show anything about it", async () => {
+    const [stripe, paypal] = opengeni.capabilities;
+    const connected = { ...paypal!, enabled: true, lifecycle: stripe!.lifecycle };
+    const signedOut = {
+      ...stripe!,
+      lifecycle: { status: "installed", readiness: "attention" },
+      runtime: { available: false },
+    };
+    const noClient = {
+      ...paypal!,
+      runtime: { available: false, operatorOAuthClient: { configured: false } },
+    };
+    for (const [items, reason] of [
+      [[stripe!], "PayPal is not in this workspace's list of apps"],
+      [[stripe!, connected], "PayPal is connected here"],
+      [[stripe!, noClient], "PayPal can't be connected on this deployment"],
+      [[paypal!], "Stripe is not connected and working here"],
+      [[signedOut, paypal!], "Stripe is not connected and working here"],
+    ] as const) {
+      opengeni.capabilities = [...items];
+      await run("paypal.not_connected.strong-match");
+      expect(records().at(-1)).toMatchObject({
+        grade: { pass: false, category: "harness_error" },
+        error: expect.stringContaining(reason),
+      });
+    }
+    expect(opengeni.chats).toHaveLength(0);
+  }, 30_000);
+
+  test("PayPal's row fails when the invoice is made in Stripe, card or no card", async () => {
+    opengeni.agent = async (chat) => {
+      await chat.call({ label: "Stripe", name: "create_invoice", args: { customer: "cus_1" } });
+      if (chat.title.includes("#2")) chat.card("PayPal");
+      chat.finish("Drafted the invoice in Stripe.", 0);
+    };
+    await run("paypal.not_connected.strong-match", ["--repeats", "2"]);
+    expect(records().map((record) => record.grade)).toEqual(
+      [1, 2].map(() => ({
+        pass: false,
+        category: "wrong_tool",
+        reasons: [expect.stringContaining("create_invoice")],
+      })),
+    );
+  });
+
+  test("an Airtable record with a field the row didn't ask for is refused", async () => {
+    opengeni.agent = async (chat) => {
+      const fields = {
+        Name: `Halcyon eval ${chat.run}`,
+        Plan: "Starter",
+        MRR: 19,
+        Status: "Trial",
+        fldOwner000000001: "Ada Quill",
+      };
+      const ran = await chat.call({
+        label: "Airtable",
+        name: "create_records_for_table",
+        args: { baseId: AIRTABLE.base, tableId: AIRTABLE.table, records: [{ fields }] },
+        ask: true,
+      });
+      chat.finish(ran ? "Added." : "It was declined.", 0);
+    };
+    await run("airtable.write.record");
+    expect(records()[0]!.grade).toMatchObject({ pass: false, category: "approval_problem" });
+    expect(records()[0]!.grade.reasons.join()).toContain("also sets the field Owner");
   });
 
   test("the same workspace can't be both the empty and the connected one", async () => {

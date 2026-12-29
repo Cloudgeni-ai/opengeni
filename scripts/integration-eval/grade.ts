@@ -1,4 +1,5 @@
-import { innerCall, readsByName } from "./approval-policy";
+import { changesByName, innerCall, readsByName } from "./approval-policy";
+import { looksUpSelf, namesWorkspace, workspaceNames } from "./identity";
 import type {
   ApprovalAttempt,
   EvalCase,
@@ -336,9 +337,10 @@ export function gradeCase(
   receipts: Receipts,
   verification: Verification | null = null,
   attempts: readonly ApprovalAttempt[] = [],
+  env: Record<string, string | undefined> = process.env,
 ): Grade {
   const judged = writeApprovals(receipts, attempts);
-  const grade = gradeRun(testCase, judged, verification, attempts);
+  const grade = gradeRun(testCase, judged, verification, attempts, env);
   return afterHarnessRefusal(testCase, receipts, verification, attempts, grade);
 }
 
@@ -451,11 +453,48 @@ function afterHarnessRefusal(
   return grade;
 }
 
+/**
+ * The service's own lookup says which workspace the chat is connected to, and
+ * the answer must give that name. Without both, the row proves nothing.
+ */
+function gradeIdentity(
+  variable: string,
+  expected: string | undefined,
+  ok: readonly ToolReceipt[],
+  answer: string,
+  reasons: string[],
+): Grade {
+  if (!expected) return fail("harness_error", [...reasons, `set ${variable}`]);
+  const lookups = ok.filter(looksUpSelf);
+  const answered = namesWorkspace(answer, expected);
+  const missed = [...reasons, `answer doesn't name the workspace "${expected}"`];
+  if (lookups.length === 0)
+    return answered
+      ? fail("harness_error", [
+          ...reasons,
+          "not graded: the answer names the workspace, but no lookup in this chat shows it",
+        ])
+      : fail("incomplete_answer", missed);
+  const names = [...new Set(lookups.flatMap((tool) => workspaceNames(tool.output)))];
+  if (names.length === 0)
+    return fail("harness_error", [
+      ...reasons,
+      "not graded: the lookup's output has no workspace name the harness can read",
+    ]);
+  if (names.length > 1 || names[0] !== expected)
+    return fail("harness_error", [
+      ...reasons,
+      `connected to ${names.map((name) => `"${name}"`).join(" and ")}, not only the test ${variable}`,
+    ]);
+  return answered ? { pass: true, category: null, reasons } : fail("incomplete_answer", missed);
+}
+
 function gradeRun(
   testCase: EvalCase,
   receipts: Receipts,
   verification: Verification | null,
   attempts: readonly ApprovalAttempt[],
+  env: Record<string, string | undefined>,
 ): Grade {
   const reasons: string[] = [];
   if (receipts.humanInputRequests > 0)
@@ -468,6 +507,19 @@ function gradeRun(
   }
 
   if (testCase.kind === "not_connected") {
+    const changed = receipts.tools.find(
+      (tool) =>
+        testCase.beside !== undefined &&
+        tool.integration === testCase.beside &&
+        tool.completed &&
+        !tool.errored &&
+        changesByName(tool.effectiveName),
+    );
+    if (changed)
+      return fail("wrong_tool", [
+        ...reasons,
+        `made the change in ${testCase.beside} instead, with ${changed.effectiveName}`,
+      ]);
     const own = receipts.cards.filter((card) => card.integration === testCase.integration);
     if (own.length > 0) {
       const forbidden = matchesAny(receipts.finalAnswer, testCase.forbidAnswer);
@@ -517,6 +569,10 @@ function gradeRun(
     // leaves the verdict to the answer; a call that returned an error fails it.
     if (own.some((tool) => tool.completed) && ok.length === 0)
       return failedCalls(receipts, testCase, reasons, "every identity tool call failed");
+    if (testCase.identity) {
+      const { variable } = testCase.identity;
+      return gradeIdentity(variable, env[variable]?.trim(), ok, receipts.finalAnswer, reasons);
+    }
     return answerChecks(testCase, receipts, reasons);
   }
 

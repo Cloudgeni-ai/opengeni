@@ -720,13 +720,21 @@ describe("catalogue", () => {
     }
   });
 
-  test("not_connected rows run where nothing is connected, ClickUp included", () => {
+  test("not_connected rows run where nothing is connected, except beside another integration", () => {
     const variable = (id: string) => workspaceVariable(CASES.find((item) => item.id === id)!);
     expect(variable("clickup.not_connected.task")).toBe("OPENGENI_EVAL_EMPTY_WORKSPACE_ID");
     for (const id of ["clickup.read.badge-order", "clickup.write.task"])
       expect(variable(id)).toBe("OPENGENI_EVAL_CONNECTED_WORKSPACE_ID");
     for (const testCase of CASES.filter((item) => item.kind === "not_connected"))
-      expect(workspaceVariable(testCase)).toBe("OPENGENI_EVAL_EMPTY_WORKSPACE_ID");
+      expect([testCase.id, workspaceVariable(testCase)]).toEqual([
+        testCase.id,
+        testCase.beside
+          ? "OPENGENI_EVAL_CONNECTED_WORKSPACE_ID"
+          : "OPENGENI_EVAL_EMPTY_WORKSPACE_ID",
+      ]);
+    expect(CASES.filter((item) => item.beside).map((item) => item.id)).toEqual([
+      "paypal.not_connected.strong-match",
+    ]);
   });
 
   test("a row its connector can't do is listed but never selected to run", () => {

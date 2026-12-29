@@ -11,6 +11,7 @@
  *   VERIFY_POSTHOG_API_KEY, VERIFY_POSTHOG_PROJECT_ID
  *   VERIFY_CLOUDFLARE_API_TOKEN, VERIFY_CLOUDFLARE_ACCOUNT_ID
  *   VERIFY_SUPABASE_PROJECT_REF, VERIFY_SUPABASE_SERVICE_KEY
+ *   VERIFY_AIRTABLE_TOKEN, VERIFY_AIRTABLE_BASE_ID, VERIFY_AIRTABLE_TABLE_ID
  *   VERIFY_SENTRY_DSN, VERIFY_SENTRY_TOKEN, VERIFY_SENTRY_ORG
  *
  * `VERIFY_<SERVICE>_API_URL` points a service somewhere else (another region,
@@ -461,6 +462,104 @@ const supabaseNote = tagged({
   },
 });
 
+// ── Airtable ───────────────────────────────────────────────────────────────
+
+/** The record the write row asks for. */
+export const AIRTABLE_RECORD = {
+  Name: "Halcyon eval {RUN}",
+  Plan: "Starter",
+  MRR: 19,
+  Status: "Trial",
+};
+const AIRTABLE_TABLE = "Accounts";
+
+const airtable = <T>(ctx: FixtureContext, path: string, method = "GET") =>
+  request<T>(new URL(`${base(ctx.env, "AIRTABLE", "https://api.airtable.com")}/v0${path}`), {
+    method,
+    headers: { authorization: `Bearer ${ctx.env.VERIFY_AIRTABLE_TOKEN}` },
+  });
+
+const airtableBase = (ctx: FixtureContext) => part(ctx.env.VERIFY_AIRTABLE_BASE_ID?.trim());
+const airtableRecords = (ctx: FixtureContext) =>
+  `/${airtableBase(ctx)}/${part(ctx.env.VERIFY_AIRTABLE_TABLE_ID?.trim())}`;
+
+/** The test table's fields by id, once it is sure that the row's four are among them. */
+async function airtableFieldIds(ctx: FixtureContext): Promise<Record<string, string>> {
+  type Table = { id: string; name: string; fields: { id: string; name: string }[] };
+  const { tables } = await airtable<{ tables: Table[] }>(
+    ctx,
+    `/meta/bases/${airtableBase(ctx)}/tables`,
+  );
+  const table = tables.find((item) => item.id === ctx.env.VERIFY_AIRTABLE_TABLE_ID?.trim());
+  if (!table) throw new Error("VERIFY_AIRTABLE_TABLE_ID is not a table of the test base");
+  if (table.name !== AIRTABLE_TABLE)
+    throw new Error(`VERIFY_AIRTABLE_TABLE_ID is the table "${table.name}", not ${AIRTABLE_TABLE}`);
+  const ids = new Set(table.fields.map((field) => field.id));
+  const clash = table.fields.find((field) => ids.has(field.name));
+  if (clash) throw new Error(`the Airtable field ${clash.id} is named like another field's id`);
+  for (const name of Object.keys(AIRTABLE_RECORD)) {
+    const same = table.fields.filter((field) => field.name.toLowerCase() === name.toLowerCase());
+    if (same.length !== 1 || same[0]!.name !== name)
+      throw new Error(`the Airtable table needs exactly one field named ${name}`);
+  }
+  return Object.fromEntries(table.fields.map((field) => [field.id, field.name]));
+}
+
+const airtableListed = tagged({
+  needs: ["VERIFY_AIRTABLE_TOKEN", "VERIFY_AIRTABLE_BASE_ID", "VERIFY_AIRTABLE_TABLE_ID"],
+  what: "Airtable record",
+  find: async (ctx) => {
+    type Listed = { records: { id: string; fields: Record<string, unknown> }[]; offset?: string };
+    const found: Found[] = [];
+    const filter = part(`FIND("${ctx.run}", {Name})`);
+    let offset = "";
+    for (let page = 0; page === 0 || offset; page += 1) {
+      if (page >= 50) throw new Error("Airtable lists more than 50 pages of records");
+      const body: Listed = await airtable(
+        ctx,
+        `${airtableRecords(ctx)}?filterByFormula=${filter}${offset ? `&offset=${part(offset)}` : ""}`,
+      );
+      for (const { id, fields } of body.records) {
+        const name = String(fields.Name ?? "");
+        if (!name.includes(ctx.run)) continue;
+        found.push({
+          id,
+          label: name,
+          own: name.startsWith(title(ctx)),
+          problems: Object.entries(AIRTABLE_RECORD).flatMap(([field, value]) => {
+            const wanted = typeof value === "string" ? value.replaceAll("{RUN}", ctx.run) : value;
+            return fields[field] === wanted
+              ? []
+              : [`${field} is ${JSON.stringify(fields[field]) ?? "empty"}`];
+          }),
+        });
+      }
+      offset = body.offset ?? "";
+    }
+    return found;
+  },
+  remove: async (id, ctx) => {
+    try {
+      await removing(airtable(ctx, `${airtableRecords(ctx)}/${part(id)}`, "DELETE"));
+    } catch (error) {
+      if (!(error instanceof ServiceFailure && error.status === 403)) throw error;
+      throw new Error(
+        `VERIFY_AIRTABLE_TOKEN may not delete record ${id} (named for run ${ctx.run}); ` +
+          `delete it by hand in ${AIRTABLE_TABLE}, then run cleanup again to confirm it is gone`,
+        { cause: error },
+      );
+    }
+  },
+});
+
+const airtableRecord: Fixture = {
+  ...airtableListed,
+  setup: async (ctx) => {
+    ctx.save("fieldIds", JSON.stringify(await airtableFieldIds(ctx)));
+    await airtableListed.setup(ctx);
+  },
+};
+
 // ── Sentry ─────────────────────────────────────────────────────────────────
 
 type SentryIssue = {
@@ -622,6 +721,7 @@ const FIXTURES: Record<string, Fixture> = {
   posthog_annotation: posthogAnnotation,
   cloudflare_namespace: cloudflareNamespace,
   supabase_note: supabaseNote,
+  airtable_record: airtableRecord,
   sentry_issue: sentryIssue,
 };
 
@@ -637,6 +737,7 @@ export function missingNeeds(testCase: EvalCase, env: PolicyEnv = process.env): 
   const names = new Set([
     ...(fixtureOf(testCase)?.needs ?? []),
     ...(testCase.allow ?? []).flatMap((rule) => rule.needs ?? []),
+    ...(testCase.identity ? [testCase.identity.variable] : []),
   ]);
   return [...names].filter((name) => !env[name]);
 }

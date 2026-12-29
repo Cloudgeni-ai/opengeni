@@ -28,12 +28,33 @@ type Issue = {
   tag: string;
 };
 
-/** ClickUp, PostHog, Cloudflare, Supabase and Sentry, as far as the fixtures use them. */
+export const AIRTABLE = {
+  base: "appHalcyonCRM0001",
+  table: "tblAccounts000001",
+  /** The table's fields by id. */
+  fields: {
+    fldName0000000001: "Name",
+    fldPlan0000000001: "Plan",
+    fldMrr00000000001: "MRR",
+    fldStatus00000001: "Status",
+    fldOwner000000001: "Owner",
+  } as Record<string, string>,
+};
+
+/** ClickUp, PostHog, Cloudflare, Supabase, Airtable and Sentry, as far as the fixtures use them. */
 export class FakeServices {
   tasks: { id: string; name: string }[] = [];
   annotations: Annotation[] = [];
   namespaces: { id: string; title: string }[] = [];
   rows: { run: string; note: string }[] = [];
+  records: { id: string; fields: Record<string, unknown> }[] = [];
+  airtableTables = [
+    {
+      id: AIRTABLE.table,
+      name: "Accounts",
+      fields: Object.entries(AIRTABLE.fields).map(([id, name]) => ({ id, name })),
+    },
+  ];
   issues: Issue[] = [];
   /** `METHOD /path` of every request, in order. */
   requests: string[] = [];
@@ -70,6 +91,10 @@ export class FakeServices {
       VERIFY_SUPABASE_API_URL: `${this.url}/supabase`,
       VERIFY_SUPABASE_PROJECT_REF: "halcyonref",
       VERIFY_SUPABASE_SERVICE_KEY: "sb_secret_test",
+      VERIFY_AIRTABLE_API_URL: `${this.url}/airtable`,
+      VERIFY_AIRTABLE_TOKEN: "airtable-token",
+      VERIFY_AIRTABLE_BASE_ID: AIRTABLE.base,
+      VERIFY_AIRTABLE_TABLE_ID: AIRTABLE.table,
       VERIFY_SENTRY_API_URL: `${this.url}/sentry`,
       VERIFY_SENTRY_DSN: `${this.url.replace("//", "//dsnkey@")}/42`,
       VERIFY_SENTRY_TOKEN: "sentry-token",
@@ -185,6 +210,29 @@ export class FakeServices {
       return reply(
         this.rows.filter((item) => item.run === filter[1] || item.note.includes(filter[2]!)),
       );
+    }
+
+    if (pathname.startsWith("/airtable/v0/")) {
+      if (!authorized("Bearer airtable-token")) return denied();
+      if (pathname === `/airtable/v0/meta/bases/${AIRTABLE.base}/tables`)
+        return reply({ tables: this.airtableTables });
+      const records = `/airtable/v0/${AIRTABLE.base}/${AIRTABLE.table}`;
+      if (method === "DELETE" && pathname === `${records}/${last}`) {
+        const before = this.records.length;
+        this.records = this.records.filter((item) => item.id !== last);
+        return this.records.length < before ? reply({ id: last, deleted: true }) : reply({}, 404);
+      }
+      if (method !== "GET" || pathname !== records) return reply({}, 404);
+      const wanted = /^FIND\("(\w+)", \{Name\}\)$/.exec(
+        searchParams.get("filterByFormula") ?? "",
+      )?.[1];
+      if (!wanted) return reply({ error: "unexpected formula" }, 422);
+      const index = Number(searchParams.get("offset") ?? 0);
+      const matching = this.records.filter((item) => String(item.fields.Name).includes(wanted));
+      return reply({
+        records: page(matching, index),
+        ...((index + 1) * this.pageSize < matching.length ? { offset: String(index + 1) } : {}),
+      });
     }
 
     if (pathname === "/api/42/envelope/") {
@@ -407,6 +455,23 @@ export class FakeChat {
 /** The Opengeni routes the runner uses, with `agent` answering every chat. */
 export class FakeOpengeni {
   readonly chats: FakeChat[] = [];
+  /** The connected workspace's apps: Stripe connected and working, PayPal only offered. */
+  capabilities = [
+    {
+      kind: "mcp",
+      mcpUrl: "https://mcp.stripe.com",
+      enabled: true,
+      lifecycle: { status: "connected", readiness: "ready" },
+      runtime: { available: true },
+    },
+    {
+      kind: "mcp",
+      mcpUrl: "https://mcp.paypal.com/mcp",
+      enabled: false,
+      lifecycle: { status: "available", readiness: "ready" },
+      runtime: { available: false },
+    },
+  ];
   agent: (chat: FakeChat) => Promise<void> = async (chat) => chat.finish("Done.", 0);
   /** The most chats that were running at once. */
   peak = 0;
@@ -471,6 +536,8 @@ export class FakeOpengeni {
         models: [{ id: MODEL, cost: "credit" }],
       });
     if (request.headers.get("authorization") !== "Bearer local-test-key") return reply({}, 401);
+    if (pathname === `/v1/workspaces/${CONNECTED}/capabilities`)
+      return reply({ items: this.capabilities });
     if (/^\/v1\/workspaces\/[^/]+\/agent-topology$/.test(pathname)) {
       if (this.childrenFault) return reply({ error: "no" }, this.childrenFault);
       const parent = searchParams.get("parentSessionId");

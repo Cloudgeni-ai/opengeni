@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { fixtureOf, missingNeeds, sentryErrorName, type FixtureContext } from "./fixtures";
 import { CASES } from "./catalogue";
-import { FakeServices } from "./test-servers";
+import { AIRTABLE, FakeServices } from "./test-servers";
 
 const RUN = "k3x9q2ab";
 const OTHER = "zz81mm4c";
@@ -36,6 +36,11 @@ function context(run = RUN, env: Record<string, string> = {}): FixtureContext {
   return ctx;
 }
 const fixture = (name: string) => fixtureOf({ fixture: name })!;
+const airtableRow = (name: string, more: Record<string, unknown> = {}) =>
+  services.records.push({
+    id: `rec${services.id()}`,
+    fields: { Name: name, Plan: "Starter", MRR: 19, Status: "Trial", ...more },
+  });
 
 type Store = {
   name: string;
@@ -78,6 +83,13 @@ const created: Store[] = [
     wrong: (run) => services.rows.push({ run, note: "something else" }),
     held: () => services.rows.map((item) => item.run),
     removes: /^DELETE \/supabase/,
+  },
+  {
+    name: "airtable_record",
+    right: (run) => airtableRow(`Halcyon eval ${run}`),
+    wrong: (run) => airtableRow(`Halcyon eval ${run}`, { Plan: "Pro" }),
+    held: () => services.records.map((item) => String(item.fields.Name)),
+    removes: /^DELETE \/airtable/,
   },
 ];
 
@@ -162,6 +174,66 @@ describe("objects a write row creates", () => {
       ok: true,
       count: 1,
     });
+  });
+
+  test("Airtable: the table's own field ids are saved for the approval", async () => {
+    const ctx = context();
+    await fixture("airtable_record").setup(ctx);
+    expect(JSON.parse(ctx.vars.fieldIds!)).toEqual(AIRTABLE.fields);
+  });
+
+  test("Airtable: a table that isn't the one the row needs stops the run before a chat", async () => {
+    const { setup } = fixture("airtable_record");
+    const table = services.airtableTables[0]!;
+    const { fields } = table;
+    const without = fields.filter((field) => field.name !== "Status");
+    const cases: [typeof table, string][] = [
+      [{ ...table, id: "tblOther000000001" }, "is not a table of the test base"],
+      [{ ...table, name: "Customers" }, 'is the table "Customers"'],
+      [{ ...table, fields: without }, "exactly one field named Status"],
+      [
+        { ...table, fields: [...without, { id: "fldStatus00000001", name: "Stage" }] },
+        "exactly one field named Status",
+      ],
+      [
+        { ...table, fields: [...fields, { id: "fldStatus00000002", name: "status" }] },
+        "exactly one field named Status",
+      ],
+      [
+        { ...table, fields: [...fields, { id: "fldOther000000001", name: "fldPlan0000000001" }] },
+        "named like another field's id",
+      ],
+    ];
+    for (const [changed, message] of cases) {
+      services.airtableTables = [changed];
+      const ctx = context();
+      await expect(setup(ctx)).rejects.toThrow(message);
+      expect(ctx.vars.fieldIds).toBeUndefined();
+    }
+  });
+
+  test("Airtable: a token that can't delete says what to remove by hand, and cleanup then confirms it", async () => {
+    const ctx = context();
+    airtableRow(`Halcyon eval ${OTHER}`);
+    airtableRow(`Halcyon eval ${RUN}`);
+    const { id } = services.records[1]!;
+    services.fail = (method) => (method === "DELETE" ? 403 : null);
+    const { cleanup } = fixture("airtable_record");
+    const refused = await cleanup(ctx);
+    expect(refused.ok).toBe(false);
+    expect(refused.detail).toContain(`may not delete record ${id} (named for run ${RUN})`);
+    services.records = services.records.filter((item) => item.id !== id);
+    expect(await cleanup(ctx)).toEqual({ ok: true, detail: "nothing to remove" });
+    expect(services.records.map((item) => item.fields.Name)).toEqual([`Halcyon eval ${OTHER}`]);
+  });
+
+  test("Airtable: later pages are read, and every copy is counted and removed", async () => {
+    services.pageSize = 2;
+    for (let copy = 0; copy < 5; copy += 1) airtableRow(`Halcyon eval ${RUN}`);
+    const { verify, cleanup } = fixture("airtable_record");
+    expect(await verify(context())).toMatchObject({ count: 5 });
+    expect(await cleanup(context())).toMatchObject({ ok: true });
+    expect(services.records).toEqual([]);
   });
 
   test("an approved write without a result is looked for again before it counts as absent", async () => {

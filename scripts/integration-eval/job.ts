@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { HttpFailure, type OpengeniApi } from "./api";
 import { readsByName } from "./approval-policy";
+import { checkConnectCard } from "./connect-card";
 import {
   driveSession,
   newDriveState,
@@ -234,6 +235,7 @@ export async function runJob(ctx: JobContext, job: Job): Promise<RunRecord> {
   let timedOut = false;
   let creating = false;
   try {
+    await checkConnectCard(api, workspaceId, testCase);
     await fixture?.setup(fixtureCtx);
     append(outDir, { type: "creating", runId: run });
     creating = true;

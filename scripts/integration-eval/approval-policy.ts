@@ -268,6 +268,10 @@ export function readsByName(name: string): boolean {
   );
 }
 
+/** The tool's name says it changes something. */
+export const changesByName = (name: string): boolean =>
+  nameWords(name).some((word) => CHANGE_VERBS.test(word));
+
 /** The tool's name says it adds something and does nothing else. */
 function createsByName(name: string): boolean {
   const words = nameWords(name);
