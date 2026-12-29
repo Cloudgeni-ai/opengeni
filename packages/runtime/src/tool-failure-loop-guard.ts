@@ -27,6 +27,12 @@
  * "still running" from `command_read`, `session_wait` and the like) never
  * counts; its success still resets.
  *
+ * The calls of a response that was cut off (see `cut-off-tool-call.ts`) are
+ * answered here instead of run. Such a response counts as a failure and also
+ * has a lower limit of its own, within the last model responses with tool
+ * calls, which successes in between do not reset: each one took as long as the
+ * provider allows, did nothing and is not charged.
+ *
  * Each agent instance is one turn's attempt; its clones share the counts. A
  * response settles when the attempt's input-wait gate finishes its tools
  * (`settleToolStep`), and at the latest when the SDK lists the agent's tools
@@ -35,7 +41,9 @@
  * by the same rule, so a retried or resumed attempt keeps them.
  */
 import type { Tool } from "@openai/agents";
+import { hasDynamicFunctionToolApprovalPolicy } from "@openai/agents-core/utils/internal";
 import { registerAgentToolDecorator } from "./agent-tool-view";
+import { CUT_OFF_NOTICE, isCutOffToolCall } from "./cut-off-tool-call";
 import { MCP_ERROR_RESULT_MARKER } from "./mcp-result-custom-data";
 import { REPEATED_CALL_NOTICE } from "./repeated-tool-call-guard";
 import { unavailableToolResult } from "./prompt-epoch";
@@ -52,6 +60,10 @@ export const SAME_TOOL_FAILURE_LIMIT = 10;
 /** Model responses in a row with only failed tool calls, across all tools, that end the turn. */
 export const CONSECUTIVE_TOOL_FAILURE_LIMIT = 20;
 
+/** Cut-off responses among the last CUT_OFF_WINDOW with tool calls that end the turn. */
+export const CUT_OFF_LIMIT = 3;
+const CUT_OFF_WINDOW = 10;
+
 /**
  * Stopped turns in a row that pause an active goal. A single stop (a short
  * outage of one tool, say) leaves the goal running on its paced continuations;
@@ -61,7 +73,7 @@ export const TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS = 3;
 
 /** Why a turn was stopped: the limit reached and the tool whose failure reached it. */
 export type ToolFailureStop = {
-  rule: "same_tool" | "consecutive";
+  rule: "same_tool" | "consecutive" | "cut_off";
   toolName: string;
   failures: number;
 };
@@ -73,6 +85,10 @@ export type ToolFailureLoopGuard = {
   stepFailed: Set<string>;
   /** Whether the current response had a successful call. */
   stepSucceeded: boolean;
+  /** The tool whose call was cut off in the current response, if any. */
+  stepCutOff: string | null;
+  /** Whether each of the last CUT_OFF_WINDOW responses was cut off, oldest first. */
+  recentCutOffs: boolean[];
   stopped: ToolFailureStop | null;
   /** Set once results were counted, so durable history is replayed at most once. */
   seeded: boolean;
@@ -87,6 +103,8 @@ export function createToolFailureLoopGuard(
     byTool: new Map(),
     stepFailed: new Set(),
     stepSucceeded: false,
+    stepCutOff: null,
+    recentCutOffs: [],
     stopped: null,
     seeded: false,
     onStop,
@@ -102,14 +120,35 @@ export function createToolFailureLoopGuard(
 export function settleToolStep(guard: ToolFailureLoopGuard): void {
   const failed = guard.stepFailed;
   const succeeded = guard.stepSucceeded;
+  const cutOff = guard.stepCutOff;
   guard.stepFailed = new Set();
   guard.stepSucceeded = false;
+  guard.stepCutOff = null;
+  if (!succeeded && failed.size === 0) return;
+  guard.recentCutOffs = [...guard.recentCutOffs, cutOff !== null].slice(-CUT_OFF_WINDOW);
+  const stop = cutOffStop(guard, cutOff) ?? countFailures(guard, failed, succeeded);
+  if (!stop || guard.stopped) return;
+  guard.stopped = stop;
+  guard.onStop(stop);
+}
+
+function cutOffStop(guard: ToolFailureLoopGuard, toolName: string | null): ToolFailureStop | null {
+  const failures = guard.recentCutOffs.filter(Boolean).length;
+  return toolName !== null && failures >= CUT_OFF_LIMIT
+    ? { rule: "cut_off", toolName, failures }
+    : null;
+}
+
+function countFailures(
+  guard: ToolFailureLoopGuard,
+  failed: ReadonlySet<string>,
+  succeeded: boolean,
+): ToolFailureStop | null {
   if (succeeded) {
     guard.consecutive = 0;
     guard.byTool.clear();
-    return;
+    return null;
   }
-  if (failed.size === 0) return;
   guard.consecutive += 1;
   let most: { toolName: string; failures: number } | null = null;
   let last = "";
@@ -119,16 +158,11 @@ export function settleToolStep(guard: ToolFailureLoopGuard): void {
     if (!most || failures > most.failures) most = { toolName, failures };
     last = toolName;
   }
-  if (guard.stopped) return;
-  const stop: ToolFailureStop | null =
-    most && most.failures >= SAME_TOOL_FAILURE_LIMIT
-      ? { rule: "same_tool", ...most }
-      : guard.consecutive >= CONSECUTIVE_TOOL_FAILURE_LIMIT
-        ? { rule: "consecutive", toolName: last, failures: guard.consecutive }
-        : null;
-  if (!stop) return;
-  guard.stopped = stop;
-  guard.onStop(stop);
+  return most && most.failures >= SAME_TOOL_FAILURE_LIMIT
+    ? { rule: "same_tool", ...most }
+    : guard.consecutive >= CONSECUTIVE_TOOL_FAILURE_LIMIT
+      ? { rule: "consecutive", toolName: last, failures: guard.consecutive }
+      : null;
 }
 
 /** Settle the previous response and start counting the model's next one. */
@@ -193,6 +227,7 @@ export function isFailedToolResult(toolName: string, output: unknown): boolean {
   if (text === null) return false;
   if (text.startsWith(SDK_TOOL_ERROR_PREFIX)) return true;
   if (text === REPEATED_CALL_NOTICE) return true;
+  if (isCutOffNotice(output)) return true;
   if (text.startsWith(`The ${toolName} tool was not called because its arguments do not match`)) {
     return true;
   }
@@ -222,6 +257,15 @@ const COUNTED_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
 
 /** What a failed call to a name that is not a tool name counts as; never a tool name itself. */
 export const UNKNOWN_TOOL_NAME = "(unknown tool)";
+
+/**
+ * Whether a result reads as the cut-off notice. A later wrapper may add to it.
+ * Any tool can return this text, so it only marks a failure; what counts as a
+ * cut-off is told by the call's own arguments.
+ */
+export function isCutOffNotice(output: unknown): boolean {
+  return textOf(output)?.startsWith(CUT_OFF_NOTICE) ?? false;
+}
 
 /**
  * Whether a failed result says the called name is no tool at all: the SDK's
@@ -285,6 +329,15 @@ export function recordToolResult(
 
 const guardedTools = new WeakMap<ToolFailureLoopGuard, WeakMap<object, Tool<any>>>();
 
+/** Record a cut-off call of the current response: a failure, whichever tool it named. */
+function recordCutOffToolCall(guard: ToolFailureLoopGuard, toolName: string): void {
+  const counted = COUNTED_TOOL_NAME.test(toolName) ? toolName : UNKNOWN_TOOL_NAME;
+  guard.seeded = true;
+  guard.stepFailed.delete(counted);
+  guard.stepFailed.add(counted);
+  guard.stepCutOff = counted;
+}
+
 type RunnableGuardrail = { run: (args: any) => Promise<unknown> };
 
 function rejectedContent(output: unknown): string | null {
@@ -296,7 +349,9 @@ function rejectedContent(output: unknown): string | null {
 /**
  * The same function tool, with its result recorded by the guard. An input
  * guardrail's rejection is recorded too: the SDK returns it as the call's
- * result without invoking the tool. Stable per tool.
+ * result without invoking the tool. A cut-off call is answered with its
+ * notice: the tool never runs and nobody is asked to approve it. Stable per
+ * tool.
  */
 export function failureGuardedTool<T extends Tool<any>>(tool: T, guard: ToolFailureLoopGuard): T {
   if (tool.type !== "function") return tool;
@@ -309,13 +364,28 @@ export function failureGuardedTool<T extends Tool<any>>(tool: T, guard: ToolFail
   if (existing) return existing as T;
   const invoke = tool.invoke.bind(tool);
   const inputGuardrails = (tool as { inputGuardrails?: RunnableGuardrail[] }).inputGuardrails;
+  // The SDK tells a fixed approval policy by its function, so only a policy
+  // that is computed per call is wrapped.
+  const needsApproval = hasDynamicFunctionToolApprovalPolicy(tool)
+    ? tool.needsApproval.bind(tool)
+    : null;
   const next = {
     ...tool,
+    ...(needsApproval
+      ? {
+          needsApproval: async (...args: Parameters<typeof needsApproval>) =>
+            isCutOffToolCall(args[1]) ? false : await needsApproval(...args),
+        }
+      : {}),
     ...(inputGuardrails?.length
       ? {
           inputGuardrails: inputGuardrails.map((guardrail) => ({
             ...guardrail,
             run: async (args: any) => {
+              if (isCutOffToolCall(args?.toolCall?.arguments)) {
+                recordCutOffToolCall(guard, tool.name);
+                return { behavior: { type: "rejectContent", message: CUT_OFF_NOTICE } };
+              }
               const output = await guardrail.run(args);
               const message = rejectedContent(output);
               if (message !== null && isFailedToolResult(tool.name, message)) {
@@ -331,6 +401,10 @@ export function failureGuardedTool<T extends Tool<any>>(tool: T, guard: ToolFail
         }
       : {}),
     invoke: async (...args: Parameters<typeof invoke>) => {
+      if (isCutOffToolCall(args[1])) {
+        recordCutOffToolCall(guard, tool.name);
+        return CUT_OFF_NOTICE;
+      }
       const output = await invoke(...args);
       const failed = isFailedToolResult(tool.name, output);
       recordToolResult(
@@ -404,6 +478,7 @@ export function seedToolFailureLoopGuard(
   if (!guard || guard.seeded) return;
   guard.seeded = true;
   const invokedNames = new Map<string, string | null>();
+  const cutOffCalls = new Set<string>();
   let afterResult = true;
   for (const raw of items) {
     const entry = isToolFailureHistoryEntry(raw) ? raw : toolFailureHistoryEntry(raw);
@@ -412,9 +487,14 @@ export function seedToolFailureLoopGuard(
       if (afterResult) beginToolStep(guard);
       afterResult = false;
       if (entry.callId) invokedNames.set(entry.callId, entry.invokedName);
+      if (entry.callId && entry.cutOff) cutOffCalls.add(entry.callId);
       continue;
     }
     afterResult = true;
+    if (entry.callId && cutOffCalls.has(entry.callId)) {
+      recordCutOffToolCall(guard, entry.toolName);
+      continue;
+    }
     const invoked =
       entry.toolName === TOOL_INVOKE_NAME && entry.callId ? invokedNames.get(entry.callId) : null;
     recordToolResult(guard, invoked ?? entry.toolName, entry.failed);
@@ -424,11 +504,12 @@ export function seedToolFailureLoopGuard(
 
 /**
  * One tool row of a turn's durable history, reduced to what the guard counts:
- * a call's id (and the tool a `tool_invoke` named), or a result's tool and
- * whether it failed. Replaying entries keeps no tool output or arguments.
+ * a call's id (with the tool a `tool_invoke` named, and whether its response
+ * was cut off), or a result's tool and whether it failed. Replaying entries
+ * keeps no tool output or arguments.
  */
 export type ToolFailureHistoryEntry =
-  | { kind: "call"; callId: string | null; invokedName: string | null }
+  | { kind: "call"; callId: string | null; invokedName: string | null; cutOff?: true }
   | { kind: "result"; callId: string | null; toolName: string; failed: boolean };
 
 function isToolFailureHistoryEntry(
@@ -445,7 +526,12 @@ export function toolFailureHistoryEntry(
   if (item.type === "function_call") {
     const invokedName =
       item.name === TOOL_INVOKE_NAME ? countedToolName(TOOL_INVOKE_NAME, item.arguments) : null;
-    return { kind: "call", callId, invokedName };
+    return {
+      kind: "call",
+      callId,
+      invokedName,
+      ...(isCutOffToolCall(item.arguments) ? { cutOff: true as const } : {}),
+    };
   }
   if (item.type !== "function_call_result" || typeof item.name !== "string") return null;
   const failed = isFailedToolResult(item.name, item.output);
@@ -467,7 +553,9 @@ export type ToolFailureHistoryRow = { position: number; item: Record<string, unk
  * complete model responses, however many parallel calls each had. `readPage`
  * returns up to `limit` of the turn's `function_call` and
  * `function_call_result` rows before `beforePosition` (the newest when
- * undefined), oldest first. Returns the entries to replay, oldest first.
+ * undefined), oldest first. Returns the entries to replay, oldest first. A
+ * success does not reset cut-off calls, so reading goes on past it until
+ * CUT_OFF_WINDOW responses are covered; other failures there no longer count.
  */
 export async function readToolFailureHistory(
   readPage: (
@@ -503,8 +591,13 @@ export async function readToolFailureHistory(
   let previous: ToolFailureHistoryEntry["kind"] | null = null;
   let before: number | undefined;
   let read = 0;
+  let pastSuccess = false;
+  // Responses read whole, whatever their results.
+  let wholeResponses = 0;
   for (;;) {
     if (read >= maxRows) {
+      // Older than a success only cut-offs count, and a part-read response adds none.
+      if (pastSuccess) return entries.reverse();
       // At the cap: the oldest response read is whole only if its calls were
       // reached and the next older row is not another of its calls.
       const [next] = before === undefined ? [] : await readPage(before, 1);
@@ -519,6 +612,13 @@ export async function readToolFailureHistory(
     for (let index = page.length - 1; index >= 0; index -= 1) {
       const entry = toolFailureHistoryEntry(page[index]!.item);
       if (!entry) continue;
+      if (entry.kind === "result" && previous === "call") wholeResponses += 1;
+      if (pastSuccess) {
+        if (wholeResponses >= CUT_OFF_WINDOW) return entries.reverse();
+        entries.push(entry.kind === "result" ? { ...entry, failed: false } : entry);
+        previous = entry.kind;
+        continue;
+      }
       if (entry.kind === "result" && previous === "call" && !finishResponse()) {
         return entries.reverse();
       }
@@ -526,17 +626,18 @@ export async function readToolFailureHistory(
         if (entry.toolName === TOOL_INVOKE_NAME && entry.callId) invokeFailures.add(entry.callId);
         else if (!POLLING_TOOLS.has(toolLeafName(entry.toolName))) counts = true;
       }
+      if (entry.kind === "call" && entry.cutOff) counts = true;
       if (entry.kind === "call" && entry.callId && invokeFailures.has(entry.callId)) {
         if (!POLLING_TOOLS.has(toolLeafName(entry.invokedName ?? TOOL_INVOKE_NAME))) counts = true;
       }
       previous = entry.kind;
       entries.push(entry);
-      // A successful call reset every count: nothing older can count.
-      if (entry.kind === "result" && !entry.failed) return entries.reverse();
+      // A successful call reset every count but the cut-offs'.
+      if (entry.kind === "result" && !entry.failed) pastSuccess = true;
     }
     // Fewer rows than asked for: the turn's history is all read.
     if (page.length < limit) {
-      finishResponse();
+      if (!pastSuccess) finishResponse();
       return entries.reverse();
     }
     before = page[0]!.position;
@@ -563,8 +664,12 @@ export function toolFailureStopMessage(
     ? `the ${plainToolName(stop.toolName)} tool`
     : "an unknown tool";
   const what =
-    stop.rule === "same_tool"
-      ? `Opengeni stopped this turn because the model kept calling ${tool} and it failed ${stop.failures} times in a row.`
-      : `Opengeni stopped this turn because the model's tool calls failed ${stop.failures} times in a row. The last one called ${tool}.`;
-  return options.suggestAnotherModel ? `${what} Try another model for this chat.` : what;
+    stop.rule === "cut_off"
+      ? `Opengeni stopped this turn because ${stop.failures} of the model's replies were cut off, so none of their tool calls ran. Ask for the work in smaller parts.`
+      : stop.rule === "same_tool"
+        ? `Opengeni stopped this turn because the model kept calling ${tool} and it failed ${stop.failures} times in a row.`
+        : `Opengeni stopped this turn because the model's tool calls failed ${stop.failures} times in a row. The last one called ${tool}.`;
+  return options.suggestAnotherModel && stop.rule !== "cut_off"
+    ? `${what} Try another model for this chat.`
+    : what;
 }

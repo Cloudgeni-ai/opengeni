@@ -3779,6 +3779,13 @@ Only the provider error envelope's type/message is retained as UTF-8-bounded
 request fields, arbitrary body fields and headers are excluded; generic exception
 text and serialization remain structural.
 
+A Claude response that ends before it is whole records its stop reason, whether
+the final `message_delta` came, each block's type and whether it was closed, and
+the request ID (`turn.failed` or recovery `detail` and `requestId`, or the worker's
+"Claude response with tool calls was cut off" log line), never its content. One cut
+off with a tool call continues the turn; see "Cut-off tool calls" in
+[run lifecycle](./run-lifecycle.md).
+
 Claude subscription connections require `OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED=true`;
 the deployment default is off. Anthropic API-key connections are independent of
 this flag. When off, subscription setup endpoints and catalog/credential resolution

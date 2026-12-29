@@ -53,6 +53,24 @@ export function anthropicResponseShape(message: Json): string {
 }
 
 /**
+ * The shape of a streamed response that ended before it was whole, for a
+ * failure detail: its stop reason, whether the final message_delta came, and
+ * each block's type and state. Never a tool name, input or text.
+ */
+export function anthropicStreamShape(
+  message: Json,
+  blocks: Iterable<{ block: Json; stopped: boolean }>,
+  finalDelta: boolean,
+): string {
+  const states = [...blocks].map(
+    ({ block, stopped }) => `${String(block.type)} ${stopped ? "closed" : "open"}`,
+  );
+  return `stop_reason ${String(message.stop_reason ?? "none")}; final message_delta ${
+    finalDelta ? "yes" : "no"
+  }; blocks ${states.join(", ") || "none"}`;
+}
+
+/**
  * Whether this model may write progress updates between tool calls as their
  * own `thinking` blocks (Claude Opus 5.5, Sonnet 5.5).
  *
@@ -94,16 +112,25 @@ export function anthropicThinkingIsProgressUpdate(signature: string): boolean {
 
 /**
  * The response stream broke before its terminal event: it went silent past
- * the idle timeout, or the connection ended without `message_stop`. This is
- * a dropped connection, not a provider answer, so a caller may retry it.
+ * the idle timeout, the connection ended without `message_stop`, or
+ * `message_stop` came before the response was whole. This is a dropped
+ * response, not a provider answer, so a caller may retry it.
  */
 export class AnthropicStreamInterruptedError extends Error {
   readonly code = "anthropic_stream_interrupted";
   /** Set when the stream went silent: how long it waited for data. */
   readonly idleTimeoutMs: number | undefined;
-  constructor(message: string, silence: { idleTimeoutMs?: number } = {}) {
+  /** What the response held (stop reason, block types and state), never its content. */
+  readonly detail: string | undefined;
+  readonly requestId: string | undefined;
+  constructor(
+    message: string,
+    diagnostic: { idleTimeoutMs?: number; detail?: string; requestId?: string } = {},
+  ) {
     super(message);
-    this.idleTimeoutMs = silence.idleTimeoutMs;
+    this.idleTimeoutMs = diagnostic.idleTimeoutMs;
+    this.detail = diagnostic.detail;
+    this.requestId = diagnostic.requestId;
   }
 }
 

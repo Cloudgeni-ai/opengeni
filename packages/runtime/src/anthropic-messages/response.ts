@@ -29,6 +29,8 @@ export function anthropicResponse(
     requestSearchResults?: () => readonly ClaudeCiteSource[];
     /** The request's binding (`claudeReplayScope`), recorded on signed thinking. */
     replayScope?: string;
+    /** Blocks to leave out, by index; the others keep the ids their index gives them. */
+    omitted?: ReadonlySet<number>;
   } = {},
 ): ModelResponse {
   // A refused response can be HTTP 200 with no content blocks. It must not
@@ -59,6 +61,7 @@ export function anthropicResponse(
   const output: ModelResponse["output"] = [];
   const content = message.content as Json[];
   for (let index = 0; index < content.length; index += 1) {
+    if (options.omitted?.has(index)) continue;
     const block = object(content[index]);
     const id = `${message.id}:${index}`;
     switch (block.type) {

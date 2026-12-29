@@ -27,6 +27,7 @@ import {
 import { normalizeProtocolJsonValue } from "./protocol-json";
 import { mcpResultFromCustomData } from "./mcp-result-custom-data";
 import { mcpElicitationApproval, mcpInputRequestOf } from "./mcp-input-requests";
+import { isCutOffNotice } from "./tool-failure-loop-guard";
 import { isInternalGenericDispatchRegistrationItem } from "./lazy-tool-transport/dispatch-history";
 import { isOpeningToolLoadResponse } from "./lazy-tool-transport/constants";
 import { toolCallIdFromSdkItem } from "./tool-call-identity";
@@ -335,6 +336,8 @@ export type ModelTerminalResponse = {
    * carries them).
    */
   webSearchRequests?: number;
+  /** The response was cut off and its usage reported apart, so it says nothing about the context. */
+  cutOff?: true;
 };
 
 export const HUMAN_INPUT_TOOL_NAME = "request_human_input";
@@ -653,7 +656,10 @@ export function normalizeSdkEvent(
         // The shell intentionally returns a legible fault instead of throwing
         // into the SDK's generic "Please try again" wrapper. Keep that text for
         // the model, but do not present uncertain execution as a successful tool.
-        ...(isConnectedMachineOutcomeUnknownOutput(output) ? { error: true } : {}),
+        // A cut-off call never ran, so it is not one either.
+        ...(isConnectedMachineOutcomeUnknownOutput(output) || isCutOffNotice(output)
+          ? { error: true }
+          : {}),
       },
       ...(options.retainedOutputEvidence !== undefined
         ? { retainedOutputEvidence: options.retainedOutputEvidence }
@@ -724,6 +730,9 @@ export function modelTerminalResponseFromSdkEvent(
     return null;
   }
   const responseId = modelResponseIdFromResponse(response);
+  // Its usage was already reported as an unsuccessful response's.
+  if (isCutOffResponse(response))
+    return { ...(responseId ? { responseId } : {}), usage: null, cutOff: true };
   const webSearchRequests = webSearchRequestsFromResponse(response);
   return {
     ...(responseId ? { responseId } : {}),
@@ -751,6 +760,14 @@ export function modelResponseUsageFromResponse(response: unknown): ModelResponse
     ...(thinkingBlocksDropped ? { thinkingBlocksDropped } : {}),
     usage,
   };
+}
+
+/** A cut-off Claude response with tool calls that the run continued from. */
+function isCutOffResponse(response: unknown): boolean {
+  return (
+    (response as { providerData?: { anthropic?: { cutOff?: unknown } } } | null)?.providerData
+      ?.anthropic?.cutOff === true
+  );
 }
 
 function thinkingBlocksDroppedFromResponse(response: unknown): Record<string, number> | undefined {

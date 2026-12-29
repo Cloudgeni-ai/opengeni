@@ -713,8 +713,8 @@ export const SCENARIOS: readonly Scenario[] = [
       replies: [
         { calls: [{ id: "c1", name: "step", args: '{"text": "unfin' }], end: "length" },
         done,
-        // The chat wire runs the cut call, so its turn goes on after the error.
-        ...(api === "chat" ? [done] : []),
+        // The turn goes on after a cut call, except on the Responses wire.
+        ...(api === "responses" ? [] : [done]),
       ],
       tools: { step },
       play: async () => {

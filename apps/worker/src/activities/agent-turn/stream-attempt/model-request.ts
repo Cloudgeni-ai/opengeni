@@ -212,6 +212,16 @@ export async function runStreamOnce(
       onContentlessModelResponse: () => {
         modelStream.run.contentlessResponseHandover = true;
       },
+      onCutOffToolCall: ({ detail, requestId }) => {
+        // Its usage was recorded as an unsuccessful response's.
+        modelStream.streamSawPerResponseUsage = true;
+        observability.warn("Claude response with tool calls was cut off", {
+          sessionId: input.sessionId,
+          turnId: modelStream.run.activeTurnId,
+          detail,
+          requestId,
+        });
+      },
       ...(modelStream.run.steerWatch
         ? { modelPreemption: () => modelStream.run.steerWatch?.signal() }
         : {}),

@@ -1844,14 +1844,16 @@ export function prefixChat(
   }
 
   // A response records all calls before recovery appends their results.
-  function addToolBatch(calls: readonly { callId: string; name: string; output: string }[]) {
+  function addToolBatch(
+    calls: readonly { callId: string; name: string; output: string; arguments?: string }[],
+  ) {
     const turnId = turnIdOf(turns);
-    for (const { callId, name } of calls) {
+    for (const { callId, name, arguments: args = "{}" } of calls) {
       store(turnId, {
         type: "function_call",
         callId,
         name,
-        arguments: "{}",
+        arguments: args,
         status: "completed",
       } as AgentInputItem);
     }

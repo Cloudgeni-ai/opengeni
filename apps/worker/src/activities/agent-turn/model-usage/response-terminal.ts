@@ -545,7 +545,8 @@ export async function processModelResponseTerminalEvent(input: {
       }
     },
     recordAttemptSignals: async () => {
-      if (!authoritative) return;
+      // A cut-off response leaves the context size the last whole one reported.
+      if (!authoritative || terminal.cutOff) return;
       // Context is what the last request sent, not the sum of a response that
       // took several requests (each re-sends the whole prefix).
       const observedTotal = finalRequest?.totalTokens ?? normalizedUsage.totalTokens;

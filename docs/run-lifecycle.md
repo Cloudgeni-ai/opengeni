@@ -6313,6 +6313,31 @@ an assistant message, once, so the next turn's model sees how this one ended.
 Tools, `tool_choice`, the system prompt and every earlier request byte stay
 unchanged. No event type, field or migration is added.
 
+### Cut-off tool calls
+
+A Claude response can reach `message_stop` with a tool call still open, or stop at
+its output limit after it began one. Such a response is not charged, so none of its
+calls run, finished ones included. In a turn it still ends normally
+(`packages/runtime/src/cut-off-tool-call.ts`): its text and signed thinking are
+kept, and every call keeps its id and name with `{"_cut_off":true}` as its
+arguments. The failure guard answers each call instead of the tool, without asking
+for approval: "Not run: your reply was cut off, so none of its calls ran. Make them
+again, with less in each reply." No call starts before the response has ended, so
+none has run by then. This also holds when the output limit came in text after
+finished calls.
+
+Each such response counts once as a failure, and three among the last ten responses
+with tool calls end the turn with a notice that asks for the work in smaller parts.
+Successful calls in between do not reset that count, so at most two of any ten such
+responses continue uncharged; it is not a cap on the turn's total. It is read back
+from the calls' arguments in history on a retried or resumed attempt, up to 1,000
+rows, so an old cut-off can be missed there, never added.
+
+A response that ends unfinished without an open call, or without its final
+`message_delta`, is an interrupted stream and recovers the turn like one. A title,
+a compaction and a public model call have no tool step to answer a call, so for
+them a cut-off call still fails the request.
+
 ## Goals — what makes long runs continue
 
 Agents stop prematurely. A **goal** flips the default so terminal settlement of

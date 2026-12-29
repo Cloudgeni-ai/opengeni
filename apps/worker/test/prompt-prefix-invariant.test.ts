@@ -22,6 +22,7 @@ import {
   type SessionPromptEpoch,
 } from "@opengeni/db";
 import { NOT_STARTED_TOOL_CALL_RESULT_TEXT } from "../../../packages/db/src/session-tool-call-settlement";
+import { CUT_OFF_ARGUMENTS, CUT_OFF_NOTICE } from "../../../packages/runtime/src/cut-off-tool-call";
 import {
   COMPACTION_PROMPT,
   PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION,
@@ -1443,6 +1444,37 @@ for (const wire of WIRES) {
       const appended = resumed.prefix.items.slice(before.prefix.items.length).join("\n");
       expect(appended).toContain("Two tasks are open.");
       expect(appended).toContain(NOT_STARTED_TOOL_CALL_RESULT_TEXT);
+    }, 60_000);
+    test("a cut-off tool call and its notice append after delivered items", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolBatch([
+        {
+          callId: "call-whole",
+          name: "exec_command",
+          output: CUT_OFF_NOTICE,
+          arguments: CUT_OFF_ARGUMENTS,
+        },
+        {
+          callId: "call-cut-off",
+          name: "exec_command",
+          output: CUT_OFF_NOTICE,
+          arguments: CUT_OFF_ARGUMENTS,
+        },
+      ]);
+      await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [before, after, later] = chat.requests.slice(-3) as [
+        CapturedRequest,
+        CapturedRequest,
+        CapturedRequest,
+      ];
+      expect(before.prefix.items.join("\n")).not.toContain(CUT_OFF_NOTICE);
+      expect(prefixBreaks(before, after)).toEqual([]);
+      expect(prefixBreaks(after, later)).toEqual([]);
+      expect(after.prefix.items.slice(before.prefix.items.length).join("\n")).toContain(
+        CUT_OFF_NOTICE,
+      );
     }, 60_000);
     test("an answered call appends its handoff without rewriting an earlier call", async () => {
       const chat = prefixChat(wire);

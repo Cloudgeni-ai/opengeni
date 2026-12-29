@@ -1,5 +1,6 @@
 import type { ModelRequest, ModelResponse, StreamEvent } from "@openai/agents";
 import { isRecord } from "@opengeni/contracts/values";
+import { isCutOffToolCall } from "../cut-off-tool-call";
 import { restoreDeferredToolArgumentTypes } from "../deferred-tool-arguments";
 import type { LazyToolRuntime } from "../lazy-tool-transport";
 import { firstPartyAliasModelToolName } from "../mcp-model-tool-name";
@@ -266,6 +267,9 @@ async function transformResponseItem(
   decided?: EarlySearchDecisions,
 ): Promise<unknown[]> {
   const item = await withProviderValidCallName(received, runtime);
+  // A cut-off call never runs, so there is nothing to search or dispatch.
+  if (isRecord(item) && item.type === "function_call" && isCutOffToolCall(item.arguments))
+    return [item];
   if (isRecord(item) && item.type === "tool_search_call") {
     const providerData = isRecord(item.providerData) ? item.providerData : {};
     if ((item.execution ?? providerData.execution) === "client") {

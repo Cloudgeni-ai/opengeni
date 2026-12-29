@@ -8,6 +8,8 @@ import type { Json } from "./values";
 export type AnthropicResponseProgress = {
   merged?: Json | undefined;
   partial: AnthropicPartialMessage;
+  /** Set when the response was cut off but ended normally: its usage, to report as unsuccessful. */
+  recovered?: UnsuccessfulModelResponse | undefined;
 };
 
 function streamedText(partial: AnthropicPartialMessage): string {
