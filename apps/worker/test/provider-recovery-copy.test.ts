@@ -99,14 +99,15 @@ test("an answer OpenAI blocked is named, and retried exactly like any other outa
 
   const failure = providerRecoveryExhaustedFailure(blocked, exhausted());
   expect(failure).toMatchObject({
-    error:
-      "OpenAI blocked this answer and every new try. It doesn't say why, and it can be a mistake. Send a message to try again, or switch to another model.",
+    // Products that embed the chat show this sentence, so it stays the general one.
+    error: providerRecoveryExhaustedFailure(outage, exhausted()).error,
     code: "provider_unavailable",
     providerCondition: "blocked",
     recoveryExhausted: true,
     maxProviderRecoveryCount: 5,
     lastRetryableError: "Request blocked.",
   });
+  expect(failure.error).toContain("is temporarily unavailable at the provider");
 });
 
 test("only OpenAI's own block is called one", () => {

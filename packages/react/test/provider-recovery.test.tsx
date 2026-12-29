@@ -224,9 +224,11 @@ const blockedPayload = {
 const BLOCKED_RETRYING = "OpenAI blocked this answer before it was finished. Trying again.";
 const BLOCKED_EVERY_TRY =
   "OpenAI blocked this answer and every new try. It doesn't say why, and it can be a mistake. Send a message to try again, or switch to another model.";
+const RECORDED_OUTAGE =
+  "Example Model is temporarily unavailable at the provider (OpenAI Codex). Retried 5 times without success. Try again in a few minutes, or switch to another model.";
 const blockedExhausted = {
   ...blockedPayload,
-  error: BLOCKED_EVERY_TRY,
+  error: RECORDED_OUTAGE,
   retryable: false,
   recoveryExhausted: true,
   providerRecoveryCount: 5,
@@ -270,7 +272,7 @@ test("a surface that asks for it says OpenAI blocked the answer", async () => {
       true,
       true,
     ).reason;
-  expect(read({ error: BLOCKED_EVERY_TRY, providerRecoveryCount: 5 })).toBe(BLOCKED_EVERY_TRY);
+  expect(read({ error: RECORDED_OUTAGE, providerRecoveryCount: 5 })).toBe(BLOCKED_EVERY_TRY);
   // Without a retry, "every new try" would be untrue.
   expect(read({ error: "Request blocked.", providerRecoveryCount: null })).not.toMatch(/OpenAI/);
 });
@@ -297,8 +299,27 @@ test("an embedding product reads a blocked answer exactly like an outage", async
   const items = buildTimeline(hostText, [event("turn.failed", blockedExhausted)]);
   expect(JSON.stringify(items)).toContain("The assistant is unavailable. ");
   expect(JSON.stringify(items)).not.toMatch(/OpenAI|Example Model|blocked/i);
-  const failure = summarizeSessionFailure([event("turn.failed", blockedExhausted)], "failed");
-  expect(failedSessionCopy(failure, false, false, true).reason).not.toMatch(/blocked/);
+  // The banner's headline and Details, from the live event and from the detail read.
+  const banner = (providerCondition: string, fromDetailRead: boolean) => {
+    const payload = { ...blockedExhausted, providerCondition };
+    const { error, code, providerRecoveryCount } = payload;
+    const failure = fromDetailRead
+      ? summarizeSessionFailure([], "failed", {
+          eventId: "77777777-7777-4777-8777-777777777777",
+          sequence: 9,
+          turnId: TURN_ID,
+          occurredAt: "2026-12-29T00:00:00.000Z",
+          payload: { error, code, providerCondition, providerRecoveryCount },
+        })
+      : summarizeSessionFailure([event("turn.failed", payload)], "failed");
+    return failedSessionCopy(failure, false, false, true);
+  };
+  for (const fromDetailRead of [false, true]) {
+    const copy = banner("blocked", fromDetailRead);
+    expect(copy).toEqual(banner("unavailable", fromDetailRead));
+    expect(copy.detail).toContain(RECORDED_OUTAGE);
+    expect(JSON.stringify(copy)).not.toContain("OpenAI blocked");
+  }
 });
 
 test("the notice renders one live status and nothing without a recovery", async () => {

@@ -4,7 +4,9 @@
  *
  * `@opengeni/react` (`lib/provider-recovery.ts`) composes the same sentences
  * from the structured event fields, so live retry status and historical
- * failures read identically in every surface. Keep the two in step.
+ * failures read identically in every surface. Keep the two in step, except for
+ * `blocked`: products that embed the chat show the recorded sentence, so it
+ * reads as an outage here and only the UI can say that OpenAI blocked it.
  */
 
 /** Closed provider condition recorded on model-provider recovery payloads. */
@@ -15,10 +17,6 @@ export type ProviderCondition =
   | "rate_limited"
   /** OpenAI stopped its own answer part-way ("Request blocked."). Retried like any outage. */
   | "blocked";
-
-/** Kept in step with `lib.providerRecovery.openAiBlockedEveryTry` in `@opengeni/react`. */
-const OPENAI_BLOCKED_EVERY_TRY =
-  "OpenAI blocked this answer and every new try. It doesn't say why, and it can be a mistake. Send a message to try again, or switch to another model.";
 
 /** Failure codes whose transient condition belongs to the turn's model route. */
 export const MODEL_PROVIDER_RECOVERY_CODES: ReadonlySet<string> = new Set([
@@ -87,9 +85,6 @@ export function providerRecoverySubject(input: ProviderRecoveryCopyInput): strin
 export function providerRecoveryExhaustedMessage(
   input: ProviderRecoveryCopyInput & { providerRecoveryCount: number },
 ): string {
-  if (input.code === "provider_unavailable" && input.providerCondition === "blocked") {
-    return OPENAI_BLOCKED_EVERY_TRY;
-  }
   const count = input.providerRecoveryCount;
   const retried = `Retried ${count} ${count === 1 ? "time" : "times"} without success.`;
   const remedy = MODEL_PROVIDER_RECOVERY_CODES.has(input.code ?? "")

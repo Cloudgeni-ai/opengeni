@@ -6,6 +6,8 @@ import { type OpenGeniText } from "../messages/runtime";
  * the worker owns retry authority, pacing and the recovery budget. The worker
  * (`apps/worker/src/activities/agent-turn/provider-recovery-copy.ts`) writes
  * the same exhausted sentence into `turn.failed.error`; keep the two in step.
+ * Only `blocked` differs: the recorded sentence is the outage one, because
+ * products that embed the chat show it, and `nameProviderBlocks` words it here.
  */
 export type ProviderRecoveryCondition =
   | "overloaded"

@@ -2027,7 +2027,8 @@ projection; detail polling never aggregates the session's lifetime event log.
 A `blocked` answer is retried exactly like `unavailable`. Opengeni's own web
 app says that OpenAI blocked it (`nameProviderBlocks`, from the `refusalAdvice`
 feature); embedded surfaces leave that off and show the "temporarily
-unavailable" text, so no product names a provider without choosing to.
+unavailable" text, which is also what `turn.failed.error` records, so no product
+says that OpenAI blocked an answer without choosing to.
 The same notice explains a turn parked behind a sandbox lifecycle transition
 (`turn.recovery.requested` reason `sandbox_deadline_rotation`,
 `sandbox_lifecycle_transition`, or `sandbox_lease_superseded` with a recorded
