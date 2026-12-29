@@ -162,6 +162,9 @@ return probabilities. Measure again on new sentences before changing the model,
 the question or the limit. The deployment pays for the checks, one at a time
 while someone speaks over the voice, and at most ten words each.
 
+- "Stop" may go on as "stop the job", so the voice is muted when the words are
+  complete: GPT-Live ends them with a lone space or full stop, 0.1 to 0.6 seconds
+  after the last word. Without that, 1.2 seconds without another word will do.
 - The call shows that the voice is muted, with a button that opens it at once
   without the server. A host with its own call controls passes
   `canShowVoiceQuiet` once it shows both; until then its calls are never muted. The person's own mute always wins.

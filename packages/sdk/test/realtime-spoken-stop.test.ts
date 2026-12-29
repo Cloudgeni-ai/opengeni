@@ -136,12 +136,15 @@ describe("a spoken stop", () => {
   test.each(["Avslutt samtalen", "Stoppa jobbet", "Zatrzymaj zadanie"])(
     "«%s» is for the call or the work, so the voice is heard as before",
     async (said) => {
-      // Its first word alone may well be a stop; the rest must undo that.
+      // Its first word alone may well be a stop. After a long pause the voice is
+      // muted, and the rest must undo that.
       const live = await speaking();
       live.spokenStop.judge = (heard) => heard.trim() === said.split(" ")[0];
       const [first, rest] = said.split(" ") as [string, string];
       live.session.hears(first);
       await settle();
+      expect(live.quiet()).toBe(false);
+      await pass(1_250);
       expect(live.quiet()).toBe(true);
       live.session.hears(` ${rest}`);
       await settle();
@@ -152,6 +155,140 @@ describe("a spoken stop", () => {
       await live.controller.stop();
     },
   );
+
+  // Pieces as they came from GPT-Live, with the time since the one before.
+  const recorded: Array<[name: string, pieces: Array<[number, string]>]> = [
+    [
+      "a job",
+      [
+        [0, " Stop"],
+        [40, " the"],
+        [387, " report"],
+        [493, " job"],
+        [459, ", please"],
+        [163, " "],
+      ],
+    ],
+    [
+      "a question",
+      [
+        [0, " Wait"],
+        [445, ", what"],
+        [213, " does"],
+        [132, " that"],
+        [439, " cost"],
+        [171, " "],
+      ],
+    ],
+    [
+      "a question after a dash",
+      [
+        [0, " Wait—"],
+        [435, "what"],
+        [214, " does"],
+        [593, " that cost"],
+        [306, " "],
+      ],
+    ],
+    [
+      "going on",
+      [
+        [0, " Ikke"],
+        [428, " stopp"],
+        [783, ", bare"],
+        [885, " fortsett"],
+        [598, " "],
+      ],
+    ],
+    [
+      "going on, again",
+      [
+        [0, " Ikke"],
+        [403, " stopp"],
+        [999, "—bare"],
+        [789, " fortsett"],
+        [407, "."],
+      ],
+    ],
+    [
+      "a story",
+      [
+        [0, " Forresten, stopp"],
+        [20, "et det"],
+        [170, " i går"],
+        [384, " "],
+      ],
+    ],
+  ];
+  test.each(recorded)("words that go on are never muted: %s", async (_name, pieces) => {
+    const live = await speaking();
+    // Every unfinished piece that sounds like a stop is taken for one.
+    live.spokenStop.judge = (said) => /(stopp?|wait—?|bare)$/iu.test(said);
+    let muted = false;
+    for (const [after, piece] of pieces) {
+      for (let left = after; left > 0; left -= 10) {
+        jest.advanceTimersByTime(Math.min(10, left));
+        await settle();
+        muted ||= live.quiet();
+      }
+      live.session.says("and so ");
+      live.session.hears(piece);
+      await settle();
+      muted ||= live.quiet();
+    }
+    await pass(2_000);
+    expect(muted || live.quiet()).toBe(false);
+    expect(live.spokenStop.checks.length).toBeGreaterThan(1);
+    await live.controller.stop();
+  });
+
+  test.each([" ", "."])(
+    "mutes when the words end with «%s», without a second check",
+    async (end) => {
+      const live = await speaking();
+      live.session.hears(" Stopp");
+      await pass(250);
+      expect(live.quiet()).toBe(false);
+      live.session.hears(end);
+      await settle();
+      expect(live.quiet()).toBe(true);
+      expect(live.spokenStop.checks).toHaveLength(1);
+      await live.controller.stop();
+    },
+  );
+
+  test("mutes when the end comes before the answer to the check", async () => {
+    const live = await speaking();
+    let answer!: (stop: boolean) => void;
+    live.spokenStop.judge = () => new Promise((resolve) => (answer = resolve));
+    live.session.hears(" Stopp");
+    await pass(250);
+    live.session.hears(".");
+    await settle();
+    expect(live.quiet()).toBe(false);
+    answer(true);
+    await settle();
+    expect(live.quiet()).toBe(true);
+    expect(live.spokenStop.checks).toHaveLength(1);
+    await live.controller.stop();
+  });
+
+  test("mutes after 1.2 seconds when the words never end, unless the call is over", async () => {
+    const live = await speaking();
+    live.session.hears(" Stopp");
+    await pass(1_000);
+    expect(live.quiet()).toBe(false);
+    await pass(250);
+    expect(live.quiet()).toBe(true);
+    await live.controller.stop();
+    const over = await speaking();
+    over.session.hears(" Stopp");
+    await pass(250);
+    await over.controller.stop();
+    await pass(2_000);
+    expect(over.endings()).toEqual([]);
+    expect(over.quiet()).toBe(false);
+  });
 
   test("a check that fails or takes too long mutes nothing", async () => {
     const live = await speaking();
