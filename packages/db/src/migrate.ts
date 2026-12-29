@@ -540,21 +540,23 @@ export async function executeMigrationFile(
   }
 
   const [priorSettings] = await sql<
-    { lock_timeout: string; search_path: string; maintenance_work_mem: string }[]
+    {
+      lock_timeout: string;
+      search_path: string;
+      maintenance_work_mem: string;
+      parallel_workers: string;
+    }[]
   >`
     select current_setting('lock_timeout') as lock_timeout,
       current_setting('search_path') as search_path,
-      current_setting('maintenance_work_mem') as maintenance_work_mem
+      current_setting('maintenance_work_mem') as maintenance_work_mem,
+      current_setting('max_parallel_maintenance_workers') as parallel_workers
   `;
-  // CONCURRENTLY is the online lock strategy. Its virtual-xid waits are part
-  // of completing a valid index (or of retiring one that open transactions may
-  // still read), not failure to acquire an exclusive DDL lock.
-  // Aborting those waits rebuilds the same index on every deploy retry.
-  const work = async (): Promise<void> => {
-    await sql`select set_config('lock_timeout', '0', false)`;
-    // A failed build leaves an invalid index in its table's schema, which is
-    // not always the current one (opengeni_private's tables).
-    const [existing] = await sql<Array<{ name: string; valid: boolean; ready: boolean }>>`
+  // The installation's index, valid or left behind by a failed build. It lives
+  // in its table's schema, which is not always the current one
+  // (opengeni_private's tables).
+  const findIndex = async () => {
+    const [index] = await sql<Array<{ name: string; valid: boolean; ready: boolean }>>`
       select pg_catalog.format('%I.%I', n.nspname, c.relname) as name,
         i.indisvalid as valid, i.indisready as ready
       from pg_catalog.pg_class c
@@ -563,10 +565,26 @@ export async function executeMigrationFile(
       where n.nspname = coalesce(${concurrentIndex.tableSchema}::text, current_schema())
         and c.relname = ${concurrentIndex.indexName}
     `;
+    return index;
+  };
+  const build = async (): Promise<void> => {
+    const existing = await findIndex();
+    if (existing && (!existing.valid || !existing.ready)) {
+      await sql.unsafe(`DROP INDEX CONCURRENTLY ${existing.name}`);
+    }
+    await sql.unsafe(concurrentIndex.statement);
+  };
+  // CONCURRENTLY is the online lock strategy. Its virtual-xid waits are part
+  // of completing a valid index (or of retiring one that open transactions may
+  // still read), not failure to acquire an exclusive DDL lock.
+  // Aborting those waits rebuilds the same index on every deploy retry.
+  const work = async (): Promise<void> => {
+    await sql`select set_config('lock_timeout', '0', false)`;
     // An interrupted drop leaves an invalid index, or none if only the ledger
     // row is missing. Name the schema: once this installation's index is gone,
     // the bare name could find another one's further along the search_path.
     if (concurrentIndex.action === "drop") {
+      const existing = await findIndex();
       if (existing) await sql.unsafe(`DROP INDEX CONCURRENTLY IF EXISTS ${existing.name}`);
       return;
     }
@@ -587,21 +605,39 @@ export async function executeMigrationFile(
     if (concurrentIndex.maintenanceWorkMem !== null) {
       await sql`select set_config('maintenance_work_mem', ${concurrentIndex.maintenanceWorkMem}, false)`;
     }
-    if (existing && (!existing.valid || !existing.ready)) {
-      const quotedIndexName = `"${concurrentIndex.indexName.replaceAll('"', '""')}"`;
-      const quotedSchema =
-        concurrentIndex.tableSchema === null
-          ? ""
-          : `"${concurrentIndex.tableSchema.replaceAll('"', '""')}".`;
-      await sql.unsafe(`DROP INDEX CONCURRENTLY ${quotedSchema}${quotedIndexName}`);
+    try {
+      await build();
+    } catch (error) {
+      if (!isSharedMemoryFailure(error)) throw error;
+      // stderr only: release tooling reads stdout receipts.
+      console.warn(
+        `[migrate] ${file}: PostgreSQL could not get shared memory for a parallel index build (${error.message}); building again without parallel workers`,
+      );
+      await sql`select set_config('max_parallel_maintenance_workers', '0', false)`;
+      await build();
     }
-    await sql.unsafe(concurrentIndex.statement);
   };
   await withSessionSettings(
     work,
     () => sql`select set_config('lock_timeout', ${priorSettings!.lock_timeout}, false),
       set_config('search_path', ${priorSettings!.search_path}, false),
-      set_config('maintenance_work_mem', ${priorSettings!.maintenance_work_mem}, false)`,
+      set_config('maintenance_work_mem', ${priorSettings!.maintenance_work_mem}, false),
+      set_config('max_parallel_maintenance_workers', ${priorSettings!.parallel_workers}, false)`,
+  );
+}
+
+/**
+ * PostgreSQL could not create or grow a dynamic shared memory segment, which
+ * only a parallel index build needs. A container often has 64 MB of it, and
+ * pgvector asks for all of maintenance_work_mem at once. A full disk has the
+ * same code (53100), so the server's own routine name tells them apart; the
+ * message is translated.
+ */
+function isSharedMemoryFailure(error: unknown): error is postgres.PostgresError {
+  return (
+    error instanceof postgres.PostgresError &&
+    (error.code === "53100" || error.code === "53200") &&
+    /^dsm_impl_/.test(error.routine ?? "")
   );
 }
 
