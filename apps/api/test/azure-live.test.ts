@@ -19,6 +19,7 @@ test("Azure Live negotiates server-side and sends history with client delegation
     request: { sdp: "synthetic offer" },
     context: {
       initialItems: [{ role: "user", text: "Build a page" }],
+      shorterInitialItems: () => [],
       agent: { sessionInstructions: "You are Ada, the site builder." },
     },
     fetch: async (url, init) => {
@@ -58,7 +59,7 @@ test("provider rejection stays generic and is never retried", async () => {
       settings,
       model: "opengeni-azure/gpt-live-1",
       request: { sdp: "offer" },
-      context: { initialItems: [], agent: {} },
+      context: { initialItems: [], shorterInitialItems: () => [], agent: {} },
       fetch: async () => {
         calls++;
         return new Response("private upstream diagnostic", { status: 429 });
@@ -79,7 +80,10 @@ describe("sign-in with the deployment's Entra identity", () => {
     azureClientId: "client",
     azureClientSecret: "synthetic-secret",
   };
-  const call = { request: { sdp: "offer" }, context: { initialItems: [], agent: {} } };
+  const call = {
+    request: { sdp: "offer" },
+    context: { initialItems: [], shorterInitialItems: () => [], agent: {} },
+  };
   const answer = () => Response.json({ transport: { sdp: "synthetic answer" } });
 
   /** The real token source against a scripted Entra: token-1, token-2, ... */

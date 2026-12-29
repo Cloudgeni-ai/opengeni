@@ -24,7 +24,7 @@ describe("GPT-Live session config", () => {
       }),
       model: "opengeni-azure/gpt-live-1",
       request: { sdp: "synthetic offer" },
-      context: { initialItems: [], agent: {} },
+      context: { initialItems: [], shorterInitialItems: () => [], agent: {} },
       fetch: async (_url, init) => {
         body = String(init?.body);
         return answer();

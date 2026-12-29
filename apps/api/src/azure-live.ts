@@ -20,7 +20,8 @@ import {
 } from "./gpt-live";
 import {
   loadSessionRealtimeContext,
-  realtimeInstructionsWithPriorConversation,
+  OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS,
+  realtimeInstructionsWithinLimit,
   type SessionRealtimeContext,
 } from "./session-realtime-context";
 
@@ -97,9 +98,11 @@ export async function brokerAzureLive(input: {
       "invalid_request",
       "Hosted voice is selected by deployment configuration",
     );
-  const instructions = realtimeInstructionsWithPriorConversation(
+  // Azure serves the same models; its own limit is not documented or measured.
+  const instructions = await realtimeInstructionsWithinLimit(
     openGeniRealtimeInstructions({ agent: input.context.agent }),
-    input.context.initialItems,
+    input.context,
+    OPENAI_VOICE_INSTRUCTIONS_MAX_TOKENS,
   );
   const connect = async (credential: { apiKey: string } | { accessToken: string }) => {
     const profile = azureLiveEndpointProfile({
