@@ -7,7 +7,11 @@ import {
   roleRelationshipsCatalogQuery,
 } from "../role-relationships";
 import { literal } from "../provision-roles/sql-text";
-import { inspectRuntimePermissionDrift } from "./permission-drift";
+import {
+  inspectRuntimeDefaultPrivilegeDrift,
+  inspectRuntimeObjectPermissionDrift,
+  mergeRuntimePermissionDrift,
+} from "./permission-drift";
 import { RETIRING_FEATURE_TABLES } from "./retiring-features";
 import {
   RETIRED_POLICY_ENTRIES,
@@ -21,6 +25,7 @@ import type {
   RuntimeDatabaseIdentity,
   RuntimeDatabasePosture,
   RuntimeDatabasePostureOptions,
+  RuntimePermissionDrift,
   RuntimeRoutinePosture,
 } from "./types";
 
@@ -102,7 +107,6 @@ type RuntimeCatalogPosture = Pick<
   | "targetRoutines"
   | "privateRoutines"
   | "subscriptionOwnerRoutines"
-  | "permissionDrift"
 >;
 
 /**
@@ -111,7 +115,7 @@ type RuntimeCatalogPosture = Pick<
  * re-read the catalogs only when the fingerprint changed.
  */
 export type RuntimeDatabaseCatalogPostureCache = {
-  entry?: { key: string; catalog: RuntimeCatalogPosture };
+  entry?: { key: string; catalog: RuntimeCatalogPosture; drift?: RuntimePermissionDrift };
 };
 
 export function createRuntimeDatabaseCatalogPostureCache(): RuntimeDatabaseCatalogPostureCache {
@@ -162,8 +166,6 @@ const RUNTIME_CATALOG_FINGERPRINT = sql.raw(`
       from pg_catalog.pg_depend d where d.refclassid = 'pg_catalog.pg_proc'::regclass),
     (select count(*) || ':' || coalesce(sum(hashtextextended(m::text || ':' || m.xmin::text, 0)), 0)
       from pg_catalog.pg_auth_members m),
-    (select count(*) || ':' || coalesce(sum(hashint8extended((d.oid::bigint << 32) | d.xmin::text::bigint, 0)), 0)
-      from pg_catalog.pg_default_acl d),
     (select count(*) || ':' || coalesce(sum(hashtextextended(r::text, 0)), 0)
       from pg_catalog.pg_roles r)
   )) as fingerprint
@@ -174,22 +176,44 @@ async function inspectRuntimeCatalogPostureUnlessUnchanged(
   targetSchema: string,
   cache: RuntimeDatabaseCatalogPostureCache | undefined,
   subjectRole: string | undefined,
-): Promise<RuntimeCatalogPosture> {
+): Promise<RuntimeCatalogPosture & { permissionDrift: RuntimePermissionDrift }> {
+  let entry: NonNullable<RuntimeDatabaseCatalogPostureCache["entry"]>;
   // The fingerprint covers the connected role only.
   if (!cache || subjectRole !== undefined) {
-    return await inspectRuntimeCatalogPosture(tx, targetSchema, subjectRole);
+    const catalog = await inspectRuntimeCatalogPosture(tx, targetSchema, subjectRole);
+    entry = { key: "", catalog };
+  } else {
+    const fingerprint = resultRows<{ fingerprint: string }>(
+      await tx.execute(RUNTIME_CATALOG_FINGERPRINT),
+    )[0]?.fingerprint;
+    if (!fingerprint) {
+      throw new Error("Runtime database posture could not fingerprint the catalogs");
+    }
+    const key = `${targetSchema}\u0000${fingerprint}`;
+    if (cache.entry?.key !== key) {
+      const catalog = await inspectRuntimeCatalogPosture(tx, targetSchema, undefined);
+      cache.entry = { key, catalog };
+    }
+    entry = cache.entry;
   }
-  const fingerprint = resultRows<{ fingerprint: string }>(
-    await tx.execute(RUNTIME_CATALOG_FINGERPRINT),
-  )[0]?.fingerprint;
-  if (!fingerprint) {
-    throw new Error("Runtime database posture could not fingerprint the catalogs");
-  }
-  const key = `${targetSchema}\u0000${fingerprint}`;
-  if (cache.entry?.key === key) return structuredClone(cache.entry.catalog);
-  const catalog = await inspectRuntimeCatalogPosture(tx, targetSchema, undefined);
-  cache.entry = { key, catalog: structuredClone(catalog) };
-  return catalog;
+  const role = sql.raw(inspectedRole(subjectRole));
+  const objects =
+    entry.drift ??
+    (await inspectRuntimeObjectPermissionDrift(
+      tx,
+      role,
+      targetSchema,
+      entry.catalog.privateRoutines,
+    ));
+  // An incomplete report is read again next time.
+  if (objects.unread.length === 0) entry.drift = objects;
+  // Default privileges are not in the fingerprint: a role may be refused their
+  // catalog, and the fingerprint decides whether the process is ready.
+  const defaults = await inspectRuntimeDefaultPrivilegeDrift(tx, role, targetSchema);
+  return structuredClone({
+    ...entry.catalog,
+    permissionDrift: mergeRuntimePermissionDrift(objects, defaults),
+  });
 }
 
 /**
@@ -719,6 +743,5 @@ async function inspectRuntimeCatalogPosture(
     targetRoutines,
     privateRoutines,
     subscriptionOwnerRoutines,
-    permissionDrift: await inspectRuntimePermissionDrift(tx, role, targetSchema, privateRoutines),
   };
 }

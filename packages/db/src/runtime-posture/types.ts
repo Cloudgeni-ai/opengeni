@@ -131,8 +131,10 @@ export type RuntimePrivateTablePosture = {
 export type RuntimePermissionDrift = {
   /** This release uses it; the feature behind it fails. */
   missing: string[];
-  /** More than this release needs. Nothing fails. */
+  /** More than this release needs. Nothing fails. The most telling come first. */
   unexpected: string[];
+  /** Lists above that are incomplete because the database refused a lookup, and why. */
+  unread: { kind: "missing" | "unexpected"; reason: string }[];
 };
 
 export type RuntimeDatabasePosture = {

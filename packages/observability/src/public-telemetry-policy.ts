@@ -237,7 +237,8 @@ export const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp
   ["credentialFileErrorCode", /^[A-Z][A-Z0-9_]{0,31}$/],
   // Why a process is unready or a feature is off (packages/db
   // runtime-posture/readiness.ts): code-authored findings that name schema
-  // objects and database roles. Never row data, SQL text or connection details.
+  // objects and database roles, or why PostgreSQL refused a catalog lookup.
+  // Never row data, SQL text or connection details.
   ["databasePostureFindings", /^[A-Za-z0-9 _$.,:;=()'"[\]/?-]{1,4096}$/],
   // Refused realtime negotiations (apps/api codex-realtime.ts): the failing
   // stage, the adapter's own code-authored failure message, identifier-shaped

@@ -976,18 +976,23 @@ describe("embedded worker lifecycle contract", () => {
         securityDefiner: true,
         configuration: ["search_path=pg_catalog, public, opengeni_private, pg_temp"],
       })),
-      // Permission drift: nothing missing, nothing extra.
+      // Permission drift: nothing missing, nothing extra, no default privileges.
+      [],
+      [],
       [],
     ];
+    type MockTransaction = {
+      execute: (query: { queryChunks?: { value?: string[] }[] }) => Promise<unknown>;
+      transaction: (callback: (tx: MockTransaction) => Promise<unknown>) => Promise<unknown>;
+    };
     const db = {
       execute: async () => {
         directExecutions += 1;
         return [];
       },
-      transaction: async (
-        callback: (tx: { execute: () => Promise<unknown> }) => Promise<unknown>,
-      ) =>
-        callback({
+      transaction: async (callback: (tx: MockTransaction) => Promise<unknown>) => {
+        const tx: MockTransaction = {
+          transaction: async (savepoint) => await savepoint(tx),
           execute: async (query: { queryChunks?: { value?: string[] }[] }) => {
             // Readiness fingerprints the catalogs before it reads them; a
             // fresh check per probe always reads them.
@@ -997,7 +1002,9 @@ describe("embedded worker lifecycle contract", () => {
             catalogQueries += 1;
             return result;
           },
-        }),
+        };
+        return await callback(tx);
+      },
     } as unknown as Database;
 
     const posture: RuntimeDatabasePostureOptions = {

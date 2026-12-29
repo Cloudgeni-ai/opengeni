@@ -134,8 +134,9 @@ jobs:
       - name: Upgrade job repairs what the previous release's job changed
         # The pinned release's own migrate and provision-roles, over a database
         # this source has upgraded, then this source's job. The same with the
-        # commit this change starts from, so a change to the grants that comes
-        # without a migration fails.
+        # commit this change starts from, so a permission change without a
+        # migration fails if that commit's job would undo it. A new grant that
+        # job leaves alone passes.
         env:
           OPENGENI_REQUIRE_REAL_DB: "1"
           OPENGENI_TEST_PG_URL: postgres://postgres:x@127.0.0.1:5432/postgres

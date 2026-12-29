@@ -558,9 +558,10 @@ spec:
             next_step: 'Check the pod''s database connectivity and whether its connection goes through a transaction pooler, which cannot LISTEN.'
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#5-operations
         # Readiness stays up when only a required runtime EXECUTE grant or
-        # another permission one feature uses is missing, or the runtime role or PUBLIC can execute an owner trigger
-        # function (an unsafe posture still fails readiness), so this alert is
-        # what makes the broken feature or restored grant visible.
+        # another permission one feature uses is missing, or the runtime role
+        # or PUBLIC can execute an owner trigger function (an unsafe posture
+        # still fails readiness), so this alert is what makes the broken
+        # feature or restored grant visible.
         - alert: OpenGeniRuntimeDatabaseGrantMissing
           expr: max by (component) (opengeni_runtime_database_degraded_findings{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 0
           for: 10m
@@ -572,7 +573,7 @@ spec:
             value: '{{ "{{ printf `%.0f` $value }}" }} finding(s)'
             user_impact: 'A missing permission makes the features that use the named routine, table or sequence fail with a permission error; an extra trigger function grant has no user impact. Everything else keeps working.'
             next_step: 'Read the "Runtime database posture is degraded" warning for the names, then run the upgrade job of the newest release. It restores missing permissions and revokes a trigger function grant.'
-            description: Startup and readiness report a missing required runtime EXECUTE grant, another missing permission that one feature uses, or runtime or PUBLIC EXECUTE on an owner trigger function, as degraded instead of failing. The strict posture check in the migration job and the compatibility workflow still rejects a missing EXECUTE grant.
+            description: Startup and readiness report a missing required runtime EXECUTE grant, another missing permission that one feature uses, or runtime or PUBLIC EXECUTE on an owner trigger function, as degraded instead of failing. The strict posture check in the migration job and the compatibility workflow still rejects a missing EXECUTE grant that the strict contract requires.
         # Runnable prompts, not prompts held behind a running turn, a Pause,
         # a capacity wait or a required human action. Time queued behind an
         # active turn in the same chat is normal serialization and never pages.

@@ -17,6 +17,7 @@ import { RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES } from "./target-schema-routi
 import type {
   RuntimeDatabasePosture,
   RuntimeDatabasePostureOptions,
+  RuntimePermissionDrift,
   RuntimeRoutinePosture,
 } from "./types";
 
@@ -138,12 +139,14 @@ export function classifyRuntimeDatabasePosture(
  * Receives the degraded findings of every runtime readiness inspection (empty
  * when none), the fatal findings that keep the process unready, and the
  * permissions beyond what this release needs, which affect nothing (absent
- * when the inspection doesn't look for them).
+ * when the inspection doesn't look for them). `unread` says which of those
+ * reports are incomplete because the database refused a lookup.
  */
 export type RuntimeDatabaseDegradedListener = (
   degraded: readonly string[],
   fatal?: readonly string[],
   unexpected?: readonly string[],
+  unread?: RuntimePermissionDrift["unread"],
 ) => void;
 
 /**
@@ -163,7 +166,8 @@ export async function assertRuntimeDatabaseReadiness(
   const posture = await inspectRuntimeDatabasePosture(db, options, catalogCache);
   const { fatal, degraded } = classifyRuntimeDatabasePosture(posture, options);
   try {
-    onDegraded?.(degraded, fatal, posture.permissionDrift?.unexpected);
+    const drift = posture.permissionDrift;
+    onDegraded?.(degraded, fatal, drift?.unexpected, drift?.unread);
   } catch {
     // Reporting is best effort; it never decides readiness.
   }
@@ -188,8 +192,9 @@ export const RUNTIME_DATABASE_DEGRADED_GAUGE = "opengeni_runtime_database_degrad
 
 /**
  * Permissions the runtime role holds beyond this release's needs, from the
- * latest completed inspection. Not alerted: during a rolling upgrade the older
- * servers see what the newer release added.
+ * latest completed inspection; -1 when it found none but couldn't read them all.
+ * Not alerted: during a rolling upgrade the older servers see what the newer
+ * release added.
  */
 export const RUNTIME_DATABASE_UNEXPECTED_PERMISSIONS_GAUGE =
   "opengeni_runtime_database_unexpected_permissions";
@@ -226,8 +231,9 @@ function loggedFindings(findings: readonly string[]): string {
  * findings, and another the fatal ones, when they change, and again at most
  * every {@link RUNTIME_DATABASE_DEGRADED_LOG_INTERVAL_MS} while they persist;
  * an info line records recovery. Unexpected permissions get a gauge and a
- * warning of their own in the same way. Use one reporter per process for startup and
- * readiness, so a pod logs a degraded posture once, not once per path.
+ * warning of their own in the same way, and so do permissions that couldn't be
+ * checked. Use one reporter per process for startup and readiness, so a pod
+ * logs a degraded posture once, not once per path.
  */
 export function reportRuntimeDatabaseDegraded(
   observability: RuntimeDatabaseDegradedObserver,
@@ -240,9 +246,8 @@ export function reportRuntimeDatabaseDegraded(
     let last = "";
     let lastCount = 0;
     let loggedAt = 0;
-    return (unsorted: readonly string[]) => {
-      const findings = sorted(unsorted);
-      const current = findings.join("; ");
+    return (findings: readonly string[]) => {
+      const current = sorted(findings).join("; ");
       const changed = current !== last;
       const previousFindingCount = lastCount;
       last = current;
@@ -273,8 +278,12 @@ export function reportRuntimeDatabaseDegraded(
     "Runtime database schema and roles match this version again",
   );
   const reportUnexpected = reporter(
-    "Runtime database role holds more permissions than this version needs: nothing fails; expected on older servers during an upgrade, otherwise run the newest release's upgrade job",
-    "Runtime database role no longer holds unexpected permissions",
+    "Runtime database role holds more permissions than this version needs: nothing fails; expected on older servers during an upgrade, otherwise run the newest release's upgrade job and revoke by hand what it leaves",
+    "Runtime database role no longer holds any of the unexpected permissions this version checks",
+  );
+  const reportUnread = reporter(
+    "Some permissions of the runtime database role could not be checked: readiness is unaffected",
+    "All checked permissions of the runtime database role can be read again",
   );
   const setGauge = (input: { name: string; help: string; value: number }) => {
     try {
@@ -283,7 +292,9 @@ export function reportRuntimeDatabaseDegraded(
       // Metrics are best effort.
     }
   };
-  return (degraded, fatal = [], unexpected) => {
+  return (degraded, fatal = [], unexpected, unread = []) => {
+    const incomplete = (kind: "missing" | "unexpected") =>
+      unread.some((part) => part.kind === kind);
     setGauge({
       name: RUNTIME_DATABASE_DEGRADED_GAUGE,
       help: "Runtime database posture findings that disable a feature (a missing permission) without failing readiness, from the latest completed inspection.",
@@ -292,14 +303,20 @@ export function reportRuntimeDatabaseDegraded(
     if (unexpected) {
       setGauge({
         name: RUNTIME_DATABASE_UNEXPECTED_PERMISSIONS_GAUGE,
-        help: "Permissions the runtime database role holds beyond what this version needs, from the latest completed inspection. Nothing fails because of them.",
-        value: unexpected.length,
+        help: "Permissions the runtime database role holds beyond what this version needs, from the latest completed inspection; -1 when none were found but some could not be checked. Nothing fails because of them.",
+        value: unexpected.length === 0 && incomplete("unexpected") ? -1 : unexpected.length,
       });
     }
     // Fatal first: it is why the pod is unready.
-    reportFatal(fatal);
-    reportDegraded(degraded);
-    if (unexpected) reportUnexpected(unexpected);
+    reportFatal(sorted(fatal));
+    // Nothing found by an incomplete check is not a recovery.
+    if (degraded.length > 0 || !incomplete("missing")) reportDegraded(sorted(degraded));
+    // While unready the count stays in the gauge; the reason is in the fatal line.
+    const reportable = unexpected && (unexpected.length > 0 || !incomplete("unexpected"));
+    if (reportable && fatal.length === 0) {
+      reportUnexpected(unexpected);
+    }
+    reportUnread(unread.map(({ kind, reason }) => `${kind} permissions: ${reason}`));
   };
 }
 

@@ -6,6 +6,7 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createDb } from "../src/database";
+import { orchestratorJobsSchema } from "../src/orchestrator-jobs";
 import { assertRuntimeDatabasePosture } from "../src/runtime-posture/readiness";
 import {
   materializeRuntimePostureBaseline,
@@ -22,12 +23,15 @@ const ROOT = resolve(import.meta.dir, "../../..");
 // The revision production actually reports, when CI could read and fetch it. The
 // pinned release can lag it.
 const live = process.env.OPENGENI_RUNTIME_POSTURE_LIVE_SOURCE?.trim() || null;
-// The commit this source is a change to, so a permission change that ships
-// without a migration fails here even though the pinned release is older.
+// The commit this source is a change to, so a permission that is withheld or
+// removed without a migration fails here even though the pinned release is
+// older. Only what that commit's job would undo shows up.
 const base = process.env.OPENGENI_PROVISIONING_BASE?.trim() || null;
 // Production can change without a commit, so pushes only warn on a live failure.
 const liveAdvisory = process.env.OPENGENI_RUNTIME_POSTURE_LIVE_ADVISORY === "1";
 const ARTIFACT_ROLES = ["opengeni_artifact_outbox_test", "opengeni_artifact_materializer_test"];
+const EXPORT_ROLE = "opengeni_host_export_test";
+const SERVICE_ROLES = [...ARTIFACT_ROLES, EXPORT_ROLE];
 
 let database: RestrictedRuntimeTestDatabase | null = null;
 
@@ -41,7 +45,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!database) return;
-  for (const role of ARTIFACT_ROLES) {
+  for (const role of SERVICE_ROLES) {
     await database.admin.unsafe(`do $$ begin
       if exists (select 1 from pg_roles where rolname = '${role}') then
         drop owned by ${role};
@@ -67,25 +71,46 @@ async function posture(): Promise<string> {
   }
 }
 
-/** Every explicit grant and default privilege of the provisioned roles. */
+/**
+ * Every grant and default privilege of the provisioned roles, and what PUBLIC
+ * holds on Opengeni's own objects, also where that is PostgreSQL's default.
+ */
 async function permissions(): Promise<string[]> {
   const rows = await database!.admin<{ grant: string }[]>`
-    select format('%s: %s on %s', r.rolname, a.privilege_type, o.name) as grant
+    select format('%s: %s%s on %s', coalesce(r.rolname, 'PUBLIC'), a.privilege_type,
+      case when a.is_grantable then ' (grantable)' end, o.name) as grant
     from (
-      select 'relation ' || oid::regclass::text as name, relacl as acl from pg_class
+      select 'relation ' || oid::regclass::text as name, relnamespace as schema,
+        coalesce(relacl, acldefault(case relkind when 'S' then 's' else 'r' end::"char", relowner)) as acl
+      from pg_class
       union all
-      select 'column ' || attrelid::regclass::text || '.' || attname, attacl from pg_attribute
+      select 'column ' || attrelid::regclass::text || '.' || attname, relnamespace, attacl
+      from pg_attribute join pg_class c on c.oid = attrelid
       union all
-      select 'routine ' || oid::regprocedure::text, proacl from pg_proc
+      select 'routine ' || oid::regprocedure::text, pronamespace,
+        coalesce(proacl, acldefault('f', proowner)) from pg_proc
       union all
-      select 'schema ' || nspname, nspacl from pg_namespace
+      select 'type ' || oid::regtype::text, typnamespace, coalesce(typacl, acldefault('T', typowner))
+      from pg_type
+      union all
+      select 'schema ' || nspname, oid, coalesce(nspacl, acldefault('n', nspowner)) from pg_namespace
+      union all
+      select 'database', null, coalesce(datacl, acldefault('d', datdba)) from pg_database
+      where datname = current_database()
       union all
       select format('default %s in %s by %s', defaclobjtype, defaclnamespace::regnamespace,
-        defaclrole::regrole), defaclacl from pg_default_acl
+        defaclrole::regrole), defaclnamespace, defaclacl from pg_default_acl
     ) o
+    left join pg_namespace n on n.oid = o.schema
     cross join lateral aclexplode(o.acl) a
-    join pg_roles r on r.oid = a.grantee
-    where r.rolname in ${database!.admin(["opengeni_app", ...ARTIFACT_ROLES])}
+    left join pg_roles r on r.oid = a.grantee
+    where r.rolname in ${database!.admin(["opengeni_app", ...SERVICE_ROLES])}
+      or (a.grantee = 0 and (n.nspname is null or n.nspname in ${database!.admin([
+        database!.schema,
+        orchestratorJobsSchema(database!.schema),
+        "opengeni_private",
+        "opengeni_host_export",
+      ])}))
     order by 1`;
   return rows.map((row) => row.grant);
 }
@@ -108,6 +133,8 @@ async function upgradeJob(
       OPENGENI_ARTIFACT_OUTBOX_DATABASE_PASSWORD: "outbox-test",
       OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_USER: ARTIFACT_ROLES[1],
       OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_PASSWORD: "materializer-test",
+      OPENGENI_HOST_EXPORT_DATABASE_USER: EXPORT_ROLE,
+      OPENGENI_HOST_EXPORT_DATABASE_PASSWORD: "host-export-test",
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -130,7 +157,7 @@ async function damageBy(name: string, root: string): Promise<string | null> {
   expect(await ownJob()).toBeNull();
   expect(await posture()).toBe("ready");
   const before = await permissions();
-  for (const role of ARTIFACT_ROLES) {
+  for (const role of [...SERVICE_ROLES, "PUBLIC"]) {
     expect(before.some((grant) => grant.startsWith(`${role}: `))).toBe(true);
   }
   const release = join(root, "packages/db");

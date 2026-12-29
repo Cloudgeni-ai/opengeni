@@ -394,12 +394,30 @@ beyond this release's needs are logged as `Runtime database role holds more
 permissions than this version needs` and counted in
 `opengeni_runtime_database_unexpected_permissions`. Nothing fails because of
 them and there is no alert, since older servers see them during an ordinary
-upgrade. If they stay afterwards, run the newest release's upgrade job. That job
-can't remove default privileges that belong to another role. If provisioning runs
-as a different role than the migrations, run this once: `ALTER DEFAULT PRIVILEGES
-FOR ROLE <migration owner> IN SCHEMA <schema> REVOKE ALL ON TABLES FROM <app role>`.
-The artifact and host export roles aren't covered: a process only inspects its own
-role. Neither list ever stops a process from starting, so add a permission there
+upgrade. If they stay afterwards, run the newest release's upgrade job, then revoke
+by hand what it leaves. It doesn't take back UPDATE on a sequence, TRUNCATE,
+REFERENCES, TRIGGER or a grant option on a jobs table, anything on a view or on the
+host export schema, or default privileges that belong to another role. If
+provisioning runs as a different role than the migrations, run this once: `ALTER
+DEFAULT PRIVILEGES FOR ROLE <migration owner> IN SCHEMA <schema> REVOKE ALL ON TABLES
+FROM <app role>`.
+
+If the database refuses one of these lookups, for example because an operator
+restricted a system catalog, the process still starts. It logs `Some permissions of
+the runtime database role could not be checked` with the reason, and the gauge is -1
+when the rest found nothing. An older upgrade job on a newer database refuses
+instead if it can't check whether a permission it needs is there.
+
+The list of extra permissions isn't complete. It leaves out 11 private functions
+that role provisioning grants although they are declared internal, as long as they
+run with the expected rights and PUBLIC can't call them. It also doesn't look at
+tables and SECURITY DEFINER functions it doesn't know in the jobs schema, unknown
+ordinary functions and sequence reads in `opengeni_private`, grant options on single
+columns, CREATE on `public` when that isn't the target schema, default privileges
+granted to PUBLIC, or system catalogs. The artifact and host export roles aren't
+covered: a process only inspects its own role.
+
+Neither list ever stops a process from starting, so add a permission there
 rather than to the strict contract if a release already running may lack it.
 
 **A new definer the runtime must call takes two releases.** Create it without
@@ -712,9 +730,10 @@ Releases from before this check can't be protected.
 `packages/db/test/upgrade-job-previous-release-postgres.test.ts` runs the pinned
 release's job on this release's database and requires this release's own job to
 restore every permission. In CI it also runs the job of the commit a change
-starts from, which fails a change to the grants that has no migration. In a
-merge batch, another change's migration can hide that; the pull request's own
-run can't.
+starts from. That fails a change that has no migration if that job would undo
+it, as when a permission is withheld. A new grant the older job leaves alone
+passes. In a merge batch, another change's migration can hide a failure; the
+pull request's own run can't.
 
 ### Migration declaration checks
 

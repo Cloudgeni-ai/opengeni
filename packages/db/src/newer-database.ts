@@ -276,6 +276,9 @@ async function inspectAppRole(sql: postgres.Sql, schema: string, role: string): 
     permissions: [
       ...permissions,
       ...(actual.permissionDrift?.missing ?? []),
+      ...(actual.permissionDrift?.unread ?? [])
+        .filter(({ kind }) => kind === "missing")
+        .map(({ reason }) => `some permissions could not be checked: ${reason}`),
       ...sequences.map(({ name }) => `sequence ${name} lacks USAGE`),
       ...queue.permissions,
     ],
