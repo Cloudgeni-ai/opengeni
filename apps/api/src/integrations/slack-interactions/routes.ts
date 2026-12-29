@@ -861,7 +861,13 @@ async function readSignedSlackRequest(c: Context, deps: ApiRouteDeps) {
       message: "invalid Slack request body",
     });
   }
-  const rawBody = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
+  let rawBody: string;
+  try {
+    rawBody = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes);
+  } catch {
+    // Slack signs and sends UTF-8, so this is never a delivery to retry.
+    throw new HTTPException(400, { message: "invalid Slack request body" });
+  }
   if (
     !verifySlackRequestSignature(
       {
