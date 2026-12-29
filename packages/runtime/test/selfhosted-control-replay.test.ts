@@ -161,8 +161,120 @@ describe("control reply recovery", () => {
       callerNow += 100_000;
       const reply = await recovery.request(connection, subject, payload, 100);
       expect(ControlResponse.decode(reply.data).error).toBeUndefined();
-      // Understated by 1%, so the machine charges more elapsed time, never less.
-      expect(offsets.at(-1)).toBe(99_000);
+      // Understated by 1% and the clock allowance, so the machine charges more
+      // elapsed time, never less.
+      expect(offsets.at(-1)).toBe(98_900);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test("a token used soon after it was issued passes on a machine whose clock moves in ticks", async () => {
+    // Windows' elapsed clock (GetTickCount64) moves every 15.625 ms, and a busy
+    // machine takes some steps late. Model no network latency, and a token
+    // issued at every point within a tick, used one step and a late one later.
+    const TICK_MS = 15.625;
+    let callerNow = 0;
+    let stepsLate = 0;
+    const machineNow = () => Math.floor((Math.floor(callerNow / TICK_MS) - stepsLate) * TICK_MS);
+    const clock = spyOn(performance, "now").mockImplementation(() => callerNow);
+    try {
+      const refused: string[] = [];
+      for (let issuedInTick = 0; issuedInTick < 16; issuedInTick += 1) {
+        for (const wait of [1, 5, 10, 15, 16, 40, 200, 1_000, 5_000]) {
+          callerNow = 1_000_000 * TICK_MS + issuedInTick;
+          stepsLate = 0;
+          let issuedAt = 0;
+          const connection = {
+            supportsHeaders: true,
+            async request(target: string, payload: Uint8Array) {
+              if (target === subject) {
+                issuedAt = machineNow();
+                return leaseReply(payload);
+              }
+              const age = Number(target.split(".replay.")[1]!.split(".")[1]);
+              expect(age).toBeGreaterThanOrEqual(0);
+              // A late step delays the clock; it never turns it back.
+              if (issuedAt + age > Math.max(issuedAt, machineNow()))
+                refused.push(`${issuedInTick}+${wait}`);
+              return { data: result };
+            },
+          };
+          const recovery = new ControlReplyRecovery();
+          const payload = ControlRequest.encode(mutation).finish();
+          await recovery.request(connection, subject, payload, 100);
+          callerNow += wait;
+          stepsLate = 1;
+          await recovery.request(connection, subject, payload, 100);
+        }
+      }
+      expect(refused).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test("the clock allowance never lets a token work twice, nor a call that is too old", async () => {
+    // The machine's own admission rules (rpc_replay.rs), on a clock in 15.625 ms steps.
+    let callerNow = 1_000_000;
+    const machineNow = () => Math.floor(Math.floor(callerNow / 15.625) * 15.625);
+    const clock = spyOn(performance, "now").mockImplementation(() => callerNow);
+    try {
+      const issued = new Map<string, { at: number; delivery?: string; payload?: string }>();
+      const executed: string[] = [];
+      const admit = (delivery: string, payload: Uint8Array) => {
+        const [token, age, lifetime] = delivery.split(".replay.")[1]!.split(".");
+        const lease = issued.get(token!);
+        const start = (lease?.at ?? 0) + Number(age);
+        if (!lease || start > machineNow() || start + Number(lifetime) <= machineNow())
+          return "refused";
+        const body = Buffer.from(payload).toString("hex");
+        if (lease.delivery)
+          return lease.delivery === delivery && lease.payload === body ? "joined" : "conflict";
+        Object.assign(lease, { delivery, payload: body });
+        executed.push(token!);
+        return "executed";
+      };
+      let transitMs = 0;
+      const seen: { delivery: string; payload: Uint8Array; answer: string }[] = [];
+      const connection = {
+        supportsHeaders: true,
+        async request(target: string, payload: Uint8Array) {
+          if (target === subject) {
+            const reply = leaseReply(payload);
+            const ping = ControlResponse.decode(reply.data).result;
+            if (ping?.$case === "ping")
+              for (const token of ping.ping.controlReplayTokens)
+                issued.set(token, { at: machineNow() });
+            return reply;
+          }
+          callerNow += transitMs;
+          seen.push({ delivery: target, payload, answer: admit(target, payload) });
+          return { data: result };
+        },
+      };
+      const recovery = new ControlReplyRecovery(1_000);
+      const payload = ControlRequest.encode(mutation).finish();
+      for (let call = 0; call < 200; call += 1) {
+        callerNow += call % 23;
+        await recovery.request(connection, subject, payload, 1_000);
+      }
+      // Every call ran once, on a token of its own.
+      expect(seen.map((call) => call.answer)).toEqual(Array(200).fill("executed"));
+      expect(new Set(executed).size).toBe(200);
+      // The same delivery again joins the first one; the token takes no other call.
+      const last = seen.at(-1)!;
+      expect(admit(last.delivery, last.payload)).toBe("joined");
+      expect(admit(last.delivery, new Uint8Array([1]))).toBe("conflict");
+      const [name, token] = last.delivery.split(".replay.") as [string, string];
+      expect(admit(`${name}.replay.${token.split(".")[0]}.0.2000`, last.payload)).toBe("conflict");
+      expect(executed).toHaveLength(200);
+      // A call that arrives once its 2 s are over is still refused.
+      for (transitMs of [2_000, 2_016, 60_000]) {
+        await recovery.request(connection, subject, payload, 1_000);
+        expect(seen.at(-1)!.answer).toBe("refused");
+      }
+      expect(executed).toHaveLength(200);
     } finally {
       clock.mockRestore();
     }

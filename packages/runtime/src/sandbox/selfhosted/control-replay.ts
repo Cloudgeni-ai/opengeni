@@ -29,6 +29,13 @@ export type ConnectionCurrent = (options?: { waiting?: boolean }) => Promise<boo
  * call slightly more elapsed time, never less, so its delivery and exec
  * deadlines can only come sooner. */
 const ELAPSED_RATE_ALLOWANCE = 0.01;
+/** How far one reading of a machine's elapsed clock may lag behind real time.
+ * Windows' (GetTickCount64) moves only every 10 to 16 ms, and a busy machine
+ * takes some of those steps late (32 ms was measured), so a call sent soon
+ * after its token arrived could be placed after the agent's own present, and
+ * the agent refused it as expired. The allowance is several steps, because its
+ * only cost is a deadline that much sooner. */
+const ELAPSED_TICK_ALLOWANCE_MS = 100;
 
 /** The header of the empty reply a compute agent gateway publishes to a
  * request it forwarded into a session that then ended before the agent
@@ -254,7 +261,10 @@ export class ControlReplyRecovery {
       ).catch(() => {});
     }
     const elapsedMs = Math.max(0, performance.now() - token.receivedAt);
-    const ageMs = Math.floor(elapsedMs * (1 - ELAPSED_RATE_ALLOWANCE));
+    const ageMs = Math.max(
+      0,
+      Math.floor(elapsedMs * (1 - ELAPSED_RATE_ALLOWANCE)) - ELAPSED_TICK_ALLOWANCE_MS,
+    );
     const delivery = `${subject}.replay.${token.id}.${ageMs}.${lifetimeMs}`;
     // The machine's receipt now ends that much sooner, so stop retrying sooner
     // too: a late retry should not meet an expired receipt instead of its reply.
