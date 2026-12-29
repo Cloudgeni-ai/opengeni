@@ -53,12 +53,27 @@ export function trackEventLoopStep<T>(step: string, run: () => T): T {
   }
 }
 
-const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+/** Sliced work waiting for its next slice, in order. */
+const waiting: Array<() => void> = [];
+
+function giveNextTurn(): void {
+  const next = waiting.shift();
+  if (waiting.length > 0) setImmediate(giveNextTurn);
+  next?.();
+}
+
+/** Waits for a turn of the event loop that no other sliced work uses. */
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    if (waiting.push(resolve) === 1) setImmediate(giveNextTurn);
+  });
+}
 
 /**
  * Run `work` to its end without holding the event loop: it yields often, and
  * whenever a slice is used up everything else gets a turn before it goes on.
- * Returns null when `signal` aborts first.
+ * All work run this way takes turns, one slice per turn of the loop, so many
+ * at once hold it no longer than one. Returns null when `signal` aborts first.
  */
 export async function runInEventLoopSlices<T>(
   step: string,
@@ -73,11 +88,13 @@ export async function runInEventLoopSlices<T>(
       if (next.done || performance.now() >= until) return next;
     }
   };
+  // The first slice runs at once, unless other work is already waiting.
+  if (waiting.length > 0) await nextTurn();
   for (;;) {
     if (options.signal?.aborted) return null;
     const next = trackEventLoopStep(step, runSlice);
     if (next.done) return next.value;
-    await yieldToEventLoop();
+    await nextTurn();
   }
 }
 

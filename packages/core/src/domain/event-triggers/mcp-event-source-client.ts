@@ -19,6 +19,7 @@ import {
   type ResolveConnectionCredentialResult,
 } from "@opengeni/db";
 import { boundMcpResponseBody, MCP_MAX_RESPONSE_BYTES } from "@opengeni/runtime/mcp-network";
+import { McpSentCredentials } from "@opengeni/runtime/mcp-sent-credentials";
 import {
   settingsWithEnabledCapabilityMcpServers,
   settingsWithEnabledCapabilityMcpServersForTargets,
@@ -431,21 +432,26 @@ export async function withMcpEventSourceClient<T>(
     return await withKeptSession(
       sessionKey(source.id, resolved),
       resolved,
-      (headers) => ({
-        ...connectInput,
-        // A kept session reads the current credential on every request, so a
-        // refreshed token does not end it.
-        fetch: withMcpEventNameHeader(async (url, init) => {
-          // It only polls and subscribes: it never reads server-sent messages,
-          // so it holds no stream open for them.
-          if ((init?.method ?? "GET").toUpperCase() === "GET") {
-            return new Response(null, { status: 405 });
-          }
-          const merged = new Headers(headers());
-          new Headers(init?.headers).forEach((value, name) => merged.set(name, value));
-          return await bounded(url, { ...init, headers: merged });
-        }),
-      }),
+      (headers) => {
+        const sentCredentials = new McpSentCredentials();
+        return {
+          ...connectInput,
+          sentCredentials,
+          // A kept session reads the current credential on every request, so a
+          // refreshed token does not end it.
+          fetch: withMcpEventNameHeader(async (url, init) => {
+            // It only polls and subscribes: it never reads server-sent messages,
+            // so it holds no stream open for them.
+            if ((init?.method ?? "GET").toUpperCase() === "GET") {
+              return new Response(null, { status: 405 });
+            }
+            const merged = new Headers(headers());
+            new Headers(init?.headers).forEach((value, name) => merged.set(name, value));
+            sentCredentials.recordHeaders(merged);
+            return await bounded(url, { ...init, headers: merged });
+          }),
+        };
+      },
       (client, session) => use(client, { ...connection, eventTypes: session.eventTypes }),
     );
   }

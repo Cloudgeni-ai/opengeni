@@ -1,4 +1,6 @@
+import { runInEventLoopSlices } from "@opengeni/observability";
 import {
+  SECRET_OUTPUT_REDACTION_MAX_WORK,
   SECRET_OUTPUT_REDACTION_MIN_CHARS,
   SecretOutputRedactor,
   SecretRedactionKey,
@@ -20,8 +22,6 @@ type SentValueUse = "sent" | "credential";
 
 const LABEL = "tool server credential";
 const MAX_VALUES = 64;
-/** Candidate checks for one answer: seconds at worst, and far above what ordinary text needs. */
-const MAX_WORK = 10_000_000;
 
 /** Request headers with nothing of the account's in them. */
 const PLAIN_HEADERS = new Set([
@@ -84,6 +84,10 @@ function isCredentialName(fullName: string, value: string): boolean {
   if (!KEY_NAME.test(name) || PLAIN_KEY_NAME.test(name)) return false;
   return !ACCOUNT_KEY_NAME.test(name) || isRandom(value);
 }
+
+/** A server decides how much there is to scan, so other work goes on meanwhile. */
+const inSlices = async <T>(steps: Generator<void, T, void>) =>
+  (await runInEventLoopSlices("tool server answer redaction", steps)) as T;
 
 let processKey: SecretRedactionKey | undefined;
 
@@ -149,6 +153,13 @@ export class McpSentCredentials {
       this.add(credential, use);
       if (scheme.trim().toLowerCase() === "basic") this.addBasic(credential);
     }
+  }
+
+  /** Records a secret sent inside a request's body, such as a webhook's signing key. */
+  recordSecret(secret: string): void {
+    this.add(secret, "credential");
+    // A standard webhook secret is the key in base64 after this prefix.
+    this.add(secret.replace(/^whsec_/u, ""), "credential");
   }
 
   private recordUrl(address: string): void {
@@ -235,35 +246,51 @@ export class McpSentCredentials {
           fieldKind: "concealed" as const,
           material: { type: "text" as const, value },
         }));
-      redactor = new SecretOutputRedactor(key, secretRedactionEntriesFor(key, values), MAX_WORK);
+      redactor = new SecretOutputRedactor(
+        key,
+        secretRedactionEntriesFor(key, values),
+        SECRET_OUTPUT_REDACTION_MAX_WORK,
+      );
       this.redactors.set(use, redactor);
     }
     return redactor;
   }
 
   /** A tool's result; the same object when it repeats nothing. */
-  redactResult<T>(result: T): T {
-    return this.redactor("credential").redact(result);
+  async redactResult<T>(result: T): Promise<T> {
+    return await inSlices(this.redactor("credential").redactSteps(result));
+  }
+
+  /**
+   * A server's tool list, whose descriptions and schemas the model reads: the
+   * same array when it repeats nothing. Names stay, as calls need them.
+   */
+  async redactTools<T extends { name?: unknown }>(tools: T[]): Promise<T[]> {
+    const redacted = await this.redactResult(tools);
+    if (redacted === tools) return tools;
+    return redacted.map((tool, index) =>
+      tool === tools[index] ? tool : { ...tool, name: tools[index]!.name },
+    );
   }
 
   /** A failed request's stored error texts, which only people read. */
-  redactCopy<T>(copy: T): T {
-    return this.redactor("sent").redact(copy);
+  async redactCopy<T>(copy: T): Promise<T> {
+    return await inSlices(this.redactor("sent").redactSteps(copy));
   }
 
   /** Redacts a thrown error in place, so its class and marks still classify it. */
-  redactError<T>(error: T, use: SentValueUse): T {
-    return this.redactor(use).redactError(error);
+  async redactError<T>(error: T, use: SentValueUse): Promise<T> {
+    return await inSlices(this.redactor(use).redactErrorSteps(error));
   }
 
   /**
    * A refusal's `www-authenticate` names scopes and a resource that sign-in
    * requests show, so it is read only after redaction.
    */
-  redactChallenge(response: Response): Response {
+  async redactChallenge(response: Response): Promise<Response> {
     const challenge = response.ok ? null : response.headers.get("www-authenticate");
     if (!challenge) return response;
-    const redacted = this.redactor("credential").redactText(challenge);
+    const redacted = await this.redactResult(challenge);
     if (redacted === challenge) return response;
     const headers = new Headers(response.headers);
     headers.set("www-authenticate", redacted);

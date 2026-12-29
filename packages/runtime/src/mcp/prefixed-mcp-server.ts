@@ -413,7 +413,8 @@ export class PrefixedMcpServer implements MCPServer {
       }
       delete this.lifecycleFailures.connect;
     } catch (caught) {
-      const error = this.sentCredentials?.redactError(caught, "sent") ?? caught;
+      const wasCancelled = cancelled();
+      const error = (await this.sentCredentials?.redactError(caught, "sent")) ?? caught;
       outcome = mcpDestinationRefusal(this.destinationPolicyFailure?.reason)
         ? "refused_by_policy"
         : // The broker already refused this account a credential and told the
@@ -424,7 +425,7 @@ export class PrefixedMcpServer implements MCPServer {
             // how it ended (an abort, a refusal of the no longer current
             // attempt) says nothing about the server. Judged when the connect
             // ends: a timeout before any cancellation stays a failure.
-            cancelled()
+            wasCancelled
             ? "cancelled"
             : "failed";
       await this.reportDestinationPolicyFailure();
@@ -506,7 +507,7 @@ export class PrefixedMcpServer implements MCPServer {
       }
       delete this.lifecycleFailures.close;
     } catch (caught) {
-      const error = this.sentCredentials?.redactError(caught, "sent") ?? caught;
+      const error = (await this.sentCredentials?.redactError(caught, "sent")) ?? caught;
       outcome = "failed";
       const exactError = exactMcpLifecycleError(error);
       const publicError = publicMcpLifecycleError(exactError, "close", this.registryId);
@@ -673,7 +674,7 @@ export class PrefixedMcpServer implements MCPServer {
 
   private async listRawToolsLive(): Promise<unknown[]> {
     const binding = this.toolListCache;
-    if (!binding) return (await this.inner.listTools()) as unknown[];
+    if (!binding) return await this.redactedTools(await this.inner.listTools());
     const { value } = await this.listAndStore(binding);
     return value;
   }
@@ -682,12 +683,18 @@ export class PrefixedMcpServer implements MCPServer {
   private async listAndStore(
     binding: McpToolListCacheBinding,
   ): Promise<{ value: unknown[]; key: string | null }> {
-    const { value, credentialDigest } = await binding.recorder.track(
-      async () => (await this.inner.listTools()) as unknown[],
+    const { value: listed, credentialDigest } = await binding.recorder.track(
+      async () => await this.inner.listTools(),
     );
+    // Before it is stored: a later turn may send a newer credential.
+    const value = await this.redactedTools(listed);
     const key = credentialDigest ? binding.key(credentialDigest) : null;
     if (key) binding.cache.set(key, value);
     return { value, key };
+  }
+
+  private async redactedTools(tools: RuntimeMcpTool[]): Promise<unknown[]> {
+    return (await this.sentCredentials?.redactTools(tools)) ?? tools;
   }
 
   private async storeLiveToolList(binding: McpToolListCacheBinding): Promise<string | null> {
@@ -1049,7 +1056,7 @@ export class PrefixedMcpServer implements MCPServer {
         alwaysVisible.length > 0 ? estimateSerializedValueTokens(alwaysVisible) : 0;
       return bounded;
     } catch (caught) {
-      const error = this.sentCredentials?.redactError(caught, "sent") ?? caught;
+      const error = (await this.sentCredentials?.redactError(caught, "sent")) ?? caught;
       // A size-limit refusal is deterministic: failing the turn would fail
       // every later turn the same way. Even a required server degrades to no
       // tools here; it was reached, and the model is told why its tools are
@@ -1448,7 +1455,7 @@ export class PrefixedMcpServer implements MCPServer {
       const maxBytes = options?.maxResultBytes ?? MCP_MAX_TOOL_RESULT_BYTES;
       // Before the scan, so an oversized answer costs no more than its refusal.
       assertMcpPayloadWithinBytes(answered, maxBytes, "MCP tool result");
-      const result = this.sentCredentials?.redactResult(answered) ?? answered;
+      const result = (await this.sentCredentials?.redactResult(answered)) ?? answered;
       if (result !== answered) assertMcpPayloadWithinBytes(result, maxBytes, "MCP tool result");
       if (result.isError === true) failureCause = mcpToolResultFailureCause(result);
       recordOutcome(
@@ -1474,7 +1481,7 @@ export class PrefixedMcpServer implements MCPServer {
     } catch (caught) {
       this.evictCachedToolList();
       const didNotRun = toolCallObservation?.didNotRun(caught);
-      const error = this.sentCredentials?.redactError(caught, "credential") ?? caught;
+      const error = (await this.sentCredentials?.redactError(caught, "credential")) ?? caught;
       if (didNotRun) markMcpCallNotRun(error);
       failureCause = mcpThrownFailureCause(error);
       // Not a provider failure: the choice text is the result, never "unavailable".

@@ -6,7 +6,10 @@ import {
   type ClientCapabilities,
 } from "@modelcontextprotocol/client";
 import { z } from "zod";
-import type { McpStreamableHttpClient } from "../mcp-streamable-http-client";
+import {
+  mcpClientSentCredentials,
+  type McpStreamableHttpClient,
+} from "../mcp-streamable-http-client";
 import { errorMessage } from "@opengeni/contracts/values";
 
 /**
@@ -291,6 +294,8 @@ export async function subscribeMcpEvents(
   },
   options: RequestOptions,
 ): Promise<McpEventSubscribeResult> {
+  const sent = mcpClientSentCredentials(client);
+  sent?.recordSecret(params.secret);
   const result = await client.request(
     {
       method: "events/subscribe",
@@ -307,12 +312,13 @@ export async function subscribeMcpEvents(
     requestOptions(options),
   );
   const cursor = result.cursor ?? null;
+  const lastError = result.deliveryStatus?.lastError ?? null;
   return {
     id: result.id,
     refreshBefore: parseGrant(result.refreshBefore),
     cursor,
     truncated: result.truncated === true && cursor !== null,
-    deliveryError: result.deliveryStatus?.lastError?.slice(0, 64) ?? null,
+    deliveryError: ((await sent?.redactCopy(lastError)) ?? lastError)?.slice(0, 64) ?? null,
   };
 }
 

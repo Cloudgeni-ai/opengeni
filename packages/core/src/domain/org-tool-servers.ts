@@ -28,6 +28,7 @@ import {
   type OrgToolServerWithSecrets,
 } from "@opengeni/db";
 import { boundMcpResponseBody, MCP_MAX_RESPONSE_BYTES } from "@opengeni/runtime/mcp-network";
+import { McpSentCredentials } from "@opengeni/runtime/mcp-sent-credentials";
 import { collectConnectorToolPages } from "./connector-tool-permissions";
 import { withMcpStreamableHttpClient } from "./mcp-streamable-http-client";
 
@@ -58,6 +59,8 @@ export const fetchOrgToolServerTools: OrgToolServerToolFetcher = async ({
       clientVersion: "0.1.0",
       timeoutMs: LIST_TIMEOUT_MS,
       requestInit: { headers },
+      // Every header is the organization's key or a login, whatever its name.
+      sentCredentials: new McpSentCredentials({ configuredHeaders: [] }),
       fetch: async (target, init) =>
         boundMcpResponseBody(
           await pinned.fetch(target.toString(), {

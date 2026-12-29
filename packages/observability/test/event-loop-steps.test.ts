@@ -139,4 +139,55 @@ describe("runInEventLoopSlices", () => {
     })();
     await expect(runInEventLoopSlices("work", failing)).rejects.toThrow("broken");
   });
+
+  test("many at once take turns, one slice per turn of the loop", async () => {
+    const order: number[] = [];
+    let turns = 0;
+    let counting = true;
+    const count = () => {
+      turns += 1;
+      if (counting) setImmediate(count);
+    };
+    setImmediate(count);
+    const slicesPerTurn = new Map<number, number>();
+    const job = (id: number) =>
+      (function* (): Generator<void, number, void> {
+        for (let piece = 0; piece < 5; piece += 1) {
+          order.push(id);
+          slicesPerTurn.set(turns, (slicesPerTurn.get(turns) ?? 0) + 1);
+          hold(2);
+          yield;
+        }
+        return id;
+      })();
+    // A slice of 1 ms fits one piece.
+    const done = await Promise.all(
+      [0, 1, 2].map((id) => runInEventLoopSlices("work", job(id), { sliceMs: 1 })),
+    );
+    counting = false;
+    expect(done).toEqual([0, 1, 2]);
+    // The first starts at once; from then on no job goes twice before the others.
+    const round = [0, 1, 2];
+    expect(order).toEqual([0, ...round, ...round, ...round, ...round, 1, 2]);
+    slicesPerTurn.delete(0);
+    expect(Math.max(...slicesPerTurn.values())).toBeLessThanOrEqual(2);
+  });
+
+  test("a job that fails or is aborted does not hold up the others", async () => {
+    const stop = new AbortController();
+    const failing = (function* (): Generator<void, string, void> {
+      hold(2);
+      yield;
+      throw new Error("broken");
+    })();
+    const jobs = [
+      runInEventLoopSlices("work", failing, { sliceMs: 1 }),
+      runInEventLoopSlices("work", work(1_000, 1), { signal: stop.signal, sliceMs: 1 }),
+      runInEventLoopSlices("work", work(20, 1), { sliceMs: 1 }),
+    ];
+    setTimeout(() => stop.abort(), 10);
+    expect(
+      (await Promise.allSettled(jobs)).map((job) => job.status === "fulfilled" && job.value),
+    ).toEqual([false, null, "done"]);
+  });
 });

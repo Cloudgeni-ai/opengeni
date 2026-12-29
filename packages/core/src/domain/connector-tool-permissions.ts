@@ -9,8 +9,10 @@ import {
   MCP_MAX_RESPONSE_BYTES,
   assertMcpToolListWithinBounds,
 } from "@opengeni/runtime/mcp-network";
+import { McpSentCredentials } from "@opengeni/runtime/mcp-sent-credentials";
 import {
   legacyMcpClientError,
+  mcpClientSentCredentials,
   withMcpStreamableHttpClient,
   type McpStreamableHttpClient,
 } from "./mcp-streamable-http-client";
@@ -400,6 +402,11 @@ async function listTools(
       clientVersion: "0.1.0",
       timeoutMs: 15_000,
       requestInit: { headers },
+      sentCredentials: new McpSentCredentials({
+        ...(target.server.connectionRef
+          ? { configuredHeaders: Object.keys(target.server.headers ?? {}) }
+          : {}),
+      }),
       fetch: async (url, init) =>
         boundMcpResponseBody(
           await pinned.fetch(url.toString(), {
@@ -448,7 +455,7 @@ export async function collectConnectorToolPages(
       throw new Error("The connector returned an invalid or oversized tool catalog.");
     if (cursor) cursors.add(cursor);
   } while (cursor);
-  return tools;
+  return (await mcpClientSentCredentials(client)?.redactTools(tools)) ?? tools;
 }
 
 export async function getConnectorToolPermissions(
