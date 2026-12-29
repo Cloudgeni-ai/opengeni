@@ -13357,7 +13357,8 @@
         "$.leaveOrganizations[].retention": "object!",
         "$.leaveOrganizations[].retention.days": "integer! null",
         "$.leaveOrganizations[].retention.mode": "ref(PersonalResourceRetentionMode)!",
-        "$.request": "ref(AccountDeletionRequest)! null"
+        "$.request": "ref(AccountDeletionRequest)! null",
+        "$.signInAgainRequired": "boolean?"
       }
     },
     "AccountDeletionRequest": {

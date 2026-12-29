@@ -23,13 +23,10 @@ export function managedHumanClientForAccessContext(
   return client ? { ...client } : null;
 }
 
-export function stampManagedHumanClient(
-  context: AccessContext,
-  authUserId: string,
+/** The app a stored Better Auth session was signed in for. Null for the web and anything unclear. */
+export function nativeAppPlatformOfSession(
   session: Record<string, unknown> | undefined,
-  authMethod: ManagedHumanClient["authMethod"],
-): void {
-  if (context.subjectId !== `user:${authUserId}`) return;
+): Exclude<ManagedHumanClient["platform"], "web"> | null {
   const labels = {
     ios: "iOS",
     android: "Android",
@@ -48,7 +45,18 @@ export function stampManagedHumanClient(
       (session.userAgent === `${prefix})` || session.userAgent.startsWith(`${prefix}; `))
     );
   });
-  managedHumanClients.set(context, { authUserId, platform: platform ?? "web", authMethod });
+  return platform ?? null;
+}
+
+export function stampManagedHumanClient(
+  context: AccessContext,
+  authUserId: string,
+  session: Record<string, unknown> | undefined,
+  authMethod: ManagedHumanClient["authMethod"],
+): void {
+  if (context.subjectId !== `user:${authUserId}`) return;
+  const platform = nativeAppPlatformOfSession(session) ?? "web";
+  managedHumanClients.set(context, { authUserId, platform, authMethod });
 }
 
 /**

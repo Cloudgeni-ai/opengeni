@@ -432,7 +432,14 @@ export function SecurityController({
     <PersonalSettingsShell
       email={shownEmail(inventory?.email ?? email)}
       afterPrivacy={
-        <AccountDeletionSection key={userId} mode={mode} emailAvailable={!passkeyOnly} />
+        <AccountDeletionSection
+          key={userId}
+          mode={mode}
+          userId={userId}
+          emailAvailable={!passkeyOnly}
+          onReauthenticate={onReauthenticate}
+          reauthError={reauthError ?? null}
+        />
       }
     >
       {committed ? (

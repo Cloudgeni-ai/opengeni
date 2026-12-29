@@ -6,7 +6,10 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import { requireCanonicalHumanRequestIdentity } from "@opengeni/core/canonical-human-identities";
-import { getCanonicalHumanIdentityProjection } from "@opengeni/db/canonical-human-identities";
+import {
+  CanonicalHumanIdentityNotFoundError,
+  getCanonicalHumanIdentityProjection,
+} from "@opengeni/db/canonical-human-identities";
 import {
   getNativePushDevice,
   NATIVE_PUSH_RULES,
@@ -46,7 +49,14 @@ export const NATIVE_APP_CODE_TTL_MS = 2 * 60 * 1_000;
 const CODE_IDENTIFIER_PREFIX = "opengeni-native-app-code:";
 const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/u;
 const PKCE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/u;
-const MANAGED_PROVIDERS = ["credential", "google", "github", "apple", "microsoft"] as const;
+const MANAGED_PROVIDERS = [
+  "credential",
+  "google",
+  "github",
+  "apple",
+  "microsoft",
+  "passkey",
+] as const;
 export const NATIVE_APP_PLATFORMS = [
   "ios",
   "android",
@@ -121,6 +131,8 @@ const PushDeviceBody = z.object({
 const StoredGrant = z.object({
   userId: z.string().min(1),
   providerId: z.enum(MANAGED_PROVIDERS),
+  /** The approving session's; absent from a code an older server issued. */
+  authRevision: z.number().int().optional(),
   redirectUri: z.string(),
   codeChallenge: z.string().regex(PKCE_CHALLENGE),
   platform: z.enum(NATIVE_APP_PLATFORMS),
@@ -246,9 +258,10 @@ export function registerNativeAppAuthRoutes(
       managedAuthSessionAdapter: deps.managedAuthSessionAdapter,
       managedAuthSessionSetMode: deps.settings.managedAuthSessionSetMode,
     });
-    const [approving] = await rows<{ loginBindingId: string | null }>(
+    const [approving] = await rows<{ loginBindingId: string | null; authRevision: number }>(
       deps,
-      sql`select login_binding_id as "loginBindingId" from auth_sessions
+      sql`select login_binding_id as "loginBindingId", auth_revision::int as "authRevision"
+          from auth_sessions
           where id = ${actor.authSessionId} and user_id = ${actor.authUserId}`,
     );
     const projection = await getCanonicalHumanIdentityProjection(deps.db, actor.authUserId);
@@ -256,8 +269,10 @@ export function registerNativeAppAuthRoutes(
       (candidate) => candidate.id === approving?.loginBindingId && candidate.status === "active",
     );
     const providerId = MANAGED_PROVIDERS.find((provider) => provider === binding?.providerId);
-    if (!providerId) throw new HTTPException(409, { message: "Sign-in method unavailable" });
-    return { userId: actor.authUserId, providerId };
+    if (!approving || !providerId) {
+      throw new HTTPException(409, { message: "Sign-in method unavailable" });
+    }
+    return { userId: actor.authUserId, providerId, authRevision: approving.authRevision };
   };
 
   const checkRedirect = (redirectUri: string) => {
@@ -412,6 +427,19 @@ export function registerNativeAppAuthRoutes(
       !sameText(grant.codeChallenge, pkceS256Challenge(body.codeVerifier))
     ) {
       return context.json({ error: "invalid_grant" }, 400);
+    }
+    // A change that ended every session since the approval (a new password, a
+    // removed passkey) ends the code too.
+    if (grant.authRevision !== undefined) {
+      const current = await getCanonicalHumanIdentityProjection(deps.db, grant.userId).catch(
+        (error: unknown) => {
+          if (error instanceof CanonicalHumanIdentityNotFoundError) return null;
+          throw error;
+        },
+      );
+      if (current?.activeIdentity.authRevision !== grant.authRevision) {
+        return context.json({ error: "access_denied" }, 403);
+      }
     }
     // A refusal from the session hook (the address was taken off the allowed
     // list after the web sign-in) is a denial, not a server failure.

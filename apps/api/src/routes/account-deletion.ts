@@ -1,5 +1,9 @@
 import { StartAccountDeletionRequest } from "@opengeni/contracts";
-import { getNativeAppManagedSession, type ApiRouteDeps } from "@opengeni/core";
+import {
+  getNativeAppManagedSession,
+  nativeAppPlatformOfSession,
+  type ApiRouteDeps,
+} from "@opengeni/core";
 import {
   getManagedAuthRequestActorLeaseStamp,
   markManagedAuthRequestActorTransitionApplied,
@@ -11,13 +15,14 @@ import {
   previewAccountDeletion,
   startAccountDeletion,
 } from "@opengeni/db";
+import { sql } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { ApiHttpError } from "../http/api-error";
 import { parseRequestBody, readRequestJson } from "../http/request-body";
 import { dispatchAccountDeletion, runAccountDeletionStep } from "../account-deletion";
-import { admitManagedSignInMutation } from "./managed-sign-in-methods";
+import { admitManagedSignInMutation, hasRecentManagedSignIn } from "./managed-sign-in-methods";
 
 async function actor(c: Context, deps: ApiRouteDeps) {
   const authorization = c.req.header("authorization");
@@ -48,6 +53,29 @@ async function requireAvailable(deps: ApiRouteDeps) {
   }
 }
 
+/**
+ * On the web, deleting needs a recent sign-in. The apps are exempt, and that
+ * is also the way out for someone who can no longer sign in: they approve the
+ * app from the browser they are still signed in to and delete there. So a
+ * server the released apps can't sign in to doesn't ask. Do not narrow either
+ * without giving that person another way to delete.
+ */
+async function signInAgainRequired(
+  deps: ApiRouteDeps,
+  identity: { authUserId: string; authSessionId: string },
+): Promise<boolean> {
+  if (!deps.settings.nativeAppSchemes.includes("opengeni")) return false;
+  const result = await deps.db.execute(sql`select native_app_platform as "nativeAppPlatform",
+    user_agent as "userAgent" from auth_sessions
+    where id=${identity.authSessionId} and user_id=${identity.authUserId}`);
+  const [session] = (
+    Array.isArray(result) ? result : (result as { rows: unknown[] }).rows
+  ) as Record<string, unknown>[];
+  // A session that ended meanwhile is the deletion's own 401, not this refusal.
+  if (!session || nativeAppPlatformOfSession(session)) return false;
+  return !(await hasRecentManagedSignIn(deps, identity));
+}
+
 export function registerAccountDeletionRoutes(app: Hono, deps: ApiRouteDeps): void {
   const path = "/v1/me/account-deletion";
   app.get(path, async (c) => {
@@ -55,7 +83,10 @@ export function registerAccountDeletionRoutes(app: Hono, deps: ApiRouteDeps): vo
     const identity = await actor(c, deps);
     await requireAvailable(deps);
     try {
-      return c.json(await previewAccountDeletion(deps.db, identity));
+      return c.json({
+        ...(await previewAccountDeletion(deps.db, identity)),
+        signInAgainRequired: await signInAgainRequired(deps, identity),
+      });
     } catch (error) {
       if (nestedPostgresSqlState(error) === "42501") throw new HTTPException(401);
       throw error;
@@ -66,6 +97,14 @@ export function registerAccountDeletionRoutes(app: Hono, deps: ApiRouteDeps): vo
     const identity = await actor(c, deps);
     const body = parseRequestBody(StartAccountDeletionRequest, await readRequestJson(c), {});
     await requireAvailable(deps);
+    if (await signInAgainRequired(deps, identity)) {
+      throw new ApiHttpError(403, {
+        code: "forbidden",
+        message: "Sign in again to delete your account.",
+        details: { code: "SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED" },
+        retryable: false,
+      });
+    }
     const lease = getManagedAuthRequestActorLeaseStamp(c.req.raw);
     const plan = await startAccountDeletion(deps.db, {
       ...identity,
