@@ -360,7 +360,7 @@ async function readCommandOutputWindow(
   cursor: { sequence: number; offset: number },
 ) {
   const loaded = new Map<string, CommandOutputRow[]>();
-  for (;;) {
+  for (let ahead = 0; ; ahead = Math.min(ahead * 2 + 1, STORED_FILES_AHEAD)) {
     try {
       return await withRlsContext(
         db,
@@ -380,10 +380,22 @@ async function readCommandOutputWindow(
     } catch (error) {
       if (!(error instanceof StoredCommandOutputNeeded)) throw error;
       // Fetched between transactions; then the read starts over.
-      loaded.set(error.file.objectKey, await input.readStored(error.file, input.commandId));
+      // A read that needs many files fetches more at a time. One it may not need
+      // after all doesn't fail it.
+      const [rows] = await Promise.all([
+        input.readStored(error.file, input.commandId),
+        ...error.next.slice(0, ahead).map(async (file) => {
+          const early = await input.readStored(file, input.commandId).catch(() => null);
+          if (early) loaded.set(file.objectKey, early);
+        }),
+      ]);
+      loaded.set(error.file.objectKey, rows);
     }
   }
 }
+
+/** The most files a read fetches together with the one it needs. */
+const STORED_FILES_AHEAD = 7;
 
 const databaseCommandOutput = (tx: Database, input: SessionCommandIdentity): CommandOutputRows => ({
   page: async (from, limit) => await commandOutputPageQuery(tx, input, from, limit),

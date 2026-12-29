@@ -105,8 +105,11 @@ async function outputOf(chat: OldChat) {
 
 async function filesOf(chat: OldChat) {
   return [
-    ...(await shared.admin<{ id: string; key: string; moved: boolean; events: number }[]>`
-      select id::text as id, object_key as key, moved_at is not null as moved, events
+    ...(await shared.admin<
+      { id: string; key: string; moved: boolean; events: number; first: number; last: number }[]
+    >`
+      select id::text as id, object_key as key, moved_at is not null as moved, events,
+        first_sequence as first, last_sequence as last
       from session_command_output_files where session_id = ${chat.sessionId}
       order by first_sequence`),
   ];
@@ -250,6 +253,78 @@ describe("old command output of live chats", () => {
     }
   }, 240_000);
 
+  test("a read misses nothing when a file stored again spans those after it", async () => {
+    const { chat, commands } = await busyChat();
+    const { storage } = memoryStorage();
+    await pass("move", storage);
+    await addOutput(chat, filler(commands[0]!, 600, "more"));
+    const rows = await outputOf(chat);
+    const before = [];
+    for (const id of commands) before.push(await everyRead(chat, id, storage));
+    const [first] = await filesOf(chat);
+    await Array.fromAsync(
+      restoreTechnicalEvents(shared.admin, storage as never, {
+        sessionId: chat.sessionId,
+        fileId: first!.id,
+        commandOutput: true,
+        apply: true,
+      }),
+    );
+    // Its rows no longer match the file, so they are stored again, in one file
+    // with rows from after the files that are still moved.
+    await old.direct(async (sql) => {
+      await sql`update session_events set occurred_at = occurred_at + interval '1 second'
+        where session_id = ${chat.sessionId} and sequence = ${first!.first + 1}`;
+    });
+    expect(await pass("move", storage, 400)).toMatchObject({ differentRows: 1 });
+    await pass("move", storage, 400);
+    const files = await filesOf(chat);
+    expect(files.every((file) => file.moved)).toBe(true);
+    expect(files.some((file, n) => files.slice(n + 1).some((next) => next.last < file.last))).toBe(
+      true,
+    );
+    expect((await outputOf(chat)).length).toBeLessThan(rows.length);
+    for (const [n, id] of commands.entries()) {
+      expect(await everyRead(chat, id, storage)).toEqual(before[n]!);
+    }
+  }, 240_000);
+
+  test("large pieces go in several files, and a read fetches several at once", async () => {
+    const chat = await old.agedChat(async () => undefined);
+    const quiet = await addCommand(chat);
+    const busy = await addCommand(chat);
+    const piece = () =>
+      Buffer.from(crypto.getRandomValues(new Uint8Array(12_000))).toString("base64");
+    await addOutput(chat, [
+      ...Array.from({ length: 1_000 }, (_, n) =>
+        n % 50 ? { commandId: busy, chunk: piece() } : { commandId: quiet, chunk: `${n}\n` },
+      ),
+      ...filler(busy, KEPT),
+    ]);
+    const before = await read(chat, quiet, null, { headAndTail: true });
+    const { storage } = memoryStorage();
+    expect(await pass("move", storage, 20_000)).toMatchObject({ movedRows: 1_000 });
+    const files = await filesOf(chat);
+    expect(files.length).toBeGreaterThan(10);
+    expect(Math.max(...files.map((file) => file.events))).toBeLessThan(100);
+    let now = 0;
+    let most = 0;
+    const slow = {
+      ...storage,
+      getObjectRange: async (...args: never[]) => {
+        most = Math.max(most, ++now);
+        await Bun.sleep(5);
+        try {
+          return await (storage.getObjectRange as (...all: never[]) => Promise<unknown>)(...args);
+        } finally {
+          now -= 1;
+        }
+      },
+    };
+    expect(await read(chat, quiet, slow, { headAndTail: true })).toEqual(before);
+    expect(most).toBe(8);
+  }, 180_000);
+
   test("a read fails rather than leave out what storage can't give", async () => {
     const { chat, commands } = await busyChat();
     const { objects, storage } = memoryStorage();
@@ -258,8 +333,8 @@ describe("old command output of live chats", () => {
       await sql`update session_background_commands set completion_observed_at = null
         where session_id = ${chat.sessionId}`;
     });
-    const why =
-      "This command's older output can't be read right now. It isn't lost; try the same read again in a few minutes.";
+    const why = (id: string) =>
+      `The older output of command ${id} can't be read right now. It isn't lost; try the same read again in a few minutes.`;
     const down = {
       ...storage,
       headObject: async () => {
@@ -270,8 +345,10 @@ describe("old command output of live chats", () => {
       },
     };
     for (const broken of [null, down, memoryStorage().storage]) {
-      await expect(read(chat, commands[0]!, broken, { headAndTail: true })).rejects.toThrow(why);
-      await expect(read(chat, commands[1]!, broken)).rejects.toThrow(why);
+      await expect(read(chat, commands[0]!, broken, { headAndTail: true })).rejects.toThrow(
+        why(commands[0]!),
+      );
+      await expect(read(chat, commands[1]!, broken)).rejects.toThrow(why(commands[1]!));
       // Nothing of this command has moved from where the read begins.
       const last = (await outputOf(chat)).at(-1)!.sequence;
       const cursor = `${commands[0]}:${last}:0`;

@@ -28,7 +28,11 @@ export type ReadStoredCommandOutput = (
 
 /** A read stops with this to have a file fetched outside its transaction. */
 export class StoredCommandOutputNeeded extends Error {
-  constructor(readonly file: StoredCommandOutput) {
+  constructor(
+    readonly file: StoredCommandOutput,
+    /** What the read comes to next, if it goes on that far. */
+    readonly next: readonly StoredCommandOutput[],
+  ) {
     super("command output is in object storage");
     this.name = "StoredCommandOutputNeeded";
   }
@@ -59,18 +63,22 @@ export function withStoredCommandOutput(
   loaded: ReadonlyMap<string, readonly CommandOutputRow[]>,
 ): CommandOutputRows {
   if (files.length === 0) return database;
-  const rowsOf = (file: StoredCommandOutput) => {
+  const rowsOf = (file: StoredCommandOutput, order: readonly StoredCommandOutput[] = []) => {
     const rows = loaded.get(file.objectKey);
-    if (!rows) throw new StoredCommandOutputNeeded(file);
-    return rows;
+    if (rows) return rows;
+    throw new StoredCommandOutputNeeded(
+      file,
+      order.slice(order.indexOf(file) + 1).filter((next) => !loaded.has(next.objectKey)),
+    );
   };
+  const newestFirst = [...files].sort((a, b) => b.last - a.last);
   return {
     async page(fromSequence, limit) {
       let rows = await database.page(fromSequence, limit);
       for (const file of files) {
         // This file and the later ones begin after everything that is asked for.
         if (rows.length > limit && rows[limit]!.sequence < file.first) break;
-        rows = [...rowsOf(file).filter((row) => row.sequence >= fromSequence), ...rows]
+        rows = [...rowsOf(file, files).filter((row) => row.sequence >= fromSequence), ...rows]
           .sort((a, b) => a.sequence - b.sequence)
           .slice(0, limit + 1);
       }
@@ -78,9 +86,11 @@ export function withStoredCommandOutput(
     },
     async tail(fromSequence, limit) {
       let rows = await database.tail(fromSequence, limit);
-      for (const file of [...files].reverse()) {
+      for (const file of newestFirst) {
+        // This file and the later ones end before everything that is asked for. Files
+        // can overlap, so this order isn't the one above turned round.
         if (rows.length > limit && rows[limit]!.sequence > file.last) break;
-        rows = [...rowsOf(file).filter((row) => row.sequence >= fromSequence), ...rows]
+        rows = [...rowsOf(file, newestFirst).filter((row) => row.sequence >= fromSequence), ...rows]
           .sort((a, b) => b.sequence - a.sequence)
           .slice(0, limit + 1);
       }

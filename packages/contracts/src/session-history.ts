@@ -3,11 +3,7 @@
  * turn, and which tool results stay visible without opening those steps.
  * Dependency-free so browser packages can import it without the schema bundle.
  */
-/**
- * The bulk of a long agent turn: tool calls, their outputs and streamed
- * reasoning or command output. A turn whose window skips any of these has
- * steps a reader can open.
- */
+
 /**
  * Newest output rows the terminal reads when it opens: one page, which the
  * server also bounds to 1 MB. xterm keeps 1,000 lines of scrollback, so older
@@ -17,6 +13,11 @@
  */
 export const SANDBOX_TERMINAL_HISTORY_ROWS = 1000;
 
+/**
+ * The bulk of a long agent turn: tool calls, their outputs and streamed
+ * reasoning or command output. A turn whose window skips any of these has
+ * steps a reader can open.
+ */
 export const SESSION_EVENT_CONTENT_STEP_TYPES = [
   "agent.toolCall.created",
   "agent.toolCall.output",

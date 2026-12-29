@@ -66,6 +66,7 @@ export const sessionCommandOutputFiles = chatFiles<StoredSessionEvent>({
  * command output and one more stay, and it gets the same page as before.
  * `through` is how far the walk came, `ended` whether it stopped there rather
  * than at its limits. Rows that no command read can find are passed over and stay.
+ * Sizes are added up first, which unpacks nothing; only the rows that fit are read.
  */
 export async function listSessionCommandOutputToStore(
   db: Database,
@@ -77,23 +78,28 @@ export async function listSessionCommandOutputToStore(
     and e.session_id = ${scope.sessionId}::uuid and e.type = 'sandbox.command.output.delta'`;
   return await inChat(db, scope, async (tx) => {
     const [walk] = await rawRows<{
-      due: (DueRow & { beforeIt: number })[] | null;
+      due: DueRow[] | null;
       last: number | null;
-      scanned: number;
+      complete: boolean;
       stop: number | null;
     }>(
       tx,
       sql`with newest as materialized (
           select e.sequence from session_events e where ${output}
           order by e.sequence desc offset ${SANDBOX_TERMINAL_HISTORY_ROWS} limit 1
+        ), walk as materialized (
+          select w.sequence, w.size, sum(w.size) over (order by w.sequence) - w.size as before_it
+          from (
+            select e.sequence, pg_column_size(e.payload)::bigint as size from session_events e
+            where ${output} and e.sequence > ${Number(input.after)}
+              and e.sequence < (select sequence from newest) and ${chatIsLive(scope)}
+            order by e.sequence limit ${input.scan}
+          ) w
         ), scanned as materialized (
-          select e.sequence, e.created_at, e.turn_id, e.client_event_id,
-            e.payload ->> 'commandId' as command_id, pg_column_size(e.payload)::bigint as size,
-            octet_length(e.payload::text) as length
-          from session_events e
-          where ${output} and e.sequence > ${Number(input.after)}
-            and e.sequence < (select sequence from newest) and ${chatIsLive(scope)}
-          order by e.sequence limit ${input.scan}
+          select e.sequence, w.size, e.created_at, e.turn_id, e.client_event_id,
+            e.payload ->> 'commandId' as command_id, octet_length(e.payload::text) as length
+          from walk w join session_events e on e.sequence = w.sequence
+          where ${output} and w.before_it < ${input.storedBytes}
         ), commands as materialized (
           select c.id::text as id, c.state in ('exited', 'lost') as ended
           from session_background_commands c
@@ -104,29 +110,20 @@ export async function listSessionCommandOutputToStore(
           left join commands c on c.id = e.command_id
           where e.created_at >= ${input.before.toISOString()}::timestamptz or not c.ended
         ), due as (
-          select e.sequence, e.size,
-            sum(e.size) over (order by e.sequence) - e.size as before_it
-          from scanned e join commands c on c.id = e.command_id
+          select e.sequence, e.size from scanned e join commands c on c.id = e.command_id
           where e.sequence < coalesce((select sequence from stop), 2147483647)
             and e.turn_id is null and e.length <= ${LARGEST_READABLE_PAYLOAD}
             and starts_with(e.client_event_id, 'command-output:' || e.command_id || ':')
         )
         select (select sequence from stop) as stop,
           (select max(sequence) from scanned) as last,
-          (select count(*)::integer from scanned) as scanned,
-          (select json_agg(json_build_object('place', sequence, 'storedBytes', size,
-              'beforeIt', before_it) order by sequence) from due) as due`,
+          (select count(*) from walk) < ${input.scan}
+            and (select count(*) from walk) = (select count(*) from scanned) as complete,
+          (select json_agg(json_build_object('place', sequence, 'storedBytes', size)
+            order by sequence) from due) as due`,
     );
-    const all = walk?.due ?? [];
-    const due = all.filter((event) => Number(event.beforeIt) < input.storedBytes);
-    if (due.length < all.length) {
-      return { due, through: due.at(-1)!.place, ended: false };
-    }
+    const due = walk?.due ?? [];
     if (walk?.stop != null) return { due, through: Number(walk.stop) - 1, ended: true };
-    return {
-      due,
-      through: Number(walk?.last ?? input.after),
-      ended: Number(walk?.scanned ?? 0) < input.scan,
-    };
+    return { due, through: Number(walk?.last ?? input.after), ended: walk?.complete ?? true };
   });
 }
