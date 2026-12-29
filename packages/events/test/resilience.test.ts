@@ -22,10 +22,13 @@ import {
   createResponderConnection,
   NATS_RECOVERIES_METRIC,
   NATS_RECOVERY_CAUSES,
+  NATS_SUBSCRIPTION_MESSAGE_DROP_REASONS,
+  NATS_SUBSCRIPTION_MESSAGES_DROPPED_METRIC,
   NATS_SUBSCRIPTION_TERMINATIONS_METRIC,
   natsClusterServersGauge,
   natsRecoveryCounter,
   natsResubscribeDelayMs,
+  natsSubscriptionMessageDropCounter,
   natsSubscriptionTerminationCounter,
   publishDurableSessionEvents,
   requireSessionEventDurableFanoutCapability,
@@ -928,6 +931,145 @@ describe("detached NATS subscription loops never reject the process", () => {
       await responder.close();
       await bus.close();
     });
+  });
+});
+
+describe("live messages a subscription cannot deliver", () => {
+  const SESSION = "00000000-0000-4000-8000-000000000001";
+  const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  const sessionEvent = (sequence: number, payload: unknown) => ({
+    id: `00000000-0000-4000-8000-00000000010${sequence}`,
+    workspaceId: SENTINEL_WS,
+    sessionId: SESSION,
+    sequence,
+    type: "agent.toolCall.output",
+    payload,
+    occurredAt: "2026-12-28T00:00:00.000Z",
+    clientEventId: null,
+    turnId: null,
+  });
+
+  test("publishes the sizes that used to fail and receives long lists unchanged", async () => {
+    const scripted = scriptedSubscription("session");
+    const sent: Uint8Array[] = [];
+    const drops: unknown[] = [];
+    const bus = await createNatsEventBus("nats://subscription.test:4222", undefined, {
+      connect: async () =>
+        ({
+          ...(fakeNatsConnection() as Record<string, unknown>),
+          subscribe: () => scripted.iterable,
+          publish: (_subject: string, data: Uint8Array) => sent.push(data),
+        }) as never,
+      onSubscriptionMessageDropped: (drop) => drops.push(drop),
+    });
+    const delivered: Array<{ payload: unknown }> = [];
+    await bus.subscribe(SENTINEL_WS, SESSION, (events) => {
+      delivered.push(...events);
+    });
+    const payloads = [
+      ...[8_602, 8_693, 9_594, 18_597].flatMap((length) =>
+        // The metadata path length moves the boundary, so cover its neighbours too.
+        Array.from({ length: 81 }, (_, offset) => ({ text: "x".repeat(length - 60 + offset) })),
+      ),
+      ...[41, 60, 500].map((entries) => ({
+        ids: Array.from({ length: entries }, (_, index) => index),
+      })),
+    ];
+    for (const payload of payloads) {
+      await bus.publish(SENTINEL_WS, SESSION, [sessionEvent(1, payload)] as never);
+    }
+    expect(sent).toHaveLength(payloads.length);
+    for (const data of sent) scripted.push(data);
+    await waitFor(() => delivered.length === payloads.length);
+    expect(drops).toEqual([]);
+    delivered.forEach((event, index) => {
+      expect(event).toEqual(JSON.parse(new TextDecoder().decode(sent[index]!)).events[0]);
+    });
+    await bus.close();
+  });
+
+  test("names the failed step without the content and keeps delivering", async () => {
+    const scripted: Array<ReturnType<typeof scriptedSubscription>> = [];
+    const warnings: Array<Record<string, unknown> | undefined> = [];
+    const drops: unknown[] = [];
+    const bus = await createNatsEventBus("nats://subscription.test:4222", undefined, {
+      logger: { warn: (_message, attributes) => warnings.push(attributes) },
+      connect: async () =>
+        ({
+          ...(fakeNatsConnection() as Record<string, unknown>),
+          subscribe: (subject: string) => {
+            const subscription = scriptedSubscription(subject);
+            scripted.push(subscription);
+            return subscription.iterable;
+          },
+        }) as never,
+      onSubscriptionMessageDropped: (drop) => {
+        drops.push(drop);
+        throw new Error("metrics sink failed");
+      },
+    });
+    const delivered: number[] = [];
+    await bus.subscribe(SENTINEL_WS, SESSION, async (events) => {
+      await Promise.resolve();
+      if (events[0]!.sequence === 1) throw new RangeError("private consumer detail");
+      delivered.push(events[0]!.sequence);
+    });
+    await bus.subscribeWorkspaceControl(SENTINEL_WS, () => undefined);
+    scripted[0]!.push(new TextEncoder().encode("{private not json"));
+    scripted[0]!.push(encode({ events: [sessionEvent(1, { ok: true })] }));
+    scripted[0]!.push(encode({ events: [sessionEvent(2, { ok: true })] }));
+    await waitFor(() => delivered.length === 1 && drops.length === 2);
+    scripted[1]!.push(encode({ id: "x", type: "private-type", reason: '"'.repeat(60_000) }));
+    scripted[1]!.push(new TextEncoder().encode("{private not json"));
+    await waitFor(() => drops.length >= 3);
+    await Bun.sleep(5);
+    expect(delivered).toEqual([2]);
+    expect(drops.slice(0, 2)).toEqual([
+      { kind: "session_events", reason: "decode" },
+      { kind: "session_events", reason: "consumer" },
+    ]);
+    expect(drops.at(-1)).toEqual({ kind: "workspace_control", reason: "decode" });
+    expect(drops).toContainEqual({ kind: "workspace_control", reason: "size_limit" });
+    expect(warnings).toHaveLength(drops.length);
+    warnings.forEach((attributes, index) => {
+      const drop = drops[index] as { kind: string; reason: string };
+      expect(attributes).toMatchObject({ subscriptionKind: drop.kind, reason: drop.reason });
+    });
+    // The cause's own name, not the wrapper's.
+    expect(warnings.slice(0, 2).map((attributes) => attributes?.errorName)).toEqual([
+      "NatsError",
+      "RangeError",
+    ]);
+    expect(JSON.stringify(warnings)).not.toContain("private");
+
+    // Valid JSON of the wrong shape is a decode failure, not a size problem.
+    drops.length = 0;
+    const sessionShapes = [null, 7, "x", [], { events: "abc" }, { events: {} }, { events: null }];
+    for (const value of [...sessionShapes, { events: [null] }]) scripted[0]!.push(encode(value));
+    for (const value of [null, 7, "x", []]) scripted[1]!.push(encode(value));
+    await waitFor(() => drops.length === 12);
+    expect(drops.filter((drop) => (drop as { reason: string }).reason !== "decode")).toEqual([]);
+    await bus.close();
+  });
+
+  test("the counter adapter uses the closed kind and reason labels", () => {
+    const counted: unknown[] = [];
+    const count = natsSubscriptionMessageDropCounter({
+      incrementCounter: (input) => counted.push(input),
+    });
+    for (const reason of NATS_SUBSCRIPTION_MESSAGE_DROP_REASONS) {
+      count({ kind: "session_events", reason });
+    }
+    expect(counted).toEqual(
+      ["decode", "size_limit", "consumer"].map((reason) => ({
+        name: NATS_SUBSCRIPTION_MESSAGES_DROPPED_METRIC,
+        help: expect.any(String),
+        labels: { kind: "session_events", reason },
+      })),
+    );
+    expect(NATS_SUBSCRIPTION_MESSAGES_DROPPED_METRIC).toBe(
+      "opengeni_nats_subscription_messages_dropped_total",
+    );
   });
 });
 
