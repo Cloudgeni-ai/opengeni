@@ -99,7 +99,10 @@ function showFormStart(form: HTMLElement): void {
   if (above > 0) scroller.scrollTop -= above + 80;
 }
 
-/** The email's own fields, in the order a mail program has them. */
+/**
+ * The email's own fields, in the order a mail program has them; or those of a
+ * decision card's draft, which goes to whoever the agent named in its own words.
+ */
 export function EmailEditor({
   review,
   edit,
@@ -112,6 +115,7 @@ export function EmailEditor({
   const t = useOpenGeniText();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
+  const problem = useRef<HTMLParagraphElement>(null);
   const [copies, setCopies] = useState(
     () => edit.draft.cc.trim() !== "" || edit.draft.bcc.trim() !== "",
   );
@@ -131,7 +135,10 @@ export function EmailEditor({
     body?.setSelectionRange(body.value.length, body.value.length);
   }, []);
   useEffect(() => {
-    if (problemField) field(problemField)?.focus();
+    if (!problemField) return;
+    field(problemField)?.focus();
+    // The field alone may show, with the reason under the card's edge.
+    problem.current?.scrollIntoView?.({ block: "nearest" });
   }, [edit.problem, problemField]);
   const row = (name: ToolReviewEmailField): ReactNode => {
     const invalid = problemField === name;
@@ -157,7 +164,7 @@ export function EmailEditor({
             className="min-h-32"
             onChange={(event) => edit.set(name, event.target.value)}
           />
-        ) : name === "subject" ? (
+        ) : name === "subject" || edit.plain ? (
           <input
             {...props}
             type="text"
@@ -182,6 +189,7 @@ export function EmailEditor({
         )}
         {invalid && edit.problem ? (
           <p
+            ref={problem}
             id={`${id}-problem`}
             role="alert"
             className="m-0 mt-1 text-og-xs leading-relaxed text-og-status-failed"
@@ -202,8 +210,8 @@ export function EmailEditor({
           </p>
         </div>
       ))}
-      {row("to")}
-      {showCopies ? (
+      {edit.fields.includes("to") ? row("to") : null}
+      {!edit.fields.includes("cc") ? null : showCopies ? (
         <>
           {row("cc")}
           {row("bcc")}
@@ -221,14 +229,23 @@ export function EmailEditor({
           {t("toolActionReview.edit.addCcBcc")}
         </button>
       )}
-      {row("subject")}
+      {edit.fields.includes("subject") ? row("subject") : null}
       {row("body")}
     </div>
   );
 }
 
 /** What the person's version means for what goes out, and the way back. */
-export function EditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: boolean }) {
+export function EditNotes({
+  edit,
+  disabled,
+  choices = false,
+}: {
+  edit: ToolReviewEdit;
+  disabled: boolean;
+  /** The draft of a card that is answered by a choice, which may not be to send it. */
+  choices?: boolean | undefined;
+}) {
   const t = useOpenGeniText();
   const warning = "m-0 flex min-w-0 items-start gap-1.5 leading-relaxed text-og-fg";
   const warningIcon = (
@@ -244,7 +261,9 @@ export function EditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: 
         className="mb-3 rounded-og-md bg-og-fg/[0.035] px-3 py-2 text-og-sm text-og-fg"
         data-og-review-earlier=""
       >
-        <p className="m-0 leading-relaxed">{t("toolActionReview.edit.earlier")}</p>
+        <p className="m-0 leading-relaxed">
+          {t(edit.plain ? "decisionCards.draftEarlier" : "toolActionReview.edit.earlier")}
+        </p>
         <div className="flex flex-wrap gap-x-4 [@media(pointer:coarse)]:-mb-2">
           <button
             type="button"
@@ -274,7 +293,13 @@ export function EditNotes({ edit, disabled }: { edit: ToolReviewEdit; disabled: 
       <div className="flex min-w-0 flex-wrap items-center gap-x-3">
         <span className="flex min-w-0 items-start gap-1.5 leading-relaxed">
           <PencilIcon aria-hidden="true" className="mt-[0.2em] size-3.5 shrink-0" />
-          {t("toolActionReview.edit.changed")}
+          {t(
+            !edit.plain
+              ? "toolActionReview.edit.changed"
+              : choices
+                ? "decisionCards.draftChangedChoices"
+                : "decisionCards.draftChanged",
+          )}
         </span>
         <button type="button" className={quietButton} disabled={disabled} onClick={edit.undo}>
           {t("toolActionReview.edit.undo")}

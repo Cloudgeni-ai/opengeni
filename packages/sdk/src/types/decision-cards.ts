@@ -40,6 +40,16 @@ export type DecisionCardChoice = {
   picture?: DecisionCardPicture | undefined;
 };
 
+/**
+ * The person's own version of a card's draft: the parts the draft has. A subject
+ * they emptied is "".
+ */
+export type DecisionCardDraftVersion = {
+  to?: string | undefined;
+  subject?: string | undefined;
+  text: string;
+};
+
 export type DecisionCardAnswer = {
   id: string;
   /** The card revision it answered. */
@@ -51,6 +61,8 @@ export type DecisionCardAnswer = {
   choiceId: string | null;
   /** The words the agent got. */
   said: string;
+  /** Their version of the draft, when they changed it on the card. Older servers leave it out. */
+  draft?: DecisionCardDraftVersion | null | undefined;
   createdAt: string;
   /** When the person took back an answer an agent had given for them. Older servers leave it out. */
   takenBackAt?: string | null | undefined;
@@ -136,6 +148,8 @@ export type DecisionCard = {
   /** Send it back with an answer: a card that changed since is not answered. */
   revision: number;
   awayUntil: string | null;
+  /** Whether an answer can carry the person's own version of `draft`. An older server leaves it out. */
+  draftEditable?: boolean | undefined;
   /** Whether the agent's turn on the latest answer failed. */
   failed: boolean;
   /**
@@ -239,6 +253,12 @@ export type AnswerDecisionCardRequest = {
   fields?: Record<string, string | string[]> | undefined;
   /** The same in words, as the person saw it beside the button. */
   fieldsSaid?: string | undefined;
+  /**
+   * The person's version of the draft, when they changed it. It has the parts the
+   * draft has, and goes with a yes, a choice or their own words, only on a card
+   * that says `draftEditable`.
+   */
+  draft?: DecisionCardDraftVersion | undefined;
   dictationRecordingIds?: string[] | undefined;
   timeZone?: string | undefined;
 };

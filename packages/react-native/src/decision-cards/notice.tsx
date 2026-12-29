@@ -398,7 +398,7 @@ export function LostAnswer(props: {
             nestedScrollEnabled
             style={{
               flexGrow: 0,
-              maxHeight: 84,
+              maxHeight: 130,
               marginTop: 8,
               paddingLeft: 12,
               borderLeftWidth: 2,
