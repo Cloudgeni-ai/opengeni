@@ -12,8 +12,8 @@ import {
 import { type CodexSseEvent, classifyCodexSseTerminal } from "./semantic-terminal";
 import { codexSseFailureProjection } from "./sse-failure";
 import {
+  addCodexModerationBlocks,
   codexEventResponseId,
-  codexModerationBlocks,
   codexTerminalDiagnostics,
 } from "./terminal-diagnostics";
 
@@ -44,7 +44,7 @@ export async function sseToJsonResponse(
       if (ev.type === "response.output_item.done" && ev.item !== undefined) {
         items.push(ev.item);
       } else {
-        moderationBlocks = codexModerationBlocks(ev) ?? moderationBlocks;
+        moderationBlocks = addCodexModerationBlocks(moderationBlocks, ev);
         const terminal = classifyCodexSseTerminal(ev);
         if (terminal?.phase === "failed") {
           provider = codexTerminalDiagnostics(ev, terminal.rawError, moderationBlocks);

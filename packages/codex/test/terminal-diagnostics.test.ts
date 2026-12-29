@@ -150,6 +150,69 @@ describe.each([true, false])("what a failure inside the stream records (stream: 
       responseId: "resp_2",
     });
   });
+
+  test.each([
+    ["empty", { prompt: {}, tool_call: {} }],
+    ["allowed", { prompt: allowedPrompt, tool_call: { filter_v1: { is_blocked: false } } }],
+  ])("a later report that is %s does not erase a block", async (_name, later) => {
+    const { provider } = await failure(
+      [
+        created,
+        verdict({ tool_call: { filter_v1: { is_blocked: true } } }),
+        verdict(later),
+        blocked,
+      ],
+      stream,
+    );
+    expect(provider?.moderationBlocks).toEqual([{ part: "tool_call", filter: "filter_v1" }]);
+  });
+
+  test("a block inside a single result is found, with only that result's categories", async () => {
+    const { provider } = await failure(
+      [
+        created,
+        verdict({
+          generation: {
+            omnimod: {
+              outputs: [
+                {
+                  results: [
+                    { is_blocked: false, category_flags: { A1: true } },
+                    { is_blocked: true, category_flags: { "S3+": true, C1: false } },
+                  ],
+                },
+              ],
+            },
+          },
+        }),
+        blocked,
+      ],
+      stream,
+    );
+    expect(provider?.moderationBlocks).toEqual([
+      { part: "generation", filter: "omnimod", categories: ["S3+"] },
+    ]);
+  });
+
+  test("four parts without any filter result are not a report that nothing was blocked", async () => {
+    const { provider } = await failure(
+      [created, verdict({ prompt: {}, generation: {}, tool_call: {}, tool_response: {} }), blocked],
+      stream,
+    );
+    expect(provider).toBeDefined();
+    expect(provider).not.toHaveProperty("moderationBlocks");
+  });
+
+  test("a filter that blocks in two reports is listed once, with the categories of both", async () => {
+    const report = (category: string) =>
+      verdict({
+        tool_call: { filter_v1: { is_blocked: true, category_flags: { [category]: true } } },
+      });
+    const { provider } = await failure([created, report("A1"), report("C1"), blocked], stream);
+    expect(provider?.moderationBlocks).toEqual([
+      { part: "tool_call", filter: "filter_v1", categories: ["A1", "C1"] },
+    ]);
+  });
 });
 
 test("a completed answer records no failure, even when a filter reported on it", async () => {

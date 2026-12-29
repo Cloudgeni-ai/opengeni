@@ -4,8 +4,8 @@ import { type CodexSseEvent, classifyCodexSseTerminal } from "./semantic-termina
 import { codexSseFailureError } from "./sse-failure";
 import {
   CODEX_MODERATION_METADATA_KEY,
+  addCodexModerationBlocks,
   codexEventResponseId,
-  codexModerationBlocks,
   codexTerminalDiagnostics,
 } from "./terminal-diagnostics";
 
@@ -175,7 +175,7 @@ function sseLineEndingEnd(value: string, index: number, final: boolean): number 
   return final ? index + 1 : null;
 }
 
-/** The filters that blocked, from the latest event that reported any results. */
+/** The filters that blocked, from every event of the response so far. */
 type ModerationState = { blocks?: CodexModerationBlock[] };
 
 const CODEX_TERMINAL_TYPE_HINTS = [
@@ -220,7 +220,7 @@ function inspectCodexSseBlock(
   } catch {
     return false;
   }
-  const blocks = codexModerationBlocks(ev);
+  const blocks = addCodexModerationBlocks(moderation.blocks, ev);
   if (blocks) moderation.blocks = blocks;
   const terminal = classifyCodexSseTerminal(ev);
   if (ev.type === "response.output_item.done") onOutput?.([ev.item]);

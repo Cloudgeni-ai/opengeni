@@ -5,6 +5,8 @@ export const CODEX_MODERATION_METADATA_KEY = "openai_chatgpt_moderation_metadata
 
 const MAX_BLOCKS = 8;
 const MAX_CATEGORIES = 16;
+const MAX_DEPTH = 8;
+const MAX_NODES = 500;
 /** Names only. Anything else in the metadata could be text from the chat. */
 const NAME = /^[A-Za-z0-9_.+-]{1,48}$/;
 
@@ -14,47 +16,71 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function records(value: unknown): Record<string, unknown>[] {
-  if (!Array.isArray(value)) return [];
-  return value.map(record).filter((item) => item !== undefined);
-}
-
 /** Printable ASCII without spaces, so an identifier fits and a sentence doesn't. */
 function identifier(value: unknown): string | undefined {
   return typeof value === "string" && /^[\x21-\x7e]{1,128}$/.test(value) ? value : undefined;
 }
 
 /**
- * OpenAI reports its content filters in a `response.metadata` event: one
- * object per part of the exchange (prompt, generation, tool_call,
- * tool_response), holding one result per filter. Returns the filters that
- * blocked, or undefined when the event carries no filter results at all.
+ * Every place under a filter that says it blocked, at any depth, and the
+ * categories that fired there. A part that says it did not block keeps its
+ * categories out. The exact shape isn't documented, so nothing is assumed
+ * about where the verdict sits.
  */
-export function codexModerationBlocks(ev: CodexSseEvent): CodexModerationBlock[] | undefined {
-  if (ev.type !== "response.metadata") return undefined;
+function findBlock(
+  value: unknown,
+  categories: Set<string>,
+  budget: { nodes: number },
+  insideBlock = false,
+  depth = 0,
+): boolean {
+  if (!value || typeof value !== "object" || depth > MAX_DEPTH || budget.nodes <= 0) return false;
+  budget.nodes -= 1;
+  const node = record(value);
+  const blocking = node?.is_blocked === true || (insideBlock && node?.is_blocked !== false);
+  if (blocking) {
+    for (const [name, flagged] of Object.entries(record(node?.category_flags) ?? {})) {
+      if (flagged === true && NAME.test(name)) categories.add(name);
+    }
+  }
+  let found = node?.is_blocked === true;
+  for (const child of Object.values(value)) {
+    if (findBlock(child, categories, budget, blocking, depth + 1)) found = true;
+  }
+  return found;
+}
+
+/**
+ * OpenAI reports its content filters in `response.metadata` events: one
+ * object per part of the exchange (prompt, generation, tool_call,
+ * tool_response), holding one result per filter. Adds the filters that
+ * blocked to those of earlier events, so a later report never erases one.
+ * Stays undefined until some filter has reported a result.
+ */
+export function addCodexModerationBlocks(
+  earlier: CodexModerationBlock[] | undefined,
+  ev: CodexSseEvent,
+): CodexModerationBlock[] | undefined {
+  if (ev.type !== "response.metadata") return earlier;
   const parts = record(record(ev.metadata)?.[CODEX_MODERATION_METADATA_KEY]);
-  if (!parts) return undefined;
-  const blocks: CodexModerationBlock[] = [];
-  for (const [part, filters] of Object.entries(parts)) {
+  let blocks = earlier;
+  for (const [part, filters] of Object.entries(parts ?? {})) {
     if (!NAME.test(part)) continue;
     for (const [filter, value] of Object.entries(record(filters) ?? {})) {
       const result = record(value);
-      if (!result || !NAME.test(filter)) continue;
-      const verdicts = [result, ...records(result.outputs)];
-      const blocking = verdicts.filter((verdict) => verdict.is_blocked === true);
-      if (blocking.length === 0) continue;
+      if (!result || Object.keys(result).length === 0 || !NAME.test(filter)) continue;
+      blocks ??= [];
       const categories = new Set<string>();
-      for (const verdict of [...blocking, ...blocking.flatMap((item) => records(item.results))]) {
-        for (const [name, flagged] of Object.entries(record(verdict.category_flags) ?? {})) {
-          if (flagged === true && NAME.test(name)) categories.add(name);
-        }
-      }
-      blocks.push({
+      if (!findBlock(result, categories, { nodes: MAX_NODES })) continue;
+      const known = blocks.find((block) => block.part === part && block.filter === filter);
+      if (!known && blocks.length >= MAX_BLOCKS) continue;
+      const names = [...new Set([...(known?.categories ?? []), ...categories])];
+      const block: CodexModerationBlock = {
         part,
         filter,
-        ...(categories.size > 0 ? { categories: [...categories].slice(0, MAX_CATEGORIES) } : {}),
-      });
-      if (blocks.length === MAX_BLOCKS) return blocks;
+        ...(names.length > 0 ? { categories: names.slice(0, MAX_CATEGORIES) } : {}),
+      };
+      blocks = known ? blocks.map((item) => (item === known ? block : item)) : [...blocks, block];
     }
   }
   return blocks;
