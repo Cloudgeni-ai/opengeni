@@ -14,6 +14,7 @@ import {
   type ErrorCode,
   PrepareSessionRealtimeConnectionRequest,
   RenewSessionRealtimeRequest,
+  type SessionRealtimeStopInstruction,
   SessionRealtimeWebsocketRequest,
   SyncSessionRealtimeLedgerRequest,
   ReportSessionRealtimeSpokenStopRequest,
@@ -332,6 +333,7 @@ export function registerRealtimeRoutes(app: Hono, deps: SessionRouteDeps): void 
                     "live voice",
                     await isNativeIosRequest(c, deps),
                   ),
+                  ...allowanceFields(stop),
                 },
               }
             : {}),
@@ -1274,6 +1276,15 @@ const SESSION_REALTIME_USER_MESSAGES: Partial<Record<string, string>> = {
   CONTROL_NOT_ACTIVE: "Resume this session to start voice.",
   SESSION_CANCELLED: "This session was cancelled, so voice can't start.",
 };
+
+/** Whose allowance ended the call and when it resets, as a refused start says it. */
+function allowanceFields(
+  stop: Error,
+): Pick<SessionRealtimeStopInstruction, "scope" | "resetsAt"> | null {
+  if (!(stop instanceof TranscriptionBillingRefusedError)) return null;
+  const { scope, resetsAt } = stop.details;
+  return scope === "workspace" || scope === "member" ? { scope, resetsAt: resetsAt ?? null } : null;
+}
 
 export function sessionRealtimeHttpError(error: unknown): HTTPException {
   if (error instanceof HTTPException) return error;

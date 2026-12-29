@@ -35119,7 +35119,9 @@
       "shape": {
         "$": "object",
         "$.code": "string!",
-        "$.message": "string!"
+        "$.message": "string!",
+        "$.resetsAt": "string? null",
+        "$.scope": "enum?=[\"\\\"member\\\"\",\"\\\"workspace\\\"\"]"
       }
     },
     "SessionRealtimeWebsocketRequest": {
@@ -46163,6 +46165,7 @@
       "CodexRealtimeMicrophoneState": "type",
       "CodexRealtimeNegotiator": "type",
       "CodexRealtimeOwnerStorage": "type",
+      "codexRealtimeRefusal": "value",
       "CodexRealtimeV3Bridge": "type",
       "CodexRealtimeV3BridgeFatal": "type",
       "CodexRealtimeV3BridgeOptions": "type",

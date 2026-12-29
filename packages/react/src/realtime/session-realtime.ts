@@ -24,6 +24,7 @@ import type { EmbeddedRealtimeSessionClientLike } from "../client";
 import { useEmbeddedRealtimeSession } from "../session-context";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { useShowPurchasePrompts } from "../lib/purchase-presentation";
+import { realtimeUnavailableText } from "./microphone-failure-text";
 import { listenToPage } from "../lib/page-listener";
 
 /** An abort reason that works where DOMException is missing (React Native). */
@@ -1043,17 +1044,10 @@ export function useRealtimeModelSelection(options: {
 
   const presentedCatalog = useMemo(
     () =>
-      showPurchasePrompts
-        ? catalog
-        : catalog.map((model) =>
-            model.unavailableCode === "insufficient_credits" ||
-            model.unavailableCode === "subscription_plan_required"
-              ? {
-                  ...model,
-                  unavailableReason: t("realtime.sessionRealtime.thisVoiceModelIsUnavailable"),
-                }
-              : model,
-          ),
+      catalog.map((model) => ({
+        ...model,
+        unavailableReason: realtimeUnavailableText(t, model, showPurchasePrompts),
+      })),
     [catalog, showPurchasePrompts, t],
   );
   const selectedModel =
