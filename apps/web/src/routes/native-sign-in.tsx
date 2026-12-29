@@ -8,6 +8,8 @@ import { Field, TextInput } from "@opengeni/react/ui/field";
 import { FormPage } from "@opengeni/react/ui/form-dialog";
 import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import { userErrorText } from "@opengeni/react/ui/api-error";
+import { createOpenGeniClient, currentManagedActorEpoch } from "@/api";
+import { managedActorMutationHeaders } from "@/lib/managed-actor-proof";
 import { type NativeSignInSearch, useNativeSignInContext } from "@/lib/native-sign-in-context";
 
 /* ----------------------------------------------------------------------------
@@ -156,8 +158,15 @@ export function NativeSignInRoute({ search }: { search: NativeSignInSearch }) {
   const context = useNativeSignInContext();
   const [leaving, setLeaving] = useState(false);
   const callback = nativeCallbackUrl(search.redirect_uri);
+  // The browser account this page was opened for; null where the browser keeps one sign-in.
+  // Changing account opens the page anew.
+  const [actorEpoch] = useState(currentManagedActorEpoch);
   if (!context) return null;
   const { client, email, signOutHere } = context;
+  const approvalClient = async () =>
+    actorEpoch === null
+      ? client
+      : createOpenGeniClient(undefined, await managedActorMutationHeaders(actorEpoch));
 
   if (search.relay && search.platform) {
     return (
@@ -165,7 +174,7 @@ export function NativeSignInRoute({ search }: { search: NativeSignInSearch }) {
         search={search}
         relayId={search.relay}
         email={email}
-        approve={(input) => client.approveNativeAppRelay(input)}
+        approve={async (input) => (await approvalClient()).approveNativeAppRelay(input)}
         signOut={signOutHere}
       />
     );
@@ -213,7 +222,8 @@ export function NativeSignInRoute({ search }: { search: NativeSignInSearch }) {
         footerStart={<UseAnotherAccount signOut={signOutHere} />}
         onSubmit={async () => {
           try {
-            const { redirectUrl } = await client.authorizeNativeApp({
+            const approving = await approvalClient();
+            const { redirectUrl } = await approving.authorizeNativeApp({
               redirectUri: callback.toString(),
               codeChallenge: search.code_challenge!,
               codeChallengeMethod: "S256",

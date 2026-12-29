@@ -179,12 +179,18 @@ export class AuthApiError extends Error {
  */
 export function createOpenGeniClient(
   beginSharedRead?: () => number,
+  extraHeaders?: Record<string, string>,
 ): ChatClient<OpenGeniBrowserClient> {
   const createdAtActorRevision = managedActorRevision;
   return new OpenGeniBrowserClient({
     baseUrl: apiBaseUrl,
     beginSharedRead,
-    headers: () => ({ ...authHeaders(), ...userActivityHeaders(), ...desktopAppHeaders() }),
+    headers: () => ({
+      ...authHeaders(),
+      ...userActivityHeaders(),
+      ...desktopAppHeaders(),
+      ...extraHeaders,
+    }),
     fetch: (input, init) =>
       withAdminStepUp(
         async () => {

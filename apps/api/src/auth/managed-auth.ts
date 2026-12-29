@@ -1078,6 +1078,12 @@ export function createManagedAuth(
       // Non-local deployments require verification unless explicitly overridden.
       requireEmailVerification,
       revokeSessionsOnPasswordReset: true,
+      // Better Auth ends the sessions it can see before it stores the password.
+      // An app code exchanged meanwhile adds one it misses, so end them again:
+      // one added later finds its approving session gone and is refused.
+      onPasswordReset: async ({ user }) => {
+        await pool.query("delete from auth_sessions where user_id = $1", [user.id]);
+      },
       // A deferred sign-up is answered for the stand-in address; its answer
       // names the address the person signed up with, like every sign-up's.
       customSyntheticUser: ({ coreFields, additionalFields, id }) => {

@@ -57,9 +57,9 @@ async function requireAvailable(deps: ApiRouteDeps) {
  * On the web, deleting needs a recent sign-in. The apps are exempt, and that
  * is also the way out for someone who can no longer sign in: they approve the
  * app from the browser they are still signed in to and delete there. So a
- * server where that doesn't work doesn't ask: one the released apps can't sign
- * in to, or one with browser session sets, whose approval page can't approve
- * an app yet. Do not narrow this without giving that person another way to
+ * server the released apps can't sign in to doesn't ask. Nor does one with
+ * browser session sets, whose approval page couldn't approve an app when this
+ * rule was added. Do not narrow this without giving that person another way to
  * delete.
  */
 async function signInAgainRequired(

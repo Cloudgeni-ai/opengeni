@@ -1322,7 +1322,7 @@ test("a server the released apps can't sign in to keeps deleting without a new s
 });
 
 for (const managedAuthSessionSetMode of ["dual", "broker"] as const) {
-  test(`${managedAuthSessionSetMode} mode, where the browser can't approve an app, keeps deleting without a new sign-in`, async () => {
+  test(`${managedAuthSessionSetMode} mode keeps deleting without a new sign-in`, async () => {
     const rt = runtime({ managedAuthSessionSetMode });
     const person = await human(rt);
     await ageSessions(person.userId);
