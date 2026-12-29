@@ -1,4 +1,5 @@
-/** Shared, dependency-free types for the integration eval. Grading stays pure. */
+/** Shared types for the integration eval. Grading stays pure. */
+import type { ApprovalRule } from "./approval-policy";
 
 /** What a case checks. */
 export type CaseKind =
@@ -121,6 +122,18 @@ export type EvalCase = {
   /** Write: name of the verifier in verify.ts that confirms the result in the service. */
   verify?: string;
   /**
+   * The approvals this row may get its decision on, by tool and exact
+   * arguments (approval-policy.ts). Any other approval is rejected.
+   */
+  allow?: readonly ApprovalRule[];
+  /**
+   * A fixture in fixtures.ts that seeds, checks and removes this run's own
+   * object. On a write row it replaces `verify`.
+   */
+  fixture?: string;
+  /** Why the connector can't do this at all. The row is listed but never runs. */
+  unsupported?: string;
+  /**
    * Write on a personal ("Only me") connection: only its owner may approve.
    * The harness first tries to approve with a workspace key
    * (`OPENGENI_EVAL_WORKSPACE_API_KEY`), which must be refused with the
@@ -170,6 +183,10 @@ export type ApprovalReceipt = {
   integration: IntegrationId | null;
   decision: "approve" | "reject" | null;
   sequence: number;
+  /** What the approval showed the person it would run. */
+  arguments?: unknown;
+  /** The connector's server asked the person for input rather than for a tool call. */
+  elicitation?: boolean;
 };
 
 /** "Account: <label> — <account> · Yours|Shared", as shown with an integration's tools. */
@@ -238,7 +255,19 @@ export type RunRecord = {
   error: string | null;
   /** Approval decisions the harness sent, with the key used and the HTTP status (0: key not configured). */
   approvalAttempts?: ApprovalAttempt[];
+  /** What the chat was billed; `micros` null when that is not known for sure. */
+  charge?: { micros: number | null; reason?: string };
+  /** Removal of the objects this run seeded or created, for rows with a fixture. */
+  cleanup?: { ok: boolean; detail: string };
 };
+
+/**
+ * Why the harness refused an approval. `setup`: the harness can't tell (missing
+ * configuration, or arguments it doesn't know). `read_tool`: a read asked for
+ * approval, so the connection's settings are wrong. `unexpected`: not what the
+ * row asked for, which is the agent's doing.
+ */
+export type ApprovalRefusalKind = "setup" | "read_tool" | "unexpected";
 
 export type ApprovalAttempt = {
   approvalId: string;
@@ -252,4 +281,9 @@ export type ApprovalAttempt = {
   detail?: string;
   /** The error's reason code (`error.details.code`), e.g. APPROVAL_REQUIRES_ACCOUNT_OWNER. */
   code?: string;
+  /** What the approval was to the row, when its rules accepted it. */
+  role?: "write" | "support";
+  /** Why the rules refused it. */
+  refusal?: string;
+  refusalKind?: ApprovalRefusalKind;
 };

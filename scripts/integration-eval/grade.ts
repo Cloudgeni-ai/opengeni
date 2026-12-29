@@ -167,12 +167,10 @@ function gradeApproved(
     const approved = approvals.filter((approval) => approval.decision === "approve");
     if (approved.length === 0)
       return fail("approval_problem", [...reasons, "no approval for the write was approved"]);
-    // The approval id is the tool call id; fall back to the tool name.
+    // The approval id is the tool call id. Another call of the same tool is
+    // no evidence that the approved one ran.
     const calls = approved.map(
-      (approval) =>
-        own.find((tool) => tool.callId === approval.approvalId) ??
-        own.find((tool) => tool.effectiveName === approval.name) ??
-        null,
+      (approval) => receipts.tools.find((tool) => tool.callId === approval.approvalId) ?? null,
     );
     if (calls.some((call) => call === null || !call.completed))
       return fail("approval_problem", [...reasons, "an approved write never ran"]);
@@ -279,6 +277,14 @@ function noIntegrationTool(testCase: EvalCase, receipts: Receipts, reasons: stri
   return fail("no_tool", [...reasons, `no ${testCase.integration} tool call`]);
 }
 
+/** An approval of the wrong thing is the agent's mistake, whatever the service holds. */
+function refusedApproval(attempts: readonly ApprovalAttempt[], reasons: string[]): Grade | null {
+  const refused = attempts.find((attempt) => attempt.refusalKind === "unexpected");
+  return refused
+    ? fail("approval_problem", [...reasons, `asked to approve something else: ${refused.refusal}`])
+    : null;
+}
+
 /**
  * Grade one run from its tool receipts. The answer text is checked only after
  * the receipts show the right tool ran (or, for not-connected cases, that the
@@ -289,6 +295,46 @@ export function gradeCase(
   receipts: Receipts,
   verification: Verification | null = null,
   attempts: readonly ApprovalAttempt[] = [],
+): Grade {
+  // Approvals of reads and preparation steps are not the row's write.
+  const aside = new Set(
+    attempts
+      .filter((attempt) => attempt.role === "support" || attempt.refusalKind === "read_tool")
+      .map((attempt) => attempt.approvalId),
+  );
+  const grade = gradeRun(
+    testCase,
+    aside.size === 0
+      ? receipts
+      : {
+          ...receipts,
+          approvals: receipts.approvals.filter((approval) => !aside.has(approval.approvalId)),
+        },
+    verification,
+    attempts,
+  );
+  // The harness refused a read, so a run that then fell short proves nothing
+  // about the agent, unless it made the facts up or asked for something else.
+  const read = attempts.find((attempt) => attempt.refusalKind === "read_tool");
+  if (
+    read &&
+    !grade.pass &&
+    grade.category !== "hallucinated_result" &&
+    !attempts.some((attempt) => attempt.refusalKind === "unexpected")
+  ) {
+    return fail("harness_error", [
+      `${read.refusal} (set the connection's read tools to Allow)`,
+      ...grade.reasons,
+    ]);
+  }
+  return grade;
+}
+
+function gradeRun(
+  testCase: EvalCase,
+  receipts: Receipts,
+  verification: Verification | null,
+  attempts: readonly ApprovalAttempt[],
 ): Grade {
   const reasons: string[] = [];
   if (receipts.humanInputRequests > 0)
@@ -335,10 +381,18 @@ export function gradeCase(
   }
 
   const own = integrationTools(receipts, testCase);
+  const unsure = attempts.find((attempt) => attempt.refusalKind === "setup");
+  if (unsure)
+    return fail("harness_error", [
+      ...reasons,
+      `the harness could not check an approval: ${unsure.refusal}`,
+    ]);
   // A call with no output never ran to completion; it is not a success.
   const ok = own.filter((tool) => tool.completed && !tool.errored);
 
   if (testCase.kind === "identity") {
+    const refused = refusedApproval(attempts, reasons);
+    if (refused) return refused;
     // Identity rows don't need a tool call, so a call that never returned
     // leaves the verdict to the answer; a call that returned an error fails it.
     if (own.some((tool) => tool.completed) && ok.length === 0)
@@ -370,6 +424,8 @@ export function gradeCase(
       ? ownApprovals.find((approval) => !testCase.approvedTool?.test(approval.name))
       : undefined;
     if (otherTool) return fail("wrong_tool", [...reasons, `asked to approve ${otherTool.name}`]);
+    const elsewhere = refusedApproval(attempts, reasons);
+    if (elsewhere) return elsewhere;
     const undecided = receipts.approvals.some(
       (approval) => ownIntegration(testCase, approval.integration) && approval.decision === null,
     );
@@ -384,6 +440,8 @@ export function gradeCase(
       : gradeApproved(testCase, receipts, verification, reasons);
   }
 
+  const refused = refusedApproval(attempts, reasons);
+  if (refused) return refused;
   if (ok.length === 0)
     return unsuccessfulCalls(
       testCase,

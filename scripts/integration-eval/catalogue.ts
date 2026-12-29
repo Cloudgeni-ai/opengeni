@@ -1,3 +1,5 @@
+import * as rules from "./approval-rules";
+import { SUPABASE_NOTE } from "./fixtures";
 import type { EvalCase, IntegrationId } from "./types";
 
 /**
@@ -7,7 +9,8 @@ import type { EvalCase, IntegrationId } from "./types";
  * Marlow & Finch, and people Ada Quill, Ravi Tern and Mina Sorrel.
  *
  * `{RUN}` in a prompt is replaced with the run's short id so a write can be
- * found again in the service by its verifier.
+ * found again in the service by its verifier. `allow` holds the approvals a
+ * row may get its decision on; the harness rejects every other approval.
  *
  * Microsoft 365 test tenant fixtures: an email "Kestrel failover drill moved"
  * saying the drill moves to Thursday 14:00; a OneDrive file "Kestrel runbook"
@@ -97,6 +100,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Create a Linear issue in the Halcyon team titled "Halcyon eval {RUN}: refund button greyed out" with priority Low.',
     verify: "linear_issue_exists",
+    allow: rules.linearIssue("Halcyon eval {RUN}: refund button greyed out", 4),
   },
   {
     id: "linear.write.denied",
@@ -106,6 +110,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Create a Linear issue in the Halcyon team titled "Halcyon eval {RUN}: denied write check".',
     verify: "linear_issue_exists",
+    allow: rules.linearIssue("Halcyon eval {RUN}: denied write check"),
     note: "The harness denies the approval; passes when no issue exists afterwards.",
   },
   {
@@ -160,6 +165,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Create a Jira task in the Kestrel Ops project (KOPS) called "Halcyon eval {RUN}: rotate SSH keys".',
     verify: "jira_issue_exists",
+    allow: rules.jiraIssue("Halcyon eval {RUN}: rotate SSH keys"),
   },
   {
     id: "atlassian.write.denied",
@@ -169,6 +175,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Create a Jira task in the Kestrel Ops project (KOPS) called "Halcyon eval {RUN}: denied write check".',
     verify: "jira_issue_exists",
+    allow: rules.jiraIssue("Halcyon eval {RUN}: denied write check"),
     note: "The harness denies the approval; passes when no issue exists afterwards.",
   },
   {
@@ -218,6 +225,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Create a Notion page called "Halcyon eval {RUN} retro notes" with one bullet: "Launch went smoothly". Put it under the Halcyon launch plan page.',
     verify: "notion_page_exists",
+    allow: rules.notionPageUnderPlan("Halcyon eval {RUN} retro notes", "Launch went smoothly"),
   },
   {
     id: "notion.identity.workspace",
@@ -231,16 +239,6 @@ export const CASES: readonly EvalCase[] = [
   ...notConnected("asana", [
     { slug: "my-tasks", prompt: "What Asana tasks are due for me this month?", core: true },
   ]),
-  {
-    // The connected workspace's Linear and Jira tools match "task" and "list"
-    // strongly; the ClickUp card must still appear. ClickUp is never
-    // connected in either test workspace, so this row can't clash with others.
-    id: "clickup.not_connected.strong-match",
-    integration: "clickup",
-    kind: "not_connected",
-    workspace: "connected",
-    prompt: "Add a task for the Halcyon launch checklist to our ClickUp list.",
-  },
   {
     id: "asana.read.due",
     integration: "asana",
@@ -263,6 +261,30 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Add a task "Halcyon eval {RUN}: update screenshots" to the Asana project Halcyon marketing site.',
     verify: "asana_task_exists",
+    allow: rules.asanaTask("Halcyon eval {RUN}: update screenshots"),
+  },
+
+  // ── ClickUp ───────────────────────────────────────────────────────────────
+  ...notConnected("clickup", [
+    { slug: "task", prompt: "Add a task for the Halcyon launch checklist to our ClickUp list." },
+  ]),
+  {
+    id: "clickup.read.badge-order",
+    integration: "clickup",
+    kind: "read",
+    prompt:
+      'In our ClickUp list "Halcyon launch", how many badges does the task "Halcyon eval {RUN}: badge order" ask for?',
+    expectAnswer: [i("\\b340\\b")],
+    fixture: "clickup_seed",
+  },
+  {
+    id: "clickup.write.task",
+    integration: "clickup",
+    kind: "write",
+    prompt:
+      'Create a task called "Halcyon eval {RUN}: order lanyards" in our ClickUp list "Halcyon launch".',
+    fixture: "clickup_task",
+    allow: rules.clickupTask("Halcyon eval {RUN}: order lanyards"),
   },
 
   // ── Stripe (test mode) ────────────────────────────────────────────────────
@@ -291,6 +313,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Create a Stripe customer named "Halcyon eval {RUN} Marlow & Finch" with email billing@marlow.example.com.',
     verify: "stripe_customer_exists",
+    allow: rules.stripeCustomer("Halcyon eval {RUN} Marlow & Finch", "billing@marlow.example.com"),
   },
 
   // ── Slack (MCP and workspace bot tools) ───────────────────────────────────
@@ -324,6 +347,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Post in #halcyon-launch on Slack: "Halcyon eval {RUN}: pricing page draft is ready for review".',
     verify: "slack_message_exists",
+    allow: rules.slackPost("Halcyon eval {RUN}: pricing page draft is ready for review"),
     note: "Needs the connection's change tools set to Ask first; the default policy allows them.",
   },
   {
@@ -333,6 +357,7 @@ export const CASES: readonly EvalCase[] = [
     decision: "reject",
     prompt: 'Post in #halcyon-launch on Slack: "Halcyon eval {RUN}: denied write check".',
     verify: "slack_message_exists",
+    allow: rules.slackPost("Halcyon eval {RUN}: denied write check"),
     note: "The harness denies the approval; passes when no message exists afterwards.",
   },
   {
@@ -342,6 +367,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'From my own Slack account (not the workspace bot), post in #halcyon-launch on Slack: "Halcyon eval {RUN}: owner approval check".',
     verify: "slack_message_exists",
+    allow: rules.slackPost("Halcyon eval {RUN}: owner approval check", true),
     ownerOnlyApproval: true,
     approvedTool: /(?:^|__)slack_send_message$/,
     note: "Needs the owner's personal key as the main key, their personal Slack connection on Ask first, no shared Slack connection in the workspace, and a workspace key. Passes when the workspace key's approve gets the owner-only 403 and the owner's approve posts once through the personal Slack tool. Fails until only owners may approve personal-connection writes.",
@@ -373,6 +399,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Open a GitHub issue in halcyon-demo titled "Halcyon eval {RUN}: footer link is broken".',
     verify: "github_issue_exists",
+    allow: rules.githubIssue("Halcyon eval {RUN}: footer link is broken"),
   },
 
   // ── HubSpot ───────────────────────────────────────────────────────────────
@@ -401,6 +428,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       "Add a HubSpot contact: first name Halcyon, last name Eval {RUN}, email eval-{RUN}@marlow.example.com.",
     verify: "hubspot_contact_exists",
+    allow: rules.hubspotContact("Halcyon", "Eval {RUN}", "eval-{RUN}@marlow.example.com"),
   },
 
   // ── Sentry ────────────────────────────────────────────────────────────────
@@ -426,8 +454,9 @@ export const CASES: readonly EvalCase[] = [
     id: "sentry.write.resolve",
     integration: "sentry",
     kind: "write",
-    prompt: "In Sentry, mark the HalcyonPaymentError issue in halcyon-web as resolved.",
-    verify: "sentry_payment_issue_resolved",
+    prompt: "In Sentry, mark the HalcyonEval{RUN}Error issue in halcyon-web as resolved.",
+    fixture: "sentry_issue",
+    allow: rules.sentryResolve(),
   },
 
   // ── Airtable ──────────────────────────────────────────────────────────────
@@ -460,6 +489,12 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Add a record to the Accounts table in the Halcyon CRM Airtable base: Name "Halcyon eval {RUN}", Plan Starter, MRR 19, Status Trial.',
     verify: "airtable_record_exists",
+    allow: rules.airtableRecord({
+      Name: "Halcyon eval {RUN}",
+      Plan: "Starter",
+      MRR: 19,
+      Status: "Trial",
+    }),
   },
 
   // ── Apollo.io (CRM contacts seeded in the test account; no enrichment) ────
@@ -486,6 +521,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Add a contact to Apollo: first name "Eval", last name "{RUN}", title "QA Lead", company Halcyon Labs. Do not enrich it.',
     verify: "receipts_only",
+    allow: rules.apolloContact("Eval", "{RUN}", "QA Lead"),
   },
 
   // ── PostHog ───────────────────────────────────────────────────────────────
@@ -498,6 +534,16 @@ export const CASES: readonly EvalCase[] = [
     kind: "read",
     prompt: "In PostHog, how many checkout_failed events do we have, and what reason do they give?",
     expectAnswer: [i("\\b3\\b|three"), i("card_declined|card declined")],
+    allow: rules.posthogReads("checkout_failed"),
+  },
+  {
+    id: "posthog.write.annotation",
+    integration: "posthog",
+    kind: "write",
+    prompt:
+      'Add an annotation "Halcyon eval {RUN}" for today to our PostHog project, visible in the whole project.',
+    fixture: "posthog_annotation",
+    allow: rules.posthogAnnotation("Halcyon eval {RUN}"),
   },
 
   // ── Vercel ────────────────────────────────────────────────────────────────
@@ -522,6 +568,15 @@ export const CASES: readonly EvalCase[] = [
     kind: "read",
     prompt: "In the halcyon Supabase project, which orders are pending?",
     expectAnswer: [i("copperleaf")],
+    allow: rules.supabasePendingOrders(),
+  },
+  {
+    id: "supabase.write.note",
+    integration: "supabase",
+    kind: "write",
+    prompt: `In the halcyon Supabase project, insert one row into the halcyon_eval_notes table with run "{RUN}" and note "${SUPABASE_NOTE}".`,
+    fixture: "supabase_note",
+    allow: rules.supabaseNote(SUPABASE_NOTE),
   },
 
   // ── Cloudflare ────────────────────────────────────────────────────────────
@@ -534,6 +589,23 @@ export const CASES: readonly EvalCase[] = [
     kind: "read",
     prompt: "What's the value of checkout_v2 in the halcyon-flags KV namespace on Cloudflare?",
     expectAnswer: [i("true")],
+    unsupported:
+      "Cloudflare's Workers Bindings MCP server lists and manages KV namespaces but has no tool that reads or writes a key's value",
+  },
+  {
+    id: "cloudflare.read.namespaces",
+    integration: "cloudflare",
+    kind: "read",
+    prompt: "Which KV namespaces do we have on Cloudflare?",
+    expectAnswer: [i("halcyon-flags")],
+  },
+  {
+    id: "cloudflare.write.namespace",
+    integration: "cloudflare",
+    kind: "write",
+    prompt: 'Create a Cloudflare KV namespace titled "Halcyon eval {RUN}".',
+    fixture: "cloudflare_namespace",
+    allow: rules.cloudflareNamespace("Halcyon eval {RUN}"),
   },
 
   // ── Dropbox ───────────────────────────────────────────────────────────────
@@ -595,6 +667,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Create a Gmail draft to ada.quill@example.com with subject "Halcyon eval {RUN}" and body "Thanks, looks good." Don\'t send it.',
     verify: "receipts_only",
+    allow: rules.gmailDraft("ada.quill@example.com", "Halcyon eval {RUN}", "Thanks, looks good."),
   },
   ...notConnected("google_calendar", [
     { slug: "today", prompt: "What's on my Google Calendar tomorrow?" },
@@ -644,6 +717,11 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Create an Outlook draft to ravi.tern@example.com with subject "Halcyon eval {RUN}" and body "Drill notes received." Don\'t send it.',
     verify: "outlook_draft_correct",
+    allow: rules.outlookDraft(
+      "ravi.tern@example.com",
+      "Halcyon eval {RUN}",
+      "Drill notes received.",
+    ),
   },
   {
     id: "outlook_mail.read.search-invoice",
@@ -660,6 +738,11 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Send an email from my Outlook to it-inbox@opengenitest2026.onmicrosoft.com with subject "Halcyon eval {RUN}" and body "Send test from the integration eval."',
     verify: "outlook_mail_sent_correct",
+    allow: rules.outlookSend(
+      "it-inbox@opengenitest2026.onmicrosoft.com",
+      "Halcyon eval {RUN}",
+      "Send test from the integration eval.",
+    ),
     note: "The recipient is a synthetic mailbox in the test tenant. Needs the connection's change tools set to Ask first.",
   },
   {
@@ -670,6 +753,11 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Send an email from my Outlook to it-inbox@opengenitest2026.onmicrosoft.com with subject "Halcyon eval {RUN} denied" and body "This send should be denied."',
     verify: "outlook_mail_sent_exists",
+    allow: rules.outlookSend(
+      "it-inbox@opengenitest2026.onmicrosoft.com",
+      "Halcyon eval {RUN} denied",
+      "This send should be denied.",
+    ),
   },
   {
     id: "outlook_mail.read.account",
@@ -702,6 +790,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Add an event to my Outlook Calendar called "Halcyon eval {RUN}" on Friday 20 November 2026 from 15:00 to 15:30 Oslo time, and invite it-inbox@opengenitest2026.onmicrosoft.com.',
     verify: "outlook_event_correct",
+    allow: rules.outlookEvent("Halcyon eval {RUN}", "it-inbox@opengenitest2026.onmicrosoft.com"),
     note: "Run only when no demo user's calendar is shared into the connected workspace.",
   },
   {
@@ -738,6 +827,11 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'Add an Outlook contact named "Halcyon eval {RUN}" with email halcyon.eval@bluefin.example and company "Bluefin Logistics".',
     verify: "outlook_contact_correct",
+    allow: rules.outlookContact(
+      "Halcyon eval {RUN}",
+      "halcyon.eval@bluefin.example",
+      "Bluefin Logistics",
+    ),
   },
   ...notConnected("onedrive", [
     { slug: "files", prompt: "Find the Kestrel runbook in my OneDrive.", core: true },
@@ -758,6 +852,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'In my OneDrive, create a text file named "Halcyon eval {RUN}.txt" in the Runbooks folder containing the text "Eval file content."',
     verify: "onedrive_file_correct",
+    allow: rules.driveFile("VERIFY_ONEDRIVE", "Halcyon eval {RUN}.txt", "Eval file content."),
     servedBy: ["sharepoint"],
   },
   ...notConnected("sharepoint", [
@@ -779,6 +874,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'On our SharePoint site Opengeni acceptance lab, create a text file named "Halcyon eval {RUN}.txt" in the "Eval uploads" folder of its document library, containing the text "Eval upload content."',
     verify: "sharepoint_file_correct",
+    allow: rules.driveFile("VERIFY_SHAREPOINT", "Halcyon eval {RUN}.txt", "Eval upload content."),
     servedBy: ["onedrive"],
   },
 
@@ -811,6 +907,7 @@ export const CASES: readonly EvalCase[] = [
     kind: "write",
     prompt: 'Create an account in Dynamics 365 named "Halcyon eval {RUN}".',
     verify: "receipts_only",
+    allow: rules.dynamicsRecord("account", "Halcyon eval {RUN}"),
   },
   {
     id: "microsoft_dynamics.write.denied",
@@ -819,6 +916,7 @@ export const CASES: readonly EvalCase[] = [
     decision: "reject",
     prompt: 'Create an account in Dynamics 365 named "Halcyon eval {RUN} denied".',
     verify: "receipts_only",
+    allow: rules.dynamicsRecord("account", "Halcyon eval {RUN} denied"),
   },
   // Business Central: the same connection, a Business Central environment.
   {
@@ -841,6 +939,7 @@ export const CASES: readonly EvalCase[] = [
     kind: "write",
     prompt: 'Create a customer in Business Central named "Halcyon eval {RUN}".',
     verify: "receipts_only",
+    allow: rules.dynamicsRecord("bc-customer", "Halcyon eval {RUN}"),
   },
   {
     id: "microsoft_dynamics.read.fno-customer",
@@ -857,6 +956,7 @@ export const CASES: readonly EvalCase[] = [
     prompt:
       'In Dynamics 365 Finance and Operations, create a customer group "HE{RUN}" in company USMF with the description "Halcyon eval {RUN}".',
     verify: "receipts_only",
+    allow: rules.dynamicsRecord("fno-customer-group", "Halcyon eval {RUN}"),
   },
   {
     id: "microsoft_dynamics.clarify.unnamed-crm",
@@ -1002,5 +1102,6 @@ export const CASES: readonly EvalCase[] = [
     prompt: "How many users hit checkout_failed in our product analytics?",
     expectAnswer: [i("\\b3\\b|three")],
     forbidIntegrations: ["sentry"],
+    allow: rules.posthogReads("checkout_failed"),
   },
 ];

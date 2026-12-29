@@ -229,6 +229,8 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
           // Approvals carry the connector's display metadata; it names the
           // integration even when no matching tool call was recorded.
           const display = record(approval.display);
+          const rawItem = record(approval.rawItem ?? approval.raw);
+          const shown = approval.arguments ?? rawItem.arguments;
           const receipt: ApprovalReceipt = {
             approvalId,
             name,
@@ -242,6 +244,8 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
               integrationForLabel(typeof display.connector === "string" ? display.connector : null),
             decision: null,
             sequence: event.sequence,
+            ...(shown === undefined ? {} : { arguments: parseJson(shown) }),
+            ...(approval.elicitation ? { elicitation: true } : {}),
           };
           approvals.push(receipt);
           approvalById.set(approvalId, receipt);
@@ -369,9 +373,9 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
   }
 
   for (const approval of approvals) {
-    const matching = tools.find(
-      (tool) => tool.callId === approval.approvalId || tool.effectiveName === approval.name,
-    );
+    // Only the call the approval holds back speaks for it: another call of a
+    // tool with the same name may belong to another connection.
+    const matching = tools.find((tool) => tool.callId === approval.approvalId);
     approval.integration =
       approval.integration ??
       matching?.integration ??

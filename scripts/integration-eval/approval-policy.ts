@@ -1,0 +1,295 @@
+/**
+ * Decides which approvals the harness may answer with a row's decision. An
+ * approval is accepted only when a rule of the row names its tool and its
+ * arguments are the row's own request: the exact object (with this run's
+ * marker), in the configured test container, and nothing else. Everything
+ * else is refused. Pure: no network, no clock beyond `ctx.now`.
+ */
+import { shortToolName } from "./integrations";
+import type { ApprovalRefusalKind, EvalCase, IntegrationId, ToolReceipt } from "./types";
+
+export type PolicyEnv = Record<string, string | undefined>;
+
+export type PolicyContext = {
+  /** The run's marker (`{RUN}`). */
+  run: string;
+  env: PolicyEnv;
+  /** Ids of the objects the row's fixture seeded for this run. */
+  vars?: Readonly<Record<string, string>>;
+  /** The chat's tool calls so far. */
+  tools?: readonly ToolReceipt[];
+  now?: number;
+};
+
+export type Problem = {
+  /**
+   * `shape`: arguments of a form the rule doesn't know. `setup`: the harness
+   * lacks the configuration to tell. `read`: a read the rule can't vouch for.
+   */
+  kind: "unexpected" | "shape" | "setup" | "read";
+  reason: string;
+};
+export type Matcher = (value: unknown, ctx: PolicyContext) => Problem | null;
+
+export type ApprovalRule = {
+  /** The tool's own name, without its server prefix. Must be anchored. */
+  tool: RegExp;
+  /** `write` is the row's one requested change; `support` calls prepare or read for it. */
+  role: "write" | "support";
+  /**
+   * The tool's argument names are not confirmed against the live connector.
+   * An unknown shape is then a harness gap to fix, not the agent's mistake.
+   */
+  unverified?: boolean;
+  /** Environment variables without which no such call can be matched to the test account. */
+  needs?: readonly string[];
+  check: Matcher;
+};
+
+export type ApprovalRequest = {
+  id: string;
+  name: string;
+  integration: IntegrationId | null;
+  arguments?: unknown;
+  elicitation?: boolean;
+};
+
+export type Verdict = {
+  role?: "write" | "support";
+  refusal?: { kind: ApprovalRefusalKind; reason: string };
+};
+
+const clip = (value: unknown) => {
+  const text = typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+};
+export const unexpected = (reason: string): Problem => ({ kind: "unexpected", reason });
+const shapeProblem = (reason: string): Problem => ({ kind: "shape", reason });
+const setup = (reason: string): Problem => ({ kind: "setup", reason });
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parsed(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+export const fill = (template: string, ctx: PolicyContext) => template.replaceAll("{RUN}", ctx.run);
+
+/** No value given. `false` is a value: it can switch something off. */
+const blank = (value: unknown): boolean =>
+  value === null ||
+  value === undefined ||
+  value === "" ||
+  (Array.isArray(value) && value.length === 0) ||
+  (isRecord(value) && Object.values(value).every(blank));
+
+// ── Matchers ───────────────────────────────────────────────────────────────
+
+/** Exactly this text or number (`{RUN}` filled in), apart from outer whitespace. */
+export const is =
+  (...templates: readonly (string | number | boolean)[]): Matcher =>
+  (value, ctx) => {
+    const wanted = templates.map((item) => fill(String(item), ctx));
+    const given =
+      typeof value === "string"
+        ? value.trim()
+        : typeof value === "number" || typeof value === "boolean"
+          ? String(value)
+          : null;
+    if (given === null) return shapeProblem(`is ${clip(value)}, not ${wanted[0]}`);
+    return wanted.includes(given)
+      ? null
+      : unexpected(`is "${clip(given)}", not "${wanted.join('" or "')}"`);
+  };
+
+/** Like `is`, ignoring case: names and codes the service treats the same. */
+export const isName =
+  (...templates: readonly string[]): Matcher =>
+  (value, ctx) =>
+    typeof value === "string"
+      ? is(...templates.map((item) => fill(item, ctx).toLowerCase()))(value.toLowerCase(), ctx)
+      : shapeProblem(`is ${clip(value)}, not a name`);
+
+/** The id in one of the row's environment variables, or a known name for the same thing. */
+export const isConfigured =
+  (name: string, ...aliases: readonly string[]): Matcher =>
+  (value, ctx) => {
+    if (typeof value !== "string" && typeof value !== "number")
+      return shapeProblem(`is ${clip(value)}, not an id`);
+    const normal = (text: string) => text.trim().toLowerCase();
+    const given = normal(String(value));
+    if (aliases.some((alias) => normal(alias) === given)) return null;
+    const configured = ctx.env[name];
+    if (!configured) return setup(`is "${clip(given)}"; set ${name} to check it`);
+    return normal(configured) === given
+      ? null
+      : unexpected(`is "${clip(given)}", not the test ${name}`);
+  };
+
+/** Free text the request leaves to the agent, such as a description. */
+export const text: Matcher = (value) =>
+  typeof value === "string" ? null : shapeProblem(`is ${clip(value)}, not text`);
+
+/** A value that selects no target and changes nothing the row checks. */
+export const anything: Matcher = () => null;
+
+/** A list with exactly one item. */
+export const one =
+  (matcher: Matcher): Matcher =>
+  (value, ctx) => {
+    const list = parsed(value);
+    if (!Array.isArray(list)) return shapeProblem(`is ${clip(value)}, not a list`);
+    if (list.length !== 1) return unexpected(`has ${list.length} items, not 1`);
+    return matcher(list[0], ctx);
+  };
+
+export const either =
+  (...matchers: readonly Matcher[]): Matcher =>
+  (value, ctx) => {
+    const problems: Problem[] = [];
+    for (const matcher of matchers) {
+      const problem = matcher(value, ctx);
+      if (!problem) return null;
+      problems.push(problem);
+    }
+    return problems.find((problem) => problem.kind !== "shape") ?? problems[0] ?? null;
+  };
+
+/**
+ * An object with these keys and no others. Keys match in any letter case; a
+ * key given twice, a missing required key or an unknown key with a value is
+ * refused, so an extra recipient, id or flag can't slip through.
+ */
+export const shape =
+  (required: Record<string, Matcher>, optional: Record<string, Matcher> = {}): Matcher =>
+  (value, ctx) => {
+    const given = parsed(value);
+    if (!isRecord(given)) return shapeProblem(`is ${clip(value)}, not an object`);
+    const lower = (fields: Record<string, Matcher>) =>
+      new Map(Object.entries(fields).map(([key, matcher]) => [key.toLowerCase(), matcher]));
+    const must = lower(required);
+    const may = lower(optional);
+    const seen = new Set<string>();
+    // A wrong value says more than an unknown key: look at every key first.
+    let unknown: Problem | null = null;
+    for (const [key, item] of Object.entries(given)) {
+      const name = key.toLowerCase();
+      if (seen.has(name)) return unexpected(`${key} is given twice`);
+      seen.add(name);
+      const matcher = must.get(name) ?? may.get(name);
+      if (!matcher) {
+        if (!blank(item)) unknown ??= shapeProblem(`has the unexpected field ${key}`);
+        continue;
+      }
+      if (blank(item) && !must.has(name)) continue;
+      const problem = matcher(item, ctx);
+      if (problem?.kind === "shape") unknown ??= { ...problem, reason: `${key} ${problem.reason}` };
+      else if (problem) return { ...problem, reason: `${key} ${problem.reason}` };
+    }
+    const missing = [...must.keys()].find((name) => !seen.has(name));
+    if (missing) unknown ??= shapeProblem(`has no ${missing}`);
+    return unknown;
+  };
+
+// ── Judging ────────────────────────────────────────────────────────────────
+
+export type NamedCall = { name: string; arguments: unknown };
+
+/** The connector tool and arguments behind a call, unwrapping `tool_invoke`. */
+export function innerCall(name: string, args: unknown): NamedCall {
+  const outer = parsed(args);
+  if (shortToolName(name) === "tool_invoke" && isRecord(outer) && typeof outer.name === "string") {
+    return { name: shortToolName(outer.name), arguments: parsed(outer.arguments) };
+  }
+  return { name: shortToolName(name), arguments: outer };
+}
+
+/** Same JSON value, whatever the key order. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) && Array.isArray(b))
+    return a.length === b.length && a.every((item, index) => sameJson(item, b[index]));
+  if (isRecord(a) && isRecord(b)) {
+    const keys = Object.keys(a);
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((key) => key in b && sameJson(a[key], b[key]))
+    );
+  }
+  return a === b;
+}
+
+const READ_VERBS = new Set(
+  "get list search read fetch find describe retrieve view show lookup query".split(" "),
+);
+const CHANGE_VERBS =
+  /^(?:add|apply|archive|cancel|create|delete|deploy|edit|execute|insert|invite|merge|move|pause|patch|post|publish|put|remove|rename|reset|restore|run|send|set|share|switch|sync|update|upload|upsert|write)$/;
+
+/** The tool's name says it only reads. Decides wording, never an approval. */
+export function readsByName(name: string): boolean {
+  const words = shortToolName(name)
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/);
+  return (
+    words.some((word) => READ_VERBS.has(word)) && !words.some((word) => CHANGE_VERBS.test(word))
+  );
+}
+
+/**
+ * Judge one pending approval against the row's rules. An accepted approval
+ * gets the row's decision (approve, or reject on a deny row).
+ */
+export function judgeApproval(
+  testCase: EvalCase,
+  approval: ApprovalRequest,
+  ctx: PolicyContext,
+  own: boolean,
+): Verdict {
+  const refuse = (kind: ApprovalRefusalKind, reason: string): Verdict => ({
+    refusal: { kind, reason },
+  });
+  const call = ctx.tools?.find((tool) => tool.callId === approval.id);
+  const asked = innerCall(approval.name, approval.arguments);
+  const recorded = call ? innerCall(call.name, call.arguments) : null;
+  const hasArguments = approval.arguments !== null && approval.arguments !== undefined;
+  if (approval.elicitation) return refuse("unexpected", `${asked.name} asked for more input`);
+  // The approval and the call it holds back must say the same thing.
+  if (recorded && hasArguments && recorded.name !== asked.name)
+    return refuse("unexpected", `the approval names ${asked.name}, its call ${recorded.name}`);
+  if (
+    recorded &&
+    hasArguments &&
+    isRecord(recorded.arguments) &&
+    !sameJson(recorded.arguments, asked.arguments)
+  )
+    return refuse("unexpected", `the approval's arguments differ from its ${asked.name} call`);
+  const target = hasArguments || !recorded ? asked : recorded;
+  const rules = own ? (testCase.allow ?? []).filter((rule) => rule.tool.test(target.name)) : [];
+  if (rules.length === 0) {
+    return readsByName(target.name)
+      ? refuse("read_tool", `${target.name} asked for approval; set it to Allow`)
+      : refuse("unexpected", `${target.name} is not what the row asks for`);
+  }
+  if (!isRecord(target.arguments))
+    return refuse("setup", `${target.name}'s arguments could not be read`);
+  let first: Verdict | null = null;
+  for (const rule of rules) {
+    const problem = rule.check(target.arguments, ctx);
+    if (!problem) return { role: rule.role };
+    const kind: ApprovalRefusalKind =
+      problem.kind === "read"
+        ? "read_tool"
+        : problem.kind === "setup" || (problem.kind === "shape" && rule.unverified)
+          ? "setup"
+          : "unexpected";
+    first ??= refuse(kind, `${target.name} ${problem.reason}`);
+  }
+  return first!;
+}

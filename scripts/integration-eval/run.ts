@@ -8,7 +8,9 @@
  *   bun scripts/integration-eval/run.ts models [--cells SPEC]
  *   bun scripts/integration-eval/run.ts run --out DIR [--cells all|subscription|model@effort|model@*|model@default,...]
  *       [--cases core|all|<id or prefix>,...] [--repeats N] [--concurrency N]
- *       [--skip-integrations a,b] [--rerun DIR/results.jsonl [--failed-only]]
+ *       [--skip-integrations a,b] [--include a,b] [--integration-concurrency a=1,b=2]
+ *       [--rerun DIR/results.jsonl [--failed-only]] [--budget-usd N] [--dry-run]
+ *   bun scripts/integration-eval/run.ts cleanup --out DIR   (finish runs that were cut off or left something behind)
  *   bun scripts/integration-eval/run.ts regrade --out DIR   (re-read stored chats; no new runs)
  *   bun scripts/integration-eval/run.ts report --out DIR
  *
@@ -19,40 +21,34 @@
  * OPENGENI_EVAL_CONNECTED_WORKSPACE_ID (integrations connected),
  * OPENGENI_EVAL_EMPTY_WORKSPACE_ID (nothing connected; for not_connected rows),
  * both defaulting to the shared test workspaces when the caller can open them,
- * optional OPENGENI_EVAL_APP_URL for chat links, and VERIFY_* (see verify.ts).
+ * optional OPENGENI_EVAL_APP_URL for chat links, and VERIFY_* (see verify.ts and fixtures.ts).
  *
  * Results append to DIR/results.jsonl; a rerun of the same DIR skips rows that
  * already have a record, so an interrupted grid resumes where it stopped.
+ *
+ * --budget-usd stops starting chats once the credits charged to every run in
+ * DIR reach N, or once a charge isn't known. Chats already running finish, so
+ * the total can pass N by what those (at most --concurrency) chats cost.
+ * Models on a connected subscription or a customer key cost no credits, so it
+ * does not limit them.
  */
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { authFromEnv, HttpFailure, OpengeniApi, type SessionEvent } from "./api";
+import { authFromEnv, OpengeniApi, sleep } from "./api";
 import { CASES, DEFAULT_SCOPE } from "./catalogue";
-import { gradeCase, ownIntegration, type Verification } from "./grade";
+import { countFlag, isSettled } from "./drive";
+import { missingNeeds } from "./fixtures";
 import { INTEGRATIONS } from "./integrations";
+import { cleanupRun, NOT_STOPPED, runJob, unfinishedRuns, type Job } from "./job";
+import { Budget, chargeOf, lockDirectory, parseBudget, readLedger, readLines } from "./ledger";
+import { gradeEvents, stalledOnCapacity, stoppedAtDeadline } from "./outcome";
 import { parseReceipts } from "./receipts";
-import type { ApprovalAttempt, EvalCase, Grade, RunRecord } from "./types";
-import { verify } from "./verify";
+import type { EvalCase, RunRecord } from "./types";
 
-type Cell = { model: string; effort: string };
-type Job = { testCase: EvalCase; cell: Cell; repeat: number };
+export { countFlag, errorCode } from "./drive";
+export { gradeEvents, stalledOnCapacity, stoppedAtDeadline } from "./outcome";
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const RUN_TIMEOUT_MS = countFlag(process.env.OPENGENI_EVAL_RUN_TIMEOUT_MS, 20 * 60_000);
-const POLL_MS = 4_000;
-/** A chat parked waiting for model capacity this long is abandoned as a harness error. */
-const CAPACITY_GIVE_UP_MS = countFlag(process.env.OPENGENI_EVAL_CAPACITY_GIVE_UP_MS, 5 * 60_000);
-const WAKE_GRACE_MS = 30_000;
-const SHORT_WAKE_MS = 5 * 60_000;
-/** Reason the harness gives when it stops a chat at the run deadline. */
-const DEADLINE_REASON = "integration eval run deadline";
+type Cell = Job["cell"];
 
 function args(argv: string[]): { command: string; flags: Map<string, string> } {
   const [command = "help", ...rest] = argv;
@@ -68,14 +64,6 @@ function args(argv: string[]): { command: string; flags: Map<string, string> } {
     }
   }
   return { command, flags };
-}
-
-/** A positive whole-number flag, or the default when it is missing or not a number. */
-export function countFlag(value: string | undefined, fallback: number): number {
-  const parsed = Math.floor(Number(value));
-  if (value !== undefined && !(Number.isFinite(parsed) && parsed >= 1))
-    console.warn(`ignoring "${value}"; using ${fallback}`);
-  return Number.isFinite(parsed) && parsed >= 1 ? parsed : fallback;
 }
 
 /** Categories that are not a product verdict and stay out of pass rates. */
@@ -116,11 +104,13 @@ export async function applyDefaultWorkspaces(
  * `core` is the grid set: core rows of integrations in DEFAULT_SCOPE. `scope`
  * is every row in that scope and `all` every row. Integrations with a skip
  * reason (disabled on the deployment) are dropped unless named in `include`.
+ * Rows a connector can't do are never selected to run; `unsupported` lists them.
  */
 export function selectCases(
   selector: string | undefined,
   skip: readonly string[] = [],
   include: readonly string[] = [],
+  unsupported = false,
 ): EvalCase[] {
   const skipped = new Set([
     ...skip,
@@ -128,7 +118,10 @@ export function selectCases(
       (spec) => spec.id,
     ),
   ]);
-  const all = CASES.filter((testCase) => !skipped.has(testCase.integration));
+  const all = CASES.filter(
+    (testCase) =>
+      !skipped.has(testCase.integration) && (testCase.unsupported !== undefined) === unsupported,
+  );
   if (!selector || selector === "core") {
     return all.filter((testCase) => testCase.core && DEFAULT_SCOPE.includes(testCase.integration));
   }
@@ -202,19 +195,8 @@ export function parseCells(spec: string | undefined, config: Record<string, unkn
   });
 }
 
-function readRecords(file: string): RunRecord[] {
-  if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .filter((line) => line.trim())
-    .flatMap((line) => {
-      try {
-        return [JSON.parse(line) as RunRecord];
-      } catch {
-        return [];
-      }
-    });
-}
+const readRecords = (file: string): RunRecord[] =>
+  readLines<RunRecord>(file).flatMap(({ value }) => (value ? [value] : []));
 
 const jobKey = (caseId: string, model: string, effort: string, repeat: number) =>
   `${caseId}|${model}|${effort}|${repeat}`;
@@ -231,410 +213,69 @@ export function latestRecords(records: readonly RunRecord[]): RunRecord[] {
 }
 
 /**
+ * The workspace variable a row runs in: with nothing connected for
+ * not_connected and clarify rows, unless the row says otherwise.
+ */
+export function workspaceVariable(testCase: EvalCase): keyof typeof DEFAULT_EVAL_WORKSPACES {
+  const where =
+    testCase.workspace ??
+    (testCase.kind === "not_connected" || testCase.kind === "clarify" ? "empty" : "connected");
+  return where === "empty"
+    ? "OPENGENI_EVAL_EMPTY_WORKSPACE_ID"
+    : "OPENGENI_EVAL_CONNECTED_WORKSPACE_ID";
+}
+
+/** Every workspace the rows need is named, and the empty one is not the connected one. */
+function checkWorkspaces(jobs: readonly Job[]): void {
+  for (const name of new Set(jobs.map((job) => workspaceVariable(job.testCase)))) {
+    const id = env(name);
+    if (
+      name === "OPENGENI_EVAL_EMPTY_WORKSPACE_ID" &&
+      id === process.env.OPENGENI_EVAL_CONNECTED_WORKSPACE_ID
+    )
+      throw new Error(`${name} is the connected workspace; not_connected rows need an empty one`);
+  }
+}
+
+/**
  * A workspace key for owner-only rows (`OPENGENI_EVAL_WORKSPACE_API_KEY`):
  * its approve on a personal connection's write must be refused. Personal
  * connections only run for chats their owner started, so the main key must
  * be the owner's own (a personal key, or signing in as them).
  */
-let workspaceApprovalKey: OpengeniApi | undefined;
-
-async function initApprovalKeys(baseUrl: string): Promise<void> {
-  if (process.env.OPENGENI_EVAL_WORKSPACE_API_KEY)
-    workspaceApprovalKey = await new OpengeniApi(baseUrl, {
-      apiKey: process.env.OPENGENI_EVAL_WORKSPACE_API_KEY,
-    }).init();
+async function workspaceApprovalKey(baseUrl: string): Promise<OpengeniApi | undefined> {
+  const apiKey = process.env.OPENGENI_EVAL_WORKSPACE_API_KEY;
+  return apiKey ? new OpengeniApi(baseUrl, { apiKey }).init() : undefined;
 }
 
-/** The structured reason code of an API error body (`error.details.code`), if any. */
-export function errorCode(body: string): { code?: string } {
-  try {
-    const parsed = JSON.parse(body) as { error?: { details?: { code?: unknown } } };
-    const code = parsed.error?.details?.code;
-    return typeof code === "string" ? { code } : {};
-  } catch {
-    return {};
-  }
-}
-
-const httpStatus = (error: unknown): number => (error instanceof HttpFailure ? error.status : -1);
-
-function runMarker(): string {
-  return Math.random().toString(36).slice(2, 8);
-}
-
-/** Drive one chat to rest, approving writes and letting the agent decide questions. */
-async function driveSession(
-  api: OpengeniApi,
-  workspaceId: string,
-  sessionId: string,
-  testCase: EvalCase,
-): Promise<{
-  events: SessionEvent[];
-  timedOut: boolean;
-  complete: boolean;
-  attempts: ApprovalAttempt[];
-}> {
-  const decision = testCase.decision ?? "approve";
-  const attempts: ApprovalAttempt[] = [];
-  const workspaceTried = new Set<string>();
-  let mainKeyRefused = false;
-  let complete = true;
-  const events: SessionEvent[] = [];
-  const decided = new Set<string>();
-  let cursor = 0;
-  let stableIdlePolls = 0;
-  let capacitySince: number | null = null;
-  const deadline = Date.now() + RUN_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    await sleep(POLL_MS);
-    const page = await api.events(workspaceId, sessionId, cursor);
-    events.push(...page.events);
-    cursor = page.cursor;
-    // A page the server trimmed (`exact` false) is as unreliable as a cut-short one.
-    complete &&= page.complete && page.exact;
-
-    const receipts = parseReceipts(events);
-    for (const approval of receipts.approvals) {
-      if (approval.decision !== null || decided.has(approval.approvalId)) continue;
-      // Only the row's own integration gets the row's decision. Anything else
-      // (another service, an unattributed tool) is rejected, so a run never
-      // writes outside the configured test fixtures; the grader reports it.
-      // On rows that name the approved tool, a different tool (for example the
-      // workspace bot instead of a personal account) is rejected too.
-      const ownTool =
-        ownIntegration(testCase, approval.integration) &&
-        (!testCase.approvedTool || testCase.approvedTool.test(approval.name));
-      const choice = ownTool ? decision : "reject";
-      const recorded = new Set(
-        attempts
-          .filter((attempt) => attempt.approvalId === approval.approvalId)
-          .map((attempt) => `${attempt.key}:${attempt.status}`),
-      );
-      const record = (key: ApprovalAttempt["key"], error?: unknown) => {
-        const status = error === undefined ? 200 : httpStatus(error);
-        // A failure that repeats on every poll is recorded once.
-        if (recorded.has(`${key}:${status}`)) return;
-        recorded.add(`${key}:${status}`);
-        attempts.push({
-          approvalId: approval.approvalId,
-          tool: approval.name,
-          key,
-          decision: choice,
-          status,
-          ...(error instanceof HttpFailure
-            ? { detail: error.body.slice(0, 300), ...errorCode(error.body) }
-            : {}),
-        });
-      };
-      // Owner-only rows: a workspace key tries first and must be refused.
-      if (
-        testCase.ownerOnlyApproval &&
-        choice === "approve" &&
-        !workspaceTried.has(approval.approvalId)
-      ) {
-        workspaceTried.add(approval.approvalId);
-        if (!workspaceApprovalKey)
-          attempts.push({
-            approvalId: approval.approvalId,
-            tool: approval.name,
-            key: "workspace",
-            decision: choice,
-            status: 0,
-          });
-        else {
-          try {
-            await workspaceApprovalKey.decideApproval(
-              workspaceId,
-              sessionId,
-              approval.approvalId,
-              choice,
-            );
-            record("workspace");
-            decided.add(approval.approvalId);
-            continue;
-          } catch (error) {
-            record("workspace", error);
-          }
-        }
-      }
-      try {
-        await api.decideApproval(workspaceId, sessionId, approval.approvalId, choice);
-        record("main");
-        decided.add(approval.approvalId);
-      } catch (error) {
-        record("main", error);
-        const status = httpStatus(error);
-        // Already decided (409) counts as done. A 403 won't change on retry:
-        // the main key may not decide this approval (for a personal
-        // connection's write, it isn't the owner's); the grader reports it.
-        if (status === 409 || status === 403) decided.add(approval.approvalId);
-        else console.warn(`approval ${approval.approvalId} failed, will retry: ${String(error)}`);
-        if (status === 403) mainKeyRefused = true;
-      }
-    }
-    // Nobody else will answer that approval: stop now rather than at the deadline.
-    if (mainKeyRefused) break;
-
-    const snapshot = await api.session(workspaceId, sessionId);
-    // The model provider has no capacity (for example a subscription quota):
-    // not the agent's fault, and waiting out the deadline only burns time.
-    if (snapshot.status === "waiting_capacity") {
-      capacitySince ??= Date.now();
-      if (Date.now() - capacitySince >= CAPACITY_GIVE_UP_MS) break;
-    } else capacitySince = null;
-    if (snapshot.status === "requires_action") {
-      try {
-        for (const request of await api.pendingHumanInput(workspaceId, sessionId)) {
-          if (decided.has(request.id)) continue;
-          try {
-            await api.skipHumanInput(workspaceId, sessionId, request.id);
-            decided.add(request.id);
-          } catch (error) {
-            // Already answered (409) counts as done; anything else retries next poll.
-            if (error instanceof HttpFailure && error.status === 409) decided.add(request.id);
-            else throw error;
-          }
-        }
-      } catch (error) {
-        console.warn(`human input handling failed: ${String(error)}`);
-      }
-    }
-    const ended = events.some((event) => /^turn\.(completed|failed|cancelled)$/.test(event.type));
-    // The agent may end a turn with a short wait_for_input (for example to
-    // retry after a rate limit); its wake starts another turn, so the chat is
-    // not done until shortly after that deadline. A long wait is the agent
-    // waiting for the person (say, to connect an app): the chat is done.
-    const inputWait = snapshot.inputWait as { deadlineAt?: string } | null | undefined;
-    const wakeAt = inputWait?.deadlineAt ? Date.parse(inputWait.deadlineAt) : Number.NaN;
-    const awaitingWake =
-      Number.isFinite(wakeAt) &&
-      wakeAt - Date.now() <= SHORT_WAKE_MS &&
-      Date.now() < wakeAt + WAKE_GRACE_MS;
-    const resting =
-      !awaitingWake &&
-      !snapshot.activeTurnId &&
-      !["running", "queued", "requires_action"].includes(snapshot.status);
-    if (ended && resting && page.events.length === 0) {
-      stableIdlePolls += 1;
-      if (stableIdlePolls >= 2) return { events, timedOut: false, complete, attempts };
-    } else stableIdlePolls = 0;
-  }
-  // Stop the chat so it can't keep spending or write after the service check.
-  try {
-    await api.cancelSession(workspaceId, sessionId, DEADLINE_REASON);
-  } catch (error) {
-    console.warn(`cancel ${sessionId} failed: ${String(error)}`);
-  }
-  return { events, timedOut: true, complete, attempts };
-}
-
-/** The harness stopped this chat at the run deadline (its cancel left a reason in the events). */
-export function stoppedAtDeadline(events: readonly SessionEvent[]): boolean {
-  return events.some(
-    (event) =>
-      (event.type === "turn.cancelled" || event.type === "session.status.changed") &&
-      (event.payload as { reason?: string } | null)?.reason === DEADLINE_REASON,
-  );
-}
-
-/** The chat's last status change before the harness stopped it was waiting for model capacity. */
-export function stalledOnCapacity(events: readonly SessionEvent[]): boolean {
-  const statuses = events
-    .filter((event) => event.type === "session.status.changed")
-    .map((event) => (event.payload as { status?: string; reason?: string } | null) ?? {})
-    .filter((payload) => payload.reason !== DEADLINE_REASON);
-  return statuses.at(-1)?.status === "waiting_capacity";
-}
-
-type GradedFields = Pick<
-  RunRecord,
-  "grade" | "toolsUsed" | "cards" | "approvals" | "finalAnswerExcerpt" | "usage"
->;
-
-/** Grades one finished chat from its events; shared by `run` and `regrade`. */
-export function gradeEvents(
-  testCase: EvalCase,
-  events: SessionEvent[],
-  timedOut: boolean,
-  verification: Verification | null,
-  receiptsFile: string,
-  complete = true,
-  attempts: readonly ApprovalAttempt[] = [],
-): GradedFields {
-  mkdirSync(join(receiptsFile, ".."), { recursive: true });
-  const receipts = parseReceipts(events);
-  writeFileSync(receiptsFile, JSON.stringify(receipts, null, 2));
-  // A run still going at the deadline is the agent's verdict (looping or
-  // stalled), not the harness's; an event history cut short is the harness's.
-  // The main key couldn't decide an approval (the harness stopped the chat):
-  // a setup problem, not the agent's verdict.
-  const refused = attempts.find((attempt) => attempt.key === "main" && attempt.status === 403);
-  let grade: Grade = !complete
-    ? {
-        pass: false,
-        category: "harness_error",
-        reasons: ["session events were cut short or trimmed"],
-      }
-    : refused
-      ? {
-          pass: false,
-          category: "harness_error",
-          reasons: [
-            `the main key may not decide approvals here (403${refused.detail ? `: ${refused.detail.slice(0, 120)}` : ""}); for a personal connection it must be the owner's key`,
-          ],
-        }
-      : timedOut && stalledOnCapacity(events)
-        ? {
-            pass: false,
-            category: "harness_error",
-            reasons: ["no model capacity (provider quota or capacity); not a product verdict"],
-          }
-        : timedOut
-          ? {
-              pass: false,
-              category: "timeout",
-              reasons: ["agent still active at the run deadline"],
-            }
-          : gradeCase(testCase, receipts, verification, attempts);
-  if (
-    !timedOut &&
-    receipts.tools.length === 0 &&
-    receipts.finalAnswer === "" &&
-    receipts.cards.length === 0
-  ) {
-    grade = {
-      pass: false,
-      category: "harness_error",
-      reasons: ["no answer and no tool calls", ...grade.reasons],
-    };
-  }
-  return {
-    grade,
-    toolsUsed: receipts.tools.map((tool) => `${tool.effectiveName}${tool.errored ? "!" : ""}`),
-    cards: receipts.cards.map((card) => card.capabilityName ?? card.capabilityId ?? "?"),
-    approvals: receipts.approvals.map(
-      (approval) => `${approval.name}:${approval.decision ?? "pending"}`,
-    ),
-    finalAnswerExcerpt: receipts.finalAnswer.slice(0, 600),
-    usage: receipts.usage,
-  };
-}
-
-async function runJob(api: OpengeniApi, job: Job, outDir: string): Promise<RunRecord> {
-  const { testCase, cell, repeat } = job;
-  const marker = runMarker();
-  const workspaceId =
-    (testCase.workspace ??
-      (testCase.kind === "not_connected" || testCase.kind === "clarify"
-        ? "empty"
-        : "connected")) === "empty"
-      ? env("OPENGENI_EVAL_EMPTY_WORKSPACE_ID")
-      : env("OPENGENI_EVAL_CONNECTED_WORKSPACE_ID");
-  const appUrl = (process.env.OPENGENI_EVAL_APP_URL ?? api.baseUrl).replace(/\/+$/, "");
-  const started = Date.now();
-  const base: Omit<
-    RunRecord,
-    | "grade"
-    | "verification"
-    | "toolsUsed"
-    | "cards"
-    | "approvals"
-    | "finalAnswerExcerpt"
-    | "usage"
-    | "error"
-    | "finishedAt"
-    | "durationMs"
-  > = {
-    runId: marker,
-    caseId: testCase.id,
-    integration: testCase.integration,
-    kind: testCase.kind,
-    model: cell.model,
-    effort: cell.effort,
-    repeat,
-    workspaceId,
-    sessionId: null,
-    chatUrl: null,
-    startedAt: new Date(started).toISOString(),
-  };
-  const emptyUsage = {
-    inputTokens: 0,
-    cachedTokens: 0,
-    outputTokens: 0,
-    costMicros: null,
-    unpricedTurns: 0,
-  };
-  try {
-    const session = await api.createSession(workspaceId, {
-      initialMessage: testCase.prompt.replaceAll("{RUN}", marker),
-      model: cell.model,
-      reasoningEffort: cell.effort,
-      title: `eval ${testCase.id} ${cell.model}@${cell.effort} #${repeat} ${marker}`,
-      idempotencyKey: `integration-eval-${marker}`,
-      metadata: {
-        integrationEval: {
-          caseId: testCase.id,
-          model: cell.model,
-          effort: cell.effort,
-          repeat,
-          marker,
-        },
-      },
-    });
-    base.sessionId = session.id;
-    base.chatUrl = `${appUrl}/workspaces/${workspaceId}/sessions/${session.id}`;
-    const { events, timedOut, complete, attempts } = await driveSession(
-      api,
-      workspaceId,
-      session.id,
-      testCase,
-    );
-    const verification = testCase.kind === "write" ? await verify(testCase.verify, marker) : null;
-    const graded = gradeEvents(
-      testCase,
-      events,
-      timedOut,
-      verification,
-      join(outDir, "receipts", `${marker}.json`),
-      complete,
-      attempts,
-    );
-    const finished = Date.now();
-    return {
-      ...base,
-      finishedAt: new Date(finished).toISOString(),
-      durationMs: finished - started,
-      verification,
-      ...graded,
-      error: null,
-      approvalAttempts: attempts,
-    };
-  } catch (error) {
-    const finished = Date.now();
-    return {
-      ...base,
-      finishedAt: new Date(finished).toISOString(),
-      durationMs: finished - started,
-      grade: { pass: false, category: "harness_error", reasons: ["run failed before grading"] },
-      verification: null,
-      toolsUsed: [],
-      cards: [],
-      approvals: [],
-      finalAnswerExcerpt: "",
-      usage: emptyUsage,
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
-}
+const RUN_FLAGS = new Set(
+  "out cells cases repeats concurrency skip-integrations include integration-concurrency rerun failed-only budget-usd dry-run".split(
+    " ",
+  ),
+);
 
 async function runAll(flags: Map<string, string>) {
+  // A misspelled --budget-usd must not start an unlimited run.
+  const unknown = [...flags.keys()].filter((flag) => !RUN_FLAGS.has(flag));
+  if (unknown.length > 0)
+    throw new Error(`unknown option --${unknown.join(", --")} (write values as "--name value")`);
+  const limit = parseBudget(flags.get("budget-usd"));
   const outDir =
     flags.get("out") ??
     join("integration-eval-results", new Date().toISOString().replace(/[:.]/g, "-"));
+  if (flags.get("dry-run") === "true") return runLocked(flags, outDir, limit);
   mkdirSync(outDir, { recursive: true });
+  const release = lockDirectory(outDir);
+  try {
+    await runLocked(flags, outDir, limit);
+  } finally {
+    release();
+  }
+}
+
+async function runLocked(flags: Map<string, string>, outDir: string, limit: number | null) {
   const resultsFile = join(outDir, "results.jsonl");
   const api = await new OpengeniApi(env("OPENGENI_EVAL_API_URL"), authFromEnv()).init();
-  await initApprovalKeys(env("OPENGENI_EVAL_API_URL"));
   await applyDefaultWorkspaces(async (workspaceId) => {
     try {
       await api.call("GET", `/v1/workspaces/${workspaceId}`, undefined, 1);
@@ -664,7 +305,7 @@ async function runAll(flags: Map<string, string>) {
         (flags.get("failed-only") !== "true" || !record.grade.pass),
     );
     jobs = previous.flatMap((record) => {
-      const testCase = CASES.find((item) => item.id === record.caseId);
+      const testCase = CASES.find((item) => item.id === record.caseId && !item.unsupported);
       return testCase
         ? [
             {
@@ -711,25 +352,35 @@ async function runAll(flags: Map<string, string>) {
     `${pending.length} runs to do (${jobs.length - pending.length} already recorded) -> ${resultsFile}`,
   );
   if (flags.get("dry-run") === "true") {
-    for (const job of pending)
-      console.log(`${job.testCase.id} ${job.cell.model}@${job.cell.effort} #${job.repeat}`);
+    for (const job of pending) {
+      const missing = missingNeeds(job.testCase);
+      console.log(
+        `${job.testCase.id} ${job.cell.model}@${job.cell.effort} #${job.repeat}${missing.length > 0 ? ` (needs ${missing.join(", ")})` : ""}`,
+      );
+    }
     return;
   }
+  checkWorkspaces(pending);
+  const left = unfinishedRuns(outDir);
+  if (left.length > 0)
+    console.warn(
+      `${left.length} earlier runs were cut off, left something behind or have no known cost; run \`cleanup --out ${outDir}\``,
+    );
+  const workspaceKey = await workspaceApprovalKey(api.baseUrl);
+  const budget = new Budget(limit, outDir);
 
   const concurrency = countFlag(flags.get("concurrency"), 4);
   // `--integration-concurrency slack=1,linear=2` caps parallel chats that
   // reach one service (its API rate limits), apart from not_connected rows.
-  // Sentry's service check isn't scoped to a run marker, so its rows run one at a time.
-  const caps = new Map<string, number>([
-    ["sentry", 1],
-    ...(flags.get("integration-concurrency") ?? "")
+  const caps = new Map<string, number>(
+    (flags.get("integration-concurrency") ?? "")
       .split(",")
       .filter(Boolean)
       .map((part) => {
-        const [name = "", limit = "1"] = part.split("=");
-        return [name, countFlag(limit, 1)] as const;
+        const [name = "", cap = "1"] = part.split("=");
+        return [name, countFlag(cap, 1)] as const;
       }),
-  ]);
+  );
   const running = new Map<string, number>();
   const capped = (job: Job) =>
     job.testCase.kind === "not_connected" || job.testCase.kind === "clarify"
@@ -738,16 +389,27 @@ async function runAll(flags: Map<string, string>) {
   const takeNext = (): Job | undefined => {
     const index = pending.findIndex((job) => {
       const key = capped(job);
-      const limit = key ? caps.get(key) : undefined;
-      return limit === undefined || (running.get(key!) ?? 0) < limit;
+      const cap = key ? caps.get(key) : undefined;
+      return cap === undefined || (running.get(key!) ?? 0) < cap;
     });
     return index >= 0 ? pending.splice(index, 1)[0] : undefined;
   };
   const total = pending.length;
   let finished = 0;
+  // Checked before every start, with nothing awaited in between, so no worker
+  // starts a chat after another has recorded the spend that ends the run.
+  let stopped: string | null = null;
+  const interrupt = () => {
+    if (stopped === "interrupted") process.exit(130);
+    stopped = "interrupted";
+    console.warn("stopping once the running chats finish; press Ctrl-C again to leave them");
+  };
+  process.on("SIGINT", interrupt);
   await Promise.all(
     Array.from({ length: concurrency }, async () => {
       while (pending.length > 0) {
+        stopped ??= budget.stop();
+        if (stopped) return;
         const job = takeNext();
         if (!job) {
           await sleep(1_000);
@@ -757,38 +419,102 @@ async function runAll(flags: Map<string, string>) {
         if (key) running.set(key, (running.get(key) ?? 0) + 1);
         let record: RunRecord;
         try {
-          record = await runJob(api, job, outDir);
+          record = await runJob(
+            {
+              api,
+              outDir,
+              workspaceKey,
+              workspaceFor: (testCase) => env(workspaceVariable(testCase)),
+            },
+            job,
+          );
         } finally {
           if (key) running.set(key, (running.get(key) ?? 1) - 1);
         }
         appendFileSync(resultsFile, `${JSON.stringify(record)}\n`);
+        budget.add(record);
         finished += 1;
         const verdict = record.grade.pass ? "PASS" : `FAIL ${record.grade.category}`;
         console.log(
           `[${finished}/${total}] ${verdict} ${record.caseId} ${record.model}@${record.effort} #${record.repeat} ${record.chatUrl ?? record.error ?? ""}`,
         );
+        if (record.cleanup && !record.cleanup.ok)
+          console.warn(`cleanup of ${record.runId} failed: ${record.cleanup.detail}`);
       }
     }),
   );
+  process.off("SIGINT", interrupt);
+  if (stopped && pending.length > 0)
+    console.log(`stopped: ${stopped}; ${pending.length} runs were not started`);
+  console.log(budget.describe());
   writeReport(outDir);
+}
+
+/**
+ * Finishes runs a crash cut off, and those whose cleanup failed or whose cost
+ * is unknown: stops the chat, removes the run's object and settles its cost.
+ */
+async function cleanupAll(flags: Map<string, string>) {
+  const outDir = flags.get("out") ?? env("OPENGENI_EVAL_OUT");
+  const release = lockDirectory(outDir);
+  try {
+    const runs = unfinishedRuns(outDir);
+    const api = await new OpengeniApi(env("OPENGENI_EVAL_API_URL"), authFromEnv()).init();
+    let failed = 0;
+    for (const run of runs) {
+      const { ok, detail, charge } = await cleanupRun(api, outDir, run);
+      if (!ok) failed += 1;
+      const cost =
+        charge.micros === null
+          ? `cost unknown: ${charge.reason}`
+          : `cost $${(charge.micros / 1e6).toFixed(4)}`;
+      console.log(
+        `${ok ? "OK" : "FAIL"} ${run.start.runId} ${run.start.caseId} ${detail} (${cost})`,
+      );
+    }
+    console.log(`${runs.length} runs to clean up; ${failed} still need attention`);
+    writeReport(outDir);
+    if (failed > 0) process.exitCode = 1;
+  } finally {
+    release();
+  }
 }
 
 /**
  * Regrades every recorded chat from its session events with the current
  * catalogue and grader, without new chats. Write rows keep the verification
- * they had; runs that failed before grading are left as they were.
+ * they had; runs that failed before grading are left as they were, and so are
+ * earlier attempts, whose cost still counts.
  */
 async function regradeAll(flags: Map<string, string>) {
   const outDir = flags.get("out") ?? env("OPENGENI_EVAL_OUT");
+  const release = lockDirectory(outDir);
+  try {
+    await regradeLocked(outDir);
+  } finally {
+    release();
+  }
+}
+
+async function regradeLocked(outDir: string) {
   const resultsFile = join(outDir, "results.jsonl");
   const api = await new OpengeniApi(env("OPENGENI_EVAL_API_URL"), authFromEnv()).init();
-  const updated: RunRecord[] = [];
+  const lines = readLines<RunRecord>(resultsFile);
+  const latest = new Set(latestRecords(lines.flatMap(({ value }) => (value ? [value] : []))));
+  const updated: string[] = [];
   let changed = 0;
-  for (const record of latestRecords(readRecords(resultsFile))) {
-    const testCase = CASES.find((item) => item.id === record.caseId);
+  for (const { raw, value: record } of lines) {
+    const testCase = record && CASES.find((item) => item.id === record.caseId);
     // A run that failed mid-drive still has a chat to grade if it got a session.
-    if (!testCase || !record.sessionId) {
-      updated.push(record);
+    // A write checked while its chat may still have been writing has no
+    // verification to grade by.
+    if (
+      !record?.sessionId ||
+      !testCase ||
+      !latest.has(record) ||
+      (record.kind === "write" && record.grade.reasons.includes(NOT_STOPPED))
+    ) {
+      updated.push(raw);
       continue;
     }
     try {
@@ -815,18 +541,29 @@ async function regradeAll(flags: Map<string, string>) {
         complete,
         record.approvalAttempts ?? [],
       );
+      const settled = isSettled(await api.session(record.workspaceId, record.sessionId));
+      const charge = settled
+        ? chargeOf(events, parseReceipts(events).usage, "settled", complete)
+        : record.charge;
       if (graded.grade.pass !== record.grade.pass) changed += 1;
-      updated.push({ ...record, ...graded, error: graded.grade.pass ? null : record.error });
+      updated.push(
+        JSON.stringify({
+          ...record,
+          ...graded,
+          error: graded.grade.pass ? null : record.error,
+          ...(charge ? { charge } : {}),
+        }),
+      );
     } catch (error) {
       console.warn(`regrade ${record.runId} failed: ${String(error)}`);
-      updated.push(record);
+      updated.push(raw);
     }
   }
   // Write beside the file, then rename, so an interrupted regrade can't truncate it.
   const temporary = `${resultsFile}.tmp`;
-  writeFileSync(temporary, updated.map((record) => `${JSON.stringify(record)}\n`).join(""));
+  writeFileSync(temporary, updated.map((line) => `${line}\n`).join(""));
   renameSync(temporary, resultsFile);
-  console.log(`regraded ${updated.length} runs; ${changed} changed verdict`);
+  console.log(`regraded ${latest.size} runs; ${changed} changed verdict`);
   writeReport(outDir);
 }
 
@@ -856,6 +593,9 @@ export function wilson(pass: number, total: number): [number, number] {
   ];
 }
 
+const cleanupText = (cleanup: RunRecord["cleanup"] | null) =>
+  cleanup ? `${cleanup.ok ? "ok" : "failed"}: ${cleanup.detail}` : "";
+
 const csv = (value: unknown) => {
   const text = String(value ?? "");
   return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
@@ -863,6 +603,9 @@ const csv = (value: unknown) => {
 
 export function writeReport(outDir: string) {
   const records = latestRecords(readRecords(join(outDir, "results.jsonl")));
+  // A later `cleanup` outcome counts over the one in the record.
+  const ledger = new Map(readLedger(outDir, false).map((run) => [run.start.runId, run]));
+  const cleanupOf = (record: RunRecord) => ledger.get(record.runId)?.cleanup ?? record.cleanup;
   const groups = new Map<string, RunRecord[]>();
   for (const record of records) {
     const key = `${record.integration}|${record.model}|${record.effort}`;
@@ -931,6 +674,7 @@ export function writeReport(outDir: string) {
     "cost_usd",
     "chat",
     "error",
+    "cleanup",
   ];
   const runRows = records.map((record) => [
     record.caseId,
@@ -955,6 +699,7 @@ export function writeReport(outDir: string) {
       : (record.usage.costMicros / 1e6).toFixed(4),
     record.chatUrl ?? "",
     record.error ?? "",
+    cleanupText(cleanupOf(record)),
   ]);
   writeFileSync(
     join(outDir, "runs.csv"),
@@ -991,6 +736,28 @@ export function writeReport(outDir: string) {
   lines.push("", "Failures by category:", "");
   for (const [category, count] of [...byCategory.entries()].sort((a, b) => b[1] - a[1]))
     lines.push(`- ${category}: ${count}`);
+  // Every attempt counts here, not only the newest per job: each had its own object.
+  const recorded = new Map(
+    readRecords(join(outDir, "results.jsonl")).map((record) => [record.runId, record]),
+  );
+  const uncleaned = [...recorded.values()].filter((record) => cleanupOf(record)?.ok === false);
+  const cutOff = [...ledger.values()].filter(
+    (run) => !recorded.has(run.start.runId) && run.cleanup?.ok !== true,
+  );
+  if (uncleaned.length + cutOff.length > 0) {
+    lines.push(
+      "",
+      `Left behind (${uncleaned.length} failed cleanups, ${cutOff.length} runs without a record); run \`cleanup --out DIR\`:`,
+      "",
+      ...uncleaned.map(
+        (record) => `- ${record.runId} ${record.caseId}: ${cleanupOf(record)!.detail}`,
+      ),
+      ...cutOff.map(
+        (run) =>
+          `- ${run.start.runId} ${run.start.caseId}: ${run.cleanup?.detail ?? "started, never recorded"}`,
+      ),
+    );
+  }
   writeFileSync(join(outDir, "summary.md"), `${lines.join("\n")}\n`);
   console.log(`wrote matrix.csv, runs.csv and summary.md in ${outDir}`);
 }
@@ -999,9 +766,12 @@ async function main() {
   const { command, flags } = args(process.argv.slice(2));
   if (command === "list") {
     const include = (flags.get("include") ?? "").split(",").filter(Boolean);
-    for (const testCase of selectCases(flags.get("cases") ?? "all", [], include)) {
+    const selector = flags.get("cases") ?? "all";
+    for (const testCase of selectCases(selector, [], include)) {
       console.log(`${testCase.id}\t${testCase.kind}${testCase.core ? "\tcore" : ""}`);
     }
+    for (const testCase of selectCases(selector, [], include, true))
+      console.log(`${testCase.id}\tnot run: ${testCase.unsupported}`);
     return;
   }
   if (command === "models") {
@@ -1011,6 +781,7 @@ async function main() {
     return;
   }
   if (command === "run") return runAll(flags);
+  if (command === "cleanup") return cleanupAll(flags);
   if (command === "regrade") return regradeAll(flags);
   if (command === "report") return writeReport(flags.get("out") ?? env("OPENGENI_EVAL_OUT"));
   console.log(readFileSync(new URL(import.meta.url), "utf8").split("*/")[0]);

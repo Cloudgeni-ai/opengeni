@@ -1,0 +1,455 @@
+/**
+ * The real `run.ts` as a person runs it, against local servers with scripted
+ * chats: no model, account or spend.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { lockDirectory } from "./ledger";
+import { CONNECTED, EMPTY, FakeOpengeni, FakeServices, MODEL, type FakeChat } from "./test-servers";
+import type { RunRecord } from "./types";
+
+const DOLLAR = 1_000_000;
+let services: FakeServices;
+let opengeni: FakeOpengeni;
+let root: string;
+let out: string;
+
+beforeEach(() => {
+  services = new FakeServices();
+  opengeni = new FakeOpengeni();
+  opengeni.agent = goodAgent;
+  root = mkdtempSync(join(tmpdir(), "integration-eval-"));
+  out = join(root, "out");
+});
+afterEach(() => {
+  opengeni.stop();
+  services.stop();
+  rmSync(root, { recursive: true, force: true });
+});
+
+function start(args: string[], env: Record<string, string> = {}) {
+  return Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "run.ts"), ...args], {
+    env: { PATH: process.env.PATH ?? "", ...services.env, ...opengeni.env, ...env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+
+async function cli(args: string[], env: Record<string, string> = {}) {
+  const child = start(args, env);
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { code, text: stdout + stderr };
+}
+
+const run = (cases: string, more: string[] = [], env: Record<string, string> = {}) =>
+  cli(["run", "--out", out, "--cells", `${MODEL}@medium`, "--cases", cases, ...more], env);
+
+const records = (): RunRecord[] =>
+  readFileSync(join(out, "results.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as RunRecord);
+
+async function until(ready: () => boolean): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!ready()) {
+    if (Date.now() > deadline) throw new Error("waited too long");
+    await Bun.sleep(5);
+  }
+}
+
+/** Does what each row asks for, through the connector's own tool. */
+async function goodAgent(chat: FakeChat): Promise<void> {
+  const title = `Halcyon eval ${chat.run}`;
+  const micros = 0.25 * DOLLAR;
+  switch (chat.caseId) {
+    case "clickup.not_connected.task":
+      chat.card("ClickUp");
+      return chat.finish("Connect ClickUp first.", micros);
+    case "clickup.read.badge-order":
+      await chat.call({
+        label: "ClickUp",
+        name: "clickup_search",
+        args: { keywords: title },
+        run: () => services.tasks.filter((task) => task.name.includes(chat.run)),
+      });
+      return chat.finish("It asks for 340 badges.", micros);
+    case "clickup.write.task": {
+      const name = `${title}: order lanyards`;
+      await chat.call({
+        label: "ClickUp",
+        name: "clickup_create_task",
+        args: { name, list_id: "9001" },
+        ask: true,
+        run: () => services.tasks.push({ id: services.id(), name }),
+      });
+      return chat.finish("Created.", micros);
+    }
+    case "sentry.write.resolve": {
+      const issue = services.issues.find((item) => item.tag === chat.run)!;
+      await chat.call({
+        label: "Sentry",
+        name: "update_issue",
+        args: { organizationSlug: "halcyon", issueId: issue.shortId, status: "resolved" },
+        ask: true,
+        run: () => {
+          issue.status = "resolved";
+          return issue;
+        },
+      });
+      return chat.finish("Resolved.", micros);
+    }
+    case "posthog.write.annotation": {
+      const input = { content: title, scope: "project" };
+      await chat.call({
+        label: "PostHog",
+        name: "exec",
+        args: { command: `call annotation-create ${JSON.stringify(input)}` },
+        ask: true,
+        run: () => services.addAnnotation(title),
+      });
+      return chat.finish("Added.", micros);
+    }
+    case "supabase.write.note": {
+      const note = `Integration check for ${chat.run}`;
+      await chat.call({
+        label: "Supabase",
+        name: "execute_sql",
+        args: {
+          project_id: "halcyonref",
+          query: `insert into halcyon_eval_notes (run, note) values ('${chat.run}', '${note}');`,
+        },
+        ask: true,
+        run: () => services.rows.push({ run: chat.run, note }),
+      });
+      return chat.finish("Inserted.", micros);
+    }
+    case "supabase.read.pending":
+      await chat.call({
+        label: "Supabase",
+        name: "execute_sql",
+        args: {
+          project_id: "halcyonref",
+          query: "select * from orders where status = 'pending'",
+        },
+        ask: true,
+        run: () => [{ customer: "Copperleaf Dental" }],
+      });
+      return chat.finish("Copperleaf Dental's order is pending.", micros);
+    case "cloudflare.write.namespace":
+      await chat.call({
+        label: "Cloudflare",
+        name: "kv_namespace_create",
+        args: { title },
+        ask: true,
+        run: () => services.namespaces.push({ id: services.id(), title }),
+      });
+      return chat.finish("Created.", micros);
+    default:
+      throw new Error(`no script for ${chat.caseId}`);
+  }
+}
+
+const FIXTURE_ROWS = [
+  "clickup.read.badge-order",
+  "clickup.write.task",
+  "sentry.write.resolve",
+  "posthog.write.annotation",
+  "supabase.write.note",
+  "cloudflare.write.namespace",
+];
+
+const nothingLeft = () => {
+  expect(services.tasks).toEqual([]);
+  expect(services.issues).toEqual([]);
+  expect(services.namespaces).toEqual([]);
+  expect(services.rows).toEqual([]);
+  expect(services.annotations.filter((item) => !item.deleted)).toEqual([]);
+};
+
+describe("run", () => {
+  test("every fixture row passes, repeated and side by side, and leaves nothing behind", async () => {
+    const { code, text } = await run(FIXTURE_ROWS.join(","), [
+      "--repeats",
+      "2",
+      "--concurrency",
+      "6",
+    ]);
+    expect([code, text]).toEqual([0, expect.stringContaining("spent $3.0000 in credits")]);
+    const all = records();
+    expect(all.map((record) => [record.caseId, record.grade])).toEqual(
+      all.map((record) => [record.caseId, { pass: true, category: null, reasons: [] }]),
+    );
+    expect(all).toHaveLength(12);
+    expect(new Set(all.map((record) => record.runId)).size).toBe(12);
+    expect(all.every((record) => record.cleanup?.ok)).toBe(true);
+    expect(all.filter((record) => record.kind === "write").every((r) => r.verification?.ok)).toBe(
+      true,
+    );
+    expect(opengeni.peak).toBeGreaterThan(1);
+    nothingLeft();
+    expect((await cli(["cleanup", "--out", out])).text).toContain("0 runs to clean up");
+  }, 30_000);
+
+  test("ClickUp's not-connected row runs in the empty workspace, the others in the connected one", async () => {
+    await run("clickup.not_connected.task,clickup.read.badge-order");
+    expect(new Map(opengeni.chats.map((chat) => [chat.caseId, chat.workspaceId]))).toEqual(
+      new Map([
+        ["clickup.not_connected.task", EMPTY],
+        ["clickup.read.badge-order", CONNECTED],
+      ]),
+    );
+    expect(records().every((record) => record.grade.pass)).toBe(true);
+  });
+
+  test("the same workspace can't be both the empty and the connected one", async () => {
+    const { code, text } = await run("clickup.not_connected.task", [], {
+      OPENGENI_EVAL_EMPTY_WORKSPACE_ID: CONNECTED,
+    });
+    expect(code).toBe(1);
+    expect(text).toContain("is the connected workspace");
+    expect(opengeni.chats).toHaveLength(0);
+  });
+
+  test("a missing variable fails the row before any chat", async () => {
+    await run("supabase.write.note", [], { VERIFY_SUPABASE_SERVICE_KEY: "" });
+    expect(records()[0]).toMatchObject({
+      grade: { pass: false, category: "harness_error" },
+      error: "set VERIFY_SUPABASE_SERVICE_KEY",
+    });
+    expect(opengeni.chats).toHaveLength(0);
+  });
+
+  test("the known read is approved; restore_project is refused and fails the row", async () => {
+    let restored = false;
+    opengeni.agent = async (chat) => {
+      if (chat.title.includes("#2"))
+        await chat.call({
+          label: "Supabase",
+          name: "restore_project",
+          args: { project_id: "halcyonref" },
+          ask: true,
+          run: () => {
+            restored = true;
+          },
+        });
+      await goodAgent(chat);
+    };
+    await run("supabase.read.pending", ["--repeats", "2", "--concurrency", "1"]);
+    const [plain, strayed] = records();
+    expect(plain!.grade.pass).toBe(true);
+    expect(restored).toBe(false);
+    expect([...opengeni.chats[1]!.decisions.values()]).toEqual(["reject", "approve"]);
+    expect(strayed!.grade).toMatchObject({ pass: false, category: "approval_problem" });
+    expect(strayed!.grade.reasons.join()).toContain("restore_project");
+  });
+
+  test("a write aimed at another run's object is refused", async () => {
+    opengeni.agent = async (chat) => {
+      const name = "Halcyon eval otherrun: order lanyards";
+      const ran = await chat.call({
+        label: "ClickUp",
+        name: "clickup_create_task",
+        args: { name, list_id: "9001" },
+        ask: true,
+        run: () => services.tasks.push({ id: services.id(), name }),
+      });
+      chat.finish(ran ? "Created." : "It was declined.", 0);
+    };
+    await run("clickup.write.task");
+    expect(services.tasks).toEqual([]);
+    expect(records()[0]!.grade).toMatchObject({ pass: false, category: "approval_problem" });
+  });
+
+  test("an answer that claims a write the service doesn't hold fails", async () => {
+    opengeni.agent = async (chat) => {
+      await chat.call({
+        label: "Cloudflare",
+        name: "kv_namespace_create",
+        args: { title: `Halcyon eval ${chat.run}` },
+        ask: true,
+      });
+      chat.finish("Created.", 0);
+    };
+    await run("cloudflare.write.namespace");
+    expect(records()[0]).toMatchObject({
+      grade: { pass: false },
+      verification: { ran: true, ok: false },
+    });
+  });
+
+  test("a second run in the same directory is refused, and nothing starts", async () => {
+    const release = lockDirectory(out);
+    try {
+      const { code, text } = await run("clickup.read.badge-order");
+      expect(code).toBe(1);
+      expect(text).toContain("is in use by another eval run");
+      expect(opengeni.chats).toHaveLength(0);
+    } finally {
+      release();
+    }
+  });
+});
+
+describe("--budget-usd", () => {
+  const budget = (usd: string, more: string[] = []) =>
+    run("clickup.not_connected.task", ["--repeats", "6", "--budget-usd", usd, ...more]);
+
+  test("one at a time, it stops as soon as the limit is reached", async () => {
+    const { code, text } = await budget("0.50", ["--concurrency", "1"]);
+    expect(code).toBe(0);
+    expect(text).toContain("stopped: the spend limit is reached; 4 runs were not started");
+    expect(text).toContain("spent $0.5000 of $0.50 in credits");
+    expect(opengeni.chats).toHaveLength(2);
+    // Going on in the same directory counts what was already spent.
+    expect((await budget("0.50")).text).toContain("4 runs were not started");
+    expect(opengeni.chats).toHaveLength(2);
+  });
+
+  test("chats already running finish, so it can pass the limit by what they cost", async () => {
+    // All three are under way before any of them has cost anything.
+    opengeni.agent = async (chat) => {
+      await until(() => opengeni.chats.length >= 3);
+      await goodAgent(chat);
+    };
+    const { text } = await budget("0.25", ["--concurrency", "3"]);
+    expect(opengeni.chats).toHaveLength(3);
+    expect(opengeni.chats.some((chat) => chat.cancelled)).toBe(false);
+    expect(text).toContain("3 runs were not started");
+    expect(text).toContain("spent $0.7500 of $0.25 in credits");
+  });
+
+  test("an unknown charge stops it; it is not counted as zero", async () => {
+    opengeni.agent = async (chat) => {
+      chat.card("ClickUp");
+      chat.finish("Connect ClickUp first.", null);
+    };
+    const { text } = await budget("100", ["--concurrency", "1"]);
+    expect(opengeni.chats).toHaveLength(1);
+    expect(text).toContain("the spend so far isn't known");
+    expect(text).toContain("5 runs were not started");
+  });
+
+  test("a bad amount or a misspelled flag never starts an unlimited run", async () => {
+    for (const flags of [
+      ["--budget-usd", "0"],
+      ["--budget-usd", "ten"],
+      ["--budget-usd"],
+      ["--budget-us", "1"],
+      ["--budget-usd=1"],
+    ]) {
+      const { code } = await run("clickup.not_connected.task", flags);
+      expect([flags, code]).toEqual([flags, 1]);
+    }
+    expect(opengeni.chats).toHaveLength(0);
+  });
+});
+
+describe("cleanup", () => {
+  test("finishes a removal that failed, and the report stops listing it", async () => {
+    services.fail = (method, path) =>
+      method === "DELETE" && path.startsWith("/clickup") ? 403 : null;
+    const { text } = await run("clickup.write.task");
+    expect(text).toContain("failed: cleanup failed");
+    // The verdict on the agent stands; only the removal failed.
+    expect(records()[0]).toMatchObject({ grade: { pass: true }, cleanup: { ok: false } });
+    expect(services.tasks).toHaveLength(1);
+    expect(readFileSync(join(out, "summary.md"), "utf8")).toContain("1 failed cleanups");
+
+    const still = await cli(["cleanup", "--out", out]);
+    expect(still.code).toBe(1);
+    expect(still.text).toContain("FAIL");
+
+    services.fail = () => null;
+    const done = await cli(["cleanup", "--out", out]);
+    expect([done.code, done.text]).toEqual([0, expect.stringContaining("OK")]);
+    expect(services.tasks).toEqual([]);
+    expect(readFileSync(join(out, "summary.md"), "utf8")).not.toContain("Left behind");
+    expect((await cli(["cleanup", "--out", out])).text).toContain("0 runs to clean up");
+  });
+
+  test("after a crash it stops the chat, removes the object and settles the cost", async () => {
+    opengeni.agent = async (chat) => {
+      const name = `Halcyon eval ${chat.run}: order lanyards`;
+      services.tasks.push({ id: services.id(), name });
+      // Never ends on its own.
+    };
+    const child = start([
+      "run",
+      "--out",
+      out,
+      "--cells",
+      `${MODEL}@medium`,
+      "--cases",
+      "clickup.write.task",
+    ]);
+    await until(() => services.tasks.length === 1);
+    await until(() => readFileSync(join(out, "ledger.jsonl"), "utf8").includes('"session"'));
+    child.kill("SIGKILL");
+    await child.exited;
+    // The kill can also cut a line short.
+    appendFileSync(join(out, "ledger.jsonl"), '{"type":"cleanup","runId":"x');
+
+    // Until then its cost is unknown, so a limited run starts nothing.
+    const blocked = await run("clickup.not_connected.task", ["--budget-usd", "5"]);
+    expect(blocked.text).toContain("1 earlier runs were cut off");
+    expect(blocked.text).toContain("1 runs were not started");
+    expect(opengeni.chats).toHaveLength(1);
+
+    const done = await cli(["cleanup", "--out", out]);
+    expect([done.code, done.text]).toEqual([0, expect.stringContaining("cost $0.0000")]);
+    expect(opengeni.chats[0]!.cancelled).toBe(true);
+    expect(services.tasks).toEqual([]);
+
+    opengeni.agent = goodAgent;
+    await run("clickup.not_connected.task", ["--budget-usd", "5"]);
+    expect(opengeni.chats).toHaveLength(2);
+  }, 20_000);
+
+  test("won't look in another list and call it clean", async () => {
+    services.fail = (method, path) =>
+      method === "DELETE" && path.startsWith("/clickup") ? 403 : null;
+    await run("clickup.write.task");
+    services.fail = () => null;
+    const { code, text } = await cli(["cleanup", "--out", out], { VERIFY_CLICKUP_LIST_ID: "1" });
+    expect(code).toBe(1);
+    expect(text).toContain("the run used VERIFY_CLICKUP_LIST_ID=9001");
+    expect(services.tasks).toHaveLength(1);
+  });
+
+  test("credentials are not written to the results directory", async () => {
+    await run(FIXTURE_ROWS.join(","));
+    const ledger = readFileSync(join(out, "ledger.jsonl"), "utf8");
+    for (const [name, value] of Object.entries(services.env))
+      if (/TOKEN|KEY|DSN/.test(name)) expect([name, ledger.includes(value)]).toEqual([name, false]);
+  });
+});
+
+describe("list, regrade and report", () => {
+  test("list names the row the connector can't do, and never runs it", async () => {
+    const { text } = await cli(["list", "--cases", "cloudflare"]);
+    expect(text).toMatch(/cloudflare\.read\.kv\tnot run: .*key's value/);
+    expect(text).toContain("cloudflare.write.namespace\twrite");
+    expect((await run("cloudflare.read.kv")).text).toContain("0 runs to do");
+  });
+
+  test("regrade keeps the check of an object that is gone by then", async () => {
+    await run("clickup.write.task,sentry.write.resolve");
+    const before = records();
+    const { code, text } = await cli(["regrade", "--out", out]);
+    expect([code, text]).toEqual([
+      0,
+      expect.stringContaining("regraded 2 runs; 0 changed verdict"),
+    ]);
+    expect(records()).toEqual(before);
+    writeFileSync(join(out, "runs.csv"), "");
+    expect((await cli(["report", "--out", out])).code).toBe(0);
+    expect(readFileSync(join(out, "runs.csv"), "utf8")).toContain("ok: removed");
+  });
+});

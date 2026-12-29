@@ -286,7 +286,7 @@ where they are; each could become a suite when it next needs work.
 
 | Harness | Runs through | Fits the framework |
 |---|---|---|
-| `scripts/integration-eval` | Public API, real chats | Yes: its rows are cases, its checks a grader. It approves writes on purpose, which needs a per-suite approval policy (not built yet). |
+| `scripts/integration-eval` | Public API, real chats | Yes: its rows are cases, its checks a grader. It approves writes on purpose, by its own rules (`approval-policy.ts`); this framework has no per-suite approval policy yet. |
 | `scripts/agent-behavior-eval` | In-process API and worker with a throwaway stack | Partly: its scenarios and checks fit; it runs its own stack instead of a deployment and uses a model judge. |
 | `scripts/tool-discovery-eval` | Offline replay of tool search, no chat | No: it evaluates one component, not an agent. |
 | `scripts/web-search-eval.ts` | Direct model calls | No: it compares search tools, not agents. |
@@ -296,8 +296,9 @@ where they are; each could become a suite when it next needs work.
 In the order they are likely to be needed:
 
 - **Per-suite approval policy.** Today every approval is refused. A suite that
-  checks writes needs to approve its own fixtures' writes, as the integration
-  eval does.
+  checks writes needs to approve its own fixtures' writes and nothing else.
+  The integration eval's `approval-policy.ts` does that by exact tool,
+  arguments and test target; reuse it.
 - **Model graders.** A grader that asks a model whether a finding names the
   expected defect, for suites where location is not enough. It must be
   versioned, its calls recorded with the grade, and reports across grader
