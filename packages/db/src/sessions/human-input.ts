@@ -47,6 +47,7 @@ import {
 import { parsedPersonalConnectionDelegations } from "../session-turn-mapping";
 import { lockSkillPublication } from "../skill-publication";
 import { confirmSkillHumanResponse } from "../skills";
+import { markTurnLimitedInTransaction } from "../turn-initiator";
 import type { VaultDbContext } from "../vaults";
 import {
   childRequiresActionRespondedByKindFor,
@@ -988,6 +989,8 @@ export async function acceptSessionHumanInputResponse(
     personSignedIn?: boolean;
     /** Bounded responder kind for the parent's resolution notice; derived from `respondedBy` when omitted. */
     respondedByKind?: ChildRequiresActionRespondedByKind;
+    /** The answer was sent with a limited credential, so the rest of the turn keeps its limit. */
+    limitedCredential?: boolean;
     clientEventId?: string | null;
     expireOnly?: boolean;
     /** Validated/encrypted by the API; never copied into the response event. */
@@ -1399,6 +1402,9 @@ export async function acceptSessionHumanInputResponse(
             events: [],
             workflowWakeRevision: null,
           } as const;
+        }
+        if (input.limitedCredential && !expired) {
+          await markTurnLimitedInTransaction(tx as unknown as Database, turn);
         }
         if (!expired && hasSkillReview) {
           await confirmSkillHumanResponse(tx as unknown as Database, {

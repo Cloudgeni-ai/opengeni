@@ -25,6 +25,7 @@ export {
   type EventOccurrenceForRun,
   workspaceEventOwnerOnly,
   eventProducerOwnerOnly,
+  eventProducerLimited,
   scheduledTaskRunOwnerOnly,
   eventSummariesForReader,
   getEventOccurrenceForRun,

@@ -34,7 +34,7 @@ import { withBoundSessionEventPayloads } from "../session-event-write-bounds";
 import { autoResumeGoalPausedByCapInTransaction } from "../session-goal-pacing";
 import { sessionRealtimeIsActiveInTransaction } from "../session-realtime-state";
 import { copySubscriptionAuthorityCompatInTransaction } from "../subscription-core-acceptance-authority";
-import { frozenInitiatorForCommandActor } from "../turn-initiator";
+import { contextWithLimitedCredential, frozenInitiatorForCommandActor } from "../turn-initiator";
 import {
   personalConnectionDelegationsForAgentActor,
   subscriptionCausalHumanForAgentActor,
@@ -145,6 +145,7 @@ export async function agentMessageAuthorityInTransaction(
       ...(initiator?.context.credentialRestriction === "developer_setup"
         ? { credentialRestriction: "developer_setup" }
         : {}),
+      ...contextWithLimitedCredential({}, [initiator?.context]),
       ...(connections?.connectionAuthoritySubjectId
         ? { connectionAuthoritySubjectId: connections.connectionAuthoritySubjectId }
         : {}),
@@ -681,6 +682,7 @@ export async function steerAgentSessionInTransaction(
               ...(sourceInitiator.context.credentialRestriction === "developer_setup"
                 ? { credentialRestriction: "developer_setup" }
                 : {}),
+              ...contextWithLimitedCredential({}, [sourceInitiator.context]),
               ...(inheritedConnectionAuthority.connectionAuthoritySubjectId
                 ? {
                     connectionAuthoritySubjectId:

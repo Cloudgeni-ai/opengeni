@@ -704,11 +704,14 @@ const scheduledTaskLookup = workspaceRow(
   (row) => ({
     kind: "scheduled task",
     name: row.name,
-    facts: facts(
-      ["Runs", scheduleSummary(row.schedule)],
-      ["Status", row.status === "paused" ? "Paused" : undefined],
-      ["Created", targetMoment(row.createdAt)],
-    ),
+    facts: [
+      // Shown whole: cut as a name is, five weekdays would lose their time zone.
+      ...facts(["Runs", scheduleSummary(row.schedule)]).map((fact) => ({ ...fact, text: true })),
+      ...facts(
+        ["Status", row.status === "paused" ? "Paused" : undefined],
+        ["Created", targetMoment(row.createdAt)],
+      ),
+    ],
     // As its update request names them, so an approval shows what changes.
     current: {
       values: {

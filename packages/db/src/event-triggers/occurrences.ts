@@ -9,6 +9,8 @@ import type { PrivateSubjectId } from "../private-subject";
 import * as schema from "../schema";
 import { type Database, rawRows, withWorkspaceRls } from "../database";
 import { getInboundEvents } from "./inbound-events";
+import { UUID_PATTERN } from "../column-values";
+import { turnHasLimitedCredential } from "../turn-initiator";
 
 /** Why an automation's run was skipped: another automation of its agent took the same delivery. */
 export const EVENT_DUPLICATE_AGENT_RUN_REASON = "duplicate_agent_run";
@@ -176,6 +178,36 @@ export async function eventProducerOwnerOnly(
     ),
   );
   return row ? storedEventsOwnerOnly(row.events) : false;
+}
+
+/** Whether the event run a producer key names carries an event a limited credential sent or caused. */
+export async function eventProducerLimited(
+  db: Database,
+  workspaceId: string,
+  producerKey: string | null | undefined,
+): Promise<boolean> {
+  const occurrenceId = eventOccurrenceIdFromProducerKey(producerKey);
+  if (!occurrenceId) return false;
+  const events = await withWorkspaceRls(db, workspaceId, (scoped) =>
+    rawRows<{ limited: boolean | null; turn_id: string | null }>(
+      scoped,
+      sql`select distinct delivery.limited_credential as limited,
+          case when source.kind = 'workspace' then event.data ->> 'turnId' end as turn_id
+        from scheduled_task_event_occurrences occurrence
+        join inbound_events event
+          on event.workspace_id = occurrence.workspace_id and event.id = any(occurrence.event_ids)
+        join event_sources source on source.id = event.source_id
+        left join event_deliveries delivery on delivery.id = event.delivery_id
+        where occurrence.workspace_id = ${workspaceId} and occurrence.id = ${occurrenceId}::uuid`,
+    ),
+  );
+  if (events.some((event) => event.limited === true)) return true;
+  for (const { turn_id: turnId } of events) {
+    if (turnId && UUID_PATTERN.test(turnId)) {
+      if (await turnHasLimitedCredential(db, workspaceId, turnId)) return true;
+    }
+  }
+  return false;
 }
 
 /** Whether an automation run is an event run carrying an event only its owner may see. */

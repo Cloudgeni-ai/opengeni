@@ -87,6 +87,7 @@ import {
 } from "../turn-additions";
 import {
   type FrozenTurnInitiator,
+  contextForResubmission,
   frozenInitiatorForCommandActor,
   initiatorFromStorage,
   sameTurnSender,
@@ -733,7 +734,7 @@ export async function submitHumanPromptInTransaction(
         sourceTurn.initiatorSubjectId,
         sourceTurn.initiatorContext ?? {},
       ),
-      context: sourceTurn.initiatorContext ?? {},
+      context: contextForResubmission(sourceTurn.initiatorContext ?? {}, input.actor),
     };
   } else {
     frozenInitiator =

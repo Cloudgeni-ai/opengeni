@@ -669,6 +669,11 @@ resource "azurerm_postgresql_flexible_server" "this" {
       zone,
       high_availability[0].standby_availability_zone,
     ]
+
+    postcondition {
+      condition     = var.object_storage.old_version_retention_days == null || try(var.object_storage.old_version_retention_days >= self.backup_retention_days, true)
+      error_message = "object_storage.old_version_retention_days is shorter than this database's backup retention. A database restored to its oldest point would name files that are already gone."
+    }
   }
 }
 
@@ -792,8 +797,10 @@ resource "azurerm_storage_account" "files" {
   blob_properties {
     versioning_enabled = var.object_storage.versioning_enabled
 
+    # With old_version_retention_days, the policy below moves old versions into
+    # soft delete, and this keeps them recoverable for the whole window.
     delete_retention_policy {
-      days = var.object_storage.delete_retention_days
+      days = coalesce(var.object_storage.old_version_retention_days, var.object_storage.delete_retention_days)
     }
 
     container_delete_retention_policy {
@@ -818,6 +825,32 @@ resource "azurerm_storage_container" "files" {
   name                  = var.object_storage.bucket
   storage_account_id    = azurerm_storage_account.files[0].id
   container_access_type = "private"
+}
+
+# Opt-in. Azure counts a version's age from when it was written, not from when
+# it was replaced or deleted, so a rule set to the whole window could remove an
+# old file's version the day after its deletion. The rule therefore only moves
+# versions into soft delete, and soft delete provides the window. Current blobs
+# are never matched. A storage account holds a single management policy.
+resource "azurerm_storage_management_policy" "old_versions" {
+  count              = var.object_storage.old_version_retention_days == null ? 0 : 1
+  storage_account_id = azurerm_storage_account.files[0].id
+
+  rule {
+    name    = "expire-old-versions"
+    enabled = true
+
+    filters {
+      prefix_match = ["${azurerm_storage_container.files[0].name}/"]
+      blob_types   = ["blockBlob"]
+    }
+
+    actions {
+      version {
+        delete_after_days_since_creation = 1
+      }
+    }
+  }
 }
 
 # OpenSandbox was removed, so this module no longer manages its dedicated node

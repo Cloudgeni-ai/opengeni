@@ -395,7 +395,9 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
   const prepareCalls = props.prepareCalls ?? !props.beforeCall;
   const value = useMemo(
     () => ({
-      sessionId: target?.ringing ? null : (target?.sessionId ?? null),
+      // A failed call is over, so its chat is not on a call: the call button
+      // is the ordinary one and the pill says why (a chat on a call hides it).
+      sessionId: target?.ringing || phase === "failed" ? null : (target?.sessionId ?? null),
       live: Boolean(target && !target.ringing && nativeCallPhaseLive(phase)),
       callSession,
       callFromOutside,

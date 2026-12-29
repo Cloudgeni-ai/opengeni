@@ -15,6 +15,7 @@ import {
   UpdateEventSourceRequest,
 } from "@opengeni/contracts";
 import {
+  callerHasLimitedCredential,
   createEventSourceForViewer,
   deleteEventSourceForViewer,
   eventSourceAccess,
@@ -136,7 +137,10 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
       // An API caller that sets or receives a webhook's secret, or names the
       // URL a workspace MCP source listens to, makes its deliveries API use.
       ...(request.kind === "webhook" || (request.kind === "mcp" && request.url !== undefined)
-        ? { billingOrigin: await resolveTurnBillingOrigin(db, { grant }) }
+        ? {
+            billingOrigin: await resolveTurnBillingOrigin(db, { grant }),
+            limitedCredential: await callerHasLimitedCredential(db, grant),
+          }
         : {}),
     });
     c.header("cache-control", "private, no-store");
@@ -183,7 +187,10 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
       // An API caller pasting a secret, or a format (how deliveries are
       // verified and read), makes the source's deliveries API use.
       ...(request.signingSecret !== undefined || request.format !== undefined
-        ? { billingOrigin: await resolveTurnBillingOrigin(db, { grant }) }
+        ? {
+            billingOrigin: await resolveTurnBillingOrigin(db, { grant }),
+            limitedCredential: await callerHasLimitedCredential(db, grant),
+          }
         : {}),
     });
     // A Slack source whose bot is no longer shared here reads as blocked, as
@@ -223,6 +230,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
       settings: deps.settings,
       source,
       billingOrigin: await resolveTurnBillingOrigin(db, { grant }),
+      limitedCredential: await callerHasLimitedCredential(db, grant),
     });
     c.header("cache-control", "private, no-store");
     return c.json(RotateEventSourceSecretResponse.parse(rotated));
@@ -239,7 +247,15 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
     });
     // An API caller's test makes the automations it fires API use.
     const billingOrigin = await resolveTurnBillingOrigin(db, { grant });
-    const result = await sendTestEvent({ db, viewer, source, request, billingOrigin });
+    const limitedCredential = await callerHasLimitedCredential(db, grant);
+    const result = await sendTestEvent({
+      db,
+      viewer,
+      source,
+      request,
+      billingOrigin,
+      limitedCredential,
+    });
     return c.json(SendTestEventResponse.parse(result), 201);
   });
 
@@ -266,6 +282,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
         source,
         deliveryId,
         billingOrigin: await resolveTurnBillingOrigin(db, { grant }),
+        limitedCredential: await callerHasLimitedCredential(db, grant),
       });
       return c.json(ReplayEventDeliveryResponse.parse({ delivery }), 201);
     },

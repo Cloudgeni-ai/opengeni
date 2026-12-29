@@ -55,8 +55,12 @@ export function strictWorkspaceRelativePath(path: string, kind: "directory" | "f
 }
 
 function normalizeRelPath(p: string): string {
-  const trimmed = (p ?? "").replace(/^\/+/, "").replace(/\/+$/, "");
-  return trimmed;
+  const path = p ?? "";
+  let start = 0;
+  let end = path.length;
+  while (start < end && path[start] === "/") start += 1;
+  while (end > start && path[end - 1] === "/") end -= 1;
+  return path.slice(start, end);
 }
 
 export function assertSafeRelPathOrRoot(p: string, workspaceRoot = ""): string {

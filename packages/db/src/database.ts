@@ -34,6 +34,7 @@ export {
   rlsContextForWorkspace,
   withWorkspaceRls,
   isTransactionHandle,
+  keepsPreparedPlans,
   type OrganizationMembershipFence,
 } from "./database/rls-context";
 export { type RlsStrategy, type UserLookup } from "./database/client";

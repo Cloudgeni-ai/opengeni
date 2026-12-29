@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { act, createElement, useState, type ReactNode } from "react";
+import { act, createElement, useEffect, useState, type ReactNode } from "react";
 import type { OpenGeniClient } from "@opengeni/sdk";
 import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
 import type { NativeCallAdapter } from "../src/realtime/native-call";
@@ -120,6 +120,10 @@ let calls!: ReturnType<typeof useNativeAgentCall>;
 async function startCall() {
   function Child() {
     calls = useNativeAgentCall();
+    // As a chat does: its own call button returns to the call, not the pill.
+    const { hidePillFor } = calls;
+    const onCall = calls.sessionId === "s";
+    useEffect(() => (onCall ? hidePillFor("s") : undefined), [hidePillFor, onCall]);
     return null;
   }
   const rendered = await renderComponent(
@@ -182,7 +186,9 @@ describe("a call whose microphone fails", () => {
   test("a failure while minimized shows on the pill", async () => {
     const rendered = await startCall();
     await press("Back to chat");
-    expect(text()).toContain("Connecting…");
+    // In the call's own chat the call button says it is on, and the pill hides.
+    expect(calls.sessionId).toBe("s");
+    expect(text()).toBe("");
     await act(async () =>
       setVoice({
         status: "error",
@@ -190,8 +196,19 @@ describe("a call whose microphone fails", () => {
         microphone: "track_ended",
       }),
     );
+    // The chat is no longer on a call, so its button is the ordinary one.
+    expect(calls.sessionId).toBeNull();
     expect(text()).toContain("Call failed · Test session");
-    expect(text()).not.toContain("Connecting…");
+    // Pressing the button shows why, and Close ends it.
+    await act(async () => calls.callSession("s"));
+    expect(document.querySelector('[data-testid="opengeni-call"]')).not.toBeNull();
+    expect(text()).toContain("Call failed");
+    await press("Close");
+    expect(text()).toBe("");
+    // The next press starts a new call.
+    await act(async () => calls.callSession("s"));
+    expect(text()).toContain("Connecting…");
+    expect(calls.sessionId).toBe("s");
     await rendered.unmount();
   });
 });

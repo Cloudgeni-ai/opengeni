@@ -4,7 +4,21 @@ import {
   parseAcceptedMcpAccountBindings,
   parseConnectionAccountIntent,
 } from "./mcp-account-bindings";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 
 import type { Database, SessionActivityDatabase } from "./database";
 import {
@@ -265,6 +279,8 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
      * when that request has none, which nothing earlier replaces.
      */
     appActionGrant?: TurnAppActionGrant | null | undefined;
+    /** That request came from a credential limited to selected workspaces. */
+    limitedCredential?: boolean | undefined;
     /**
      * Without a request (the call ran out), use what the owner's last accepted
      * delegation in this same call was accepted with.
@@ -399,6 +415,7 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
           subjectId: input.ownerSubjectId,
         })
       : (input.appActionGrant ?? null);
+  const limitedCredential = mode.limitedCredential === true || input.limitedCredential === true;
   const admitted = await submitHumanPromptInTransaction(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -408,6 +425,7 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     actor: {
       type: "human",
       subjectId: input.ownerSubjectId,
+      ...(limitedCredential ? { limitedCredential: true as const } : {}),
     },
     operationKey: deterministicUuid(`opengeni:session-realtime-tail-flush:${mode.id}`),
     // Hanging up only ends the call. The rest of what was said steers work
@@ -481,52 +499,166 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
   return mapProjection(projection);
 }
 
-export async function listSessionRealtimeContinuityEntriesInTransaction(
+/** What was said before this connection opens: earlier in the call, and in one just before it. */
+export type SessionRealtimeContinuity = {
+  /** The call going on now, when its connection is replaced or was lost. */
+  thisCall: SessionRealtimeContinuityEntry[];
+  /** Calls that ended shortly before this one, when nothing came after them in the chat. */
+  earlierCall: SessionRealtimeContinuityEntry[];
+};
+
+/**
+ * How long after a call its lines still start the next one. People who call
+ * back about the same thing do it within a few minutes; to a later call the
+ * lines are history, and the voice took them for something just said.
+ */
+export const SESSION_REALTIME_EARLIER_CALL_MS = 5 * 60_000;
+
+/**
+ * The finalized voice lines a connection starts from. A replaced or lost
+ * connection keeps its call and continues from its own lines alone. Lines of
+ * an earlier call count only before this call has any, when that call ended at most
+ * {@link SESSION_REALTIME_EARLIER_CALL_MS} before this one started and no turn
+ * was added to the chat since, apart from the call's own hand-off. A lost call
+ * ended when it was last heard from, not when its lease was cleaned up.
+ */
+export async function readSessionRealtimeContinuityInTransaction(
   db: Database,
   input: {
     accountId: string;
     workspaceId: string;
     sessionId: string;
     maximumEntries?: number;
+    now?: Date;
   },
-): Promise<SessionRealtimeContinuityEntry[]> {
+): Promise<SessionRealtimeContinuity> {
   const maximumEntries = input.maximumEntries ?? 20;
   if (!Number.isSafeInteger(maximumEntries) || maximumEntries < 1 || maximumEntries > 128) {
     throw new Error("Realtime continuity entry bound is invalid");
   }
-  const rows = await db
+  const modes = schema.sessionRealtimeModes;
+  const entries = schema.sessionRealtimeEntries;
+  const turns = schema.sessionTurns;
+  const inSession = and(
+    eq(modes.accountId, input.accountId),
+    eq(modes.workspaceId, input.workspaceId),
+    eq(modes.sessionId, input.sessionId),
+  );
+  const [current] = await db
+    .select({ id: modes.id, startedAt: modes.startedAt })
+    .from(modes)
+    .where(and(inSession, eq(modes.state, "active")))
+    .limit(1);
+  // A connection prepared before its call exists starts from now.
+  const startedAt = current?.startedAt ?? input.now ?? new Date();
+  const recentlyEnded = await db
     .select({
-      realtimeId: schema.sessionRealtimeEntries.realtimeId,
-      sequence: schema.sessionRealtimeEntries.sequence,
-      role: schema.sessionRealtimeEntries.role,
-      text: schema.sessionRealtimeEntries.text,
-      textCodecVersion: schema.sessionRealtimeEntries.textCodecVersion,
-      payload: schema.sessionRealtimeEntries.payload,
-      payloadCodecVersion: schema.sessionRealtimeEntries.payloadCodecVersion,
-      createdAt: schema.sessionRealtimeEntries.createdAt,
-      modeStartedAt: schema.sessionRealtimeModes.startedAt,
+      id: modes.id,
+      endedAt: modes.endedAt,
+      endReason: modes.endReason,
+      lastHeartbeatAt: modes.lastHeartbeatAt,
+      contextProjectionId: modes.contextProjectionId,
     })
-    .from(schema.sessionRealtimeEntries)
-    .innerJoin(
-      schema.sessionRealtimeModes,
-      eq(schema.sessionRealtimeModes.id, schema.sessionRealtimeEntries.realtimeId),
-    )
+    .from(modes)
     .where(
       and(
-        eq(schema.sessionRealtimeEntries.accountId, input.accountId),
-        eq(schema.sessionRealtimeEntries.workspaceId, input.workspaceId),
-        eq(schema.sessionRealtimeEntries.sessionId, input.sessionId),
-        inArray(schema.sessionRealtimeEntries.kind, ["user_transcript", "assistant_transcript"]),
-        sql`jsonb_typeof(${schema.sessionRealtimeEntries.payload} -> 'turnId') = 'string'`,
+        inSession,
+        eq(modes.state, "ended"),
+        lte(modes.startedAt, startedAt),
+        gte(modes.endedAt, new Date(startedAt.getTime() - SESSION_REALTIME_EARLIER_CALL_MS)),
+      ),
+    );
+  const earlier = recentlyEnded
+    .map((mode) => ({
+      ...mode,
+      heardUntil: mode.endReason === "lease_expired" ? mode.lastHeartbeatAt : mode.endedAt!,
+    }))
+    .filter(
+      (mode) => startedAt.getTime() - mode.heardUntil.getTime() <= SESSION_REALTIME_EARLIER_CALL_MS,
+    );
+  if (earlier.length > 0) {
+    const heardUntil = new Date(Math.max(...earlier.map((mode) => mode.heardUntil.getTime())));
+    const projectionIds = earlier.flatMap((mode) => mode.contextProjectionId ?? []);
+    const projections = schema.sessionRealtimeContextProjections;
+    const [newer] = await db
+      .select({ id: turns.id })
+      .from(turns)
+      .where(
+        and(
+          eq(turns.workspaceId, input.workspaceId),
+          eq(turns.sessionId, input.sessionId),
+          // Such a turn is unfinished or finished later still. Both are indexed;
+          // created_at alone reads every turn of the chat.
+          or(
+            gt(turns.finishedAt, heardUntil),
+            inArray(turns.status, [
+              "queued",
+              "running",
+              "requires_action",
+              "recovering",
+              "waiting_capacity",
+            ]),
+          ),
+          gt(turns.createdAt, heardUntil),
+          lte(turns.createdAt, startedAt),
+          projectionIds.length > 0
+            ? notInArray(
+                turns.id,
+                db
+                  .select({ turnId: projections.turnId })
+                  .from(projections)
+                  .where(inArray(projections.id, projectionIds)),
+              )
+            : undefined,
+          // Work handed over during the call. A lost call was last heard from
+          // up to a heartbeat before it.
+          notInArray(
+            turns.id,
+            db
+              .select({ turnId: entries.turnId })
+              .from(entries)
+              .where(
+                and(
+                  inArray(
+                    entries.realtimeId,
+                    earlier.map((mode) => mode.id),
+                  ),
+                  eq(entries.kind, "delegation_call"),
+                  isNotNull(entries.turnId),
+                ),
+              ),
+          ),
+        ),
+      )
+      .limit(1);
+    if (newer) earlier.length = 0;
+  }
+  const realtimeIds = [...(current ? [current.id] : []), ...earlier.map((mode) => mode.id)];
+  if (realtimeIds.length === 0) return { thisCall: [], earlierCall: [] };
+  const rows = await db
+    .select({
+      realtimeId: entries.realtimeId,
+      sequence: entries.sequence,
+      role: entries.role,
+      text: entries.text,
+      textCodecVersion: entries.textCodecVersion,
+      payload: entries.payload,
+      payloadCodecVersion: entries.payloadCodecVersion,
+      createdAt: entries.createdAt,
+    })
+    .from(entries)
+    .innerJoin(modes, eq(modes.id, entries.realtimeId))
+    .where(
+      and(
+        inSession,
+        inArray(entries.realtimeId, realtimeIds),
+        inArray(entries.kind, ["user_transcript", "assistant_transcript"]),
+        sql`jsonb_typeof(${entries.payload} -> 'turnId') = 'string'`,
       ),
     )
-    .orderBy(
-      desc(schema.sessionRealtimeModes.startedAt),
-      desc(schema.sessionRealtimeEntries.sequence),
-      desc(schema.sessionRealtimeEntries.id),
-    )
+    .orderBy(desc(modes.startedAt), desc(entries.sequence), desc(entries.id))
     .limit(maximumEntries);
-  return rows.reverse().flatMap((row) => {
+  const lines = rows.reverse().flatMap((row): SessionRealtimeContinuityEntry[] => {
     const text =
       row.text === null ? null : fromPostgresLosslessText(row.text, row.textCodecVersion);
     const payload = fromPostgresLosslessJson(row.payload, row.payloadCodecVersion);
@@ -549,4 +681,6 @@ export async function listSessionRealtimeContinuityEntriesInTransaction(
       },
     ];
   });
+  const thisCall = lines.filter((line) => line.realtimeId === current?.id);
+  return { thisCall, earlierCall: thisCall.length > 0 ? [] : lines };
 }

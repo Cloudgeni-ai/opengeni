@@ -29,6 +29,7 @@ import {
 import { createObjectStorage } from "@opengeni/storage";
 import type { ActivityDependencies, SharedActivityServices } from "./activities/types";
 import { observabilityEventBusOptions } from "./observability-metrics/runtime-hooks";
+import { countUnansweredQueries } from "./database-pool";
 import { startOnce } from "./start-once";
 import { controlSignedEventBusOptions } from "./control-signing";
 import { buildPersonalGitHubGitCredentials } from "./personal-github-git-credentials";
@@ -63,6 +64,7 @@ export function createSharedActivityServices(
           // Runtime login only: the files rotate this URL's password in place.
           ...databasePasswordFileOptions(settings),
           onCredentialEvent: observeDatabaseCredentialEvents("worker-activities", observability),
+          ...countUnansweredQueries(settings, observability, "worker-activities"),
         });
     const controlPlaneAuth = resolveNatsComponentAuth(settings, "worker");
     const db = dependencies.db ?? dbClient!.db;

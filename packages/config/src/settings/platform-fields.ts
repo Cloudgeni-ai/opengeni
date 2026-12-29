@@ -44,6 +44,10 @@ export const platformServiceFields = {
   // runtime can arm (2^31 - 1 ms); a longer one would fire after 1 ms.
   databasePoolIdleTimeoutSeconds: z.coerce.number().int().nonnegative().max(2_147_483).optional(),
   databasePoolMaxLifetimeSeconds: z.coerce.number().int().nonnegative().max(2_147_483).optional(),
+  // Count queries without an answer for about 30 seconds, by what PostgreSQL
+  // says about them. Uses at most one extra connection per process, only while
+  // it asks (docs/deployment.md, "Counting queries that get no answer").
+  databaseUnansweredQueryCheckEnabled: EnvBoolean.default(false),
   // The main database pool of each worker process, control and turn. A turn's
   // claim reads on four connections at once, so a smaller pool makes it wait.
   workerDatabasePoolMax: z.coerce.number().int().positive().default(10),

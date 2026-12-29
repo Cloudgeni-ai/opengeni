@@ -552,7 +552,7 @@ export function registerScheduledTaskTools(
           }),
         );
       }
-      const task = await updateScheduledTaskForApi(deps.db, grant, id, update);
+      const task = await updateScheduledTaskForApi(deps.db, grant, id, update, undefined, payload);
       const sync = await syncScheduledTaskChange(previous, task);
       if ("failure" in sync) return sync.failure;
       return json(

@@ -83,6 +83,7 @@ import type {
   ChatSession as Session,
   SessionBackgroundCommand,
 } from "@opengeni/sdk";
+import { createToolPicturesRenderer } from "./tool-pictures";
 import { MessageTimeline } from "./message-timeline";
 import { type NativeMessageTimelineProps } from "./message-timeline/types";
 import { useNativeInChatConnect, type NativeInChatConnectOptions } from "./in-chat-connect";
@@ -421,6 +422,17 @@ function SessionScreenBody({
     composer.clearAnnotationReviewTarget?.();
   }, [composer]);
   const [queuedReview, setQueuedReview] = useState<readonly NativeAnnotationLike[] | null>(null);
+  const renderToolPictures = useMemo(
+    () =>
+      client
+        ? createToolPicturesRenderer({
+            client,
+            workspaceId: controller.workspaceId,
+            sessionId: controller.sessionId,
+          })
+        : undefined,
+    [client, controller.workspaceId, controller.sessionId],
+  );
   // Alert the timeline to a send; its followOwnSend prop controls the jump.
   const [followLatestSignal, setFollowLatestSignal] = useState(0);
   const followLatest = useCallback(() => setFollowLatestSignal((value) => value + 1), []);
@@ -600,6 +612,7 @@ function SessionScreenBody({
           onDraftAnnotationSelect={composer.requestAnnotationReview}
           annotationRevealRef={annotationReveal}
           followLatestSignal={followLatestSignal}
+          renderToolPictures={renderToolPictures}
           {...timelineProps}
           onReaderScrollStart={() => {
             timelineProps.onReaderScrollStart?.();

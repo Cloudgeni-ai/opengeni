@@ -2,6 +2,7 @@ import type { Settings } from "@opengeni/config";
 import { type AccessGrant, currentFirstPartyToolIdentity } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
+  actsWithAccessGivenByPerson,
   externalActorContinuationForAuthorization,
   hasPermission,
   isVerifiedDelegatedHumanAuthorization,
@@ -86,6 +87,29 @@ export function requireWorkspaceToolApprovalAuthorization(
     throw new HTTPException(403, {
       message:
         "Connected agents can't approve tool calls. The person approves this call in Opengeni, from the link tool_call returned.",
+    });
+  }
+  return grant;
+}
+
+/**
+ * Approving or declining an outside client's sign-in to a workspace is a
+ * person's own decision: it creates access that lasts beyond this request. A
+ * service key, a personal key and an agent acting for someone don't make it.
+ * A person signed in to the app or through an embedding host does.
+ */
+export function requireWorkspaceSignInDecisionAuthorization(
+  authorization: WorkspaceToolGatewayAuthorization,
+): AccessGrant {
+  const grant = requireWorkspaceToolGatewayAuthorization(authorization);
+  if (
+    isPublishedSiteToolAuthorization(authorization) ||
+    isVerifiedOrganizationServiceAuthorization(authorization) ||
+    actsWithAccessGivenByPerson(authorization)
+  ) {
+    throw new HTTPException(403, {
+      message:
+        "Only a signed-in person can approve or decline this sign-in, not a key or an agent.",
     });
   }
   return grant;

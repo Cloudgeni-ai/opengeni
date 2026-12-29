@@ -105,9 +105,12 @@ test("upgrading after 1115 adds billing_origin to each exclusion list and keeps 
     expect(previous).not.toContain("'billing_origin'");
     expect(current).toContain("'billing_origin'");
     // Only the inserted name differs: 1115's creator_locked and the rest of
-    // main's current body survive. 2184 adds its own column after it.
+    // main's current body survive. 2184 and 2311 add their own columns after it.
     expect(
-      unwrapped(current).replaceAll(", 'steers_any_turn'", "").replaceAll(", 'billing_origin'", ""),
+      unwrapped(current)
+        .replaceAll(", 'limited_credential'", "")
+        .replaceAll(", 'steers_any_turn'", "")
+        .replaceAll(", 'billing_origin'", ""),
     ).toBe(unwrapped(previous));
   }
   for (const digest of ["scheduled_task_execution_digest", "set_scheduled_task_execution_digest"]) {

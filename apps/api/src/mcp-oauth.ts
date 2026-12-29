@@ -56,7 +56,7 @@ import { trustedRequestSourceRateLimitKey, type RequestSourceTrust } from "./htt
 import { isAgentActingAsPerson, requireFullAccessIfAgent } from "./http/acting-person";
 import { requireSameOriginBrowserMutation } from "./http/browser-mutation-origin";
 import { prepareWorkspaceToolGateway } from "./workspace-tool-gateway/prepare";
-import { requireWorkspaceToolGatewayAuthorization } from "./workspace-tool-gateway/authorization";
+import { requireWorkspaceSignInDecisionAuthorization } from "./workspace-tool-gateway/authorization";
 import { parseRequestBody } from "./http/request-body";
 import {
   redeemIdJagGrant,
@@ -271,7 +271,7 @@ export function registerMcpOAuthRoutes(app: Hono, deps: ApiRouteDeps): void {
       selectedWorkspace.id,
       "workspace:read",
     );
-    const grant = requireWorkspaceToolGatewayAuthorization(authorization);
+    const grant = requireWorkspaceSignInDecisionAuthorization(authorization);
     const prepared = await prepareWorkspaceToolGateway(deps, authorization, { listing: true });
     const requestToken = opaque(REQUEST_PREFIX);
     try {
@@ -342,7 +342,9 @@ export function registerMcpOAuthRoutes(app: Hono, deps: ApiRouteDeps): void {
         requestWorkspaceId,
         "workspace:read",
       );
-      if (requireWorkspaceToolGatewayAuthorization(authorization).subjectId !== request.subjectId) {
+      if (
+        requireWorkspaceSignInDecisionAuthorization(authorization).subjectId !== request.subjectId
+      ) {
         throw new HTTPException(403, { message: "OAuth consent authority changed" });
       }
       await deleteMcpOAuthAuthorizationRequest(deps.db, request.requestHash);
@@ -365,7 +367,7 @@ export function registerMcpOAuthRoutes(app: Hono, deps: ApiRouteDeps): void {
       selectedWorkspaceId,
       "workspace:read",
     );
-    const grant = requireWorkspaceToolGatewayAuthorization(authorization);
+    const grant = requireWorkspaceSignInDecisionAuthorization(authorization);
     if (grant.subjectId !== request.subjectId) {
       throw new HTTPException(403, {
         message: "OAuth consent authority changed",

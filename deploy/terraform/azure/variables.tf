@@ -626,8 +626,12 @@ variable "object_storage" {
     replication_type      = optional(string, "LRS")
     versioning_enabled    = optional(bool, true)
     delete_retention_days = optional(number, 7)
-    cors_allowed_origins  = optional(list(string), [])
-    cors_max_age_seconds  = optional(number, 3600)
+    # Days to keep the old version of a deleted or replaced file. null (the
+    # default) keeps old versions until someone removes them. See the README
+    # section "Old file versions" before setting this.
+    old_version_retention_days = optional(number)
+    cors_allowed_origins       = optional(list(string), [])
+    cors_max_age_seconds       = optional(number, 3600)
   })
   default = {
     mode = "managed"
@@ -647,6 +651,21 @@ variable "object_storage" {
   validation {
     condition     = var.object_storage.mode != "managed" || var.object_storage.api == "azure-blob"
     error_message = "managed object storage currently supports azure-blob."
+  }
+
+  validation {
+    condition     = var.object_storage.old_version_retention_days == null || try(var.object_storage.old_version_retention_days >= 7 && var.object_storage.old_version_retention_days <= 365 && floor(var.object_storage.old_version_retention_days) == var.object_storage.old_version_retention_days, false)
+    error_message = "object_storage.old_version_retention_days must be a whole number from 7 to 365, or null to keep old versions."
+  }
+
+  validation {
+    condition     = var.object_storage.old_version_retention_days == null || (var.object_storage.mode == "managed" && var.object_storage.versioning_enabled)
+    error_message = "object_storage.old_version_retention_days needs managed object storage with versioning_enabled = true. For external storage, set a rule on the bucket itself (docs/backups.md)."
+  }
+
+  validation {
+    condition     = var.object_storage.old_version_retention_days == null || try(var.object_storage.old_version_retention_days >= var.object_storage.delete_retention_days, false)
+    error_message = "object_storage.old_version_retention_days must not be shorter than delete_retention_days: it replaces that value for blobs."
   }
 
   validation {

@@ -59,6 +59,7 @@ describe("scheduled manual caller ceiling forwarding", () => {
         ...workflowInput,
         triggerType,
         credentialRestriction: "developer_setup" as const,
+        limitedCredential: true as const,
       };
       expect(scheduledTaskDispatchInput(input, "producer")).toEqual({
         workspaceId: scope.workspaceId,
@@ -68,6 +69,7 @@ describe("scheduled manual caller ceiling forwarding", () => {
         agentRunUsageIdempotencyKey: input.agentRunUsageIdempotencyKey,
         initiator: input.initiator,
         credentialRestriction: "developer_setup",
+        limitedCredential: true,
       });
     },
   );
@@ -106,9 +108,11 @@ describe("scheduled manual caller ceiling forwarding", () => {
       ...scope,
       triggerType: "scheduled",
       credentialRestriction: "developer_setup",
+      limitedCredential: true,
     } as unknown as ScheduledTaskFireWorkflowInput;
     const forwarded = scheduledTaskDispatchInput(malformed, "producer");
     expect(Object.hasOwn(forwarded, "credentialRestriction")).toBe(false);
+    expect(Object.hasOwn(forwarded, "limitedCredential")).toBe(false);
     expect(
       scheduledTaskRunExecutionPolicy(
         ordinaryPolicy,
@@ -249,6 +253,7 @@ async function acceptanceFixture(
     // Codex v2 (M3 PR 3b): before the cutover a task carries none.
     spyOn(db, "getScheduledTaskSubscriptionAuthority").mockResolvedValue(null),
     spyOn(db, "readScheduledTaskBillingOrigin").mockResolvedValue("app"),
+    spyOn(db, "readScheduledTaskLimited").mockResolvedValue(false),
     spyOn(db, "getScheduledTaskRunPersonalResourceAuthority").mockResolvedValue(null),
     spyOn(db, "recordUsageEvent").mockResolvedValue(undefined),
     spyOn(core, "resolveWorkspaceCatalogSettings").mockResolvedValue({ settings } as Awaited<
@@ -366,6 +371,21 @@ describe("worker scheduled occurrence credential restriction acceptance", () => 
         expect(sessionMetadata()).toBeNull();
       },
     );
+  });
+
+  test("a limited caller limits that run only, and a redelivery cannot change it", async () => {
+    await acceptanceFixture({}, async ({ run, accepted, recover }) => {
+      await run({ ...manualInput, limitedCredential: true } as DispatchScheduledTaskRunInput);
+      const limited = { ...workflowInput.initiator, limitedCredential: true };
+      expect(accepted().triggerInitiator).toEqual(limited as never);
+      expect(accepted().task.createdByContext).toEqual({});
+      await recover(manualInput);
+      expect(accepted().triggerInitiator).toEqual(limited as never);
+    });
+    await acceptanceFixture({}, async ({ run, accepted }) => {
+      await run();
+      expect(accepted().triggerInitiator).toEqual(workflowInput.initiator as never);
+    });
   });
 
   test("the next unrestricted fire does not inherit an earlier manual caller ceiling", async () => {

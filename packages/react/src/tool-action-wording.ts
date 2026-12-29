@@ -1,9 +1,11 @@
 import type { ToolActionReview } from "@opengeni/sdk";
 import type { OpenGeniText, ToolActionMessageKey } from "./messages/runtime";
+import { localTimes } from "./tool-review-local-times";
 import { formatWrittenTime } from "./ui/time-format";
 
 type ToolReviewReasonCode = NonNullable<ToolActionReview["reasonCode"]>;
 type ToolReviewField = ToolActionReview["fields"][number];
+type ToolReviewSample = NonNullable<ToolActionReview["samples"]>[number];
 
 /** A host message without an English default: an unset key comes back as itself. */
 function hostText(t: OpenGeniText, key: ToolActionMessageKey): string | undefined {
@@ -79,15 +81,39 @@ function fieldText(
   );
 }
 
+/** What stands in the place of an email or conversation that couldn't be read. */
+function sampleInWords(sample: ToolReviewSample, review: ToolActionReview, t: OpenGeniText) {
+  if (!sample.unread) return sample;
+  const { subtitle: _, ...unread } = sample;
+  return {
+    ...unread,
+    title: t(
+      sample.unread === "conversation"
+        ? "toolActionReview.unreadConversation"
+        : "toolActionReview.unreadEmail",
+    ),
+    ...(review.detailsAvailable ? { subtitle: t("toolActionReview.unreadInDetails") } : {}),
+  };
+}
+
+/** The list with each entry as `change` returns it; the same list when none changed. */
+function mapped<T>(list: T[], change: (entry: T) => T): T[] {
+  const next = list.map(change);
+  return next.some((entry, index) => entry !== list[index]) ? next : list;
+}
+
 /**
  * A review in the host's words: its own title and field labels for the
  * action when it set them, and the catalog's text for the reason, plain
- * yes or no values, an event's times and the plain approve button. Wording
- * only: what is approved never changes.
+ * yes or no values, an event's times and the plain approve button. Times the
+ * review knows exactly read in the reader's own zone. Wording only: what is
+ * approved never changes. Wording it twice changes nothing more.
  */
 export function wordedToolActionReview(
   review: ToolActionReview,
   t: OpenGeniText,
+  /** Defaults to the reader's own. */
+  timeZone?: string,
 ): ToolActionReview {
   const title = toolActionTitle(t, review.toolName);
   const approveLabel =
@@ -96,25 +122,53 @@ export function wordedToolActionReview(
       : review.approveLabelCode === "allow"
         ? t("approvalSurface.allow")
         : review.approveLabel;
-  let fieldsChanged = false;
-  const fields = review.fields.map((field) => {
+  const local = localTimes(review.times, t, timeZone);
+  const fields = mapped(review.fields, (field) => {
     const label = toolActionFieldLabel(t, review.toolName, field.key) ?? field.label;
+    const own = field.protected ? field.preview : local(field.preview);
     const preview =
-      field.booleanValue === undefined
-        ? fieldText(field, review.fields, t)
-        : t(field.booleanValue ? "toolActionReview.yes" : "toolActionReview.no");
-    if (label === field.label && preview === field.preview) return field;
-    fieldsChanged = true;
-    return { ...field, label, preview };
+      field.booleanValue !== undefined
+        ? t(field.booleanValue ? "toolActionReview.yes" : "toolActionReview.no")
+        : own === field.preview
+          ? fieldText(field, review.fields, t)
+          : own;
+    return label === field.label && preview === field.preview
+      ? field
+      : { ...field, label, preview };
   });
+  const samples =
+    review.samples &&
+    mapped(review.samples, (saved) => {
+      const sample = sampleInWords(saved, review, t);
+      const subtitle = sample.subtitle && local(sample.subtitle);
+      return subtitle === sample.subtitle ? sample : { ...sample, subtitle };
+    });
+  const changes =
+    review.changes &&
+    mapped(review.changes, (change) => {
+      const before = change.before && local(change.before);
+      const after = change.after && local(change.after);
+      return before === change.before && after === change.after
+        ? change
+        : { ...change, before, after };
+    });
   const reason = review.reasonCode ? reasonText(t, review.reasonCode) : review.reason;
-  if (!title && approveLabel === review.approveLabel && !fieldsChanged && reason === review.reason)
+  if (
+    !title &&
+    approveLabel === review.approveLabel &&
+    fields === review.fields &&
+    samples === review.samples &&
+    changes === review.changes &&
+    reason === review.reason
+  )
     return review;
   return {
     ...review,
     ...(title ? { title } : {}),
     approveLabel,
-    fields: fieldsChanged ? fields : review.fields,
+    fields,
+    ...(samples ? { samples } : {}),
+    ...(changes ? { changes } : {}),
     reason,
   };
 }
