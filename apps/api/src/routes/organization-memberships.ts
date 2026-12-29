@@ -128,6 +128,7 @@ import {
   organizationSettingsPermission,
   requireAgentEveryWorkspace,
   requireAgentWorkspace,
+  requireEveryWorkspace,
 } from "../http/acting-person";
 import { consoleRolesEnabled, requireConsoleAccess } from "./console-roles";
 import { requireSameOriginBrowserMutation } from "../http/browser-mutation-origin";
@@ -376,6 +377,7 @@ async function requireInferenceResidencyChanger(
   if (kind === "browser_person") requireSameOriginBrowserMutation(context, deps);
   if (euOnly) {
     const { subjectId } = await requirePrivateSessionAdministrator(context, deps, organizationId);
+    await requireEveryWorkspace(context, deps, "EU-only");
     return { subjectId, kind };
   }
   if (kind !== "browser_person") {
@@ -1054,6 +1056,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       "organization id",
     );
     const { subjectId } = await requirePrivateSessionAdministrator(context, deps, organizationId);
+    await requireEveryWorkspace(context, deps, "This privacy setting");
     const payload = await parseBody(context, UpdateOrganizationPrivateSessionSettingsRequest);
     if (payload.enabled && !privacyDeploymentLimits(deps.settings).onlyMeAllowed) {
       throw new HTTPException(409, { message: "Only me is turned off for this app." });
@@ -1106,6 +1109,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       "organization id",
     );
     const { subjectId } = await requirePrivateSessionAdministrator(context, deps, organizationId);
+    await requireEveryWorkspace(context, deps, "This privacy setting");
     const request = await parseBody(context, UpdateOrganizationPrivacySettingsRequest);
     // The Personal workspace limit and what it counts are usage allowance
     // policy: like workspace budgets, people and organization keys set them,
@@ -1594,6 +1598,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       "organization id",
     );
     const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
+    await requireEveryWorkspace(context, deps, "How long chats are kept");
     const payload = await parseBody(context, UpdateOrganizationRetentionPolicyRequest);
     try {
       return context.json(

@@ -1117,9 +1117,10 @@ EU-only inference is an organization setting too
 (`organization_inference_residency` and its append-only
 `organization_inference_residency_events`, migration 1060,
 `/v1/organizations/:organizationId/inference-residency`). Any member can read
-it. Owners and admins, an organization key with administration rights, or an
-agent with the person's `account:admin` can turn it on; only an owner or admin
-signed in to the app in a browser can turn it off, never an agent or API key.
+it. Owners and admins, an organization key for every workspace with
+administration rights, or an agent for every workspace with the person's
+`account:admin` can turn it on; only an owner or admin signed in to the app in a
+browser can turn it off, never an agent or API key.
 A request with an `Authorization` header counts as an API key. The runtime
 can only read the setting: every change goes through
 `opengeni_private.update_organization_inference_residency_v1`, which checks
@@ -1816,13 +1817,18 @@ organization membership, trusted sign-in issuers, rotating the organization's
 identity key, and saving organization Skills, documents and Knowledge cover every
 workspace, so they need a credential for every workspace. A person signed in,
 and a change they confirm in their own chat, are not limited this way. A chat
-message sent with a limited credential, in a chat without full access, passes on
-neither app-action changes nor reads such as Console, webhooks and the
-organization's list of chats; members, usage and most settings stay readable.
+message sent with a limited credential passes on neither app-action changes nor
+reads such as Console, webhooks and the organization's list of chats; members,
+usage and most settings stay readable.
 
-Organization settings that aren't about which workspaces something reaches
-(name, retention, privacy, residency, single sign-on, model providers) follow
-organization administration alone.
+Settings that hold in every workspace need a credential for every workspace as
+well as organization administration: Microsoft single sign-on, the integration
+policy, EU-only, the privacy settings (Only me, default visibility, Personal
+workspaces and the rest of that page) and how long chats are kept. A limited
+credential with organization administration can still read them. Organization
+API keys can neither read nor change how long chats are kept. The
+organization's name and model providers follow organization administration
+alone.
 
 A chat agent's token carries the chat's permissions to organization routes
 too, so organization powers in a chat's agent permissions (`account:read`,
