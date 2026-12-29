@@ -715,9 +715,8 @@ An organization-admin backend may read and update
 `/v1/organizations/:organizationId/private-session-settings` with its organization
 key (`workspace:admin`), without a browser login or synthetic membership.
 Updating needs a key for every workspace; one limited to selected workspaces gets
-403. Every
-organization is session-tenancy activated (migration 0611), so enabling needs no
-separate platform readiness. Updates require `expectedVersion`
+403. Every organization is session-tenancy activated (migration 0611), so
+enabling needs no separate platform readiness. Updates require `expectedVersion`
 and `operationId`; retries preserve their result and recheck live key authority.
 This product setting grants no private-session access: create and use sessions
 through the intended user's `asUser` context.

@@ -1119,8 +1119,8 @@ EU-only inference is an organization setting too
 `/v1/organizations/:organizationId/inference-residency`). Any member can read
 it. Owners and admins, an organization key for every workspace with
 administration rights, or an agent for every workspace with the person's
-`account:admin` can turn it on; only an owner or admin
-signed in to the app in a browser can turn it off, never an agent or API key.
+`account:admin` can turn it on; only an owner or admin signed in to the app in a
+browser can turn it off, never an agent or API key.
 A request with an `Authorization` header counts as an API key. The runtime
 can only read the setting: every change goes through
 `opengeni_private.update_organization_inference_residency_v1`, which checks
