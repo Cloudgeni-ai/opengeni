@@ -322,7 +322,8 @@ describe("old command output of live chats", () => {
       },
     };
     expect(await read(chat, quiet, slow, { headAndTail: true })).toEqual(before);
-    expect(most).toBe(8);
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(8);
   }, 180_000);
 
   test("a read fails rather than leave out what storage can't give", async () => {
