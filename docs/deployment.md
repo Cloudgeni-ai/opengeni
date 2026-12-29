@@ -1874,9 +1874,10 @@ Extra permissions also stay until the newest release's job runs, and the check
 doesn't look for all of them.
 
 The command also stops, unchanged, if Opengeni is installed but the list of
-applied migrations is missing, empty or unreadable. A database that once ran a migration the newest release doesn't have, such as a
-dropped hotfix or a renamed development migration, looks newer to every release:
-delete that row from `schema_migrations`.
+applied migrations is missing, empty or unreadable. A database that once ran a
+migration the newest release doesn't have, such as a dropped hotfix or a renamed
+development migration, looks newer to every release: delete that row from
+`schema_migrations`.
 
 Point `OPENGENI_MIGRATIONS_DATABASE_URL` directly at PostgreSQL, not at a
 transaction-mode pooler such as PgBouncer. Such a pooler can move the upgrade to

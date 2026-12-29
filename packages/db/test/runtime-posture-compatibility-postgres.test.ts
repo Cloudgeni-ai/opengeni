@@ -90,7 +90,7 @@ realTest("readiness inspects both namespaces once without caching posture", asyn
       expect(posture.privateTables.length).toBeGreaterThan(0);
       expect(posture.targetRoutines.length).toBeGreaterThan(0);
       expect(posture.privateRoutines.length).toBeGreaterThan(0);
-      expect(statements).toHaveLength(13);
+      expect(statements).toHaveLength(14);
       expect(
         statements.filter((query) => query.includes("row_security_active(c.oid)")),
       ).toHaveLength(1);
@@ -618,6 +618,102 @@ realTest(
       await admin`GRANT EXECUTE ON FUNCTION opengeni_private.list_organization_compute_v1(uuid, uuid, text) TO opengeni_app`;
     }
     expect(await current()).toEqual([]);
+  },
+  180_000,
+);
+
+realTest(
+  "readiness reports missing and extra permissions the strict contract doesn't judge, and stays up",
+  async () => {
+    const admin = database!.admin;
+    // The first migration gives these to its owner. Provisioning takes them
+    // back only when it runs as that owner, which it doesn't here.
+    await admin.unsafe(
+      `ALTER DEFAULT PRIVILEGES FOR ROLE "${database!.ownerRole}" IN SCHEMA og_data REVOKE ALL ON TABLES FROM opengeni_app`,
+    );
+    const reported: { degraded: readonly string[]; unexpected: readonly string[] | undefined }[] =
+      [];
+    const ready = runtimeDatabaseReadyCheck(
+      client!.db,
+      options,
+      (degraded, _fatal, unexpected) => reported.push({ degraded, unexpected }),
+      { ttlMs: 0 },
+    );
+    await ready();
+    expect(reported.at(-1)).toEqual({ degraded: [], unexpected: [] });
+    const jobs = "og_data_jobs";
+    const missing: [change: string, undo: string, finding: string][] = [
+      [
+        "REVOKE USAGE ON SEQUENCE og_data.site_host_generation_seq FROM opengeni_app",
+        "GRANT USAGE ON SEQUENCE og_data.site_host_generation_seq TO opengeni_app",
+        "runtime role lacks USAGE on sequence site_host_generation_seq",
+      ],
+      [
+        "REVOKE EXECUTE ON FUNCTION og_data.preference_registry_lock_heads(uuid[]) FROM opengeni_app, PUBLIC",
+        "GRANT EXECUTE ON FUNCTION og_data.preference_registry_lock_heads(uuid[]) TO opengeni_app",
+        "runtime role lacks EXECUTE on routine og_data.preference_registry_lock_heads(uuid[])",
+      ],
+      [
+        "REVOKE EXECUTE ON FUNCTION opengeni_private.continue_session_waiting_work_v1(uuid, uuid, uuid) FROM opengeni_app",
+        "GRANT EXECUTE ON FUNCTION opengeni_private.continue_session_waiting_work_v1(uuid, uuid, uuid) TO opengeni_app",
+        "runtime role lacks EXECUTE on routine opengeni_private.continue_session_waiting_work_v1(uuid, uuid, uuid)",
+      ],
+      [
+        "REVOKE INSERT ON opengeni_private.organization_signup_current_use_cases FROM opengeni_app",
+        "GRANT INSERT ON opengeni_private.organization_signup_current_use_cases TO opengeni_app",
+        "runtime role lacks INSERT on private table organization_signup_current_use_cases",
+      ],
+    ];
+    const extra: [change: string, undo: string, finding: string][] = [
+      [
+        `GRANT CREATE ON SCHEMA ${jobs} TO opengeni_app`,
+        `REVOKE CREATE ON SCHEMA ${jobs} FROM opengeni_app`,
+        `runtime role holds CREATE on schema ${jobs}`,
+      ],
+      [
+        `GRANT TRUNCATE ON ${jobs}.job TO opengeni_app`,
+        `REVOKE TRUNCATE ON ${jobs}.job FROM opengeni_app`,
+        `runtime role holds TRUNCATE on table ${jobs}.job`,
+      ],
+      [
+        "GRANT UPDATE ON SEQUENCE og_data.site_host_generation_seq TO opengeni_app",
+        "REVOKE UPDATE ON SEQUENCE og_data.site_host_generation_seq FROM opengeni_app",
+        "runtime role holds UPDATE on sequence og_data.site_host_generation_seq",
+      ],
+      [
+        "GRANT SELECT ON og_data.sessions TO opengeni_app WITH GRANT OPTION",
+        "REVOKE GRANT OPTION FOR SELECT ON og_data.sessions FROM opengeni_app",
+        "runtime role can grant SELECT on og_data.sessions to others",
+      ],
+      [
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA og_data GRANT SELECT ON TABLES TO opengeni_app",
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA og_data REVOKE SELECT ON TABLES FROM opengeni_app",
+        "runtime role gets SELECT on future tables in schema og_data",
+      ],
+      [
+        "GRANT USAGE ON SCHEMA opengeni_host_export TO opengeni_app",
+        "REVOKE USAGE ON SCHEMA opengeni_host_export FROM opengeni_app",
+        "runtime role holds USAGE on schema opengeni_host_export",
+      ],
+    ];
+    for (const [kind, cases] of [
+      ["degraded", missing],
+      ["unexpected", extra],
+    ] as const) {
+      for (const [change, undo, finding] of cases) {
+        try {
+          await admin.unsafe(change);
+          await ready();
+          expect(reported.at(-1)).toEqual({ degraded: [], unexpected: [], [kind]: [finding] });
+          // Release and CI gates are as strict as before.
+          await assertRuntimeDatabasePosture(client!.db, options);
+        } finally {
+          await admin.unsafe(undo);
+        }
+      }
+    }
+    await ready();
+    expect(reported.at(-1)).toEqual({ degraded: [], unexpected: [] });
   },
   180_000,
 );

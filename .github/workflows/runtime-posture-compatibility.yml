@@ -133,8 +133,15 @@ jobs:
         run: bun test --max-concurrency=1 --timeout 600000 packages/db/test/file-read-through-previous-release-postgres.test.ts
       - name: Upgrade job repairs what the previous release's job changed
         # The pinned release's own migrate and provision-roles, over a database
-        # this source has upgraded, then this source's job.
+        # this source has upgraded, then this source's job. The same with the
+        # commit this change starts from, so a change to the grants that comes
+        # without a migration fails.
         env:
           OPENGENI_REQUIRE_REAL_DB: "1"
           OPENGENI_TEST_PG_URL: postgres://postgres:x@127.0.0.1:5432/postgres
-        run: bun test --max-concurrency=1 --timeout 600000 packages/db/test/upgrade-job-previous-release-postgres.test.ts
+        run: |
+          set -euo pipefail
+          base="$(git merge-base origin/main HEAD)"
+          # On main itself, the commit before this one.
+          if [ "$base" = "$(git rev-parse HEAD)" ]; then base="$(git rev-parse HEAD^1)"; fi
+          OPENGENI_PROVISIONING_BASE="$base" bun test --max-concurrency=1 --timeout 600000 packages/db/test/upgrade-job-previous-release-postgres.test.ts

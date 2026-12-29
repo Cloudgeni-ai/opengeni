@@ -7,6 +7,7 @@ import {
   roleRelationshipsCatalogQuery,
 } from "../role-relationships";
 import { literal } from "../provision-roles/sql-text";
+import { inspectRuntimePermissionDrift } from "./permission-drift";
 import { RETIRING_FEATURE_TABLES } from "./retiring-features";
 import {
   RETIRED_POLICY_ENTRIES,
@@ -101,6 +102,7 @@ type RuntimeCatalogPosture = Pick<
   | "targetRoutines"
   | "privateRoutines"
   | "subscriptionOwnerRoutines"
+  | "permissionDrift"
 >;
 
 /**
@@ -160,6 +162,8 @@ const RUNTIME_CATALOG_FINGERPRINT = sql.raw(`
       from pg_catalog.pg_depend d where d.refclassid = 'pg_catalog.pg_proc'::regclass),
     (select count(*) || ':' || coalesce(sum(hashtextextended(m::text || ':' || m.xmin::text, 0)), 0)
       from pg_catalog.pg_auth_members m),
+    (select count(*) || ':' || coalesce(sum(hashint8extended((d.oid::bigint << 32) | d.xmin::text::bigint, 0)), 0)
+      from pg_catalog.pg_default_acl d),
     (select count(*) || ':' || coalesce(sum(hashtextextended(r::text, 0)), 0)
       from pg_catalog.pg_roles r)
   )) as fingerprint
@@ -343,6 +347,7 @@ export async function inspectRuntimeDatabasePosture(
         ...("subscriptionOwnerRoutines" in catalog
           ? { subscriptionOwnerRoutines: catalog.subscriptionOwnerRoutines }
           : {}),
+        ...("permissionDrift" in catalog ? { permissionDrift: catalog.permissionDrift } : {}),
         sessionVariableSetAttachmentsCutoverPresent,
         retiredSubscriptionObjects,
         subscriptionCodexCutoverActivationPresent,
@@ -714,5 +719,6 @@ async function inspectRuntimeCatalogPosture(
     targetRoutines,
     privateRoutines,
     subscriptionOwnerRoutines,
+    permissionDrift: await inspectRuntimePermissionDrift(tx, role, targetSchema, privateRoutines),
   };
 }

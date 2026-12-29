@@ -147,7 +147,7 @@ export async function provisionRoles(
     // PostgreSQL fails one of two overlapping changes.
     await acquireUpgradeLock(sql, { label: "provision-roles" });
     // Decided under that lock, so a newer release can't upgrade in between.
-    const newerMigrations = await readNewerMigrations(
+    const applied = await readNewerMigrations(
       sql,
       rlsStrategy === "scoped" && options.targetSchema === undefined ? null : schema,
     ).catch((error: unknown) => {
@@ -168,8 +168,8 @@ export async function provisionRoles(
       }
       throw error;
     });
-    const newerDatabase = newerMigrations !== null && newerMigrations.length > 0;
-    if (newerMigrations?.length === 0) {
+    const newerDatabase = applied !== null && applied.newer.length > 0;
+    if (applied?.newer.length === 0) {
       // Converge PUBLIC drift even for dedicated-only/scoped provisioning. The
       // ordinary app grant below includes these policy predicates; dedicated
       // artifact roles must only receive their explicit entry points.
@@ -195,7 +195,7 @@ export async function provisionRoles(
         "OPENGENI_APP_DATABASE_PASSWORD (or appPassword) is required for rlsStrategy 'force'",
       );
     }
-    if (newerMigrations !== null && newerMigrations.length > 0) {
+    if (applied !== null && newerDatabase) {
       const roles: ProvisionedRole[] = [
         ...(rlsStrategy === "force" ? [{ role: appRole, needs: "app" as const }] : []),
         ...(artifactOutboxDispatcherPassword
@@ -209,8 +209,8 @@ export async function provisionRoles(
       for (const { role, needs } of roles) {
         if (needs !== "hostExport") await assertAppRoleSafeToNormalize(sql, role);
       }
-      await assertRolesFitNewerDatabase(sql, schema, newerMigrations, roles);
-      console.warn(`[provision-roles] ${newerDatabaseNotice(newerMigrations)}`);
+      await assertRolesFitNewerDatabase(sql, applied.schema, applied.newer, roles);
+      console.warn(`[provision-roles] ${newerDatabaseNotice(applied.newer)}`);
     }
     if (rlsStrategy === "force" && appPassword) {
       // Ownership and privilege-bearing role-graph edges cannot be safely

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -22,6 +22,9 @@ const ROOT = resolve(import.meta.dir, "../../..");
 // The revision production actually reports, when CI could read and fetch it. The
 // pinned release can lag it.
 const live = process.env.OPENGENI_RUNTIME_POSTURE_LIVE_SOURCE?.trim() || null;
+// The commit this source is a change to, so a permission change that ships
+// without a migration fails here even though the pinned release is older.
+const base = process.env.OPENGENI_PROVISIONING_BASE?.trim() || null;
 // Production can change without a commit, so pushes only warn on a live failure.
 const liveAdvisory = process.env.OPENGENI_RUNTIME_POSTURE_LIVE_ADVISORY === "1";
 const ARTIFACT_ROLES = ["opengeni_artifact_outbox_test", "opengeni_artifact_materializer_test"];
@@ -119,6 +122,9 @@ async function upgradeJob(
 
 const ownJob = () => upgradeJob(join(ROOT, "packages/db"), "provision-roles");
 
+const migrations = (packageRoot: string) =>
+  readdirSync(join(packageRoot, "drizzle")).filter((file) => file.endsWith(".sql"));
+
 /** Runs one older release's upgrade job. Returns the damage, or null. */
 async function damageBy(name: string, root: string): Promise<string | null> {
   expect(await ownJob()).toBeNull();
@@ -143,9 +149,11 @@ async function damageBy(name: string, root: string): Promise<string | null> {
   expect(await permissions()).toEqual(before);
   expect(await posture()).toBe("ready");
   if (changes.length === 0) return null;
-  if (!existsSync(join(release, "src/newer-database.ts"))) {
-    // Shipped before the rule existed, so nothing here can stop it: the
-    // rollback instructions warn about it instead.
+  const shipped = new Set(migrations(release));
+  const newer = migrations(join(ROOT, "packages/db")).some((file) => !shipped.has(file));
+  if (newer && !existsSync(join(release, "src/newer-database.ts"))) {
+    // Shipped before older jobs recognized a newer database, so nothing here
+    // can stop it: the rollback instructions warn about it instead.
     console.log(`${name} converges permissions on any database.`);
     return null;
   }
@@ -179,6 +187,19 @@ test.skipIf(!enabled || !live)(
         return;
       }
       expect(damage).toBeNull();
+    } finally {
+      await release.cleanup();
+    }
+  },
+  600_000,
+);
+
+test.skipIf(!enabled || !base)(
+  "the upgrade job of the commit this change starts from changes no permission",
+  async () => {
+    const release = await materializeRuntimePostureBaseline(ROOT, base!);
+    try {
+      expect(await damageBy(`The base commit ${base}`, release.root)).toBeNull();
     } finally {
       await release.cleanup();
     }

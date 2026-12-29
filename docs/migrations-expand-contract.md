@@ -387,6 +387,21 @@ grant the previous binary still requires no longer takes the fleet out, but
 the release gates still catch it. Withhold and defer grants as described
 below.
 
+The strict check doesn't judge every permission. `runtime-posture/permission-drift.ts`
+lists what the running processes report beyond it. A missing permission that one
+feature uses counts as degraded, as above. Permissions the runtime role holds
+beyond this release's needs are logged as `Runtime database role holds more
+permissions than this version needs` and counted in
+`opengeni_runtime_database_unexpected_permissions`. Nothing fails because of
+them and there is no alert, since older servers see them during an ordinary
+upgrade. If they stay afterwards, run the newest release's upgrade job. That job
+can't remove default privileges that belong to another role. If provisioning runs
+as a different role than the migrations, run this once: `ALTER DEFAULT PRIVILEGES
+FOR ROLE <migration owner> IN SCHEMA <schema> REVOKE ALL ON TABLES FROM <app role>`.
+The artifact and host export roles aren't covered: a process only inspects its own
+role. Neither list ever stops a process from starting, so add a permission there
+rather than to the strict contract if a release already running may lack it.
+
 **A new definer the runtime must call takes two releases.** Create it without
 runtime EXECUTE, and register it in `RUNTIME_DEFINER_ROUTINES` and
 `DEFERRED_RUNTIME_PRIVATE_ROUTINES` so readiness accepts it with or without
@@ -696,7 +711,10 @@ This sets two rules:
 Releases from before this check can't be protected.
 `packages/db/test/upgrade-job-previous-release-postgres.test.ts` runs the pinned
 release's job on this release's database and requires this release's own job to
-restore every permission.
+restore every permission. In CI it also runs the job of the commit a change
+starts from, which fails a change to the grants that has no migration. In a
+merge batch, another change's migration can hide that; the pull request's own
+run can't.
 
 ### Migration declaration checks
 

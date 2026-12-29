@@ -5272,6 +5272,34 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
     });
   });
 
+  test("the reporter counts and names unexpected permissions apart from degraded ones", () => {
+    const gauges: Record<string, number>[] = [];
+    const logs: { level: string; message: string; attributes: Record<string, unknown> }[] = [];
+    const report = runtimePosture.reportRuntimeDatabaseDegraded(
+      {
+        setGauge: (input) => gauges.push({ [input.name]: input.value }),
+        warn: (message, attributes) => logs.push({ level: "warn", message, attributes }),
+        info: (message, attributes) => logs.push({ level: "info", message, attributes }),
+      },
+      "test",
+    );
+    const extra = "runtime role holds CREATE on schema opengeni_jobs";
+    report([], [], [extra]);
+    report([], [], [extra]);
+    report([], [], []);
+    const unexpected = runtimePosture.RUNTIME_DATABASE_UNEXPECTED_PERMISSIONS_GAUGE;
+    expect(gauges.filter((gauge) => unexpected in gauge).map((gauge) => gauge[unexpected])).toEqual(
+      [1, 1, 0],
+    );
+    const degraded = runtimePosture.RUNTIME_DATABASE_DEGRADED_GAUGE;
+    expect(gauges.filter((gauge) => degraded in gauge).map((gauge) => gauge[degraded])).toEqual([
+      0, 0, 0,
+    ]);
+    expect(logs.map((log) => log.level)).toEqual(["warn", "info"]);
+    expect(logs[0]!.message).toContain("holds more permissions than this version needs");
+    expect(logs[0]!.attributes).toMatchObject({ databasePostureFindings: extra });
+  });
+
   test("the reporter names what keeps a process unready", () => {
     const logs: { level: string; message: string; attributes: Record<string, unknown> }[] = [];
     let clock = 0;

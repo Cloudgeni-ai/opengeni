@@ -220,6 +220,7 @@ export const DATABASE_SOURCE_FILES = [
   "packages/db/src/runtime-posture/granted-posture.ts",
   "packages/db/src/runtime-posture/inspection.ts",
   "packages/db/src/runtime-posture/maintenance-probes.ts",
+  "packages/db/src/runtime-posture/permission-drift.ts",
   "packages/db/src/runtime-posture/private-tables.ts",
   "packages/db/src/runtime-posture/readiness.ts",
   "packages/db/src/runtime-posture/retiring-features.ts",

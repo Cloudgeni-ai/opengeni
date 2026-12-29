@@ -54,12 +54,12 @@ function named(items: readonly string[], separator = ", "): string {
  * leave them unset. Read under the upgrade lock, which migrations also hold.
  *
  * `schema` is null when the caller didn't say where the tables are. The list
- * is then looked up.
+ * is then looked up, and the result names the schema that holds it.
  */
 export async function readNewerMigrations(
   sql: postgres.Sql,
   schema: string | null,
-): Promise<string[]> {
+): Promise<{ newer: string[]; schema: string }> {
   // The catalog, not to_regclass(), which needs USAGE on the schema. Without a
   // named schema, only the owner of Opengeni's private schema counts, so no
   // other role can pass off a list of its own.
@@ -84,7 +84,7 @@ export async function readNewerMigrations(
       ) as installed`;
   const ledgers = found?.ledgers ?? [];
   const installed = found?.installed ?? false;
-  if (ledgers.length === 0 && !installed) return [];
+  if (ledgers.length === 0 && !installed) return { newer: [], schema: schema ?? "public" };
 
   const shipped = await readdir(SHIPPED_MIGRATIONS_DIRECTORY).catch(() => []);
   const known = new Set(shipped.filter((file) => file.endsWith(".sql")));
@@ -96,13 +96,20 @@ export async function readNewerMigrations(
   for (const name of [...SQUASHED_MIGRATIONS, ...RETIRED_MIGRATIONS]) known.add(name);
 
   const applied: string[] = [];
+  let best = { schema: schema ?? "public", known: -1, total: -1 };
   for (const ledger of ledgers) {
     try {
       const rows = await sql<{ name: string }[]>`
         select name from ${sql(ledger)}.schema_migrations order by name`;
       const names = rows.map((row) => row.name);
       // Another application's list can sit in a schema nobody named.
-      if (schema !== null || names.some((name) => known.has(name))) applied.push(...names);
+      const recognized = names.filter((name) => known.has(name)).length;
+      if (schema === null && recognized === 0) continue;
+      applied.push(...names);
+      // More than one can count. Opengeni's own is the one that knows most.
+      if (recognized > best.known || (recognized === best.known && names.length > best.total)) {
+        best = { schema: ledger, known: recognized, total: names.length };
+      }
     } catch (error) {
       throw new MigrationListError(
         `The applied migrations in "${ledger}".schema_migrations could not be read (${(error as Error).message}).`,
@@ -116,7 +123,10 @@ export async function readNewerMigrations(
         : `Opengeni is installed in this database, but schema "${schema}" has no schema_migrations table that lists its migrations. Check the configured schema (OPENGENI_DB_SCHEMA or targetSchema).`,
     );
   }
-  return [...new Set(applied)].filter((name) => !known.has(name));
+  return {
+    newer: [...new Set(applied)].filter((name) => !known.has(name)),
+    schema: best.schema,
+  };
 }
 
 export class MigrationListError extends Error {
@@ -265,6 +275,7 @@ async function inspectAppRole(sql: postgres.Sql, schema: string, role: string): 
   return {
     permissions: [
       ...permissions,
+      ...(actual.permissionDrift?.missing ?? []),
       ...sequences.map(({ name }) => `sequence ${name} lacks USAGE`),
       ...queue.permissions,
     ],

@@ -216,6 +216,7 @@ realTest("a missing permission stops the run before it changes anything", async 
     revoke execute on function opengeni_private.fail_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,name)
       from ${materializerRole};
     revoke all on sequence ${schema}.auth_runs_health_sequence_seq from ${appRole};
+    revoke all on sequence ${schema}.site_host_generation_seq from ${appRole};
     revoke execute on all functions in schema opengeni_host_export from ${exportRole};`);
   await markNewer();
   const before = [await permissions(), await passwords()];
@@ -226,6 +227,9 @@ realTest("a missing permission stops the run before it changes anything", async 
   expect(error).toContain(`${outboxRole}: lacks EXECUTE on opengeni_private.release_editable`);
   expect(error).toContain(`${materializerRole}: lacks EXECUTE on opengeni_private.fail_editable`);
   expect(error).toContain(`${appRole}: sequence auth_runs_health_sequence_seq lacks USAGE`);
+  expect(error).toContain(
+    `${appRole}: runtime role lacks USAGE on sequence site_host_generation_seq`,
+  );
   expect(error).toContain(`${exportRole}: lacks EXECUTE on opengeni_host_export.`);
   expect(error).toContain("Run the upgrade job of the newest release");
   expect(error).toContain("This run changed no role, password or permission.");
@@ -384,6 +388,61 @@ realTest("a newer release that upgrades while this run waits is noticed", async 
   expect(await permissions()).toEqual(before);
 });
 
+realTest("a run that loses its connection, and so the lock, stops", async () => {
+  // Hold the run at its Temporal step, which uses a second connection, while
+  // the first one is idle. Reconnecting there would go on without the lock.
+  const temporalRole = `newer_temporal_${suffix}`;
+  const [{ name }] = (await admin()`select current_database() as name`) as unknown as [
+    { name: string },
+  ];
+  const run = () =>
+    provision("second", {
+      temporalRole,
+      temporalPassword: "temporal",
+      temporalDatabases: [name],
+    });
+  const [{ owner }] = (await admin()`
+    select nspowner::regrole::text as owner from pg_namespace where nspname = 'public'`) as unknown as [
+    { owner: string },
+  ];
+  await admin().unsafe(FUTURE);
+  try {
+    const ofApp = async () =>
+      future(await permissions()).filter((entry) => entry.startsWith(`${appRole}: `));
+    const before = await ofApp();
+    expect(before.length).toBeGreaterThan(1);
+    const blocker = await admin().reserve();
+    let stopped: Promise<string>;
+    try {
+      await blocker.unsafe(`begin; grant usage on schema public to ${owner}`);
+      stopped = failure(run());
+      const waiting = () => admin()`
+        select 1 from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'
+          and query like 'GRANT USAGE, CREATE ON SCHEMA public%'`;
+      while ((await waiting()).length === 0) await Bun.sleep(20);
+      await admin()`
+        select pg_terminate_backend(pid) from pg_locks
+        where locktype = 'advisory' and granted and objid = ${UPGRADE_LOCK_KEY}
+          and database = (select oid from pg_database where datname = current_database())`;
+      await Bun.sleep(200);
+    } finally {
+      await blocker.unsafe("rollback");
+      blocker.release();
+    }
+    expect(await stopped).toContain("CONNECTION_");
+    // The app role's permissions come after that step.
+    expect(await ofApp()).toEqual(before);
+    await run();
+    expect(await ofApp()).not.toEqual(before);
+    expect(await canLogIn(appRole, "second")).toBe(true);
+  } finally {
+    await admin().unsafe(`
+      drop owned by ${temporalRole};
+      drop role ${temporalRole};`);
+  }
+});
+
 realTest("the check reports exactly the permissions provisioning grants", async () => {
   const wanted = [
     { role: appRole, needs: "app" },
@@ -405,7 +464,7 @@ realTest("the check reports exactly the permissions provisioning grants", async 
 });
 
 realTest("names folded into the baseline or retired are not newer", async () => {
-  expect(await readNewerMigrations(admin(), schema)).toEqual([]);
+  expect((await readNewerMigrations(admin(), schema)).newer).toEqual([]);
   const old = [
     ...SQUASHED_MIGRATIONS,
     "0078_quarantine_credential_bearing_catalog_urls.sql",
@@ -419,7 +478,7 @@ realTest("names folded into the baseline or retired are not newer", async () => 
     .begin(async (sql) => {
       await sql`insert into schema_migrations (name)
         select unnest(${old}::text[]) on conflict do nothing`;
-      expect(await readNewerMigrations(sql as unknown as postgres.Sql, schema)).toEqual([]);
+      expect((await readNewerMigrations(sql as unknown as postgres.Sql, schema)).newer).toEqual([]);
       throw undo;
     })
     .catch((error) => {
@@ -465,11 +524,21 @@ realTest("a scoped host that names no schema is recognized as newer too", async 
   await admin().unsafe(FUTURE);
   const forPublic = "function opengeni_private.maintenance_claim_active(text,text)";
   await admin().unsafe(`grant execute on ${forPublic} to public`);
-  // Another role's list, and another application's, count for nothing.
+  // Another application's list counts for nothing, even with the same owner.
+  // Neither does another role's, even if it names one of Opengeni's migrations.
+  const [{ owner }] = (await admin()`
+    select nspowner::regrole::text as owner from pg_namespace where nspname = 'opengeni_private'`) as unknown as [
+    { owner: string },
+  ];
   await admin().unsafe(`
     create schema future_other;
     create table future_other.schema_migrations (name text);
-    insert into future_other.schema_migrations values ('from_another_application');`);
+    insert into future_other.schema_migrations values ('from_another_application');
+    alter table future_other.schema_migrations owner to ${owner};
+    create schema future_planted;
+    create table future_planted.schema_migrations (name text);
+    insert into future_planted.schema_migrations values ('planted'), ('${SQUASHED_MIGRATIONS[0]}');
+    alter table future_planted.schema_migrations owner to ${appRole};`);
   try {
     const before = await permissions();
     await markNewer();
@@ -478,6 +547,12 @@ realTest("a scoped host that names no schema is recognized as newer too", async 
     expect(await permissions()).toEqual(before);
     expect(warned()).toContain(NEWER);
     expect(warned()).not.toContain("from_another_application");
+    expect(warned()).not.toContain("planted");
+    // The roles are checked where the tables are, not in "public".
+    await admin().unsafe(`revoke usage on schema ${schema} from ${outboxRole}`);
+    expect(await failure(scoped())).toContain(`${outboxRole}: lacks USAGE on schema ${schema}.`);
+    await admin().unsafe(`grant usage on schema ${schema} to ${outboxRole}`);
+    expect(await permissions()).toEqual(before);
 
     await admin()`alter table schema_migrations rename to hidden_migrations`;
     try {
@@ -498,7 +573,7 @@ realTest("a scoped host that names no schema is recognized as newer too", async 
       `${outboxRole}: EXECUTE on routine opengeni_private.future_granted()`,
     );
   } finally {
-    await admin().unsafe("drop schema future_other cascade");
+    await admin().unsafe("drop schema future_other, future_planted cascade");
   }
 });
 

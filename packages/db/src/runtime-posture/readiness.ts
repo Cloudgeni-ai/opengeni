@@ -34,7 +34,9 @@ export async function assertRuntimeDatabasePosture(
 
 /**
  * Findings of {@link evaluateRuntimeDatabasePosture}, split by what they mean
- * for a running process. Together they are exactly the strict findings.
+ * for a running process. Together they are exactly the strict findings, plus
+ * the missing permissions the strict contract doesn't require
+ * ({@link RuntimePermissionDrift}), which are always degraded.
  *
  * - `fatal`: unsafe or unknowable posture (excess or PUBLIC privileges, wrong
  *   owner, search_path or RLS, forbidden roles or memberships, missing CONNECT
@@ -104,15 +106,19 @@ export function classifyRuntimeDatabasePosture(
   posture: RuntimeDatabasePosture,
   options: RuntimeDatabasePostureOptions,
 ): RuntimeDatabasePostureFindings {
-  const triggerExecute = ownerTriggerExecuteViolations(posture, options);
+  // Findings that are never fatal, whatever else is wrong.
+  const alwaysDegraded = [
+    ...ownerTriggerExecuteViolations(posture, options),
+    ...(posture.permissionDrift?.missing ?? []),
+  ];
   const findings = evaluateRuntimeDatabaseContract(posture, options);
-  if (findings.length === 0) return { fatal: [], degraded: triggerExecute };
+  if (findings.length === 0) return { fatal: [], degraded: alwaysDegraded };
   const granted = withRequiredRuntimeExecuteGranted(posture, options);
-  if (!granted) return { fatal: findings, degraded: triggerExecute };
+  if (!granted) return { fatal: findings, degraded: alwaysDegraded };
   const strict = countFindings(findings);
   const remaining = countFindings(evaluateRuntimeDatabaseContract(granted, options));
   for (const [finding, count] of remaining) {
-    if (count > (strict.get(finding) ?? 0)) return { fatal: findings, degraded: triggerExecute };
+    if (count > (strict.get(finding) ?? 0)) return { fatal: findings, degraded: alwaysDegraded };
   }
   const fatal: string[] = [];
   const degraded: string[] = [];
@@ -125,24 +131,28 @@ export function classifyRuntimeDatabasePosture(
       degraded.push(finding);
     }
   }
-  return { fatal, degraded: [...degraded, ...triggerExecute] };
+  return { fatal, degraded: [...degraded, ...alwaysDegraded] };
 }
 
 /**
  * Receives the degraded findings of every runtime readiness inspection (empty
- * when none), and the fatal findings that keep the process unready.
+ * when none), the fatal findings that keep the process unready, and the
+ * permissions beyond what this release needs, which affect nothing (absent
+ * when the inspection doesn't look for them).
  */
 export type RuntimeDatabaseDegradedListener = (
   degraded: readonly string[],
   fatal?: readonly string[],
+  unexpected?: readonly string[],
 ) => void;
 
 /**
  * The startup and readiness form of {@link assertRuntimeDatabasePosture}: it
  * throws {@link RuntimeDatabasePostureError} with the fatal findings only.
- * Both kinds go to `onDegraded` for reporting; degraded findings (a missing
- * required EXECUTE grant) do not make the process unready: one withheld or revoked grant must not
- * take every pod out of service for one feature.
+ * Both kinds go to `onDegraded` for reporting, with any unexpected
+ * permissions; degraded findings (a missing permission) do not make the
+ * process unready: one withheld or revoked grant must not take every pod out
+ * of service for one feature.
  */
 export async function assertRuntimeDatabaseReadiness(
   db: Database,
@@ -153,7 +163,7 @@ export async function assertRuntimeDatabaseReadiness(
   const posture = await inspectRuntimeDatabasePosture(db, options, catalogCache);
   const { fatal, degraded } = classifyRuntimeDatabasePosture(posture, options);
   try {
-    onDegraded?.(degraded, fatal);
+    onDegraded?.(degraded, fatal, posture.permissionDrift?.unexpected);
   } catch {
     // Reporting is best effort; it never decides readiness.
   }
@@ -175,6 +185,14 @@ export type RuntimeDatabaseDegradedObserver = {
  * still reports first) leaves the previous value.
  */
 export const RUNTIME_DATABASE_DEGRADED_GAUGE = "opengeni_runtime_database_degraded_findings";
+
+/**
+ * Permissions the runtime role holds beyond this release's needs, from the
+ * latest completed inspection. Not alerted: during a rolling upgrade the older
+ * servers see what the newer release added.
+ */
+export const RUNTIME_DATABASE_UNEXPECTED_PERMISSIONS_GAUGE =
+  "opengeni_runtime_database_unexpected_permissions";
 
 /** At most this many findings are named in one log line; the count is exact. */
 export const RUNTIME_DATABASE_DEGRADED_LOG_FINDINGS = 20;
@@ -207,7 +225,8 @@ function loggedFindings(findings: readonly string[]): string {
  * the latest completed inspection; a structured warning names the degraded
  * findings, and another the fatal ones, when they change, and again at most
  * every {@link RUNTIME_DATABASE_DEGRADED_LOG_INTERVAL_MS} while they persist;
- * an info line records recovery. Use one reporter per process for startup and
+ * an info line records recovery. Unexpected permissions get a gauge and a
+ * warning of their own in the same way. Use one reporter per process for startup and
  * readiness, so a pod logs a degraded posture once, not once per path.
  */
 export function reportRuntimeDatabaseDegraded(
@@ -253,19 +272,34 @@ export function reportRuntimeDatabaseDegraded(
     "Runtime database schema or roles do not match this version: the process stays unready",
     "Runtime database schema and roles match this version again",
   );
-  return (degraded, fatal = []) => {
+  const reportUnexpected = reporter(
+    "Runtime database role holds more permissions than this version needs: nothing fails; expected on older servers during an upgrade, otherwise run the newest release's upgrade job",
+    "Runtime database role no longer holds unexpected permissions",
+  );
+  const setGauge = (input: { name: string; help: string; value: number }) => {
     try {
-      observability.setGauge({
-        name: RUNTIME_DATABASE_DEGRADED_GAUGE,
-        help: "Runtime database posture findings that disable a feature (a missing required EXECUTE grant) without failing readiness, from the latest completed inspection.",
-        value: degraded.length,
-      });
+      observability.setGauge(input);
     } catch {
       // Metrics are best effort.
+    }
+  };
+  return (degraded, fatal = [], unexpected) => {
+    setGauge({
+      name: RUNTIME_DATABASE_DEGRADED_GAUGE,
+      help: "Runtime database posture findings that disable a feature (a missing permission) without failing readiness, from the latest completed inspection.",
+      value: degraded.length,
+    });
+    if (unexpected) {
+      setGauge({
+        name: RUNTIME_DATABASE_UNEXPECTED_PERMISSIONS_GAUGE,
+        help: "Permissions the runtime database role holds beyond what this version needs, from the latest completed inspection. Nothing fails because of them.",
+        value: unexpected.length,
+      });
     }
     // Fatal first: it is why the pod is unready.
     reportFatal(fatal);
     reportDegraded(degraded);
+    if (unexpected) reportUnexpected(unexpected);
   };
 }
 
