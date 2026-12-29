@@ -393,6 +393,23 @@ export function classifySandboxLogicalProvisionFailure(
       retryable: false,
     };
   }
+  if (
+    chain.some(
+      (value) =>
+        value instanceof SandboxOrganizationBoxLimitError && value.code === "sandbox_card_required",
+    )
+  ) {
+    // Refused at admission, before any provider call. It stays a counted,
+    // unexpected failure; only the cause is named. The plan's other refusals
+    // keep the general categories below.
+    return {
+      category: "card_required",
+      stage: "lease_admission",
+      code: "sandbox_card_required",
+      expected: false,
+      retryable: false,
+    };
+  }
   const providerFailure = classifyProviderSandboxFailure(backend, error);
   if (providerFailure.kind === "transient_transport") {
     return {
