@@ -8,14 +8,18 @@ use opengeni_agent_platform::transfer::{self, Transfer};
 use opengeni_agent_platform::{Platform, PlatformError, PlatformResult};
 use opengeni_agent_proto::v1::{self, control_request::Op, control_response::Result as ResultBody};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 use tracing::info;
 
 const NAMESPACE: &str = "xfer-";
 
 /// The ID becomes part of the staged file's name.
 const MAX_ID_LENGTH: usize = 128;
+
+/// How long an ended transfer can be asked about. Starting it again after that
+/// is safe: it finds its file in place.
+const REMEMBERED: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Reserved so that a query or cancellation finds its owner without guessing.
 pub fn is_transfer_id(id: &str) -> bool {
@@ -46,6 +50,7 @@ struct Job {
     request: Option<v1::FileFetch>,
     transfer: Arc<Transfer>,
     exit: Mutex<Option<v1::OpExit>>,
+    ended: OnceLock<Instant>,
 }
 
 impl Transfers {
@@ -106,6 +111,7 @@ impl Transfers {
             ..request.clone()
         };
         let mut jobs = self.jobs();
+        jobs.retain(|_, job| job.is_remembered(Instant::now()));
         if let Some(job) = jobs.get(id) {
             if job.request.as_ref().is_some_and(|first| *first != asked) {
                 return Err(refusal(
@@ -122,6 +128,7 @@ impl Transfers {
             request: Some(asked),
             transfer: Arc::default(),
             exit: Mutex::default(),
+            ended: OnceLock::new(),
         });
         jobs.insert(id.into(), job.clone());
         drop(jobs);
@@ -166,6 +173,7 @@ impl Transfers {
                 request: None,
                 transfer: Arc::default(),
                 exit: Mutex::default(),
+                ended: Instant::now().into(),
             })
         });
         if job.exit().is_none() {
@@ -184,6 +192,12 @@ impl Drop for Transfers {
 }
 
 impl Job {
+    fn is_remembered(&self, now: Instant) -> bool {
+        self.ended
+            .get()
+            .is_none_or(|ended| now.saturating_duration_since(*ended) < REMEMBERED)
+    }
+
     fn exit(&self) -> MutexGuard<'_, Option<v1::OpExit>> {
         self.exit.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -238,6 +252,7 @@ impl Running {
             failure = %exit.failure_code,
             "file fetch ended"
         );
+        let _ = self.job.ended.set(Instant::now());
         *self.job.exit() = Some(exit);
     }
 }
@@ -249,6 +264,7 @@ impl Drop for Running {
             *exit = Some(failed(&PlatformError::os(
                 "the transfer ended unexpectedly",
             )));
+            let _ = self.job.ended.set(Instant::now());
         }
     }
 }

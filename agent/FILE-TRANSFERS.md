@@ -29,7 +29,8 @@ that is running or has ended. The repeated start may carry a freshly signed
 address, but must otherwise ask for the same. After a lost answer, repeat the
 start or query. If the agent has restarted, a query answers `LOST`; starting
 again is safe, clears what the dead agent left, and downloads nothing if the
-file is already there.
+file is already there. An ended transfer is forgotten after a day, with the same
+result.
 
 An agent update waits for running transfers. Removing the connection from the
 machine cancels its transfers.

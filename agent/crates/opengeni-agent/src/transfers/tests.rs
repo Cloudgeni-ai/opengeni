@@ -185,6 +185,20 @@ async fn cancelling_ends_the_transfer_and_removes_what_it_had() {
 }
 
 #[tokio::test]
+async fn an_ended_transfer_is_forgotten_after_a_day_and_a_running_one_never() {
+    let rig = Rig::new();
+    let (url, finish) = storage();
+    rig.call(start(&url));
+    let job = rig.transfers.jobs()[ID].clone();
+    let later = Instant::now() + REMEMBERED * 2;
+    assert!(job.is_remembered(later), "it is running");
+    finish.send(()).unwrap();
+    rig.until(complete).await;
+    assert!(job.is_remembered(Instant::now()));
+    assert!(!job.is_remembered(later));
+}
+
+#[tokio::test]
 async fn a_start_that_arrives_after_its_cancellation_does_nothing() {
     let rig = Rig::new();
     assert_eq!(rig.query().lost_reason(), v1::OpLostReason::AgentRestarted);
